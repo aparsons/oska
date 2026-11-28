@@ -109,7 +109,7 @@ fn a_directory_capability_narrowed_to_a_subdirectory_syncs_that_directory() {
     );
     assert_eq!(out, "done\ndone\n");
     assert_eq!(
-        host.syncs(),
+        synced(&host),
         vec!["dir /root/sub".to_string(), "dir /root/empty".to_string()],
     );
 }
@@ -126,7 +126,7 @@ fn a_file_capability_from_a_directory_syncs_its_file() {
     );
     assert_eq!(out, "done\ndone\n");
     assert_eq!(
-        host.syncs(),
+        synced(&host),
         vec![
             "file /root/sub/b.txt".to_string(),
             "file /root/a.txt".to_string()
@@ -145,7 +145,7 @@ fn a_sync_is_recorded_in_order_for_a_host_that_models_a_crash() {
         ]),
     );
     assert_eq!(
-        host.syncs(),
+        synced(&host),
         vec!["file /root/a.txt".to_string(), "dir /root".to_string()]
     );
 }
@@ -370,4 +370,12 @@ mod real {
         let seen = tree.saw("    say(done(write.restrict_to_file(Path.new(\"sub\")).sync()))");
         assert_eq!(seen, "REFUSED: `sub` is not a regular file");
     }
+}
+
+/// The recorded syncs with `/` separators, so the same text holds on Windows.
+fn synced(host: &FakeHost) -> Vec<String> {
+    host.syncs()
+        .into_iter()
+        .map(|s| s.replace('\\', "/"))
+        .collect()
 }
