@@ -270,6 +270,18 @@ The record of the exact version, commit, content hash and computed authority of 
 **Direct dependency**:
 A package named in the manifest. Only direct dependencies need authority approval.
 
+**Dependency alias**:
+The snake_case key under which the manifest names a direct dependency, and the first segment of a `use` path into it (`use json.x`). It is never `pkg` or `std`.
+_Avoid_: import name, package name (for this concept)
+
+**Approved authority**:
+The capability kinds that the manifest's `[approved]` table lists for a direct dependency. It covers the dependency's whole subgraph, and a package whose authority goes past it fails the build. Written in the words of an authority baseline.
+_Avoid_: permissions, allowlist (for this concept)
+
+**Canonical listing**:
+The ordered record of a package's files that its lockfile hash covers: sorted path, mode and contents, with no time stamp or owner. The same files give the same bytes on every platform.
+_Avoid_: archive hash, tarball hash
+
 ## Execution
 
 **Interpreter**:
