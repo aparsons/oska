@@ -1,0 +1,202 @@
+# Typed records on disk: std.store
+
+`std.store` is an embedded store of typed records, written in Oska. A program opens a directory as a store, puts records in it, reads them back, and asks for the records that match a query. There is no SQL, no query text, no server and no network. The decision is in [ADR 0040](../adr/0040-the-store-is-a-native-typed-log-with-labels-on-disk.md).
+
+The [inventory example](examples/store_inventory.md) is a whole program. This page explains its calls and says what the store does not do.
+
+## What a store is
+
+A store is one directory. It holds these files:
+
+| File | Holds |
+| --- | --- |
+| `log` | The records, one line each, in the order they were written. |
+| `snapshot` | The live records at one point, if the program took a snapshot. |
+| `.oska-lock` | The lock of the one writer. It stays in the directory, so skip it when you list a store. |
+
+Each record is sealed on its own with ChaCha20-Poly1305. The key for each record comes from the store key and the record's sequence number (HKDF-SHA-256). The key and the value of a record are inside the seal. The header of a record is not. It shows the sequence number, the hash of the previous line, and the record's label.
+
+The log is a hash chain. Each line holds the hash of the line before it. A changed, removed or reordered record breaks the chain. You can check the chain without the store key.
+
+A store has one writer at a time and any number of readers. A writer takes the lock in `store.open`. A reader takes no lock.
+
+## The store key
+
+The store key is a `Secret<Bytes>`. You give it to `store.open` and `store.read`. The store never writes it. The checker does not let a program print it or compare it. See [secrets](secrets.md).
+
+A real program takes the key from its environment:
+
+```oska fragment
+fn open_key(env: Env) -> Secret<Bytes> {
+    env.secret("INVENTORY_KEY").to_bytes()
+}
+```
+
+A wrong key is an error when the store opens (`StoreError.Corrupt`). The store shows no partial data. A store has no key rotation and no key made from a password.
+
+The module has one audit site. It is the place where a sealed or opened secret becomes the bytes of the file. The key itself goes only to HKDF.
+
+## Open a store
+
+A record type is a struct. A `Codec` says how a record becomes a `json.Value` and how it comes back. `from_value` gives `None` for JSON that it does not accept. The store then refuses to open (`StoreError.Corrupt`).
+
+`store.open(read, dir, key, codec, body)` takes a read capability and a write capability for the same directory. It takes the lock and calls `body` with a `store.Store<T>`. It gives `Ok` of what `body` returns. It releases the lock when `body` returns. `store.read(read, key, codec)` opens a store for reading only.
+
+```oska
+use std.json
+use std.store
+
+struct Note { text: Untrusted<String>, pinned: Bool }
+
+fn to_value(note: Note) -> json.Value {
+    json.Value.Object([
+        json.Member(key: "text", value: json.Value.Text(note.text)),
+        json.Member(key: "pinned", value: json.Value.Bool(note.pinned)),
+    ])
+}
+
+fn from_value(value: json.Value) -> Option<Note> {
+    let text = value.text("text")?
+    let pinned = value.bool("pinned")?
+    Some(Note(text: text, pinned: pinned))
+}
+
+fn main(io: Stdout, fs: Fs, env: Env) -> Result<(), IoError> {
+    let read = fs.read_only().restrict_to("notes")
+    let dir = fs.write_only().restrict_to("notes")
+    let key = env.secret("NOTES_KEY").to_bytes()
+    let codec = store.Codec.new(to_value, from_value)
+    let opened = store.open(read, dir, key, codec, |s: store.Store<Note>| {
+        var notes = s
+        let _ = notes.put("first", Note(text: "buy milk", pinned: false))
+        notes.len()
+    })
+    match opened {
+        Ok(n) => io.println("{n} notes")?
+        Err(e) => io.println(e.message())?
+    }
+    Ok(())
+}
+```
+
+The directory must exist. `store.read` on a directory with no `log` file gives an empty store.
+
+Inside `body`, a `Store<T>` has these methods:
+
+- `put(key, value)` writes a record and replaces the record under `key`, if there is one.
+- `get(key)` gives the record under `key`, or `None`.
+- `delete(key)` removes the record under `key`.
+- `len()` counts the live records.
+- `scan(query, budget)` gives the records that match a query. See [queries](#queries-and-scan-budgets).
+- `label(key)` gives the label of a record. See [labels](#labels-and-trust).
+- `snapshot()` writes a snapshot. See [snapshots](#snapshots).
+- `read_only()` gives a `Reader` that cannot write.
+
+A `Reader<T>` has `get`, `len`, `label`, `scan` and `opened`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
+
+A key is `Untrusted<String>`. A record's text fields are `Untrusted<String>` too.
+
+## What a write promises
+
+`put` and `delete` append the record to `log` and sync the file. They return `Ok` only after the sync. A write that returned `Ok` is in the file when the program stops or the machine loses power. The `StoreLog` model in `formal/tla/StoreLog.tla` states this rule, and the crash tests check it at every write boundary.
+
+Take these points with the promise:
+
+- After an `Err` from `put` or `delete`, drop the store and open it again. The log may hold the record or may not. Do not go on with the same `Store`.
+- A `delete` of a key that has no record still writes a record. The log grows, and `len()` does not change.
+- A reader sees the records that were in the log when it opened. It does not see later writes. Open the store again to see them.
+- A second writer fails at once with an `IoError` that begins `L0001`. The lock is `DirWrite.with_lock`, and the operating system frees it when the program stops.
+- On Windows, no documented call makes a rename durable. The store calls the directory sync, and the guarantee there rests on what NTFS does. See the [runtime notes](../runtime.md).
+
+## Crashes and damage
+
+A crash can leave the last line of the log cut short. When a writer opens the store, it drops a last line that has no line break at its end, and it does this through a temporary file and a `rename`. A reader ignores such a line and does not change the file. Both keep every record that was acknowledged.
+
+Any other record that does not check is an error: its hash, its sequence number, its link to the line before, its seal or its label. The open fails with `StoreError.Corrupt`, and the message names the line. The store does not skip a bad record.
+
+The hash chain does not show that records were removed from the end of the log. Two cases look the same as a normal log:
+
+- Someone cuts the log exactly at a line break. The last records are gone, and the store opens without an error.
+- Someone cuts the last line, so that it has no line break. The store takes this for a torn write and drops it, and it does not report it.
+
+A signed checkpoint would detect this. It is a later spec.
+
+## Labels and trust
+
+Each record has a label: a classification and a trust flag. The label is in the header, and the header is authenticated data. A label that someone edits in the file makes the record not open.
+
+- **Classification.** It is `public` for every record today. Data classification (ADR 0029, spec #770) is not built. A later level is a new name in the same field. A store that finds a name it does not know says `Corrupt`.
+- **Trust.** `store.Codec.new` writes `untrusted` records, and their text comes back as untrusted text. Use it for text that came from outside the program. `store.Codec.validated` writes `trusted` records. Use it only when `from_value` checks every text that it returns. The check runs again on every read, so an edited file cannot make a trusted value.
+
+The trust is a property of the codec, not of the store. You can open one directory with different codecs, and each record has the trust of the codec that wrote it. A trusted record that fails `from_value` is `Corrupt`.
+
+`label(key)` gives a record's label. It has `classification_name()` and `is_trusted()`. A read gives the higher of the label of the record and the label of the capability that opened the store, never lower than either. The capability has no classification today, so the record's own label is what you get. Nothing in the store lowers a label.
+
+## Queries and scan budgets
+
+A query is built from the fields of the record type, as functions. There is no query text.
+
+```oska fragment
+fn show_blue(io: Stdout, items: store.Reader<Item>) -> Result<(), IoError> {
+    let q = store.Query.all().int_ge(|i: Item| i.qty, 5).text_starts_with(|i: Item| i.name, "blue")
+    match items.scan(q, 100) {
+        Ok(rows) => {
+            for row in rows {
+                io.println("{row.key}: {row.value.name}")?
+            }
+        }
+        Err(e) => io.println(e.message())?
+    }
+    Ok(())
+}
+```
+
+The conditions are `int_eq`, `int_ge`, `int_le`, `text_eq` and `text_starts_with`. Conditions join with "and". A field that the record does not have is a check error (`E0227`) that names the nearest field. A value of the wrong type is `E0220`.
+
+`scan(query, budget)` gives `Row` values in the order that the records were first written. A `Row` has `key`, `value` and `label`.
+
+Every scan takes a budget. The budget counts the live records that the scan would examine. It does not count the rows that the scan returns. If the store has more live records than the budget, the scan gives `StoreError.Budget` and reads nothing. This is an error value, so add an arm for it when you match every `StoreError`. A scan that matches no record is not an error.
+
+A scan reads every live record. There are no indexes. Scan time grows with the size of the store.
+
+## Snapshots
+
+A snapshot is explicit. The store never takes one by itself. Call `snapshot()` inside `store.open` when you want a faster open.
+
+`snapshot()` writes every live record, with its own label, to a sealed file `snapshot`. It writes `snapshot.tmp`, syncs it, renames it, and syncs the directory. Only then does it replace the log with the last record. The next open reads the snapshot and only the records after it. `Reader.opened()` says how a store opened: `snapshot`, `log`, or `log (the snapshot is damaged: ...)`.
+
+A snapshot that does not check falls back to the whole log, if the log still starts at record 1. In that case `opened()` says so. If the front of the log was dropped, or the snapshot and the log do not agree, the open fails with `StoreError.Corrupt` and shows nothing. A store with no records writes no snapshot.
+
+After a snapshot, the log holds only its last record, so the old records are gone from the file. Without a snapshot the log only grows: a `put` or a `delete` adds a line. Time travel is out of scope.
+
+## What the store does not do
+
+- **No SQL, no server, no network.** The only interface is the typed API on this page.
+- **No validation claim for encryption at rest.** The seal uses ChaCha20-Poly1305 and HKDF, written in Oska. The code is hand-written and has not been audited by anyone outside the project ([ADR 0012](../adr/0012-tls-git-and-crypto-are-written-in-oska.md)). The compliance reports list encryption at rest as a self-assessment item ([ADR 0017](../adr/0017-compliance-reports-are-self-assessments.md)). Nothing says that the store is validated or conforming.
+- **No timing promise on the interpreter.** Constant time holds for native code only.
+- **No hidden structure.** The file shows how many records there are, how big each one is, and each header. The seal hides keys and values.
+- **No tamper evidence for the end of the log**, as above, and no signed checkpoint.
+- **One writer.** A second writer is out of scope.
+- **No indexes, no search, no replication, no key rotation.**
+- **No classification above `public`** until data classification is built.
+
+## What the model does not cover
+
+The crash model, `formal/tla/StoreLog.tla`, and its design note, `formal/tla/store-log.md`, state what they leave out. In short:
+
+- The model has one writer and a bounded number of records.
+- It assumes that dropping the front of the log is atomic and durable. The engine meets this with a `rename` and a directory sync. The model does not check it.
+- The test filesystem keeps unsynced writes in program order. A real filesystem may keep a later write and lose an earlier one. The chain check makes that harmless in the model.
+- Bit rot and a file that someone edits on purpose are not in the model.
+- A crash is a point between two steps, never inside one `append`. A torn write is a choice of the test filesystem.
+
+## Platforms
+
+A store behaves the same on the interpreter and on every native backend. `oskac run`, `oskac run --interpret` and a native executable print the same text and leave the same files in the directory. A test checks this for the [example](examples/store_inventory.md) on each platform with a native backend. The Windows rename caveat above applies.
+
+## Where to look next
+
+- [The inventory example](examples/store_inventory.md), with its output.
+- [Capabilities](capabilities.md), for `restrict_to`, `read_only`, `write_only` and `with_lock`.
+- [Untrusted data](untrusted-data.md), for the trust of text.
+- `oskac doc std.store`, for the API reference.
