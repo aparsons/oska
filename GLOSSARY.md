@@ -248,6 +248,10 @@ _Avoid_: crate, library (for this concept)
 The file in which a package states its identity, its direct dependencies, and the authority approved for each one.
 _Avoid_: package file, config
 
+**Package cache**:
+A local directory that holds fetched packages, keyed by package URL and version tag. The build reads packages from it and never from the network.
+_Avoid_: vendor directory, registry
+
 **Lockfile**:
 The record of the exact version, commit, content hash and computed authority of every package in the dependency graph.
 
