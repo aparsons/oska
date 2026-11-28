@@ -2,8 +2,8 @@
 // The prelude: what every module sees without `use`. It has the built-in
 // capabilities, `Option`, `Result`, `List` and the methods of `String`,
 // the types tests and structured concurrency use, and the core traits.
-// The primitive types (`Int`, the sized integers `I8` to `U64`, `Bool`,
-// `String`) and `()` are built into the language.
+// The primitive types (`Int`, the sized integers `I8` to `U64`, `Float`,
+// `Bool`, `String`) and `()` are built into the language.
 //
 // A capability is a value that grants authority, such as `Stdout` or
 // `FsRead`. Only `main` receives the built-in ones, as parameters, and no
@@ -155,6 +155,14 @@ impl DirRead {
     // root itself), sorted so the order is the same on every host. A name
     // comes from outside the program, so it is untrusted.
     pub fn list_dir(self, path: Path) -> Result<List<Untrusted<String>>, IoError>
+    // Whether anything is at `path` (`"."` is the root itself, which is
+    // always there). A name or directory that is not there gives
+    // `Ok(false)`; a path that leaves the root, or meets a symlink, is an
+    // `IoError`, as for a read.
+    pub fn exists(self, path: Path) -> Result<Bool, IoError>
+    // The kind and size of what is at `path`. A symlink is refused, and so
+    // is a regular file with another hard link, as for a read.
+    pub fn metadata(self, path: Path) -> Result<Metadata, IoError>
 }
 
 // A directory capability that only writes. See `Dir`.
@@ -176,6 +184,23 @@ impl DirWrite {
     // already there is kept, with everything in it, and anything else
     // there is an error. A symlink at `path` is never followed.
     pub fn create_dir(self, path: Path) -> Result<(), IoError>
+    // Add `contents` to the end of the file at `path`, which is created
+    // when it is not there. Nothing already in it changes. A symlink at
+    // `path` is never followed, and a file with another hard link is
+    // refused, as for `write`.
+    pub fn append(self, path: Path, contents: Untrusted<String>) -> Result<(), IoError>
+    // Remove the regular file at `path`. A symlink, a directory and a file
+    // with another hard link are refused, as for a read.
+    pub fn remove_file(self, path: Path) -> Result<(), IoError>
+    // Remove the directory at `path`, which must be empty: there is no
+    // recursive remove. A symlink is refused.
+    pub fn remove_dir(self, path: Path) -> Result<(), IoError>
+    // Move the regular file at `from` to `to`, replacing a regular file
+    // there in one step. Both paths are beneath this one root, and the
+    // result stays inside it. A symlink, a directory or a file with
+    // another hard link at either path is refused. Moving a file to its
+    // own path changes nothing.
+    pub fn rename(self, from: Path, to: Path) -> Result<(), IoError>
 }
 
 // A file capability: it reaches exactly one file, and takes no path. It
@@ -194,6 +219,9 @@ impl FileRead {
     pub fn read_to_string(self) -> Result<Untrusted<String>, IoError>
     // The file's bytes, as they are, UTF-8 or not.
     pub fn read_bytes(self) -> Result<Untrusted<Bytes>, IoError>
+    // The kind and size of the file. A file that is not there is an
+    // `IoError`.
+    pub fn metadata(self) -> Result<Metadata, IoError>
 }
 
 // A file capability that only writes. See `FileRead`.
@@ -205,6 +233,28 @@ impl FileWrite {
     pub fn write(self, contents: Untrusted<String>) -> Result<(), IoError>
     // `write` with bytes: the file holds exactly `contents`.
     pub fn write_bytes(self, contents: Untrusted<Bytes>) -> Result<(), IoError>
+    // Add `contents` to the end of the file, creating it when it is not
+    // there.
+    pub fn append(self, contents: Untrusted<String>) -> Result<(), IoError>
+}
+
+// What a name beneath a directory capability is: `DirRead.metadata` and
+// `FileRead.metadata` give it, with the size.
+pub enum FileKind {
+    // A regular file.
+    File,
+    // A directory.
+    Directory,
+    // Anything else, such as a FIFO or a device.
+    Other,
+}
+
+// The kind of a name and the size of a file in bytes (0 for anything
+// that is not a regular file). Times and permissions are left out: they
+// differ on every platform.
+pub struct Metadata {
+    pub kind: FileKind,
+    pub size: Int,
 }
 
 // Network access, as `main` declares it. `Net`, `NetConnect` and
@@ -741,6 +791,27 @@ impl<T> Option<T> {
     pub fn is_some(self) -> Bool
     // The value, or `default` when there is none.
     pub fn unwrap_or(self, default: T) -> T
+    // Whether there is no value.
+    //
+    //     Some(1).is_none()  // false
+    pub fn is_none(self) -> Bool
+    // `Some(f(value))`, or `None` when there is none.
+    //
+    //     Some(2).map(|x| x * 3)  // Some(6)
+    pub fn map<U>(self, f: fn(T) -> U) -> Option<U>
+    // `f(value)`, or `None` when there is none: `f` may itself give `None`.
+    //
+    //     Some(4).and_then(|x| if x > 3 { Some(x) } else { None })  // Some(4)
+    pub fn and_then<U>(self, f: fn(T) -> Option<U>) -> Option<U>
+    // The value, or what `f()` gives when there is none. `f` runs only
+    // then.
+    //
+    //     Some(1).filter(|x| x > 5).unwrap_or_else(|| 9)  // 9
+    pub fn unwrap_or_else(self, f: fn() -> T) -> T
+    // The value if `keep` is true for it, otherwise `None`.
+    //
+    //     Some(5).filter(|x| x > 3)  // Some(5)
+    pub fn filter(self, keep: fn(T) -> Bool) -> Option<T>
 }
 
 // The outcome of an operation that can fail: `Ok(value)`, or `Err(error)`.
@@ -755,6 +826,34 @@ impl<T, E> Result<T, E> {
     pub fn is_ok(self) -> Bool
     // The `Ok` value, or `default` for an `Err`.
     pub fn unwrap_or(self, default: T) -> T
+    // Whether it is `Err`.
+    //
+    //     "x".parse_int().ok_or("bad").is_err()  // true
+    pub fn is_err(self) -> Bool
+    // `Ok(f(value))` for an `Ok`, the `Err` unchanged otherwise.
+    //
+    //     "12".parse_int().ok_or("bad").map(|x| x + 1)  // Ok(13)
+    pub fn map<U>(self, f: fn(T) -> U) -> Result<U, E>
+    // `Err(f(error))` for an `Err`, the `Ok` unchanged otherwise.
+    //
+    //     "x".parse_int().ok_or("bad").map_err(|e| e.len())  // Err(3)
+    pub fn map_err<F>(self, f: fn(E) -> F) -> Result<T, F>
+    // `f(value)` for an `Ok`, the `Err` unchanged otherwise.
+    //
+    //     "12".parse_int().ok_or("bad").and_then(|x| if x > 20 { Ok(x) } else { Err("small") })  // Err("small")
+    pub fn and_then<U>(self, f: fn(T) -> Result<U, E>) -> Result<U, E>
+    // The `Ok` value, or what `f(error)` gives for an `Err`.
+    //
+    //     "x".parse_int().ok_or("bad").unwrap_or_else(|e| e.len())  // 3
+    pub fn unwrap_or_else(self, f: fn(E) -> T) -> T
+    // `Some(value)` for an `Ok`, `None` for an `Err`.
+    //
+    //     "12".parse_int().ok_or("bad").ok()  // Some(12)
+    pub fn ok(self) -> Option<T>
+    // `Some(error)` for an `Err`, `None` for an `Ok`.
+    //
+    //     "x".parse_int().ok_or("bad").err()  // Some("bad")
+    pub fn err(self) -> Option<E>
 }
 
 // A growable list. `[a, b, c]` makes one, and `for item in list` visits
@@ -776,8 +875,92 @@ impl<T> List<T> {
     // The item at `index`. An index out of bounds is a bug: it panics
     // (`P0002`). Use `get` when the index may be out of bounds.
     pub fn at(self, index: Int) -> T
+    // Replace the item at `index` with `item`. The list must be a `var`.
+    // An index below 0 or not below the length panics (`P0002`, as `at`
+    // does); `set` never grows the list. A copy made before the call does
+    // not see the change.
+    pub fn set(var self, index: Int, item: T)
+    // Remove the last item and give it as `Some`, or `None` for an empty
+    // list. The list must be a `var`. It frees no memory by itself.
+    pub fn pop(var self) -> Option<T>
+    // Keep the first `n` items. An `n` at or above the length changes
+    // nothing, and a negative `n` counts as 0. The list must be a `var`.
+    // It frees no memory by itself.
+    pub fn truncate(var self, n: Int)
     // A new list of `f` applied to each item, in order.
     pub fn map<U>(self, f: fn(T) -> U) -> List<U>
+    // A new list of the items for which `keep` is true, in order.
+    //
+    //     [1, 2, 3, 4].filter(|x| x % 2 == 0)  // [2, 4]
+    pub fn filter(self, keep: fn(T) -> Bool) -> List<T>
+    // `f` applied to `init` and the first item, then to that result and
+    // the next item, and so on: `init` for an empty list.
+    //
+    //     [1, 2, 3].fold(0, |acc, x| acc + x)  // 6
+    pub fn fold<A>(self, init: A, f: fn(A, T) -> A) -> A
+    // Whether `check` is true for some item. It stops at the first item
+    // that passes, so it is false for an empty list.
+    //
+    //     [1, 2, 3].any(|x| x > 2)  // true
+    pub fn any(self, check: fn(T) -> Bool) -> Bool
+    // Whether `check` is true for every item. It stops at the first item
+    // that fails, so it is true for an empty list.
+    //
+    //     [1, 2, 3].all(|x| x > 2)  // false
+    pub fn all(self, check: fn(T) -> Bool) -> Bool
+    // The first item for which `check` is true, or `None`.
+    //
+    //     [1, 2, 3].find(|x| x > 1)  // Some(2)
+    pub fn find(self, check: fn(T) -> Bool) -> Option<T>
+    // The first item, or `None` for an empty list.
+    //
+    //     [7, 8].first()  // Some(7)
+    pub fn first(self) -> Option<T>
+    // The last item, or `None` for an empty list.
+    //
+    //     [7, 8].last()  // Some(8)
+    pub fn last(self) -> Option<T>
+    // Whether the list has no item.
+    //
+    //     ["a"].is_empty()  // false
+    pub fn is_empty(self) -> Bool
+    // A new list of the items in the opposite order.
+    //
+    //     [1, 2, 3].reverse()  // [3, 2, 1]
+    pub fn reverse(self) -> List<T>
+    // A new list of the items of this list, then those of `other`.
+    //
+    //     [1, 2].concat([3])  // [1, 2, 3]
+    pub fn concat(self, other: List<T>) -> List<T>
+    // A new list of the items ordered by `cmp`, which says how its first
+    // argument orders against its second. The sort is stable: items that
+    // `cmp` calls equal keep their order. It takes O(n log n) time and one
+    // extra list. A `cmp` that is not a total order gives some order of the
+    // same items and never reads out of bounds. This list is not changed,
+    // so a `cmp` that panics leaves it as it was.
+    //
+    //     ["pear", "fig", "apple"].sorted_by(|a, b| a.len().cmp(b.len()))  // ["fig", "pear", "apple"]
+    pub fn sorted_by(self, cmp: fn(T, T) -> Ordering) -> List<T>
+}
+
+impl<T: Ord> List<T> {
+    // A new list of the items in ascending order. The sort is stable and
+    // takes O(n log n) time. This list is not changed.
+    //
+    //     [3, 1, 2].sorted()  // [1, 2, 3]
+    pub fn sorted(self) -> List<T>
+    // Put the items in ascending order, as `sorted` does. The list must be
+    // a `var`. It is changed only when the sort has finished.
+    //
+    //     xs.sort()  // xs, a var list [3, 1, 2], is [1, 2, 3]
+    pub fn sort(var self)
+}
+
+impl<T: Eq> List<T> {
+    // Whether some item equals `item`.
+    //
+    //     [1, 2, 3].contains(2)  // true
+    pub fn contains(self, item: T) -> Bool
 }
 
 // A packed buffer of bytes: a value, like `List`, copied on write. A
@@ -937,9 +1120,72 @@ impl String {
     // `σ`, wherever it stands.
     #[follows_trust]
     pub fn to_lowercase(self) -> String
+    // Every letter in upper case, one character at a time, by the
+    // character's own Unicode mapping: `"àb".to_uppercase()` is `"ÀB"`.
+    // A character whose upper case is several characters stays as it is,
+    // so `"ß"` is `"ß"`.
+    //
+    //     "abc".to_uppercase()  // "ABC"
+    #[follows_trust]
+    pub fn to_uppercase(self) -> String
+    // Without leading whitespace (Unicode's `White_Space`).
+    //
+    //     "  a ".trim_start()  // "a "
+    #[follows_trust]
+    pub fn trim_start(self) -> String
+    // Without trailing whitespace (Unicode's `White_Space`).
+    //
+    //     "  a ".trim_end()  // "  a"
+    #[follows_trust]
+    pub fn trim_end(self) -> String
+    // The position, in characters, of the first place `needle` occurs, or
+    // `None`. The position is a trusted `Int`, whatever the text's trust,
+    // and fits `slice`. An empty `needle` is found at 0, in any text.
+    //
+    //     "hello".find("ll")  // Some(2)
+    #[follows_trust]
+    pub fn find(self, needle: String) -> Option<Int>
+    // The text before and after the first `separator`, as a list of
+    // exactly two texts, or `None` when it does not occur. An empty
+    // `separator` is found at the start: `["", text]`.
+    //
+    //     "a=b".split_once("=")  // Some(["a", "b"])
+    #[follows_trust]
+    pub fn split_once(self, separator: String) -> Option<List<String>>
+    // The text after `prefix`, or `None` when it does not start with it.
+    // An empty `prefix` leaves the text whole.
+    //
+    //     "foobar".strip_prefix("foo")  // Some("bar")
+    #[follows_trust]
+    pub fn strip_prefix(self, prefix: String) -> Option<String>
+    // The text before `suffix`, or `None` when it does not end with it.
+    // An empty `suffix` leaves the text whole.
+    //
+    //     "foobar".strip_suffix("bar")  // Some("foo")
+    #[follows_trust]
+    pub fn strip_suffix(self, suffix: String) -> Option<String>
+    // Whether the text has no characters.
+    //
+    //     "".is_empty()  // true
+    #[follows_trust]
+    pub fn is_empty(self) -> Bool
     // The decimal integer the whole text spells, if it is one.
     #[follows_trust]
     pub fn parse_int(self) -> Option<Int>
+    // The `Float` nearest to the number the whole text spells, correctly
+    // rounded: an optional `-`, digits, an optional `.` and digits, and an
+    // optional `e` or `E` with an optional sign and digits. `None` for
+    // anything else, so `NaN`, `inf`, a leading `+`, spaces, `1.`, `.5`,
+    // a text over 400 bytes, and a number whose size is beyond
+    // `Float` (`1e999`) are all `None`: no special value comes out of
+    // text. A number too small for a subnormal is zero.
+    #[follows_trust]
+    pub fn parse_float(self) -> Option<Float>
+    // `parse_float` with the opt-in: it also takes a leading `+`, the
+    // words `nan`, `inf` and `infinity` in any case with an optional sign,
+    // a number beyond `Float` as an infinity, and up to 65536 bytes.
+    #[follows_trust]
+    pub fn parse_float_lenient(self) -> Option<Float>
     // Its UTF-8 encoding.
     #[follows_trust]
     pub fn to_bytes(self) -> Bytes
@@ -986,6 +1232,57 @@ impl Display for IoError {
     fn to_string(self) -> String
 }
 
+// ---- Float ---------------------------------------------------------------
+
+// `Float` is IEEE 754 binary64, and every result of an operation on it is
+// pinned down to the bits (ADR 0027): the same on the interpreter and on
+// every native platform. `+ - * /` and `sqrt` round to nearest, ties to
+// even. The compiler never fuses `a * b + c` into one operation. There is
+// one NaN, the canonical NaN, bits `0x7FF8000000000000`: every operation
+// that makes a NaN makes it. `==`, `!=`, `<`, `<=`, `>` and `>=` follow
+// IEEE 754, so a NaN is equal to nothing, itself included, and `0.0 ==
+// -0.0`. There is no implicit conversion between `Int` and `Float`, and no
+// `%`.
+impl Float {
+    // The square root, correctly rounded. The square root of `-0.0` is
+    // `-0.0`, and of a negative number the canonical NaN.
+    pub fn sqrt(self) -> Float
+    // The 64 bits of the value as a `U64`. A NaN gives the canonical
+    // pattern.
+    pub fn to_bits(self) -> U64
+    // The `Float` with these 64 bits. Any NaN pattern gives the canonical
+    // NaN.
+    pub fn from_bits(bits: U64) -> Float
+    // The value truncated toward zero, as an `Int`. NaN, an infinity, and
+    // a value that does not fit `Int` panic (`P0046`).
+    pub fn to_int(self) -> Int
+    // The text with `digits` digits after the point, from 0 to 340: the
+    // exact value rounded to that many, a tie going to the even digit. It
+    // keeps the sign, so a small negative number is `-0.00`. NaN is `NaN`
+    // and an infinity is `inf` or `-inf`. Any other count panics (`P0050`).
+    pub fn fmt(self, digits: Int) -> String
+    // -1, 0 or 1: where `self` stands in the total order, which is
+    // `-inf`, the negative numbers, `-0.0`, `0.0`, the positive numbers,
+    // `inf`, `NaN`. Unlike `<`, it orders every pair, so it sorts. It is
+    // 0 only for two values with the same bits.
+    pub fn total_cmp(self, other: Float) -> Int
+    // Whether the two differ by at most `relative` times the larger
+    // magnitude, or by at most `absolute`, whichever allows more. Equal
+    // values (`inf` and `inf` too) are close; any other pair with a NaN
+    // or an infinity is not. A tolerance that is NaN allows nothing.
+    pub fn approx_eq(self, other: Float, relative: Float, absolute: Float) -> Bool
+}
+
+// The text of a `Float` (also what `"{x}"` and `dbg` print) is the
+// shortest digits that parse back to the same value, in plain notation
+// when the decimal exponent is from -5 to 15 and with `e` otherwise: `1.5`,
+// `100.0`, `0.00001`, `1e16`, `1.5e-7`, `5e-324`. A whole number in plain
+// notation ends in `.0`. The zeros are `0.0` and `-0.0`, and the rest are
+// `NaN`, `inf` and `-inf`.
+impl Display for Float {
+    fn to_string(self) -> String
+}
+
 // ---- Fixed-width integers -----------------------------------------------
 
 // `U8`, `U32` and `U64` have the bitwise and shift operators
@@ -1011,6 +1308,12 @@ impl Int {
     pub fn to_u32(self) -> U32
     // The same value as a `U64`; it panics (`P0001`) when it does not fit.
     pub fn to_u64(self) -> U64
+    // The same value as a `Float`. It refuses what would round: a value
+    // above 2^53 or below -2^53 panics (`P0049`). Name the rounding with
+    // `to_float_rounded` to convert those.
+    pub fn to_float(self) -> Float
+    // The nearest `Float`, a tie going to the even significand.
+    pub fn to_float_rounded(self) -> Float
 }
 
 impl U8 {
@@ -1137,6 +1440,9 @@ pub fn map_entry_limit()
 // For `std.map` only (ADR 0028): a map whose probes pass the limit under
 // every hash of its list panics with `P0045`.
 pub fn map_probe_limit()
+// For `std.deque` only (ADR 0032): a deque that would pass its item
+// limit panics with `P0051`.
+pub fn deque_item_limit()
 
 // ---- Core traits -------------------------------------------------------
 
@@ -1156,6 +1462,7 @@ impl Eq for U8 { fn eq(self, other: U8) -> Bool }
 impl Eq for U16 { fn eq(self, other: U16) -> Bool }
 impl Eq for U32 { fn eq(self, other: U32) -> Bool }
 impl Eq for U64 { fn eq(self, other: U64) -> Bool }
+impl Eq for Float { fn eq(self, other: Float) -> Bool }
 impl Eq for Bool { fn eq(self, other: Bool) -> Bool }
 impl Eq for String { fn eq(self, other: String) -> Bool }
 impl Eq for Path { fn eq(self, other: Path) -> Bool }
@@ -1164,6 +1471,50 @@ impl<T: Eq> Eq for Option<T> { fn eq(self, other: Option<T>) -> Bool }
 impl<T: Eq, E: Eq> Eq for Result<T, E> { fn eq(self, other: Result<T, E>) -> Bool }
 impl<T: Eq> Eq for List<T> { fn eq(self, other: List<T>) -> Bool }
 impl Eq for Bytes { fn eq(self, other: Bytes) -> Bool }
+
+// The result of comparing two values: `Ordering.Less`, `Ordering.Equal` or
+// `Ordering.Greater`, matched in call style like any variant.
+pub enum Ordering {
+    Less,
+    Equal,
+    Greater,
+}
+
+// A total order (ADR 0034): `<`, `<=`, `>` and `>=` work on the integer
+// types, `Bool`, `String`, and an `Option` or `List` of an `Ord` type, as
+// `cmp` and a test of its result. On a type of your own with `impl Ord`,
+// call `cmp`. The integer types, `Bool` (`false`
+// before `true`) and `String` are `Ord`; a type of your own is `Ord` when it
+// writes `impl Ord for`. `Float` is not (a `NaN` is unordered: use
+// `total_cmp`), and neither is a `Secret` (an ordering that stops at the
+// first difference leaks through timing: use `constant_time_eq`).
+pub trait Ord {
+    // How `self` orders against `other`. The result is trusted.
+    //
+    //     [1, 2].cmp([1, 3])  // Ordering.Less
+    fn cmp(self, other: Self) -> Ordering
+}
+
+impl Ord for Int { fn cmp(self, other: Int) -> Ordering }
+impl Ord for I8 { fn cmp(self, other: I8) -> Ordering }
+impl Ord for I16 { fn cmp(self, other: I16) -> Ordering }
+impl Ord for I32 { fn cmp(self, other: I32) -> Ordering }
+impl Ord for I64 { fn cmp(self, other: I64) -> Ordering }
+impl Ord for U8 { fn cmp(self, other: U8) -> Ordering }
+impl Ord for U16 { fn cmp(self, other: U16) -> Ordering }
+impl Ord for U32 { fn cmp(self, other: U32) -> Ordering }
+impl Ord for U64 { fn cmp(self, other: U64) -> Ordering }
+// `false` is before `true`.
+impl Ord for Bool { fn cmp(self, other: Bool) -> Ordering }
+// By Unicode code point, which is the order of the UTF-8 bytes: the same on
+// every platform and backend, with no locale, case folding or normalization.
+// `""` is before every other text, and a prefix before a longer text.
+impl Ord for String { fn cmp(self, other: String) -> Ordering }
+// `None` is before every `Some`; two `Some`s order by their items.
+impl<T: Ord> Ord for Option<T> { fn cmp(self, other: Option<T>) -> Ordering }
+// Lexicographic: the first items that differ decide, and a prefix is before a
+// longer list, so `[]` is before every other list.
+impl<T: Ord> Ord for List<T> { fn cmp(self, other: List<T>) -> Ordering }
 
 // A value that can be hashed.
 pub trait Hash {

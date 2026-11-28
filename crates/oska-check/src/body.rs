@@ -337,9 +337,9 @@ struct Callable {
     /// qualified call of a method with one `impl` per type argument, as
     /// `Secret.rotl(k, 3)`, checks its receiver to choose the `impl`.
     checked_first: Option<Ty>,
-    /// A method of the prelude's `Map`: its `Eq` and `Hash` bounds on the key
-    /// type are `E0266`.
-    map_key: bool,
+    /// A method of the prelude's `Map` (`"Map"`) or `Set` (`"Set"`): its `Eq`
+    /// and `Hash` bounds on the key or item type are `E0266`.
+    map_key: Option<&'static str>,
 }
 
 /// What `base.name` names when `base` is not a value.
@@ -394,6 +394,10 @@ pub struct Body<'c, 'd, 'a> {
     /// types are solved, in [`Body::finish`].
     typed: Vec<(Span, Ty)>,
     typed_args: Vec<(Span, Vec<Ty>)>,
+    /// The `Secret.new` calls whose `let` writes `Secret<Float>`: the
+    /// resolver already reported that type (`E0357`), so the call is not
+    /// reported again.
+    secret_float_written: Vec<Span>,
     /// Closures that captured nothing capability-bearing, but captured a
     /// value whose type was not yet solved. [`Body::finish`] makes each a
     /// `cap fn` if a capture turned out capability-bearing.
@@ -423,6 +427,8 @@ enum Deferred {
     Int,
     /// `==` or `!=`: whether the operands are of a built-in type.
     Equality,
+    /// `<`, `<=`, `>` or `>=` on an `Option` or `List`: its `Ord.cmp`.
+    Order,
     /// An interpolation hole: the `Display` implementation of its type.
     Display,
     /// `Secret.new`: the secret it makes, which must be one of the types
@@ -483,6 +489,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             deferred: Vec::new(),
             typed: Vec::new(),
             typed_args: Vec::new(),
+            secret_float_written: Vec::new(),
             open_closures: Vec::new(),
             uses: purity::Uses::default(),
             deriving: std::cell::RefCell::default(),
@@ -572,12 +579,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                             .map(Resolution::EqualityVia)
                     }
                 }
+                // The checker has required `Ord` of the operands.
+                Deferred::Order => self
+                    .trait_callee(&ty, ty::ORD, "cmp")
+                    .map(Resolution::OrderVia),
                 // The checker has required `Display` of the hole.
                 Deferred::Display => self
                     .trait_callee(&ty, ty::DISPLAY, "to_string")
                     .map(Resolution::Display),
                 Deferred::SecretNew => {
-                    self.secret_made(&ty, span);
+                    if !self.secret_float_written.contains(&span) {
+                        self.secret_made(&ty, span);
+                    }
                     None
                 }
             };
@@ -612,11 +625,11 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             .items
             .traits
             .get(trait_name)
-            .map_or(true, |t| !t.generics.is_empty());
+            .is_none_or(|t| !t.generics.is_empty());
         if generic {
             return None;
         }
-        let in_prelude = |name: &str| self.decls().get(name).map_or(true, |d| d.in_prelude);
+        let in_prelude = |name: &str| self.decls().get(name).is_none_or(|d| d.in_prelude);
         match ty {
             Ty::Param(_) => Some(Callee::Trait {
                 trait_name: trait_name.to_string(),
@@ -824,8 +837,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
 
     /// Report that `actual` cannot flow into `expected`: `E0270` when only
     /// the `cap` rule stops it, `E0300` when only the trust rule does,
-    /// `E0341` for text where a sink literal is required, `E0220`
-    /// otherwise.
+    /// `E0341` for text where a sink literal is required, `E0237`
+    /// for an integer where a `Float` is required, `E0220` otherwise.
     pub(super) fn mismatch(&mut self, mismatch: Mismatch, actual: &Ty, expected: &Ty, span: Span) {
         let expected = self.infer.resolve(expected);
         let actual = self.infer.resolve(actual);
@@ -881,6 +894,16 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                     span,
                 )
             }
+            Mismatch::Types if expected.is_float() && actual.is_integer() => self.error(
+                codes::IMPLICIT_INT_TO_FLOAT,
+                format!(
+                    "expected `Float`, found `{actual}`: there is no implicit conversion from \
+                     an integer to a `Float`, which would round a large value silently; write \
+                     the literal with a decimal point, as `2.0`, or convert a value with \
+                     `.to_float()`, or `.to_float_rounded()` above 2^53"
+                ),
+                span,
+            ),
             Mismatch::Types => self.error(
                 codes::MISMATCH,
                 format!("expected `{expected}`, found `{actual}`"),
@@ -908,25 +931,11 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 self.defer(expr.span, &ty, Deferred::Int);
                 ty
             }
-            ExprKind::Str(parts) => {
-                // The string is untrusted when any text in a hole is.
-                let trust = self.infer.fresh_trust();
-                for part in parts {
-                    if let StrPart::Hole { path, span } = part {
-                        let ty = self.hole(path);
-                        self.interpolated_hole(&ty, *span);
-                        let display = purity::Reaches::Dispatch {
-                            what: "interpolation",
-                            method: "`Display.to_string`",
-                        };
-                        self.contract_dispatch(*span, display, vec![ty.clone()]);
-                        self.defer(*span, &ty, Deferred::Display);
-                        self.infer
-                            .join_into(&ty, trust, &self.items.untrusted_holders);
-                    }
-                }
-                Ty::string().with_trust(trust)
+            ExprKind::Float(text) => {
+                self.float_literal_check(text, false, expr.span);
+                Ty::float()
             }
+            ExprKind::Str(parts) => self.string_expr(parts),
             ExprKind::SinkStr { tag, .. } => self.sink_literal(tag, expr.span),
             ExprKind::Bool(_) => Ty::bool(),
             ExprKind::Unit => Ty::Unit,
@@ -937,129 +946,174 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             ExprKind::Unary { op, operand } => self.unary(expr, *op, operand, expected),
             ExprKind::Binary { op, lhs, rhs } => self.binary(expr, *op, lhs, rhs, expected),
             ExprKind::Try(operand) => self.try_expr(expr, operand),
-            ExprKind::Range { start, end } => {
-                let ty = self.infer(start);
-                if self.is_secret(&ty) {
-                    self.secret_branch("a range bound", start.span, None);
-                    self.infer(end);
-                    return Ty::Error;
-                }
-                let end_ty = self.expr(end, Some(&ty));
-                if self.is_secret(&end_ty) {
-                    self.secret_branch("a range bound", end.span, None);
-                    return Ty::Error;
-                }
-                let ty = self.expect(&end_ty, &ty, end.span);
-                let ty = self.infer.shallow(&ty);
-                if !ty.is_error() && !ty.is_integer() {
-                    self.error(
-                        codes::BAD_OPERAND,
-                        format!("`..` needs integer bounds, found `{ty}`"),
-                        expr.span,
-                    );
-                    return Ty::Error;
-                }
-                Ty::range(ty)
-            }
-            ExprKind::List(elements) => {
-                let expected = expected.map(|e| self.infer.shallow(e));
-                let element = match expected.as_ref().and_then(|e| e.args_of(ty::LIST, 1)) {
-                    Some([element]) => element.clone(),
-                    _ => self.infer.fresh(),
-                };
-                for e in elements {
-                    self.check(e, &element);
-                }
-                Ty::list(element)
-            }
+            ExprKind::Range { start, end } => self.range_expr(expr, start, end),
+            ExprKind::List(elements) => self.list_expr(elements, expected),
             ExprKind::Closure { params, body } => self.closure(params, body, expected, expr.span),
             ExprKind::If {
                 cond,
                 then_block,
                 else_branch,
-            } => {
-                self.condition(cond, "an `if` condition");
-                let Some(else_branch) = else_branch else {
-                    // Without `else` the value is `()`, and the block's own
-                    // value is discarded.
-                    self.block(then_block, None, false);
-                    return Ty::Unit;
-                };
-                let then = self.block(then_block, expected, true);
-                match expected {
-                    Some(expected) => self.check(else_branch, expected),
-                    None if self.infer.shallow(&then) == Ty::Never => self.infer(else_branch),
-                    None => {
-                        let joined = self.join(&then);
-                        self.check(else_branch, &joined);
-                        joined
-                    }
-                }
-            }
+            } => self.if_expr(cond, then_block, else_branch, expected),
             ExprKind::Block(block) => self.block(block, expected, true),
-            ExprKind::Scope { handle, body } => {
-                // The handle is the prelude's `Scope`; its `spawn` and the
-                // task's `join` are ordinary prelude methods.
-                //
-                // A `var` from outside the block that cannot hold a handle
-                // yet must not be able to after it: the block would have
-                // stored its handle, or a closure capturing it, there.
-                // This is conservative: it also rejects storing a closure
-                // that captures an enclosing block's handle.
-                let outer_vars: Vec<usize> = (0..self.locals.len())
-                    .filter(|&i| {
-                        let local = &self.locals[i];
-                        matches!(local.binding, Binding::Var)
-                            && !self.infer.resolve(&local.ty).holds_scope()
-                    })
-                    .collect();
-                self.scope_blocks.push(ScopeBlock {
-                    handle: self.locals.len(),
-                    kept: Vec::new(),
-                });
-                self.locals.push(Local {
-                    name: handle.name.clone(),
-                    ty: Ty::named(ty::SCOPE),
-                    binding: Binding::Pattern,
-                    field: None,
-                });
-                let ty = self.block(body, expected, true);
-                self.locals.pop();
-                let block = self.scope_blocks.pop().expect("the block's own frame");
-                // A `var` that already held a handle, of an enclosing
-                // block, is caught by what was written to it: a value
-                // mentioning one of this block's locals that holds one.
-                let kept = outer_vars
-                    .into_iter()
-                    .map(|i| &self.locals[i])
-                    .find(|local| self.infer.resolve(&local.ty).holds_scope())
-                    .map(|local| local.name.clone())
-                    .or_else(|| {
-                        block
-                            .kept
-                            .into_iter()
-                            .find(|(_, ty)| self.infer.resolve(ty).holds_scope())
-                            .map(|(name, _)| name)
-                    });
-                if let Some(name) = kept {
-                    self.out.diagnostics.push(decl_rules::scope_escapes(
-                        expr.span,
-                        &format!("be kept in `{name}`, which outlives the block"),
-                    ));
-                }
-                if self.infer.resolve(&ty).holds_scope() {
-                    self.out.diagnostics.push(decl_rules::scope_escapes(
-                        expr.span,
-                        "be the value of its `scope` block",
-                    ));
-                    return Ty::Error;
-                }
-                ty
-            }
+            ExprKind::Scope { handle, body } => self.scope_expr(expr, handle, body, expected),
             ExprKind::Match { scrutinee, arms } => {
                 self.match_expr(expr.span, scrutinee, arms, expected)
             }
         }
+    }
+
+    /// A string literal: its trust is the join of the trust of the text in its holes.
+    fn string_expr(&mut self, parts: &[StrPart]) -> Ty {
+        // The string is untrusted when any text in a hole is.
+        let trust = self.infer.fresh_trust();
+        for part in parts {
+            if let StrPart::Hole { path, span } = part {
+                let ty = self.hole(path);
+                self.interpolated_hole(&ty, *span);
+                let display = purity::Reaches::Dispatch {
+                    what: "interpolation",
+                    method: "`Display.to_string`",
+                };
+                self.contract_dispatch(*span, display, vec![ty.clone()]);
+                self.defer(*span, &ty, Deferred::Display);
+                self.infer
+                    .join_into(&ty, trust, &self.items.untrusted_holders);
+            }
+        }
+        Ty::string().with_trust(trust)
+    }
+
+    /// A range `start..end`: integer bounds of one type.
+    fn range_expr(&mut self, expr: &Expr, start: &Expr, end: &Expr) -> Ty {
+        let ty = self.infer(start);
+        if self.is_secret(&ty) {
+            self.secret_branch("a range bound", start.span, None);
+            self.infer(end);
+            return Ty::Error;
+        }
+        let end_ty = self.expr(end, Some(&ty));
+        if self.is_secret(&end_ty) {
+            self.secret_branch("a range bound", end.span, None);
+            return Ty::Error;
+        }
+        let ty = self.expect(&end_ty, &ty, end.span);
+        let ty = self.infer.shallow(&ty);
+        if !ty.is_error() && !ty.is_integer() {
+            self.error(
+                codes::BAD_OPERAND,
+                format!("`..` needs integer bounds, found `{ty}`"),
+                expr.span,
+            );
+            return Ty::Error;
+        }
+        Ty::range(ty)
+    }
+
+    /// A list literal: its elements share one type.
+    fn list_expr(&mut self, elements: &[Expr], expected: Option<&Ty>) -> Ty {
+        let expected = expected.map(|e| self.infer.shallow(e));
+        let element = match expected.as_ref().and_then(|e| e.args_of(ty::LIST, 1)) {
+            Some([element]) => element.clone(),
+            _ => self.infer.fresh(),
+        };
+        for e in elements {
+            self.check(e, &element);
+        }
+        Ty::list(element)
+    }
+
+    /// An `if`, with or without `else`.
+    fn if_expr(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_branch: &Option<Box<Expr>>,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        self.condition(cond, "an `if` condition");
+        let Some(else_branch) = else_branch else {
+            // Without `else` the value is `()`, and the block's own
+            // value is discarded.
+            self.block(then_block, None, false);
+            return Ty::Unit;
+        };
+        let then = self.block(then_block, expected, true);
+        match expected {
+            Some(expected) => self.check(else_branch, expected),
+            None if self.infer.shallow(&then) == Ty::Never => self.infer(else_branch),
+            None => {
+                let joined = self.join(&then);
+                self.check(else_branch, &joined);
+                joined
+            }
+        }
+    }
+
+    /// A `scope` block: its handle must not outlive it.
+    fn scope_expr(
+        &mut self,
+        expr: &Expr,
+        handle: &Ident,
+        body: &Block,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        // The handle is the prelude's `Scope`; its `spawn` and the
+        // task's `join` are ordinary prelude methods.
+        //
+        // A `var` from outside the block that cannot hold a handle
+        // yet must not be able to after it: the block would have
+        // stored its handle, or a closure capturing it, there.
+        // This is conservative: it also rejects storing a closure
+        // that captures an enclosing block's handle.
+        let outer_vars: Vec<usize> = (0..self.locals.len())
+            .filter(|&i| {
+                let local = &self.locals[i];
+                matches!(local.binding, Binding::Var)
+                    && !self.infer.resolve(&local.ty).holds_scope()
+            })
+            .collect();
+        self.scope_blocks.push(ScopeBlock {
+            handle: self.locals.len(),
+            kept: Vec::new(),
+        });
+        self.locals.push(Local {
+            name: handle.name.clone(),
+            ty: Ty::named(ty::SCOPE),
+            binding: Binding::Pattern,
+            field: None,
+        });
+        let ty = self.block(body, expected, true);
+        self.locals.pop();
+        let block = self.scope_blocks.pop().expect("the block's own frame");
+        // A `var` that already held a handle, of an enclosing
+        // block, is caught by what was written to it: a value
+        // mentioning one of this block's locals that holds one.
+        let kept = outer_vars
+            .into_iter()
+            .map(|i| &self.locals[i])
+            .find(|local| self.infer.resolve(&local.ty).holds_scope())
+            .map(|local| local.name.clone())
+            .or_else(|| {
+                block
+                    .kept
+                    .into_iter()
+                    .find(|(_, ty)| self.infer.resolve(ty).holds_scope())
+                    .map(|(name, _)| name)
+            });
+        if let Some(name) = kept {
+            self.out.diagnostics.push(decl_rules::scope_escapes(
+                expr.span,
+                &format!("be kept in `{name}`, which outlives the block"),
+            ));
+        }
+        if self.infer.resolve(&ty).holds_scope() {
+            self.out.diagnostics.push(decl_rules::scope_escapes(
+                expr.span,
+                "be the value of its `scope` block",
+            ));
+            return Ty::Error;
+        }
+        ty
     }
 
     /// A fresh variable that `ty` flows into, as the type of an `if` or
@@ -1095,6 +1149,19 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             self.error(
                 codes::LITERAL_OUT_OF_RANGE,
                 format!("this literal does not fit in `{ty}`, which ranges from {min} to {max}"),
+                span,
+            );
+        }
+    }
+
+    /// Report a float literal that rounds to infinity: it does not fit
+    /// `Float`. A literal too small for a subnormal rounds to zero, and
+    /// that is no error.
+    fn float_literal_check(&mut self, text: &str, negative: bool, span: Span) {
+        if !parse_float_literal(text, negative).is_some_and(f64::is_finite) {
+            self.error(
+                codes::LITERAL_OUT_OF_RANGE,
+                "this literal does not fit in `Float`, whose largest value is about 1.7976931348623157e308",
                 span,
             );
         }
@@ -1484,6 +1551,11 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 ty
             }
             UnaryOp::Neg => {
+                if let ExprKind::Float(text) = &operand.kind {
+                    self.float_literal_check(text, true, operand.span);
+                    self.typed(operand.span, &Ty::float());
+                    return Ty::float();
+                }
                 if let ExprKind::Int(text) = &operand.kind {
                     let ty = self.literal_type(expected);
                     if ty.is_signed_integer() {
@@ -1494,7 +1566,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 }
                 let ty = self.expr(operand, expected);
                 let ty = self.infer.resolve(&ty);
-                if ty.is_error() || ty.is_signed_integer() {
+                if ty.is_error() || ty.is_signed_integer() || ty.is_float() {
                     self.defer(expr.span, &ty, Deferred::Int);
                     return ty;
                 }
@@ -1526,7 +1598,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                         &[],
                         expr.span,
                         &format!("`{}`", op.text()),
-                        false,
+                        None,
                     );
                     self.defer(expr.span, &ty, Deferred::Equality);
                     let what = if op == BinaryOp::Eq { "`==`" } else { "`!=`" };
@@ -1539,11 +1611,34 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 Ty::bool()
             }
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                self.numeric_operands(expr, op, lhs, rhs, None);
+                let ty = self.numeric_operands(expr, op, lhs, rhs, None);
+                let ty = self.infer.resolve(&ty);
+                // An `Option` or `List` orders through its `cmp` (ADR 0034).
+                if matches!(ty.head(), Some(ty::OPTION | ty::LIST)) {
+                    self.defer(expr.span, &ty, Deferred::Order);
+                    let what = purity::Reaches::Dispatch {
+                        what: match op {
+                            BinaryOp::Lt => "`<`",
+                            BinaryOp::Le => "`<=`",
+                            BinaryOp::Gt => "`>`",
+                            _ => "`>=`",
+                        },
+                        method: "`Ord.cmp`",
+                    };
+                    self.contract_dispatch(expr.span, what, vec![ty]);
+                }
                 Ty::bool()
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
                 let ty = self.numeric_operands(expr, op, lhs, rhs, expected);
+                if op == BinaryOp::Rem && self.infer.resolve(&ty).is_float() {
+                    self.error(
+                        codes::BAD_OPERAND,
+                        "`%` is not defined for `Float`",
+                        expr.span,
+                    );
+                    return Ty::Error;
+                }
                 if !self.is_secret(&ty) {
                     self.defer(expr.span, &ty, Deferred::Int);
                 }
@@ -1626,7 +1721,25 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// Report `op` on a non-number. Returns whether `ty` is acceptable.
     fn require_number(&mut self, op: BinaryOp, ty: &Ty, span: Span) -> bool {
         let ty = self.infer.resolve(ty);
-        if ty.is_error() || ty == Ty::Never || ty.is_integer() {
+        if ty.is_error() || ty == Ty::Never || ty.is_integer() || ty.is_float() {
+            return true;
+        }
+        // `Bool` and text are `Ord` (ADR 0034): they order, though they
+        // do no arithmetic.
+        let orders = matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ) && matches!(ty.head(), Some(ty::BOOL | ty::STRING));
+        if orders {
+            return true;
+        }
+        // An `Option` or `List` of an `Ord` type orders by `cmp`.
+        if matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ) && matches!(ty.head(), Some(ty::OPTION | ty::LIST))
+        {
+            self.require_trait(&ty, ty::ORD, &[], span, &format!("`{}`", op.text()), None);
             return true;
         }
         if let Ty::Var(_) = ty {
@@ -1639,6 +1752,11 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         }
         let hint = if op == BinaryOp::Add && ty == Ty::string() {
             "; build strings with interpolation, as in \"{a}{b}\""
+        } else if matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ) {
+            "; `<`, `<=`, `>` and `>=` are defined for the integers, `Float`, `Bool`, `String`, and an `Option` or `List` of an `Ord` type; call `cmp` on any other `Ord` type"
         } else {
             ""
         };
@@ -1806,8 +1924,9 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// `trait_name<args>`, which `what` needs. On a generic parameter of
     /// this function, the fix adds the bound.
     ///
-    /// `map_key` marks the key type of a `Map` method: a concrete type that
-    /// fails there is `E0266`, which says what a key needs.
+    /// `map_key` names the collection (`Map` or `Set`) whose method this
+    /// is, for its key or item type: a concrete type that fails there is
+    /// `E0266`, which says what a key needs.
     fn require_trait(
         &mut self,
         ty: &Ty,
@@ -1815,7 +1934,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         args: &[Ty],
         span: Span,
         what: &str,
-        map_key: bool,
+        map_key: Option<&str>,
     ) {
         let bound = Bound {
             param: String::new(),
@@ -1828,11 +1947,23 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         }
         let ty = self.infer.resolve(ty);
         let bound = Ty::generic(trait_name, args.to_vec()).to_string();
-        let message =
+        let mut message =
             format!("{what} needs `{ty}: {bound}`, but `{ty}` does not implement `{bound}`");
-        if map_key && !ty.has_param() {
+        if trait_name == ty::ORD && ty.is_float() {
+            message.push_str(
+                ": a `Float` has no total order, because `NaN` is unordered; \
+                 `total_cmp` orders floats",
+            );
+        }
+        if let (Some(collection), false) = (map_key, ty.has_param()) {
+            let (article, role, fields) = if collection == "Set" {
+                ("an", "item", "item types")
+            } else {
+                ("a", "key", "keys")
+            };
+            let article_up = if article == "an" { "An" } else { "A" };
             let message = format!(
-                "`{ty}` cannot be a `Map` key: it does not implement `{bound}`. A key type needs `Eq` and `Hash`: an integer, `Bool`, `String`, `Bytes`, `Path`, an `Option` or `List` of a key type, or a struct or enum with `impl Eq` whose fields are all keys"
+                "`{ty}` cannot be a `{collection}` {role}: it does not implement `{bound}`. {article_up} {role} type needs `Eq` and `Hash`: an integer, `Bool`, `String`, `Bytes`, `Path`, an `Option` or `List` of {article} {role} type, or a struct or enum with `impl Eq` whose fields are all {fields}"
             );
             self.error(codes::NOT_A_MAP_KEY, message, span);
             return;
@@ -1870,37 +2001,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         span: Span,
     ) -> Ty {
         let expected_fn = expected.cloned();
-        let expected = match expected.map(|e| self.infer.resolve(e)) {
-            Some(Ty::Fn {
-                params: expected_params,
-                ret,
-                ..
-            }) if expected_params.len() == params.len() => Some((expected_params, *ret)),
-            _ => None,
-        };
-        let mut param_tys = Vec::new();
-        for (i, param) in params.iter().enumerate() {
-            let hint = expected.as_ref().map(|(ps, _)| ps[i].clone());
-            let ty = match (&param.ty, hint) {
-                (Some(written), hint) => {
-                    self.check_written(written);
-                    let ty = self.lower.ty(written);
-                    match hint {
-                        // The caller passes a value of the expected
-                        // parameter type into the written one.
-                        Some(hint) => self.expect(&hint, &ty, written.span),
-                        None => ty,
-                    }
-                }
-                (None, Some(hint)) => hint,
-                (None, None) => self.infer.fresh(),
-            };
-            param_tys.push(ty);
-        }
-        let ret = match &expected {
-            Some((_, ret)) => ret.clone(),
-            None => self.infer.fresh(),
-        };
+        let (param_tys, ret) = self.closure_signature(params, expected);
         let height = self.locals.len();
         self.closures.push(ClosureFrame {
             height,
@@ -1938,27 +2039,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             .iter()
             .find(|(_, ty)| self.bearing(ty))
             .map(|(name, _)| name.clone());
-        let cap = match captured {
-            Some(_) => Cap::Bearing,
-            // A capture whose type is not solved yet may still turn out
-            // capability-bearing, and one that holds a type parameter may
-            // be instantiated with something capability-bearing: decided
-            // once the body is checked.
-            None if frame
-                .captures
-                .iter()
-                .any(|(_, ty)| self.capture_is_open(ty)) =>
-            {
-                let cap = self.infer.fresh_cap();
-                self.open_closures.push(OpenClosure {
-                    cap,
-                    span,
-                    captures: frame.captures.clone(),
-                });
-                cap
-            }
-            None => Cap::Plain,
-        };
+        let cap = self.closure_cap(&frame, captured.is_some(), span);
         if !frame.captures.is_empty() {
             let unsolved = frame
                 .captures
@@ -1998,6 +2079,74 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 Ty::Error
             }
             _ => ty,
+        }
+    }
+
+    /// A closure's parameter types and result type: from its annotations,
+    /// else from the expected function type, else fresh.
+    fn closure_signature(
+        &mut self,
+        params: &[ClosureParam],
+        expected: Option<&Ty>,
+    ) -> (Vec<Ty>, Ty) {
+        let expected = match expected.map(|e| self.infer.resolve(e)) {
+            Some(Ty::Fn {
+                params: expected_params,
+                ret,
+                ..
+            }) if expected_params.len() == params.len() => Some((expected_params, *ret)),
+            _ => None,
+        };
+        let mut param_tys = Vec::new();
+        for (i, param) in params.iter().enumerate() {
+            let hint = expected.as_ref().map(|(ps, _)| ps[i].clone());
+            let ty = match (&param.ty, hint) {
+                (Some(written), hint) => {
+                    self.check_written(written);
+                    let ty = self.lower.ty(written);
+                    match hint {
+                        // The caller passes a value of the expected
+                        // parameter type into the written one.
+                        Some(hint) => self.expect(&hint, &ty, written.span),
+                        None => ty,
+                    }
+                }
+                (None, Some(hint)) => hint,
+                (None, None) => self.infer.fresh(),
+            };
+            param_tys.push(ty);
+        }
+        let ret = match &expected {
+            Some((_, ret)) => ret.clone(),
+            None => self.infer.fresh(),
+        };
+        (param_tys, ret)
+    }
+
+    /// A closure's capability: bearing when it captured something
+    /// capability-bearing, open when a capture's type is not settled yet.
+    fn closure_cap(&mut self, frame: &ClosureFrame, captured: bool, span: Span) -> Cap {
+        match captured {
+            true => Cap::Bearing,
+            // A capture whose type is not solved yet may still turn out
+            // capability-bearing, and one that holds a type parameter may
+            // be instantiated with something capability-bearing: decided
+            // once the body is checked.
+            false
+                if frame
+                    .captures
+                    .iter()
+                    .any(|(_, ty)| self.capture_is_open(ty)) =>
+            {
+                let cap = self.infer.fresh_cap();
+                self.open_closures.push(OpenClosure {
+                    cap,
+                    span,
+                    captures: frame.captures.clone(),
+                });
+                cap
+            }
+            false => Cap::Plain,
         }
     }
 
@@ -2107,39 +2256,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 ty,
                 value,
             } => {
-                self.require_lowercase(name);
-                // `let _ = value.field` only discards the field.
-                self.discarded_field = match &value.kind {
-                    ExprKind::Field { name: field, .. } if name.name == "_" => Some(field.span),
-                    _ => None,
-                };
-                let ty = match ty {
-                    Some(written) => {
-                        self.check_written(written);
-                        let ty = self.lower.ty(written);
-                        self.check(value, &ty);
-                        ty
-                    }
-                    None => {
-                        let ty = self.infer(value);
-                        if name.name != "_" {
-                            self.inferred_lets.push((name.clone(), ty.clone()));
-                        }
-                        ty
-                    }
-                };
-                self.discarded_field = None;
-                let binding = if *mutable {
-                    Binding::Var
-                } else {
-                    let keyword = Span {
-                        start: stmt.span.start,
-                        end: stmt.span.start + "let".len(),
-                    };
-                    Binding::Let(keyword)
-                };
-                self.typed(name.span, &ty);
-                self.bind(&name.name, ty, binding);
+                self.let_stmt(stmt.span, *mutable, name, ty.as_ref(), value);
             }
             StmtKind::Assign { target, value } => {
                 let ty = self.infer(target);
@@ -2181,44 +2298,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 iter,
                 body,
             } => {
-                let ty = self.infer(iter);
-                let element = match self.infer.resolve(&ty) {
-                    Ty::Named(name, args, _) if name == ty::LIST && args.len() == 1 => {
-                        args[0].clone()
-                    }
-                    // Only integers can be counted through: a `Range` of
-                    // anything else is a pair of bounds, not a sequence.
-                    Ty::Named(name, args, _) if name == ty::RANGE && args.len() == 1 => {
-                        let item = self.infer.resolve(&args[0]);
-                        if !(item.is_integer()
-                            || matches!(item, Ty::Error | Ty::Never | Ty::Var(_)))
-                        {
-                            self.error(
-                                codes::NOT_ITERABLE,
-                                format!(
-                                    "cannot iterate over `Range<{item}>`; a range is iterable only over an integer type"
-                                ),
-                                iter.span,
-                            );
-                        }
-                        args[0].clone()
-                    }
-                    Ty::Error => Ty::Error,
-                    other => {
-                        self.error(
-                            codes::NOT_ITERABLE,
-                            format!("cannot iterate over `{other}`; expected a `List` or a range"),
-                            iter.span,
-                        );
-                        Ty::Error
-                    }
-                };
-                self.require_lowercase(binding);
-                let height = self.locals.len();
-                self.typed(binding.span, &element);
-                self.bind(&binding.name, element, Binding::Loop);
-                self.loop_body(body);
-                self.locals.truncate(height);
+                self.for_stmt(binding, iter, body);
             }
             StmtKind::While { cond, body } => {
                 self.condition(cond, "a `while` condition");
@@ -2226,6 +2306,93 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             }
             StmtKind::Expr(expr) => self.expr_stmt(expr),
         }
+    }
+
+    /// `let` or `var`: check the value against the written type, else infer
+    /// it, and bind the name.
+    fn let_stmt(
+        &mut self,
+        span: Span,
+        mutable: bool,
+        name: &Ident,
+        ty: Option<&Type>,
+        value: &Expr,
+    ) {
+        self.require_lowercase(name);
+        // `let _ = value.field` only discards the field.
+        self.discarded_field = match &value.kind {
+            ExprKind::Field { name: field, .. } if name.name == "_" => Some(field.span),
+            _ => None,
+        };
+        let ty = match ty {
+            Some(written) => {
+                self.check_written(written);
+                let ty = self.lower.ty(written);
+                if self.secret_inner(&ty).is_some_and(|inner| inner.is_float()) {
+                    self.secret_float_written.push(value.span);
+                }
+                self.check(value, &ty);
+                ty
+            }
+            None => {
+                let ty = self.infer(value);
+                if name.name != "_" {
+                    self.inferred_lets.push((name.clone(), ty.clone()));
+                }
+                ty
+            }
+        };
+        self.discarded_field = None;
+        let binding = if mutable {
+            Binding::Var
+        } else {
+            let keyword = Span {
+                start: span.start,
+                end: span.start + "let".len(),
+            };
+            Binding::Let(keyword)
+        };
+        self.typed(name.span, &ty);
+        self.bind(&name.name, ty, binding);
+    }
+
+    /// `for binding in iter { body }`: the binding takes the element type of
+    /// a list or an integer range.
+    fn for_stmt(&mut self, binding: &Ident, iter: &Expr, body: &Block) {
+        let ty = self.infer(iter);
+        let element = match self.infer.resolve(&ty) {
+            Ty::Named(name, args, _) if name == ty::LIST && args.len() == 1 => args[0].clone(),
+            // Only integers can be counted through: a `Range` of
+            // anything else is a pair of bounds, not a sequence.
+            Ty::Named(name, args, _) if name == ty::RANGE && args.len() == 1 => {
+                let item = self.infer.resolve(&args[0]);
+                if !(item.is_integer() || matches!(item, Ty::Error | Ty::Never | Ty::Var(_))) {
+                    self.error(
+                        codes::NOT_ITERABLE,
+                        format!(
+                            "cannot iterate over `Range<{item}>`; a range is iterable only over an integer type"
+                        ),
+                        iter.span,
+                    );
+                }
+                args[0].clone()
+            }
+            Ty::Error => Ty::Error,
+            other => {
+                self.error(
+                    codes::NOT_ITERABLE,
+                    format!("cannot iterate over `{other}`; expected a `List` or a range"),
+                    iter.span,
+                );
+                Ty::Error
+            }
+        };
+        self.require_lowercase(binding);
+        let height = self.locals.len();
+        self.typed(binding.span, &element);
+        self.bind(&binding.name, element, Binding::Loop);
+        self.loop_body(body);
+        self.locals.truncate(height);
     }
 
     fn loop_body(&mut self, body: &Block) {
@@ -2243,6 +2410,15 @@ fn literal_last<'e>(lhs: &'e Expr, rhs: &'e Expr) -> (&'e Expr, &'e Expr) {
     } else {
         (lhs, rhs)
     }
+}
+
+/// The value of a float literal as written, negated when `negative`,
+/// rounded to nearest, ties to even, as `str::parse` does. `None` for text
+/// that is no number.
+pub fn parse_float_literal(text: &str, negative: bool) -> Option<f64> {
+    let digits: String = text.chars().filter(|&c| c != '_').collect();
+    let value = digits.parse::<f64>().ok()?;
+    Some(if negative { -value } else { value })
 }
 
 fn is_int_literal(expr: &Expr) -> bool {

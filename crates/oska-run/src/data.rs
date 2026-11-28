@@ -40,8 +40,19 @@ pub const INTRINSICS: Table = &[
     ("String.starts_with", Plain(string_starts_with)),
     ("String.to_lowercase", Plain(string_to_lowercase)),
     ("String.trim", Plain(string_trim)),
+    ("String.trim_start", Plain(string_trim_start)),
+    ("String.trim_end", Plain(string_trim_end)),
+    ("String.to_uppercase", Plain(string_to_uppercase)),
+    ("String.find", Plain(string_find)),
+    ("String.split_once", Plain(string_split_once)),
+    ("String.strip_prefix", Plain(string_strip_prefix)),
+    ("String.strip_suffix", Plain(string_strip_suffix)),
+    ("String.is_empty", Plain(string_is_empty)),
     ("List.map", HigherOrder(list_map)),
+    ("List.pop", Mutating(list_pop)),
     ("List.push", Mutating(list_push)),
+    ("List.set", Mutating(list_set)),
+    ("List.truncate", Mutating(list_truncate)),
 ];
 
 /// `List.new()`: an empty list.
@@ -57,6 +68,54 @@ fn list_push(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Pan
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     memory::push(items, args.swap_remove(0), span)?;
+    Ok(Value::Unit)
+}
+
+/// `List.set(var self, index, item)`: the item at `index` replaced by
+/// `item`. An index out of bounds panics with `P0002`, and never grows
+/// the list. A list that is shared is copied first.
+fn list_set(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let Value::List(items) = list else {
+        unreachable!("the checker guarantees a list, found {list:?}");
+    };
+    let index = args[0].as_int();
+    let Some(at) = usize::try_from(index).ok().filter(|&i| i < items.len()) else {
+        return Err(Panic::new(
+            codes::INDEX_OUT_OF_BOUNDS,
+            format!(
+                "index {index} is out of bounds for a list of length {}",
+                items.len()
+            ),
+            span,
+        ));
+    };
+    let item = args.swap_remove(1);
+    memory::unshared(items, span, |items| items[at] = item)?;
+    Ok(Value::Unit)
+}
+
+/// `List.pop(var self)`: the last item removed and given as `Some`, or
+/// `None` for an empty list. It frees no memory by itself.
+fn list_pop(list: &mut Value, _: &mut Args, span: Span) -> Result<Value, Panic> {
+    let Value::List(items) = list else {
+        unreachable!("the checker guarantees a list, found {list:?}");
+    };
+    if items.is_empty() {
+        return Ok(Value::option(None));
+    }
+    Ok(Value::option(memory::unshared(items, span, Vec::pop)?))
+}
+
+/// `List.truncate(var self, n)`: only the first `n` items kept. An `n` at
+/// or above the length changes nothing, and a negative one is 0.
+fn list_truncate(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let Value::List(items) = list else {
+        unreachable!("the checker guarantees a list, found {list:?}");
+    };
+    let keep = usize::try_from(args[0].as_int().max(0)).unwrap_or(usize::MAX);
+    if keep < items.len() {
+        memory::unshared(items, span, |items| items.truncate(keep))?;
+    }
     Ok(Value::Unit)
 }
 
@@ -126,6 +185,76 @@ fn string_parse_int(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value,
 /// `String.trim(self)`: without leading and trailing whitespace.
 fn string_trim(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
     memory::text_within(&args[0], args[0].as_str().trim(), span)
+}
+
+/// `String.trim_start(self)`: without leading whitespace.
+fn string_trim_start(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    memory::text_within(&args[0], args[0].as_str().trim_start(), span)
+}
+
+/// `String.trim_end(self)`: without trailing whitespace.
+fn string_trim_end(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    memory::text_within(&args[0], args[0].as_str().trim_end(), span)
+}
+
+/// `String.to_uppercase(self)`: each character's own Unicode upper-case
+/// mapping when it is one character; a character whose upper case is
+/// several (`ß`) stays as it is, because the native runtime's table holds
+/// the one-character mappings only.
+fn string_to_uppercase(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let upper: String = args[0]
+        .as_str()
+        .chars()
+        .map(|c| {
+            let mut mapped = c.to_uppercase();
+            match (mapped.next(), mapped.next()) {
+                (Some(one), None) => one,
+                _ => c,
+            }
+        })
+        .collect();
+    memory::text(&upper, span)
+}
+
+/// `String.find(self, needle)`: the position, in characters, of the first
+/// occurrence of `needle`; an empty `needle` is at 0.
+fn string_find(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    let text = args[0].as_str();
+    let found = text
+        .find(args[1].as_str())
+        .map(|byte| Value::int(text[..byte].chars().count() as i128));
+    Ok(Value::option(found))
+}
+
+/// `String.split_once(self, separator)`: the text before and after the
+/// first `separator`, as a list of two.
+fn string_split_once(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let Some((before, after)) = args[0].as_str().split_once(args[1].as_str()) else {
+        return Ok(Value::none());
+    };
+    let items = vec![memory::text(before, span)?, memory::text(after, span)?];
+    Ok(Value::some(memory::list(items, span)?))
+}
+
+/// `String.strip_prefix(self, prefix)`.
+fn string_strip_prefix(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    match args[0].as_str().strip_prefix(args[1].as_str()) {
+        Some(rest) => Ok(Value::some(memory::text_within(&args[0], rest, span)?)),
+        None => Ok(Value::none()),
+    }
+}
+
+/// `String.strip_suffix(self, suffix)`.
+fn string_strip_suffix(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    match args[0].as_str().strip_suffix(args[1].as_str()) {
+        Some(rest) => Ok(Value::some(memory::text_within(&args[0], rest, span)?)),
+        None => Ok(Value::none()),
+    }
+}
+
+/// `String.is_empty(self)`.
+fn string_is_empty(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    Ok(Value::Bool(args[0].as_str().is_empty()))
 }
 
 /// `String.to_lowercase(self)`: each character's own Unicode lower-case

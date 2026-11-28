@@ -126,6 +126,14 @@ _Avoid_: IR, compiled program
 A runtime failure that stops the current task and cannot be caught, such as integer overflow or an out-of-bounds index. A panic means the program has a bug; an `Err` returned from `main` does not.
 _Avoid_: exception, crash
 
+**Ord**:
+The prelude trait of a type whose values have one total order, through `cmp(self, other) -> Ordering`. `<`, `<=`, `>` and `>=` work on every `Ord` type. The integer types, `Bool`, `String` (by Unicode code point), `Option<T>` and `List<T>` are `Ord` (the last two when `T` is). `Float` and `Secret<T>` are not.
+_Avoid_: Comparable, PartialOrd
+
+**Ordering**:
+The enum `Less`, `Equal`, `Greater`, which `cmp` returns and a custom sort key gives to `sorted_by`.
+_Avoid_: Comparison, sign
+
 ## Untrusted data
 
 **Untrusted value**:
@@ -144,8 +152,28 @@ _Avoid_: dictionary, hash table, hash map
 One key and its value in a map. `entries()` gives them in insertion order.
 _Avoid_: pair, item, member (a `std.json` member is a different type)
 
+**Set**:
+`Set<T>`, in the prelude (no `use`): a value that holds distinct items in insertion order. Items need `Eq` and `Hash`; ADR 0032 refuses `Float` and secret values as items. It is built over a `Map` and shares its limits (`P0044`, `P0045`). There is no literal: `Set.of(list)` builds one. `a.union(b)`, `a.intersection(b)` and `a.difference(b)` give a new set in `a`'s order (union: `a`'s items, then `b`'s new ones). Its items are not `Entry` values: `Entry` stays `Map`-only.
+_Avoid_: hash set
+
+**Deque**:
+`Deque<T>`, in the prelude (no `use`): a value that holds items in a line, with amortized O(1) `push_back`, `push_front`, `pop_back` and `pop_front`. A pop on an empty deque gives `None`. It has an item limit (`P0051`). There is no literal: `Deque.of(list)` builds one.
+_Avoid_: queue, stack, ring buffer
+
+**SortedMap**:
+`SortedMap<K, V>`, in the prelude (no `use`): a value that holds entries in ascending key order, over a sorted `List` with binary search (O(log n) `get`, O(n) `put` and `remove`). Keys need `Ord` (ADR 0034); `Float` and `Secret` keys are refused. `first` and `last` give an `Option`. A repeated key in `SortedMap.of(entries)` keeps the last value. A bad user `Ord` gives a wrong answer, never a memory error. There is no literal and no entry-limit panic. A B-tree is a later option (ADR 0033).
+_Avoid_: ordered map, tree map
+
+**SortedSet**:
+`SortedSet<T>`, in the prelude (no `use`): a value that holds distinct items in ascending order, over a sorted `List` with binary search. Items need `Ord`; `Float` and `Secret` are refused. `SortedSet.of(list)` drops repeats. There is no literal. See `SortedMap` and ADR 0033.
+_Avoid_: tree set, ordered set
+
+**SortedEntry**:
+One key and its value in a `SortedMap`, as `to_list()`, `first()` and `last()` give them: a struct with `key` and `value`. Not an `Entry`, which stays `Map`-only.
+_Avoid_: pair, item, member
+
 **Insertion order**:
-The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end.
+The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end. `SortedMap` and `SortedSet` are the exception: they iterate in key order.
 _Avoid_: hash order, sorted order
 
 **Validator**:
@@ -183,6 +211,18 @@ _Avoid_: clearance, limit
 **Declassification**:
 Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and not built yet.
 _Avoid_: downgrade, unclassify, redact
+
+**Store**:
+A typed, embedded record database that one program opens through a directory capability and a store key. It keeps a hash-chained append-only log and a snapshot, holds one writer at a time, and is queried with typed values, never with query text. Decided in ADR 0040 and not built yet; it is separate from `std.sql`, which talks to an external database.
+_Avoid_: database engine, DB, datastore
+
+**Store key**:
+The secret value that seals the records of one store at rest. Holding the directory capability without the store key gives no access to the contents, and a subkey can cover one table or one classification.
+_Avoid_: password, master key
+
+**Record label**:
+The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040 and not built yet.
+_Avoid_: row security, policy, tag
 
 **Approval**:
 A person's yes to one consequential action, such as a tool deleting a file, recorded with the action's summary and details. Only an approver makes one, and it is single use: the tool it is given to consumes it, and the runtime refuses a second use. It is not the approval of a widening, which is a change to an authority baseline that a reviewer makes before a build.

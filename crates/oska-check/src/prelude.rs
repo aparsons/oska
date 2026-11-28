@@ -11,7 +11,7 @@ pub const SOURCE: &str = include_str!("prelude.osk");
 /// Primitive types, which the checker builds in rather than the prelude
 /// declaring them.
 pub const PRIMITIVES: &[&str] = &[
-    "Int", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "Bool", "String",
+    "Int", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "Float", "Bool", "String",
 ];
 
 /// A `std.*` module, which a module sees only once it imports it with
@@ -181,8 +181,38 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.deque",
+        source: include_str!("std/deque.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.sorted",
+        source: include_str!("std/sorted.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.map",
         source: include_str!("std/map.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.core",
+        source: include_str!("std/core.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.math",
+        source: include_str!("std/math.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.set",
+        source: include_str!("std/set.osk"),
         sink_literal: None,
         written_in_oska: true,
     },
@@ -200,7 +230,84 @@ pub static STD_MODULES: &[StdModule] = &[
 /// is joined to a program only when the program's text writes one of the
 /// names (a program that never says `Map` or `Entry` is unchanged).
 /// `use std.map` still works.
-pub const PRELUDE_STD: &[(&str, &[&str])] = &[("std.map", &["Map", "Entry"])];
+pub const PRELUDE_STD: &[(&str, &[&str])] = &[
+    ("std.map", &["Map", "Entry"]),
+    ("std.set", &["Set"]),
+    ("std.deque", &["Deque"]),
+    ("std.sorted", &["SortedMap", "SortedSet", "SortedEntry"]),
+];
+
+/// The methods whose bodies are Oska functions of `std.core` (ADR 0034),
+/// by type: `List` (functions `list_<name>`), `Option` (`option_<name>`)
+/// and `Result` (`result_<name>`). The prelude declares each body-less; a
+/// call of one resolves to that function of `std.core`, so a program whose
+/// text calls one is joined to the module.
+pub const CORE_METHODS: &[(&str, &[&str])] = &[
+    (
+        "List",
+        &[
+            "filter",
+            "fold",
+            "any",
+            "all",
+            "find",
+            "contains",
+            "first",
+            "last",
+            "is_empty",
+            "reverse",
+            "concat",
+            "sorted",
+            "sorted_by",
+            "sort",
+        ],
+    ),
+    (
+        "Option",
+        &["map", "and_then", "unwrap_or_else", "is_none", "filter"],
+    ),
+    (
+        "Result",
+        &[
+            "map",
+            "map_err",
+            "and_then",
+            "unwrap_or_else",
+            "is_err",
+            "ok",
+            "err",
+        ],
+    ),
+];
+
+/// The `std.core` function that the prelude method `Type.method` calls,
+/// by its key in a program, if its body is in `std.core`.
+pub fn core_function(type_name: &str, method: &str) -> Option<String> {
+    // `sort` changes its receiver: it is `list_sorted`, with the result
+    // assigned back (`program/lower.rs`).
+    let function = if type_name == "List" && method == "sort" {
+        "sorted"
+    } else {
+        method
+    };
+    CORE_METHODS
+        .iter()
+        .find(|(ty, methods)| *ty == type_name && methods.contains(&method))
+        .map(|_| format!("pkg.std.core.{}_{function}", type_name.to_lowercase()))
+}
+
+/// Whether `source` writes a call of a method named `name`: `.name`, with
+/// blanks allowed after the dot. Errs toward yes.
+fn calls_method(source: &str, name: &str) -> bool {
+    let is_name_char = |c: char| c.is_alphanumeric() || c == '_';
+    source.match_indices(name).any(|(at, _)| {
+        !source[at + name.len()..]
+            .chars()
+            .next()
+            .is_some_and(is_name_char)
+            && source[..at].trim_end().ends_with('.')
+    })
+}
 
 /// The names of module `path` that the prelude brings into every module.
 pub fn prelude_names(path: &str) -> &'static [&'static str] {
@@ -250,6 +357,15 @@ pub fn oska_std_imports(module: &Module, source: &str) -> Vec<&'static StdModule
             continue;
         };
         if !found.iter().any(|m| m.path == std.path) && names.iter().any(|n| mentions(source, n)) {
+            found.push(std);
+        }
+    }
+    if !found.iter().any(|m| m.path == "std.core")
+        && CORE_METHODS
+            .iter()
+            .any(|(_, names)| names.iter().any(|n| calls_method(source, n)))
+    {
+        if let Some(std) = std_module("std.core") {
             found.push(std);
         }
     }

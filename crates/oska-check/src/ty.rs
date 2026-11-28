@@ -154,6 +154,8 @@ impl Cap {
 
 pub const BOOL: &str = "Bool";
 pub const INT: &str = "Int";
+/// IEEE 754 binary64 (ADR 0027).
+pub const FLOAT: &str = "Float";
 pub const STRING: &str = "String";
 /// The syntax for untrusted text, as in `Untrusted<String>`.
 pub const UNTRUSTED: &str = "Untrusted";
@@ -176,6 +178,8 @@ pub const SCOPE: &str = "Scope";
 pub const TEST_CONTEXT: &str = "TestContext";
 /// `==` and `!=` need it.
 pub const EQ: &str = "Eq";
+/// `<`, `<=`, `>` and `>=` need it, or an integer or `Float` operand.
+pub const ORD: &str = "Ord";
 /// `?` converts errors with it.
 pub const FROM: &str = "From";
 /// `main`'s error type needs it.
@@ -204,6 +208,15 @@ impl Ty {
 
     pub fn bool() -> Ty {
         Ty::named(BOOL)
+    }
+
+    pub fn float() -> Ty {
+        Ty::named(FLOAT)
+    }
+
+    /// `Float`.
+    pub fn is_float(&self) -> bool {
+        matches!(self, Ty::Named(name, _, _) if name == FLOAT)
     }
 
     /// Trusted `String`.

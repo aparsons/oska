@@ -14,6 +14,9 @@
 //! - It cannot decide a variable-time instruction or a panic (`E0355`):
 //!   an operand of `/` or `%`, or a shift or rotation amount.
 //! - It cannot be ordered (`E0356`): `<`, `<=`, `>` and `>=`.
+//! - It cannot hold a `Float` (`E0357`): `Secret<Float>` is refused, as a
+//!   written type and as `Secret.new` of a float, because float arithmetic
+//!   is not constant-time on common hardware (ADR 0027).
 //!
 //! A secret integer (`Secret<U8>`, `Secret<U32>`, `Secret<U64>`) has the
 //! wrapping arithmetic and bitwise operators, and a public operand of its
@@ -26,6 +29,7 @@ use oska_syntax::{Applicability, Diagnostic, Edit, Span};
 
 use super::{Body, Deferred};
 use crate::codes;
+use crate::resolve::SECRET_FLOAT;
 use crate::ty::{self, Ty};
 
 /// A trait a secret deliberately lacks, and what is reported when one
@@ -40,12 +44,22 @@ struct Refused {
 const COMPARED: &str = "a `Secret` is not `Eq`, because comparing one can leak timing \
                         information; use `constant_time_eq`, or `ct_eq` on a secret integer";
 
+/// The message of `E0356`, wherever a secret is ordered.
+const ORDERED: &str = "ordering secrets would reveal them through a branch; compare them for \
+                       equality with `constant_time_eq`, or `ct_eq` on a secret integer, or \
+                       read the values with `.expose()`";
+
 /// The traits a secret deliberately lacks.
 const REFUSED: &[Refused] = &[
     Refused {
         trait_name: ty::EQ,
         code: codes::SECRET_COMPARED,
         message: COMPARED,
+    },
+    Refused {
+        trait_name: ty::ORD,
+        code: codes::SECRET_ORDERED,
+        message: ORDERED,
     },
     Refused {
         trait_name: ty::HASH,
@@ -119,7 +133,7 @@ impl Body<'_, '_, '_> {
             );
             return;
         }
-        self.require_trait(ty, ty::DISPLAY, &[], span, "interpolation", false);
+        self.require_trait(ty, ty::DISPLAY, &[], span, "interpolation", None);
     }
 
     /// Report the bound `trait_name` that a secret of type `ty` fails at
@@ -412,11 +426,7 @@ impl Body<'_, '_, '_> {
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                 self.error(
                     codes::SECRET_ORDERED,
-                    format!(
-                        "`{text}` on a secret: ordering secrets would reveal them through a \
-                         branch; compare them for equality with `ct_eq`, or read the values \
-                         with `.expose()`"
-                    ),
+                    format!("`{text}` on a secret: {ORDERED}"),
                     expr.span,
                 );
                 return Operands::Error;
@@ -550,6 +560,10 @@ impl Body<'_, '_, '_> {
                  environment",
                 span,
             );
+            return;
+        }
+        if inner.is_float() {
+            self.error(codes::SECRET_FLOAT, SECRET_FLOAT, span);
             return;
         }
         if inner.head().is_some_and(|h| SECRET_TYPES.contains(&h)) {
