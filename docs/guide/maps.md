@@ -4,7 +4,7 @@ A `Map<K, V>` finds a value by its key and keeps its entries in the order the ke
 
 ## Put, get, and order
 
-`Map.new()` makes an empty map; give it its type in the binding. `put` sets the value of a key, and `get` returns an `Option` of the value: a missing key is `None`, never a panic. `entries()`, `keys()` and `values()` give the entries in **insertion order**, the order the keys were first put. They never depend on a hash, so every platform and both backends print the same order.
+`Map.new()` makes an empty map; give it its type in the binding. `put` sets the value of a key, and `get` returns an `Option` of the value: a missing key is `None`, never a panic. `entries()`, `keys()` and `values()` give the entries in **insertion order**, the order the keys were first put. They never depend on a hash, so every platform and both backends print the same order. For output in key order, use a [`SortedMap`](sorted.md).
 
 Two rules keep the order easy to predict:
 
