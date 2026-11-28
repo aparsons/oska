@@ -9,7 +9,7 @@
 //!    (ADR 0013), checked with [`oska_check::check_toolchain_rt`], to the
 //!    backend's code (`ir.rs`), from the generated entry point `_start`
 //!    through every function it reaches. `layout.rs` says how values are
-//!    represented and `intrinsics.rs` how body-less functions are
+//!    represented and `intrinsics/` how body-less functions are
 //!    implemented. Anything the backend cannot compile yet is refused
 //!    here, with `E0390`.
 //!    `optimize.rs` then cleans up the code and inlines small functions.
@@ -95,7 +95,7 @@ pub mod codes {
     /// `P0039` is never the program's own: `oskac` stops a native program
     /// at its `--timeout` and reports it, and `P0014` is the test
     /// runner's, after a test has run (`oska_run::snapshots`).
-    pub const PANICS: [&str; 31] = [
+    pub const PANICS: [&str; 32] = [
         "P0001",
         "P0002",
         "P0003",
@@ -128,6 +128,7 @@ pub mod codes {
         "P0048",
         "P0049",
         "P0050",
+        "P0051",
     ];
 }
 

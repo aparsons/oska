@@ -152,8 +152,28 @@ _Avoid_: dictionary, hash table, hash map
 One key and its value in a map. `entries()` gives them in insertion order.
 _Avoid_: pair, item, member (a `std.json` member is a different type)
 
+**Set**:
+`Set<T>`, in the prelude (no `use`): a value that holds distinct items in insertion order. Items need `Eq` and `Hash`; ADR 0032 refuses `Float` and secret values as items. It is built over a `Map` and shares its limits (`P0044`, `P0045`). There is no literal: `Set.of(list)` builds one. `a.union(b)`, `a.intersection(b)` and `a.difference(b)` give a new set in `a`'s order (union: `a`'s items, then `b`'s new ones). Its items are not `Entry` values: `Entry` stays `Map`-only.
+_Avoid_: hash set
+
+**Deque**:
+`Deque<T>`, in the prelude (no `use`): a value that holds items in a line, with amortized O(1) `push_back`, `push_front`, `pop_back` and `pop_front`. A pop on an empty deque gives `None`. It has an item limit (`P0051`). There is no literal: `Deque.of(list)` builds one.
+_Avoid_: queue, stack, ring buffer
+
+**SortedMap**:
+`SortedMap<K, V>`, in the prelude (no `use`): a value that holds entries in ascending key order, over a sorted `List` with binary search (O(log n) `get`, O(n) `put` and `remove`). Keys need `Ord` (ADR 0034); `Float` and `Secret` keys are refused. `first` and `last` give an `Option`. A repeated key in `SortedMap.of(entries)` keeps the last value. A bad user `Ord` gives a wrong answer, never a memory error. There is no literal and no entry-limit panic. A B-tree is a later option (ADR 0033).
+_Avoid_: ordered map, tree map
+
+**SortedSet**:
+`SortedSet<T>`, in the prelude (no `use`): a value that holds distinct items in ascending order, over a sorted `List` with binary search. Items need `Ord`; `Float` and `Secret` are refused. `SortedSet.of(list)` drops repeats. There is no literal. See `SortedMap` and ADR 0033.
+_Avoid_: tree set, ordered set
+
+**SortedEntry**:
+One key and its value in a `SortedMap`, as `to_list()`, `first()` and `last()` give them: a struct with `key` and `value`. Not an `Entry`, which stays `Map`-only.
+_Avoid_: pair, item, member
+
 **Insertion order**:
-The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end.
+The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end. `SortedMap` and `SortedSet` are the exception: they iterate in key order.
 _Avoid_: hash order, sorted order
 
 **Validator**:
@@ -239,6 +259,10 @@ _Avoid_: crate, library (for this concept)
 **Manifest**:
 The file in which a package states its identity, its direct dependencies, and the authority approved for each one.
 _Avoid_: package file, config
+
+**Package cache**:
+A local directory that holds fetched packages, keyed by package URL and version tag. The build reads packages from it and never from the network.
+_Avoid_: vendor directory, registry
 
 **Lockfile**:
 The record of the exact version, commit, content hash and computed authority of every package in the dependency graph.
