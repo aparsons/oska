@@ -173,7 +173,7 @@ One key and its value in a `SortedMap`, as `to_list()`, `first()` and `last()` g
 _Avoid_: pair, item, member
 
 **Insertion order**:
-The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end.
+The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end. `SortedMap` and `SortedSet` are the exception: they iterate in key order.
 _Avoid_: hash order, sorted order
 
 **Validator**:

@@ -55,7 +55,7 @@ Things to notice:
 
 ## SortedSet
 
-A `SortedSet` has the same methods as a `Set`, except that it has no `union`, `intersection` or `difference`, and it adds `first()` and `last()`. `add` returns `true` when the set changed, `remove` returns `true` when the set held the item, and `to_list()` gives the items in ascending order. `SortedSet.of(items)` drops repeats.
+A `SortedSet` has the same methods as a `Set`, except that it has no `union`, `intersection`, `difference` or `with_max_entries` (a sorted collection has no entry limit), and it adds `first()` and `last()`. `add` returns `true` when the set changed, `remove` returns `true` when the set held the item, and `to_list()` gives the items in ascending order. `SortedSet.of(items)` drops repeats.
 
 The item type of this example is a struct with its own order, which shows how `Ord` decides what is the same item.
 

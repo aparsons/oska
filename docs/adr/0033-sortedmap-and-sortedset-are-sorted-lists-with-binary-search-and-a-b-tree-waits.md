@@ -7,7 +7,7 @@ Oska gets two generic collections for output in key order, `SortedMap<K, V>` and
 ### Keys and items
 
 - **Bound.** `K` and `T` need `Ord`. The types that qualify are those of ADR 0034: the integer types, `Bool`, `String`, `Option<T: Ord>`, `List<T: Ord>`, and a user type that writes `impl Ord for`. `V` has no bound.
-- **Refusals.** `Float` is refused as a key or item, because `NaN` is unordered. `Secret<T>` is refused, because an order that stops at the first differing byte leaks through timing. Each refusal uses the stable `E` code that the `Ord` refusal of ADR 0034 already gives for that type, and a bound that a type does not meet is refused at the call in the program that names the type (`new`, `of`, `add`, `put`), never at a call deep inside `sorted.osk`, as for `Set`. This ADR adds no `E` code. The build ticket (#806) copies the exact codes from the checker's `Ord` refusal and shows them in CLI golden files. They are not the `E0266` of `Map`, because that code means "no `Hash`".
+- **Refusals.** `Float` is refused as a key or item, because `NaN` is unordered. `Secret<T>` is refused, because an order that stops at the first differing byte leaks through timing. Each refusal uses the stable `E` code that the `Ord` refusal of ADR 0034 already gives for that type, and a bound that a type does not meet is refused at the call in the program that names the type (`new`, `of`, `add`, `put`), never at a call deep inside `sorted.osk`, as for `Set`. This ADR adds no `E` code. The codes are those of the checker's `Ord` refusal: `E0265` for `Float` and `E0356` for `Secret`, shown in CLI golden files. They are not the `E0266` of `Map`, because that code means "no `Hash`".
 - **Ordering of keys.** The key order is `Ord.cmp` and nothing else. Two keys are the same key when `a.cmp(b)` is `Equal`. The code never uses `==` on a key, so a key type has one comparison to get right.
 
 ### Layout and cost
@@ -21,7 +21,7 @@ Oska gets two generic collections for output in key order, `SortedMap<K, V>` and
 
 ### How `K`'s order is called
 
-The operators `<`, `<=`, `>` and `>=` are not built for a user type with `impl Ord` and give `E0223` there (ADR 0034). `sorted.osk` therefore never writes an operator on a key. It calls `cmp` and `match`es on the `Ordering` (`Ordering.Less`, `Ordering.Equal`, `Ordering.Greater`), which works for every `Ord` type, built in or user. The binary search is one private function `find(list, key) -> Int` that returns the index where `key` is or would go, plus a flag for whether it is there. A change of the operators on user types does not touch `sorted.osk`.
+The operators `<`, `<=`, `>` and `>=` are not built for a user type with `impl Ord` and give `E0223` there (ADR 0034). `sorted.osk` therefore never writes an operator on a key. It calls `cmp` and `match`es on the `Ordering` (`Ordering.Less`, `Ordering.Equal`, `Ordering.Greater`), which works for every `Ord` type, built in or user. The binary search is a private `find` on each type that returns a `Spot` of the index where `key` is or would go and a flag for whether it is there. A change of the operators on user types does not touch `sorted.osk`.
 
 ### Operations
 
