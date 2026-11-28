@@ -105,14 +105,14 @@ Take these points with the promise:
 - After an `Err` from `put` or `delete`, drop the store and open it again. The log may hold the record or may not. Do not go on with the same `Store`.
 - A `delete` of a key that has no record still writes a record. The log grows, and `len()` does not change.
 - A reader sees the records that were in the log when it opened. It does not see later writes. Open the store again to see them.
-- A second writer fails at once with an `IoError` that begins `L0001`. The lock is `DirWrite.with_lock`, and the operating system frees it when the program stops.
+- A second writer fails at once: `store.open` gives `StoreError.Io`, and its message names `L0001` and the held lock. The lock is `DirWrite.with_lock`, and the operating system frees it when the program stops.
 - On Windows, no documented call makes a rename durable. The store calls the directory sync, and the guarantee there rests on what NTFS does. See the [runtime notes](../runtime.md).
 
 ## Crashes and damage
 
 A crash can leave the last line of the log cut short. When a writer opens the store, it drops a last line that has no line break at its end, and it does this through a temporary file and a `rename`. A reader ignores such a line and does not change the file. Both keep every record that was acknowledged.
 
-Any other record that does not check is an error: its hash, its sequence number, its link to the line before, its seal or its label. The open fails with `StoreError.Corrupt`, and the message names the line. The store does not skip a bad record.
+Any other record that does not check is an error: its hash, its sequence number, its link to the line before, its seal or its label. The open fails with `StoreError.Corrupt`, and the message names the line. The store does not skip a bad record. `crates/oska-run/tests/store_attacks.rs` edits the files without the key (a flipped byte, a dropped or swapped record, a record from another history, a lowered label, a wrong key, a damaged, foreign or stale snapshot), and each is refused with its own message. It also crashes a run of `put`, `delete` and `snapshot` at every boundary and checks that the store opens to a prefix of the acknowledged writes.
 
 The hash chain does not show that records were removed from the end of the log. Two cases look the same as a normal log:
 
@@ -153,7 +153,7 @@ fn show_blue(io: Stdout, items: store.Reader<Item>) -> Result<(), IoError> {
 
 The conditions are `int_eq`, `int_ge`, `int_le`, `text_eq` and `text_starts_with`. Conditions join with "and". A field that the record does not have is a check error (`E0227`) that names the nearest field. A value of the wrong type is `E0220`.
 
-`scan(query, budget)` gives `Row` values in the order that the records were first written. A `Row` has `key`, `value` and `label`.
+`scan(query, budget)` gives `Row` values in the order that their keys were first written. A `put` of a key that has a record keeps its place, and a `delete` followed by a `put` moves the key to the end. A `Row` has `key`, `value` and `label`.
 
 Every scan takes a budget. The budget counts the live records that the scan would examine. It does not count the rows that the scan returns. If the store has more live records than the budget, the scan gives `StoreError.Budget` and reads nothing. This is an error value, so add an arm for it when you match every `StoreError`. A scan that matches no record is not an error.
 
@@ -165,7 +165,7 @@ A snapshot is explicit. The store never takes one by itself. Call `snapshot()` i
 
 `snapshot()` writes every live record, with its own label, to a sealed file `snapshot`. It writes `snapshot.tmp`, syncs it, renames it, and syncs the directory. Only then does it replace the log with the last record. The next open reads the snapshot and only the records after it. `Reader.opened()` says how a store opened: `snapshot`, `log`, or `log (the snapshot is damaged: ...)`.
 
-A snapshot that does not check falls back to the whole log, if the log still starts at record 1. In that case `opened()` says so. If the front of the log was dropped, or the snapshot and the log do not agree, the open fails with `StoreError.Corrupt` and shows nothing. A store with no records writes no snapshot.
+A snapshot that does not check falls back to the whole log, if the log still starts at record 1. In that case `opened()` says so. If the front of the log was dropped, or the snapshot and the log do not agree, the open fails with `StoreError.Corrupt` and shows nothing. A store whose log is empty (nothing was ever written) writes no snapshot.
 
 After a snapshot, the log holds only its last record, so the old records are gone from the file. Without a snapshot the log only grows: a `put` or a `delete` adds a line. Time travel is out of scope.
 
@@ -186,6 +186,7 @@ The crash model, `formal/tla/StoreLog.tla`, and its design note, `formal/tla/sto
 
 - The model has one writer and a bounded number of records.
 - It assumes that dropping the front of the log is atomic and durable. The engine meets this with a `rename` and a directory sync. The model does not check it.
+- The attack tests cannot tell whether the directory sync after the snapshot's rename is there. Take it out, and the directory sync of the log trim that follows makes both renames durable, and the test filesystem keeps unsynced name changes in order, so no crash shows the trim without the snapshot. The store keeps the sync because a real filesystem may reorder the two renames. This is the one known gap of the attack tests (`crates/oska-run/tests/store_attacks.rs`).
 - The test filesystem keeps unsynced writes in program order. A real filesystem may keep a later write and lose an earlier one. The chain check makes that harmless in the model.
 - Bit rot and a file that someone edits on purpose are not in the model.
 - A crash is a point between two steps, never inside one `append`. A torn write is a choice of the test filesystem.
