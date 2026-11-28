@@ -9855,8 +9855,9 @@ fn win_open_name(dirfd: Int, name: String, kind: Int) -> Int {
         // `FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES`, `FILE_OPEN`.
         access = 1180054
     } else if kind == win_directory_sync() {
-        // The directory's access with `FILE_GENERIC_WRITE`.
-        access = 1179959
+        // The directory's access (list, traverse, read attributes,
+        // synchronize) with `FILE_GENERIC_WRITE`.
+        access = 1180087
     } else if kind == win_file_read() {
         // `FILE_GENERIC_READ`.
         access = 1179785
