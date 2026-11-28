@@ -168,6 +168,10 @@ _Avoid_: ordered map, tree map
 `SortedSet<T>`, in the prelude (no `use`): a value that holds distinct items in ascending order, over a sorted `List` with binary search. Items need `Ord`; `Float` and `Secret` are refused. `SortedSet.of(list)` drops repeats. There is no literal. See `SortedMap` and ADR 0033.
 _Avoid_: tree set, ordered set
 
+**SortedEntry**:
+One key and its value in a `SortedMap`, as `to_list()`, `first()` and `last()` give them: a struct with `key` and `value`. Not an `Entry`, which stays `Map`-only.
+_Avoid_: pair, item, member
+
 **Insertion order**:
 The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end.
 _Avoid_: hash order, sorted order

@@ -206,6 +206,79 @@ fn main(io: Stdout) -> Result<(), IoError> {
 81 bad input (not a port: x)
 ```
 
+## Collections: maps, sets, deques, and sorted collections
+
+Besides `List`, the prelude has five collections. Each is a value, copied on write, and each needs no `use`. A method that changes one needs a `var` binding. There are no literals for them yet; each has `new()` and `of(...)`. A page for each has the full rules.
+
+`Map<K, V>` finds a value by its key and keeps **insertion order**; see [maps](maps.md).
+
+`Set<T>` holds distinct items in insertion order. `add` returns `false` for an item the set holds, and the item keeps its place. `union`, `intersection` and `difference` build a new set. See [sets](sets.md).
+
+```oska
+fn main(io: Stdout) -> Result<(), IoError> {
+    var seen: Set<String> = Set.new()
+    seen.add("b")
+    seen.add("a")
+    let again = seen.add("b")
+    let items = seen.to_list()
+    let n = seen.len()
+    let first = items.get(0).unwrap_or("")
+    if !again {
+        io.println("{n} items, first {first}")?
+    }
+    Ok(())
+}
+```
+
+```console cmd=run
+2 items, first b
+```
+
+`Deque<T>` is a line that is open at both ends. `push_back`, `push_front`, `pop_back` and `pop_front` take amortized constant time, and a pop on an empty deque is `None`. See [deques](deques.md).
+
+```oska
+fn main(io: Stdout) -> Result<(), IoError> {
+    var jobs: Deque<Int> = Deque.new()
+    jobs.push_back(1)
+    jobs.push_back(2)
+    jobs.push_front(0)
+    let next = jobs.pop_front().unwrap_or(-1)
+    let last = jobs.pop_back().unwrap_or(-1)
+    let left = jobs.len()
+    io.println("{next} {last} {left}")?
+    Ok(())
+}
+```
+
+```console cmd=run
+0 2 1
+```
+
+`SortedMap<K, V>` and `SortedSet<T>` give their entries and items in ascending order, whatever order the calls came in. A key type needs `Ord`. `first` and `last` return an `Option`. See [sorted maps and sets](sorted.md).
+
+```oska
+fn main(io: Stdout) -> Result<(), IoError> {
+    var scores: SortedMap<String, Int> = SortedMap.new()
+    scores.put("mia", 3)
+    scores.put("ann", 9)
+    for e in scores.to_list() {
+        let n = e.value
+        io.println("{e.key} {n}")?
+    }
+    let primes: SortedSet<Int> = SortedSet.of([7, 2, 5, 2, 3])
+    let smallest = primes.first().unwrap_or(0)
+    let largest = primes.last().unwrap_or(0)
+    io.println("{smallest} to {largest}")?
+    Ok(())
+}
+```
+
+```console cmd=run
+ann 9
+mia 3
+2 to 7
+```
+
 ## Generics and traits
 
 Traits are explicitly implemented interfaces. They can provide default methods. There are no trait objects, so all dispatch is static, and there is no inheritance or overloading. Bounds are written inline.
