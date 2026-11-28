@@ -213,7 +213,7 @@ Lowering a classification on purpose. Only code that holds a `Declassify` capabi
 _Avoid_: downgrade, unclassify, redact
 
 **Store**:
-A typed, embedded record database that one program opens through a directory capability and a store key. It keeps a hash-chained append-only log and a snapshot, holds one writer at a time, and is queried with typed values, never with query text. Decided in ADR 0040 and not built yet; it is separate from `std.sql`, which talks to an external database.
+A typed, embedded record database that one program opens through a directory capability and a store key. It keeps a hash-chained append-only log and a snapshot, holds one writer at a time, and is queried with typed values, never with query text. Decided in ADR 0040 and built as `std.store`; it is separate from `std.sql`, which talks to an external database.
 _Avoid_: database engine, DB, datastore
 
 **Store key**:
