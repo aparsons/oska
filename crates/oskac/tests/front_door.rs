@@ -233,6 +233,42 @@ const PROBES: &[(&str, Probe)] = &[
         ),
     ),
     (
+        "`Set<T>`, an insertion-ordered set",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             var s: Set<String> = Set.new()\n    \
+             s.add(\"b\")\n    \
+             s.add(\"a\")\n    \
+             for item in s.to_list() {\n        \
+             io.println(item)?\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
+        "`Deque<T>`, a line open at both ends",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             var d: Deque<String> = Deque.new()\n    \
+             d.push_back(\"b\")\n    \
+             d.push_front(\"a\")\n    \
+             for item in d.to_list() {\n        \
+             io.println(item)?\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
+        "`SortedMap<K, V>` and `SortedSet<T>`, collections in ascending key order",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             var m: SortedMap<String, Int> = SortedMap.new()\n    \
+             m.put(\"b\", 1)\n    \
+             m.put(\"a\", 2)\n    \
+             for e in m.to_list() {\n        \
+             io.println(e.key)?\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
         "`std.mcp`: `Toolset`, `ToolSpec` and `ToolResult`",
         Probe::Program(
             "use std.json\nuse std.mcp\n\n\
