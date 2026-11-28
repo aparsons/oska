@@ -31,6 +31,28 @@ The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that star
 - Not modelled: a file edited on purpose. That is the attack tests' job (spec #842, ticket "Tamper and crash attack tests").
 - Assumed, and not modelled: dropping the log's front (`Truncate`) is atomic and durable. The log is a sequence of files, and the engine removes an old one and syncs the directory. The ticket that builds the engine either keeps this true or extends the model first. `Store.snapshot` (#851) keeps it true without a sequence of files: it drops the front by replacing `log` with its last record through a temporary file, `rename` and a directory sync, which the file API makes atomic and, after the sync, durable. The last record stays so that a deleted snapshot shows as a log that starts after record 1. What the file API does not promise is that `remove_file` or `rename` is durable before the directory sync; the engine syncs the directory after each, and `CrashHost` tests it at every boundary.
 
+## The attack tests (`store_attacks`, #853)
+
+`crates/oska-run/tests/store_attacks.rs` edits the files of a store (no key) and crashes it. Each tamper case is rejected on open with its own message, and one crash sweep over `put`, `delete` and `snapshot` recovers to a prefix of the acknowledged writes at every boundary. For each protection the store's source was broken by hand, the test run, and the source restored:
+
+| Protection | Mutation | Test that failed |
+| --- | --- | --- |
+| record hash | `hash(body)` check removed | flipped byte |
+| hash chain link | `prev` check removed | record spliced from another history |
+| sequence number | `seq` check removed | dropped record, swapped pair |
+| seal authentication | a record that does not open is taken as a no-op | wrong key, lowered label |
+| key in the seal | `derive` ignores the store key | wrong key |
+| label in the seal's authenticated data | label cut out of the data | lowered label |
+| snapshot link | snapshot's `head` check removed | snapshot from another history |
+| snapshot hash | snapshot hash check removed | damaged snapshot |
+| log starts after the snapshot | `first > ends` check removed | old snapshot put back |
+| fsync before acknowledging | `sync` in `commit` removed | crash sweep |
+| data sync before rename | temporary snapshot's `sync` removed | crash sweep |
+| snapshot durable before trim | trim moved before the snapshot | crash sweep |
+| log rewrite's data sync | `sync` in `rewrite` removed | crash sweep |
+
+Not caught: removing only the directory `sync` after the snapshot's rename. The trim's directory sync then covers both renames, and `CrashHost` keeps unsynced name changes in order (see below), so no crash shows the trim without the snapshot. A real file system may reorder them; the engine keeps the sync.
+
 ## The operation order the file API must offer
 
 The prelude needs these confined capability methods (ADR 0008), each on the interpreter and every native backend (ADR 0014), and the engine must call them in this order.
