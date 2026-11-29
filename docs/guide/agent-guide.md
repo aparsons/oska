@@ -108,6 +108,8 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
     {"function":"main","method":"restrict_to","path":"main.osk","span":{"start":210,"end":233},"source":"Fs","result":"Dir","root":"notes"},
     {"function":"main","method":"read_only","path":"main.osk","span":{"start":210,"end":245},"source":"Dir","result":"DirRead","root":null}
   ],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
   "verdict": "ok"
 }
 ```

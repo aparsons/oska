@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Contracts on a function, a trait method and a default method: the check
+// report lists each clause once, `runtime-checked` (ADR 0045).
+
+trait Shape {
+    fn area(self) -> Int
+        requires self.sides() > 0
+        ensures |r| r >= 0
+    fn sides(self) -> Int
+}
+
+struct Square { side: Int }
+
+impl Shape for Square {
+    fn area(self) -> Int { self.side * self.side }
+    fn sides(self) -> Int { 4 }
+}
+
+fn clamp(n: Int, top: Int) -> Int
+    requires top >= 0
+    ensures |r| r <= top
+{
+    if n > top { return top }
+    n
+}
+
+fn main() {
+    let s = Square(side: 2)
+    let _ = s.area() + clamp(3, 2)
+}

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Prints the position of 7 in a list of 5.
+//
+//     oskac run
+
+use pkg.ring
+
+fn main(out: Stdout) -> Result<(), IoError> {
+    let n = ring.wrap_index(7, 5)
+    out.println("{n}")?
+    Ok(())
+}

@@ -13,6 +13,7 @@ use oska_syntax::ast::ItemKind;
 use oska_syntax::{Diagnostic, Frame, LineIndex, Location, Span};
 
 use crate::dependencies::Dependencies;
+use crate::contracts::Contract;
 use crate::manifest::is_snake_case;
 use crate::{
     check_alias_clashes, check_module_with, check_parsed, codes, hoist, link, parse_manifest,
@@ -632,6 +633,18 @@ fn locate(mut report: CheckReport, joined: &Joined) -> CheckReport {
         .collect();
     attenuations.sort_by_key(|(index, _)| *index);
     report.attenuations = attenuations.into_iter().map(|(_, a)| a).collect();
+    let mut contracts: Vec<(usize, Contract)> = report
+        .contracts
+        .into_iter()
+        .map(|mut contract| {
+            let (_, span, index) = joined.local(contract.span);
+            contract.span = span;
+            contract.location = Some(joined.location(index, span.start));
+            (index, contract)
+        })
+        .collect();
+    contracts.sort_by_key(|(index, _)| *index);
+    report.contracts = contracts.into_iter().map(|(_, c)| c).collect();
     report
 }
 

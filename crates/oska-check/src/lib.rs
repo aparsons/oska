@@ -53,6 +53,7 @@ pub mod builtins;
 mod coherence;
 mod collect;
 mod const_cycles;
+pub mod contracts;
 pub mod core_ir;
 mod decl_rules;
 mod dependencies;
@@ -265,6 +266,9 @@ pub struct CheckReport {
     pub audit: Vec<AuditSite>,
     /// Every attenuation of a capability, in source order.
     pub attenuations: Vec<Attenuation>,
+    /// Every `requires` and `ensures` clause with its status, in source
+    /// order (ADR 0045).
+    pub contracts: Vec<contracts::Contract>,
     /// The **checked program** a backend runs (`program.rs`): present
     /// only when there are no diagnostics.
     pub program: Option<program::Program>,
@@ -749,12 +753,19 @@ impl CheckReport {
         let audit: Vec<String> = self.audit.iter().map(AuditSite::to_json).collect();
         let attenuations: Vec<String> =
             self.attenuations.iter().map(Attenuation::to_json).collect();
+        let contract_lines: Vec<String> = self
+            .contracts
+            .iter()
+            .map(contracts::Contract::to_json)
+            .collect();
         format!(
-            "{{\n  \"diagnostics\": {},\n  \"functions\": {},\n  \"audit\": {},\n  \"attenuations\": {}{extra}\n}}\n",
+            "{{\n  \"diagnostics\": {},\n  \"functions\": {},\n  \"audit\": {},\n  \"attenuations\": {},\n  \"contracts\": {},\n  \"contract_counts\": {}{extra}\n}}\n",
             json_lines(&diagnostics),
             json_lines(&functions),
             json_lines(&audit),
-            json_lines(&attenuations)
+            json_lines(&attenuations),
+            json_lines(&contract_lines),
+            contracts::counts_json(&self.contracts)
         )
     }
 
@@ -994,6 +1005,7 @@ fn check_source(
     if options.release && diagnostics.iter().all(|d| release::CODES.contains(&d.code)) {
         unused_authority::fields(src, module, &decls, &field_reads, &mut diagnostics);
     }
+    let contracts = contracts::report(module, &items, &modules);
     let program = diagnostics
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));
@@ -1024,6 +1036,7 @@ fn check_source(
         functions,
         audit,
         attenuations,
+        contracts,
         program,
     }
 }
