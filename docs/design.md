@@ -122,9 +122,9 @@ The checker is `oskac check`, built as its own crate, `oska-check`, on top of th
 ### Scope and reporting
 
 - A check covers a **package** (a directory with an `oska.toml` and modules under `src/`, or a single file) plus the **prelude**.
-  - `use` resolves `std.*` paths and, in a package, `pkg.*` paths to the package's own modules. There are no dependencies yet.
+  - `use` resolves `std.*` paths and, in a package, `pkg.*` paths to the package's own modules. An alias from `[dependencies]` in `oska.toml` is the first segment of a path to a module of a dependency, read from the package cache.
   - The modules are checked as one program, in a deterministic order. Every report entry names its file, and a function is named with its module path. A fix may edit another module's file.
-  - Packages are designed in [ADR 0010](adr/0010-packages-are-git-urls-resolved-by-minimal-version-selection.md); the first milestone below shipped the modules, and dependencies come later. See the [packages guide](guide/packages.md).
+  - Packages are designed in [ADR 0010](adr/0010-packages-are-git-urls-resolved-by-minimal-version-selection.md); the first milestone below shipped the modules, and the offline dependencies milestone shipped dependencies, the lockfile and approval. Fetching from git is a later spec. See the [packages guide](guide/packages.md).
 - The checker reports every independent error.
   - Checking continues past an error in one function and moves on to the others.
   - An expression that fails to check gets an error type. The error type suppresses follow-on errors that would only repeat the first one.
@@ -243,8 +243,10 @@ There are two deliberate exceptions to the rules above:
 ### Package authority
 
 - A dependency can only use the capabilities you pass it.
-- The lockfile records each dependency's **authority**: the union of the capability-bearing types in its public API.
-- If an upgrade widens a dependency's authority, the build fails until someone approves the change.
+- The lockfile `oska.lock` records each package's **authority**: the union of the capability-bearing types in its `pub` API.
+- The `[approved]` table of `oska.toml` lists the authority of each direct dependency, and covers the whole subgraph below it ([ADR 0041](adr/0041-a-dependency-approval-covers-its-subgraph-and-packages-come-from-a-cache.md)).
+- If an upgrade widens the authority of any package below a dependency, the build fails (`E0430`) until someone approves the change in `oska.toml`.
+- The manifest keys, the lockfile format and the package cache are in [ADR 0042](adr/0042-the-manifest-names-dependencies-by-alias-and-the-lockfile-hashes-a-canonical-listing.md) and the [packages guide](guide/packages.md#dependencies).
 
 ### Network, TLS and HTTP
 
@@ -530,20 +532,21 @@ Once escape hatches exist, the following policy applies:
 - `unsafe { ... }` blocks and `extern` declarations are the only places where the safety baseline can be suspended.
 - Each package declares in its manifest whether it uses `unsafe` or FFI. A package that uses either without declaring it is rejected.
 - The application manifest lists which dependencies are allowed to use `unsafe` or FFI. This is modeled on Pony's `--safe`.
-- `oskac audit` lists every `unsafe` site, FFI site, and `.expose()` call in the dependency graph as JSON.
+- `oskac audit` today lists each dependency's version, authority and approval (see the [CLI reference](guide/cli-reference.md#oskac-audit)). It will also list every `unsafe` site, FFI site, and `.expose()` call in the dependency graph as JSON.
 
 ## Toolchain
 
 - **Execution:** a tree-walking interpreter came first. Oska now generates native code itself for every supported platform, aarch64 and x86_64 Linux and macOS and x86_64 Windows, with no external toolchain ([ADR 0011](adr/0011-oska-generates-native-code-itself.md)), and runs natively by default on each. The runtime is Oska code, and raw system calls are allowed only in `std.rt` ([ADR 0013](adr/0013-system-calls-only-in-std-rt.md)). The interpreter stays, with `--interpret` and as the oracle the differential suite holds the native backend to, but not as a fallback: a program the native backend cannot compile is an error (`E0390`).
 - **The language is unfrozen, behind the parity gate.** New language features were frozen until every supported platform was native ([ADR 0014](adr/0014-every-supported-platform-builds-and-runs-natively.md)). With Windows native in v0.6.0 the gate is on and the freeze is over: a feature is done only when it works natively, with the same output and security guarantees, on all five platforms. The `Bytes` milestone is the first language work under the gate.
 - **Milestones.** Each is its own spec and release:
-  1. Multi-file packages: `pkg.` paths, `pub(pkg)`, and an `oska.toml` with no dependencies yet (#88).
+  1. Multi-file packages: `pkg.` paths, `pub(pkg)`, and an `oska.toml` with no dependencies (#88).
   2. The aarch64 Linux native backend and the `std.rt` runtime (#125): `oskac build`, and native `run` and `test` on aarch64 Linux.
   3. Native backends for x86_64 Linux, macOS and Windows (v0.4.0 to v0.6.0), which turn the parity gate on.
   4. `Bytes`, the bitwise and wrapping operations, and secret integers (#209), the first language work under the parity gate.
   5. The first crypto in Oska, after `Bytes` and before TLS: `std.sha2`, `std.hmac`, `std.ed25519` and `std.sshsig`, enough to verify a release's SSH signature (#227; `std.ecdsa`, `std.rsa` and `std.p256` follow for TLS, #242, and `std.x509` for certificates, #243; see [the guide](guide/hashing-and-signatures.md)).
   6. Host capabilities, a TLS 1.3 client and HTTPS GET, with the rest of the crypto they need, all in Oska ([ADR 0012](adr/0012-tls-git-and-crypto-are-written-in-oska.md); see the guides for [networking](guide/networking.md), [TLS](guide/tls.md) and [HTTP](guide/http.md)).
-  7. git fetch, minimal version selection, the lockfile, and authority approval (#12).
+  7. Dependencies, offline (#926): `[dependencies]` and `[approved]` in `oska.toml` (`E0403` is retired), minimal version selection, the package cache, `oska.lock`, `--locked`, `oskac audit`, and approval over the subgraph.
+  8. git fetch, tokens for private repositories and `oskac add`, which fill the package cache (a later spec).
 - **Agent-facing output:** structured diagnostics, plus a stable, documented AST/JSON export (see [`ast.md`](ast.md)).
 - **Formatting:** deterministic, with a single canonical style.
 
