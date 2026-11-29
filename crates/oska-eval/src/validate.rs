@@ -20,6 +20,10 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+/// The panic codes of a broken contract: `P0006` for a `requires`, `P0007`
+/// for an `ensures`.
+const CONTRACT_PANICS: &[&str] = &["P0006", "P0007"];
+
 /// What validating one well-formed task found.
 struct Validated {
     reference: Vec<Check>,
@@ -182,7 +186,7 @@ fn validate(oskac: &Oskac, task: &Task) -> Result<Validated, String> {
                 && c.test
                 && c.failure
                     .as_deref()
-                    .is_some_and(|f| f.contains("P0006") || f.contains("P0007"))
+                    .is_some_and(|f| CONTRACT_PANICS.iter().any(|code| f.contains(code)))
         });
         if !caught {
             failures.push(

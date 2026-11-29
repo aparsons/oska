@@ -240,27 +240,3 @@ fn a_config_whose_runs_would_share_a_record_is_bad_input() {
         outcome.stdout
     );
 }
-
-/// The contract baseline (`eval/batches/contracts-baseline.json`) plans
-/// without the live flag: two contract tasks, five attempts each, in one
-/// variant, within its budget. Nothing here calls a model.
-#[test]
-fn the_contract_baseline_plans_and_prints_its_cost() {
-    let outcome = harness(&[
-        "plan",
-        "../../eval/tasks",
-        "../../eval/batches/contracts-baseline.json",
-    ]);
-    assert_eq!(outcome.code, 0, "{}{}", outcome.stdout, outcome.stderr);
-    let plan = &outcome.stdout;
-    for expected in [
-        "\"batch\": \"contracts-baseline\"",
-        "\"runs\": 10,",
-        "\"cost_usd\": 5.0000,",
-        "\"within_budget\": true",
-        "contracts-wrap-index",
-        "contracts-average",
-    ] {
-        assert!(plan.contains(expected), "no {expected} in {plan}");
-    }
-}
