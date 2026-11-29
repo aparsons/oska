@@ -117,6 +117,19 @@ fn a_secret_value_in_the_program_is_not_in_the_report() {
     assert!(!text.contains("hunter2"), "{text}");
     assert!(!text.contains("SECRET"), "{text}");
     assert!(text.contains("keep"), "{text}");
+    assert!(text.contains("\"call_sites\":[{"), "{text}");
+}
+
+#[test]
+fn each_call_site_names_caller_callee_and_position() {
+    let dir = package("sites", LIB);
+    let text = stdout(&profile(&dir, &[]));
+    assert!(
+        text.contains(
+            "{\"caller\":\"pkg.lib.top\",\"callee\":\"pkg.lib.leaf\",\"file\":\"src/lib.osk\",\"line\":15,"
+        ),
+        "{text}"
+    );
 }
 
 #[test]

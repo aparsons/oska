@@ -292,13 +292,16 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// Count the steps of this run by the frame that takes them
     /// (`oskac profile`, `profile.rs`).
     pub(crate) fn with_profile(mut self) -> Self {
-        self.profile = Some(Box::default());
+        self.profile = Some(Box::new(crate::profile::Counters::new(self.root.as_str())));
         self
     }
 
     /// The step counts [`Interpreter::with_profile`] asked for.
     pub(crate) fn take_profile(&mut self) -> Option<crate::profile::Counters> {
-        self.profile.take().map(|counters| *counters)
+        self.profile.take().map(|mut counters| {
+            counters.finish();
+            *counters
+        })
     }
 
     /// Count the step just taken, a back-edge, for the frame running.
@@ -460,7 +463,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         }
         let caller = caller.unwrap_or_else(|| self.current());
         if let Some(profile) = &mut self.profile {
-            profile.step(callee.as_str());
+            profile.enter(caller.as_str(), callee.as_str(), span);
         }
         self.calls.push(Call {
             caller,
@@ -471,6 +474,9 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     }
 
     fn leave(&mut self) {
+        if let Some(profile) = &mut self.profile {
+            profile.leave();
+        }
         self.calls.pop();
     }
 

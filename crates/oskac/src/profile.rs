@@ -73,8 +73,10 @@ pub(crate) fn finish_refused(
 }
 
 /// The JSON report: `version`, `measure`, the `tests` by name, and the
-/// `functions`, the most steps first, each with its `module` (a package's) and position. Positions are 1-based; a frame with
-/// none (a closure) has `null`.
+/// `functions`, the most steps first, each with its `module` (a
+/// package's), position, exclusive `steps` and `inclusive` steps, and the
+/// `call_sites`. Positions are 1-based; a frame with none (a closure) has
+/// `null`.
 pub(crate) fn to_json(report: &ProfileReport, places: &Places) -> String {
     let tests: Vec<String> = report
         .tests
@@ -92,32 +94,54 @@ pub(crate) fn to_json(report: &ProfileReport, places: &Places) -> String {
         .functions
         .iter()
         .map(|f| {
-            let place = f
-                .span
-                .map(|span| places.locate(Diagnostic::new("", "", span)))
-                .and_then(|d| d.location);
+            let place = place(places, f.span);
             let module = match f.span.and_then(|span| places.module_of(span)) {
                 Some(module) => format!("\"{}\"", json_escape(&module)),
                 None => "null".into(),
             };
-            let (file, line, column) = match place {
-                Some(location) => (
-                    format!("\"{}\"", json_escape(&location.path)),
-                    location.line.to_string(),
-                    location.column.to_string(),
-                ),
-                None => ("null".into(), "null".into(), "null".into()),
-            };
             format!(
-                "{{\"name\":\"{}\",\"module\":{module},\"file\":{file},\"line\":{line},\"column\":{column},\"steps\":{}}}",
+                "{{\"name\":\"{}\",\"module\":{module},{place},\"steps\":{},\"inclusive\":{}}}",
                 json_escape(&f.name),
-                f.steps
+                f.steps,
+                f.inclusive
+            )
+        })
+        .collect();
+    let sites: Vec<String> = report
+        .sites
+        .iter()
+        .map(|site| {
+            format!(
+                "{{\"caller\":\"{}\",\"callee\":\"{}\",{},\"calls\":{},\"steps\":{}}}",
+                json_escape(&site.caller),
+                json_escape(&site.callee),
+                place(places, Some(site.span)),
+                site.calls,
+                site.steps
             )
         })
         .collect();
     format!(
-        "{{\"version\":{SCHEMA_VERSION},\"measure\":\"steps\",\"tests\":[{}],\"functions\":[{}]}}",
+        "{{\"version\":{SCHEMA_VERSION},\"measure\":\"steps\",\"tests\":[{}],\"functions\":[{}],\"call_sites\":[{}]}}",
         tests.join(","),
-        functions.join(",")
+        functions.join(","),
+        sites.join(",")
     )
+}
+
+/// The `file`, `line` and `column` fields of the place at `span`, `null`
+/// where it has none.
+fn place(places: &Places, span: Option<oska_syntax::Span>) -> String {
+    let location = span
+        .map(|span| places.locate(Diagnostic::new("", "", span)))
+        .and_then(|d| d.location);
+    match location {
+        Some(l) => format!(
+            "\"file\":\"{}\",\"line\":{},\"column\":{}",
+            json_escape(&l.path),
+            l.line,
+            l.column
+        ),
+        None => "\"file\":null,\"line\":null,\"column\":null".into(),
+    }
 }

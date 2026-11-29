@@ -55,7 +55,7 @@ fn a_call_chain_counts_each_function_once_per_call() {
     assert_eq!(steps(&report, "leaf"), 2);
     // The most steps first, then by name.
     let names: Vec<&str> = report.functions.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["leaf", "mid", "top"]);
+    assert_eq!(names, ["leaf", "mid", "top", "test \"chain\""]);
 }
 
 #[test]
@@ -98,4 +98,58 @@ fn the_profile_honours_the_step_limit() {
     assert_eq!(report.tests.len(), 1);
     assert!(!report.tests[0].passed, "stopped at the limit");
     assert_eq!(steps(&report, "test \"endless\""), 10);
+}
+
+fn inclusive(report: &ProfileReport, name: &str) -> u64 {
+    report
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .map_or(0, |f| f.inclusive)
+}
+
+#[test]
+fn inclusive_and_exclusive_steps_add_up_along_a_call_chain() {
+    let report = profile(
+        "fn leaf() -> Int { 1 }\n\nfn mid() -> Int { leaf() + leaf() }\n\nfn top() -> Int { mid() }\n\ntest \"chain\" {\n    t.assert_eq(top(), 2)\n}\n",
+    );
+    // Exclusive: top 1, mid 1, leaf 2. Inclusive adds the callees'.
+    assert_eq!(inclusive(&report, "leaf"), 2);
+    assert_eq!(inclusive(&report, "mid"), 1 + 2);
+    assert_eq!(inclusive(&report, "top"), 1 + 1 + 2);
+    assert_eq!(inclusive(&report, "test \"chain\""), 4);
+    let exclusive: u64 = report.functions.iter().map(|f| f.steps).sum();
+    assert_eq!(exclusive, report.tests[0].steps);
+}
+
+#[test]
+fn a_recursion_counts_its_steps_once_in_its_outermost_call() {
+    let report = profile(
+        "fn down(n: Int) -> Int {\n    if n == 0 { 0 } else { down(n - 1) }\n}\n\ntest \"rec\" {\n    t.assert_eq(down(3), 0)\n}\n",
+    );
+    assert_eq!(steps(&report, "down"), 4);
+    assert_eq!(inclusive(&report, "down"), 4);
+}
+
+#[test]
+fn a_call_site_names_its_caller_callee_and_cost() {
+    let report = profile(
+        "fn leaf() -> Int { 1 }\n\nfn mid() -> Int { leaf() + leaf() }\n\ntest \"sites\" {\n    t.assert_eq(mid(), 2)\n}\n",
+    );
+    let sites: Vec<(&str, &str, u64, u64)> = report
+        .sites
+        .iter()
+        .map(|s| (s.caller.as_str(), s.callee.as_str(), s.calls, s.steps))
+        .collect();
+    // The test calls `mid` (3 steps: `mid` and its two calls of `leaf`),
+    // and `mid` calls `leaf` from two sites, one step each.
+    assert_eq!(
+        sites,
+        [
+            ("test \"sites\"", "mid", 1, 3),
+            ("mid", "leaf", 1, 1),
+            ("mid", "leaf", 1, 1),
+        ]
+    );
+    assert!(report.sites[1].span.start < report.sites[2].span.start);
 }
