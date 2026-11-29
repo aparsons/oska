@@ -116,8 +116,8 @@ impl PackageCache {
                 version,
                 &format!(
                     "`{url}` at `{version}` is not a name the cache can hold: `{}` is not a \
-                     plain path segment (no `..`, no empty or `.` segment, no NUL, backslash \
-                     or colon)",
+                     plain path segment (no `..`, no empty or `.` segment, no NUL, backslash, \
+                     colon or other character or name Windows refuses)",
                     bad.escape_debug()
                 ),
             ));
@@ -154,8 +154,28 @@ impl PackageCache {
 }
 
 /// A name that is one plain component on every platform.
+///
+/// Names that only Windows refuses are refused everywhere, so a package's
+/// listing is the same on all platforms (ADR 0042, ADR 0014): a trailing dot
+/// or space, a reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to
+/// `COM9`, `LPT1` to `LPT9`, with or without an extension), and any of
+/// `<>:"|?*` or a backslash.
 pub fn is_plain(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['\0', '/', '\\', ':'])
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['\0', '/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || name.ends_with(['.', ' '])
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'));
+    !reserved
 }
 
 /// The commit in the text of a `commit` file: one line of 40 hex digits,

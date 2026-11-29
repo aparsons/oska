@@ -106,10 +106,34 @@ fn a_name_that_escapes_the_cache_is_refused_before_anything_is_read() {
 
 #[test]
 fn plain_names_are_one_component() {
-    for good in ["a", "a.b", "json_2", "1.2.0", "-x"] {
+    for good in [
+        "a", "a.b", "json_2", "1.2.0", "-x", "console", "com10", "com0", "lpt", "a b",
+    ] {
         assert!(is_plain_cache_name(good), "{good}");
     }
-    for bad in ["", ".", "..", "a/b", "a\\b", "a:b", "a\0b"] {
+    for bad in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a\0b",
+        "a.",
+        "a ",
+        "con",
+        "CON",
+        "Nul.txt",
+        "aux.tar.gz",
+        "COM1",
+        "lpt9.x",
+        "a<b",
+        "a>b",
+        "a\"b",
+        "a|b",
+        "a?b",
+        "a*b",
+    ] {
         assert!(!is_plain_cache_name(bad), "{bad:?}");
     }
 }

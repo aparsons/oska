@@ -28,7 +28,9 @@ pub struct Locking {
 /// is not there.
 fn existing(files: &Files) -> Result<Option<String>, Diagnostic> {
     match files.read(&[LOCKFILE_PATH]) {
-        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| oska_check::lockfile_unreadable("it is not valid UTF-8")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(oska_check::lockfile_unreadable(&e.to_string())),
     }
@@ -134,5 +136,23 @@ fn describe(exists: bool, old: Option<&Lockfile>, wanted: &Lockfile) -> String {
         "it is not in its canonical form".to_string()
     } else {
         parts.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lockfile_that_is_not_utf8_is_malformed_not_rewritten() {
+        let dir = std::env::temp_dir().join(format!("oska-lock-utf8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join(LOCKFILE_PATH), [b'{', 0xff, 0xfe]).expect("write");
+        let files = Files::open(&dir).expect("open");
+        let d = existing(&files).expect_err("refused");
+        assert_eq!(d.code, "E0426");
+        assert!(d.message.contains("UTF-8"), "{}", d.message);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
