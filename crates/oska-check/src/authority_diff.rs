@@ -285,7 +285,7 @@ impl AuthorityRecord {
 /// The entries a capability-bearing parameter adds beyond the built-in
 /// kinds it names: `generic T` for each bounded type parameter, and
 /// `cap fn` for a parameter that names nothing else.
-fn via_entries(capabilities: &[String], generics: &[String]) -> Vec<String> {
+pub(crate) fn via_entries(capabilities: &[String], generics: &[String]) -> Vec<String> {
     let mut entries: Vec<String> = capabilities.to_vec();
     entries.extend(generics.iter().map(|g| format!("generic {g}")));
     if entries.is_empty() {

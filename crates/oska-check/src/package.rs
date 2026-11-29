@@ -161,6 +161,18 @@ pub(crate) fn check_package_unfixed(package: &Package, options: CheckOptions) ->
     for function in &mut report.functions {
         function.package = package.dependencies.package_of_function(&function.name);
     }
+    if manifest_errors.is_none() && !package.dependencies.is_empty() {
+        if let Some(text) = package.manifest.as_deref() {
+            if let Ok(manifest) = parse_manifest(MANIFEST_PATH, text) {
+                let own = crate::package_authorities(&report, &package.dependencies);
+                let widened = crate::check_approvals(&manifest, text, &package.dependencies, &own);
+                if !widened.is_empty() {
+                    report.diagnostics.splice(0..0, widened);
+                    report.program = None;
+                }
+            }
+        }
+    }
     if let Some(diagnostics) = manifest_errors {
         report.diagnostics.splice(0..0, diagnostics);
         report.program = None;

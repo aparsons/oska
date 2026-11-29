@@ -56,6 +56,7 @@ mod const_cycles;
 pub mod core_ir;
 mod decl_rules;
 mod dependencies;
+mod dependency_authority;
 pub mod hashing;
 mod hoist;
 mod infer;
@@ -81,6 +82,7 @@ mod unused_authority;
 mod usefulness;
 
 pub use dependencies::{is_dependency_path, Dependencies, DependencyPackage};
+pub use dependency_authority::{check_approvals, lock_entries, package_authorities};
 pub use lockfile::{
     canonical_listing, hex as hex_digest, listing_hash, LockEntry, Lockfile, Sha256,
     FORMAT as LOCKFILE_FORMAT, LOCKFILE_PATH, MODE as LISTING_MODE,
@@ -236,6 +238,7 @@ pub(crate) mod codes {
     pub const LOCKFILE_FORMAT: &str = "E0427";
     pub const LOCK_MISMATCH: &str = "E0428";
     pub const LISTING_REFUSED: &str = "E0429";
+    pub const DEPENDENCY_AUTHORITY: &str = "E0430";
 }
 
 /// Options that change what is checked.
