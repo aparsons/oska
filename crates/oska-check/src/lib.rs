@@ -62,6 +62,7 @@ mod instantiation;
 mod items;
 pub mod limits;
 mod link;
+mod lockfile;
 mod manifest;
 mod package;
 mod package_cache;
@@ -78,6 +79,10 @@ mod ty;
 mod unused_authority;
 mod usefulness;
 
+pub use lockfile::{
+    canonical_listing, hex as hex_digest, listing_hash, LockEntry, Lockfile, Sha256,
+    FORMAT as LOCKFILE_FORMAT, LOCKFILE_PATH, MODE as LISTING_MODE,
+};
 pub use manifest::{
     check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
     Approval, Dependency, Manifest,
@@ -225,6 +230,10 @@ pub(crate) mod codes {
     pub const DEPENDENCY_CYCLE: &str = "E0419";
     pub const DEPENDENCY_UNSATISFIED: &str = "E0420";
     pub const DEPENDENCY_WRONG_VERSION: &str = "E0421";
+    pub const LOCKFILE_MALFORMED: &str = "E0426";
+    pub const LOCKFILE_FORMAT: &str = "E0427";
+    pub const LOCK_MISMATCH: &str = "E0428";
+    pub const LISTING_REFUSED: &str = "E0429";
 }
 
 /// Options that change what is checked.
