@@ -374,6 +374,10 @@ _Avoid_: lint, warning (Oska has neither)
 How safe a diagnostic's fix is to apply without a person reading it: `machine` when it is certainly right, `maybe` when it is a guess at what was meant, such as the closest name to an unknown one, and `placeholders` when the program checks afterwards but code is left to write, such as `todo()` arms. It is set by the code and the situation the fix is offered in, and the code catalog records the rule.
 _Avoid_: confidence, safety level
 
+**Contract status**:
+What the checker knows about one `requires` or `ensures` clause, in the JSON report of `oskac check`: `runtime-checked` (evaluated each time the function runs; the only status produced today), `proved` (shown to hold for every allowed input; reserved) or `counterexample` (an input that breaks it; reserved). A proof never removes the run-time check without an explicit flag.
+_Avoid_: verification level, proof state, contract mode
+
 ## Tooling
 
 **Language server**:
