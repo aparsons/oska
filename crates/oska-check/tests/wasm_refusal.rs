@@ -103,3 +103,106 @@ fn code_that_main_never_calls_is_not_refused() {
     );
     assert!(refusals(&p).is_empty());
 }
+
+/// The refusal messages of `src`, which must check.
+fn messages(src: &str) -> Vec<String> {
+    refusals(&program(src))
+        .into_iter()
+        .map(|d| d.message)
+        .collect()
+}
+
+/// Whether a refusal names `capability` and `function` and `what`.
+fn names(messages: &[String], capability: &str, function: &str, what: &str) -> bool {
+    messages.iter().any(|m| {
+        m.contains(&format!("capability `{capability}`"))
+            && m.contains(&format!("`{function}`"))
+            && m.contains(what)
+    })
+}
+
+#[test]
+fn a_trait_call_reaches_the_implementation_that_needs_a_capability() {
+    let found = messages(
+        "cap struct Dialer { held: HostConnect }\n\
+         trait Run {\n    fn run(self) -> Int\n}\n\
+         impl Run for Dialer {\n    fn run(self) -> Int {\n        let _ = self.held.connect()\n        1\n    }\n}\n\
+         fn go<T: Run>(x: T) -> Int {\n    x.run()\n}\n\
+         fn main(net: Net) {\n    let _ = go(Dialer(held: net.restrict_to(\"example.com\", 80)))\n}\n",
+    );
+    assert!(
+        names(
+            &found,
+            "HostConnect",
+            "<Dialer as Run>.run",
+            "`HostConnect.connect`"
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_closure_body_counts_where_the_closure_is_written() {
+    let found = messages(
+        "fn main(net: Net) {\n    let held = net.restrict_to(\"example.com\", 80)\n    let f = || {\n        let _ = held.connect()\n        1\n    }\n    let _ = f()\n}\n",
+    );
+    assert!(
+        names(&found, "HostConnect", "main", "`HostConnect.connect`"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_capability_in_a_struct_field_is_held_by_a_parameter_of_that_struct() {
+    let found = messages(
+        "cap struct Dialer { held: HostConnect }\n\
+         fn dial(d: Dialer) -> Int {\n    1\n}\n\
+         fn main(net: Net) {\n    let _ = dial(Dialer(held: net.restrict_to(\"example.com\", 80)))\n}\n",
+    );
+    assert!(
+        names(&found, "HostConnect", "dial", "its parameter `d`"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_capability_in_a_function_field_is_held_by_a_parameter_of_that_struct() {
+    let found = messages(
+        "struct Hook { f: fn(Spawn) -> Int }\n\
+         fn take(_: Spawn) -> Int {\n    1\n}\n\
+         fn use_hook(k: Hook) -> Int {\n    2\n}\n\
+         fn main(io: Stdout) {\n    let _ = use_hook(Hook(f: take))\n}\n",
+    );
+    assert!(
+        names(&found, "Spawn", "use_hook", "its parameter `k`"),
+        "{found:?}"
+    );
+}
+
+/// A callee the program does not hold, or a type it does not declare, is
+/// a refusal, not something the walk steps over.
+#[test]
+fn a_callee_or_a_type_the_program_lacks_is_refused() {
+    let mut p = program(
+        "fn helper() -> Int {\n    1\n}\n\nfn main(io: Stdout) {\n    let _ = helper()\n}\n",
+    );
+    assert!(refusals(&p).is_empty());
+    let helper = p.functions.remove("helper").expect("helper");
+    let found = refusals(&p);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].message.contains("the function `helper`"),
+        "{found:?}"
+    );
+    assert_eq!(found[0].code, "E0437");
+
+    p.functions.insert("helper".to_string(), helper);
+    let mut q = program(
+        "struct Box { n: Int }\n\nfn take(b: Box) -> Int {\n    1\n}\n\nfn main(io: Stdout) {\n    let _ = take(Box(n: 1))\n}\n",
+    );
+    assert!(refusals(&q).is_empty());
+    q.types.remove("Box");
+    let found = refusals(&q);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("the type `Box`"), "{found:?}");
+}

@@ -113,6 +113,20 @@ fn a_refused_capability_reached_through_calls_names_the_function_and_the_call() 
     );
 }
 
+/// The refusal that comes from a call, not a parameter: `dial` takes only
+/// `Net`, and gets `NetConnect` and `HostConnect` by calling `connect_only`
+/// and `restrict_to`, so the checker names the intrinsic that needs each.
+#[test]
+fn a_refused_capability_needed_by_an_intrinsic_call_names_the_call() {
+    let program = "fn dial(net: Net) -> Result<(), IoError> {\n    let narrow = net.connect_only()\n    let host = narrow.restrict_to(\"example.com\", 80)\n    let c = host.connect()?\n    c.close()\n    Ok(())\n}\n\n\
+                   fn main(net: Net, io: Stdout) -> Result<(), IoError> {\n    dial(net)?\n    io.println(\"done\")\n}\n";
+    assert_golden(
+        "refused_intrinsic",
+        &[("app.osk", program)],
+        &["build", "app.osk", "--target", "wasm32"],
+    );
+}
+
 #[test]
 fn a_refused_program_is_refused_under_every_flag_and_in_json() {
     let program = needing("Spawn");

@@ -90,9 +90,12 @@ struct Need {
 
 /// A refusal for each refused capability that `main` can reach, in the
 /// order of [`REFUSED`]; empty when none is reached, or when the program
-/// has no `main`.
+/// has no `main`. A callee or a type that the program does not hold is a
+/// refusal too: the walk cannot tell what it needs, and a build must not
+/// go on past what it did not see.
 pub fn refusals(program: &Program) -> Vec<Diagnostic> {
     let mut found: BTreeMap<usize, Need> = BTreeMap::new();
+    let mut unresolved: Vec<(String, Span)> = Vec::new();
     let mut reached = BTreeSet::new();
     // The function, and the span in `main` of the first call on the way.
     let mut queue: VecDeque<(&str, Span)> = VecDeque::new();
@@ -105,14 +108,16 @@ pub fn refusals(program: &Program) -> Vec<Diagnostic> {
         let function = &program.functions[name];
         let at_main = name == "main";
         for param in &function.params {
-            if let Some(hit) = holds(&param.ty, program, &mut BTreeSet::new()) {
-                record(
+            match holds(&param.ty, program, &mut BTreeSet::new()) {
+                Ok(Some(hit)) => record(
                     &mut found,
                     hit,
                     format!("its parameter `{}`", param.name),
                     name,
                     origin,
-                );
+                ),
+                Ok(None) => {}
+                Err(ty) => unresolved.push((format!("the type `{ty}`"), origin)),
             }
         }
         let mut calls: Vec<(&Callee, Span)> = Vec::new();
@@ -138,10 +143,13 @@ pub fn refusals(program: &Program) -> Vec<Diagnostic> {
                     }
                 }
                 Callee::Function(callee) => {
-                    if let Some((key, _)) = program.functions.get_key_value(callee.as_str()) {
-                        if reached.insert(key.as_str()) {
-                            queue.push_back((key.as_str(), here));
+                    match program.functions.get_key_value(callee.as_str()) {
+                        Some((key, _)) => {
+                            if reached.insert(key.as_str()) {
+                                queue.push_back((key.as_str(), here));
+                            }
                         }
+                        None => unresolved.push((format!("the function `{callee}`"), here)),
                     }
                 }
                 Callee::Trait { trait_name, method } => {
@@ -155,7 +163,17 @@ pub fn refusals(program: &Program) -> Vec<Diagnostic> {
             }
         }
     }
-    found.into_values().map(diagnostic).collect()
+    let mut out: Vec<Diagnostic> = found.into_values().map(diagnostic).collect();
+    out.extend(unresolved.into_iter().map(|(what, span)| {
+        Diagnostic::new(
+            crate::codes::WASM_REFUSED,
+            format!(
+                "`--target wasm32` cannot tell what the program needs: {what} is not in the program. This is a compiler fault, not a fault in the program. Fix: Report it, and build for a native platform meanwhile."
+            ),
+            span,
+        )
+    }));
+    out
 }
 
 /// Keep the first need of each capability.
@@ -180,40 +198,61 @@ fn record(
 
 /// The refused capability that a value of `ty` can hold: the type itself,
 /// a type argument, a field of a struct or an enum variant, or what a
-/// function value takes or returns.
+/// function value takes or returns. `Err` names a type that the program
+/// does not hold.
 fn holds<'p>(
     ty: &'p Type,
     program: &'p Program,
     seen: &mut BTreeSet<&'p str>,
-) -> Option<&'static Refused> {
+) -> Result<Option<&'static Refused>, &'p str> {
     match ty {
         Type::Named { name, args } => {
             if let Some(hit) = refused(name) {
-                return Some(hit);
+                return Ok(Some(hit));
             }
-            if let Some(hit) = args.iter().find_map(|a| holds(a, program, seen)) {
-                return Some(hit);
+            if let Some(hit) = first_of(args, program, seen)? {
+                return Ok(Some(hit));
             }
             if !seen.insert(name.as_str()) {
-                return None;
+                return Ok(None);
             }
-            let decl = program.types.get(name)?;
+            let Some(decl) = program.types.get(name) else {
+                return Err(name);
+            };
             match &decl.kind {
                 TypeDeclKind::Struct(fields) => {
-                    fields.iter().find_map(|f| holds(&f.ty, program, seen))
+                    let types: Vec<&Type> = fields.iter().map(|f| &f.ty).collect();
+                    first_of(types, program, seen)
                 }
-                TypeDeclKind::Enum(variants) => variants
-                    .iter()
-                    .flat_map(|v| &v.fields)
-                    .find_map(|f| holds(&f.ty, program, seen)),
+                TypeDeclKind::Enum(variants) => {
+                    let types: Vec<&Type> = variants
+                        .iter()
+                        .flat_map(|v| &v.fields)
+                        .map(|f| &f.ty)
+                        .collect();
+                    first_of(types, program, seen)
+                }
             }
         }
-        Type::Fn { params, ret, .. } => params
-            .iter()
-            .chain(std::iter::once(&**ret))
-            .find_map(|t| holds(t, program, seen)),
-        _ => None,
+        Type::Fn { params, ret, .. } => {
+            first_of(params.iter().chain(std::iter::once(&**ret)), program, seen)
+        }
+        _ => Ok(None),
     }
+}
+
+/// The first refused capability that one of `types` can hold.
+fn first_of<'p>(
+    types: impl IntoIterator<Item = &'p Type>,
+    program: &'p Program,
+    seen: &mut BTreeSet<&'p str>,
+) -> Result<Option<&'static Refused>, &'p str> {
+    for ty in types {
+        if let Some(hit) = holds(ty, program, seen)? {
+            return Ok(Some(hit));
+        }
+    }
+    Ok(None)
 }
 
 /// The error for one need.
