@@ -1,0 +1,1414 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.time`: instants, durations, dates and time zones, written in Oska
+// (spec #937, ADR 0043). `use std.time`, then write `time.now(clock)`,
+// `time.Date.of(2026, 11, 29)` and `time.zone("America/Chicago")`.
+//
+// - The clock stays the only source of "now": `time.now(clock)` wraps
+//   `Clock.now_millis()`, and a test's clock is fixed, so a test of
+//   time-dependent code is the same on every run.
+// - An `Instant` is a count of milliseconds on the Unix timeline, years 1 to
+//   9999, with no leap seconds. A `Duration` is a signed count of
+//   milliseconds. A `Date`, a `TimeOfDay` and a `DateTime` are civil times
+//   (the proleptic Gregorian calendar): they name an instant only with an
+//   `Offset` or a `Zone`.
+// - Arithmetic is exact. A result that leaves the supported years, or that
+//   does not fit an `Int`, is an `Err(TimeError)`, never a wrapped value.
+// - Every failure is a `TimeError` with a stable `code`, a `message` that
+//   says how to repair it, and the byte `offset` of the first problem when
+//   the failure is in parsed text (else -1).
+// - There is no free-form format string: RFC 3339 and the ISO 8601 forms
+//   are the only text forms.
+//
+// Error codes: `time.range` (a value outside years 1 to 9999),
+// `time.overflow` (a result that does not fit an `Int`), `time.date` (no such
+// date), `time.time` (no such time of day), `time.offset` (an offset beyond
+// 18 hours), `time.syntax` (text outside the grammar), `time.zone` (an
+// unknown zone name).
+
+// For maintainers: the calendar code is Howard Hinnant's civil-days
+// algorithm, which works on non-negative years: every date of years 1 to
+// 9999 is in that domain, so `/` and `%` (which round toward zero) are
+// exact there. `floor_div` and `floor_mod` serve the places that divide a
+// value that can be negative (an instant before 1970). No loop depends on
+// a crafted number: each runs at most 12 or 366 rounds or one per input
+// byte.
+
+use std.tzdata
+
+// The first instant, 0001-01-01T00:00:00Z, in milliseconds.
+pub const MIN_MILLIS: Int = -62135596800000
+
+// The last instant, 9999-12-31T23:59:59.999Z, in milliseconds.
+pub const MAX_MILLIS: Int = 253402300799999
+
+// The first and last supported years.
+pub const MIN_YEAR: Int = 1
+pub const MAX_YEAR: Int = 9999
+
+// The largest offset from UTC, in seconds: 18 hours.
+pub const MAX_OFFSET_SECONDS: Int = 64800
+
+const MILLIS_PER_DAY: Int = 86400000
+
+// The epoch day (days since 1970-01-01) of 0001-01-01 and of 9999-12-31.
+const MIN_EPOCH_DAY: Int = -719162
+const MAX_EPOCH_DAY: Int = 2932896
+
+// Why a call failed. `code` is stable (see the list above), `message` says
+// what to change, and `offset` is the byte offset of the first problem in
+// parsed text, or -1 when the failure is not in text.
+pub struct TimeError { pub code: String, pub message: String, pub offset: Int }
+
+impl Display for TimeError {
+    fn to_string(self) -> String {
+        if self.offset >= 0 {
+            "{self.code}: {self.message} (at byte {self.offset})"
+        } else {
+            "{self.code}: {self.message}"
+        }
+    }
+}
+
+fn fail(code: String, message: String) -> TimeError {
+    TimeError(code: code, message: message, offset: -1)
+}
+
+fn fail_at(code: String, message: String, offset: Int) -> TimeError {
+    TimeError(code: code, message: message, offset: offset)
+}
+
+// `a / b` rounded toward negative infinity, `b` positive.
+fn floor_div(a: Int, b: Int) -> Int {
+    let q = a / b
+    if a % b < 0 {
+        q - 1
+    } else {
+        q
+    }
+}
+
+// `a - b * floor_div(a, b)`, from 0 to `b - 1`, `b` positive.
+fn floor_mod(a: Int, b: Int) -> Int {
+    let r = a % b
+    if r < 0 {
+        r + b
+    } else {
+        r
+    }
+}
+
+// ---------------------------------------------------------------------
+// Duration
+
+// A signed count of milliseconds. A day, a week and an hour are exact
+// numbers of milliseconds; a month and a year are not durations (see
+// `Date.add_months`).
+pub struct Duration { millis: Int }
+
+impl Eq for Duration {
+    fn eq(self, other: Duration) -> Bool {
+        self.millis == other.millis
+    }
+}
+
+impl Ord for Duration {
+    fn cmp(self, other: Duration) -> Ordering {
+        self.millis.cmp(other.millis)
+    }
+}
+
+impl Duration {
+    // The duration of no time.
+    pub fn zero() -> Duration {
+        Duration(millis: 0)
+    }
+
+    // `n` milliseconds. Any `Int` is allowed.
+    pub fn of_millis(n: Int) -> Duration {
+        Duration(millis: n)
+    }
+
+    // `n` seconds, or `time.overflow` when the count of milliseconds does not fit.
+    pub fn of_seconds(n: Int) -> Result<Duration, TimeError> {
+        Duration.scaled(n, 1000)
+    }
+
+    // `n` minutes, or `time.overflow`.
+    pub fn of_minutes(n: Int) -> Result<Duration, TimeError> {
+        Duration.scaled(n, 60000)
+    }
+
+    // `n` hours, or `time.overflow`.
+    pub fn of_hours(n: Int) -> Result<Duration, TimeError> {
+        Duration.scaled(n, 3600000)
+    }
+
+    // `n` days of 24 hours, or `time.overflow`.
+    pub fn of_days(n: Int) -> Result<Duration, TimeError> {
+        Duration.scaled(n, MILLIS_PER_DAY)
+    }
+
+    fn scaled(n: Int, unit: Int) -> Result<Duration, TimeError> {
+        let limit = 9223372036854775807 / unit
+        if n > limit || n < 0 - limit {
+            return Err(fail("time.overflow", "{n} units do not fit in a duration of milliseconds; use a smaller count"))
+        }
+        Ok(Duration(millis: n * unit))
+    }
+
+    // The length in milliseconds.
+    pub fn to_millis(self) -> Int {
+        self.millis
+    }
+
+    // The length in whole seconds, rounded toward negative infinity.
+    pub fn to_seconds(self) -> Int {
+        floor_div(self.millis, 1000)
+    }
+
+    // The sum, or `time.overflow`.
+    pub fn add(self, other: Duration) -> Result<Duration, TimeError> {
+        let a = self.millis
+        let b = other.millis
+        if (b > 0 && a > 9223372036854775807 - b) || (b < 0 && a < (0 - 9223372036854775807) - 1 - b) {
+            return Err(fail("time.overflow", "the sum of two durations does not fit; use shorter durations"))
+        }
+        Ok(Duration(millis: a + b))
+    }
+
+    // The difference `self - other`, or `time.overflow`.
+    pub fn sub(self, other: Duration) -> Result<Duration, TimeError> {
+        match other.negate() {
+            Ok(negated) => self.add(negated)
+            Err(error) => Err(error)
+        }
+    }
+
+    // The same length with the other sign, or `time.overflow` for the
+    // smallest `Int`.
+    pub fn negate(self) -> Result<Duration, TimeError> {
+        if self.millis == (0 - 9223372036854775807) - 1 {
+            return Err(fail("time.overflow", "the smallest duration has no negation"))
+        }
+        Ok(Duration(millis: 0 - self.millis))
+    }
+
+    // Whether the duration is below zero.
+    pub fn is_negative(self) -> Bool {
+        self.millis < 0
+    }
+}
+
+// ---------------------------------------------------------------------
+// Offset
+
+// A fixed difference from UTC in whole seconds, within 18 hours.
+pub struct Offset { seconds: Int }
+
+impl Eq for Offset {
+    fn eq(self, other: Offset) -> Bool {
+        self.seconds == other.seconds
+    }
+}
+
+impl Ord for Offset {
+    fn cmp(self, other: Offset) -> Ordering {
+        self.seconds.cmp(other.seconds)
+    }
+}
+
+impl Offset {
+    // UTC, offset zero.
+    pub fn utc() -> Offset {
+        Offset(seconds: 0)
+    }
+
+    // An offset of `seconds` east of UTC (negative is west), or `time.offset`
+    // beyond 18 hours.
+    pub fn of_seconds(seconds: Int) -> Result<Offset, TimeError> {
+        if seconds > MAX_OFFSET_SECONDS || seconds < 0 - MAX_OFFSET_SECONDS {
+            return Err(fail("time.offset", "an offset is at most 18 hours (64800 seconds) from UTC; got {seconds} seconds"))
+        }
+        Ok(Offset(seconds: seconds))
+    }
+
+    // An offset of `hours` and `minutes` east of UTC. The sign of `hours`
+    // gives the direction (`hours` of 0 with a negative `minutes` is west).
+    // `minutes` is from 0 to 59 in magnitude.
+    pub fn of_hours_minutes(hours: Int, minutes: Int) -> Result<Offset, TimeError> {
+        if minutes > 59 || minutes < -59 {
+            return Err(fail("time.offset", "the minutes of an offset are from 0 to 59; got {minutes}"))
+        }
+        if hours > 18 || hours < -18 {
+            return Err(fail("time.offset", "an offset is at most 18 hours from UTC; got {hours} hours"))
+        }
+        let total = hours * 3600 + minutes * 60
+        Offset.of_seconds(total)
+    }
+
+    // The offset in seconds east of UTC.
+    pub fn seconds(self) -> Int {
+        self.seconds
+    }
+}
+
+// ---------------------------------------------------------------------
+// Instant
+
+// A point on the Unix timeline, as milliseconds since 1970-01-01T00:00:00Z,
+// from year 1 to year 9999. It names no zone and no calendar.
+pub struct Instant { millis: Int }
+
+impl Eq for Instant {
+    fn eq(self, other: Instant) -> Bool {
+        self.millis == other.millis
+    }
+}
+
+impl Ord for Instant {
+    fn cmp(self, other: Instant) -> Ordering {
+        self.millis.cmp(other.millis)
+    }
+}
+
+// The instant of `clock` now. A clock that reads outside years 1 to 9999
+// is held to the nearest end of the range.
+pub fn now(clock: Clock) -> Instant {
+    let millis = clock.now_millis()
+    if millis < MIN_MILLIS {
+        return Instant(millis: MIN_MILLIS)
+    }
+    if millis > MAX_MILLIS {
+        return Instant(millis: MAX_MILLIS)
+    }
+    Instant(millis: millis)
+}
+
+// The instant `millis` milliseconds after 1970-01-01T00:00:00Z (before it
+// when negative), or `time.range` outside years 1 to 9999.
+pub fn instant_from_millis(millis: Int) -> Result<Instant, TimeError> {
+    if millis < MIN_MILLIS || millis > MAX_MILLIS {
+        return Err(fail("time.range", "an instant is from year 1 to year 9999 ({MIN_MILLIS} to {MAX_MILLIS} milliseconds); got {millis}"))
+    }
+    Ok(Instant(millis: millis))
+}
+
+impl Instant {
+    // The instant `millis` milliseconds after the Unix epoch, or `time.range`.
+    pub fn of_millis(millis: Int) -> Result<Instant, TimeError> {
+        instant_from_millis(millis)
+    }
+
+    // The instant of the Unix epoch, 1970-01-01T00:00:00Z.
+    pub fn epoch() -> Instant {
+        Instant(millis: 0)
+    }
+
+    // Milliseconds since the Unix epoch (negative before it).
+    pub fn to_millis(self) -> Int {
+        self.millis
+    }
+
+    // Whole seconds since the Unix epoch, rounded toward negative infinity.
+    pub fn to_seconds(self) -> Int {
+        floor_div(self.millis, 1000)
+    }
+
+    // The instant `d` later (earlier for a negative `d`), or `time.range`
+    // when it leaves years 1 to 9999. It never wraps.
+    pub fn add(self, d: Duration) -> Result<Instant, TimeError> {
+        let step = d.millis
+        if step > MAX_MILLIS - self.millis || step < MIN_MILLIS - self.millis {
+            return Err(fail("time.range", "the result leaves years 1 to 9999; use a smaller duration"))
+        }
+        Ok(Instant(millis: self.millis + step))
+    }
+
+    // The instant `d` earlier, or `time.range`.
+    pub fn sub(self, d: Duration) -> Result<Instant, TimeError> {
+        match d.negate() {
+            Ok(negated) => self.add(negated)
+            Err(error) => Err(fail("time.range", "the result leaves years 1 to 9999; use a smaller duration"))
+        }
+    }
+
+    // The time from `earlier` to this instant, negative when `earlier` is
+    // later. It always fits a duration.
+    pub fn since(self, earlier: Instant) -> Duration {
+        Duration(millis: self.millis - earlier.millis)
+    }
+
+    // Whether this instant is before `other`.
+    pub fn is_before(self, other: Instant) -> Bool {
+        self.millis < other.millis
+    }
+
+    // Whether this instant is after `other`.
+    pub fn is_after(self, other: Instant) -> Bool {
+        self.millis > other.millis
+    }
+
+    // The civil date and time of this instant at `offset`, or `time.range`
+    // when that is outside years 1 to 9999 (the first or last hours of the
+    // range, with an offset that pushes past it).
+    pub fn to_datetime(self, offset: Offset) -> Result<DateTime, TimeError> {
+        let local = self.millis + offset.seconds * 1000
+        if local < MIN_MILLIS || local > MAX_MILLIS {
+            return Err(fail("time.range", "the local time at this offset leaves years 1 to 9999"))
+        }
+        let day = floor_div(local, MILLIS_PER_DAY)
+        let in_day = floor_mod(local, MILLIS_PER_DAY)
+        let date = date_of_epoch_day(day)
+        Ok(DateTime(date: date, time: time_of_millis(in_day)))
+    }
+}
+
+// ---------------------------------------------------------------------
+// Date
+
+// A day of the proleptic Gregorian calendar, years 1 to 9999. Make one
+// with `Date.of`, so it is always a real date.
+pub struct Date { year: Int, month: Int, day: Int }
+
+impl Eq for Date {
+    fn eq(self, other: Date) -> Bool {
+        self.year == other.year && self.month == other.month && self.day == other.day
+    }
+}
+
+impl Ord for Date {
+    fn cmp(self, other: Date) -> Ordering {
+        match self.year.cmp(other.year) {
+            Ordering.Equal => {
+                match self.month.cmp(other.month) {
+                    Ordering.Equal => self.day.cmp(other.day)
+                    order => order
+                }
+            }
+            order => order
+        }
+    }
+}
+
+// Whether `year` is a leap year: divisible by 4, except a century that is
+// not divisible by 400 (1900 and 2100 are not, 2000 is).
+pub fn is_leap_year(year: Int) -> Bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+// The number of days in `month` (1 to 12) of `year`, or `time.date` for a
+// month outside 1 to 12.
+pub fn days_in_month(year: Int, month: Int) -> Result<Int, TimeError> {
+    if month < 1 || month > 12 {
+        return Err(fail("time.date", "a month is from 1 to 12; got {month}"))
+    }
+    Ok(month_length(year, month))
+}
+
+// `month` is known to be from 1 to 12.
+fn month_length(year: Int, month: Int) -> Int {
+    if month == 2 {
+        if is_leap_year(year) {
+            29
+        } else {
+            28
+        }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+// Days since 1970-01-01 of a valid date of years 1 to 9999.
+fn epoch_day_of(year: Int, month: Int, day: Int) -> Int {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let shifted = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * shifted + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+// The date of an epoch day from MIN_EPOCH_DAY to MAX_EPOCH_DAY.
+fn date_of_epoch_day(epoch_day: Int) -> Date {
+    let z = epoch_day + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    Date(year: year, month: month, day: day)
+}
+
+impl Date {
+    // 1970-01-01, the Unix epoch's date.
+    pub fn epoch() -> Date {
+        Date(year: 1970, month: 1, day: 1)
+    }
+
+    // The date `year`-`month`-`day`, or `time.range` for a year outside 1 to
+    // 9999 and `time.date` for a month or day that does not exist (such as
+    // 29 February of a common year).
+    pub fn of(year: Int, month: Int, day: Int) -> Result<Date, TimeError> {
+        if year < MIN_YEAR || year > MAX_YEAR {
+            return Err(fail("time.range", "a year is from 1 to 9999; got {year}"))
+        }
+        if month < 1 || month > 12 {
+            return Err(fail("time.date", "a month is from 1 to 12; got {month}"))
+        }
+        let length = month_length(year, month)
+        if day < 1 || day > length {
+            return Err(fail("time.date", "month {month} of {year} has {length} days; got day {day}"))
+        }
+        Ok(Date(year: year, month: month, day: day))
+    }
+
+    // The year, 1 to 9999.
+    pub fn year(self) -> Int {
+        self.year
+    }
+
+    // The month, 1 (January) to 12.
+    pub fn month(self) -> Int {
+        self.month
+    }
+
+    // The day of the month, from 1.
+    pub fn day(self) -> Int {
+        self.day
+    }
+
+    // Days since 1970-01-01 (negative before it).
+    pub fn to_epoch_day(self) -> Int {
+        epoch_day_of(self.year, self.month, self.day)
+    }
+
+    // The date `n` days after 1970-01-01, or `time.range` outside years 1 to 9999.
+    pub fn of_epoch_day(n: Int) -> Result<Date, TimeError> {
+        if n < MIN_EPOCH_DAY || n > MAX_EPOCH_DAY {
+            return Err(fail("time.range", "the date leaves years 1 to 9999 (epoch day {n})"))
+        }
+        Ok(date_of_epoch_day(n))
+    }
+
+    // The day of the week: 1 is Monday and 7 is Sunday (ISO 8601).
+    pub fn weekday(self) -> Int {
+        // 1970-01-01 was a Thursday (4).
+        floor_mod(self.to_epoch_day() + 3, 7) + 1
+    }
+
+    // The day of the year, 1 to 366.
+    pub fn day_of_year(self) -> Int {
+        self.to_epoch_day() - epoch_day_of(self.year, 1, 1) + 1
+    }
+
+    // The date `n` days later (earlier for a negative `n`), or `time.range`.
+    pub fn add_days(self, n: Int) -> Result<Date, TimeError> {
+        let today = self.to_epoch_day()
+        if n > MAX_EPOCH_DAY - today || n < MIN_EPOCH_DAY - today {
+            return Err(fail("time.range", "the result leaves years 1 to 9999; use a smaller number of days"))
+        }
+        Ok(date_of_epoch_day(today + n))
+    }
+
+    // The date `n` months later (earlier for a negative `n`). The day of the
+    // month stays, except that it is cut back to the last day of a shorter
+    // month: one month after 31 January is 28 February (29 in a leap year),
+    // and one month after 30 March is 30 April. Or `time.range`.
+    pub fn add_months(self, n: Int) -> Result<Date, TimeError> {
+        if n > 200000 || n < -200000 {
+            return Err(fail("time.range", "the result leaves years 1 to 9999; use a smaller number of months"))
+        }
+        let index = self.year * 12 + (self.month - 1) + n
+        let year = floor_div(index, 12)
+        let month = floor_mod(index, 12) + 1
+        if year < MIN_YEAR || year > MAX_YEAR {
+            return Err(fail("time.range", "the result leaves years 1 to 9999; use a smaller number of months"))
+        }
+        let length = month_length(year, month)
+        let day = if self.day > length { length } else { self.day }
+        Ok(Date(year: year, month: month, day: day))
+    }
+
+    // The date `n` years later (earlier for a negative `n`), cut back to the
+    // last day of the month as `add_months` does: one year after 29 February
+    // 2024 is 28 February 2025.
+    pub fn add_years(self, n: Int) -> Result<Date, TimeError> {
+        if n > 20000 || n < -20000 {
+            return Err(fail("time.range", "the result leaves years 1 to 9999; use a smaller number of years"))
+        }
+        self.add_months(n * 12)
+    }
+
+    // The last day of this date's month.
+    pub fn end_of_month(self) -> Date {
+        Date(year: self.year, month: self.month, day: month_length(self.year, self.month))
+    }
+
+    // The first day of this date's month.
+    pub fn start_of_month(self) -> Date {
+        Date(year: self.year, month: self.month, day: 1)
+    }
+
+    // The number of days from this date to `other` (negative when `other`
+    // is earlier).
+    pub fn days_until(self, other: Date) -> Int {
+        other.to_epoch_day() - self.to_epoch_day()
+    }
+}
+
+// ---------------------------------------------------------------------
+// TimeOfDay
+
+// A time on the wall clock, from 00:00:00.000 to 23:59:59.999. There is no
+// 23:59:60: the timeline has no leap seconds.
+pub struct TimeOfDay { hour: Int, minute: Int, second: Int, milli: Int }
+
+impl Eq for TimeOfDay {
+    fn eq(self, other: TimeOfDay) -> Bool {
+        self.to_millis_of_day() == other.to_millis_of_day()
+    }
+}
+
+impl Ord for TimeOfDay {
+    fn cmp(self, other: TimeOfDay) -> Ordering {
+        self.to_millis_of_day().cmp(other.to_millis_of_day())
+    }
+}
+
+fn time_of_millis(in_day: Int) -> TimeOfDay {
+    let milli = in_day % 1000
+    let total_seconds = in_day / 1000
+    TimeOfDay(hour: total_seconds / 3600, minute: (total_seconds % 3600) / 60, second: total_seconds % 60, milli: milli)
+}
+
+impl TimeOfDay {
+    // The time `hour`:`minute`:`second`.`milli`, or `time.time` when a field is
+    // out of range (hour 0 to 23, minute and second 0 to 59, milli 0 to 999).
+    pub fn of(hour: Int, minute: Int, second: Int, milli: Int) -> Result<TimeOfDay, TimeError> {
+        if hour < 0 || hour > 23 {
+            return Err(fail("time.time", "an hour is from 0 to 23; got {hour}"))
+        }
+        if minute < 0 || minute > 59 {
+            return Err(fail("time.time", "a minute is from 0 to 59; got {minute}"))
+        }
+        if second < 0 || second > 59 {
+            return Err(fail("time.time", "a second is from 0 to 59 (there are no leap seconds); got {second}"))
+        }
+        if milli < 0 || milli > 999 {
+            return Err(fail("time.time", "milliseconds are from 0 to 999; got {milli}"))
+        }
+        Ok(TimeOfDay(hour: hour, minute: minute, second: second, milli: milli))
+    }
+
+    // Midnight, 00:00:00.000.
+    pub fn midnight() -> TimeOfDay {
+        TimeOfDay(hour: 0, minute: 0, second: 0, milli: 0)
+    }
+
+    pub fn hour(self) -> Int {
+        self.hour
+    }
+
+    pub fn minute(self) -> Int {
+        self.minute
+    }
+
+    pub fn second(self) -> Int {
+        self.second
+    }
+
+    pub fn milli(self) -> Int {
+        self.milli
+    }
+
+    // Milliseconds since midnight, 0 to 86399999.
+    pub fn to_millis_of_day(self) -> Int {
+        ((self.hour * 60 + self.minute) * 60 + self.second) * 1000 + self.milli
+    }
+}
+
+// ---------------------------------------------------------------------
+// DateTime
+
+// A date and a time of day with no zone and no offset (civil time).
+pub struct DateTime { date: Date, time: TimeOfDay }
+
+impl Eq for DateTime {
+    fn eq(self, other: DateTime) -> Bool {
+        self.date == other.date && self.time == other.time
+    }
+}
+
+impl Ord for DateTime {
+    fn cmp(self, other: DateTime) -> Ordering {
+        match self.date.cmp(other.date) {
+            Ordering.Equal => self.time.cmp(other.time)
+            order => order
+        }
+    }
+}
+
+impl DateTime {
+    // The date-time of `date` at `time`.
+    pub fn of(date: Date, time: TimeOfDay) -> DateTime {
+        DateTime(date: date, time: time)
+    }
+
+    pub fn date(self) -> Date {
+        self.date
+    }
+
+    pub fn time(self) -> TimeOfDay {
+        self.time
+    }
+
+    // Local milliseconds: the milliseconds since 1970-01-01T00:00:00 of this
+    // civil time as if it were UTC.
+    pub fn to_local_millis(self) -> Int {
+        self.date.to_epoch_day() * MILLIS_PER_DAY + self.time.to_millis_of_day()
+    }
+
+    // The date-time `n` months later, as `Date.add_months` (the time of day stays).
+    pub fn add_months(self, n: Int) -> Result<DateTime, TimeError> {
+        match self.date.add_months(n) {
+            Ok(date) => Ok(DateTime(date: date, time: self.time))
+            Err(error) => Err(error)
+        }
+    }
+
+    // The date-time `n` years later, as `Date.add_years`.
+    pub fn add_years(self, n: Int) -> Result<DateTime, TimeError> {
+        match self.date.add_years(n) {
+            Ok(date) => Ok(DateTime(date: date, time: self.time))
+            Err(error) => Err(error)
+        }
+    }
+
+    // The date-time `d` later on the wall clock, or `time.range`. This is
+    // civil arithmetic: it ignores any zone transition between the two.
+    pub fn add(self, d: Duration) -> Result<DateTime, TimeError> {
+        let local = self.to_local_millis()
+        if d.millis > MAX_MILLIS - local || d.millis < MIN_MILLIS - local {
+            return Err(fail("time.range", "the result leaves years 1 to 9999; use a smaller duration"))
+        }
+        let total = local + d.millis
+        Ok(DateTime(date: date_of_epoch_day(floor_div(total, MILLIS_PER_DAY)), time: time_of_millis(floor_mod(total, MILLIS_PER_DAY))))
+    }
+
+    // The instant of this civil time at the fixed `offset`, or `time.range`
+    // when it falls outside years 1 to 9999.
+    pub fn to_instant(self, offset: Offset) -> Result<Instant, TimeError> {
+        instant_from_millis(self.to_local_millis() - offset.seconds * 1000)
+    }
+}
+
+// ---------------------------------------------------------------------
+// Formatting and parsing: RFC 3339 and the ISO 8601 date and time forms.
+// There is no format string. Output is always the same shape:
+//
+//   Date          2026-11-29
+//   TimeOfDay     07:06:04.000       (always three digits of milliseconds)
+//   DateTime      2026-11-29T07:06:04.000
+//   RFC 3339      2026-11-29T07:06:04.000Z  or  ...-06:00
+//
+// Parsing accepts exactly those shapes, with 1 to 9 digits of fraction
+// (digits beyond milliseconds are cut off, not rounded), `T` or `t` between
+// date and time, and `Z`, `z`, `+HH:MM` or `-HH:MM` as the offset. Anything
+// else is `time.syntax` with the byte offset of the first problem. Text
+// longer than 64 bytes is refused at byte 64, so parsing is linear and
+// bounded. A parsed value is a typed value that holds no text, so it is
+// trusted, as a number read from untrusted JSON is: parsing is a validator.
+
+// The longest text any parse function reads, in bytes.
+pub const MAX_TEXT: Int = 64
+
+// A civil date-time with the offset it was written with, as RFC 3339 text
+// gives it. Its `to_instant` is the instant it names.
+pub struct OffsetDateTime { datetime: DateTime, offset: Offset }
+
+impl Eq for OffsetDateTime {
+    fn eq(self, other: OffsetDateTime) -> Bool {
+        self.datetime == other.datetime && self.offset == other.offset
+    }
+}
+
+impl OffsetDateTime {
+    // `datetime` seen at `offset`.
+    pub fn of(datetime: DateTime, offset: Offset) -> OffsetDateTime {
+        OffsetDateTime(datetime: datetime, offset: offset)
+    }
+
+    pub fn datetime(self) -> DateTime {
+        self.datetime
+    }
+
+    pub fn offset(self) -> Offset {
+        self.offset
+    }
+
+    // The instant this date-time names, or `time.range` at the ends of the range.
+    pub fn to_instant(self) -> Result<Instant, TimeError> {
+        self.datetime.to_instant(self.offset)
+    }
+
+    // RFC 3339 text such as `2026-11-29T01:06:04.000-06:00`, or `time.offset`
+    // when the offset has seconds, which RFC 3339 cannot write.
+    pub fn to_rfc3339(self) -> Result<String, TimeError> {
+        let zone = offset_text(self.offset)?
+        let text = self.datetime.to_iso()
+        Ok("{text}{zone}")
+    }
+}
+
+// `n` (not negative) as decimal text of at least `width` digits.
+fn pad(n: Int, width: Int) -> String {
+    let digits = "{n}"
+    let missing = width - digits.len()
+    if missing > 0 {
+        let zeros = "0".repeat(missing)
+        "{zeros}{digits}"
+    } else {
+        digits
+    }
+}
+
+// `Z`, or `+HH:MM` or `-HH:MM`.
+fn offset_text(offset: Offset) -> Result<String, TimeError> {
+    if offset.seconds % 60 != 0 {
+        return Err(fail("time.offset", "RFC 3339 writes an offset in whole minutes; use an offset of whole minutes"))
+    }
+    if offset.seconds == 0 {
+        return Ok("Z")
+    }
+    let sign = if offset.seconds < 0 { "-" } else { "+" }
+    let magnitude = if offset.seconds < 0 { 0 - offset.seconds } else { offset.seconds }
+    let hours = pad(magnitude / 3600, 2)
+    let minutes = pad((magnitude % 3600) / 60, 2)
+    Ok("{sign}{hours}:{minutes}")
+}
+
+impl Date {
+    // The date as `YYYY-MM-DD`.
+    pub fn to_iso(self) -> String {
+        let y = pad(self.year, 4)
+        let m = pad(self.month, 2)
+        let d = pad(self.day, 2)
+        "{y}-{m}-{d}"
+    }
+}
+
+impl TimeOfDay {
+    // The time as `HH:MM:SS.mmm`.
+    pub fn to_iso(self) -> String {
+        let h = pad(self.hour, 2)
+        let m = pad(self.minute, 2)
+        let s = pad(self.second, 2)
+        let f = pad(self.milli, 3)
+        "{h}:{m}:{s}.{f}"
+    }
+}
+
+impl DateTime {
+    // The date-time as `YYYY-MM-DDTHH:MM:SS.mmm`, with no offset.
+    pub fn to_iso(self) -> String {
+        let d = self.date.to_iso()
+        let t = self.time.to_iso()
+        "{d}T{t}"
+    }
+
+    // RFC 3339 text at `offset`, or `time.offset` for an offset with seconds.
+    pub fn to_rfc3339(self, offset: Offset) -> Result<String, TimeError> {
+        OffsetDateTime(datetime: self, offset: offset).to_rfc3339()
+    }
+}
+
+impl Instant {
+    // RFC 3339 text in UTC, such as `2026-11-29T07:06:04.000Z`.
+    pub fn to_rfc3339(self) -> String {
+        match self.to_datetime(Offset.utc()) {
+            Ok(dt) => {
+                let text = dt.to_iso()
+                "{text}Z"
+            }
+            Err(error) => "0001-01-01T00:00:00.000Z"
+        }
+    }
+
+    // RFC 3339 text at `offset`, or `time.range` when the local time leaves
+    // years 1 to 9999, or `time.offset` for an offset with seconds.
+    pub fn to_rfc3339_at(self, offset: Offset) -> Result<String, TimeError> {
+        let dt = self.to_datetime(offset)?
+        dt.to_rfc3339(offset)
+    }
+}
+
+struct Scan { bytes: Untrusted<Bytes> }
+
+impl Scan {
+    // The byte at `at`, or -1 past the end.
+    fn byte(self, at: Int) -> Int {
+        match self.bytes.get(at) {
+            Some(b) => b.to_int()
+            None => -1
+        }
+    }
+
+    // The `n` decimal digits at `at` as a number, or -1 when they are not
+    // all digits.
+    fn number(self, at: Int, n: Int) -> Int {
+        var value = 0
+        var i = 0
+        while i < n {
+            let b = self.byte(at + i)
+            if b < 48 || b > 57 {
+                return -1
+            }
+            value = value * 10 + (b - 48)
+            i = i + 1
+        }
+        value
+    }
+
+    fn syntax<T>(self, at: Int, what: String) -> Result<T, TimeError> {
+        if at >= self.bytes.len() {
+            Err(fail_at("time.syntax", "the text ends where {what} should be", at))
+        } else {
+            Err(fail_at("time.syntax", "expected {what}", at))
+        }
+    }
+
+    // `YYYY-MM-DD` at `at`.
+    fn date(self, at: Int) -> Result<Date, TimeError> {
+        let year = self.number(at, 4)
+        if year < 0 {
+            return self.syntax(at, "a four-digit year")
+        }
+        if self.byte(at + 4) != 45 {
+            return self.syntax(at + 4, "`-` after the year")
+        }
+        let month = self.number(at + 5, 2)
+        if month < 0 {
+            return self.syntax(at + 5, "a two-digit month")
+        }
+        if self.byte(at + 7) != 45 {
+            return self.syntax(at + 7, "`-` after the month")
+        }
+        let day = self.number(at + 8, 2)
+        if day < 0 {
+            return self.syntax(at + 8, "a two-digit day")
+        }
+        if year < MIN_YEAR {
+            return Err(fail_at("time.range", "a year is from 0001 to 9999", at))
+        }
+        if month < 1 || month > 12 {
+            return Err(fail_at("time.date", "a month is from 01 to 12; got {month}", at + 5))
+        }
+        let length = month_length(year, month)
+        if day < 1 || day > length {
+            return Err(fail_at("time.date", "month {month} of {year} has {length} days; got day {day}", at + 8))
+        }
+        Ok(Date(year: year, month: month, day: day))
+    }
+
+    // `HH:MM:SS` and an optional fraction at `at`. Gives the time and the
+    // index after it.
+    fn time(self, at: Int) -> Result<ScannedTime, TimeError> {
+        let hour = self.number(at, 2)
+        if hour < 0 {
+            return self.syntax(at, "a two-digit hour")
+        }
+        if self.byte(at + 2) != 58 {
+            return self.syntax(at + 2, "`:` after the hour")
+        }
+        let minute = self.number(at + 3, 2)
+        if minute < 0 {
+            return self.syntax(at + 3, "a two-digit minute")
+        }
+        if self.byte(at + 5) != 58 {
+            return self.syntax(at + 5, "`:` after the minute")
+        }
+        let second = self.number(at + 6, 2)
+        if second < 0 {
+            return self.syntax(at + 6, "a two-digit second")
+        }
+        if hour > 23 {
+            return Err(fail_at("time.time", "an hour is from 00 to 23; got {hour}", at))
+        }
+        if minute > 59 {
+            return Err(fail_at("time.time", "a minute is from 00 to 59; got {minute}", at + 3))
+        }
+        if second > 59 {
+            return Err(fail_at("time.time", "a second is from 00 to 59 (there are no leap seconds); got {second}", at + 6))
+        }
+        var end = at + 8
+        var milli = 0
+        if self.byte(end) == 46 {
+            end = end + 1
+            var count = 0
+            while self.byte(end) >= 48 && self.byte(end) <= 57 {
+                if count >= 9 {
+                    return Err(fail_at("time.syntax", "a fraction has at most 9 digits", end))
+                }
+                if count < 3 {
+                    milli = milli * 10 + (self.byte(end) - 48)
+                }
+                count = count + 1
+                end = end + 1
+            }
+            if count == 0 {
+                return self.syntax(end, "a digit after `.`")
+            }
+            while count < 3 {
+                milli = milli * 10
+                count = count + 1
+            }
+        }
+        Ok(ScannedTime(time: TimeOfDay(hour: hour, minute: minute, second: second, milli: milli), end: end))
+    }
+
+    // `Z`, `z`, `+HH:MM` or `-HH:MM` at `at`. Gives the offset and the index after it.
+    fn offset(self, at: Int) -> Result<ScannedOffset, TimeError> {
+        let first = self.byte(at)
+        if first == 90 || first == 122 {
+            return Ok(ScannedOffset(offset: Offset(seconds: 0), end: at + 1))
+        }
+        if first != 43 && first != 45 {
+            return self.syntax(at, "`Z`, `+HH:MM` or `-HH:MM`")
+        }
+        let hours = self.number(at + 1, 2)
+        if hours < 0 {
+            return self.syntax(at + 1, "two digits of hours")
+        }
+        if self.byte(at + 3) != 58 {
+            return self.syntax(at + 3, "`:` after the offset hours")
+        }
+        let minutes = self.number(at + 4, 2)
+        if minutes < 0 {
+            return self.syntax(at + 4, "two digits of minutes")
+        }
+        if minutes > 59 {
+            return Err(fail_at("time.offset", "the minutes of an offset are from 00 to 59; got {minutes}", at + 4))
+        }
+        let total = hours * 3600 + minutes * 60
+        if total > MAX_OFFSET_SECONDS {
+            return Err(fail_at("time.offset", "an offset is at most 18:00 from UTC", at + 1))
+        }
+        let seconds = if first == 45 { 0 - total } else { total }
+        Ok(ScannedOffset(offset: Offset(seconds: seconds), end: at + 6))
+    }
+
+    // Whether the text is over, else the failure at `at`.
+    fn finish(self, at: Int) -> Result<(), TimeError> {
+        if at < self.bytes.len() {
+            return Err(fail_at("time.syntax", "unexpected text after the value", at))
+        }
+        Ok(())
+    }
+
+    // One of `T` or `t` at `at`.
+    fn separator(self, at: Int) -> Result<(), TimeError> {
+        let b = self.byte(at)
+        if b == 84 || b == 116 {
+            return Ok(())
+        }
+        self.syntax(at, "`T` between the date and the time")
+    }
+}
+
+struct ScannedTime { time: TimeOfDay, end: Int }
+struct ScannedOffset { offset: Offset, end: Int }
+
+fn scan(text: Untrusted<String>) -> Result<Scan, TimeError> {
+    if text.byte_len() > MAX_TEXT {
+        return Err(fail_at("time.syntax", "a date or time is at most {MAX_TEXT} bytes long", MAX_TEXT))
+    }
+    Ok(Scan(bytes: text.to_bytes()))
+}
+
+// Parse `YYYY-MM-DD`.
+pub fn parse_date(text: Untrusted<String>) -> Result<Date, TimeError> {
+    let s = scan(text)?
+    let date = s.date(0)?
+    s.finish(10)?
+    Ok(date)
+}
+
+// Parse `HH:MM:SS` with an optional fraction of a second.
+pub fn parse_time(text: Untrusted<String>) -> Result<TimeOfDay, TimeError> {
+    let s = scan(text)?
+    let parsed = s.time(0)?
+    s.finish(parsed.end)?
+    Ok(parsed.time)
+}
+
+// Parse `YYYY-MM-DDTHH:MM:SS` with an optional fraction and no offset.
+pub fn parse_datetime(text: Untrusted<String>) -> Result<DateTime, TimeError> {
+    let s = scan(text)?
+    let date = s.date(0)?
+    s.separator(10)?
+    let parsed = s.time(11)?
+    s.finish(parsed.end)?
+    Ok(DateTime(date: date, time: parsed.time))
+}
+
+// Parse RFC 3339 text such as `2026-11-29T01:06:04.5-06:00`.
+pub fn parse_rfc3339(text: Untrusted<String>) -> Result<OffsetDateTime, TimeError> {
+    let s = scan(text)?
+    let date = s.date(0)?
+    s.separator(10)?
+    let parsed = s.time(11)?
+    let zone = s.offset(parsed.end)?
+    s.finish(zone.end)?
+    Ok(OffsetDateTime(datetime: DateTime(date: date, time: parsed.time), offset: zone.offset))
+}
+
+// Parse RFC 3339 text to the instant it names, or `time.range` at the ends
+// of the range.
+pub fn parse_instant(text: Untrusted<String>) -> Result<Instant, TimeError> {
+    let parsed = parse_rfc3339(text)?
+    parsed.to_instant()
+}
+
+// ---------------------------------------------------------------------
+// Named zones (ADR 0043)
+//
+// The rules of the named zones are the IANA time zone database at one
+// release, compiled into `std.tzdata` (generated by `scripts/zone-data`).
+// A zone is exact from 1970-01-01T00:00:00Z. An earlier instant uses the
+// offset the zone had then. After the last listed transition a zone that
+// ends on two yearly rules (most zones with daylight saving time) goes on
+// by those rules to year 9999; a zone with no such rules keeps its last
+// state. Looking a zone up reads its line (up to 6207 bytes), splits it and
+// binary-searches its transitions: a few hundred steps, plus one `find`
+// over the data.
+
+// The longest line of the zone data, in bytes, with room to spare.
+const MAX_LINE: Int = 8000
+
+// The IANA release of the zone data this toolchain was built with, such as
+// `2026e`. `oskac --version` prints the same text.
+pub fn zone_data_version() -> String {
+    tzdata.version()
+}
+
+struct ZState { offset: Int, abbr: Int, dst: Bool }
+
+struct ZEvent { month: Int, kind: Int, weekday: Int, day: Int, secs: Int, ty: Int, post: ZState }
+
+struct ZRule { from: Int, start: ZEvent, end: ZEvent }
+
+// A named time zone: the rules of one place, such as `America/Chicago`.
+// Make one with `time.zone(name)`.
+pub struct Zone {
+    name: String,
+    canonical: String,
+    abbrs: List<String>,
+    initial: ZState,
+    times: List<Int>,
+    states: List<ZState>,
+    rule: Option<ZRule>,
+}
+
+// What a civil date-time means in a zone (`Zone.resolve`). A local time
+// is one instant, or it does not exist (a gap, when the clocks go forward),
+// or it happens twice (a fold, when they go back). A gap and a fold carry
+// both candidates, the earlier instant first.
+pub enum LocalResult {
+    // Exactly one instant has this local time.
+    Single(Instant),
+    // No instant has this local time. The first candidate is the local
+    // time read with the offset after the transition (an earlier instant);
+    // the second is it read with the offset before (a later instant).
+    Gap(Instant, Instant),
+    // Two instants have this local time: the first is before the clocks
+    // went back, the second after.
+    Fold(Instant, Instant),
+}
+
+impl Eq for Zone {
+    fn eq(self, other: Zone) -> Bool {
+        self.canonical == other.canonical
+    }
+}
+
+fn ints(parts: List<String>) -> List<Int> {
+    var out: List<Int> = []
+    for item in parts {
+        out.push(item.parse_int().unwrap_or(0))
+    }
+    out
+}
+
+fn state_of(n: List<Int>, at: Int) -> ZState {
+    ZState(offset: n.at(at), abbr: n.at(at + 1), dst: n.at(at + 2) == 1)
+}
+
+fn event_of(text: String) -> ZEvent {
+    let n = ints(text.split(","))
+    ZEvent(month: n.at(0), kind: n.at(1), weekday: n.at(2), day: n.at(3), secs: n.at(4), ty: n.at(5), post: state_of(n, 6))
+}
+
+// The line of `name` in the zone data (following one link), or `None`.
+fn find_line(data: String, name: Untrusted<String>, depth: Int) -> Option<List<String>> {
+    // `name` came from outside, and these three bytes are the data's own
+    // separators: a name holding one never names a zone.
+    if name.is_empty() || name.byte_len() > 64 || name.contains("|") || name.contains("=") || name.contains("\n") {
+        return None
+    }
+    let at = data.find("\n{name}|")
+    match at {
+        Some(start) => {
+            let end = if start + MAX_LINE > data.len() { data.len() } else { start + MAX_LINE }
+            let window = data.slice(start + 1, end)
+            let line = window.split("\n").at(0)
+            Some(line.split("|"))
+        }
+        None => {
+            if depth > 0 {
+                return None
+            }
+            match data.find("\n{name}=") {
+                Some(start) => {
+                    let end = if start + 200 > data.len() { data.len() } else { start + 200 }
+                    let window = data.slice(start + 1, end)
+                    let line = window.split("\n").at(0)
+                    let target = line.split("=").at(1)
+                    find_line(data, target, depth + 1)
+                }
+                None => None
+            }
+        }
+    }
+}
+
+// Up to five zone names that look like `name`: the same text in another
+// case, or a name that ends with the same last part (`Chicago`), or shares
+// its first three letters.
+fn closest_names(data: String, name: Untrusted<String>) -> List<String> {
+    let wanted = name.to_lowercase()
+    let last_part = wanted.split("/").at(wanted.split("/").len() - 1)
+    var found: List<String> = []
+    for line in data.split("\n") {
+        if found.len() >= 5 || line.is_empty() {
+            continue
+        }
+        let sep = if line.contains("|") { line.find("|").unwrap_or(0) } else { line.find("=").unwrap_or(0) }
+        let candidate = line.slice(0, sep)
+        let lower = candidate.to_lowercase()
+        let tail = lower.split("/").at(lower.split("/").len() - 1)
+        let hit = lower == wanted || (last_part.len() >= 3 && (tail == last_part || tail.starts_with(last_part.slice(0, 3)) && last_part.len() >= 4 && tail.starts_with(last_part.slice(0, 4))))
+        if hit {
+            found.push(candidate)
+        }
+    }
+    found
+}
+
+// The named zone `name`, such as `America/Chicago` or `Europe/Paris`
+// (spelled exactly as the IANA database does), or `time.zone` with the
+// closest known names when there is none. The text may be untrusted: a
+// zone is a validated value that holds no text from outside, and the error
+// says nothing of the input.
+pub fn zone(name: Untrusted<String>) -> Result<Zone, TimeError> {
+    let data = tzdata.data()
+    let trusted_name = match find_line(data, name, 0) {
+        Some(fields) => fields
+        None => {
+            let near = closest_names(data, name.to_lowercase())
+            let names = ", ".join(near)
+            if near.is_empty() {
+                return Err(fail("time.zone", "unknown time zone; use a name from the IANA time zone database, such as America/Chicago"))
+            }
+            return Err(fail("time.zone", "unknown time zone; did you mean one of: {names}"))
+        }
+    }
+    let fields = trusted_name
+    let canonical = fields.at(0)
+    let abbrs = fields.at(1).split(" ")
+    let initial = state_of(ints(fields.at(2).split(",")), 0)
+    var times: List<Int> = []
+    var states: List<ZState> = []
+    if !fields.at(3).is_empty() {
+        for entry in fields.at(3).split(";") {
+            let n = ints(entry.split(","))
+            times.push(n.at(0))
+            states.push(state_of(n, 1))
+        }
+    }
+    var rule: Option<ZRule> = None
+    if !fields.at(4).is_empty() {
+        let parts = fields.at(4).split(";")
+        rule = Some(ZRule(from: parts.at(0).parse_int().unwrap_or(0), start: event_of(parts.at(1)), end: event_of(parts.at(2))))
+    }
+    Ok(Zone(name: canonical, canonical: canonical, abbrs: abbrs, initial: initial, times: times, states: states, rule: rule))
+}
+
+// The weekday (Monday 0) of an epoch day.
+fn weekday_index(epoch_day: Int) -> Int {
+    floor_mod(epoch_day + 3, 7)
+}
+
+// UTC second of a rule event in `year`, with the standard offset `std` and
+// the offset `before` in force just before it.
+fn event_second(e: ZEvent, year: Int, std: Int, before: Int) -> Int {
+    var day = 0
+    if e.kind == 0 {
+        day = epoch_day_of(year, e.month, e.day)
+    } else if e.kind == 1 {
+        let last = epoch_day_of(year, e.month, month_length(year, e.month))
+        day = last - floor_mod(weekday_index(last) - e.weekday, 7)
+    } else if e.kind == 2 {
+        let first = epoch_day_of(year, e.month, e.day)
+        day = first + floor_mod(e.weekday - weekday_index(first), 7)
+    } else {
+        let first = epoch_day_of(year, e.month, e.day)
+        day = first - floor_mod(weekday_index(first) - e.weekday, 7)
+    }
+    let local = day * 86400 + e.secs
+    if e.ty == 2 {
+        local
+    } else if e.ty == 1 {
+        local - std
+    } else {
+        local - before
+    }
+}
+
+impl Zone {
+    // The zone's name as the database spells it.
+    pub fn name(self) -> String {
+        self.name
+    }
+
+    // The state of the zone at UTC second `t`, 0 or later.
+    fn state_at(self, t: Int) -> ZState {
+        // Binary search for the last transition at or before `t`.
+        var low = 0
+        var high = self.times.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if self.times.at(mid) <= t {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        var state = self.initial
+        var last = 0 - 4611686018427387904
+        if low > 0 {
+            state = self.states.at(low - 1)
+            last = self.times.at(low - 1)
+        }
+        match self.rule {
+            None => state
+            Some(rule) => {
+                if low < self.times.len() {
+                    return state
+                }
+                let floor = if rule.from > last { rule.from } else { last }
+                let std = rule.end.post.offset
+                let year = date_of_epoch_day(floor_div(t, 86400)).year
+                var best = floor
+                var chosen = state
+                var y = year - 1
+                while y <= year + 1 {
+                    let start = event_second(rule.start, y, std, std)
+                    if start > best && start <= t {
+                        best = start
+                        chosen = rule.start.post
+                    }
+                    let end = event_second(rule.end, y, std, rule.start.post.offset)
+                    if end > best && end <= t {
+                        best = end
+                        chosen = rule.end.post
+                    }
+                    y = y + 1
+                }
+                chosen
+            }
+        }
+    }
+
+    fn state_for(self, instant: Instant) -> ZState {
+        let seconds = floor_div(instant.millis, 1000)
+        if seconds < 0 {
+            self.state_at(0)
+        } else {
+            self.state_at(seconds)
+        }
+    }
+
+    // The offset from UTC in force at `instant`.
+    pub fn offset_at(self, instant: Instant) -> Offset {
+        Offset(seconds: self.state_for(instant).offset)
+    }
+
+    // The zone's abbreviation at `instant`, such as `CST` or `CDT`. The
+    // database gives some zones a number such as `+03` instead.
+    pub fn abbreviation_at(self, instant: Instant) -> String {
+        self.abbrs.at(self.state_for(instant).abbr)
+    }
+
+    // Whether daylight saving time is in force at `instant`.
+    pub fn is_dst_at(self, instant: Instant) -> Bool {
+        self.state_for(instant).dst
+    }
+
+    // The civil date and time at `instant` in this zone, or `time.range`
+    // at the very ends of the supported years.
+    pub fn to_datetime(self, instant: Instant) -> Result<DateTime, TimeError> {
+        instant.to_datetime(self.offset_at(instant))
+    }
+
+    // The instants a civil date-time can mean in this zone, as a
+    // `LocalResult`: one, none (a gap) or two (a fold). Or `time.range`
+    // when a candidate is outside years 1 to 9999.
+    pub fn resolve(self, local: DateTime) -> Result<LocalResult, TimeError> {
+        let ms = local.to_local_millis()
+        // The offsets in force a day before, at, and a day after the local
+        // time read as if it were UTC cover every transition that can move it.
+        let probes = [ms - MILLIS_PER_DAY, ms, ms + MILLIS_PER_DAY]
+        var offsets: List<Int> = []
+        for p in probes {
+            let clamped = if p < MIN_MILLIS { MIN_MILLIS } else if p > MAX_MILLIS { MAX_MILLIS } else { p }
+            let o = self.offset_at(Instant(millis: clamped)).seconds
+            if !offsets.contains(o) {
+                offsets.push(o)
+            }
+        }
+        var valid: List<Int> = []
+        for o in offsets {
+            let utc = ms - o * 1000
+            if utc >= MIN_MILLIS && utc <= MAX_MILLIS && self.offset_at(Instant(millis: utc)).seconds == o {
+                valid.push(utc)
+            }
+        }
+        if valid.len() == 1 {
+            return Ok(LocalResult.Single(Instant(millis: valid.at(0))))
+        }
+        if valid.len() >= 2 {
+            let a = valid.at(0)
+            let b = valid.at(valid.len() - 1)
+            let lo = if a < b { a } else { b }
+            let hi = if a < b { b } else { a }
+            return Ok(LocalResult.Fold(Instant(millis: lo), Instant(millis: hi)))
+        }
+        // A gap: read the local time with the offset before and after.
+        let before = offsets.at(0)
+        let after = offsets.at(offsets.len() - 1)
+        let x = ms - before * 1000
+        let y = ms - after * 1000
+        let lo = if x < y { x } else { y }
+        let hi = if x < y { y } else { x }
+        if lo < MIN_MILLIS || hi > MAX_MILLIS {
+            return Err(fail("time.range", "the local time leaves years 1 to 9999"))
+        }
+        Ok(LocalResult.Gap(Instant(millis: lo), Instant(millis: hi)))
+    }
+}

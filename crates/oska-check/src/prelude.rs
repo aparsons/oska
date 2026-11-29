@@ -217,6 +217,18 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.tzdata",
+        source: include_str!("std/tzdata.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.time",
+        source: include_str!("std/time.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.set",
         source: include_str!("std/set.osk"),
         sink_literal: None,
