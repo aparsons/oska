@@ -64,6 +64,7 @@ pub mod limits;
 mod link;
 mod manifest;
 mod package;
+mod package_cache;
 mod prelude;
 pub mod program;
 mod recursion;
@@ -83,6 +84,11 @@ pub use package::{
 };
 /// Every diagnostic code that only the release check
 /// (`CheckOptions { release: true }`) reports.
+pub use package_cache::{
+    is_plain as is_plain_cache_name, package_cache_dir, parse_commit, CachedFile, PackageCache,
+    PackageFiles, LAYOUT as PACKAGE_CACHE_LAYOUT, MAX_COMMIT_BYTES,
+    MAX_DEPTH as PACKAGE_CACHE_MAX_DEPTH,
+};
 pub use release::CODES as RELEASE_CODES;
 pub use toolchain::{
     debug_escapes, declared_intrinsics as std_rt_intrinsics, is_intrinsic,
@@ -207,6 +213,8 @@ pub(crate) mod codes {
     pub const MAIN_OUTSIDE_ENTRY: &str = "E0412";
     pub const NOT_A_PACKAGE: &str = "E0413";
     pub const RUN_OF_LIBRARY: &str = "E0414";
+    pub const PACKAGE_NOT_CACHED: &str = "E0417";
+    pub const PACKAGE_CACHE_REFUSED: &str = "E0418";
 }
 
 /// Options that change what is checked.

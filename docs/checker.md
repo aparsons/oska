@@ -861,10 +861,12 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0412` | `main` declared in a module other than `src/main.osk`. Spans the name. | None. | — |
 | `E0413` | A directory given to `oskac check`, `run` or `test` that is not a package: it has no `oska.toml`, no `src/` directory, or no `.osk` file under `src/`. The message says how to make one, and names the package above, when the directory is inside one. | None. | — |
 | `E0414` | `oskac run` on a library: a package with no `src/main.osk` has no `main` to run. | None. | — |
+| `E0417` | A package that is not in the package cache. The message names the package, its version and the cache path, and where the package should be: `<cache>/v1/<url>/<version>/`. The cache is `--package-cache=<dir>`, else `OSKA_PACKAGE_CACHE`, else `packages` under `OSKA_HOME`, else `~/.oska/packages`. Reading never fetches or writes the cache. A cache needs a program that cannot be written in a documentation example, so it has no example. | None: fill the cache with the package at that version, or point `--package-cache` or `OSKA_PACKAGE_CACHE` at a cache that has it. | — |
+| `E0418` | A package in the cache that is refused: a symlink or a Windows reparse point, a file that is not regular (a device or a pipe), a file with an execute bit (where the file system shows one), a name that is not a plain path segment (an empty or `.` or `..` segment, a NUL, a backslash or a colon, in the URL, the version or a file), a `commit` that is not one line of 40 hex digits, or a missing `files/` or `commit`. Nothing is followed, so a link cannot lead out of the package. The cache is not a program, so it has no example. | None: refill the cache with the package, as it is at its tag. | — |
 
 ### Checker examples
 
-Each code has a program that fails with exactly that code and the same program fixed. `E0411` has no example: a symlink cannot be written in a documentation example.
+Each code has a program that fails with exactly that code and the same program fixed. `E0411` has no example: a symlink cannot be written in a documentation example. `E0417` has no example: a package cache is a directory on disk, which a documentation example cannot hold. `E0418` has no example: it needs a cache with a symlink or another refused file in it, which a documentation example cannot hold.
 
 Each package example is a whole package, written as its files one after another: a line `==> path <==` starts a file. `oskac check` runs the package (`run` and `tests` in the block's info string run it, or test it, instead).
 

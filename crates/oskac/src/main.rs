@@ -44,6 +44,7 @@ mod native;
 mod native_test;
 mod new;
 mod package;
+mod package_cache;
 mod parse;
 mod places;
 mod release;

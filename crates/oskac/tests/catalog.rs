@@ -52,11 +52,12 @@ use fence::{FenceLine, Fences};
 /// a program, `P0047` and `P0048` are
 /// defined ahead of the first function that panics with them (ADR 0027: a
 /// function that needs a number, a statistic), and
+/// `E0417` and `E0418` a package cache, which is a directory on disk, and
 /// `E0392` a fault in the native backend and `E0398` a bug in it, which no
 /// program is meant to reach.
-const UNREACHABLE: [&str; 13] = [
+const UNREACHABLE: [&str; 15] = [
     "E0170", "E0391", "E0392", "E0393", "E0394", "E0395", "E0396", "E0397", "E0398", "E0411",
-    "P0005", "P0047", "P0048",
+    "E0417", "E0418", "P0005", "P0047", "P0048",
 ];
 
 /// How the meaning of a code with no example ends, after the reason why.
