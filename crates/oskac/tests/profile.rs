@@ -333,20 +333,32 @@ fn compare_lists_the_biggest_changes_and_exits_zero() {
         )
         .replace("assert_eq(top(), 2)", "assert_eq(top(), 1)");
     let after = save(&dir, "after", &changed);
-    let output = compare(&dir, &[before.to_str().unwrap(), after.to_str().unwrap()]);
+    let output = compare(
+        &dir,
+        &[
+            before.to_str().expect("a UTF-8 path"),
+            after.to_str().expect("a UTF-8 path"),
+        ],
+    );
     assert_eq!(output.status.code(), Some(0), "never a gate");
     assert_golden_file(&golden("compare.txt"), &stdout(&output));
     let json = compare(
         &dir,
         &[
-            before.to_str().unwrap(),
-            after.to_str().unwrap(),
+            before.to_str().expect("a UTF-8 path"),
+            after.to_str().expect("a UTF-8 path"),
             "--format=json",
         ],
     );
     assert_golden_file(&golden("compare.json"), &stdout(&json));
     // The same profile twice: nothing changed, still 0.
-    let same = compare(&dir, &[before.to_str().unwrap(), before.to_str().unwrap()]);
+    let same = compare(
+        &dir,
+        &[
+            before.to_str().expect("a UTF-8 path"),
+            before.to_str().expect("a UTF-8 path"),
+        ],
+    );
     assert_eq!(same.status.code(), Some(0));
     assert_eq!(stdout(&same), "No function changed.\n");
 }
