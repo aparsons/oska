@@ -90,12 +90,11 @@ fn hello_world_imports_only_fd_write_and_exports_memory_and_start() {
 }
 
 #[test]
-fn a_program_that_prints_nothing_imports_nothing() {
+fn a_program_that_prints_nothing_is_refused() {
     let built = build("fn main(io: Stdout) -> Result<(), IoError> {\n    Ok(())\n}\n");
-    // `Ok(())` is outside the tracer slice or builds with no import.
-    if let Ok(built) = built {
-        assert!(built.imports.is_empty());
-    }
+    // `Ok(())` is outside the tracer slice, so the build is refused.
+    let why = built.expect_err("`Ok(())` is not in the slice");
+    assert!(why.contains("wasm32"), "{why}");
 }
 
 #[test]
