@@ -18,8 +18,8 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprintln!("error: {error}");
         return ExitCode::from(2);
     }
-    // Only `profile` profiles `main`.
-    if line.flags.main && positional.first() != Some(&"profile") {
+    // Only `profile` profiles `main` or compares profiles.
+    if (line.flags.main || line.flags.compare) && positional.first() != Some(&"profile") {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -222,7 +222,17 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             flags,
             &line.program_args,
         ),
-        ["profile", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+        ["profile", before, after]
+            if flags.compare
+                && !flags.main
+                && line.limits.is_empty()
+                && line.program_args.is_empty() =>
+        {
+            crate::profile_compare::command(before, after, flags.json)
+        }
+        ["profile", rest @ ..]
+            if rest.len() <= 1 && !flags.compare && line.program_args.is_empty() =>
+        {
             if flags.main && filter.is_some() {
                 eprint!("{USAGE}");
                 return ExitCode::from(2);

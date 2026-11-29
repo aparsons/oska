@@ -298,3 +298,78 @@ fn a_grant_or_main_on_another_command_is_a_usage_error() {
         .expect("oskac should run");
     assert_eq!(check.status.code(), Some(2));
 }
+
+/// Profile `lib` as JSON into `name.json` in `dir`.
+fn save(dir: &Path, name: &str, lib: &str) -> std::path::PathBuf {
+    let pkg = package(name, lib);
+    let out = profile(&pkg, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let file = dir.join(format!("{name}.json"));
+    std::fs::write(&file, &out.stdout).expect("saved profile");
+    file
+}
+
+fn compare(dir: &Path, args: &[&str]) -> Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .arg("profile")
+        .arg("--compare")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("oskac should run")
+}
+
+#[test]
+fn compare_lists_the_biggest_changes_and_exits_zero() {
+    let dir = Scratch::new("oskac-profile", "compare");
+    let before = save(&dir, "before", LIB);
+    // `count` loops 5 times in `before`, 50 in `after`; `top` calls `leaf` once.
+    let changed = LIB
+        .replace("count(5)", "count(50)")
+        .replace("assert_eq(count(50), 5)", "assert_eq(count(50), 50)")
+        .replace(
+            "fn top() -> Int { leaf() + leaf() }",
+            "fn top() -> Int { leaf() }",
+        )
+        .replace("assert_eq(top(), 2)", "assert_eq(top(), 1)");
+    let after = save(&dir, "after", &changed);
+    let output = compare(&dir, &[before.to_str().unwrap(), after.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "never a gate");
+    assert_golden_file(&golden("compare.txt"), &stdout(&output));
+    let json = compare(
+        &dir,
+        &[
+            before.to_str().unwrap(),
+            after.to_str().unwrap(),
+            "--format=json",
+        ],
+    );
+    assert_golden_file(&golden("compare.json"), &stdout(&json));
+    // The same profile twice: nothing changed, still 0.
+    let same = compare(&dir, &[before.to_str().unwrap(), before.to_str().unwrap()]);
+    assert_eq!(same.status.code(), Some(0));
+    assert_eq!(stdout(&same), "No function changed.\n");
+}
+
+#[test]
+fn compare_refuses_profiles_of_different_schema_versions() {
+    let dir = Scratch::new("oskac-profile", "schema");
+    let before = save(&dir, "v1", LIB);
+    let other = dir.join("v2.json");
+    let text = std::fs::read_to_string(&before).expect("read").replacen(
+        "{\"version\":1,",
+        "{\"version\":2,",
+        1,
+    );
+    std::fs::write(&other, text).expect("write");
+    let output = compare(&dir, &["v1.json", "v2.json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_golden_file(&golden("compare_schema.txt"), &stderr(&output));
+}
+
+#[test]
+fn compare_needs_two_files() {
+    let dir = Scratch::new("oskac-profile", "two");
+    assert_eq!(compare(&dir, &["one.json"]).status.code(), Some(2));
+}

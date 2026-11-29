@@ -60,6 +60,13 @@ USAGE:
                                            --main, profile `main` instead,
                                            with the real capabilities and
                                            within the --grant, as `run` does
+    oskac profile --compare <before.json> <after.json> [--format=json]
+                                           List the functions whose steps or
+                                           values made changed most between
+                                           two saved profiles, in numbers and
+                                           percent; refuses profiles of two
+                                           schema versions; never fails on a
+                                           difference
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
@@ -173,6 +180,9 @@ pub(crate) struct Flags {
     /// `--main`: `oskac profile` profiles `main` with the program's real
     /// capabilities, not its tests.
     pub(crate) main: bool,
+    /// `--compare`: `oskac profile <before> <after>` diffs two saved
+    /// profiles.
+    pub(crate) compare: bool,
 }
 
 /// A command line, parsed: the command and its operands, the flags, the
@@ -291,6 +301,7 @@ impl CommandLine {
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
                 "--main" => line.flags.main = true,
+                "--compare" => line.flags.compare = true,
                 event if event.starts_with("--event=") => {
                     line.event = Some(event["--event=".len()..].to_string());
                 }
@@ -383,6 +394,7 @@ mod tests {
                 rollback: false,
                 keep_previous: false,
                 main: false,
+                compare: false,
             }
         );
         assert!(line.program_args.is_empty());
