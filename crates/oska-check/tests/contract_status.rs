@@ -107,8 +107,8 @@ fn the_counts_sum_the_contracts_by_status() {
 #[test]
 fn the_contracts_come_after_attenuations_so_old_readers_ignore_them() {
     let json = check(SHAPE).to_json();
-    let at = json.find("\"attenuations\"").unwrap();
-    let ct = json.find("\"contracts\"").unwrap();
+    let at = json.find("\"attenuations\"").expect("attenuations key");
+    let ct = json.find("\"contracts\"").expect("contracts key");
     assert!(at < ct);
 }
 
