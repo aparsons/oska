@@ -23,6 +23,7 @@ mod prelude;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod wasm32;
 mod windows;
 
 use crate::ir::{BinOp, Width};
@@ -31,6 +32,7 @@ pub use linux::{LINUX_AARCH64, LINUX_X86_64};
 pub use macos::{MACOS_AARCH64, MACOS_X86_64};
 pub use prelude::{prelude, unqualified, Check, Prelude, SECRET_BYTES};
 pub use runtime::runtime;
+pub use wasm32::{ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET, WASM32};
 pub use windows::{NT_STATUS_TO_ERROR, WINDOWS_X86_64};
 
 /// How a `std.rt` intrinsic is lowered.
@@ -160,6 +162,12 @@ pub enum Sys {
     CloseSocket,
     IoctlSocket,
     GetAdaptersAddresses,
+    // WASI 0.1's own calls (ADR 0047): the arguments and the environment,
+    // which no Unix call gives. No other platform has them.
+    ArgsSizesGet,
+    ArgsGet,
+    EnvironSizesGet,
+    EnvironGet,
 }
 
 /// What the backend gives `std.rt` for a target platform: how its

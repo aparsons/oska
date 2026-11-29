@@ -30,9 +30,11 @@ fn each_platform_s_errno_table_is_oskas_wording_for_every_number() {
         ("linux_x86_64", oska_sys::LINUX_ERRORS, 133),
         // `ELAST`, macOS's largest error number.
         ("macos", oska_sys::MACOS_ERRORS, 106),
+        // `NOTCAPABLE`, WASI's largest.
+        ("wasm32", oska_sys::WASI_ERRORS, 76),
     ];
-    // Linux's 133, then macOS's 106, and nothing else.
-    assert_eq!(all.len(), 133 + 106);
+    // Linux's 133, then macOS's 106, then WASI's 76, and nothing else.
+    assert_eq!(all.len(), 133 + 106 + 76);
     for (table, errors, length) in tables {
         let at = table_field(table, "errors_at");
         assert_eq!(table_field(table, "errors_count"), length, "{table}");

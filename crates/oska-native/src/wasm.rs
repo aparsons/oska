@@ -38,6 +38,20 @@ pub enum Wasi {
     FdWrite,
     /// `proc_exit(code)`: ends the program and does not return.
     ProcExit,
+    /// `fd_read(fd, iovs, iovs_len, nread) -> errno`.
+    FdRead,
+    /// `clock_time_get(id, precision, time) -> errno`.
+    ClockTimeGet,
+    /// `random_get(buf, len) -> errno`.
+    RandomGet,
+    /// `args_get(argv, buf) -> errno`.
+    ArgsGet,
+    /// `args_sizes_get(count, size) -> errno`.
+    ArgsSizesGet,
+    /// `environ_get(environ, buf) -> errno`.
+    EnvironGet,
+    /// `environ_sizes_get(count, size) -> errno`.
+    EnvironSizesGet,
 }
 
 impl Wasi {
@@ -46,13 +60,26 @@ impl Wasi {
         match self {
             Wasi::FdWrite => "fd_write",
             Wasi::ProcExit => "proc_exit",
+            Wasi::FdRead => "fd_read",
+            Wasi::ClockTimeGet => "clock_time_get",
+            Wasi::RandomGet => "random_get",
+            Wasi::ArgsGet => "args_get",
+            Wasi::ArgsSizesGet => "args_sizes_get",
+            Wasi::EnvironGet => "environ_get",
+            Wasi::EnvironSizesGet => "environ_sizes_get",
         }
     }
 
     /// Its parameters and results.
     fn signature(self) -> (&'static [ValType], &'static [ValType]) {
         match self {
-            Wasi::FdWrite => (&[ValType::I32; 4], &[ValType::I32]),
+            Wasi::FdWrite | Wasi::FdRead => (&[ValType::I32; 4], &[ValType::I32]),
+            Wasi::ClockTimeGet => (&[ValType::I32, ValType::I64, ValType::I32], &[ValType::I32]),
+            Wasi::RandomGet
+            | Wasi::ArgsGet
+            | Wasi::ArgsSizesGet
+            | Wasi::EnvironGet
+            | Wasi::EnvironSizesGet => (&[ValType::I32; 2], &[ValType::I32]),
             Wasi::ProcExit => (&[ValType::I32], &[]),
         }
     }

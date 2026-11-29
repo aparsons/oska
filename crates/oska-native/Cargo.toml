@@ -11,5 +11,8 @@ rust-version.workspace = true
 oska-check = { path = "../oska-check" }
 oska-syntax = { path = "../oska-syntax" }
 
+[dev-dependencies]
+oska-run = { path = "../oska-run" }
+
 [lints]
 workspace = true
