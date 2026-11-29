@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Averages.
+
+// The whole number that `total` comes to per item over `count` items,
+// rounded down.
+pub(pkg) fn average(total: Int, count: Int) -> Int
+    requires count > 0
+    requires total >= 0
+    ensures |r| r * count <= total
+    ensures |r| (r + 1) * count > total
+{
+    total / count
+}

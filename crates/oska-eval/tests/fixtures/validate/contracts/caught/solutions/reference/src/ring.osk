@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Positions in a ring.
+
+// The position in a list of `len` items that `i` stands for, going round
+// the end in either direction.
+pub(pkg) fn wrap_index(i: Int, len: Int) -> Int
+    requires len > 0
+    ensures |r| r >= 0
+    ensures |r| r < len
+{
+    ((i % len) + len) % len
+}

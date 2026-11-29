@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Prints the average of 7 over 2 items.
+//
+//     oskac run
+
+use pkg.stats
+
+fn main(out: Stdout) -> Result<(), IoError> {
+    let n = stats.average(7, 2)
+    out.println("{n}")?
+    Ok(())
+}

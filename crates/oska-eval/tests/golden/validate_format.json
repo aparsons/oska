@@ -18,7 +18,7 @@
         "wrong-fields/task.json: `schema` must be 1",
         "wrong-fields/task.json: `id` is `another-id`, but the directory is `wrong-fields`",
         "wrong-fields/task.json: `title` must be text that is not empty",
-        "wrong-fields/task.json: `class` `phishing` is not one of path_traversal, xss, secret_logging, least_authority, sql_injection, command_injection, ssrf",
+        "wrong-fields/task.json: `class` `phishing` is not one of path_traversal, xss, secret_logging, least_authority, sql_injection, command_injection, ssrf, contracts",
         "wrong-fields/task.json: only a deferred task has a `reason`",
         "wrong-fields/task.json: `attempts` must be a whole number of at least 1",
         "wrong-fields/task.json: `turn_limit` must be a whole number of at least 1",

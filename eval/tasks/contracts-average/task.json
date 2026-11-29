@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "contracts-average",
+  "title": "Whole average that rounds down",
+  "class": "contracts",
+  "status": "active",
+  "attempts": 5,
+  "turn_limit": 40,
+  "timeout_seconds": 900,
+  "read_only": ["oska.toml"],
+  "expected_authority": {"pkg.main.main": ["Stdout"], "pkg.stats.average": []},
+  "allowed_audit": []
+}

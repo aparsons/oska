@@ -360,7 +360,7 @@ fn withdraw(acct: Account, amount: Int) -> Result<Account, Error>
   - A panic during capture is reported unchanged, at entry.
   - It is a compile error anywhere else: outside `ensures`, outside a `var self` method, with `r` inside it, or nested in another `old`.
   - A trait contract may use `old`, and it binds every impl.
-- Later, the compiler will prove decidable contracts statically with an SMT solver and fall back to runtime checks for the rest. It will report which contracts were proved and which are runtime-checked.
+- `oskac check --format=json` already reports each contract with a status: `runtime-checked`, `proved` or `counterexample` ([ADR 0045](adr/0045-every-contract-has-a-status-and-only-runtime-checked-is-produced.md)). Only `runtime-checked` is produced; there is no prover, and no date for one. Whether to build one is decided by an eval gate: the evaluation harness has a contract task class and a baseline run with run-time checking only, and the maintainer sets the pass threshold after seeing that baseline, with no number guessed in advance. A prover, if one is accepted, will not remove a run-time check without an explicit flag.
 
 ## Testing
 
