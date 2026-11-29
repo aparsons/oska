@@ -308,7 +308,55 @@ pub fn program(
     limits: Limits,
     dns_test_hooks: bool,
 ) -> Result<ir::Module, Diagnostic> {
+    program_for(
+        user,
+        rt,
+        locate,
+        kind,
+        target,
+        limits,
+        dns_test_hooks,
+        false,
+    )
+}
+
+/// [`program`] for `wasm32` (ADR 0047): the IR is lowered as for Linux on
+/// x86-64, whose system-call numbers the module's calls are read by, and
+/// the entry point `_start` is the one a WebAssembly module has: it has
+/// no stack to map, since the engine keeps the call stack, and no
+/// signals to handle, so it only starts the call stack's records and runs
+/// `_main`.
+pub fn wasm_program(
+    user: &Program,
+    rt: &Program,
+    locate: &dyn Locate,
+    limits: Limits,
+) -> Result<ir::Module, Diagnostic> {
+    program_for(
+        user,
+        rt,
+        locate,
+        Entry::Main,
+        Target::LinuxX86_64,
+        limits,
+        false,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn program_for(
+    user: &Program,
+    rt: &Program,
+    locate: &dyn Locate,
+    kind: Entry,
+    target: Target,
+    limits: Limits,
+    dns_test_hooks: bool,
+    wasm: bool,
+) -> Result<ir::Module, Diagnostic> {
     let mut lowering = Lowering {
+        wasm,
         user,
         rt,
         locate,
@@ -334,7 +382,7 @@ pub fn program(
     optimize::module(&mut lowering.functions);
     // The code is final: no secret may decide a branch or an address.
     crate::constant_time::verify(&lowering.functions)?;
-    let stack = lowering.size_stack(entry);
+    let stack = if wasm { 0 } else { lowering.size_stack(entry) };
     // The globals, then the step counter under `--max-steps`, then the
     // memory limit's report under `--max-memory` (which keeps the counter's
     // word, unused without `--max-steps`, so that its own word is fixed).
@@ -415,6 +463,8 @@ impl Lowering<'_> {
 }
 
 struct Lowering<'p> {
+    /// Whether the module is for `wasm32` ([`wasm_program`]).
+    wasm: bool,
     /// [`ir::Module::callback`].
     callback: Option<FnId>,
     user: &'p Program,

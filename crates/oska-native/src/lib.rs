@@ -51,6 +51,8 @@ pub mod wasm;
 #[doc(hidden)]
 pub mod wasm_flow;
 mod wasm_program;
+#[doc(hidden)]
+pub mod wasm_runtime;
 mod wasm_tracer;
 mod x86_64;
 
@@ -246,16 +248,30 @@ pub fn build_hooked(
 /// module's bytes, and the WASI 0.1 functions it imports. `wasm32` is
 /// not a [`Target`]: it is an output target, outside `--target all`.
 ///
-/// A program whose `main` writes text literals builds (the tracer,
-/// ticket #976). Any other goes through the shared IR and the
-/// structured-control-flow pass (`wasm_flow.rs`, ticket #977), which
-/// builds a `main` that returns `()` and reaches only code made of words,
-/// branches, loops, calls and checked arithmetic. What needs memory (the
-/// call stack's records, `Result` and text objects, panics, which call
-/// the runtime) or a system call is refused with `E0390`, naming
-/// `wasm32`, until the tickets for them land.
+/// A program whose `main` only writes text literals builds as the tracer
+/// (ticket #976). Any other goes through the shared IR, the
+/// structured-control-flow pass (`wasm_flow.rs`, #977) and the runtime
+/// (`wasm_runtime.rs`, #978): linear memory, `std.rt`'s allocator on
+/// `memory.grow`, the call depth in a global, panics and exit codes. A
+/// program that needs a system call other than `write`, `mmap`, `munmap`
+/// and `exit` (standard output and input, files, the clock, the arguments)
+/// is refused with `E0390` until ticket #979.
 pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
-    wasm_tracer::build(program).or_else(|_| wasm_program::build(program))
+    build_wasm32_limited(program, Limits::NONE)
+}
+
+/// [`build_wasm32`] under the run `limits`, as [`build_limited`] builds
+/// for the native targets: the same checks in the same `std.rt` code, so
+/// a program stops at the same step or allocation as the interpreter
+/// (`P0038`, `P0040`). `--max-memory` also caps how far the module's
+/// memory may grow.
+pub fn build_wasm32_limited(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
+    if limits == Limits::NONE {
+        if let Ok(built) = wasm_tracer::build(program) {
+            return Ok(built);
+        }
+    }
+    wasm_program::build(program, limits)
 }
 
 /// Compile the `test` blocks of `program`, which checked with no

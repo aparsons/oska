@@ -1140,19 +1140,19 @@ fn build(src: &str) -> Result<oska_native::Wasm32, String> {
 }
 
 #[test]
-fn a_program_that_needs_memory_is_refused_with_e0390_naming_wasm32() {
-    let why = build(
+fn a_program_that_needs_memory_builds_now_that_memory_exists() {
+    // Refused with E0390 by #977; the call stack's records, text and the
+    // runtime have linear memory since #978 (`tests/wasm_runtime.rs`).
+    build(
         "fn fib(n: Int) -> Int {\n    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }\n}\n\nfn main() {\n    let x = fib(10)\n}\n",
     )
-    .expect_err("the call stack's records need memory");
-    assert!(why.starts_with("E0390"), "{why}");
-    assert!(why.contains("wasm32"), "{why}");
+    .expect("builds");
 }
 
 #[test]
-fn a_main_that_returns_a_result_is_refused_until_memory_exists() {
+fn a_main_that_prints_is_refused_until_the_stream_calls_exist() {
     let why = build("fn main(io: Stdout) -> Result<(), IoError> {\n    let n = 1 + 2\n    io.println(\"{n}\")\n}\n")
-        .expect_err("a Result is an object in memory");
+        .expect_err("standard output needs system calls (ticket #979)");
     assert!(why.starts_with("E0390") && why.contains("wasm32"), "{why}");
 }
 

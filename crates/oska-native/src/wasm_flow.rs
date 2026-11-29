@@ -36,7 +36,9 @@
 
 use std::fmt::{self, Write as _};
 
-use crate::ir::{self, Arith, BinOp, Cond, FnId, Inst, IntKind, Label, Temp};
+use crate::ir::{
+    self, Arith, BinOp, Cond, FloatCond, FloatOp, FnId, Inst, IntKind, Label, Symbol, Temp, Width,
+};
 use crate::wasm::{self, Wasi};
 
 /// What stops the pass.
@@ -173,11 +175,53 @@ struct Construct {
     close: usize,
 }
 
-/// Lower `function`. `index_of` gives the WebAssembly function index of
-/// each IR function a call reaches.
+/// What a function needs from the module around it, when it is part of a
+/// program with linear memory ([`program_module`]).
+pub struct Memory<'a> {
+    /// The address of the start of `Symbol::Rodata`'s bytes.
+    pub rodata: u32,
+    /// The address of the start of `Symbol::Data`'s bytes.
+    pub data: u32,
+    /// The function indices of the helpers that make a system call.
+    pub helpers: Helpers,
+    /// The type index of a call through a function value that passes
+    /// this many arguments.
+    pub indirect_type: &'a dyn Fn(u32) -> u32,
+}
+
+/// The module's global that counts how many more calls may nest
+/// ([`Inst::Enter`]).
+pub const DEPTH_GLOBAL: u32 = 0;
+/// The module's global that holds a second result ([`Inst::ReturnPair`]).
+pub const SECOND_GLOBAL: u32 = 1;
+
+/// The function indices of the helpers [`Inst::Syscall`] calls, each
+/// present when the module defines it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Helpers {
+    /// `write(fd, buf, count)`: Linux's call, by `fd_write`.
+    pub write: Option<u32>,
+    /// `mmap(length)`: fresh zeroed pages, by `memory.grow`.
+    pub mmap: Option<u32>,
+    /// The import `proc_exit`.
+    pub exit: Option<u32>,
+}
+
+/// Lower `function`, which uses no linear memory and no system call.
+/// `index_of` gives the WebAssembly function index of each IR function a
+/// call reaches.
 pub fn lower_function(
     function: &ir::Function,
     index_of: &dyn Fn(FnId) -> u32,
+) -> Result<Lowered, FlowError> {
+    lower_in(function, index_of, None)
+}
+
+/// Lower `function` as part of a program with linear memory.
+pub fn lower_in(
+    function: &ir::Function,
+    index_of: &dyn Fn(FnId) -> u32,
+    memory: Option<&Memory<'_>>,
 ) -> Result<Lowered, FlowError> {
     let malformed = |what: String| FlowError::Malformed {
         function: function.name.clone(),
@@ -240,9 +284,10 @@ pub fn lower_function(
             at(open, kind, label)
                 .ok_or_else(|| malformed(format!("no open construct for label {label}")))
         };
-        emit(function, inst, scratch, index_of, &mut ops, &mut |label| {
-            depth_of(&open, label)
-        })?;
+        let mut place = |label| depth_of(&open, label);
+        emit(
+            function, inst, scratch, index_of, memory, &mut ops, &mut place,
+        )?;
     }
     // Nothing falls off the end: a function ends in `return` or a jump,
     // but WebAssembly's validator wants the end to be unreachable.
@@ -374,6 +419,11 @@ const I64_REM_U: u8 = 0x82;
 const I64_AND: u8 = 0x83;
 const I64_XOR: u8 = 0x85;
 const I64_EXTEND_I32_U: u8 = 0xad;
+const I32_WRAP_I64: u8 = 0xa7;
+const F64_REINTERPRET_I64: u8 = 0xbf;
+const I64_REINTERPRET_F64: u8 = 0xbd;
+const F64_NE: u8 = 0x62;
+const SELECT: u8 = 0x1b;
 const IF: u8 = 0x04;
 const ELSE: u8 = 0x05;
 const END: u8 = 0x0b;
@@ -445,6 +495,7 @@ fn emit(
     inst: &Inst,
     scratch: Temp,
     index_of: &dyn Fn(FnId) -> u32,
+    memory: Option<&Memory<'_>>,
     ops: &mut Vec<Op>,
     depth: &mut dyn FnMut(Label) -> Result<u32, FlowError>,
 ) -> Result<(), FlowError> {
@@ -614,6 +665,199 @@ fn emit(
             ops.push(Op::Return);
             return Ok(());
         }
+        Inst::Addr { dst, symbol } if memory.is_some() && !matches!(symbol, Symbol::Import(_)) => {
+            let memory = memory.expect("checked above");
+            let at = match symbol {
+                Symbol::Rodata(at) => i64::from(memory.rodata) + i64::from(*at),
+                Symbol::Data(at) => i64::from(memory.data) + i64::from(*at),
+                // A function value's code pointer is its slot in the
+                // module's table: its id, past the empty slot 0.
+                Symbol::Function(id) => *id as i64 + 1,
+                Symbol::Import(_) => unreachable!("guarded above"),
+            };
+            constant(&mut code, at);
+            set(&mut code, *dst);
+            "addr"
+        }
+        Inst::Load {
+            width,
+            dst,
+            base,
+            offset,
+        } if memory.is_some() => {
+            get(&mut code, *base);
+            code.push(I32_WRAP_I64);
+            let opcode = match width {
+                Width::W8 => 0x31,
+                Width::W16 => 0x33,
+                Width::W32 => 0x35,
+                Width::W64 => 0x29,
+            };
+            wasm::memory_access(&mut code, opcode, *offset);
+            set(&mut code, *dst);
+            "load"
+        }
+        Inst::Store {
+            width,
+            base,
+            offset,
+            src,
+        } if memory.is_some() => {
+            get(&mut code, *base);
+            code.push(I32_WRAP_I64);
+            get(&mut code, *src);
+            let opcode = match width {
+                Width::W8 => 0x3c,
+                Width::W16 => 0x3d,
+                Width::W32 => 0x3e,
+                Width::W64 => 0x37,
+            };
+            wasm::memory_access(&mut code, opcode, *offset);
+            "store"
+        }
+        Inst::CallIndirect { dst, target, args } if memory.is_some() => {
+            let memory = memory.expect("checked above");
+            if args.len() > 1000 {
+                return Err(FlowError::Unsupported {
+                    function: function.name.clone(),
+                    inst: format!("a call with {} arguments", args.len()),
+                    why: "passes more than a WebAssembly function can take",
+                });
+            }
+            for arg in args {
+                get(&mut code, *arg);
+            }
+            get(&mut code, *target);
+            code.push(I32_WRAP_I64);
+            wasm::call_indirect(&mut code, (memory.indirect_type)(args.len() as u32));
+            set(&mut code, *dst);
+            "call"
+        }
+        Inst::Syscall { dst, number, args } if memory.is_some() => {
+            let helpers = memory.expect("checked above").helpers;
+            // Linux x86_64's numbers: the IR is lowered for that target.
+            match (*number, args.as_slice()) {
+                // write(fd, buf, count)
+                (1, [fd, buf, count]) if helpers.write.is_some() => {
+                    for arg in [fd, buf, count] {
+                        get(&mut code, *arg);
+                    }
+                    wasm::call(&mut code, helpers.write.expect("checked"));
+                    set(&mut code, *dst);
+                }
+                // mmap(addr, length, ...): fresh pages, wherever they are.
+                (9, [_, length, ..]) if helpers.mmap.is_some() => {
+                    get(&mut code, *length);
+                    wasm::call(&mut code, helpers.mmap.expect("checked"));
+                    set(&mut code, *dst);
+                }
+                // munmap: the pages stay with the module (a WebAssembly
+                // memory only grows), which `std.rt` reuses.
+                (11, _) => {
+                    constant(&mut code, 0);
+                    set(&mut code, *dst);
+                }
+                // exit_group(status)
+                (231, [status]) if helpers.exit.is_some() => {
+                    get(&mut code, *status);
+                    code.push(I32_WRAP_I64);
+                    wasm::call(&mut code, helpers.exit.expect("checked"));
+                    constant(&mut code, 0);
+                    set(&mut code, *dst);
+                }
+                _ => return Err(unsupported(function, inst)),
+            }
+            "syscall"
+        }
+        Inst::Enter { exhausted } if memory.is_some() => {
+            wasm::global_get(&mut code, DEPTH_GLOBAL);
+            code.push(I64_EQZ);
+            ops.push(Op::Code("condition", code));
+            ops.push(Op::BrIf(depth(*exhausted)?));
+            let mut count = Vec::new();
+            wasm::global_get(&mut count, DEPTH_GLOBAL);
+            constant(&mut count, 1);
+            count.push(I64_SUB);
+            wasm::global_set(&mut count, DEPTH_GLOBAL);
+            ops.push(Op::Code("enter", count));
+            return Ok(());
+        }
+        Inst::Leave if memory.is_some() => {
+            wasm::global_get(&mut code, DEPTH_GLOBAL);
+            constant(&mut code, 1);
+            code.push(I64_ADD);
+            wasm::global_set(&mut code, DEPTH_GLOBAL);
+            "leave"
+        }
+        Inst::Depth { dst } if memory.is_some() => {
+            wasm::global_get(&mut code, DEPTH_GLOBAL);
+            set(&mut code, *dst);
+            "depth"
+        }
+        Inst::ReturnPair { value, second } if memory.is_some() => {
+            get(&mut code, *second);
+            wasm::global_set(&mut code, SECOND_GLOBAL);
+            get(&mut code, *value);
+            ops.push(Op::Code("value", code));
+            ops.push(Op::Return);
+            return Ok(());
+        }
+        Inst::Second { dst } if memory.is_some() => {
+            wasm::global_get(&mut code, SECOND_GLOBAL);
+            set(&mut code, *dst);
+            "second"
+        }
+        Inst::Float { op, dst, lhs, rhs } => {
+            get(&mut code, *lhs);
+            code.push(F64_REINTERPRET_I64);
+            match op {
+                FloatOp::Canonical => {}
+                FloatOp::Sqrt => code.push(0x9f),
+                other => {
+                    get(&mut code, *rhs);
+                    code.push(F64_REINTERPRET_I64);
+                    code.push(match other {
+                        FloatOp::Add => 0xa0,
+                        FloatOp::Sub => 0xa1,
+                        FloatOp::Mul => 0xa2,
+                        _ => 0xa3,
+                    });
+                }
+            }
+            // A NaN result is the canonical NaN, whatever the engine made.
+            code.push(I64_REINTERPRET_F64);
+            set(&mut code, scratch);
+            constant(&mut code, ir::CANONICAL_NAN as i64);
+            get(&mut code, scratch);
+            get(&mut code, scratch);
+            code.push(F64_REINTERPRET_I64);
+            get(&mut code, scratch);
+            code.push(F64_REINTERPRET_I64);
+            code.push(F64_NE);
+            code.push(SELECT);
+            set(&mut code, *dst);
+            "float"
+        }
+        Inst::FloatCompare {
+            cond,
+            dst,
+            lhs,
+            rhs,
+        } => {
+            get(&mut code, *lhs);
+            code.push(F64_REINTERPRET_I64);
+            get(&mut code, *rhs);
+            code.push(F64_REINTERPRET_I64);
+            code.push(match cond {
+                FloatCond::Eq => 0x61,
+                FloatCond::Ne => F64_NE,
+                FloatCond::Lt => 0x63,
+                FloatCond::Le => 0x65,
+            });
+            code.push(I64_EXTEND_I32_U);
+            set(&mut code, *dst);
+            "compare"
+        }
         other => return Err(unsupported(function, other)),
     };
     ops.push(Op::Code(name, code));
@@ -627,19 +871,14 @@ fn unsupported(function: &ir::Function, inst: &Inst) -> FlowError {
             "needs linear memory, which the wasm32 backend does not have yet"
         }
         Inst::Syscall { .. } | Inst::LibCall { .. } => {
-            "needs a system call, which the wasm32 backend does not make yet"
+            "needs a system call that the wasm32 backend does not make yet (write, mmap, munmap and exit are the only ones)"
         }
-        Inst::Float { .. } | Inst::FloatCompare { .. } => {
-            "is a floating-point operation, which the wasm32 backend does not lower yet"
-        }
-        Inst::CallIndirect { .. } => {
-            "calls a function value, which the wasm32 backend does not lower yet"
-        }
+        Inst::CallIndirect { .. } => "calls a function value, outside a program's module",
         Inst::Enter { .. } | Inst::Leave | Inst::Depth { .. } => {
-            "counts the depth of calls in the runtime's memory, which the wasm32 backend does not have yet"
+            "counts the depth of calls in a global, which only a program's module has"
         }
         Inst::ReturnPair { .. } | Inst::Second { .. } => {
-            "gives a second result, which the wasm32 backend does not lower yet"
+            "gives a second result in a global, which only a program's module has"
         }
         Inst::CallOnStack { .. } | Inst::EntrySp { .. } => {
             "belongs to a native entry point, which the wasm32 backend does not have"
@@ -647,14 +886,17 @@ fn unsupported(function: &ir::Function, inst: &Inst) -> FlowError {
         _ => "is not lowered by the wasm32 backend",
     };
     let text = format!("{inst:?}");
-    let inst = text
+    let mut name = text
         .split(|c: char| !c.is_alphanumeric())
         .next()
         .unwrap_or("")
         .to_string();
+    if let Inst::Syscall { number, .. } = inst {
+        name = format!("Syscall {number}");
+    }
     FlowError::Unsupported {
         function: function.name.clone(),
-        inst,
+        inst: name,
         why,
     }
 }

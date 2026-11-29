@@ -90,12 +90,18 @@ fn hello_world_imports_only_fd_write_and_exports_memory_and_start() {
 }
 
 #[test]
-fn a_program_that_prints_nothing_imports_nothing() {
+fn a_main_returning_ok_imports_what_the_runtime_needs() {
     let built = build("fn main(io: Stdout) -> Result<(), IoError> {\n    Ok(())\n}\n");
-    // `Ok(())` is outside the tracer slice or builds with no import.
-    if let Ok(built) = built {
-        assert!(built.imports.is_empty());
-    }
+    // `Ok(())` is outside the tracer's slice: the runtime builds it (#978),
+    // and its exit and its panic report import `proc_exit` and `fd_write`.
+    let built = built.expect("builds");
+    assert_eq!(
+        built.imports,
+        [
+            "wasi_snapshot_preview1.fd_write",
+            "wasi_snapshot_preview1.proc_exit"
+        ]
+    );
 }
 
 #[test]
