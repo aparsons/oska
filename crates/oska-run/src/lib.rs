@@ -59,6 +59,7 @@ mod net;
 mod ops;
 mod panics;
 mod prng;
+pub mod profile;
 mod resolve;
 mod secrets;
 pub mod snapshots;

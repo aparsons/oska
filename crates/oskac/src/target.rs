@@ -21,6 +21,8 @@ pub(crate) enum Command<'a> {
     Run(RunOptions<'a>),
     /// `oskac test`, with its `--filter`, if any.
     Test(Option<&'a str>),
+    /// `oskac profile`, under its run limits.
+    Profile(oska_check::limits::Limits),
     /// `oskac build`, with the output path `-o` gives and its target platforms.
     Build(build::Options<'a>),
     /// `oskac release`, with its output directory, version and key.
@@ -33,6 +35,7 @@ impl Command<'_> {
             Command::Check(_) => "check",
             Command::Run(..) => "run",
             Command::Test(_) => "test",
+            Command::Profile(_) => "profile",
             Command::Build(_) => "build",
             Command::Release(_) => "release",
         }
@@ -58,6 +61,7 @@ pub(crate) fn on_target(
                 Command::Check(gate) => check_file(&file, flags, gate, store),
                 Command::Run(run) => run_file(&file, flags, run, args, store),
                 Command::Test(filter) => test_file(&file, flags, filter, store),
+                Command::Profile(limits) => crate::profile::profile_file(&file, flags, limits),
                 Command::Build(options) => {
                     build::file(&file, flags, build::Goal::Build(options), store)
                 }
@@ -130,6 +134,10 @@ pub(crate) fn on_package(
         dir,
         json,
     };
+    if let Command::Profile(limits) = command {
+        let profiled = crate::profile::run(program, limits);
+        return crate::profile::finish(&profiled, flags, &places);
+    }
     match command {
         Command::Build(options) => {
             return build::package(
@@ -261,6 +269,14 @@ pub(crate) fn refuse(
             };
             finish_test(report, json, &places)
         }
+        Command::Profile(_) => crate::profile::finish_refused(
+            diagnostics,
+            Flags {
+                json,
+                ..Flags::default()
+            },
+            &places,
+        ),
         Command::Build(_) => build::refuse(&diagnostics, json, ExitCode::FAILURE),
         Command::Release(_) => release::refuse(&diagnostics, json, ExitCode::FAILURE),
     }

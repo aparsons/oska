@@ -44,6 +44,16 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
+    oskac profile [path] [--format=json] [--max-steps=<n>] [--timeout=<ms>]
+                  [--max-output=<bytes>] [--max-memory=<bytes>]
+                                           Run the tests of a source file or
+                                           package on the interpreter, with
+                                           the fake clock, random source and
+                                           hosts of `oskac test`, and report
+                                           the steps each function takes as
+                                           JSON: the same on every run and
+                                           platform. Counts and names only,
+                                           never a value of the program
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it

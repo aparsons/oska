@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `oskac profile`: where a program's steps go (spec #986).
+//!
+//! The command runs the tests of a file or package on the interpreter
+//! (`oska_run::profile`), under the run limits, and prints the steps each
+//! function took as JSON. The report holds names, positions and counts,
+//! never a value of the program, and the same program gives the same bytes
+//! on every run and platform. A profile never fails a build: the exit code
+//! is 0 whenever the program checked and ran, whatever its tests did.
+
+use crate::check::print_diagnostics;
+use crate::cli::Flags;
+use crate::places::Places;
+use crate::source::read_source;
+use oska_check::limits::Limits;
+use oska_run::profile::ProfileReport;
+use oska_syntax::{json_escape, Diagnostic};
+use std::process::ExitCode;
+
+/// The version of the JSON report's schema. A change to what a field
+/// means, or the removal of one, raises it.
+pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+/// `oskac profile <file>`: check the file and profile its tests.
+pub(crate) fn profile_file(path: &str, flags: Flags, limits: Limits) -> ExitCode {
+    let Some(src) = read_source(path) else {
+        return ExitCode::FAILURE;
+    };
+    let checked = oska_check::check_module(&src);
+    let places = Places::File { path, src: &src };
+    match checked
+        .program
+        .as_ref()
+        .filter(|_| checked.diagnostics.is_empty())
+    {
+        Some(program) => finish(&run(program, limits), flags, &places),
+        None => finish_refused(checked.diagnostics, flags, &places),
+    }
+}
+
+/// Profile the tests of a checked `program`.
+pub(crate) fn run(program: &oska_check::program::Program, limits: Limits) -> ProfileReport {
+    oska_run::profile::profile_tests(program, oska_run::TestOptions::default(), limits)
+}
+
+/// Print `report` and return the exit code.
+pub(crate) fn finish(report: &ProfileReport, flags: Flags, places: &Places) -> ExitCode {
+    if !report.diagnostics.is_empty() {
+        return finish_refused(report.diagnostics.clone(), flags, places);
+    }
+    outln!("{}", to_json(report, places));
+    ExitCode::SUCCESS
+}
+
+/// A program that did not check, or that cannot run its tests: its
+/// diagnostics, as `oskac test` prints them.
+pub(crate) fn finish_refused(
+    diagnostics: Vec<Diagnostic>,
+    flags: Flags,
+    places: &Places,
+) -> ExitCode {
+    let diagnostics: Vec<Diagnostic> = diagnostics.into_iter().map(|d| places.locate(d)).collect();
+    if flags.json {
+        let rendered: Vec<String> = diagnostics.iter().map(Diagnostic::to_json).collect();
+        outln!(
+            "{{\"ok\":false,\"error\":\"refused\",\"diagnostics\":[{}]}}",
+            rendered.join(",")
+        );
+    } else {
+        print_diagnostics(&diagnostics);
+    }
+    ExitCode::FAILURE
+}
+
+/// The JSON report: `version`, `measure`, the `tests` by name, and the
+/// `functions`, the most steps first, each with its `module` (a package's) and position. Positions are 1-based; a frame with
+/// none (a closure) has `null`.
+pub(crate) fn to_json(report: &ProfileReport, places: &Places) -> String {
+    let tests: Vec<String> = report
+        .tests
+        .iter()
+        .map(|t| {
+            format!(
+                "{{\"name\":\"{}\",\"passed\":{},\"steps\":{}}}",
+                json_escape(&t.name),
+                t.passed,
+                t.steps
+            )
+        })
+        .collect();
+    let functions: Vec<String> = report
+        .functions
+        .iter()
+        .map(|f| {
+            let place = f
+                .span
+                .map(|span| places.locate(Diagnostic::new("", "", span)))
+                .and_then(|d| d.location);
+            let module = match f.span.and_then(|span| places.module_of(span)) {
+                Some(module) => format!("\"{}\"", json_escape(&module)),
+                None => "null".into(),
+            };
+            let (file, line, column) = match place {
+                Some(location) => (
+                    format!("\"{}\"", json_escape(&location.path)),
+                    location.line.to_string(),
+                    location.column.to_string(),
+                ),
+                None => ("null".into(), "null".into(), "null".into()),
+            };
+            format!(
+                "{{\"name\":\"{}\",\"module\":{module},\"file\":{file},\"line\":{line},\"column\":{column},\"steps\":{}}}",
+                json_escape(&f.name),
+                f.steps
+            )
+        })
+        .collect();
+    format!(
+        "{{\"version\":{SCHEMA_VERSION},\"measure\":\"steps\",\"tests\":[{}],\"functions\":[{}]}}",
+        tests.join(","),
+        functions.join(",")
+    )
+}

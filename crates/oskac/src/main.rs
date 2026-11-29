@@ -46,6 +46,7 @@ mod new;
 mod package;
 mod parse;
 mod places;
+mod profile;
 mod release;
 mod run;
 mod self_check;

@@ -18,8 +18,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprintln!("error: {error}");
         return ExitCode::from(2);
     }
-    // Only `run` takes a limit: `check` is never mistaken for a run.
-    if !line.limits.is_empty() && positional.first() != Some(&"run") {
+    // Only `run` and `profile` take a limit: `check` is never mistaken
+    // for a run.
+    if !line.limits.is_empty() && !matches!(positional.first(), Some(&("run" | "profile"))) {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -185,7 +186,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             ExitCode::from(2)
         }
         // Only `check` and `run` read a module from standard input.
-        ["lex" | "parse" | "test" | "build" | "fix", stdin::DASH] => {
+        ["lex" | "parse" | "test" | "profile" | "build" | "fix", stdin::DASH] => {
             eprint!("{USAGE}");
             ExitCode::from(2)
         }
@@ -208,6 +209,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             flags,
             &line.program_args,
         ),
+        ["profile", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            on_target(Command::Profile(line.limits), rest.first(), flags, &[])
+        }
         ["build", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             let target = match build::TargetChoice::named(line.target.as_deref()) {
                 Ok(target) => target,

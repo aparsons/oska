@@ -148,6 +148,11 @@ pub struct Interpreter<'p, 'h> {
     /// Under `--timeout`, its deadline. Boxed, so that a run without it
     /// keeps the interpreter as small as it was.
     deadline: Option<Box<Deadline>>,
+    /// Under `oskac profile`, the steps each frame has taken so far
+    /// (`profile.rs`). `None` otherwise, so an ordinary run pays one
+    /// check of this field per call and per loop back-edge, and nothing
+    /// else.
+    profile: Option<Box<crate::profile::Counters>>,
     /// What calls have looked up so far, and the buffers intrinsic calls
     /// pass their arguments in. Boxed, so that the interpreter stays as
     /// small as it was: unboxed, it made the musl build's `lists`
@@ -255,6 +260,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             output_written: 0,
             fuel: u64::MAX,
             deadline: None,
+            profile: None,
             calls_seen: Box::default(),
             ascii_texts: crate::data::AsciiTexts::default(),
             literals: memory::Literals::default(),
@@ -281,6 +287,30 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             self.deadline = Some(Box::new(Deadline { at, steps_held }));
         }
         self
+    }
+
+    /// Count the steps of this run by the frame that takes them
+    /// (`oskac profile`, `profile.rs`).
+    pub(crate) fn with_profile(mut self) -> Self {
+        self.profile = Some(Box::default());
+        self
+    }
+
+    /// The step counts [`Interpreter::with_profile`] asked for.
+    pub(crate) fn take_profile(&mut self) -> Option<crate::profile::Counters> {
+        self.profile.take().map(|counters| *counters)
+    }
+
+    /// Count the step just taken, a back-edge, for the frame running.
+    #[inline(always)]
+    fn profile_back_edge(&mut self) {
+        if let Some(profile) = &mut self.profile {
+            let name = self
+                .calls
+                .last()
+                .map_or_else(|| self.root.as_str(), |call| call.callee.as_str());
+            profile.step(name);
+        }
     }
 
     /// Take one **step** (ADR 0021), at `span`: a call of a function,
@@ -429,6 +459,9 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             ));
         }
         let caller = caller.unwrap_or_else(|| self.current());
+        if let Some(profile) = &mut self.profile {
+            profile.step(callee.as_str());
+        }
         self.calls.push(Call {
             caller,
             callee,
@@ -1353,6 +1386,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         match self.eval(body, frame) {
             Ok(_) | Err(Unwind::Continue) => {
                 self.step(span)?;
+                self.profile_back_edge();
                 Ok(true)
             }
             Err(Unwind::Break) => Ok(false),
