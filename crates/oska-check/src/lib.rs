@@ -69,6 +69,7 @@ mod prelude;
 pub mod program;
 mod recursion;
 mod release;
+mod resolution;
 mod resolve;
 mod suggest;
 mod toolchain;
@@ -93,6 +94,7 @@ pub use package_cache::{
     MAX_DEPTH as PACKAGE_CACHE_MAX_DEPTH,
 };
 pub use release::CODES as RELEASE_CODES;
+pub use resolution::{resolve, PackageManifests, Resolution, ResolvedDependency, ResolvedPackage};
 pub use toolchain::{
     debug_escapes, declared_intrinsics as std_rt_intrinsics, is_intrinsic,
     RT_SOURCE as STD_RT_SOURCE,
@@ -220,6 +222,9 @@ pub(crate) mod codes {
     pub const MANIFEST_APPROVAL: &str = "E0415";
     pub const PACKAGE_NOT_CACHED: &str = "E0417";
     pub const PACKAGE_CACHE_REFUSED: &str = "E0418";
+    pub const DEPENDENCY_CYCLE: &str = "E0419";
+    pub const DEPENDENCY_UNSATISFIED: &str = "E0420";
+    pub const DEPENDENCY_WRONG_VERSION: &str = "E0421";
 }
 
 /// Options that change what is checked.
