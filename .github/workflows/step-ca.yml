@@ -10,7 +10,8 @@
 # workflow as skipped. Let's Encrypt staging stays a manual check and never
 # runs in CI.
 #
-# Needs no configuration.
+# Needs no secrets. The pull-request trigger needs the `step-ca` label to
+# exist in the repository (create it once with `gh label create step-ca`).
 
 name: step-ca
 
@@ -46,6 +47,8 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - run: cargo build --locked -p oskac
       - run: scripts/step-ca/run.sh target/debug/oskac

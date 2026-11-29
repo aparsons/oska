@@ -20,6 +20,12 @@
 //! what is there, as `docs/runtime.md` says.
 
 mod common;
+// The shared portable helper of oskac's tests (CODING_STANDARDS.md, Tests).
+#[allow(dead_code)]
+#[path = "../../oskac/tests/common/portable.rs"]
+mod portable;
+
+use portable::Scratch;
 
 use common::{run_differential, test_fake};
 use oska_run::FakeHost;
@@ -595,38 +601,18 @@ test "a private file in a missing directory is an error" {
 
 // ---- Real files ---------------------------------------------------------------------------
 
-/// A scratch directory, canonical and empty, removed on drop; each test
-/// gives its own `name`.
-struct Scratch(std::path::PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("acme-storage-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        Scratch(dir.canonicalize().expect("canonical scratch dir"))
-    }
-
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// What `body` kept in `result.txt` of a second scratch directory, on a
 /// real disk, with `@DIR@` the scratch directory the store is in.
 fn printed_real(dir: &std::path::Path, body: &str) -> String {
-    let results = Scratch::new(&format!(
-        "results-{}",
-        dir.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    ));
+    let results = Scratch::new(
+        "acme-storage",
+        &format!(
+            "results-{}",
+            dir.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ),
+    );
     let body = body
         .replace("@DIR@", &common::literal(dir))
         .replace("@OUT@", &common::literal(results.path()));
@@ -658,7 +644,7 @@ mod real {
 
     #[test]
     fn a_key_file_made_on_a_real_disk_is_readable_by_its_owner_only() {
-        let dir = Scratch::new("owner-only");
+        let dir = Scratch::new("acme-storage", "owner-only");
         let out = printed_real(dir.path(), SAVE);
         assert_eq!(out, "ok ");
         assert_eq!(mode(&dir.path().join("account.key")), 0o600);
@@ -672,7 +658,7 @@ mod real {
 
     #[test]
     fn a_real_key_file_that_others_can_read_is_refused_before_anything_is_written() {
-        let dir = Scratch::new("refused");
+        let dir = Scratch::new("acme-storage", "refused");
         let file = dir.path().join("account.key");
         std::fs::write(&file, [9u8; 32]).expect("write");
         for wide in [0o644, 0o640, 0o604, 0o666, 0o660] {
@@ -691,8 +677,8 @@ mod real {
 
     #[test]
     fn a_real_symlink_in_the_store_is_not_followed() {
-        let dir = Scratch::new("symlink");
-        let outside = Scratch::new("symlink-outside");
+        let dir = Scratch::new("acme-storage", "symlink");
+        let outside = Scratch::new("acme-storage", "symlink-outside");
         let victim = outside.path().join("victim");
         std::fs::write(&victim, "untouched").expect("write");
         std::os::unix::fs::symlink(&victim, dir.path().join("account.key")).expect("symlink");
@@ -709,7 +695,7 @@ mod real {
 #[cfg(windows)]
 #[test]
 fn on_windows_a_private_write_creates_and_replaces_a_file_and_promises_no_mode() {
-    let dir = Scratch::new("windows");
+    let dir = Scratch::new("acme-storage", "windows");
     assert_eq!(printed_real(dir.path(), SAVE_KEY), "ok ");
     assert_eq!(printed_real(dir.path(), SAVE_KEY), "ok ");
     assert_eq!(

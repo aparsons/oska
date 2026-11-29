@@ -27,7 +27,7 @@ _Avoid_: restricted Fs, sandboxed filesystem
 A capability confined to a single file, such as `FileRead`. Using it takes no path.
 
 **Acme capability**:
-`Acme`, which grants nothing itself and only attenuates: `restrict_to(domain)` gives an `AcmeDomain`, which permits that domain and the names beneath it. `std.acme` refuses an order for any other name before a request is made, and `oskac check` lists each narrowing with its domain (ADR 0025, ADR 0036).
+`Acme`, which grants nothing itself and only attenuates: `restrict_to(domain)` gives an `AcmeDomain`, which permits that domain and the names beneath it. `Client.issue_within` (and `require_names`) refuses an order for any other name before a request is made; plain `issue`, `new_order` and `renew` take no `AcmeDomain` and do not enforce one, and `oskac check` lists each narrowing with its domain (ADR 0025, ADR 0036).
 _Avoid_: certificate permission
 
 **Host capability**:

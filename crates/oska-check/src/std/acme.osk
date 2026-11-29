@@ -35,8 +35,10 @@
 //
 // The account key is a `Secret`. `Client` holds it and has no `Display`;
 // it is never printed, interpolated, logged or compared, and this module
-// calls `expose()` nowhere. The only things that leave are the JWS
-// signatures `std.jws` makes, which are public.
+// exposes it in one place only: `write_key` (the store), which hands the
+// key bytes to the runtime to write a private file. Every `expose` is an
+// audit site. The only other things that leave are the JWS signatures
+// `std.jws` makes, which are public.
 //
 // Challenges (RFC 8555 section 8, read for this part). The key
 // authorization of a challenge (section 8.1) is `token || "." ||
@@ -2223,7 +2225,7 @@ const ACCOUNT_URL: String = "account.url"
 // replaces a file in place; a crash in the middle leaves a file that
 // `load_*` refuses as `Corrupt` rather than a wrong key.
 //
-// The keys are `Secret` values. The two `expose` calls of this module are
+// The keys are `Secret` values. The one `expose` call of this module is
 // in `write_key`, which is the only place a key becomes bytes.
 pub cap struct Store {
     read: DirRead,
