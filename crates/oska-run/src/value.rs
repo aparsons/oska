@@ -479,6 +479,18 @@ impl Value {
     }
 }
 
+/// Values move between worker threads (ADR 0046), so a value that is not
+/// `Send` and `Sync` fails to build here.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Value>();
+};
+
+const _: () = {
+    const fn sync<T: Sync>() {}
+    sync::<oska_check::program::Program>();
+};
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -563,15 +575,3 @@ mod tests {
         }
     }
 }
-
-/// Values move between worker threads (ADR 0046), so a value that is not
-/// `Send` and `Sync` fails to build here.
-const _: () = {
-    const fn send_sync<T: Send + Sync>() {}
-    send_sync::<Value>();
-};
-
-const _: () = {
-    const fn sync<T: Sync>() {}
-    sync::<oska_check::program::Program>();
-};
