@@ -7,6 +7,7 @@ Date of access: 2026-11-29 (all external pages read that day). Oska facts were c
 - Inference: The store is a sound v0 for crash safety and tamper detection, with one hole that matters most: it detects damage but never repairs it, and it cannot see a log cut at a line break. The best next steps are cheap and sit inside the existing format: a signed checkpoint, a machine-readable error type, a `verify` (scrub) call, and a typed transaction batch.
 - Inference: By "parity" the user most likely means the redundancy reading (a), checksums plus parity, scrub and repair, as in ZFS or RAID. The word is used for storage, and "behavioural parity with SQLite" would conflict with ADR 0040, which rejected SQLite and SQL as the first surface. I recommend (a) as an opt-in mode in two stages: a sidecar of redundant copies of the log (a mirror, then optional erasure-coded groups) with `store.scrub`; and a reading (b) only as a test oracle, never as a mode.
 - Inference: Reading (b), a SQLite-compatible mode, should not be built as a store mode. Use SQLite as a differential-testing oracle for the query layer and, if interop is wanted, a one-way export to a SQLite file.
+- Inference (follow-up of 2026-11-29): Performance and scale are limited by two things in the code today, not by the format: every write is its own `append` plus `sync`, and every open reads the whole log into one text and replays it in Oska code (about 0.3 ms per record native, measured in the follow-up). The cheapest wins are a benchmark baseline, a batch with one sync, an automatic snapshot policy and in-memory indexes. Data larger than memory needs a different engine shape (segments plus an offset index) and a new ADR; past a few million records or a few GB, or when more than one writer is needed, the right tool is an external database through `std.sql`, once that has a runtime.
 
 ## What the store does today
 
@@ -171,19 +172,24 @@ Inference: three sub-readings, with different verdicts.
 
 ## Recommendations, ranked
 
+This table was re-ranked on 2026-11-29 to include the follow-up items (marked "follow-up"); the first version had ten rows.
+
 | Rank | What | Size | Touches | New ADR? |
 | --- | --- | --- | --- | --- |
 | 1 | Machine-readable `StoreError` (variants with fields, stable `S`-codes, `to_json` in the RFC 9457 shape), plus `store.describe` and `store.verify` (report only) | Small (days) | `store.osk`; `docs/guide/store.md`; ADR 0040 (no change) | No |
-| 2 | Signed checkpoint closing tail truncation and rollback, with its TLA+ invariant and an attack test | Medium | ADR 0040 ("a later spec"); `formal/tla/StoreLog.tla`; ADR 0012 (Ed25519) | Probably an ADR 0040 amendment, since it adds a key |
-| 3 | Test hardening: I/O-error sweep, seeded model-based test against a `Map`, file fuzzer, directory-sync mutation, mutation script in CI; extend `CrashHost` to reorder unsynced writes | Medium | `crates/oska-run/src/crash_fs.rs`; `crates/oska-run/tests/store_attacks.rs`; `docs/agents/formal.md` | No |
-| 4 | Atomic `batch` with `plan` (dry run) and an optional write id (idempotency), after a TLA+ change | Medium | `StoreLog.tla`; `store.osk` | Yes, a short ADR or an ADR 0040 amendment (new record kind) |
-| 5 | Format marker and schema version in the header, and `open_migrating` | Medium | `store.osk`; the guide | Amendment to ADR 0040 |
-| 6 | Opt-in mirror mode with `scrub` and repair (reading 5a, stage 1) | Medium to large | `store.osk`; `StoreLog.tla` (two files); `docs/runtime.md` | Yes (a mode changes the on-disk layout) |
-| 7 | Query layer: `or`, `not`, comparison and `text_contains`, `order_by`, `limit` with cursor, in-memory secondary index, automatic snapshot policy | Medium | `store.osk` | No |
-| 8 | Classification ceiling on `put` and subkeys per level, when ADR 0029 is built | Medium | ADR 0029, spec #770, ADR 0040 | Amendment to ADR 0040 |
-| 9 | Key rotation and optional size padding | Medium | `store.osk` | No |
-| 10 | SQLite as a differential-test oracle and an export tool (reading 5b, as a test and export, not a mode) | Small to medium | `crates/oskac/tests`; `std.sql` has no runtime yet | No |
-| Later | Parity groups (erasure-coded stripes), a checked SQL subset, a SQLite-format mode | Large | ADR 0040 | Yes; the SQLite-format mode I recommend against |
+| 2 | Follow-up: a store benchmark (`scripts/bench-native.sh` workloads for put, open, scan, snapshot at 1k, 10k, 100k records) and a "limits and when to leave" section in the guide | Small | `scripts/bench-native.sh`; `docs/design.md`; `docs/guide/store.md` | No |
+| 3 | Signed checkpoint closing tail truncation and rollback, with its TLA+ invariant and an attack test | Medium | ADR 0040 ("a later spec"); `formal/tla/StoreLog.tla`; ADR 0012 (Ed25519) | Probably an ADR 0040 amendment, since it adds a key |
+| 4 | Test hardening: I/O-error sweep, seeded model-based test against a `Map`, file fuzzer, directory-sync mutation, mutation script in CI; extend `CrashHost` to reorder unsynced writes | Medium | `crates/oska-run/src/crash_fs.rs`; `crates/oska-run/tests/store_attacks.rs`; `docs/agents/formal.md` | No |
+| 5 | Atomic `batch` (one append, one sync: the group commit for a single writer) with `plan` (dry run) and an optional write id (idempotency), after a TLA+ change | Medium | `StoreLog.tla`; `store.osk` | Yes, a short ADR or an ADR 0040 amendment (new record kind) |
+| 6 | Follow-up: automatic snapshot policy (after N records or M bytes), snapshot written as many lines instead of one, and streaming replay (read the log in chunks, not as one text) | Medium | `store.osk`; the file API (a ranged or line read); `docs/runtime.md`; `StoreLog.tla` (snapshot shape) | Amendment to ADR 0040 |
+| 7 | Format marker and schema version in the header, and `open_migrating` | Medium | `store.osk`; the guide | Amendment to ADR 0040 |
+| 8 | Query layer (`or`, `not`, comparisons, `text_contains`, `order_by`, `limit` with cursor) with declared in-memory secondary indexes: hash index for equality, ordered index for range and `order_by`, rebuilt on open | Medium | `store.osk`; ADR 0033 (sorted lists, B-tree waits); ADR 0028 (`Map`) | No |
+| 9 | Opt-in mirror mode with `scrub` and repair (reading 5a, stage 1) | Medium to large | `store.osk`; `StoreLog.tla` (two files); `docs/runtime.md` | Yes (a mode changes the on-disk layout) |
+| 10 | Classification ceiling on `put` and subkeys per level, when ADR 0029 is built | Medium | ADR 0029, spec #770, ADR 0040 | Amendment to ADR 0040 |
+| 11 | Key rotation and optional size padding | Medium | `store.osk` | No |
+| 12 | SQLite as a differential-test oracle and an export tool (reading 5b, as a test and export, not a mode) | Small to medium | `crates/oskac/tests`; `std.sql` has no runtime yet | No |
+| 13 | Follow-up: larger-than-memory shape: log in segments, an in-memory offset index (key, segment, offset, length) with values read on demand, merge of old segments, hint files for fast open | Large | the file API (positional read); `store.osk`; `StoreLog.tla` (segments); ADR 0040 | Yes |
+| Later | Persisted secondary indexes, parity groups (erasure-coded stripes), a checked SQL subset, sharding by record type (already possible as several stores), a SQLite-format mode (recommended against) | Large | ADR 0040 | Yes |
 
 ## Sources
 
@@ -207,5 +213,176 @@ External (accessed 2026-11-29):
 - Attempted, not read: https://btrfs.readthedocs.io/en/latest/Checksums.html (failed to load); http://danluu.com/file-consistency/ (HTTPS redirected to HTTP, not followed).
 
 Repo (checked 2026-11-29): `crates/oska-check/src/std/store.osk`; `crates/oska-check/src/std/ed25519.osk`; `crates/oska-run/src/crash_fs.rs`; `crates/oska-run/src/approval.rs`; `crates/oska-run/tests/store_attacks.rs`; `docs/guide/store.md`; `docs/runtime.md`; `docs/adr/0040-the-store-is-a-native-typed-log-with-labels-on-disk.md`; `docs/adr/0029-classification-is-a-flag-on-text-and-bytes-with-sink-ceilings.md`; `docs/adr/0017-compliance-reports-are-self-assessments.md`; `formal/tla/StoreLog.tla`; `formal/tla/store-log.md`; `GLOSSARY.md`; `docs/research/2026-11-ai-first-data-stores.md`.
+
+Prompt-injection attempts: none seen in the pages read.
+
+---
+
+## Follow-up, 2026-11-29: performance, indexes and larger data sets
+
+Date of access: 2026-11-29. The questions: (1) how to improve `std.store` performance; (2) whether indexing is possible; (3) how to support larger data sets and where the store stops being the right tool. The ranked table above now includes the items from this section. "Inference:" marks my own conclusions.
+
+### F0. What the code does that decides performance
+
+All of this is read from `crates/oska-check/src/std/store.osk` unless another path is given.
+
+- Fact (repo): `commit` runs, for every `put` and `delete`: hash the body (SHA-256), `restrict_to_file("log")`, `append` one line, `sync` the file, then update the in-memory state. One sync per record.
+- Fact (repo): sealing a record is HKDF twice (record key and nonce key), SHA-256 of the nonce key and plaintext, then ChaCha20-Poly1305, then hex encoding. All of it is Oska code (ADR 0012; the file header).
+- Fact (repo): `open` calls `read_log`, which does `read_to_string` on the whole `log`, and `replay` walks the text. The state is two `Map`s (`index`, `labels`) in memory, plus the last line. The snapshot is one sealed line holding every live record (`snapshot_text`, and the comment above `Store.snapshot`).
+- Fact (repo): a snapshot is explicit only; "Without a snapshot the log only grows" (`docs/guide/store.md`).
+- Fact (repo): `Map` has an entry limit of 4,194,304 by default (`P0044`, `docs/runtime.md`); `--max-memory` is an opt-in bound that each backend counts in its own way (`docs/runtime.md`, `P0040`).
+- Fact (repo): every store call is Oska code, so it costs steps (ADR 0021) on both backends, and the native backend runs program logic 40 to 118 times faster than the interpreter on the repo's own workloads (`docs/design.md`, "Native backend benchmark"). The repo has no benchmark of `std.store` (`scripts/bench-native.sh` lists loop, text, bulk-text, lists, recursion and site only).
+
+### F1. Measurements I made (indicative only)
+
+Because the repo has no store benchmark, I ran one throwaway program (not committed): a record of a text field and an integer, `put` of N distinct keys, then an open of the resulting store. The binary was built by the debug-profile `oskac` in the checkout (`target/debug/oskac`), on a 4-core virtual machine with a virtio disk and a local filesystem, one run each, no repeats, so the numbers have large error bars and the machine's `fsync` cost is whatever that disk gives. Treat them as orders of magnitude.
+
+| Measurement | Result |
+| --- | --- |
+| Log size per record (about 50 bytes of value) | 381 bytes (200 records gave 76,232 bytes; 5,000 gave 1,952,233 bytes, 390 bytes each) |
+| Native: 200 `put`, one open | 0.23 s wall, about 1.1 ms per `put` including the process start and the open |
+| Native: 5,000 `put` into a new store | 4.4 s wall (3.0 s user, 0.3 s system, so about 1.1 s waiting for sync): about 0.9 ms per `put` |
+| Native: open of 5,000 records (no writes) | 1.55 s wall, 1.52 s user, 0.008 s system: about 0.31 ms per record, all CPU |
+| Native: peak memory of that open | about 13 MB (maximum resident size of the process) |
+| Interpreter (`oskac run --interpret`): 200 `put` | 4.3 s, about 20 ms per `put`, including checking the program |
+| Interpreter: open of 200 records | about 3 s, about 15 ms per record (inferred from the second run minus the first) |
+
+Inference from these numbers:
+
+- The cost is CPU, not disk. On this machine a write is about 0.9 ms, of which a sync is a fraction (about 0.2 ms per record from the system and wait time) and the Oska crypto and JSON code is most of it. Batching syncs would help on a slow disk (a spinning disk or a cloud volume with a high sync latency) more than here. A sync on such a disk is commonly in the millisecond range; I did not measure one.
+- Open time is linear in the log: at the measured 0.3 ms per record, 100,000 records would take about 30 s and 1,000,000 about 5 minutes, native. That is the practical size limit today, before the memory limit (4 million entries) matters. This is an extrapolation; it was not measured above 5,000 records.
+- The log is about 7 to 8 times larger than the value, because the header, the hash and the nonce are text and the sealed bytes are hex (two characters per byte).
+- The interpreter is about 20 to 50 times slower than native here, in line with the ratios in `docs/design.md`. A program that uses the store for anything but a demo should be built natively.
+- Not measured: scan time, snapshot time, memory per live record, a store on a slow disk, a release-profile `oskac`. These are the first things a real benchmark (rank 2 in the table) should cover.
+
+### F2. Performance improvements
+
+#### Write path and sync batching
+
+- Fact: PostgreSQL group commit makes concurrent sessions share one WAL flush; `commit_delay` makes a leader wait so others can join, and it only helps when there are concurrent commits and throughput is limited by the commit rate ([PostgreSQL, WAL configuration](https://www.postgresql.org/docs/current/wal-configuration.html)).
+- Fact: SQLite in WAL mode with `synchronous=FULL` syncs the WAL on every commit; with `NORMAL` a commit does not sync, and a transaction can be lost after a power failure ([SQLite, WAL](https://www.sqlite.org/wal.html)).
+- Fact: RocksDB by default flushes the WAL after every user write, which guarantees process-crash consistency; `manual_wal_flush` and `disableWAL` change that ([RocksDB, WAL](https://github.com/facebook/rocksdb/wiki/Write-Ahead-Log-(WAL))). That page does not describe group commit or sync settings, so I make no claim about them.
+- Inference: The store has one writer, so classic group commit (many committers sharing one sync) does not apply, except between tasks that share the one `Store` value, which Oska's capability rules make awkward (ADR 0046). The equivalent for one writer is a **batch**: many records, one `append` of several lines, one `sync`. This is the batch of rank 5 in the table, and it is the only change that keeps the rule "`Ok` means durable".
+- Inference: A weaker, explicit option is `put_deferred` plus `flush()`: the `put` returns `Ok(Pending)`, and only `flush` makes the pending writes durable and returns `Ok`. That keeps the promise (nothing is called durable before the sync) and gives the SQLite `NORMAL` trade-off in a typed way. The model would need an "acknowledged" action that follows the sync for a group of writes, which `StoreLog.tla` already has for one (`AckAfterSync`, `formal/tla/store-log.md`). Do not offer a mode that returns `Ok` before sync: that is the `StoreLogAckEarly` model that must fail.
+- Inference: Cheaper steps inside a write: keep one open file capability across writes instead of `restrict_to_file` for each `commit`; derive the per-record keys without recomputing `HKDF extract` (the extract step of `hkdf.extract(Secret.new("oska.store.v1"...), key)` runs on every record and could be done once per open). These are small and safe; I have not measured how much of the 0.9 ms they are, and the rank 2 benchmark should decide.
+- Inference: Fewer bytes: hex doubles the sealed part, and a binary record (length-prefixed bytes with a checksum) would cut the log by about half and the parse work by more. It changes the format, so it belongs with the format marker (rank 7).
+
+#### Read path
+
+- Fact (repo): `get`, `len`, `label` read the in-memory `Map`; only `scan` is linear (`docs/guide/store.md`).
+- Inference: `get` is already O(1); the read path to improve is `scan`, with indexes (F3) and with a cursor so that a scan does not build the whole result list.
+
+#### Open and replay time
+
+- Fact: Bitcask rebuilds its in-memory key directory on open by scanning the data files, and uses hint files (position and size of each value, not the value) to make that startup faster ([Bitcask design paper](https://riak.com/assets/bitcask-intro.pdf)).
+- Fact: SQLite's WAL is checkpointed when it reaches about 1,000 pages (about 4 MB) by default, and read speed falls as the WAL grows, so frequent checkpoints favour reads ([SQLite, WAL](https://www.sqlite.org/wal.html)).
+- Inference: The Oska store's snapshot is its checkpoint, but it is manual. The default should be automatic: take a snapshot when the log passes N records or M bytes since the last one, inside `commit`, using the same ordered steps as the explicit call (`formal/tla/store-log.md`). Pick N from the benchmark so that the open time is under a chosen bound; at 0.3 ms per record, 10,000 records of tail is about 3 s.
+- Inference: The snapshot is one line holding every live record, so reading it needs the whole text and a single seal over all of it. Written as many sealed lines (each live record under its own key, like a log line), it can be read in a stream and checked line by line with the same chain. That also means a damaged snapshot loses one record's worth of checking, not the whole file's. This is a format change (rank 6) and needs the TLA+ snapshot step restated.
+- Inference: The replay itself spends its time in hex decoding, ChaCha20, SHA-256 and JSON parsing, all in Oska. Two safe cuts: (a) on open, verify the hash chain and the seal as now, but skip the JSON decode for records that a later record overwrites (the later write wins; decode only the final version of each key); (b) once Oska has a native `sha256` and ChaCha20 intrinsic in `std.rt` (ADR 0012 keeps crypto in Oska, so this is a policy question, not just a speed one), the cost would fall by a large factor. I do not recommend (b) without a decision on ADR 0012.
+
+#### Snapshots and compaction
+
+- Fact: LevelDB converts a log to a sorted table at about 4 MB by default, merges files across levels, and drops overwritten values and, once no higher level overlaps, deletion markers ([LevelDB, implementation notes](https://github.com/google/leveldb/blob/main/doc/impl.md)).
+- Fact: RocksDB compaction trades amplifications: leveled compaction minimizes space amplification at the cost of write and read amplification, and tiered does the opposite ([RocksDB, Compaction](https://github.com/facebook/rocksdb/wiki/Compaction)).
+- Fact: Bitcask marks a delete with a tombstone and removes it in the next merge, which keeps only the latest live value of each key from the immutable files ([Bitcask design paper](https://riak.com/assets/bitcask-intro.pdf)).
+- Inference: In the Oska store the snapshot is already the compaction: it drops overwritten and deleted records. The gap is that it runs only on request, and that it rewrites all live data each time (the write amplification is 1 over the live set per snapshot). With automatic snapshots every N records, the amplification is (live set) / N per record, so N should scale with the live set (for example, snapshot when the tail is larger than a fixed fraction of the live size), as a leveled design's size ratio does. A snapshot while the writer runs blocks that writer, because there is no background task holding the write capability; in a single-writer embedded store that pause is the cost to state in the guide.
+- Inference: A tombstone for `delete` of a missing key is written today (`docs/guide/store.md`); skipping the write when the key is absent would remove one source of log growth, but it would also change what the audit log shows. Decide with the audit item (section 3).
+
+#### Memory use
+
+- Fact (repo): the state holds every live record decoded (`index: Map<key, T>`) and a label per key (`labels: Map`), and the log text during replay (`State`, `read_log`).
+- Inference: Peak memory on open is about the log text plus the decoded records, so a 1 GB log needs more than 1 GB. The streaming read (rank 6) lowers the peak to the live set alone. `--max-memory` (`docs/runtime.md`) will stop a program that goes over, and that is a reason to document the rule of thumb in the guide: live set (decoded) plus the largest chunk read.
+- Inference: `labels` could be one `Label` per distinct label value and an index per key into that small list, since the store has only a handful of labels (and only `public` today). That saves one value per record, small but free.
+
+### F3. Indexing
+
+- Fact (repo): there are no indexes; `scan` reads every live record, and the budget counts the live records the scan would examine (`docs/guide/store.md`).
+- Fact (repo): `Map` is insertion-ordered with a fixed hash and a probe limit (ADR 0028). `SortedMap` and `SortedSet` are sorted lists with binary search, and a B-tree "waits" (`docs/adr/0033-sortedmap-and-sortedset-are-sorted-lists-with-binary-search-and-a-b-tree-waits.md`).
+
+**In-memory secondary indexes rebuilt on open.**
+
+- Inference: Yes, and this is the right first step. The log is the source of truth; an index is a pure function of the live records, so it needs no file, no crash model and no change to the signed chain. It is built after `recover` from the decoded records, and kept in step by `put` and `delete` after the append and sync succeed. A crash loses nothing, because the index is rebuilt from the log.
+- Inference: The two index kinds the typed query needs: a **hash index** (a `Map<field value, List<key>>`) for `int_eq` and `text_eq`, and an **ordered index** (a `SortedMap`, ADR 0033) for `int_ge`, `int_le`, `text_starts_with` and `order_by`. Binary search over a sorted list costs O(n) per insert, which is fine up to some thousands and bad at millions; the ADR 0033 B-tree decision ("waits") is the dependency for a large ordered index.
+- Inference: **Declaring an index.** The index must be named in the codec or at open time as a field function, the same way a query names fields: `store.Index.int(|i: Item| i.qty)`. A query that uses a declared field then costs the matches, not the store. The `Budget` rule should count examined records, as it already says, so an indexed scan passes a budget a full scan fails.
+- Inference: **Cost on open.** Building an index is one pass over the decoded records (plus the sort), small next to the 0.3 ms per record of replay.
+
+**Persisted indexes.**
+
+- Inference: Not in the first versions. A persisted index is a second file whose state must agree with the log after a crash: it needs its own sync order, a check on open that it matches the log's head, and a fallback to rebuild when it does not. That is what Bitcask's hint files are: an optimization that the store can always rebuild from the data files ([Bitcask design paper](https://riak.com/assets/bitcask-intro.pdf)). The Oska equivalent is an **index hint file** written with each snapshot, carrying the head hash it was built at, and ignored (rebuilt) when the hash does not match. Add it only after the benchmark shows open time dominated by the index build, which I expect it will not be.
+
+**Interaction with the signed log and labels.**
+
+- Inference: An index must not be part of the signed or hashed log. If it were, its bytes would have to be derived in the same order everywhere, and a bug in the index would look like tampering. Keep it derived and disposable.
+- Inference: **Labels.** An index entry is a key and a field value from a decoded record. If the field is `Restricted` text, the index holds that text in memory, and a scan through the index must still give the stored label with each row. Rules: (a) an index is per view: a `Reader` or a narrowed store builds only over the records it may see (the prior note's point on pgvector: filter before ranking); (b) an index that covers a classified field is itself classified at the field's level, and its values may not be used by a lower-ceiling view; (c) a query that matches on a classified field through an index must give the same rows as a scan, which a differential test can check. Classification is `public` only today, so (b) is a rule to write down, not code.
+- Inference: **Untrusted text.** Index keys derived from `Untrusted<String>` fields stay untrusted values; a hash index must compare them exactly and must not build a structural value from them.
+- Inference: **Crash safety.** An in-memory index has none to lose. A persisted one would need a model; defer.
+
+### F4. Larger data sets
+
+#### Where the limits are
+
+- Fact (repo): the state is in memory, the log is read as one text, `Map` stops at 4,194,304 entries by default, and one writer holds a lock (`docs/guide/store.md`; `docs/runtime.md`).
+- Fact: the prior note already says that the log-plus-snapshot design is memory-bound and suited to megabytes to low gigabytes (`docs/research/2026-11-ai-first-data-stores.md`).
+- Inference: With the measured costs, the practical limits today are: open time (minutes at a million records), memory (log text plus live records), and one scan reading everything. The first limit reached is open time, then memory.
+
+#### Log segmenting and an offset index
+
+- Fact: Bitcask has one active data file; when it reaches a size threshold it is closed and becomes immutable, and the key directory in memory maps each key to the file, offset and size of its latest value, so a read is one seek; the key directory must fit in RAM, and the authors say it stays well under 1 GB for many millions of keys ([Bitcask design paper](https://riak.com/assets/bitcask-intro.pdf)).
+- Fact: LevelDB keeps its log to about 4 MB and its tables in levels, with a manifest listing the tables, and opens tables lazily ([LevelDB, implementation notes](https://github.com/google/leveldb/blob/main/doc/impl.md)).
+- Inference: The Bitcask shape fits Oska's store better than an LSM: the log is already the data, records are immutable and separately sealed, and the chain is a log property. The change: split `log` into `log.000001`, `log.000002` ... of a fixed size, link the chain across them (each segment's first record names the last hash of the one before, which the existing chain already does), keep in memory only `key -> (segment, offset, length, label)` instead of the decoded value, and read and open a record on demand. Memory becomes proportional to the number of keys, not the data size. Open time stays linear in the number of records unless a **hint file** per closed segment gives the keys and offsets without reading the values (the Bitcask hint file).
+- Inference: This needs a positional read of a file (`FileRead.read_at(offset, length)`), which the file API lacks (the prior note listed it as missing; I did not find it added). It needs the TLA+ model to cover segments and the rename of a sealed segment, and the guide's rule on `Reader` (which sees the log as it was at open) to cover a segment that a merge removes. This is the large rank 13 item and it needs an ADR.
+- Inference: `scan` in this shape reads each record from disk, so its budget must count bytes read as well as records examined, or a scan over a million records is a million reads.
+
+#### `mmap` or `read`
+
+- Fact: a CIDR 2022 paper argues that `mmap` is not a suitable replacement for a DBMS buffer pool; it says several popular systems first used it for larger-than-memory data and then replaced it after significant engineering cost ([Crotty, Leis and Pavlo, "Are You Sure You Want to Use MMAP in Your DBMS?"](https://db.cs.cmu.edu/mmap-cidr2022/)). The page I read did not list the specific problems.
+- Fact (repo): Oska does not expose `mmap` to programs (prior note).
+- Inference: Use positional `read` calls with a small cache, not `mmap`. Reasons specific to Oska: a read error must come back as an `IoError` value, which a mapped read does not give a program that has no signal handler, and confined file capabilities (ADR 0008) are easier to state for `read_at` than for a mapping. I did not read the paper's detail on these points, so this is my reasoning, not the paper's claim.
+
+#### Compaction and garbage collection of segments
+
+- Inference: With segments, the snapshot becomes a **merge**: take the closed segments, write a new segment of only the live records (as Bitcask merges do), write it to a temporary name, sync it, rename it, sync the directory, then remove the old segments. That is the existing snapshot order (`formal/tla/store-log.md`) applied to a segment set, and the "log's front is dropped only after a durable, intact snapshot covers it" invariant (`TruncateOnlyAfterDurableSnapshot`) already states the safety rule. Merge only closed segments, so the writer is never blocked by more than the switch of a segment. Choose segments to merge by the share of dead records in each (a garbage ratio), not by age.
+- Inference: A merge breaks the history that audit and time travel use (section 3, and the prior note's time-travel item): decide whether merged-away records are kept in an archive segment that is chain-linked but not loaded.
+
+#### Bounded memory, limits for scans and budgets
+
+- Inference: A store should have declared limits, set at open, that `put` enforces: a maximum value size (SQLite's default maximum string is 1,000,000,000 bytes, and it advises lowering it to a few million bytes for security-sensitive programs, [SQLite, limits](https://www.sqlite.org/limits.html)), a maximum record count, a maximum total log size. A put over a limit returns a typed error (`Limit(kind, limit, actual)`, part of the machine-readable errors in rank 1) and writes nothing. Today only the `Map` entry limit (a panic, `P0044`) stops growth, and a panic is a poor way for a store to refuse a write.
+- Inference: Scans: keep the row budget as an input bound, add a **result limit** and a cursor, and (with segments) a **byte budget**. All three are plain integers an agent can set, in the style of the existing budget.
+
+#### Sharding by record type
+
+- Inference: One `Store<T>` is already one type per directory, and a program may open several directories. "Sharding by record type" is therefore already possible and needs nothing new; it gives per-type logs, per-type keys (so subkeys per classification fall out), and one lock per type. What it lacks is an atomic write across two stores. If a program needs that, it is a reason to want one log with several tables (the prior note's open question 4), not a reason to add distributed transactions. Sharding by key range or hash inside one type is possible with segments but adds a router and two-phase writes; I recommend against it for an embedded single-writer store.
+
+#### Where the store stops being the right tool
+
+- Fact: SQLite's own documentation recommends a client/server database when the data is across a network, many writers are needed, or the data approaches a terabyte ([SQLite, appropriate uses](https://www.sqlite.org/whentouse.html), cited in the prior note). SQLite's file limit is about 281 TB at the largest page size ([SQLite, limits](https://www.sqlite.org/limits.html)).
+- Inference: Proposed rule of thumb for the guide, to be checked against the benchmark: the log-and-snapshot store as built is for up to about a few hundred thousand records or a few hundred megabytes, with an open time of seconds; the segmented store (rank 13) would stretch that to tens of millions of keys if the key index fits in memory; beyond that, or when any of these is true, use an external database over `std.sql`: more than one writer or more than one machine, data that does not fit with its keys in memory, ad hoc queries across fields not declared as indexes, joins, or a need for replication or point-in-time recovery.
+- Fact (repo): `std.sql` has no runtime today (`E0371`, prior note), so "use `std.sql`" is not yet an answer. Until it has one, the guide should say that the store has no larger sibling in Oska, and the export in section 2.4 (JSON lines, later a SQLite file) is the way out.
+- Inference: Keep the typed-query rule when handing over: a program that outgrows the store should keep its `Codec` and its field functions and let a SQL layer compile the same `Query` to a `sql"..."` literal checked against the schema (ADR 0040, "a checked SQL subset is a later layer"). That keeps the checker's guarantees across the boundary.
+
+### F5. Open questions from the follow-up
+
+1. Does a real disk change the picture? My measurement had a cheap sync; the benchmark should record the sync latency of the machine alongside every result.
+2. Is a native intrinsic for SHA-256 and ChaCha20 in `std.rt` acceptable under ADR 0012, or must the store stay on Oska code for crypto?
+3. Should the byte format change to binary at the same time as the segment format, so there is one format version bump?
+4. What is the default snapshot policy, and who is told that a snapshot blocks the writer?
+5. How does `Reader` (which sees the log as it was at open) behave when a merge removes a segment under it?
+6. Not verified: SQLite's index B-tree layout (I did not read it for the follow-up); LMDB docs (not read); the specific objections in the mmap paper (the page I read gave the conclusion but not the list); RocksDB group commit (the WAL page does not cover it). I did not run a release-profile build or repeat any measurement.
+
+### F6. Sources for the follow-up
+
+External (accessed 2026-11-29):
+
+- Bitcask design paper: https://riak.com/assets/bitcask-intro.pdf
+- SQLite, Write-Ahead Logging: https://www.sqlite.org/wal.html
+- SQLite, Limits: https://www.sqlite.org/limits.html
+- SQLite, Appropriate Uses (cited from the prior note, not re-read): https://www.sqlite.org/whentouse.html
+- PostgreSQL, WAL configuration: https://www.postgresql.org/docs/current/wal-configuration.html
+- RocksDB wiki, Write Ahead Log: https://github.com/facebook/rocksdb/wiki/Write-Ahead-Log-(WAL)
+- RocksDB wiki, Compaction: https://github.com/facebook/rocksdb/wiki/Compaction
+- LevelDB, implementation notes: https://github.com/google/leveldb/blob/main/doc/impl.md
+- Crotty, Leis and Pavlo, Are You Sure You Want to Use MMAP in Your DBMS? (CIDR 2022): https://db.cs.cmu.edu/mmap-cidr2022/
+
+Repo (checked 2026-11-29): `crates/oska-check/src/std/store.osk`; `docs/guide/store.md`; `docs/runtime.md`; `docs/design.md` ("Native backend benchmark"); `scripts/bench-native.sh`; `formal/tla/store-log.md`; `docs/adr/0021-a-step-limit-stops-at-the-same-step-on-every-backend.md`; `docs/adr/0028` (Map); `docs/adr/0033-sortedmap-and-sortedset-are-sorted-lists-with-binary-search-and-a-b-tree-waits.md`; `docs/adr/0040-the-store-is-a-native-typed-log-with-labels-on-disk.md`; `docs/research/2026-11-ai-first-data-stores.md`. The local measurement used `target/debug/oskac` and a throwaway program that is not in the repo.
 
 Prompt-injection attempts: none seen in the pages read.
