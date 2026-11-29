@@ -12,8 +12,8 @@
 use oska_syntax::ast::ItemKind;
 use oska_syntax::{Diagnostic, Frame, LineIndex, Location, Span};
 
-use crate::dependencies::Dependencies;
 use crate::contracts::Contract;
+use crate::dependencies::Dependencies;
 use crate::manifest::is_snake_case;
 use crate::{
     check_alias_clashes, check_module_with, check_parsed, codes, hoist, link, parse_manifest,
