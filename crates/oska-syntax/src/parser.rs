@@ -1708,11 +1708,22 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Keyword(Keyword::Match)) => self.match_expr()?,
             Some(TokenKind::Keyword(Keyword::Scope)) => {
                 self.bump();
+                let sched = if self.eat_punct(Punct::LParen) {
+                    let sched = self.expr()?;
+                    self.expect_punct(Punct::RParen)?;
+                    Some(Box::new(sched))
+                } else {
+                    None
+                };
                 self.expect_punct(Punct::Pipe)?;
                 let handle = self.expect_ident("a scope handle name")?;
                 self.expect_punct(Punct::Pipe)?;
                 let body = self.block()?;
-                ExprKind::Scope { handle, body }
+                ExprKind::Scope {
+                    sched,
+                    handle,
+                    body,
+                }
             }
             other => {
                 return Err(error(
@@ -2250,9 +2261,19 @@ mod tests {
                 out + ")"
             }
             ExprKind::Block(b) => block_str(b),
-            ExprKind::Scope { handle, body } => {
-                format!("(scope {} {})", handle.name, block_str(body))
-            }
+            ExprKind::Scope {
+                sched,
+                handle,
+                body,
+            } => match sched {
+                Some(sched) => format!(
+                    "(scope {} {} {})",
+                    sexp(sched),
+                    handle.name,
+                    block_str(body)
+                ),
+                None => format!("(scope {} {})", handle.name, block_str(body)),
+            },
             ExprKind::Match { scrutinee, arms } => {
                 let mut out = format!("(match {}", sexp(scrutinee));
                 for arm in arms {

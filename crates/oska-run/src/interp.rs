@@ -771,6 +771,13 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             } => self.try_expr(operand, convert.as_ref(), expr.span, frame),
             ExprKind::FnValue { callee, .. } => Ok(Value::Function(Rc::new(callee.clone()))),
             ExprKind::Scope(body) => self.scope(body, frame),
+            // Parallel tasks are not built yet (ADR 0046): the scope holds
+            // the `Sched` and runs its tasks in spawn order, as a scope
+            // without one does.
+            ExprKind::SchedScope { sched, body } => {
+                self.eval(sched, frame)?;
+                self.scope(body, frame)
+            }
             ExprKind::Unit
             | ExprKind::Int(..)
             | ExprKind::Float(_)

@@ -162,7 +162,12 @@ impl Walk<'_> {
                 }
             }
             ExprKind::Block(block) => self.block(block),
-            ExprKind::Scope { body, .. } => self.block(body),
+            ExprKind::Scope { sched, body, .. } => {
+                if let Some(sched) = sched {
+                    self.expr(sched);
+                }
+                self.block(body)
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in arms {

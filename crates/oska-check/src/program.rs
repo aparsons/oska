@@ -496,6 +496,13 @@ pub enum ExprKind {
     /// `scope |s| { ... }`. The handle `s` takes the next slot, for the
     /// body to see. The body is a block.
     Scope(Box<Expr>),
+    /// `scope(sched) |s| { ... }`: a scope that holds the `Sched` that
+    /// `sched` evaluates to (ADR 0046). A task that captures a
+    /// capability may run in parallel in it; in a `Scope` it may not.
+    SchedScope {
+        sched: Box<Expr>,
+        body: Box<Expr>,
+    },
     /// Something the checked program cannot express yet, named as a
     /// refusal names it, such as "a `From`-bound conversion". A backend
     /// refuses a program that has one.
@@ -1125,6 +1132,10 @@ pub fn walk<'p, B>(
         | ExprKind::FloatNeg(operand)
         | ExprKind::Scope(operand)
         | ExprKind::Field { base: operand, .. } => walk(operand, visit),
+        ExprKind::SchedScope { sched, body } => {
+            walk(sched, visit)?;
+            walk(body, visit)
+        }
         ExprKind::Try {
             operand, convert, ..
         } => {

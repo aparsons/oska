@@ -935,6 +935,7 @@ impl Core<'_> {
             } => self.try_expr(span, operand, convert, type_args)?,
             ExprKind::FnValue { .. } => return refuse("a function used as a value", span),
             ExprKind::Scope(body) => self.scope_expr(e, span, body)?,
+            ExprKind::SchedScope { .. } => return refuse("a `scope` that holds `Sched`", span),
             ExprKind::Unsupported(what) => return refuse(what.clone(), span),
         })
     }

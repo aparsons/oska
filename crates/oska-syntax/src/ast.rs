@@ -82,8 +82,11 @@ pub enum ExprKind {
         else_branch: Option<Box<Expr>>,
     },
     Block(Block),
-    /// `scope |handle| { ... }`.
+    /// `scope |handle| { ... }`, or `scope(sched) |handle| { ... }`, which
+    /// holds `sched` (ADR 0046).
     Scope {
+        /// The `Sched` the scope holds, if it names one.
+        sched: Option<Box<Expr>>,
         handle: Ident,
         body: Block,
     },
