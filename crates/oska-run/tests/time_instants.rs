@@ -24,8 +24,7 @@ fn now_on_the_fixed_test_clock_is_the_same_every_run() {
     for _ in 0..2 {
         let report = test_fake(src);
         assert!(
-            !report.tests.is_empty()
-                && report.tests.iter().all(|t| t.status == TestStatus::Passed),
+            !report.tests.is_empty() && report.tests.iter().all(|t| t.status == TestStatus::Passed),
             "{report:#?}"
         );
     }

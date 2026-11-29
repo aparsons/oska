@@ -29,10 +29,10 @@ fn the_version_is_the_release_the_header_names() {
     assert!(
         text.lines()
             .nth(2)
-            .unwrap()
+            .expect("a well-formed zone line")
             .contains(&format!("release {version} (tzdata.zi)")),
         "{}",
-        text.lines().nth(2).unwrap()
+        text.lines().nth(2).expect("a well-formed zone line")
     );
 }
 
@@ -55,9 +55,16 @@ fn every_zone_line_is_well_formed() {
         assert!(names.insert(fields[0].to_string()), "{} twice", fields[0]);
         let abbrs: Vec<&str> = fields[1].split(' ').collect();
         let state = |s: &str| {
-            let n: Vec<i64> = s.split(',').map(|x| x.parse().unwrap()).collect();
+            let n: Vec<i64> = s
+                .split(',')
+                .map(|x| x.parse().expect("a well-formed zone line"))
+                .collect();
             assert_eq!(n.len(), 3, "{line}");
-            assert!((n[1] as usize) < abbrs.len(), "{}: abbreviation index", fields[0]);
+            assert!(
+                (n[1] as usize) < abbrs.len(),
+                "{}: abbreviation index",
+                fields[0]
+            );
             assert!(n[2] == 0 || n[2] == 1);
             assert!(n[0].abs() <= 18 * 3600, "{}: offset {}", fields[0], n[0]);
         };
@@ -65,8 +72,8 @@ fn every_zone_line_is_well_formed() {
         let mut last = 0i64;
         if !fields[3].is_empty() {
             for entry in fields[3].split(';') {
-                let (time, rest) = entry.split_once(',').unwrap();
-                let time: i64 = time.parse().unwrap();
+                let (time, rest) = entry.split_once(',').expect("a well-formed zone line");
+                let time: i64 = time.parse().expect("a well-formed zone line");
                 assert!(time > last, "{}: transitions are ascending", fields[0]);
                 last = time;
                 state(rest);
@@ -75,7 +82,7 @@ fn every_zone_line_is_well_formed() {
         if !fields[4].is_empty() {
             let parts: Vec<&str> = fields[4].split(';').collect();
             assert_eq!(parts.len(), 3, "{}", fields[0]);
-            let _: i64 = parts[0].parse().unwrap();
+            let _: i64 = parts[0].parse().expect("a well-formed zone line");
             for event in &parts[1..] {
                 let n: Vec<&str> = event.splitn(7, ',').collect();
                 assert_eq!(n.len(), 7, "{event}");
@@ -84,7 +91,10 @@ fn every_zone_line_is_well_formed() {
         }
     }
     for target in targets {
-        assert!(names.contains(&target), "a link to {target}, which is no zone");
+        assert!(
+            names.contains(&target),
+            "a link to {target}, which is no zone"
+        );
     }
     for known in ["America/Chicago", "Europe/Paris", "Asia/Kolkata", "UTC"] {
         assert!(names.contains(known), "{known}");

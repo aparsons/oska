@@ -9,7 +9,9 @@ mod common;
 use common::{assert_refused, assert_runs};
 
 fn main_with(body: &str) -> String {
-    format!("use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {{\n{body}\n    Ok(())\n}}\n")
+    format!(
+        "use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {{\n{body}\n    Ok(())\n}}\n"
+    )
 }
 
 #[test]
@@ -164,11 +166,7 @@ fn input_longer_than_the_cap_is_refused_at_the_cap_without_being_read() {
         Ok(d) => io.println("ok")?
         Err(x) => io.println("{x.code} {x.offset}")?
     }"#;
-    assert_runs(
-        &main_with(body),
-        &[],
-        "time.syntax 64\ntime.syntax 29\n",
-    );
+    assert_runs(&main_with(body), &[], "time.syntax 64\ntime.syntax 29\n");
 }
 
 #[test]

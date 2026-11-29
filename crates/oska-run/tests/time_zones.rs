@@ -430,7 +430,9 @@ Asia/Tehran 253402257600000 12600 +0330 0\n\
 ";
 
 fn main_with(body: &str) -> String {
-    format!("use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {{\n{body}\n    Ok(())\n}}\n")
+    format!(
+        "use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {{\n{body}\n    Ok(())\n}}\n"
+    )
 }
 
 #[test]
@@ -702,4 +704,39 @@ fn the_ends_of_the_supported_years_in_a_zone() {
         &[],
         "first time.range\n9999-12-31T17:59:59.999\nok\nlocal last time.range\n",
     );
+}
+
+#[test]
+fn a_zone_lookup_and_a_far_future_conversion_count_steps_and_end_under_max_steps() {
+    // The lookup splits one line of the data and binary-searches it; the
+    // far-future answer evaluates the repeating rule. Both are plain Oska,
+    // so `--max-steps` (ADR 0021) stops them like any code, and the cost is
+    // a few thousand steps, not a function of the year asked for.
+    use oska_run::{run_with_limits, FakeHost, Limits};
+    let src = main_with(
+        r#"    match time.zone("America/Chicago") {
+        Ok(z) => {
+            let i = time.instant_from_millis(253402300799999).unwrap_or(time.Instant.epoch())
+            let off = z.offset_at(i).seconds()
+            io.println("{off}")?
+        }
+        Err(x) => io.println("{x.code}")?
+    }"#,
+    );
+    let run = |max_steps| {
+        run_with_limits(
+            &src,
+            &mut FakeHost::new(),
+            &["prog.osk".to_string()],
+            Limits {
+                max_steps: Some(max_steps),
+                ..Limits::NONE
+            },
+        )
+    };
+    let done = run(200_000);
+    assert_eq!(done.panic.map(|p| p.code), None);
+    assert_eq!(done.stdout, "-21600\n");
+    let stopped = run(50);
+    assert_eq!(stopped.panic.expect("the limit stops it").code, "P0038");
 }

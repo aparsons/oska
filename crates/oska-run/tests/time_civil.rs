@@ -14,7 +14,20 @@ fn is_leap(y: i64) -> bool {
 }
 
 fn month_days(y: i64, m: i64) -> i64 {
-    [31, if is_leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][(m - 1) as usize]
+    [
+        31,
+        if is_leap(y) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][(m - 1) as usize]
 }
 
 /// Days since 1970-01-01 by the ordinal-date method.
@@ -29,7 +42,9 @@ fn weekday(epoch: i64) -> i64 {
 }
 
 fn main_with(body: &str) -> String {
-    format!("use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {{\n{body}\n    Ok(())\n}}\n")
+    format!(
+        "use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {{\n{body}\n    Ok(())\n}}\n"
+    )
 }
 
 /// The dates the tests walk: both ends, the leap and non-leap centuries,
@@ -195,7 +210,9 @@ fn leap_years_follow_the_gregorian_rule_and_invalid_dates_are_errors() {
 fn one_month_after_31_january_is_the_last_day_of_february() {
     // The documented rule: the day stays unless the month is shorter, and
     // then it is the month's last day.
-    let cases: &[(i64, i64, i64, i64, (i64, i64, i64))] = &[
+    // (year, month, day, months to add, the date expected)
+    type Case = (i64, i64, i64, i64, (i64, i64, i64));
+    let cases: &[Case] = &[
         (2026, 1, 31, 1, (2026, 2, 28)),
         (2024, 1, 31, 1, (2024, 2, 29)),
         (2026, 3, 30, 1, (2026, 4, 30)),

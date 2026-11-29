@@ -57,14 +57,14 @@ fn short_version_flag_also_prints_json() {
 fn the_zone_data_version_is_the_release_time_zone_returns() {
     // `oskac --version` and `time.zone_data_version()` name one release.
     let dir = std::env::temp_dir().join(format!("oskac-zone-version-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
     let program = dir.join("main.osk");
     std::fs::write(
         &program,
         "use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {\n    let v = time.zone_data_version()\n    io.println(\"{v}\")?\n    Ok(())\n}\n",
     )
-    .unwrap();
-    let run = oskac(&["run", program.to_str().unwrap()]);
+    .expect("the program is written");
+    let run = oskac(&["run", program.to_str().expect("a UTF-8 path")]);
     let reported = text(&run.stdout);
     let version = oskac(&["--version"]);
     let line = text(&version.stdout);
