@@ -1,0 +1,22 @@
+first run
+before: 0 items
+wrote, 2 items left
+opened from: snapshot
+all items:
+  pen: blue pen x12
+  pad: lined pad x4
+at least 5 in stock:
+  pen: blue pen x12
+a budget of 1 row:
+store: scan over budget: 2 live records, budget 1
+second run
+before: 2 items
+wrote, 2 items left
+opened from: snapshot
+all items:
+  pen: blue pen x12
+  pad: lined pad x4
+at least 5 in stock:
+  pen: blue pen x12
+a budget of 1 row:
+store: scan over budget: 2 live records, budget 1

@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The guides the ticket asks for, relative to `docs/guide`.
-const REQUIRED_PAGES: [&str; 19] = [
+const REQUIRED_PAGES: [&str; 22] = [
     "index.md",
     "install.md",
     "quickstart.md",
@@ -46,6 +46,9 @@ const REQUIRED_PAGES: [&str; 19] = [
     "untrusted-data.md",
     "bytes.md",
     "maps.md",
+    "sets.md",
+    "deques.md",
+    "sorted.md",
     "hashing-and-signatures.md",
     "secrets.md",
     "testing.md",

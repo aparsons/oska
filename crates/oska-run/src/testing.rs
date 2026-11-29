@@ -30,7 +30,7 @@ use oska_check::builtins;
 use oska_check::program::{Program, Test};
 use oska_syntax::{json_escape, Diagnostic, SnapshotRecord, Span};
 
-use crate::host::{FakeHost, Host, Output, RootHandle};
+use crate::host::{FakeHost, Host, Meta, Output, RootHandle};
 use crate::interp::Interpreter;
 use crate::intrinsics::Intrinsic::{HigherOrder, Plain};
 use crate::intrinsics::{debug, Args, Table};
@@ -613,8 +613,54 @@ impl Host for TestHost<'_> {
         self.world().create_dir_beneath(root, names)
     }
 
+    fn lock_beneath(&mut self, root: &RootHandle) -> io::Result<crate::host::DirLock> {
+        self.world().lock_beneath(root)
+    }
+
     fn list_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Vec<String>> {
         self.world().list_dir_beneath(root, names)
+    }
+
+    fn exists_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<bool> {
+        self.world().exists_beneath(root, names)
+    }
+
+    fn metadata_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Meta> {
+        self.world().metadata_beneath(root, names)
+    }
+
+    fn append_file_beneath(
+        &mut self,
+        root: &RootHandle,
+        names: &[String],
+        contents: &[u8],
+    ) -> io::Result<()> {
+        self.world().append_file_beneath(root, names, contents)
+    }
+
+    fn sync_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        self.world().sync_file_beneath(root, names)
+    }
+
+    fn sync_dir_beneath(&mut self, root: &RootHandle) -> io::Result<()> {
+        self.world().sync_dir_beneath(root)
+    }
+
+    fn remove_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        self.world().remove_file_beneath(root, names)
+    }
+
+    fn remove_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        self.world().remove_dir_beneath(root, names)
+    }
+
+    fn rename_beneath(
+        &mut self,
+        root: &RootHandle,
+        from: &[String],
+        to: &[String],
+    ) -> io::Result<()> {
+        self.world().rename_beneath(root, from, to)
     }
 
     fn net_connect(&mut self, host: &str, port: i128) -> io::Result<oska_sys::NetStream> {
@@ -636,6 +682,13 @@ impl Host for TestHost<'_> {
 
     fn net_name_servers(&mut self) -> io::Result<Vec<String>> {
         self.world().net_name_servers()
+    }
+
+    fn syncs(&self) -> Vec<String> {
+        match &self.fake {
+            Some(fake) => fake.syncs(),
+            None => self.given.syncs(),
+        }
     }
 
     fn net_attempts(&self) -> Vec<String> {

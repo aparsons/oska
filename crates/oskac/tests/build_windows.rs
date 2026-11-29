@@ -47,6 +47,7 @@ const IMPORTS: [(&str, &[&str]); 5] = [
             "CloseHandle",
             "GetFinalPathNameByHandleW",
             "SetEndOfFile",
+            "FlushFileBuffers",
         ],
     ),
     (
@@ -54,6 +55,7 @@ const IMPORTS: [(&str, &[&str]); 5] = [
         &[
             "NtCreateFile",
             "NtQueryInformationFile",
+            "NtSetInformationFile",
             "NtQueryDirectoryFile",
             "RtlNtStatusToDosError",
         ],
