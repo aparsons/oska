@@ -331,6 +331,7 @@ pub fn parse(s: Untrusted<String>) -> Result<Email, ParseError> {
 - There is no `async`/`await`, so functions do not come in async and non-async versions.
 - Tasks can share immutable values freely, and they receive capabilities as arguments like any function.
 - **Deterministic parallelism** needs no capability, so pure code can use it. `par_map` and `join` are library functions built on scopes.
+- **Which tasks run in parallel** ([ADR 0046](adr/0046-tasks-run-in-parallel-and-a-capability-holding-task-needs-sched.md)). A task whose closure captures no capability, a plain `fn`, may run on a worker thread in any scope, because it can only compute. A task that captures a capability (a `cap fn`) runs in parallel only in a scope that holds `Sched`, written `scope(sched) |s| { ... }`; in any other scope it runs in spawn order, so no program gains nondeterminism it did not name.
 - **Channels and `select`** are nondeterministic, so they require `Sched`.
 
 ## Contracts
@@ -513,9 +514,11 @@ Recorded on 2026-11-20, `oskac` 0.5.0 with the Windows backend (#179), by `bench
 
 ### Concurrency in v0
 
-- Spawned tasks run one at a time, in the order they were spawned, and `join` returns the task's result. This preserves the semantics, because tasks share only immutable values.
+- A task that captures no capability may run in parallel on a worker thread, and `join` waits for it. A task that captures a capability runs one at a time, in the order it was spawned, with the host's effects in that order. Both preserve the semantics, because tasks share only immutable values, and a parallel pure task gives the result that spawn order gives. In the interpreter this is built; the native backends still run every task in spawn order, and a task that holds a capability does not yet run in parallel even under `scope(sched)`.
+- The worker count is `OSKA_WORKERS`, else the number of cores; at 1 everything runs in order, as it does under `--max-steps`, `--max-memory` and `--timeout` until those limits hold across workers.
+- A task that waits for one that has not started runs it itself, so a fixed number of workers cannot deadlock on joins (`formal/tla/parallel-tasks.md`).
 - Calling `spawn` on a scope that has already finished panics.
-- Parallel execution and `Sched` channels come later.
+- `Sched` channels and `select` come later.
 
 ## Unsafe and FFI
 
