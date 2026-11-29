@@ -36,7 +36,8 @@ mod aarch64;
 mod constant_time;
 mod elf;
 mod intrinsics;
-mod ir;
+#[doc(hidden)]
+pub mod ir;
 mod layout;
 mod lower;
 mod macho;
@@ -45,7 +46,11 @@ mod pe;
 mod regalloc;
 mod sha256;
 mod target;
-mod wasm;
+#[doc(hidden)]
+pub mod wasm;
+#[doc(hidden)]
+pub mod wasm_flow;
+mod wasm_program;
 mod wasm_tracer;
 mod x86_64;
 
@@ -241,10 +246,16 @@ pub fn build_hooked(
 /// module's bytes, and the WASI 0.1 functions it imports. `wasm32` is
 /// not a [`Target`]: it is an output target, outside `--target all`.
 ///
-/// So far (ticket #976) only a program whose `main` writes text literals
-/// builds; any other is refused with `E0390`.
+/// A program whose `main` writes text literals builds (the tracer,
+/// ticket #976). Any other goes through the shared IR and the
+/// structured-control-flow pass (`wasm_flow.rs`, ticket #977), which
+/// builds a `main` that returns `()` and reaches only code made of words,
+/// branches, loops, calls and checked arithmetic. What needs memory (the
+/// call stack's records, `Result` and text objects, panics, which call
+/// the runtime) or a system call is refused with `E0390`, naming
+/// `wasm32`, until the tickets for them land.
 pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
-    wasm_tracer::build(program)
+    wasm_tracer::build(program).or_else(|_| wasm_program::build(program))
 }
 
 /// Compile the `test` blocks of `program`, which checked with no
@@ -489,7 +500,7 @@ fn compile(
 }
 
 /// The refusal for the first import of a `std` module with no runtime.
-fn unimplemented_module(program: &Program) -> Option<Diagnostic> {
+pub(crate) fn unimplemented_module(program: &Program) -> Option<Diagnostic> {
     let (module, span) = program.imports.iter().find(|(module, _)| {
         oska_check::builtins::std_module_of(module)
             .is_some_and(|m| !MODULES_WITH_A_RUNTIME.contains(&m))
