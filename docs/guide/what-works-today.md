@@ -32,6 +32,7 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 | `Set<T>`, an insertion-ordered set | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Deque<T>`, a line open at both ends | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `SortedMap<K, V>` and `SortedSet<T>`, collections in ascending key order | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
+| `std.regex`, linear-time regular expressions | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.mcp`: `Toolset`, `ToolSpec` and `ToolResult` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.mcp`: `serve` and `handle`, an MCP server over standard input and output | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.sql` | Yes | No (`E0371`) | No (`E0371`) | None yet: checks only |

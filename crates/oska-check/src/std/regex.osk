@@ -1,0 +1,1704 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.regex`: regular expressions that match in time proportional to the
+// input (ADR 0044). `use std.regex`, then write `regex.compile(...)`.
+//
+// - **Linear time only.** A pattern has no backreferences and no
+//   lookaround, so matching never backtracks. A pattern that uses either is
+//   a compile error that names the construct and its byte offset.
+// - **Compile, then match.** `compile` gives a `Result<Regex, RegexError>`.
+//   A `Regex` is a value. Matches report byte offsets into the input and
+//   the matched text.
+// - **A pattern is a structural position.** `compile` takes a trusted
+//   `String`, so untrusted text as a pattern is `E0300`. `escape` turns
+//   any text into a pattern that matches exactly that text.
+// - **Limits.** A pattern is at most 4096 bytes (`R0001`) and compiles to
+//   at most 10000 instructions (`R0002`), with at most 64 groups (`R0014`),
+//   nested at most 100 deep (`R0015`), and a repeat count of at most 1000
+//   (`R0010`). No flag or parameter raises one.
+//
+// The grammar, the match rule, the error codes and the step cost are in
+// docs/adr/0044-regular-expressions-are-linear-time-and-a-pattern-is-a-
+// structural-position.md.
+
+// For maintainers: `compile` parses the pattern into a `Node` tree
+// (`Parser`), then emits a program of `Inst` values (`Compiler`) for a
+// Pike-style simulation. The class tables are the pinned Rust's Unicode
+// ranges, written by `scripts/bump-rust.sh` and checked by
+// `regex_unicode_data.rs`.
+
+// The longest pattern, in bytes.
+pub const MAX_PATTERN: Int = 4096
+
+// The most instructions a compiled pattern has.
+pub const MAX_PROGRAM: Int = 10000
+
+// The most capture groups, not counting the whole match.
+pub const MAX_GROUPS: Int = 64
+
+// The deepest nesting of groups.
+pub const MAX_NESTING: Int = 100
+
+// The largest bound of a counted repeat, as in `a{1000}`.
+pub const MAX_REPEAT: Int = 1000
+
+// The longest name of a group, in bytes.
+const MAX_NAME: Int = 32
+
+// ---- Errors ----------------------------------------------------------
+
+// Why `compile` refused a pattern: a stable code (`R0001` and so on), the
+// byte offset in the pattern where the problem starts, the text of the
+// construct when a construct is refused (else empty), and a sentence that
+// says what to write instead.
+pub struct RegexError { pub code: String, pub offset: Int, pub construct: String, pub message: String }
+
+impl Display for RegexError {
+    fn to_string(self) -> String {
+        "{self.code} at byte {self.offset}: {self.message}"
+    }
+}
+
+fn fail<T>(code: String, offset: Int, construct: String, message: String) -> Result<T, RegexError> {
+    Err(RegexError(code: code, offset: offset, construct: construct, message: message))
+}
+
+// ---- The compiled program --------------------------------------------
+
+// One instruction: `op` and its two operands.
+//   0 CHAR a        the code point a
+//   1 CHARI a       a code point whose lower case is a
+//   3 ANY           any code point (a dot is a class that leaves out a
+//                   line feed, unless the flag s is set)
+//   4 CLASS a       a member of class a
+//   5 CLASSI a      a member of class a, or whose lower or upper case is
+//   6 SPLIT a b     try a first, then b
+//   7 JMP a         go to a
+//   8 SAVE a        write the offset into capture slot a
+//   9 ASSERT a      a zero-width test: 0 text start, 1 text end, 2 line
+//                   start, 3 line end, 4 word boundary, 5 not one
+//  10 MATCH
+struct Inst { op: Int, a: Int, b: Int }
+
+// A set of characters: triples of (kind, a, b) in `items`. Kind 0 is the
+// range a to b, kind 1 is every character with property a, kind 2 is every
+// character without it. `negated` is the complement of all of them.
+struct Class { items: List<Int>, negated: Bool }
+
+// A tree of the pattern.
+enum Node {
+    Empty,
+    Lit(Int),
+    Any,
+    Class(Int),
+    Assert(Int),
+    Cat(List<Node>),
+    Alt(List<Node>),
+    Group(Int, Node),
+    Repeat(Node, Int, Int, Bool),
+}
+
+// A compiled pattern. Make one with `compile`.
+pub struct Regex {
+    insts: List<Inst>,
+    classes: List<Class>,
+    tables: List<List<Int>>,
+    groups: Int,
+    names: List<String>,
+    pattern: String,
+    fold: Bool,
+}
+
+// The properties of a class: the ids of `\p{Name}`. 6 is a word
+// character, `\w`.
+const PROP_ALPHABETIC: Int = 0
+const PROP_NUMERIC: Int = 1
+const PROP_LOWERCASE: Int = 2
+const PROP_UPPERCASE: Int = 3
+const PROP_WHITE_SPACE: Int = 4
+const PROP_CONTROL: Int = 5
+const PROP_WORD: Int = 6
+
+// ---- Text helpers ------------------------------------------------------
+
+// The width in bytes of the UTF-8 sequence that starts with `first`.
+fn width(first: Int) -> Int {
+    if first < 128 {
+        1
+    } else if first < 224 {
+        2
+    } else if first < 240 {
+        3
+    } else {
+        4
+    }
+}
+
+// The code point that starts at byte `at` of `bytes`, which holds valid
+// UTF-8 and has a byte there.
+fn decode(bytes: Untrusted<Bytes>, at: Int) -> Int {
+    let first = bytes.at(at).to_int()
+    if first < 128 {
+        return first
+    }
+    if first < 224 {
+        return (first - 192) * 64 + (bytes.at(at + 1).to_int() - 128)
+    }
+    if first < 240 {
+        return (first - 224) * 4096 + (bytes.at(at + 1).to_int() - 128) * 64 + (bytes.at(at + 2).to_int() - 128)
+    }
+    (first - 240) * 262144 + (bytes.at(at + 1).to_int() - 128) * 4096 + (bytes.at(at + 2).to_int() - 128) * 64 + (bytes.at(at + 3).to_int() - 128)
+}
+
+// `point`, a Unicode scalar value, encoded in UTF-8.
+fn utf8(point: Int) -> Bytes {
+    var out = Bytes.new()
+    if point < 128 {
+        out.push(point.to_u8())
+    } else if point < 2048 {
+        out.push((192 + point / 64).to_u8())
+        out.push((128 + point % 64).to_u8())
+    } else if point < 65536 {
+        out.push((224 + point / 4096).to_u8())
+        out.push((128 + point / 64 % 64).to_u8())
+        out.push((128 + point % 64).to_u8())
+    } else {
+        out.push((240 + point / 262144).to_u8())
+        out.push((128 + point / 4096 % 64).to_u8())
+        out.push((128 + point / 64 % 64).to_u8())
+        out.push((128 + point % 64).to_u8())
+    }
+    out
+}
+
+// The lower case of the character `point` (the first character of it, for
+// the one that has two), or `point` when it has none.
+fn lower(point: Int) -> Int {
+    if point < 128 {
+        if point >= 65 && point <= 90 {
+            return point + 32
+        }
+        return point
+    }
+    match utf8(point).to_text() {
+        Some(text) => {
+            let low = text.to_lowercase().to_bytes()
+            if low.len() == 0 {
+                point
+            } else {
+                decode(low, 0)
+            }
+        }
+        None => point
+    }
+}
+
+// The upper case of the character `point` when it is one character, else
+// `point`.
+fn upper(point: Int) -> Int {
+    if point < 128 {
+        if point >= 97 && point <= 122 {
+            return point - 32
+        }
+        return point
+    }
+    match utf8(point).to_text() {
+        Some(text) => {
+            let up = text.to_uppercase().to_bytes()
+            if up.len() == 0 || width(up.at(0).to_int()) != up.len() {
+                point
+            } else {
+                decode(up, 0)
+            }
+        }
+        None => point
+    }
+}
+
+// The number of the hexadecimal digit `byte`, or -1.
+fn hex_digit(byte: Int) -> Int {
+    if byte >= 48 && byte <= 57 {
+        byte - 48
+    } else if byte >= 97 && byte <= 102 {
+        byte - 87
+    } else if byte >= 65 && byte <= 70 {
+        byte - 55
+    } else {
+        -1
+    }
+}
+
+fn is_ascii_letter(byte: Int) -> Bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+fn is_ascii_digit(byte: Int) -> Bool {
+    byte >= 48 && byte <= 57
+}
+
+// ---- Class tables ---------------------------------------------------
+
+// The ranges of property `id` as a flat list: first, last, first, last.
+fn property_ranges(id: Int) -> List<Int> {
+    let hex = match id {
+        0 => alphabetic_table()
+        1 => numeric_table()
+        2 => lowercase_table()
+        3 => uppercase_table()
+        4 => white_space_table()
+        _ => control_table()
+    }
+    var out: List<Int> = []
+    match Bytes.from_hex(hex) {
+        Some(bytes) => {
+            var i = 0
+            while i < bytes.len() {
+                out.push(bytes.at(i).to_int() * 65536 + bytes.at(i + 1).to_int() * 256 + bytes.at(i + 2).to_int())
+                i = i + 3
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+// Whether `point` is in one of the ranges of `table`, a flat list of
+// first and last values in ascending order.
+fn in_ranges(table: List<Int>, point: Int) -> Bool {
+    var low = 0
+    var high = table.len() / 2
+    while low < high {
+        let middle = (low + high) / 2
+        if table.at(middle * 2 + 1) < point {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low < table.len() / 2 && table.at(low * 2) <= point
+}
+
+// ---- Parsing ---------------------------------------------------------
+
+// The state of `compile`: the pattern's bytes and the offset of the next
+// one, the groups and classes found so far, and the flags.
+struct Parser {
+    bytes: Bytes,
+    at: Int,
+    groups: Int,
+    names: List<String>,
+    classes: List<Class>,
+    pending: List<Int>,
+    fold: Bool,
+    multi: Bool,
+    dotall: Bool,
+}
+
+// The text of the construct in `from..to` of `bytes`, for an error.
+fn construct_text(bytes: Bytes, from: Int, to: Int) -> String {
+    let end = if to > bytes.len() { bytes.len() } else { to }
+    if from >= end {
+        return ""
+    }
+    match bytes.slice(from, end).to_text() {
+        Some(text) => text
+        None => ""
+    }
+}
+
+impl Parser {
+    // The next byte, or -1 at the end.
+    fn peek(self) -> Int {
+        self.peek_at(0)
+    }
+
+    // The byte `ahead` places on, or -1 past the end.
+    fn peek_at(self, ahead: Int) -> Int {
+        match self.bytes.get(self.at + ahead) {
+            Some(byte) => byte.to_int()
+            None => -1
+        }
+    }
+
+    // The failure at `offset` that refuses `construct`.
+    fn refuse<T>(self, code: String, offset: Int, construct: String, message: String) -> Result<T, RegexError> {
+        fail(code, offset, construct, message)
+    }
+
+    // The failure at `offset` that refuses the text of the pattern from
+    // `from` up to `to`.
+    fn refuse_span<T>(self, code: String, offset: Int, from: Int, to: Int, message: String) -> Result<T, RegexError> {
+        fail(code, offset, construct_text(self.bytes, from, to), message)
+    }
+
+    // The failure for a pattern that ends too soon.
+    fn ended<T>(self, what: String) -> Result<T, RegexError> {
+        fail("R0006", self.at, "", "the pattern ends inside {what}; close it")
+    }
+
+    // Read the code point at the next byte and move past it.
+    fn next_point(var self) -> Int {
+        let point = decode(self.bytes, self.at)
+        self.at = self.at + width(self.bytes.at(self.at).to_int())
+        point
+    }
+
+    // Read the flags group at the very start of the pattern, if there is
+    // one: `(?i)`, `(?ms)` and so on. A flag group anywhere else is an
+    // error that `atom` reports.
+    fn flags(var self) -> Result<(), RegexError> {
+        if self.peek() != 40 || self.peek_at(1) != 63 {
+            return Ok(())
+        }
+        // `(?:`, `(?<`, `(?=`, `(?!`, `(?>` and `(?P` start a group.
+        let third = self.peek_at(2)
+        if !is_ascii_letter(third) || third == 80 {
+            return Ok(())
+        }
+        var i = 2
+        while true {
+            let byte = self.peek_at(i)
+            if byte == 41 {
+                break
+            }
+            if byte == 105 || byte == 109 || byte == 115 {
+                i = i + 1
+            } else if byte < 0 {
+                return self.ended("a flag group")
+            } else {
+                return self.refuse_span("R0005", self.at + i, self.at, self.at + i + 1, "only the flags i, m and s exist, and only at the start of the pattern")
+            }
+        }
+        var j = 2
+        while j < i {
+            let byte = self.peek_at(j)
+            if byte == 105 {
+                self.fold = true
+            } else if byte == 109 {
+                self.multi = true
+            } else {
+                self.dotall = true
+            }
+            j = j + 1
+        }
+        self.at = self.at + i + 1
+        Ok(())
+    }
+
+    // An alternation: branches divided by `|`, up to a `)` or the end.
+    fn alternation(var self, depth: Int) -> Result<Node, RegexError> {
+        var branches: List<Node> = []
+        branches.push(self.concatenation(depth)?)
+        while self.peek() == 124 {
+            self.at = self.at + 1
+            branches.push(self.concatenation(depth)?)
+        }
+        if branches.len() == 1 {
+            Ok(branches.at(0))
+        } else {
+            Ok(Node.Alt(branches))
+        }
+    }
+
+    // A run of repeated atoms, up to a `|`, a `)` or the end.
+    fn concatenation(var self, depth: Int) -> Result<Node, RegexError> {
+        var items: List<Node> = []
+        while true {
+            let byte = self.peek()
+            if byte < 0 || byte == 124 || byte == 41 {
+                break
+            }
+            items.push(self.repetition(depth)?)
+        }
+        if items.len() == 0 {
+            Ok(Node.Empty)
+        } else if items.len() == 1 {
+            Ok(items.at(0))
+        } else {
+            Ok(Node.Cat(items))
+        }
+    }
+
+    // An atom and the repeat after it, if any.
+    fn repetition(var self, depth: Int) -> Result<Node, RegexError> {
+        let start = self.at
+        let atom = self.atom(depth)?
+        let byte = self.peek()
+        var min = 0
+        var max = -1
+        if byte == 42 {
+            self.at = self.at + 1
+        } else if byte == 43 {
+            min = 1
+            self.at = self.at + 1
+        } else if byte == 63 {
+            max = 1
+            self.at = self.at + 1
+        } else if byte == 123 {
+            let counts = self.counts()?
+            min = counts.at(0)
+            max = counts.at(1)
+        } else {
+            return Ok(atom)
+        }
+        match atom {
+            Node.Assert(_) => {
+                return self.refuse("R0009", start, "", "a zero-width assertion cannot be repeated")
+            }
+            _ => {}
+        }
+        var greedy = true
+        if self.peek() == 63 {
+            greedy = false
+            self.at = self.at + 1
+        } else if self.peek() == 43 {
+            return self.refuse_span("R0005", self.at, self.at - 1, self.at + 1, "possessive repeats need backtracking to be defined; remove the +")
+        }
+        let next = self.peek()
+        if next == 42 || next == 43 || next == 63 || next == 123 {
+            return self.refuse("R0009", self.at, "", "a repeat of a repeat; wrap the first in a group, as in (?:a*)*")
+        }
+        Ok(Node.Repeat(atom, min, max, greedy))
+    }
+
+    // The bounds of `{n}`, `{n,}` or `{n,m}` at the next byte: the least
+    // and the most, which is -1 for no bound.
+    fn counts(var self) -> Result<List<Int>, RegexError> {
+        let open = self.at
+        self.at = self.at + 1
+        let low = self.number(open)?
+        var high = low
+        if self.peek() == 44 {
+            self.at = self.at + 1
+            if self.peek() == 125 {
+                high = -1
+            } else {
+                high = self.number(open)?
+            }
+        }
+        if self.peek() != 125 {
+            return self.refuse("R0010", open, "\{", "a repeat is \{n\}, \{n,\} or \{n,m\}")
+        }
+        self.at = self.at + 1
+        if high >= 0 && low > high {
+            return self.refuse("R0010", open, "", "the least count of a repeat is more than its most")
+        }
+        Ok([low, high])
+    }
+
+    // The decimal number at the next byte, at most `MAX_REPEAT`.
+    fn number(var self, open: Int) -> Result<Int, RegexError> {
+        var value = 0
+        var digits = 0
+        while is_ascii_digit(self.peek()) {
+            value = value * 10 + (self.peek() - 48)
+            digits = digits + 1
+            if value > MAX_REPEAT {
+                return self.refuse("R0010", open, "", "a repeat count is at most {MAX_REPEAT}")
+            }
+            self.at = self.at + 1
+        }
+        if digits == 0 {
+            return self.refuse("R0010", open, "\{", "a repeat is \{n\}, \{n,\} or \{n,m\}")
+        }
+        Ok(value)
+    }
+
+    // One atom: a character, a class, an assertion or a group.
+    fn atom(var self, depth: Int) -> Result<Node, RegexError> {
+        let start = self.at
+        let byte = self.peek()
+        if byte == 40 {
+            return self.group(depth)
+        }
+        if byte == 91 {
+            return self.set()
+        }
+        if byte == 46 {
+            self.at = self.at + 1
+            if self.dotall {
+                return Ok(Node.Any)
+            }
+            return Ok(Node.Class(self.add_class([0, 10, 10], true)))
+        }
+        if byte == 94 {
+            self.at = self.at + 1
+            return Ok(Node.Assert(if self.multi { 2 } else { 0 }))
+        }
+        if byte == 36 {
+            self.at = self.at + 1
+            return Ok(Node.Assert(if self.multi { 3 } else { 1 }))
+        }
+        if byte == 42 || byte == 43 || byte == 63 {
+            return self.refuse("R0009", start, "", "there is nothing before the repeat")
+        }
+        if byte == 123 || byte == 125 || byte == 93 {
+            return self.refuse_span("R0008", start, start, start + 1, "this character is a metacharacter; write a backslash before it to match it")
+        }
+        if byte == 92 {
+            return self.escape()
+        }
+        let point = self.next_point()
+        Ok(self.literal(point))
+    }
+
+    // The node for the character `point`, as the flags say.
+    fn literal(self, point: Int) -> Node {
+        if self.fold {
+            Node.Lit(lower(point))
+        } else {
+            Node.Lit(point)
+        }
+    }
+
+    // The index of a new class made of `items`.
+    fn add_class(var self, items: List<Int>, negated: Bool) -> Int {
+        self.classes.push(Class(items: items, negated: negated))
+        self.classes.len() - 1
+    }
+
+    // A group: `(`, then `)`.
+    fn group(var self, depth: Int) -> Result<Node, RegexError> {
+        let open = self.at
+        if depth >= MAX_NESTING {
+            return self.refuse("R0015", open, "", "groups nest at most {MAX_NESTING} deep")
+        }
+        self.at = self.at + 1
+        var capture = true
+        var name = ""
+        if self.peek() == 63 {
+            let kind = self.peek_at(1)
+            if kind == 58 {
+                capture = false
+                self.at = self.at + 2
+            } else if kind == 61 {
+                return self.refuse("R0004", open, "(?=", "lookahead needs backtracking; match the text and check it after")
+            } else if kind == 33 {
+                return self.refuse("R0004", open, "(?!", "negative lookahead needs backtracking; match the text and check it after")
+            } else if kind == 60 {
+                let after = self.peek_at(2)
+                if after == 61 {
+                    return self.refuse("R0004", open, "(?<=", "lookbehind needs backtracking; match the text and check it after")
+                }
+                if after == 33 {
+                    return self.refuse("R0004", open, "(?<!", "negative lookbehind needs backtracking; match the text and check it after")
+                }
+                self.at = self.at + 2
+                name = self.group_name(open)?
+            } else if kind == 80 {
+                return self.refuse("R0005", open, "(?P", "write a named group as (?<name>...)")
+            } else if kind == 62 {
+                return self.refuse("R0005", open, "(?>", "atomic groups are not supported")
+            } else {
+                return self.refuse("R0005", open, "(?", "flags are only allowed at the start of the pattern, as (?i)")
+            }
+        }
+        var index = 0
+        if capture {
+            if self.groups >= MAX_GROUPS {
+                return self.refuse("R0014", open, "", "a pattern has at most {MAX_GROUPS} capture groups")
+            }
+            self.groups = self.groups + 1
+            index = self.groups
+            self.names.push(name)
+        }
+        let inner = self.alternation(depth + 1)?
+        if self.peek() != 41 {
+            return self.refuse("R0006", self.at, "", "the group opened at byte {open} is not closed; add a )")
+        }
+        self.at = self.at + 1
+        if capture {
+            Ok(Node.Group(index, inner))
+        } else {
+            Ok(inner)
+        }
+    }
+
+    // The name of a group, up to its `>`. The `(?<` is read.
+    fn group_name(var self, open: Int) -> Result<String, RegexError> {
+        let from = self.at
+        while true {
+            let byte = self.peek()
+            if byte == 62 {
+                break
+            }
+            let ok = is_ascii_letter(byte) || byte == 95 || (is_ascii_digit(byte) && self.at > from)
+            if !ok {
+                if byte < 0 {
+                    return self.ended("a group name")
+                }
+                return self.refuse("R0012", self.at, "", "a group name is letters, digits and _, and does not start with a digit")
+            }
+            self.at = self.at + 1
+        }
+        let name = construct_text(self.bytes, from, self.at)
+        self.at = self.at + 1
+        if name == "" || self.at - 1 - from > MAX_NAME {
+            return self.refuse("R0012", from, "", "a group name is 1 to {MAX_NAME} bytes")
+        }
+        for taken in self.names {
+            if taken == name {
+                return self.refuse("R0012", from, "", "the group name {name} is used twice")
+            }
+        }
+        Ok(name)
+    }
+
+    // An escape outside a set: the `\` is the next byte.
+    fn escape(var self) -> Result<Node, RegexError> {
+        let start = self.at
+        self.at = self.at + 1
+        let byte = self.peek()
+        if byte < 0 {
+            return self.ended("an escape")
+        }
+        if byte == 98 {
+            self.at = self.at + 1
+            return Ok(Node.Assert(4))
+        }
+        if byte == 66 {
+            self.at = self.at + 1
+            return Ok(Node.Assert(5))
+        }
+        if byte == 65 {
+            self.at = self.at + 1
+            return Ok(Node.Assert(0))
+        }
+        if byte == 122 {
+            self.at = self.at + 1
+            return Ok(Node.Assert(1))
+        }
+        if is_ascii_digit(byte) && byte != 48 || byte == 107 {
+            return self.refuse_span("R0003", start, start, self.at + 1, "backreferences need backtracking; match the text again with the same sub-pattern")
+        }
+        let items = self.class_escape(start)?
+        if items.len() > 0 {
+            return Ok(Node.Class(self.add_class(items, false)))
+        }
+        let point = self.char_escape(start)?
+        Ok(self.literal(point))
+    }
+
+    // The items of the class that the escape at `start` spells (`\d`,
+    // `\w`, `\s`, their complements, `\p{...}` and `\P{...}`), reading it,
+    // or an empty list when the escape is not a class.
+    fn class_escape(var self, start: Int) -> Result<List<Int>, RegexError> {
+        let byte = self.peek()
+        var items: List<Int> = []
+        if byte == 100 {
+            items = [0, 48, 57]
+        } else if byte == 68 {
+            items = [0, 0, 47, 0, 58, 1114111]
+        } else if byte == 119 {
+            items = [1, PROP_WORD, 0]
+        } else if byte == 87 {
+            items = [2, PROP_WORD, 0]
+        } else if byte == 115 {
+            items = [1, PROP_WHITE_SPACE, 0]
+        } else if byte == 83 {
+            items = [2, PROP_WHITE_SPACE, 0]
+        } else if byte == 112 || byte == 80 {
+            self.at = self.at + 1
+            if self.peek() != 123 {
+                return self.refuse("R0013", start, "", "write a property as \\p\{Name\}")
+            }
+            self.at = self.at + 1
+            let from = self.at
+            while self.peek() != 125 {
+                if self.peek() < 0 {
+                    return self.ended("a property name")
+                }
+                self.at = self.at + 1
+            }
+            let name = construct_text(self.bytes, from, self.at)
+            let id = property_id(name)
+            if id < 0 {
+                return self.refuse_span("R0013", start, start, self.at + 1, "the properties are Alphabetic, Numeric, Lowercase, Uppercase, White_Space and Control")
+            }
+            items = [if byte == 112 { 1 } else { 2 }, id, 0]
+        } else {
+            return Ok([])
+        }
+        self.at = self.at + 1
+        Ok(items)
+    }
+
+    // The code point that the escape at `start` spells, reading it: `\n`,
+    // `\r`, `\t`, `\x{...}` or a punctuation character.
+    fn char_escape(var self, start: Int) -> Result<Int, RegexError> {
+        let byte = self.peek()
+        if byte == 110 {
+            self.at = self.at + 1
+            return Ok(10)
+        }
+        if byte == 114 {
+            self.at = self.at + 1
+            return Ok(13)
+        }
+        if byte == 116 {
+            self.at = self.at + 1
+            return Ok(9)
+        }
+        if byte == 120 {
+            self.at = self.at + 1
+            if self.peek() != 123 {
+                return self.refuse("R0008", start, "\\x", "write a code point as \\x\{1F600\}")
+            }
+            self.at = self.at + 1
+            var value = 0
+            var digits = 0
+            while self.peek() != 125 {
+                let digit = hex_digit(self.peek())
+                if digit < 0 || digits >= 6 {
+                    return self.refuse("R0008", start, "\\x", "write a code point as \\x\{1F600\}, one to six hex digits")
+                }
+                value = value * 16 + digit
+                digits = digits + 1
+                self.at = self.at + 1
+            }
+            self.at = self.at + 1
+            if digits == 0 || value > 1114111 || (value >= 55296 && value <= 57343) {
+                return self.refuse("R0008", start, "\\x", "the code point is not a Unicode scalar value")
+            }
+            return Ok(value)
+        }
+        if byte < 128 && !is_ascii_letter(byte) && !is_ascii_digit(byte) {
+            self.at = self.at + 1
+            return Ok(byte)
+        }
+        self.refuse_span("R0008", start, start, self.at + width(byte), "this escape does not exist; write \\\\ for a backslash")
+    }
+
+    // A set: `[`, items, `]`.
+    fn set(var self) -> Result<Node, RegexError> {
+        let open = self.at
+        self.at = self.at + 1
+        var negated = false
+        if self.peek() == 94 {
+            negated = true
+            self.at = self.at + 1
+        }
+        var items: List<Int> = []
+        self.pending = []
+        var first = true
+        while true {
+            let byte = self.peek()
+            if byte < 0 {
+                return self.refuse("R0006", self.at, "", "the set opened at byte {open} is not closed; add a ]")
+            }
+            if byte == 93 {
+                if first {
+                    return self.refuse("R0011", open, "", "an empty set; write \\] for a literal ]")
+                }
+                self.at = self.at + 1
+                break
+            }
+            first = false
+            if byte == 91 {
+                return self.refuse("R0008", self.at, "[", "sets do not nest; write \\[ for a literal [")
+            }
+            let item_start = self.at
+            let low = self.set_item(item_start)?
+            // `low` is a code point, or -1 when a class was read into
+            // `items`.
+            if low < 0 {
+                if self.peek() == 45 && self.peek_at(1) != 93 && self.peek_at(1) >= 0 {
+                    return self.refuse("R0011", item_start, "", "a class cannot start a range; write \\- for a literal -")
+                }
+                continue
+            }
+            var high = low
+            if self.peek() == 45 && self.peek_at(1) != 93 && self.peek_at(1) >= 0 {
+                self.at = self.at + 1
+                let end_start = self.at
+                high = self.set_item(end_start)?
+                if high < 0 {
+                    return self.refuse("R0011", item_start, "", "a class cannot end a range")
+                }
+                if high < low {
+                    return self.refuse("R0011", item_start, "", "the range ends before it starts")
+                }
+            }
+            items.push(0)
+            items.push(low)
+            items.push(high)
+        }
+        // The classes read inside the set (`\d` and the like) are in
+        // `pending`.
+        var all = self.pending
+        for item in items {
+            all.push(item)
+        }
+        Ok(Node.Class(self.add_class(all, negated)))
+    }
+
+    // One item of a set at the next byte: the code point of a character
+    // or an escape, or -1 after a class escape, whose items go to
+    // `pending`.
+    fn set_item(var self, start: Int) -> Result<Int, RegexError> {
+        if self.peek() != 92 {
+            return Ok(self.next_point())
+        }
+        self.at = self.at + 1
+        if self.peek() < 0 {
+            return self.ended("an escape")
+        }
+        let class = self.class_escape(start)?
+        if class.len() > 0 {
+            for item in class {
+                self.pending.push(item)
+            }
+            return Ok(-1)
+        }
+        self.char_escape(start)
+    }
+}
+
+// The id of the property `name` of `\p{...}`, or -1 for a name that does
+// not exist.
+fn property_id(name: String) -> Int {
+    if name == "Alphabetic" {
+        PROP_ALPHABETIC
+    } else if name == "Numeric" {
+        PROP_NUMERIC
+    } else if name == "Lowercase" {
+        PROP_LOWERCASE
+    } else if name == "Uppercase" {
+        PROP_UPPERCASE
+    } else if name == "White_Space" {
+        PROP_WHITE_SPACE
+    } else if name == "Control" {
+        PROP_CONTROL
+    } else {
+        -1
+    }
+}
+
+// ---- Compiling -----------------------------------------------------
+
+// The state of the program being built.
+struct Compiler { insts: List<Inst> }
+
+impl Compiler {
+    // Add `inst` and give its place, or refuse a program that is too big.
+    fn push(var self, inst: Inst) -> Result<Int, RegexError> {
+        if self.insts.len() >= MAX_PROGRAM {
+            return fail("R0002", 0, "", "the pattern compiles to more than {MAX_PROGRAM} instructions; make it smaller or the repeat counts lower")
+        }
+        self.insts.push(inst)
+        Ok(self.insts.len() - 1)
+    }
+
+    // Add the instructions of `node`.
+    fn emit(var self, node: Node) -> Result<(), RegexError> {
+        match node {
+            Node.Empty => {}
+            Node.Lit(point) => {
+                let _ = self.push(Inst(op: 0, a: point, b: 0))?
+            }
+            Node.Any => {
+                let _ = self.push(Inst(op: 3, a: 0, b: 0))?
+            }
+            Node.Class(index) => {
+                let _ = self.push(Inst(op: 4, a: index, b: 0))?
+            }
+            Node.Assert(kind) => {
+                let _ = self.push(Inst(op: 9, a: kind, b: 0))?
+            }
+            Node.Cat(items) => {
+                for item in items {
+                    self.emit(item)?
+                }
+            }
+            Node.Alt(branches) => {
+                var jumps: List<Int> = []
+                var i = 0
+                while i < branches.len() {
+                    if i + 1 < branches.len() {
+                        let split = self.push(Inst(op: 6, a: 0, b: 0))?
+                        self.emit(branches.at(i))?
+                        jumps.push(self.push(Inst(op: 7, a: 0, b: 0))?)
+                        self.insts.set(split, Inst(op: 6, a: split + 1, b: self.insts.len()))
+                    } else {
+                        self.emit(branches.at(i))?
+                    }
+                    i = i + 1
+                }
+                for jump in jumps {
+                    self.insts.set(jump, Inst(op: 7, a: self.insts.len(), b: 0))
+                }
+            }
+            Node.Group(index, inner) => {
+                let _ = self.push(Inst(op: 8, a: index * 2, b: 0))?
+                self.emit(inner)?
+                let _ = self.push(Inst(op: 8, a: index * 2 + 1, b: 0))?
+            }
+            Node.Repeat(inner, min, max, greedy) => {
+                var i = 0
+                while i < min {
+                    self.emit(inner)?
+                    i = i + 1
+                }
+                if max < 0 {
+                    let split = self.push(Inst(op: 6, a: 0, b: 0))?
+                    self.emit(inner)?
+                    let _ = self.push(Inst(op: 7, a: split, b: 0))?
+                    self.insts.set(split, split_inst(greedy, split + 1, self.insts.len()))
+                } else {
+                    var splits: List<Int> = []
+                    var k = min
+                    while k < max {
+                        splits.push(self.push(Inst(op: 6, a: 0, b: 0))?)
+                        self.emit(inner)?
+                        k = k + 1
+                    }
+                    for split in splits {
+                        self.insts.set(split, split_inst(greedy, split + 1, self.insts.len()))
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// A split that tries `body` first when `greedy`, else `exit` first.
+fn split_inst(greedy: Bool, body: Int, exit: Int) -> Inst {
+    if greedy {
+        Inst(op: 6, a: body, b: exit)
+    } else {
+        Inst(op: 6, a: exit, b: body)
+    }
+}
+
+// Mark the property tables that class `class` needs in `needed`.
+fn need_tables(class: Class, needed: List<Bool>) -> List<Bool> {
+    var out = needed
+    var i = 0
+    while i < class.items.len() {
+        let kind = class.items.at(i)
+        if kind != 0 {
+            let id = class.items.at(i + 1)
+            if id == PROP_WORD {
+                out.set(PROP_ALPHABETIC, true)
+                out.set(PROP_NUMERIC, true)
+            } else {
+                out.set(id, true)
+            }
+        }
+        i = i + 3
+    }
+    out
+}
+
+// Compile `pattern` to a `Regex`, or say why it is not one. See the module
+// description and ADR 0044 for the grammar.
+pub fn compile(pattern: String) -> Result<Regex, RegexError> {
+    let bytes = pattern.to_bytes()
+    if bytes.len() > MAX_PATTERN {
+        return fail("R0001", MAX_PATTERN, "", "a pattern is at most {MAX_PATTERN} bytes")
+    }
+    var parser = Parser(bytes: bytes, at: 0, groups: 0, names: [], classes: [], pending: [], fold: false, multi: false, dotall: false)
+    parser.flags()?
+    let tree = parser.alternation(0)?
+    if parser.at < bytes.len() {
+        return fail("R0007", parser.at, ")", "this ) closes no group; write \\) for a literal )")
+    }
+    var compiler = Compiler(insts: [])
+    let _ = compiler.push(Inst(op: 8, a: 0, b: 0))?
+    compiler.emit(tree)?
+    let _ = compiler.push(Inst(op: 8, a: 1, b: 0))?
+    let _ = compiler.push(Inst(op: 10, a: 0, b: 0))?
+    var insts = compiler.insts
+    if parser.fold {
+        insts = fold_program(insts)
+    }
+    var needed: List<Bool> = [false, false, false, false, false, false]
+    for class in parser.classes {
+        needed = need_tables(class, needed)
+    }
+    for inst in insts {
+        if inst.op == 9 && inst.a >= 4 {
+            needed.set(PROP_ALPHABETIC, true)
+            needed.set(PROP_NUMERIC, true)
+        }
+    }
+    var tables: List<List<Int>> = []
+    var id = 0
+    while id < 6 {
+        if needed.at(id) {
+            tables.push(property_ranges(id))
+        } else {
+            tables.push([])
+        }
+        id = id + 1
+    }
+    Ok(Regex(insts: insts, classes: parser.classes, tables: tables, groups: parser.groups, names: parser.names, pattern: pattern, fold: parser.fold))
+}
+
+// The program with its character tests made case-insensitive: CHAR (whose
+// literal is already lower case) becomes CHARI, and CLASS becomes CLASSI.
+fn fold_program(insts: List<Inst>) -> List<Inst> {
+    var out: List<Inst> = []
+    for inst in insts {
+        if inst.op == 0 {
+            out.push(Inst(op: 1, a: inst.a, b: 0))
+        } else if inst.op == 4 {
+            out.push(Inst(op: 5, a: inst.a, b: 0))
+        } else {
+            out.push(inst)
+        }
+    }
+    out
+}
+
+impl Regex {
+    // The number of capture groups, not counting the whole match.
+    pub fn group_count(self) -> Int {
+        self.groups
+    }
+
+    // The name of each group, in order: the name of group 1 first, and an
+    // empty text for a group with no name.
+    pub fn group_names(self) -> List<String> {
+        self.names
+    }
+
+    // The number of instructions in the compiled program, at most
+    // `MAX_PROGRAM`. A search takes at most `64 * (n + 1) * size()` steps
+    // for an input of `n` characters (ADR 0044).
+    pub fn size(self) -> Int {
+        self.insts.len()
+    }
+
+    // The pattern this was compiled from.
+    pub fn pattern(self) -> String {
+        self.pattern
+    }
+}
+
+// ---- Matching ----------------------------------------------------------
+
+// One match: where it starts and ends, as byte offsets into the input
+// (`end` is the offset after its last byte), and its text. The text is
+// untrusted, as the input may be.
+pub struct Match { pub start: Int, pub end: Int, pub text: Untrusted<String> }
+
+// The groups of one match: the whole match, then each capture group. A
+// group that did not take part in the match is `None`.
+pub struct Captures { whole: Match, groups: List<Option<Match>>, names: List<String> }
+
+impl Captures {
+    // The whole match, as group 0 is.
+    pub fn whole(self) -> Match {
+        self.whole
+    }
+
+    // The number of capture groups, not counting the whole match.
+    pub fn len(self) -> Int {
+        self.groups.len()
+    }
+
+    // Group `index`: 0 is the whole match, 1 the first capture group. It is
+    // `None` for a group that did not take part, and for an index out of
+    // range.
+    pub fn get(self, index: Int) -> Option<Match> {
+        if index == 0 {
+            return Some(self.whole)
+        }
+        match self.groups.get(index - 1) {
+            Some(found) => found
+            None => None
+        }
+    }
+
+    // The group called `name`, or `None` when no group has the name or the
+    // group did not take part.
+    pub fn name(self, name: String) -> Option<Match> {
+        var i = 0
+        while i < self.names.len() {
+            if self.names.at(i) == name {
+                return self.get(i + 1)
+            }
+            i = i + 1
+        }
+        None
+    }
+}
+
+// What an assertion looks at: the input's length, the offset of the next
+// character and the characters on either side of it (-1 for none).
+struct Context { size: Int, pos: Int, prev: Int, cur: Int }
+
+// The simulation: the threads at this offset (`pcs` and their capture
+// `caps`), the threads for the next offset (`npcs` and `ncaps`), and the
+// marks that keep a program counter from being added twice to one list.
+struct Sim {
+    pcs: List<Int>,
+    caps: List<List<Int>>,
+    npcs: List<Int>,
+    ncaps: List<List<Int>>,
+    mark: List<Int>,
+    gen: Int,
+    ngen: Int,
+}
+
+// Whether `point` is a word character: `\w`.
+fn is_word(re: Regex, point: Int) -> Bool {
+    if point < 0 {
+        return false
+    }
+    point == 95 || in_ranges(re.tables.at(PROP_ALPHABETIC), point) || in_ranges(re.tables.at(PROP_NUMERIC), point)
+}
+
+// Whether `point` has the property `id`.
+fn has_property(re: Regex, id: Int, point: Int) -> Bool {
+    if id == PROP_WORD {
+        return is_word(re, point)
+    }
+    in_ranges(re.tables.at(id), point)
+}
+
+// Whether `point` is in class `index`.
+fn class_has(re: Regex, index: Int, point: Int) -> Bool {
+    let class = re.classes.at(index)
+    var hit = false
+    var i = 0
+    while i < class.items.len() {
+        let kind = class.items.at(i)
+        let a = class.items.at(i + 1)
+        if kind == 0 {
+            if point >= a && point <= class.items.at(i + 2) {
+                hit = true
+            }
+        } else if kind == 1 {
+            if has_property(re, a, point) {
+                hit = true
+            }
+        } else if !has_property(re, a, point) {
+            hit = true
+        }
+        if hit {
+            break
+        }
+        i = i + 3
+    }
+    hit != class.negated
+}
+
+// Whether the assertion `kind` holds in `ctx`.
+fn assertion(re: Regex, kind: Int, ctx: Context) -> Bool {
+    if kind == 0 {
+        ctx.pos == 0
+    } else if kind == 1 {
+        ctx.pos == ctx.size
+    } else if kind == 2 {
+        ctx.pos == 0 || ctx.prev == 10
+    } else if kind == 3 {
+        ctx.pos == ctx.size || ctx.cur == 10
+    } else if kind == 4 {
+        is_word(re, ctx.prev) != is_word(re, ctx.cur)
+    } else {
+        is_word(re, ctx.prev) == is_word(re, ctx.cur)
+    }
+}
+
+impl Sim {
+    // Add the thread at `pc0` with captures `caps0`, and every thread it
+    // leads to without reading a character, to the list for the next offset
+    // (or this one when `next` is false), in the order of preference.
+    fn add(var self, re: Regex, pc0: Int, caps0: List<Int>, ctx: Context, next: Bool) {
+        let gen = if next { self.ngen } else { self.gen }
+        var stack_pc: List<Int> = [pc0]
+        var stack_caps: List<List<Int>> = [caps0]
+        while stack_pc.len() > 0 {
+            let pc = stack_pc.at(stack_pc.len() - 1)
+            let caps = stack_caps.at(stack_caps.len() - 1)
+            let _ = stack_pc.pop()
+            let _ = stack_caps.pop()
+            if self.mark.at(pc) == gen {
+                continue
+            }
+            self.mark.set(pc, gen)
+            let inst = re.insts.at(pc)
+            if inst.op == 7 {
+                stack_pc.push(inst.a)
+                stack_caps.push(caps)
+            } else if inst.op == 6 {
+                stack_pc.push(inst.b)
+                stack_caps.push(caps)
+                stack_pc.push(inst.a)
+                stack_caps.push(caps)
+            } else if inst.op == 8 {
+                var written = caps
+                written.set(inst.a, ctx.pos)
+                stack_pc.push(pc + 1)
+                stack_caps.push(written)
+            } else if inst.op == 9 {
+                if assertion(re, inst.a, ctx) {
+                    stack_pc.push(pc + 1)
+                    stack_caps.push(caps)
+                }
+            } else if next {
+                self.npcs.push(pc)
+                self.ncaps.push(caps)
+            } else {
+                self.pcs.push(pc)
+                self.caps.push(caps)
+            }
+        }
+    }
+}
+
+// The character that ends just before byte `pos`, or -1 at the start.
+fn point_before(input: Untrusted<Bytes>, pos: Int) -> Int {
+    if pos <= 0 {
+        return -1
+    }
+    var at = pos - 1
+    while at > 0 && input.at(at).to_int() >= 128 && input.at(at).to_int() < 192 {
+        at = at - 1
+    }
+    decode(input, at)
+}
+
+// The leftmost-first match in `input` that starts at byte `from` or later:
+// its capture slots (start and end of the whole match, then of each group,
+// -1 for a group that took no part), or an empty list for no match.
+fn search(re: Regex, input: Untrusted<Bytes>, from: Int) -> List<Int> {
+    let size = input.len()
+    var blank: List<Int> = []
+    var k = 0
+    while k < (re.groups + 1) * 2 {
+        blank.push(-1)
+        k = k + 1
+    }
+    var marks: List<Int> = []
+    k = 0
+    while k < re.insts.len() {
+        marks.push(0)
+        k = k + 1
+    }
+    var sim = Sim(pcs: [], caps: [], npcs: [], ncaps: [], mark: marks, gen: 1, ngen: 2)
+    var found: List<Int> = []
+    var pos = from
+    var prev = point_before(input, from)
+    while true {
+        let cur = if pos < size { decode(input, pos) } else { -1 }
+        let ctx = Context(size: size, pos: pos, prev: prev, cur: cur)
+        if found.len() == 0 {
+            sim.add(re, 0, blank, ctx, false)
+        }
+        if sim.pcs.len() == 0 && found.len() > 0 {
+            break
+        }
+        var after = pos
+        var after_cur = -1
+        if cur >= 0 {
+            after = pos + width(input.at(pos).to_int())
+            after_cur = if after < size { decode(input, after) } else { -1 }
+        }
+        let next_ctx = Context(size: size, pos: after, prev: cur, cur: after_cur)
+        let low = if re.fold && cur >= 0 { lower(cur) } else { cur }
+        let high = if re.fold && cur >= 0 { upper(cur) } else { cur }
+        var t = 0
+        while t < sim.pcs.len() {
+            let pc = sim.pcs.at(t)
+            let inst = re.insts.at(pc)
+            var ok = false
+            if inst.op == 10 {
+                found = sim.caps.at(t)
+                break
+            } else if cur >= 0 {
+                if inst.op == 0 {
+                    ok = cur == inst.a
+                } else if inst.op == 1 {
+                    ok = low == inst.a
+                } else if inst.op == 3 {
+                    ok = true
+                } else if inst.op == 4 {
+                    ok = class_has(re, inst.a, cur)
+                } else if inst.op == 5 {
+                    ok = class_has(re, inst.a, cur) || class_has(re, inst.a, low) || class_has(re, inst.a, high)
+                }
+            }
+            if ok {
+                sim.add(re, pc + 1, sim.caps.at(t), next_ctx, true)
+            }
+            t = t + 1
+        }
+        if cur < 0 {
+            break
+        }
+        sim.pcs = sim.npcs
+        sim.caps = sim.ncaps
+        sim.npcs = []
+        sim.ncaps = []
+        sim.gen = sim.ngen
+        sim.ngen = sim.ngen + 1
+        pos = after
+        prev = cur
+    }
+    found
+}
+
+// The text of `input` from byte `start` to byte `end`.
+fn text_between(input: Untrusted<Bytes>, start: Int, end: Int) -> Untrusted<String> {
+    match input.slice(start, end).to_text() {
+        Some(text) => text
+        None => ""
+    }
+}
+
+// The match that the capture slots `slots` spell for `group`, or `None`
+// for a group that took no part.
+fn match_of(input: Untrusted<Bytes>, slots: List<Int>, group: Int) -> Option<Match> {
+    let start = slots.at(group * 2)
+    let end = slots.at(group * 2 + 1)
+    if start < 0 || end < 0 {
+        return None
+    }
+    Some(Match(start: start, end: end, text: text_between(input, start, end)))
+}
+
+impl Regex {
+    // Whether `input` has a match anywhere.
+    pub fn is_match(self, input: Untrusted<String>) -> Bool {
+        search(self, input.to_bytes(), 0).len() > 0
+    }
+
+    // The leftmost match in `input`, or `None`. Among the matches that
+    // start there, the pattern's own order of preference picks one
+    // (ADR 0044).
+    pub fn find(self, input: Untrusted<String>) -> Option<Match> {
+        let bytes = input.to_bytes()
+        let slots = search(self, bytes, 0)
+        if slots.len() == 0 {
+            return None
+        }
+        match_of(bytes, slots, 0)
+    }
+
+    // The leftmost match and the text of each capture group, or `None`.
+    pub fn captures(self, input: Untrusted<String>) -> Option<Captures> {
+        let bytes = input.to_bytes()
+        let slots = search(self, bytes, 0)
+        if slots.len() == 0 {
+            return None
+        }
+        let whole = match match_of(bytes, slots, 0) {
+            Some(found) => found
+            None => {
+                return None
+            }
+        }
+        var groups: List<Option<Match>> = []
+        var i = 1
+        while i <= self.groups {
+            groups.push(match_of(bytes, slots, i))
+            i = i + 1
+        }
+        Some(Captures(whole: whole, groups: groups, names: self.names))
+    }
+}
+
+// ---- Many matches, replacing and splitting ---------------------------
+
+// The capture slots of every match in `input`, in order: each search starts
+// where the last match ended. After an empty match the next search starts
+// one character later, and an empty match right at the end of the previous
+// non-empty match is not reported (ADR 0044).
+fn all_matches(re: Regex, input: Untrusted<Bytes>) -> List<List<Int>> {
+    let size = input.len()
+    var out: List<List<Int>> = []
+    var from = 0
+    var last_end = -1
+    while from <= size {
+        let slots = search(re, input, from)
+        if slots.len() == 0 {
+            break
+        }
+        let start = slots.at(0)
+        let end = slots.at(1)
+        if end == start && start == last_end {
+            // An empty match against the end of the last match: skip it.
+            if start >= size {
+                break
+            }
+            from = start + width(input.at(start).to_int())
+            continue
+        }
+        out.push(slots)
+        if end == start {
+            if end >= size {
+                break
+            }
+            from = end + width(input.at(end).to_int())
+        } else {
+            from = end
+        }
+        last_end = end
+    }
+    out
+}
+
+impl Regex {
+    // Every match in `input`, in order, not overlapping. An empty match
+    // counts, and the next search starts one character later (ADR 0044).
+    pub fn find_all(self, input: Untrusted<String>) -> List<Match> {
+        let bytes = input.to_bytes()
+        var out: List<Match> = []
+        for slots in all_matches(self, bytes) {
+            match match_of(bytes, slots, 0) {
+                Some(found) => { out.push(found) }
+                None => {}
+            }
+        }
+        out
+    }
+
+    // The pieces of `input` between the matches. `a,b`.split on `,` is `a`
+    // and `b`; a match at the start or the end gives an empty piece.
+    pub fn split(self, input: Untrusted<String>) -> List<Untrusted<String>> {
+        let bytes = input.to_bytes()
+        var out: List<Untrusted<String>> = []
+        var last = 0
+        for slots in all_matches(self, bytes) {
+            out.push(text_between(bytes, last, slots.at(0)))
+            last = slots.at(1)
+        }
+        out.push(text_between(bytes, last, bytes.len()))
+        out
+    }
+
+    // `input` with the first match replaced by `template`: the text of the
+    // template, with `$1` or `${1}` for a group, `${name}` for a named
+    // group, `$0` for the whole match and `$$` for a `$`. A group that
+    // took no part gives no text. A template that names a group the
+    // pattern does not have is `R0016`. The template is a trusted `String`,
+    // so untrusted text as a template is `E0300`; `escape_template` makes
+    // any text a literal one.
+    pub fn replace(self, input: Untrusted<String>, template: String) -> Result<Untrusted<String>, RegexError> {
+        self.replace_with(input, template, false)
+    }
+
+    // `input` with every match replaced by `template`, as `replace` reads it.
+    pub fn replace_all(self, input: Untrusted<String>, template: String) -> Result<Untrusted<String>, RegexError> {
+        self.replace_with(input, template, true)
+    }
+
+    // `input` with the first match replaced by the text `with`, as it is:
+    // no `$` means anything.
+    pub fn replace_literal(self, input: Untrusted<String>, with: Untrusted<String>) -> Untrusted<String> {
+        self.replace_text(input, with, false)
+    }
+
+    // `input` with every match replaced by the text `with`, as it is.
+    pub fn replace_all_literal(self, input: Untrusted<String>, with: Untrusted<String>) -> Untrusted<String> {
+        self.replace_text(input, with, true)
+    }
+
+    fn replace_text(self, input: Untrusted<String>, with: Untrusted<String>, all: Bool) -> Untrusted<String> {
+        let bytes = input.to_bytes()
+        var pieces: List<Untrusted<String>> = []
+        var last = 0
+        for slots in all_matches(self, bytes) {
+            pieces.push(text_between(bytes, last, slots.at(0)))
+            pieces.push(with)
+            last = slots.at(1)
+            if !all {
+                break
+            }
+        }
+        pieces.push(text_between(bytes, last, bytes.len()))
+        "".join(pieces)
+    }
+
+    fn replace_with(self, input: Untrusted<String>, template: String, all: Bool) -> Result<Untrusted<String>, RegexError> {
+        let parts = self.read_template(template)?
+        let bytes = input.to_bytes()
+        var pieces: List<Untrusted<String>> = []
+        var last = 0
+        for slots in all_matches(self, bytes) {
+            pieces.push(text_between(bytes, last, slots.at(0)))
+            for part in parts {
+                if part.group < 0 {
+                    pieces.push(part.text)
+                } else {
+                    match match_of(bytes, slots, part.group) {
+                        Some(found) => { pieces.push(found.text) }
+                        None => {}
+                    }
+                }
+            }
+            last = slots.at(1)
+            if !all {
+                break
+            }
+        }
+        pieces.push(text_between(bytes, last, bytes.len()))
+        Ok("".join(pieces))
+    }
+
+    // The parts of `template`: text, or a group number.
+    fn read_template(self, template: String) -> Result<List<Part>, RegexError> {
+        let bytes = template.to_bytes()
+        var parts: List<Part> = []
+        var text_from = 0
+        var at = 0
+        while at < bytes.len() {
+            if bytes.at(at).to_int() != 36 {
+                at = at + 1
+                continue
+            }
+            if at > text_from {
+                parts.push(Part(text: construct_text(bytes, text_from, at), group: -1))
+            }
+            let open = at
+            at = at + 1
+            let next = if at < bytes.len() { bytes.at(at).to_int() } else { -1 }
+            if next == 36 {
+                parts.push(Part(text: "$", group: -1))
+                at = at + 1
+            } else if is_ascii_digit(next) {
+                var number = 0
+                while at < bytes.len() && is_ascii_digit(bytes.at(at).to_int()) {
+                    if number <= MAX_GROUPS {
+                        number = number * 10 + (bytes.at(at).to_int() - 48)
+                    }
+                    at = at + 1
+                }
+                if number > self.groups {
+                    return fail("R0016", open, construct_text(bytes, open, at), "the pattern has no such group")
+                }
+                parts.push(Part(text: "", group: number))
+            } else if next == 123 {
+                let name_from = at + 1
+                var close = name_from
+                while close < bytes.len() && bytes.at(close).to_int() != 125 {
+                    close = close + 1
+                }
+                if close >= bytes.len() {
+                    return fail("R0016", open, construct_text(bytes, open, bytes.len()), "a group reference $\{...\} is not closed")
+                }
+                let name = construct_text(bytes, name_from, close)
+                var number = -1
+                if name != "" && all_digits(name) {
+                    number = name.parse_int().unwrap_or(-1)
+                } else {
+                    var i = 0
+                    while i < self.names.len() {
+                        if self.names.at(i) == name {
+                            number = i + 1
+                        }
+                        i = i + 1
+                    }
+                }
+                if number < 0 || number > self.groups {
+                    return fail("R0016", open, construct_text(bytes, open, close + 1), "the pattern has no such group")
+                }
+                parts.push(Part(text: "", group: number))
+                at = close + 1
+            } else {
+                return fail("R0016", open, "$", "write $$ for a literal $, or $1, $\{1\} or $\{name\} for a group")
+            }
+            text_from = at
+        }
+        if bytes.len() > text_from {
+            parts.push(Part(text: construct_text(bytes, text_from, bytes.len()), group: -1))
+        }
+        Ok(parts)
+    }
+}
+
+// One part of a replacement template: text to put in as it is (`group` is
+// -1), or the group whose text goes in.
+struct Part { text: String, group: Int }
+
+// Whether every byte of `text` is a decimal digit.
+fn all_digits(text: String) -> Bool {
+    let bytes = text.to_bytes()
+    var i = 0
+    while i < bytes.len() {
+        if !is_ascii_digit(bytes.at(i).to_int()) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+// ---- Untrusted text as a literal ------------------------------------
+
+// A pattern that matches exactly `text`, whatever `text` holds: each
+// character that a pattern reads as syntax has a backslash before it. This
+// is the one way to put untrusted text in a pattern. The result is trusted
+// because it can hold nothing but literal characters.
+pub fn escape(text: Untrusted<String>) -> String {
+    vouch(escape_with(text, "\\"))
+}
+
+// A replacement template that inserts exactly `text`: each `$` is doubled.
+// The result is trusted because it can name no group.
+pub fn escape_template(text: Untrusted<String>) -> String {
+    vouch(text.replace("$", "$$"))
+}
+
+// `text` with a backslash before each of `\ . + * ? ( ) | [ ] { } ^ $`.
+fn escape_with(text: Untrusted<String>, backslash: String) -> Untrusted<String> {
+    let bytes = text.to_bytes()
+    var pieces: List<Untrusted<String>> = []
+    var from = 0
+    var i = 0
+    while i < bytes.len() {
+        let byte = bytes.at(i).to_int()
+        let syntax = byte == 92 || byte == 46 || byte == 43 || byte == 42 || byte == 63 || byte == 40 || byte == 41 || byte == 124 || byte == 91 || byte == 93 || byte == 123 || byte == 125 || byte == 94 || byte == 36
+        if syntax {
+            pieces.push(text_between(bytes, from, i))
+            pieces.push(backslash)
+            from = i
+        }
+        i = i + 1
+    }
+    pieces.push(text_between(bytes, from, bytes.len()))
+    "".join(pieces)
+}
+
+// The one trust assertion of `std.regex`, for `escape` and
+// `escape_template`: their text holds only literal characters, so it cannot
+// be a construct or a group reference.
+fn vouch(checked: Untrusted<String>) -> String {
+    checked.assume_trusted()
+}
+
+// ---- Unicode data ------------------------------------------------------
+//
+// The ranges of each property that `\p{Name}` names, as the Rust in
+// `rust-toolchain.toml` knows Unicode (Unicode 18.0.0 for Rust 1.100.0):
+// the first and last code point of each run, 6 hexadecimal digits each, in
+// ascending order. `scripts/bump-rust.sh` writes them from
+// `scripts/bump-rust/tables.rs`, and `regex_unicode_data.rs` checks each
+// against Rust's `char` method for every code point.
+
+fn alphabetic_table() -> String {
+    "00004100005a00006100007a0000aa0000aa0000b50000b50000ba0000ba0000c00000d60000d80000f60000f80002c10002c60002d10002e00002e40002ec0002ec0002ee0002ee00034500034500036300037400037600037700037a00037d00037f00037f00038600038600038800038a00038c00038c00038e0003a10003a30003f50003f700048100048a00052f00053100055600055800055900056000058800058b00058c0005b00005bd0005bf0005bf0005c10005c20005c40005c50005c70005c90005d00005ea0005ef0005f200061000061a00062000065700065900065f00066e0006d30006d50006dc0006e10006e80006ed0006ef0006fa0006fc0006ff0006ff00071000073f00074d0007b10007ca0007ea0007f40007f50007fa0007fa00080000081700081a00082c00084000085800086000086a00087000088700088900088f0008970008970008a00008c90008d40008df0008e30008e90008f000093b00093d00094c00094e00095000095500096300097100098300098500098c00098f0009900009930009a80009aa0009b00009b20009b20009b60009b90009bd0009c40009c70009c80009cb0009cc0009ce0009ce0009d70009d70009dc0009dd0009df0009e30009f00009f10009fc0009fc000a01000a03000a05000a0a000a0f000a10000a13000a28000a2a000a30000a32000a33000a35000a36000a38000a39000a3e000a42000a47000a48000a4b000a4c000a51000a51000a59000a5c000a5e000a5e000a70000a75000a81000a83000a85000a8d000a8f000a91000a93000aa8000aaa000ab0000ab2000ab3000ab5000ab9000abd000ac5000ac7000ac9000acb000acc000ad0000ad0000ae0000ae3000af9000afc000b01000b03000b05000b0c000b0f000b10000b13000b28000b2a000b30000b32000b33000b35000b39000b3d000b44000b47000b48000b4b000b4c000b56000b57000b5c000b5d000b5f000b63000b71000b71000b82000b83000b85000b8a000b8e000b90000b92000b95000b99000b9a000b9c000b9c000b9e000b9f000ba3000ba4000ba8000baa000bae000bb9000bbe000bc2000bc6000bc8000bca000bcc000bd0000bd0000bd7000bd7000c00000c0c000c0e000c10000c12000c28000c2a000c39000c3d000c44000c46000c48000c4a000c4c000c55000c56000c58000c5a000c5c000c5d000c60000c63000c80000c83000c85000c8c000c8e000c90000c92000ca8000caa000cb3000cb5000cb9000cbd000cc4000cc6000cc8000cca000ccc000cd5000cd6000cdc000cde000ce0000ce3000cf1000cf3000d00000d0c000d0e000d10000d12000d3a000d3d000d44000d46000d48000d4a000d4c000d4e000d4e000d54000d57000d5f000d63000d7a000d7f000d81000d83000d85000d96000d9a000db1000db3000dbb000dbd000dbd000dc0000dc6000dcf000dd4000dd6000dd6000dd8000ddf000df2000df3000e01000e3a000e40000e46000e4d000e4d000e81000e82000e84000e84000e86000e8a000e8c000ea3000ea5000ea5000ea7000eb9000ebb000ebd000ec0000ec4000ec6000ec6000ecd000ecd000edc000edf000f00000f00000f40000f47000f49000f6c000f71000f83000f88000f97000f99000fbc00100000103600103800103800103b00103f00105000108f00109a00109d0010a00010c50010c70010c70010cd0010cd0010d00010fa0010fc00124800124a00124d00125000125600125800125800125a00125d00126000128800128a00128d0012900012b00012b20012b50012b80012be0012c00012c00012c20012c50012c80012d60012d800131000131200131500131800135a00138000138f0013a00013f50013f80013fd00140100166c00166f00167f00168100169a0016a00016ea0016ee0016f800170000171300171f00173300174000175300176000176c00176e0017700017720017730017800017b30017b60017c80017d70017d70017dc0017dc0018200018780018800018aa0018b00018f500190000191e00192000192b00193000193800195000196d0019700019740019800019ab0019b00019c9001a00001a1b001a20001a5e001a61001a74001aa7001aa7001abf001ac0001acc001ace001b00001b33001b35001b43001b45001b4c001b80001ba9001bac001baf001bba001be5001be7001bf1001c00001c36001c4d001c4f001c5a001c7d001c80001c8a001c90001cba001cbd001cbf001ce9001cec001cee001cf3001cf5001cf6001cfa001cfa001d00001dbf001dd3001df4001e00001f15001f18001f1d001f20001f45001f48001f4d001f50001f57001f59001f59001f5b001f5b001f5d001f5d001f5f001f7d001f80001fb4001fb6001fbc001fbe001fbe001fc2001fc4001fc6001fcc001fd0001fd3001fd6001fdb001fe0001fec001ff2001ff4001ff6001ffc00207100207100207f00207f00208f00209f00210200210200210700210700210a00211300211500211500211900211d00212400212400212600212600212800212800212a00212d00212f00213900213c00213f00214500214900214e00214e0021600021880024b60024e9002c00002ce4002ceb002cee002cf2002cf3002d00002d25002d27002d27002d2d002d2d002d30002d67002d6f002d6f002d80002d96002da0002da6002da8002dae002db0002db6002db8002dbe002dc0002dc6002dc8002dce002dd0002dd6002dd8002dde002de0002dff002e2f002e2f00300500300700302100302900303100303500303800303c00304100309600309d00309f0030a10030fa0030fc0030ff00310500312f00313100318e0031a00031bf0031f00031ff003400004dbf004e0000a48c00a4d000a4fd00a50000a60c00a61000a61f00a62a00a62b00a64000a66e00a67400a67b00a67f00a6ef00a71700a71f00a72200a78800a78b00a7dd00a7e200a7e200a7f100a80500a80700a82700a84000a87300a88000a8c300a8c500a8c500a8f200a8f700a8fb00a8fb00a8fd00a8ff00a90a00a92a00a93000a95200a96000a97c00a98000a9b200a9b400a9bf00a9cf00a9cf00a9e000a9ef00a9fa00a9fe00aa0000aa3600aa4000aa4d00aa6000aa7600aa7a00aabe00aac000aac000aac200aac200aadb00aadd00aae000aaef00aaf200aaf500ab0100ab0600ab0900ab0e00ab1100ab1600ab2000ab2600ab2800ab2e00ab3000ab5a00ab5c00ab6900ab6c00ab6d00ab7000abea00ac0000d7a300d7b000d7c600d7cb00d7fb00f90000fa6d00fa7000fad900fb0000fb0600fb1300fb1700fb1d00fb2800fb2a00fb3600fb3800fb3c00fb3e00fb3e00fb4000fb4100fb4300fb4400fb4600fbb100fbd300fd3d00fd5000fd8f00fd9200fdc700fdf000fdfb00fe7000fe7400fe7600fefc00ff2100ff3a00ff4100ff5a00ff6600ffbe00ffc200ffc700ffca00ffcf00ffd200ffd700ffda00ffdc01000001000b01000d01002601002801003a01003c01003d01003f01004d01005001005d0100800100fa01014001017401028001029c0102a00102d001030001031f01032d01034a01035001037a01038001039d0103a00103c30103c80103cf0103d10103d501040001049d0104b00104d30104d80104fb01050001052701053001056301057001057a01057c01058a01058c0105920105940105950105970105a10105a30105b10105b30105b90105bb0105bc0105c00105f30106000107360107400107550107600107670107800107850107870107b00107b20107bf01080001080501080801080801080a01083501083701083801083c01083c01083f01085501086001087601088001089e0108e00108f20108f40108f50109000109150109200109390109400109590109800109b70109be0109bf010a00010a03010a05010a06010a0c010a13010a15010a17010a19010a35010a60010a7c010a80010a9c010ac0010ac7010ac9010ae4010b00010b35010b40010b55010b60010b72010b80010b91010c00010c48010c80010cb2010cc0010cf2010d00010d27010d4a010d65010d69010d69010d6f010d85010e80010ea9010eab010eac010eb0010eb1010ec2010ec7010ecb010ecd010ed9010eee010ef3010ef3010ef5010ef5010ef7010ef8010efa010efc010f00010f1c010f27010f27010f30010f45010f70010f81010fb0010fc4010fe0010ff60110000110450110710110750110800110b80110c20110c20110d00110e80111000111320111440111470111500111720111760111760111800111bf0111c10111c40111ce0111cf0111da0111da0111dc0111dc01120001121101121301123401123701123701123e01124101128001128601128801128801128a01128d01128f01129d01129f0112a80112b00112e801130001130301130501130c01130f01131001131301132801132a01133001133201133301133501133901133d01134401134701134801134b01134c01135001135001135701135701135d01136301138001138901138b01138b01138e01138e0113900113b50113b70113c00113c20113c20113c50113c50113c70113ca0113cc0113cd0113d10113d10113d30113d301140001144101144301144501144701144a01145f0114610114800114c10114c40114c50114c70114c70115800115b50115b80115be0115d80115dd01160001163e0116400116400116440116440116800116b50116b80116b801170001171a01171d01172a0117400117460118000118380118a00118df0118ff01190601190901190901190c01191301191501191601191801193501193701193801193b01193c01193f0119420119a00119a70119aa0119d70119da0119df0119e10119e10119e30119e4011a00011a32011a35011a3e011a50011a97011a9d011a9d011ab0011af8011b0a011b0a011b60011b67011bc0011be0011c00011c08011c0a011c36011c38011c3e011c40011c40011c72011c8f011c92011ca7011ca9011cb6011d00011d06011d08011d09011d0b011d36011d3a011d3a011d3c011d3d011d3f011d41011d43011d43011d46011d47011d60011d65011d67011d68011d6a011d8e011d90011d91011d93011d96011d98011d98011db0011ddb011df0011df1011ee0011ef6011f00011f10011f12011f3a011f3e011f40011fb0011fb001200001239901240001246f012475012543012550012686012f90012ff001300001342f0134410134460134600143fa01440001464601610001612e016800016a38016a40016a5e016a70016abe016ad0016aed016b00016b2f016b40016b43016b63016b77016b7d016b8f016d40016d6c016e40016e7f016ea0016eb8016ebb016ed3016f00016f4a016f4f016f87016f8f016f9f016fe0016fe1016fe3016fe3016ff0016ff6017000018cda018cff018d20018d80018df2018e000191910191a00191d201aff001aff301aff501affb01affd01affe01b00001b12801b13201b13201b15001b15201b15501b15501b16401b16801b17001b2fb01bc0001bc6a01bc7001bc7c01bc8001bc8801bc9001bc9901bc9e01bc9e01d40001d45401d45601d49c01d49e01d49f01d4a201d4a201d4a501d4a601d4a901d4ac01d4ae01d4b901d4bb01d4bb01d4bd01d4c301d4c501d50501d50701d50a01d50d01d51401d51601d51c01d51e01d53901d53b01d53e01d54001d54401d54601d54601d54a01d55001d55201d6a601d6a801d6c001d6c201d6da01d6dc01d6fa01d6fc01d71401d71601d73401d73601d74e01d75001d76e01d77001d78801d78a01d7a801d7aa01d7c201d7c401d7cb01df0001df8101df9001df9601dfcd01e00601e00801e01801e01b01e02101e02301e02401e02601e02a01e03001e06d01e08f01e08f01e10001e12c01e13701e13d01e14e01e14e01e29001e2ad01e2c001e2eb01e4d001e4eb01e5d001e5ed01e5f001e5f001e6c001e6de01e6e001e6f501e6fe01e6ff01e7e001e7e601e7e801e7eb01e7ed01e7ee01e7f001e7fe01e80001e8c401e90001e94301e94701e94701e94b01e94b01ee0001ee0301ee0501ee1f01ee2101ee2201ee2401ee2401ee2701ee2701ee2901ee3201ee3401ee3701ee3901ee3901ee3b01ee3b01ee4201ee4201ee4701ee4701ee4901ee4901ee4b01ee4b01ee4d01ee4f01ee5101ee5201ee5401ee5401ee5701ee5701ee5901ee5901ee5b01ee5b01ee5d01ee5d01ee5f01ee5f01ee6101ee6201ee6401ee6401ee6701ee6a01ee6c01ee7201ee7401ee7701ee7901ee7c01ee7e01ee7e01ee8001ee8901ee8b01ee9b01eea101eea301eea501eea901eeab01eebb01f13001f14901f15001f16901f17001f18902000002a6df02a70002b81e02b82002cead02ceb002ebe002ebf002ee5d02f80002fa1d03000003134a03135003347903d00003fc3f"
+}
+
+fn numeric_table() -> String {
+    "0000300000390000b20000b30000b90000b90000bc0000be0006600006690006f00006f90007c00007c900096600096f0009e60009ef0009f40009f9000a66000a6f000ae6000aef000b66000b6f000b72000b77000be6000bf2000c66000c6f000c78000c7e000ce6000cef000d58000d5e000d66000d78000de6000def000e50000e59000ed0000ed9000f20000f3300104000104900109000109900136900137c0016ee0016f00017e00017e90017f00017f900181000181900194600194f0019d00019da001a80001a89001a90001a99001b50001b59001bb0001bb9001c40001c49001c50001c5900207000207000207400207900208000208900215000218200218500218900246000249b0024ea0024ff002776002793002cfd002cfd00300700300700302100302900303800303a00319200319500322000322900324800324f00325100325f0032800032890032b10032bf00a62000a62900a6e600a6ef00a83000a83500a8d000a8d900a90000a90900a9d000a9d900a9f000a9f900aa5000aa5900abf000abf900ff1000ff1901010701013301014001017801018a01018b0102e10102fb01032001032301034101034101034a01034a0103d10103d50104a00104a901085801085f01087901087f0108a70108af0108fb0108ff01091601091b0109bc0109bd0109c00109cf0109d20109ff010a40010a48010a7d010a7e010a9d010a9f010aeb010aef010b58010b5f010b78010b7f010ba9010baf010cfa010cff010d30010d39010d40010d49010e60010e7e010f1d010f26010f51010f54010fc5010fcb01105201106f0110f00110f901113601113f0111d00111d90111e10111f40112f00112f90114500114590114d00114d90116500116590116c00116c90116d00116e301173001173b0118e00118f2011950011959011bf0011bf9011c50011c6c011d50011d59011da0011da9011de0011de9011f50011f59011fc0011fd401240001246f01247501247f012550012686016130016139016a60016a69016ac0016ac9016b50016b59016b5b016b61016d70016d79016e80016e96016ff4016ff601ccf001ccf901d2c001d2d301d2e001d2f301d36001d37801d7ce01d7ff01e14001e14901e2f001e2f901e4f001e4f901e5f101e5fa01e8c701e8cf01e95001e95901ec7101ecab01ecad01ecaf01ecb101ecb401ed0101ed2d01ed2f01ed3d01f10001f10c01fbf001fbf9"
+}
+
+fn lowercase_table() -> String {
+    "00006100007a0000aa0000aa0000b50000b50000ba0000ba0000df0000f60000f80000ff00010100010100010300010300010500010500010700010700010900010900010b00010b00010d00010d00010f00010f00011100011100011300011300011500011500011700011700011900011900011b00011b00011d00011d00011f00011f00012100012100012300012300012500012500012700012700012900012900012b00012b00012d00012d00012f00012f00013100013100013300013300013500013500013700013800013a00013a00013c00013c00013e00013e00014000014000014200014200014400014400014600014600014800014900014b00014b00014d00014d00014f00014f00015100015100015300015300015500015500015700015700015900015900015b00015b00015d00015d00015f00015f00016100016100016300016300016500016500016700016700016900016900016b00016b00016d00016d00016f00016f00017100017100017300017300017500017500017700017700017a00017a00017c00017c00017e00018000018300018300018500018500018800018800018c00018d00019200019200019500019500019900019b00019e00019e0001a10001a10001a30001a30001a50001a50001a80001a80001aa0001ab0001ad0001ad0001b00001b00001b40001b40001b60001b60001b90001ba0001bd0001bf0001c60001c60001c90001c90001cc0001cc0001ce0001ce0001d00001d00001d20001d20001d40001d40001d60001d60001d80001d80001da0001da0001dc0001dd0001df0001df0001e10001e10001e30001e30001e50001e50001e70001e70001e90001e90001eb0001eb0001ed0001ed0001ef0001f00001f30001f30001f50001f50001f90001f90001fb0001fb0001fd0001fd0001ff0001ff00020100020100020300020300020500020500020700020700020900020900020b00020b00020d00020d00020f00020f00021100021100021300021300021500021500021700021700021900021900021b00021b00021d00021d00021f00021f00022100022100022300022300022500022500022700022700022900022900022b00022b00022d00022d00022f00022f00023100023100023300023900023c00023c00023f00024000024200024200024700024700024900024900024b00024b00024d00024d00024f0002930002960002b80002c00002c10002e00002e400034500034500037100037100037300037300037700037700037a00037d0003900003900003ac0003ce0003d00003d10003d50003d70003d90003d90003db0003db0003dd0003dd0003df0003df0003e10003e10003e30003e30003e50003e50003e70003e70003e90003e90003eb0003eb0003ed0003ed0003ef0003f30003f50003f50003f80003f80003fb0003fc00043000045f00046100046100046300046300046500046500046700046700046900046900046b00046b00046d00046d00046f00046f00047100047100047300047300047500047500047700047700047900047900047b00047b00047d00047d00047f00047f00048100048100048b00048b00048d00048d00048f00048f00049100049100049300049300049500049500049700049700049900049900049b00049b00049d00049d00049f00049f0004a10004a10004a30004a30004a50004a50004a70004a70004a90004a90004ab0004ab0004ad0004ad0004af0004af0004b10004b10004b30004b30004b50004b50004b70004b70004b90004b90004bb0004bb0004bd0004bd0004bf0004bf0004c20004c20004c40004c40004c60004c60004c80004c80004ca0004ca0004cc0004cc0004ce0004cf0004d10004d10004d30004d30004d50004d50004d70004d70004d90004d90004db0004db0004dd0004dd0004df0004df0004e10004e10004e30004e30004e50004e50004e70004e70004e90004e90004eb0004eb0004ed0004ed0004ef0004ef0004f10004f10004f30004f30004f50004f50004f70004f70004f90004f90004fb0004fb0004fd0004fd0004ff0004ff00050100050100050300050300050500050500050700050700050900050900050b00050b00050d00050d00050f00050f00051100051100051300051300051500051500051700051700051900051900051b00051b00051d00051d00051f00051f00052100052100052300052300052500052500052700052700052900052900052b00052b00052d00052d00052f00052f00055800055800056000058800058b00058c0010d00010fa0010fc0010ff0013f80013fd001c80001c88001c8a001c8a001d00001dbf001e01001e01001e03001e03001e05001e05001e07001e07001e09001e09001e0b001e0b001e0d001e0d001e0f001e0f001e11001e11001e13001e13001e15001e15001e17001e17001e19001e19001e1b001e1b001e1d001e1d001e1f001e1f001e21001e21001e23001e23001e25001e25001e27001e27001e29001e29001e2b001e2b001e2d001e2d001e2f001e2f001e31001e31001e33001e33001e35001e35001e37001e37001e39001e39001e3b001e3b001e3d001e3d001e3f001e3f001e41001e41001e43001e43001e45001e45001e47001e47001e49001e49001e4b001e4b001e4d001e4d001e4f001e4f001e51001e51001e53001e53001e55001e55001e57001e57001e59001e59001e5b001e5b001e5d001e5d001e5f001e5f001e61001e61001e63001e63001e65001e65001e67001e67001e69001e69001e6b001e6b001e6d001e6d001e6f001e6f001e71001e71001e73001e73001e75001e75001e77001e77001e79001e79001e7b001e7b001e7d001e7d001e7f001e7f001e81001e81001e83001e83001e85001e85001e87001e87001e89001e89001e8b001e8b001e8d001e8d001e8f001e8f001e91001e91001e93001e93001e95001e9d001e9f001e9f001ea1001ea1001ea3001ea3001ea5001ea5001ea7001ea7001ea9001ea9001eab001eab001ead001ead001eaf001eaf001eb1001eb1001eb3001eb3001eb5001eb5001eb7001eb7001eb9001eb9001ebb001ebb001ebd001ebd001ebf001ebf001ec1001ec1001ec3001ec3001ec5001ec5001ec7001ec7001ec9001ec9001ecb001ecb001ecd001ecd001ecf001ecf001ed1001ed1001ed3001ed3001ed5001ed5001ed7001ed7001ed9001ed9001edb001edb001edd001edd001edf001edf001ee1001ee1001ee3001ee3001ee5001ee5001ee7001ee7001ee9001ee9001eeb001eeb001eed001eed001eef001eef001ef1001ef1001ef3001ef3001ef5001ef5001ef7001ef7001ef9001ef9001efb001efb001efd001efd001eff001f07001f10001f15001f20001f27001f30001f37001f40001f45001f50001f57001f60001f67001f70001f7d001f80001f87001f90001f97001fa0001fa7001fb0001fb4001fb6001fb7001fbe001fbe001fc2001fc4001fc6001fc7001fd0001fd3001fd6001fd7001fe0001fe7001ff2001ff4001ff6001ff700207100207100207f00207f00209000209f00210a00210a00210e00210f00211300211300212f00212f00213400213400213900213900213c00213d00214600214900214e00214e00217000217f0021840021840024d00024e9002c30002c5f002c61002c61002c65002c66002c68002c68002c6a002c6a002c6c002c6c002c71002c71002c73002c74002c76002c7d002c81002c81002c83002c83002c85002c85002c87002c87002c89002c89002c8b002c8b002c8d002c8d002c8f002c8f002c91002c91002c93002c93002c95002c95002c97002c97002c99002c99002c9b002c9b002c9d002c9d002c9f002c9f002ca1002ca1002ca3002ca3002ca5002ca5002ca7002ca7002ca9002ca9002cab002cab002cad002cad002caf002caf002cb1002cb1002cb3002cb3002cb5002cb5002cb7002cb7002cb9002cb9002cbb002cbb002cbd002cbd002cbf002cbf002cc1002cc1002cc3002cc3002cc5002cc5002cc7002cc7002cc9002cc9002ccb002ccb002ccd002ccd002ccf002ccf002cd1002cd1002cd3002cd3002cd5002cd5002cd7002cd7002cd9002cd9002cdb002cdb002cdd002cdd002cdf002cdf002ce1002ce1002ce3002ce4002cec002cec002cee002cee002cf3002cf3002d00002d25002d27002d27002d2d002d2d00a64100a64100a64300a64300a64500a64500a64700a64700a64900a64900a64b00a64b00a64d00a64d00a64f00a64f00a65100a65100a65300a65300a65500a65500a65700a65700a65900a65900a65b00a65b00a65d00a65d00a65f00a65f00a66100a66100a66300a66300a66500a66500a66700a66700a66900a66900a66b00a66b00a66d00a66d00a68100a68100a68300a68300a68500a68500a68700a68700a68900a68900a68b00a68b00a68d00a68d00a68f00a68f00a69100a69100a69300a69300a69500a69500a69700a69700a69900a69900a69b00a69d00a72300a72300a72500a72500a72700a72700a72900a72900a72b00a72b00a72d00a72d00a72f00a73100a73300a73300a73500a73500a73700a73700a73900a73900a73b00a73b00a73d00a73d00a73f00a73f00a74100a74100a74300a74300a74500a74500a74700a74700a74900a74900a74b00a74b00a74d00a74d00a74f00a74f00a75100a75100a75300a75300a75500a75500a75700a75700a75900a75900a75b00a75b00a75d00a75d00a75f00a75f00a76100a76100a76300a76300a76500a76500a76700a76700a76900a76900a76b00a76b00a76d00a76d00a76f00a77800a77a00a77a00a77c00a77c00a77f00a77f00a78100a78100a78300a78300a78500a78500a78700a78700a78c00a78c00a78e00a78e00a79100a79100a79300a79500a79700a79700a79900a79900a79b00a79b00a79d00a79d00a79f00a79f00a7a100a7a100a7a300a7a300a7a500a7a500a7a700a7a700a7a900a7a900a7af00a7af00a7b500a7b500a7b700a7b700a7b900a7b900a7bb00a7bb00a7bd00a7bd00a7bf00a7bf00a7c100a7c100a7c300a7c300a7c800a7c800a7ca00a7ca00a7cd00a7cd00a7cf00a7cf00a7d100a7d100a7d300a7d300a7d500a7d500a7d700a7d700a7d900a7d900a7db00a7db00a7f100a7f400a7f600a7f600a7f800a7fa00ab3000ab5a00ab5c00ab6900ab7000abbf00fb0000fb0600fb1300fb1700ff4100ff5a01042801044f0104d80104fb0105970105a10105a30105b10105b30105b90105bb0105bc0107800107800107830107850107870107b00107b20107bf010cc0010cf2010d70010d850118c00118df016e60016e7f016ebb016ed301d41a01d43301d44e01d45401d45601d46701d48201d49b01d4b601d4b901d4bb01d4bb01d4bd01d4c301d4c501d4cf01d4ea01d50301d51e01d53701d55201d56b01d58601d59f01d5ba01d5d301d5ee01d60701d62201d63b01d65601d66f01d68a01d6a601d6c201d6da01d6dc01d6e101d6fc01d71401d71601d71b01d73601d74e01d75001d75501d77001d78801d78a01d78f01d7aa01d7c201d7c401d7c901d7cb01d7cb01df0001df0901df0b01df3f01df4101df4701df4901df4901df4b01df4c01df4e01df5001df5201df6701df6901df6901df6b01df6b01df6d01df6d01df6f01df7101df7301df7301df7501df7501df7701df7701df7901df7901df7b01df7b01df7d01df7d01df7f01df7f01df9001df9601dfcd01dfff01e03001e06d01e92201e943"
+}
+
+fn uppercase_table() -> String {
+    "00004100005a0000c00000d60000d80000de00010000010000010200010200010400010400010600010600010800010800010a00010a00010c00010c00010e00010e00011000011000011200011200011400011400011600011600011800011800011a00011a00011c00011c00011e00011e00012000012000012200012200012400012400012600012600012800012800012a00012a00012c00012c00012e00012e00013000013000013200013200013400013400013600013600013900013900013b00013b00013d00013d00013f00013f00014100014100014300014300014500014500014700014700014a00014a00014c00014c00014e00014e00015000015000015200015200015400015400015600015600015800015800015a00015a00015c00015c00015e00015e00016000016000016200016200016400016400016600016600016800016800016a00016a00016c00016c00016e00016e00017000017000017200017200017400017400017600017600017800017900017b00017b00017d00017d00018100018200018400018400018600018700018900018b00018e00019100019300019400019600019800019c00019d00019f0001a00001a20001a20001a40001a40001a60001a70001a90001a90001ac0001ac0001ae0001af0001b10001b30001b50001b50001b70001b80001bc0001bc0001c40001c40001c70001c70001ca0001ca0001cd0001cd0001cf0001cf0001d10001d10001d30001d30001d50001d50001d70001d70001d90001d90001db0001db0001de0001de0001e00001e00001e20001e20001e40001e40001e60001e60001e80001e80001ea0001ea0001ec0001ec0001ee0001ee0001f10001f10001f40001f40001f60001f80001fa0001fa0001fc0001fc0001fe0001fe00020000020000020200020200020400020400020600020600020800020800020a00020a00020c00020c00020e00020e00021000021000021200021200021400021400021600021600021800021800021a00021a00021c00021c00021e00021e00022000022000022200022200022400022400022600022600022800022800022a00022a00022c00022c00022e00022e00023000023000023200023200023a00023b00023d00023e00024100024100024300024600024800024800024a00024a00024c00024c00024e00024e00037000037000037200037200037600037600037f00037f00038600038600038800038a00038c00038c00038e00038f0003910003a10003a30003ab0003cf0003cf0003d20003d40003d80003d80003da0003da0003dc0003dc0003de0003de0003e00003e00003e20003e20003e40003e40003e60003e60003e80003e80003ea0003ea0003ec0003ec0003ee0003ee0003f40003f40003f70003f70003f90003fa0003fd00042f00046000046000046200046200046400046400046600046600046800046800046a00046a00046c00046c00046e00046e00047000047000047200047200047400047400047600047600047800047800047a00047a00047c00047c00047e00047e00048000048000048a00048a00048c00048c00048e00048e00049000049000049200049200049400049400049600049600049800049800049a00049a00049c00049c00049e00049e0004a00004a00004a20004a20004a40004a40004a60004a60004a80004a80004aa0004aa0004ac0004ac0004ae0004ae0004b00004b00004b20004b20004b40004b40004b60004b60004b80004b80004ba0004ba0004bc0004bc0004be0004be0004c00004c10004c30004c30004c50004c50004c70004c70004c90004c90004cb0004cb0004cd0004cd0004d00004d00004d20004d20004d40004d40004d60004d60004d80004d80004da0004da0004dc0004dc0004de0004de0004e00004e00004e20004e20004e40004e40004e60004e60004e80004e80004ea0004ea0004ec0004ec0004ee0004ee0004f00004f00004f20004f20004f40004f40004f60004f60004f80004f80004fa0004fa0004fc0004fc0004fe0004fe00050000050000050200050200050400050400050600050600050800050800050a00050a00050c00050c00050e00050e00051000051000051200051200051400051400051600051600051800051800051a00051a00051c00051c00051e00051e00052000052000052200052200052400052400052600052600052800052800052a00052a00052c00052c00052e00052e0005310005560010a00010c50010c70010c70010cd0010cd0013a00013f5001c89001c89001c90001cba001cbd001cbf001e00001e00001e02001e02001e04001e04001e06001e06001e08001e08001e0a001e0a001e0c001e0c001e0e001e0e001e10001e10001e12001e12001e14001e14001e16001e16001e18001e18001e1a001e1a001e1c001e1c001e1e001e1e001e20001e20001e22001e22001e24001e24001e26001e26001e28001e28001e2a001e2a001e2c001e2c001e2e001e2e001e30001e30001e32001e32001e34001e34001e36001e36001e38001e38001e3a001e3a001e3c001e3c001e3e001e3e001e40001e40001e42001e42001e44001e44001e46001e46001e48001e48001e4a001e4a001e4c001e4c001e4e001e4e001e50001e50001e52001e52001e54001e54001e56001e56001e58001e58001e5a001e5a001e5c001e5c001e5e001e5e001e60001e60001e62001e62001e64001e64001e66001e66001e68001e68001e6a001e6a001e6c001e6c001e6e001e6e001e70001e70001e72001e72001e74001e74001e76001e76001e78001e78001e7a001e7a001e7c001e7c001e7e001e7e001e80001e80001e82001e82001e84001e84001e86001e86001e88001e88001e8a001e8a001e8c001e8c001e8e001e8e001e90001e90001e92001e92001e94001e94001e9e001e9e001ea0001ea0001ea2001ea2001ea4001ea4001ea6001ea6001ea8001ea8001eaa001eaa001eac001eac001eae001eae001eb0001eb0001eb2001eb2001eb4001eb4001eb6001eb6001eb8001eb8001eba001eba001ebc001ebc001ebe001ebe001ec0001ec0001ec2001ec2001ec4001ec4001ec6001ec6001ec8001ec8001eca001eca001ecc001ecc001ece001ece001ed0001ed0001ed2001ed2001ed4001ed4001ed6001ed6001ed8001ed8001eda001eda001edc001edc001ede001ede001ee0001ee0001ee2001ee2001ee4001ee4001ee6001ee6001ee8001ee8001eea001eea001eec001eec001eee001eee001ef0001ef0001ef2001ef2001ef4001ef4001ef6001ef6001ef8001ef8001efa001efa001efc001efc001efe001efe001f08001f0f001f18001f1d001f28001f2f001f38001f3f001f48001f4d001f59001f59001f5b001f5b001f5d001f5d001f5f001f5f001f68001f6f001fb8001fbb001fc8001fcb001fd8001fdb001fe8001fec001ff8001ffb00210200210200210700210700210b00210d00211000211200211500211500211900211d00212400212400212600212600212800212800212a00212d00213000213300213e00213f00214500214500216000216f0021830021830024b60024cf002c00002c2f002c60002c60002c62002c64002c67002c67002c69002c69002c6b002c6b002c6d002c70002c72002c72002c75002c75002c7e002c80002c82002c82002c84002c84002c86002c86002c88002c88002c8a002c8a002c8c002c8c002c8e002c8e002c90002c90002c92002c92002c94002c94002c96002c96002c98002c98002c9a002c9a002c9c002c9c002c9e002c9e002ca0002ca0002ca2002ca2002ca4002ca4002ca6002ca6002ca8002ca8002caa002caa002cac002cac002cae002cae002cb0002cb0002cb2002cb2002cb4002cb4002cb6002cb6002cb8002cb8002cba002cba002cbc002cbc002cbe002cbe002cc0002cc0002cc2002cc2002cc4002cc4002cc6002cc6002cc8002cc8002cca002cca002ccc002ccc002cce002cce002cd0002cd0002cd2002cd2002cd4002cd4002cd6002cd6002cd8002cd8002cda002cda002cdc002cdc002cde002cde002ce0002ce0002ce2002ce2002ceb002ceb002ced002ced002cf2002cf200a64000a64000a64200a64200a64400a64400a64600a64600a64800a64800a64a00a64a00a64c00a64c00a64e00a64e00a65000a65000a65200a65200a65400a65400a65600a65600a65800a65800a65a00a65a00a65c00a65c00a65e00a65e00a66000a66000a66200a66200a66400a66400a66600a66600a66800a66800a66a00a66a00a66c00a66c00a68000a68000a68200a68200a68400a68400a68600a68600a68800a68800a68a00a68a00a68c00a68c00a68e00a68e00a69000a69000a69200a69200a69400a69400a69600a69600a69800a69800a69a00a69a00a72200a72200a72400a72400a72600a72600a72800a72800a72a00a72a00a72c00a72c00a72e00a72e00a73200a73200a73400a73400a73600a73600a73800a73800a73a00a73a00a73c00a73c00a73e00a73e00a74000a74000a74200a74200a74400a74400a74600a74600a74800a74800a74a00a74a00a74c00a74c00a74e00a74e00a75000a75000a75200a75200a75400a75400a75600a75600a75800a75800a75a00a75a00a75c00a75c00a75e00a75e00a76000a76000a76200a76200a76400a76400a76600a76600a76800a76800a76a00a76a00a76c00a76c00a76e00a76e00a77900a77900a77b00a77b00a77d00a77e00a78000a78000a78200a78200a78400a78400a78600a78600a78b00a78b00a78d00a78d00a79000a79000a79200a79200a79600a79600a79800a79800a79a00a79a00a79c00a79c00a79e00a79e00a7a000a7a000a7a200a7a200a7a400a7a400a7a600a7a600a7a800a7a800a7aa00a7ae00a7b000a7b400a7b600a7b600a7b800a7b800a7ba00a7ba00a7bc00a7bc00a7be00a7be00a7c000a7c000a7c200a7c200a7c400a7c700a7c900a7c900a7cb00a7cc00a7ce00a7ce00a7d000a7d000a7d200a7d200a7d400a7d400a7d600a7d600a7d800a7d800a7da00a7da00a7dc00a7dd00a7e200a7e200a7f500a7f500ab6c00ab6d00ff2100ff3a0104000104270104b00104d301057001057a01057c01058a01058c010592010594010595010c80010cb2010d50010d650118a00118bf016e40016e5f016ea0016eb801d40001d41901d43401d44d01d46801d48101d49c01d49c01d49e01d49f01d4a201d4a201d4a501d4a601d4a901d4ac01d4ae01d4b501d4d001d4e901d50401d50501d50701d50a01d50d01d51401d51601d51c01d53801d53901d53b01d53e01d54001d54401d54601d54601d54a01d55001d56c01d58501d5a001d5b901d5d401d5ed01d60801d62101d63c01d65501d67001d68901d6a801d6c001d6e201d6fa01d71c01d73401d75601d76e01d79001d7a801d7ca01d7ca01df4001df4001df4801df4801df4a01df4a01df4d01df4d01df5101df5101df6801df6801df6a01df6a01df6c01df6c01df6e01df6e01df7201df7201df7401df7401df7601df7601df7801df7801df7a01df7a01df7c01df7c01df7e01df7e01e90001e92101f13001f14901f15001f16901f17001f189"
+}
+
+fn white_space_table() -> String {
+    "00000900000d0000200000200000850000850000a00000a000168000168000200000200a00202800202900202f00202f00205f00205f003000003000"
+}
+
+fn control_table() -> String {
+    "00000000001f00007f00009f"
+}

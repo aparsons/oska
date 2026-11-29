@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// A program with no contracts: the report lists none and counts zero.
+
+fn double(n: Int) -> Int { n * 2 }
+
+fn main() {
+    let _ = double(2)
+}

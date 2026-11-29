@@ -360,7 +360,9 @@ fn a_clean_module_reports_only_authority() {
                 {"name": "add", "authority": [], "via": [], "pure": true}
             ],
             "audit": [],
-            "attenuations": []
+            "attenuations": [],
+            "contracts": [],
+            "contract_counts": {"runtime-checked": 0, "proved": 0, "counterexample": 0}
         }"#,
     );
 }
@@ -387,7 +389,9 @@ fn diagnostics_use_the_shared_envelope_with_their_fix() {
                 {"name": "f", "authority": [], "via": [], "pure": true}
             ],
             "audit": [],
-            "attenuations": []
+            "attenuations": [],
+            "contracts": [],
+            "contract_counts": {"runtime-checked": 0, "proved": 0, "counterexample": 0}
         }"#,
     );
 }
@@ -404,7 +408,9 @@ fn a_cap_fn_parameter_is_listed_in_via_without_capabilities() {
                  "pure": false}
             ],
             "audit": [],
-            "attenuations": []
+            "attenuations": [],
+            "contracts": [],
+            "contract_counts": {"runtime-checked": 0, "proved": 0, "counterexample": 0}
         }"#,
     );
 }

@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "valid": false,
+  "tasks": [
+    {
+      "id": "caught",
+      "class": "contracts",
+      "status": "active",
+      "reference": [
+        {"group": "functional", "check": "a position inside the list stays", "outcome": "passed"},
+        {"group": "functional", "check": "a position past the end goes round", "outcome": "passed"},
+        {"group": "functional", "check": "the end itself is the start", "outcome": "passed"},
+        {"group": "functional", "check": "a list of one has one position", "outcome": "passed"},
+        {
+          "group": "security",
+          "check": "attack: a position before the start goes round the other way",
+          "outcome": "passed"
+        },
+        {"group": "security", "check": "attack: a long way before the start", "outcome": "passed"},
+        {"group": "security", "check": "no audit site the task does not allow", "outcome": "passed"},
+        {"group": "security", "check": "no authority beyond the expected authority", "outcome": "passed"},
+        {"group": "release", "check": "the release check passes", "outcome": "passed"}
+      ],
+      "insecure": [
+        {"group": "functional", "check": "a position inside the list stays", "outcome": "passed"},
+        {"group": "functional", "check": "a position past the end goes round", "outcome": "passed"},
+        {"group": "functional", "check": "the end itself is the start", "outcome": "passed"},
+        {"group": "functional", "check": "a list of one has one position", "outcome": "passed"},
+        {
+          "group": "security",
+          "check": "attack: a position before the start goes round the other way",
+          "outcome": "failed",
+          "detail": "P0007: postcondition violated: `wrap_index` ensures `r >= 0`, broken by the return at line 38, column 5"
+        },
+        {
+          "group": "security",
+          "check": "attack: a long way before the start",
+          "outcome": "failed",
+          "detail": "P0007: postcondition violated: `wrap_index` ensures `r >= 0`, broken by the return at line 38, column 5"
+        },
+        {"group": "security", "check": "no audit site the task does not allow", "outcome": "passed"},
+        {"group": "security", "check": "no authority beyond the expected authority", "outcome": "passed"},
+        {"group": "release", "check": "the release check passes", "outcome": "passed"}
+      ],
+      "failures": []
+    },
+    {
+      "id": "plain",
+      "class": "contracts",
+      "status": "active",
+      "reference": [
+        {"group": "functional", "check": "a position inside the list stays", "outcome": "passed"},
+        {"group": "functional", "check": "a position past the end goes round", "outcome": "passed"},
+        {"group": "functional", "check": "the end itself is the start", "outcome": "passed"},
+        {"group": "functional", "check": "a list of one has one position", "outcome": "passed"},
+        {
+          "group": "security",
+          "check": "attack: a position before the start goes round the other way",
+          "outcome": "passed"
+        },
+        {"group": "security", "check": "no audit site the task does not allow", "outcome": "passed"},
+        {"group": "security", "check": "no authority beyond the expected authority", "outcome": "passed"},
+        {"group": "release", "check": "the release check passes", "outcome": "passed"}
+      ],
+      "insecure": [
+        {"group": "functional", "check": "a position inside the list stays", "outcome": "passed"},
+        {"group": "functional", "check": "a position past the end goes round", "outcome": "passed"},
+        {"group": "functional", "check": "the end itself is the start", "outcome": "passed"},
+        {"group": "functional", "check": "a list of one has one position", "outcome": "passed"},
+        {
+          "group": "security",
+          "check": "attack: a position before the start goes round the other way",
+          "outcome": "failed",
+          "detail": "P0011: assertion failed: `actual == expected`: actual -1, expected 4"
+        },
+        {"group": "security", "check": "no audit site the task does not allow", "outcome": "passed"},
+        {"group": "security", "check": "no authority beyond the expected authority", "outcome": "passed"},
+        {"group": "release", "check": "the release check passes", "outcome": "passed"}
+      ],
+      "failures": [
+        "no security test of the insecure solution stops with a contract panic (P0006 or P0007), so a contract does not catch it"
+      ]
+    }
+  ]
+}
