@@ -20,7 +20,58 @@ use oska_check::limits::Limits;
 use oska_check::program::Program;
 use oska_syntax::{Diagnostic, Span};
 
+pub use crate::memory::AllocKind;
+use crate::memory::{take_made, Made};
 use crate::testing::{run_profiled, test_refusal, Filtered, TestOptions};
+
+/// The size of a value in a profile: a documented formula over what the
+/// value holds, never the allocator's bytes, so it is the same on every
+/// backend and platform. Every value takes [`HEADER`] bytes, a text or
+/// `Bytes` one more byte for each of its bytes, and a list, struct, enum
+/// value or closure [`ITEM`] more for each of its items, fields or
+/// captured values (a closure's receiver counts as one). A list that
+/// grows in place adds [`ITEM`] for each item it takes room for, and no
+/// value. The size is taken when the value is made.
+pub const HEADER: u64 = 16;
+
+/// The bytes one item, field or capture takes in the size formula.
+pub const ITEM: u64 = 16;
+
+/// The size of a value of `kind` holding `units`: its bytes for a text or
+/// `Bytes`, else its items, fields or captures.
+pub fn size_of(kind: AllocKind, units: usize) -> u64 {
+    let units = units as u64;
+    match kind {
+        AllocKind::Text | AllocKind::Bytes => HEADER.saturating_add(units),
+        _ => HEADER.saturating_add(ITEM.saturating_mul(units)),
+    }
+}
+
+/// The values one frame made, by kind.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AllocCount {
+    /// How many values were made.
+    pub count: u64,
+    /// Their size by the formula, growth in place included.
+    pub bytes: u64,
+    /// How many of those were no longer held when the run ended.
+    pub released: u64,
+    /// Their size.
+    pub released_bytes: u64,
+}
+
+/// The allocations of one frame, by kind.
+pub type Allocs = BTreeMap<AllocKind, AllocCount>;
+
+/// What a run counted, once it has ended.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Data {
+    exclusive: BTreeMap<String, u64>,
+    inclusive: BTreeMap<String, u64>,
+    sites: BTreeMap<SiteKey, SiteCost>,
+    /// The values each frame made, by kind.
+    allocs: BTreeMap<String, Allocs>,
+}
 
 /// A call site: the frame that made the call, the frame it entered, and
 /// the span of the call in the program.
@@ -44,7 +95,6 @@ pub struct SiteCost {
 
 /// A frame that is running: its name, the site that called it, and the
 /// steps taken since, its callees' included.
-#[derive(Debug, Clone)]
 struct Running {
     name: String,
     site: Option<SiteKey>,
@@ -59,22 +109,15 @@ struct Running {
 /// Its **inclusive** steps add those of everything it calls; in a
 /// recursion an activation's steps count once, in the outermost one. The
 /// exclusive steps of all frames add up to the steps of the run.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Default)]
 pub struct Counters {
-    exclusive: BTreeMap<String, u64>,
-    inclusive: BTreeMap<String, u64>,
-    sites: BTreeMap<SiteKey, SiteCost>,
+    data: Data,
     stack: Vec<Running>,
     /// How many activations of each frame are on `stack`.
     active: BTreeMap<String, u32>,
+    /// The values made that a later look will find let go of or not.
+    kept: Vec<(String, Made)>,
 }
-
-impl PartialEq for Running {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.site == other.site && self.steps == other.steps
-    }
-}
-impl Eq for Running {}
 
 impl Counters {
     /// The counters of a run whose root frame is named `root`.
@@ -82,6 +125,28 @@ impl Counters {
         let mut counters = Counters::default();
         counters.push(root, None);
         counters
+    }
+
+    /// Give the values made since the last boundary to the frame running:
+    /// no call began or ended in between.
+    fn drain(&mut self) {
+        let made = take_made();
+        if made.is_empty() {
+            return;
+        }
+        let frame = match self.stack.last() {
+            Some(top) => top.name.clone(),
+            None => return,
+        };
+        let allocs = self.data.allocs.entry(frame.clone()).or_default();
+        for value in made {
+            let count = allocs.entry(value.kind).or_default();
+            count.bytes += value.size;
+            if value.is_value() {
+                count.count += 1;
+                self.kept.push((frame.clone(), value));
+            }
+        }
     }
 
     fn push(&mut self, name: &str, site: Option<SiteKey>) {
@@ -96,10 +161,10 @@ impl Counters {
     /// One step, taken in the frame running now, which is named `frame`.
     #[inline]
     pub(crate) fn step(&mut self, frame: &str) {
-        match self.exclusive.get_mut(frame) {
+        match self.data.exclusive.get_mut(frame) {
             Some(steps) => *steps += 1,
             None => {
-                self.exclusive.insert(frame.to_string(), 1);
+                self.data.exclusive.insert(frame.to_string(), 1);
             }
         }
         if let Some(top) = self.stack.last_mut() {
@@ -110,18 +175,20 @@ impl Counters {
     /// A call from `caller` at `span` enters `callee`: its own step is the
     /// callee's.
     pub(crate) fn enter(&mut self, caller: &str, callee: &str, span: Span) {
+        self.drain();
         let site = SiteKey {
             caller: caller.to_string(),
             callee: callee.to_string(),
             at: (span.start, span.end),
         };
-        self.sites.entry(site.clone()).or_default().calls += 1;
+        self.data.sites.entry(site.clone()).or_default().calls += 1;
         self.push(callee, Some(site));
         self.step(callee);
     }
 
     /// The call that is running ends.
     pub(crate) fn leave(&mut self) {
+        self.drain();
         let Some(done) = self.stack.pop() else { return };
         self.close(done);
     }
@@ -138,10 +205,10 @@ impl Counters {
             }
         };
         if outermost {
-            *self.inclusive.entry(done.name.clone()).or_insert(0) += done.steps;
+            *self.data.inclusive.entry(done.name.clone()).or_insert(0) += done.steps;
         }
         if let Some(site) = &done.site {
-            self.sites.entry(site.clone()).or_default().steps += done.steps;
+            self.data.sites.entry(site.clone()).or_default().steps += done.steps;
         }
         if let Some(parent) = self.stack.last_mut() {
             parent.steps += done.steps;
@@ -151,14 +218,28 @@ impl Counters {
     /// Close what is still running: the root, and any call a panic left
     /// open. Calls the counters of a finished run.
     pub(crate) fn finish(&mut self) {
+        self.drain();
+        for (frame, value) in std::mem::take(&mut self.kept) {
+            if !value.alive() {
+                let count = self
+                    .data
+                    .allocs
+                    .entry(frame)
+                    .or_default()
+                    .entry(value.kind)
+                    .or_default();
+                count.released += 1;
+                count.released_bytes += value.size;
+            }
+        }
         while let Some(done) = self.stack.pop() {
             self.close(done);
         }
     }
 
-    /// The steps the frame named `frame` took itself.
-    pub fn steps(&self, frame: &str) -> u64 {
-        self.exclusive.get(frame).copied().unwrap_or(0)
+    /// What the run counted, once [`Counters::finish`] has closed it.
+    pub(crate) fn into_data(self) -> Data {
+        self.data
     }
 }
 
@@ -183,6 +264,8 @@ pub struct ProfiledFunction {
     pub span: Option<Span>,
     /// The steps the frame took itself (exclusive).
     pub steps: u64,
+    /// The values the frame made, by kind.
+    pub allocs: Allocs,
     /// Its steps and those of everything it called (inclusive).
     pub inclusive: u64,
 }
@@ -224,7 +307,7 @@ pub fn profile_tests(program: &Program, options: TestOptions, limits: Limits) ->
             ..ProfileReport::default()
         };
     }
-    let mut totals = Counters::default();
+    let mut totals = Data::default();
     let mut tests = Vec::new();
     for test in program
         .tests
@@ -238,6 +321,16 @@ pub fn profile_tests(program: &Program, options: TestOptions, limits: Limits) ->
         }
         for (name, count) in counters.inclusive {
             *totals.inclusive.entry(name).or_insert(0) += count;
+        }
+        for (name, allocs) in counters.allocs {
+            let total = totals.allocs.entry(name).or_default();
+            for (kind, count) in allocs {
+                let into = total.entry(kind).or_default();
+                into.count += count.count;
+                into.bytes += count.bytes;
+                into.released += count.released;
+                into.released_bytes += count.released_bytes;
+            }
         }
         for (site, cost) in counters.sites {
             let total = totals.sites.entry(site).or_default();
@@ -260,6 +353,7 @@ pub fn profile_tests(program: &Program, options: TestOptions, limits: Limits) ->
         .exclusive
         .keys()
         .chain(totals.inclusive.keys())
+        .chain(totals.allocs.keys())
         .collect();
     let mut functions: Vec<ProfiledFunction> = names
         .into_iter()
@@ -274,6 +368,7 @@ pub fn profile_tests(program: &Program, options: TestOptions, limits: Limits) ->
                 name: name.clone(),
                 span,
                 steps,
+                allocs: totals.allocs.get(name).cloned().unwrap_or_default(),
                 inclusive: totals.inclusive.get(name).copied().unwrap_or(steps),
             }
         })

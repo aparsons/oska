@@ -75,7 +75,8 @@ pub(crate) fn finish_refused(
 /// The JSON report: `version`, `measure`, the `tests` by name, and the
 /// `functions`, the most steps first, each with its `module` (a
 /// package's), position, exclusive `steps` and `inclusive` steps, and the
-/// `call_sites`. Positions are 1-based; a frame with none (a closure) has
+/// `call_sites`; each function's `allocations` are its values made, by kind,
+/// with their size by the formula in `size_formula`. Positions are 1-based; a frame with none (a closure) has
 /// `null`.
 pub(crate) fn to_json(report: &ProfileReport, places: &Places) -> String {
     let tests: Vec<String> = report
@@ -99,11 +100,26 @@ pub(crate) fn to_json(report: &ProfileReport, places: &Places) -> String {
                 Some(module) => format!("\"{}\"", json_escape(&module)),
                 None => "null".into(),
             };
+            let allocations: Vec<String> = f
+                .allocs
+                .iter()
+                .map(|(kind, c)| {
+                    format!(
+                        "\"{}\":{{\"count\":{},\"bytes\":{},\"released\":{},\"released_bytes\":{}}}",
+                        kind_name(*kind),
+                        c.count,
+                        c.bytes,
+                        c.released,
+                        c.released_bytes
+                    )
+                })
+                .collect();
             format!(
-                "{{\"name\":\"{}\",\"module\":{module},{place},\"steps\":{},\"inclusive\":{}}}",
+                "{{\"name\":\"{}\",\"module\":{module},{place},\"steps\":{},\"inclusive\":{},\"allocations\":{{{}}}}}",
                 json_escape(&f.name),
                 f.steps,
-                f.inclusive
+                f.inclusive,
+                allocations.join(",")
             )
         })
         .collect();
@@ -122,7 +138,9 @@ pub(crate) fn to_json(report: &ProfileReport, places: &Places) -> String {
         })
         .collect();
     format!(
-        "{{\"version\":{SCHEMA_VERSION},\"measure\":\"steps\",\"tests\":[{}],\"functions\":[{}],\"call_sites\":[{}]}}",
+        "{{\"version\":{SCHEMA_VERSION},\"measure\":\"steps\",\"size_formula\":{{\"header\":{},\"item\":{}}},\"tests\":[{}],\"functions\":[{}],\"call_sites\":[{}]}}",
+        oska_run::profile::HEADER,
+        oska_run::profile::ITEM,
         tests.join(","),
         functions.join(","),
         sites.join(",")
@@ -143,5 +161,18 @@ fn place(places: &Places, span: Option<oska_syntax::Span>) -> String {
             l.column
         ),
         None => "\"file\":null,\"line\":null,\"column\":null".into(),
+    }
+}
+
+/// The name of an allocation kind in the report.
+fn kind_name(kind: oska_run::profile::AllocKind) -> &'static str {
+    use oska_run::profile::AllocKind;
+    match kind {
+        AllocKind::Text => "text",
+        AllocKind::List => "list",
+        AllocKind::Bytes => "bytes",
+        AllocKind::Struct => "struct",
+        AllocKind::Enum => "enum",
+        AllocKind::Closure => "closure",
     }
 }

@@ -297,10 +297,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     }
 
     /// The step counts [`Interpreter::with_profile`] asked for.
-    pub(crate) fn take_profile(&mut self) -> Option<crate::profile::Counters> {
+    pub(crate) fn take_profile(&mut self) -> Option<crate::profile::Data> {
         self.profile.take().map(|mut counters| {
             counters.finish();
-            *counters
+            counters.into_data()
         })
     }
 

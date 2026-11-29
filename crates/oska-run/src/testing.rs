@@ -825,8 +825,11 @@ pub(crate) fn run_profiled(
     program: &Program,
     test: &Test,
     limits: oska_check::limits::Limits,
-) -> (Result<(), Panic>, crate::profile::Counters) {
+) -> (Result<(), Panic>, crate::profile::Data) {
     on_interpreter_stack(|| {
+        // The values the test makes are counted, with the meter that
+        // `--max-memory` uses, under its limit if there is one.
+        let _profiling = crate::memory::Profiling::start(limits.max_memory);
         let mut outer = FakeHost::new();
         let mut host = TestHost::new(Some(FakeHost::new()), &mut outer, test);
         let mut interpreter = Interpreter::new(program, &mut host)
