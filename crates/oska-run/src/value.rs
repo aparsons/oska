@@ -4,12 +4,12 @@
 //! Values have value semantics with reference counting (ADR 0001):
 //!
 //! - Scalars (`Unit`, `Bool`, `Int`, ranges, capabilities) are copied.
-//! - Text and compound values sit behind an [`Rc`], so copying one, into
+//! - Text and compound values sit behind an [`Arc`], so copying one, into
 //!   a binding, an argument, or a field, is a reference-count increment.
 //! - Writing goes through a slot that owns its value. Assigning a slot
 //!   replaces its value; the old one stays alive wherever else it was
 //!   copied. Writing inside a compound value goes through
-//!   [`Rc::make_mut`], which writes in place when the slot holds the only
+//!   [`Arc::make_mut`], which writes in place when the slot holds the only
 //!   reference and copies the value first when it is shared, so changing
 //!   a copy never changes the original.
 //!
@@ -19,7 +19,6 @@
 
 use crate::host::RootHandle;
 use crate::memory;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use oska_check::builtins;
@@ -40,32 +39,32 @@ pub enum Value {
     /// `float::binary`, which follows IEEE 754 (`-0.0 == 0.0`, a NaN
     /// equals nothing), not through this type's `==`.
     Float(u64),
-    Str(Rc<str>),
+    Str(Arc<str>),
     /// A closure, with what it captured.
-    Closure(Rc<ClosureValue>),
+    Closure(Arc<ClosureValue>),
     /// A named function used as a value: calling it calls `callee`.
-    Function(Rc<Callee>),
+    Function(Arc<Callee>),
     /// A `List`'s items.
-    List(Rc<Vec<Value>>),
-    /// A `Bytes`' bytes, changed through [`Rc::make_mut`] as a list is.
-    Bytes(Rc<Vec<u8>>),
+    List(Arc<Vec<Value>>),
+    /// A `Bytes`' bytes, changed through [`Arc::make_mut`] as a list is.
+    Bytes(Arc<Vec<u8>>),
     /// An instance of a struct, by type name, with its fields in
     /// declaration order.
     Struct {
-        ty: Rc<str>,
-        fields: Rc<Vec<Value>>,
+        ty: Arc<str>,
+        fields: Arc<Vec<Value>>,
     },
     /// A variant of an enum, with its fields in declaration order.
     Variant {
-        ty: Rc<str>,
-        variant: Rc<str>,
-        fields: Rc<Vec<Value>>,
+        ty: Arc<str>,
+        variant: Arc<str>,
+        fields: Arc<Vec<Value>>,
     },
     /// A built-in capability, carrying its attenuation state.
     Capability(Capability),
     /// The program's command-line arguments, the program path first: a
     /// program input `main` receives, not a capability.
-    Args(Rc<[Rc<str>]>),
+    Args(Arc<[Arc<str>]>),
     /// The handle a `scope` block binds: the index of its scope in the
     /// interpreter (`tasks.rs`). It is only a name for the scope, so it
     /// stays a valid value after the block ends, but no longer a valid
@@ -86,7 +85,7 @@ pub struct ClosureValue {
     pub receiver: Option<Value>,
     /// The name of its frame in a panic's call stack: `<closure in f>`
     /// for one written in `f` (`oska_syntax::Frame::closure_in`).
-    pub frame: Rc<str>,
+    pub frame: Arc<str>,
 }
 
 /// A built-in capability. Its type in the program (`Fs`, `FsRead`, ...)
@@ -140,7 +139,7 @@ pub enum NetCap {
 /// address is an `IoError` there and never a panic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostCap {
-    pub host: Rc<str>,
+    pub host: Arc<str>,
     pub port: i128,
     /// The open connection, when this is the host a `Connection` holds.
     pub stream: Option<StreamHandle>,
@@ -149,11 +148,11 @@ pub struct HostCap {
 /// An open connection, shared by the copies of its `Connection`; the
 /// last one dropped closes it.
 #[derive(Debug, Clone)]
-pub struct StreamHandle(pub Rc<oska_sys::NetStream>);
+pub struct StreamHandle(pub Arc<oska_sys::NetStream>);
 
 impl PartialEq for StreamHandle {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -161,12 +160,12 @@ impl Eq for StreamHandle {}
 
 /// A loopback listener, or why it could not be made.
 #[derive(Debug, Clone)]
-pub struct LoopbackCap(pub Result<Rc<oska_sys::NetListener>, Rc<str>>);
+pub struct LoopbackCap(pub Result<Arc<oska_sys::NetListener>, Arc<str>>);
 
 impl PartialEq for LoopbackCap {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Ok(a), Ok(b)) => Rc::ptr_eq(a, b),
+            (Ok(a), Ok(b)) => Arc::ptr_eq(a, b),
             (Err(a), Err(b)) => a == b,
             _ => false,
         }
@@ -198,7 +197,7 @@ pub enum Root {
     /// Nowhere: the result of restricting to a root that could not be
     /// opened, because it is missing, a symlink, or outside the current
     /// root. Every operation fails with this reason, which names the root.
-    Nowhere(Rc<str>),
+    Nowhere(Arc<str>),
 }
 
 /// Which operations a filesystem capability may perform.
@@ -358,14 +357,14 @@ impl Value {
     }
 
     pub fn str(text: &str) -> Value {
-        Value::Str(Rc::from(text))
+        Value::Str(Arc::from(text))
     }
 
     pub fn variant(ty: &str, variant: &str, fields: Vec<Value>) -> Value {
         Value::Variant {
             ty: memory::shared_name(ty),
             variant: memory::shared_name(variant),
-            fields: Rc::new(fields),
+            fields: Arc::new(fields),
         }
     }
 
@@ -374,7 +373,7 @@ impl Value {
     pub fn range(start: Value, end: Value) -> Value {
         Value::Struct {
             ty: memory::shared_name(builtins::RANGE),
-            fields: Rc::new(vec![start, end]),
+            fields: Arc::new(vec![start, end]),
         }
     }
 
@@ -384,7 +383,7 @@ impl Value {
             Some(variant) => Value::variant(&ctor.ty, variant, fields),
             None => Value::Struct {
                 ty: memory::shared_name(&ctor.ty),
-                fields: Rc::new(fields),
+                fields: Arc::new(fields),
             },
         }
     }
@@ -456,7 +455,7 @@ impl Value {
     }
 
     /// The items of the `List` the checker guarantees this is.
-    pub fn as_list(&self) -> &Rc<Vec<Value>> {
+    pub fn as_list(&self) -> &Arc<Vec<Value>> {
         match self {
             Value::List(items) => items,
             other => unreachable!("the checker guarantees a list, found {other:?}"),
@@ -464,7 +463,7 @@ impl Value {
     }
 
     /// The bytes of the `Bytes` the checker guarantees this is.
-    pub fn as_bytes(&self) -> &Rc<Vec<u8>> {
+    pub fn as_bytes(&self) -> &Arc<Vec<u8>> {
         match self {
             Value::Bytes(bytes) => bytes,
             other => unreachable!("the checker guarantees bytes, found {other:?}"),
@@ -482,7 +481,6 @@ impl Value {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
     use std::sync::Arc;
 
     use oska_check::builtins;
@@ -498,19 +496,20 @@ mod tests {
             captures: Vec::new(),
             captures_self: false,
             height: 0,
+            bearing: false,
             body: Expr {
                 kind: ExprKind::Unit,
                 ty: oska_check::program::Type::Unit,
                 span: Span { start: 0, end: 0 },
             },
         });
-        let closure = Value::Closure(Rc::new(ClosureValue {
+        let closure = Value::Closure(Arc::new(ClosureValue {
             code,
             captured: Vec::new(),
             receiver: None,
-            frame: Rc::from("<closure in main>"),
+            frame: Arc::from("<closure in main>"),
         }));
-        let function = Value::Function(Rc::new(Callee::Function("f".to_string())));
+        let function = Value::Function(Arc::new(Callee::Function("f".to_string())));
         assert_eq!(closure.type_tag(), "closure");
         assert_eq!(function.type_tag(), "fn");
     }
@@ -524,20 +523,20 @@ mod tests {
             );
             let capability = match *kind {
                 Kind::Dir(access) => Capability::Dir(FsCap {
-                    root: Root::Nowhere(Rc::from("no root")),
+                    root: Root::Nowhere(Arc::from("no root")),
                     access,
                 }),
                 Kind::File(access) => Capability::File(FsCap {
-                    root: Root::Nowhere(Rc::from("no root")),
+                    root: Root::Nowhere(Arc::from("no root")),
                     access,
                 }),
                 Kind::Host => Capability::Host(super::HostCap {
-                    host: Rc::from("example.com"),
+                    host: Arc::from("example.com"),
                     port: 443,
                     stream: None,
                 }),
                 Kind::Loopback => {
-                    Capability::Loopback(super::LoopbackCap(Err(Rc::from("no listener"))))
+                    Capability::Loopback(super::LoopbackCap(Err(Arc::from("no listener"))))
                 }
                 _ => Capability::granted(name).expect("granted"),
             };
@@ -564,3 +563,15 @@ mod tests {
         }
     }
 }
+
+/// Values move between worker threads (ADR 0046), so a value that is not
+/// `Send` and `Sync` fails to build here.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Value>();
+};
+
+const _: () = {
+    const fn sync<T: Sync>() {}
+    sync::<oska_check::program::Program>();
+};

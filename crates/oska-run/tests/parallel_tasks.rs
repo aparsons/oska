@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Pure tasks run in parallel (ADR 0046, #967): a task that captures no
+//! capability may run on a worker thread, and every program gives the
+//! result that running its tasks in spawn order gives.
+
+mod common;
+
+use common::{assert_panics, assert_runs};
+
+/// A program of `items` and a `main` that runs `body` with `io: Stdout`.
+fn program(items: &str, body: &str) -> String {
+    format!("{items}\nfn main(io: Stdout) -> Result<(), IoError> {{\n{body}\n}}\n")
+}
+
+const SUM_TO: &str = "fn sum_to(n: Int) -> Int {
+    var total = 0
+    var i = 0
+    while i < n {
+        total = total + i
+        i = i + 1
+    }
+    total
+}
+";
+
+#[test]
+fn pure_tasks_give_the_sequential_result() {
+    assert_runs(
+        &program(
+            SUM_TO,
+            "    let total = scope |s| {
+        let a = s.spawn(|| sum_to(100000))
+        let b = s.spawn(|| sum_to(200000))
+        let c = s.spawn(|| sum_to(300000))
+        let d = s.spawn(|| sum_to(400000))
+        d.join() + c.join() + b.join() + a.join()
+    }
+    io.println(\"{total}\")",
+        ),
+        &[],
+        // The sum of n * (n - 1) / 2 for the four n.
+        "149999500000\n",
+    );
+}
+
+#[test]
+fn many_pure_tasks_finish_with_few_workers() {
+    // 300 tasks, each joining the one before it, on any number of workers.
+    assert_runs(
+        &program(
+            SUM_TO,
+            "    let total = scope |s| {
+        var handles: List<Task<Int>> = []
+        var i = 0
+        while i < 300 {
+            let n = i
+            handles.push(s.spawn(|| sum_to(n)))
+            i = i + 1
+        }
+        var sum = 0
+        for h in handles {
+            sum = sum + h.join()
+        }
+        sum
+    }
+    io.println(\"{total}\")",
+        ),
+        &[],
+        "4455100\n",
+    );
+}
+
+#[test]
+fn tasks_share_a_list_and_each_changes_its_own_copy() {
+    // Every task writes to a `var` copy of one shared list. A write while
+    // the list is shared copies it first, so no task sees another's push.
+    assert_runs(
+        &program(
+            "",
+            "    let shared = [1, 2, 3]
+    let total = scope |s| {
+        var handles: List<Task<Int>> = []
+        var i = 0
+        while i < 64 {
+            let n = i
+            handles.push(s.spawn(|| {
+                var mine = shared
+                mine.push(n)
+                mine.len() * 1000 + mine.at(3)
+            }))
+            i = i + 1
+        }
+        var sum = 0
+        for h in handles {
+            sum = sum + h.join()
+        }
+        sum
+    }
+    io.println(\"{total}\")",
+        ),
+        &[],
+        // 64 tasks of 4000 plus the pushed values 0 to 63.
+        "258016\n",
+    );
+}
+
+#[test]
+fn a_task_can_spawn_and_join_on_the_scope_it_captures() {
+    assert_runs(
+        &program(
+            SUM_TO,
+            "    let total = scope |s| {
+        let outer = s.spawn(|| {
+            let inner = s.spawn(|| sum_to(1000))
+            sum_to(10) + inner.join()
+        })
+        outer.join()
+    }
+    io.println(\"{total}\")",
+        ),
+        &[],
+        "499545\n",
+    );
+}
+
+#[test]
+fn tasks_that_hold_a_capability_still_run_in_spawn_order() {
+    assert_runs(
+        &program(
+            SUM_TO,
+            "    scope |s| {
+        let p = s.spawn(|| sum_to(100000))
+        let a = s.spawn(|| io.println(\"first\"))
+        let b = s.spawn(|| io.println(\"second\"))
+        let _ = p.join()
+        let _ = a.join()
+        let _ = b.join()
+    }
+    io.println(\"done\")",
+        ),
+        &[],
+        "first\nsecond\ndone\n",
+    );
+}
+
+#[test]
+fn a_panic_in_a_pure_task_reaches_join() {
+    assert_panics(
+        &program(
+            "fn boom(n: Int) -> Int {\n    [1, 2, 3].at(n)\n}\n",
+            "    let n = scope |s| {
+        let a = s.spawn(|| boom(7))
+        a.join()
+    }
+    io.println(\"{n}\")",
+        ),
+        "P0002",
+        "[1, 2, 3].at(n)",
+    );
+}
+
+#[test]
+fn the_first_panic_in_spawn_order_ends_the_scope() {
+    assert_panics(
+        &program(
+            "fn boom(n: Int) -> Int {\n    [1, 2, 3].at(n)\n}\nfn zero(n: Int) -> Int {\n    n / 0\n}\n",
+            "    scope |s| {
+        let _a = s.spawn(|| boom(9))
+        let _b = s.spawn(|| zero(1))
+    }
+    io.println(\"unreachable\")",
+        ),
+        "P0002",
+        "[1, 2, 3].at(n)",
+    );
+}

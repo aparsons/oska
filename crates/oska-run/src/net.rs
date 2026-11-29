@@ -10,7 +10,7 @@
 //! `oska-sys`.
 
 use std::io;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_syntax::Span;
 
@@ -74,7 +74,7 @@ fn restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Pani
         );
     };
     Ok(Value::Capability(Capability::Host(HostCap {
-        host: Rc::from(&**host),
+        host: Arc::from(&**host),
         port: *port,
         stream: None,
     })))
@@ -92,8 +92,8 @@ fn restrict_to_loopback(host: &mut dyn Host, args: &mut Args, _: Span) -> Result
     };
     let listener = host
         .net_listen_loopback(*port)
-        .map(Rc::new)
-        .map_err(|err| Rc::<str>::from(oska_sys::io_error_message(&err)));
+        .map(Arc::new)
+        .map_err(|err| Arc::<str>::from(oska_sys::io_error_message(&err)));
     Ok(Value::Capability(Capability::Loopback(LoopbackCap(
         listener,
     ))))
@@ -109,7 +109,7 @@ fn host_cap(value: &Value) -> &HostCap {
 /// A `Connection` to `host`, holding `stream`.
 fn connection(host: &HostCap, stream: oska_sys::NetStream, span: Span) -> Result<Value, Panic> {
     let held = Capability::Host(HostCap {
-        stream: Some(StreamHandle(Rc::new(stream))),
+        stream: Some(StreamHandle(Arc::new(stream))),
         ..host.clone()
     });
     memory::structure("Connection", vec![Value::Capability(held)], span)
@@ -222,7 +222,7 @@ fn loopback_accept(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Valu
     match listener.accept() {
         Ok(stream) => {
             let peer = HostCap {
-                host: Rc::from("loopback"),
+                host: Arc::from("loopback"),
                 port,
                 stream: None,
             };

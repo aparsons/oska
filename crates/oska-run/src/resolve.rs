@@ -44,15 +44,15 @@ pub fn given(net: NetConnect, random: Random, hosts: String, resolv_conf: String
 ";
 
 thread_local! {
-    static PROGRAM: RefCell<Option<std::rc::Rc<Program>>> = const { RefCell::new(None) };
+    static PROGRAM: RefCell<Option<std::sync::Arc<Program>>> = const { RefCell::new(None) };
 }
 
-fn program() -> std::rc::Rc<Program> {
+fn program() -> std::sync::Arc<Program> {
     PROGRAM.with(|cell| {
         cell.borrow_mut()
             .get_or_insert_with(|| {
                 let report = oska_check::check_module(SOURCE);
-                std::rc::Rc::new(report.program.unwrap_or_else(|| {
+                std::sync::Arc::new(report.program.unwrap_or_else(|| {
                     unreachable!("the resolver checks: {:?}", report.diagnostics)
                 }))
             })

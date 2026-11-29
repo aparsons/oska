@@ -23,7 +23,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use oska_check::builtins::{self, TraitMethod};
@@ -160,7 +159,12 @@ pub struct Interpreter<'p, 'h> {
     /// Keeps the type and variant names values share for the run
     /// ([`memory::shared_name`]).
     _names: memory::Names,
+    /// On a worker thread, the flag that says the run is over.
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
+
+/// The steps a worker takes between looks at whether its run is over.
+const CANCEL_CHECK_EVERY: u64 = 1 << 20;
 
 /// What calls have looked up so far, so that each is looked up once, and
 /// the buffers intrinsic calls pass their arguments in (#505).
@@ -196,7 +200,7 @@ enum Target<'p> {
 #[derive(Debug, Clone)]
 pub(crate) enum FrameName<'p> {
     Program(&'p str),
-    Made(Rc<str>),
+    Made(Arc<str>),
 }
 
 impl FrameName<'_> {
@@ -259,12 +263,19 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             ascii_texts: crate::data::AsciiTexts::default(),
             literals: memory::Literals::default(),
             _names: memory::Names::start(),
+            cancel: None,
         }
     }
 
-    /// This interpreter, under the run `limits`.
+    /// This interpreter, under the run `limits`. A run with no limit may
+    /// run its pure tasks on worker threads (`tasks.rs`); a limit would
+    /// have to be shared by them, so a run under one runs every task in
+    /// spawn order.
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        if limits.is_empty() {
+            self.tasks = Tasks::parallel(crate::tasks::workers());
+        }
         self.fuel = limits.max_steps.unwrap_or(u64::MAX);
         // A deadline past what the clock can count (on some hosts, a few
         // hundred years) is never reached: no deadline.
@@ -281,6 +292,28 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             self.deadline = Some(Box::new(Deadline { at, steps_held }));
         }
         self
+    }
+
+    /// Make this the interpreter of a worker thread on the run's task
+    /// table `tasks`: its steps stop with the run, and it runs only pure
+    /// tasks.
+    pub(crate) fn become_worker(&mut self, tasks: Tasks) {
+        self.cancel = Some(tasks.cancel_flag());
+        self.tasks = tasks;
+        self.fuel = CANCEL_CHECK_EVERY;
+    }
+
+    /// Queue a task on `scope` (`tasks.rs`).
+    pub(crate) fn spawn_task(
+        &mut self,
+        scope: usize,
+        code: Value,
+        span: Span,
+        spawned_in: Arc<str>,
+        pure: bool,
+    ) -> Option<usize> {
+        self.tasks
+            .spawn(scope, code, span, spawned_in, pure, self.program)
     }
 
     /// Take one **step** (ADR 0021), at `span`: a call of a function,
@@ -313,6 +346,14 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     #[cold]
     #[inline(never)]
     fn out_of_fuel(&mut self, span: Span) -> Result<(), Panic> {
+        if let Some(cancel) = &self.cancel {
+            // A worker's task gives up once the run is over.
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(Panic::new(codes::TODO, "the run has ended", span));
+            }
+            self.fuel = CANCEL_CHECK_EVERY;
+            return Ok(());
+        }
         self.check_deadline(span)?;
         if let Some(deadline) = &mut self.deadline {
             let more = match self.limits.max_steps {
@@ -458,7 +499,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
 
     /// Run a test's body as the root frame, named `name`.
     pub(crate) fn with_root(mut self, name: &str) -> Self {
-        self.root = FrameName::Made(Rc::from(name));
+        self.root = FrameName::Made(Arc::from(name));
         self
     }
 
@@ -769,7 +810,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             ExprKind::Try {
                 operand, convert, ..
             } => self.try_expr(operand, convert.as_ref(), expr.span, frame),
-            ExprKind::FnValue { callee, .. } => Ok(Value::Function(Rc::new(callee.clone()))),
+            ExprKind::FnValue { callee, .. } => Ok(Value::Function(Arc::new(callee.clone()))),
             ExprKind::Scope(body) => self.scope(body, frame),
             // Parallel tasks are not built yet (ADR 0046): the scope holds
             // the `Sched` and runs its tasks in spawn order, as a scope
@@ -852,7 +893,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 .map(|&slot| frame.slots[slot].clone())
                 .collect(),
             receiver: frame.receiver.clone().filter(|_| code.captures_self),
-            frame: Rc::from(StackFrame::closure_in(self.current().as_str())),
+            frame: Arc::from(StackFrame::closure_in(self.current().as_str())),
         };
         memory::closure(closure, span)
     }
@@ -1545,7 +1586,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             slots,
             receiver: closure.receiver.clone(),
         };
-        self.enter(FrameName::Made(Rc::clone(&closure.frame)), span)?;
+        self.enter(FrameName::Made(Arc::clone(&closure.frame)), span)?;
         let result = self.eval(&closure.code.body, &mut frame);
         let result = match result {
             Err(Unwind::Panic(panic)) => Err(Unwind::Panic(self.stamped(panic))),
@@ -1732,7 +1773,7 @@ fn shown_in_place(text: &mut String, display: &Callee, value: &Value) -> bool {
 }
 
 /// The value at `place`, to write. Each struct on the way is made
-/// unshared first ([`Rc::make_mut`]): one that is shared is copied, so a
+/// unshared first ([`Arc::make_mut`]): one that is shared is copied, so a
 /// copy elsewhere keeps the old value.
 fn place_mut<'f>(place: &Place, frame: &'f mut Frame) -> &'f mut Value {
     match place {
@@ -1742,7 +1783,7 @@ fn place_mut<'f>(place: &Place, frame: &'f mut Frame) -> &'f mut Value {
             .as_mut()
             .expect("the checker allows `self` only in a method"),
         Place::Field { base, index } => match place_mut(base, frame) {
-            Value::Struct { fields, .. } => &mut Rc::make_mut(fields)[*index],
+            Value::Struct { fields, .. } => &mut Arc::make_mut(fields)[*index],
             other => unreachable!("the checker guarantees a struct, found {other:?}"),
         },
     }
@@ -1765,7 +1806,7 @@ fn field_path(place: &Place, frame: &Frame) -> Vec<(usize, bool)> {
     field_lists(place, frame, &mut lists);
     lists
         .iter()
-        .map(|fields| (Rc::as_ptr(fields) as usize, Rc::strong_count(fields) > 1))
+        .map(|fields| (Arc::as_ptr(fields) as usize, Arc::strong_count(fields) > 1))
         .collect()
 }
 
@@ -1792,7 +1833,7 @@ fn relocate_path(place: &Place, frame: &Frame, before: &[(usize, bool)]) {
 
 /// The fields of each struct a write at `place` goes through, outermost
 /// first.
-fn field_lists<'f>(place: &Place, frame: &'f Frame, out: &mut Vec<&'f Rc<Vec<Value>>>) {
+fn field_lists<'f>(place: &Place, frame: &'f Frame, out: &mut Vec<&'f Arc<Vec<Value>>>) {
     if let Place::Field { base, .. } = place {
         field_lists(base, frame, out);
         if let Value::Struct { fields, .. } = place_ref(base, frame) {
@@ -1880,7 +1921,7 @@ fn body_end(body: &Expr) -> Span {
 
 /// The items of a list, one at a time.
 struct ListIter {
-    items: Rc<Vec<Value>>,
+    items: Arc<Vec<Value>>,
     next: usize,
 }
 

@@ -587,6 +587,11 @@ pub struct Closure {
     /// How many slots were in scope where the closure was written: the
     /// first parameter's slot.
     pub height: usize,
+    /// Whether the closure is a `cap fn`: it captures a capability, so it
+    /// may have effects. A closure that is not may run on another thread
+    /// beside its spawner (ADR 0046); one that is runs in spawn order
+    /// unless its scope holds `Sched`.
+    pub bearing: bool,
     pub body: Expr,
 }
 

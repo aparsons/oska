@@ -468,7 +468,7 @@ fn test_context() -> Value {
                 // `t.approver`, which answers from the test's script.
                 return Value::Struct {
                     ty: builtins::APPROVER.into(),
-                    fields: std::rc::Rc::new(vec![
+                    fields: std::sync::Arc::new(vec![
                         Value::Capability(Capability::Stdin),
                         Value::Capability(Capability::Stderr),
                     ]),
@@ -481,7 +481,7 @@ fn test_context() -> Value {
         .collect();
     Value::Struct {
         ty: builtins::TEST_CONTEXT.into(),
-        fields: std::rc::Rc::new(fields),
+        fields: std::sync::Arc::new(fields),
     }
 }
 
@@ -728,14 +728,14 @@ fn fail(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
 /// `println`.
 fn printed(host: &mut dyn Host, _: &mut Args, _: Span) -> Result<Value, Panic> {
     let lines = host.printed().iter().map(|l| Value::str(l)).collect();
-    Ok(Value::List(std::rc::Rc::new(lines)))
+    Ok(Value::List(std::sync::Arc::new(lines)))
 }
 
 /// `t.net_attempts()`: where the program tried to connect or listen, in
 /// order.
 fn net_attempts(host: &mut dyn Host, _: &mut Args, _: Span) -> Result<Value, Panic> {
     let attempts = host.net_attempts().iter().map(|a| Value::str(a)).collect();
-    Ok(Value::List(std::rc::Rc::new(attempts)))
+    Ok(Value::List(std::sync::Arc::new(attempts)))
 }
 
 /// `t.assert_snapshot(value)`: records `value`, as `dbg` renders it, for

@@ -4,7 +4,7 @@
 //!
 //! A `Bytes` is a reference-counted vector of bytes (ADR 0001), as a list
 //! is one of values: reading one shares it, and a mutating method writes
-//! through [`std::rc::Rc::make_mut`], in place when nothing else holds it
+//! through [`std::sync::Arc::make_mut`], in place when nothing else holds it
 //! and on a copy of its own when something does (`memory::write_bytes`).
 
 use std::fmt::Write as _;
@@ -75,7 +75,7 @@ fn grown(len: usize, extra: usize, span: Span) -> Result<(), Panic> {
 }
 
 /// The bytes of the receiver of a mutating method.
-fn receiver(bytes: &mut Value) -> &mut std::rc::Rc<Vec<u8>> {
+fn receiver(bytes: &mut Value) -> &mut std::sync::Arc<Vec<u8>> {
     match bytes {
         Value::Bytes(data) => data,
         other => unreachable!("the checker guarantees bytes, found {other:?}"),
@@ -352,7 +352,7 @@ fn bytes_push(bytes: &mut Value, args: &mut Args, span: Span) -> Result<Value, P
 
 /// `Bytes.append(var self, other)`: `other`'s bytes added at the end.
 fn bytes_append(bytes: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
-    let other = std::rc::Rc::clone(args[0].as_bytes());
+    let other = std::sync::Arc::clone(args[0].as_bytes());
     add(bytes, &other, span)
 }
 

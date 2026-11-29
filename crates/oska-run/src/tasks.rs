@@ -1,28 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Scopes and tasks.
 //!
-//! `scope |s| { ... }` is a block whose handle `s` spawns tasks. In v0
-//! tasks run one at a time, in the order they were spawned, which keeps
-//! the language's semantics (tasks share only immutable values) and makes
-//! every run of a program give the same result (`docs/design.md`,
-//! "Concurrency in v0").
+//! `scope |s| { ... }` is a block whose handle `s` spawns tasks
+//! (`docs/design.md`, "Concurrency"; ADR 0046).
 //!
-//! - `spawn` queues the task. Nothing runs yet, so a task never starts
-//!   in the middle of another task or of the block that spawned it.
-//! - `join` runs the queued tasks of the scope, oldest first, up to and
-//!   including the one joined, and returns its result. A task that was
-//!   already run just returns its result.
-//! - When the block ends, however it ends, the tasks still queued run in
-//!   order: a scope does not exit until all its tasks have finished.
-//! - Then the scope is **closed**. The checker already keeps a handle
-//!   from outliving its block (`E0292`), so spawning on a closed scope
-//!   cannot happen in a checked program; the runtime panics (`P0005`)
-//!   anyway, so work can never run outside a scope even if that check
-//!   has a hole.
+//! - A task whose closure is **pure**, not a `cap fn`, may run on a worker
+//!   thread beside the task that spawned it. Its result is the one that
+//!   spawn order gives, because it can only compute.
+//! - Any other task runs on the thread that holds the host, one at a
+//!   time, in spawn order: `join` runs the queued ones, oldest first, up
+//!   to and including the one joined, and the end of the block runs the
+//!   rest. (Running a task that holds a capability in parallel, in a
+//!   scope that holds `Sched`, is not built yet: it needs a host that
+//!   several threads can share.)
+//! - Waiting never takes a worker for nothing. A task that joins a task
+//!   that has not started runs it itself, after an atomic claim under the
+//!   table's lock; one that has started on another thread is waited for
+//!   on a condition variable, and that thread is making progress. So a
+//!   fixed number of workers cannot deadlock on joins, as the TLA+ model
+//!   `ScopedTasks` checks for parked tasks (`formal/tla/parallel-tasks.md`).
+//! - A scope does not exit until all of its tasks have finished. Then
+//!   the scope is **closed**. The checker already keeps a handle from
+//!   outliving its block (`E0292`), so spawning on a closed scope cannot
+//!   happen in a checked program; the runtime panics (`P0005`) anyway, so
+//!   work can never run outside a scope even if that check has a hole.
+//! - A panic in a task reaches `join` or the end of the block, which
+//!   return it, and ends the program as it did when tasks ran in order.
+//!   When several tasks panic, the first in spawn order is the one
+//!   returned.
+//!
+//! The scopes and tasks of a run live in one table behind a lock, shared
+//! by the thread that runs `main` and by the workers, so a handle means
+//! the same task on every thread. Workers are started on the first pure
+//! `spawn`, up to [`workers`] of them, and stopped when the run ends. A
+//! run under a limit (`--max-steps`, `--max-memory`, `--timeout`) starts
+//! none, so a limit cannot be got around by a thread.
 
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 
+use oska_check::program::Program;
 use oska_syntax::Span;
 
 use crate::interp::{FrameName, Interpreter};
@@ -37,119 +56,488 @@ pub const INTRINSICS: Table = &[
     ("Task.join", HigherOrder(task_join)),
 ];
 
-/// The scopes and tasks of one run, indexed by the numbers
-/// [`Value::Scope`] and [`Value::Task`] carry.
-#[derive(Debug, Default)]
-pub struct Tasks {
-    scopes: Vec<ScopeState>,
-    tasks: Vec<TaskState>,
+/// The most worker threads a run starts: `OSKA_WORKERS` when it is a
+/// positive number, else the number of cores. At 1 nothing runs in
+/// parallel.
+pub fn workers() -> usize {
+    std::env::var("OSKA_WORKERS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
 
-#[derive(Debug)]
+/// The scopes and tasks of one run, indexed by the numbers
+/// [`Value::Scope`] and [`Value::Task`] carry. Each interpreter of the
+/// run, the main one and each worker's, holds a handle to the same table.
+pub struct Tasks {
+    shared: Arc<Shared>,
+    /// This is a worker's handle: it runs only pure tasks.
+    worker: bool,
+    /// This is the run's own handle: dropping it stops the workers.
+    owner: bool,
+}
+
+impl std::fmt::Debug for Tasks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tasks")
+            .field("worker", &self.worker)
+            .finish()
+    }
+}
+
+impl Default for Tasks {
+    /// A table that runs every task in spawn order.
+    fn default() -> Self {
+        Tasks {
+            shared: Arc::new(Shared::new(1)),
+            worker: false,
+            owner: true,
+        }
+    }
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Signalled when a task is queued or finishes, and when the run ends.
+    changed: Condvar,
+    /// The most workers to start; 1 means none.
+    max_workers: usize,
+    /// A copy of the program for the workers, made when the first one
+    /// starts.
+    program: OnceLock<Arc<Program>>,
+    /// The run is over: workers stop, and a task they run gives up.
+    cancel: Arc<AtomicBool>,
+    handles: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Shared {
+    fn new(max_workers: usize) -> Self {
+        Shared {
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+            max_workers,
+            program: OnceLock::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            handles: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.changed
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    scopes: Vec<ScopeState>,
+    tasks: Vec<TaskState>,
+    /// The pure tasks that have not started, oldest first: what a free
+    /// worker takes. Oldest first is fair: every ready task starts.
+    ready: VecDeque<usize>,
+    /// How many worker threads have been started.
+    workers: usize,
+}
+
 struct ScopeState {
     /// Whether its block is still running.
     open: bool,
-    /// The tasks spawned and not yet started, oldest first.
+    /// Every task spawned on it, in spawn order.
+    members: Vec<usize>,
+    /// The tasks that run in spawn order on the main thread and have not
+    /// started, oldest first.
     pending: VecDeque<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Queued,
+    Running,
+    Done,
+}
+
+enum Outcome {
+    Value(Value),
+    Panic(Panic),
+    /// A Rust panic in the runtime itself, on a worker.
+    Crash(String),
+}
+
 struct TaskState {
-    /// The scope the task was spawned on.
     scope: usize,
-    /// The closure to run; `Unit` once it has run.
+    /// The closure to run; `Unit` once it has started.
     code: Value,
     /// The `spawn` call, where a named function run as the task is
     /// called.
     span: Span,
-    /// The closure's result, once it has run.
-    result: Option<Value>,
     /// The frame that spawned it, which its call is made from.
-    spawned_in: Rc<str>,
+    spawned_in: Arc<str>,
+    /// Whether it may run on a worker.
+    pure: bool,
+    status: Status,
+    /// A worker needs this task, which only the main thread may run.
+    wanted: bool,
+    outcome: Option<Outcome>,
+}
+
+/// A task taken to run: it is [`Status::Running`] in the table, and the
+/// thread that holds this runs it.
+pub(crate) struct Claim {
+    task: usize,
+    code: Value,
+    span: Span,
+    spawned_in: Arc<str>,
+}
+
+/// What a thread that needs a task finished does next.
+enum Next {
+    Done,
+    Run(Claim),
+    Wait,
+}
+
+impl State {
+    fn claim(&mut self, task: usize) -> Claim {
+        let t = &mut self.tasks[task];
+        t.status = Status::Running;
+        Claim {
+            task,
+            code: std::mem::replace(&mut t.code, Value::Unit),
+            span: t.span,
+            spawned_in: Arc::clone(&t.spawned_in),
+        }
+    }
+
+    /// Take the oldest sequential task of `scope` that has not started.
+    fn claim_pending(&mut self, scope: usize) -> Option<Claim> {
+        let task = self.scopes[scope].pending.pop_front()?;
+        Some(self.claim(task))
+    }
+
+    /// Take `task`, a pure one that has not started, off the ready queue.
+    fn claim_ready(&mut self, task: usize) -> Claim {
+        self.ready.retain(|&t| t != task);
+        self.claim(task)
+    }
+
+    /// The scope whose oldest queued task a worker is waiting for.
+    fn wanted_scope(&self) -> Option<usize> {
+        self.scopes
+            .iter()
+            .position(|s| s.pending.iter().any(|&t| self.tasks[t].wanted))
+    }
+
+    /// What `task`'s joiner does next. A worker never takes a task that
+    /// runs in order: it asks the main thread for it.
+    fn poll(&mut self, task: usize, worker: bool) -> Next {
+        match self.tasks[task].status {
+            Status::Done => Next::Done,
+            Status::Queued if self.tasks[task].pure => Next::Run(self.claim_ready(task)),
+            Status::Queued if worker => {
+                self.tasks[task].wanted = true;
+                Next::Wait
+            }
+            Status::Queued => {
+                let scope = self.tasks[task].scope;
+                Next::Run(self.claim_pending(scope).expect("a queued task is pending"))
+            }
+            Status::Running => match (worker, self.wanted_scope()) {
+                (false, Some(scope)) => {
+                    Next::Run(self.claim_pending(scope).expect("a wanted task is pending"))
+                }
+                _ => Next::Wait,
+            },
+        }
+    }
+
+    /// What the end of `scope`'s block does next.
+    fn poll_scope(&mut self, scope: usize, worker: bool) -> Next {
+        let mut running = false;
+        for i in 0..self.scopes[scope].members.len() {
+            let task = self.scopes[scope].members[i];
+            match self.tasks[task].status {
+                Status::Done => {}
+                Status::Running => running = true,
+                Status::Queued if self.tasks[task].pure => {
+                    return Next::Run(self.claim_ready(task));
+                }
+                Status::Queued if worker => running = true,
+                Status::Queued => {
+                    return Next::Run(self.claim_pending(scope).expect("a queued task is pending"));
+                }
+            }
+        }
+        match (running, worker, self.wanted_scope()) {
+            (false, _, _) => Next::Done,
+            (true, false, Some(wanted)) => Next::Run(
+                self.claim_pending(wanted)
+                    .expect("a wanted task is pending"),
+            ),
+            _ => Next::Wait,
+        }
+    }
 }
 
 impl Tasks {
-    /// Open a scope, for a `scope` block that is starting.
-    pub fn open(&mut self) -> usize {
-        self.scopes.push(ScopeState {
-            open: true,
-            pending: VecDeque::new(),
-        });
-        self.scopes.len() - 1
+    /// A table that runs pure tasks on up to `workers` threads.
+    pub fn parallel(workers: usize) -> Self {
+        Tasks {
+            shared: Arc::new(Shared::new(workers)),
+            worker: false,
+            owner: true,
+        }
     }
 
-    /// Close `scope`: its block has ended, so its handle is invalid.
+    /// A worker's handle to `shared`.
+    fn for_worker(shared: Arc<Shared>) -> Self {
+        Tasks {
+            shared,
+            worker: true,
+            owner: false,
+        }
+    }
+
+    pub(crate) fn is_worker(&self) -> bool {
+        self.worker
+    }
+
+    /// The flag that tells a worker's interpreter the run is over.
+    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shared.cancel)
+    }
+
+    /// Open a scope, for a `scope` block that is starting.
+    pub fn open(&mut self) -> usize {
+        let mut state = self.shared.lock();
+        state.scopes.push(ScopeState {
+            open: true,
+            members: Vec::new(),
+            pending: VecDeque::new(),
+        });
+        state.scopes.len() - 1
+    }
+
+    /// Close `scope`: its block has ended, so its handle is invalid. The
+    /// tasks of it that never started will not start.
     pub fn close(&mut self, scope: usize) {
-        self.scopes[scope].open = false;
+        let mut state = self.shared.lock();
+        state.scopes[scope].open = false;
+        let State { scopes, ready, .. } = &mut *state;
+        let members = &scopes[scope].members;
+        ready.retain(|t| !members.contains(t));
+        scopes[scope].pending.clear();
     }
 
     /// Queue `code`, spawned by the call at `span`, on `scope`, or `None`
-    /// when the scope is closed.
-    fn spawn(
+    /// when the scope is closed. A `pure` task may run on a worker, and
+    /// `program` is what the worker runs it in.
+    pub(crate) fn spawn(
         &mut self,
         scope: usize,
         code: Value,
         span: Span,
-        spawned_in: Rc<str>,
+        spawned_in: Arc<str>,
+        pure: bool,
+        program: &Program,
     ) -> Option<usize> {
-        if !self.scopes[scope].open {
+        let mut state = self.shared.lock();
+        if !state.scopes[scope].open {
             return None;
         }
-        self.tasks.push(TaskState {
+        let parallel = pure && self.shared.max_workers > 1;
+        let task = state.tasks.len();
+        state.tasks.push(TaskState {
             scope,
             code,
             span,
-            result: None,
             spawned_in,
+            pure: parallel,
+            status: Status::Queued,
+            wanted: false,
+            outcome: None,
         });
-        let task = self.tasks.len() - 1;
-        self.scopes[scope].pending.push_back(task);
+        state.scopes[scope].members.push(task);
+        if parallel {
+            state.ready.push_back(task);
+            self.start_worker(&mut state, program);
+            self.shared.changed.notify_all();
+        } else {
+            state.scopes[scope].pending.push_back(task);
+        }
         Some(task)
     }
 
-    /// Take the oldest task of `scope` that has not started.
-    fn next_pending(&mut self, scope: usize) -> Option<usize> {
-        self.scopes[scope].pending.pop_front()
+    /// Start one more worker, if the run may have another.
+    fn start_worker(&self, state: &mut State, program: &Program) {
+        if state.workers >= self.shared.max_workers {
+            return;
+        }
+        let program = Arc::clone(
+            self.shared
+                .program
+                .get_or_init(|| Arc::new(program.clone())),
+        );
+        let shared = Arc::clone(&self.shared);
+        let spawned = std::thread::Builder::new()
+            .name("oska-worker".to_string())
+            .stack_size(crate::STACK_SIZE)
+            .spawn(move || worker_main(shared, program));
+        if let Ok(handle) = spawned {
+            state.workers += 1;
+            self.shared
+                .handles
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(handle);
+        }
+    }
+}
+
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        if !self.owner {
+            return;
+        }
+        self.shared.cancel.store(true, Ordering::Release);
+        self.shared.changed.notify_all();
+        let handles = std::mem::take(
+            &mut *self
+                .shared
+                .handles
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// A worker thread: take ready tasks, run them, until the run ends.
+fn worker_main(shared: Arc<Shared>, program: Arc<Program>) {
+    crate::interp::mark_stack_top(crate::STACK_SIZE);
+    // A pure task performs no effect, so nothing asks this host for one.
+    let mut host = crate::host::FakeHost::new();
+    let mut interpreter = Interpreter::new(&program, &mut host);
+    interpreter.become_worker(Tasks::for_worker(Arc::clone(&shared)));
+    loop {
+        let claim = {
+            let mut state = shared.lock();
+            loop {
+                if shared.cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                if let Some(task) = state.ready.pop_front() {
+                    break state.claim(task);
+                }
+                state = shared.wait(state);
+            }
+        };
+        let task = claim.task;
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            interpreter.run_claim(claim)
+        }));
+        if let Err(crash) = ran {
+            let text = crash
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| crash.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            let mut state = shared.lock();
+            state.tasks[task].status = Status::Done;
+            state.tasks[task].outcome = Some(Outcome::Crash(text));
+            drop(state);
+            shared.changed.notify_all();
+        }
     }
 }
 
 impl Interpreter<'_, '_> {
-    /// Run the tasks of `scope` that are still queued, in spawn order.
+    /// Run the tasks of `scope` that are still queued, and wait for those
+    /// on other threads, before its block exits. A panic of a task is
+    /// returned, the first in spawn order.
     pub(crate) fn finish_scope(&mut self, scope: usize) -> Result<(), Panic> {
-        while let Some(task) = self.tasks.next_pending(scope) {
-            self.run_task(task)?;
+        loop {
+            let shared = Arc::clone(&self.tasks.shared);
+            let mut state = shared.lock();
+            let next = state.poll_scope(scope, self.tasks.is_worker());
+            match next {
+                Next::Run(claim) => {
+                    drop(state);
+                    self.run_claim(claim)?;
+                }
+                Next::Wait => {
+                    drop(shared.wait(state));
+                }
+                Next::Done => break,
+            }
+        }
+        let state = self.tasks.shared.lock();
+        for &task in &state.scopes[scope].members {
+            match &state.tasks[task].outcome {
+                Some(Outcome::Panic(panic)) => return Err(panic.clone()),
+                Some(Outcome::Crash(text)) => panic!("a task crashed: {text}"),
+                _ => {}
+            }
         }
         Ok(())
     }
 
-    /// Run `task` to completion and keep its result.
-    fn run_task(&mut self, task: usize) -> Result<(), Panic> {
-        let code = std::mem::replace(&mut self.tasks.tasks[task].code, Value::Unit);
-        let span = self.tasks.tasks[task].span;
-        let spawned_in = Rc::clone(&self.tasks.tasks[task].spawned_in);
-        self.call_from(FrameName::Made(spawned_in));
+    /// Run `claim`'s task to completion and keep its result. A panic is
+    /// kept too, and returned.
+    pub(crate) fn run_claim(&mut self, claim: Claim) -> Result<(), Panic> {
+        let Claim {
+            task,
+            code,
+            span,
+            spawned_in,
+        } = claim;
+        self.call_from(FrameName::Made(Arc::clone(&spawned_in)));
         let result = self.call_value(&code, Vec::new(), span);
         // A task of a prelude function makes no call to take it.
         self.clear_caller();
-        let result = result?;
-        self.tasks.tasks[task].result = Some(result);
-        Ok(())
+        let (outcome, returned) = match result {
+            Ok(value) => (Outcome::Value(value), Ok(())),
+            Err(panic) => (Outcome::Panic(panic.clone()), Err(panic)),
+        };
+        let mut state = self.tasks.shared.lock();
+        state.tasks[task].status = Status::Done;
+        state.tasks[task].outcome = Some(outcome);
+        drop(state);
+        self.tasks.shared.changed.notify_all();
+        returned
     }
 
     /// The result of `task`, running the tasks queued before it first.
     fn join(&mut self, task: usize) -> Result<Value, Panic> {
-        let scope = self.tasks.tasks[task].scope;
-        while self.tasks.tasks[task].result.is_none() {
-            let next = self.tasks.next_pending(scope).expect(
-                "a task without a result is queued: a task can only join tasks spawned \
-                 before it, which have started",
-            );
-            self.run_task(next)?;
+        loop {
+            let shared = Arc::clone(&self.tasks.shared);
+            let mut state = shared.lock();
+            let next = state.poll(task, self.tasks.is_worker());
+            match next {
+                Next::Run(claim) => {
+                    drop(state);
+                    self.run_claim(claim)?;
+                }
+                Next::Wait => {
+                    drop(shared.wait(state));
+                }
+                Next::Done => {
+                    return match &state.tasks[task].outcome {
+                        Some(Outcome::Value(value)) => Ok(value.clone()),
+                        Some(Outcome::Panic(panic)) => Err(panic.clone()),
+                        Some(Outcome::Crash(text)) => panic!("a task crashed: {text}"),
+                        None => unreachable!("a finished task has an outcome"),
+                    };
+                }
+            }
         }
-        Ok(self.tasks.tasks[task]
-            .result
-            .clone()
-            .expect("the loop above ran the task"))
     }
 }
 
@@ -163,8 +551,12 @@ fn scope_spawn(
     let Value::Scope(scope) = args[0] else {
         unreachable!("the checker guarantees a scope handle, found {:?}", args[0]);
     };
-    let spawned_in = Rc::from(interp.current().as_str());
-    match interp.tasks.spawn(scope, args[1].clone(), span, spawned_in) {
+    let spawned_in = Arc::from(interp.current().as_str());
+    let pure = match &args[1] {
+        Value::Closure(closure) => !closure.code.bearing,
+        _ => true,
+    };
+    match interp.spawn_task(scope, args[1].clone(), span, spawned_in, pure) {
         Some(task) => Ok(Value::Task(task)),
         None => Err(Panic::new(
             codes::SPAWN_ON_FINISHED_SCOPE,
@@ -227,6 +619,7 @@ mod tests {
                 captures: Vec::new(),
                 captures_self: false,
                 height: 1,
+                bearing: false,
                 body: at(50, 51, ExprKind::Unit),
             })),
         );
@@ -298,7 +691,9 @@ mod tests {
                 scope,
                 Value::Unit,
                 Span { start: 0, end: 0 },
-                Rc::from("main")
+                Arc::from("main"),
+                false,
+                &Program::default(),
             ),
             Some(0)
         );
@@ -308,7 +703,9 @@ mod tests {
                 scope,
                 Value::Unit,
                 Span { start: 0, end: 0 },
-                Rc::from("main")
+                Arc::from("main"),
+                false,
+                &Program::default(),
             ),
             None
         );

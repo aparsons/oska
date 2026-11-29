@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -345,12 +344,12 @@ pub fn lock_held() -> io::Error {
 pub struct RootHandle {
     /// The root's canonical path, which the path-based operations
     /// resolve under.
-    path: Rc<Path>,
+    path: Arc<Path>,
     /// The file's own name, when the root is a file.
-    file: Option<Rc<OsStr>>,
+    file: Option<Arc<OsStr>>,
     /// The directory's handle, or the file's parent's: `None` on a
     /// [`FakeHost`].
-    os: Option<Rc<oska_sys::Dir>>,
+    os: Option<Arc<oska_sys::Dir>>,
 }
 
 impl RootHandle {
@@ -359,9 +358,9 @@ impl RootHandle {
     /// keeps a handle.
     fn new(path: &Path, file: Option<&OsStr>, os: Option<oska_sys::Dir>) -> RootHandle {
         RootHandle {
-            path: Rc::from(path),
-            file: file.map(Rc::from),
-            os: os.map(Rc::new),
+            path: Arc::from(path),
+            file: file.map(Arc::from),
+            os: os.map(Arc::new),
         }
     }
 

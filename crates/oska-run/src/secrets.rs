@@ -12,7 +12,7 @@
 //! `Secret<String>.to_bytes` is `String.to_bytes` on the text inside.
 //! `expose` and the comparisons are in `intrinsics.rs`.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::builtins;
 use oska_syntax::Span;
@@ -183,7 +183,7 @@ fn mutated(
     let Value::Struct { fields, .. } = receiver else {
         unreachable!("the checker guarantees a secret receiver")
     };
-    let inside = &mut Rc::make_mut(fields)[0];
+    let inside = &mut Arc::make_mut(fields)[0];
     let Mutating(implementation) = public(method, inside) else {
         unreachable!("`{method}` is a mutating method")
     };

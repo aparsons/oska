@@ -436,6 +436,7 @@ fn spawning_on_a_finished_scope_panics_with_p0005_at_the_call() {
             captures: Vec::new(),
             captures_self: false,
             height: 1,
+            bearing: false,
             body: at(50, 51, ExprKind::Unit),
         })),
     );

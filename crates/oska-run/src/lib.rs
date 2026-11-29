@@ -37,7 +37,7 @@
 //!   it was refused before it started (`E0370`, `E0371`, `E0380`).
 //! - `101`: the program panicked.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::program::Program;
 use oska_syntax::Diagnostic;
@@ -348,7 +348,7 @@ fn run_main(
             let ty = param.ty.to_string();
             if ty == builtins::ARGS {
                 Some(Value::Args(
-                    args.iter().map(|a| Rc::from(a.as_str())).collect(),
+                    args.iter().map(|a| Arc::from(a.as_str())).collect(),
                 ))
             } else {
                 Capability::granted(&ty).map(Value::Capability)
