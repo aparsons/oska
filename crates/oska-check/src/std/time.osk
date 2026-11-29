@@ -611,18 +611,22 @@ impl TimeOfDay {
         TimeOfDay(hour: 0, minute: 0, second: 0, milli: 0)
     }
 
+    // The hour, 0 to 23.
     pub fn hour(self) -> Int {
         self.hour
     }
 
+    // The minute, 0 to 59.
     pub fn minute(self) -> Int {
         self.minute
     }
 
+    // The second, 0 to 59.
     pub fn second(self) -> Int {
         self.second
     }
 
+    // The millisecond, 0 to 999.
     pub fn milli(self) -> Int {
         self.milli
     }
@@ -660,10 +664,12 @@ impl DateTime {
         DateTime(date: date, time: time)
     }
 
+    // The date part.
     pub fn date(self) -> Date {
         self.date
     }
 
+    // The time-of-day part.
     pub fn time(self) -> TimeOfDay {
         self.time
     }
@@ -744,10 +750,12 @@ impl OffsetDateTime {
         OffsetDateTime(datetime: datetime, offset: offset)
     }
 
+    // The civil date and time, as written.
     pub fn datetime(self) -> DateTime {
         self.datetime
     }
 
+    // The offset it was written with.
     pub fn offset(self) -> Offset {
         self.offset
     }

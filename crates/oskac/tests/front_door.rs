@@ -269,6 +269,16 @@ const PROBES: &[(&str, Probe)] = &[
         ),
     ),
     (
+        "`std.time`: instants, dates, time zones and RFC 3339",
+        Probe::Program(
+            "use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {\n    \
+             match time.parse_instant(\"2026-11-29T01:06:04-06:00\") {\n        \
+             Ok(i) => io.println(i.to_rfc3339())?\n        \
+             Err(e) => io.println(e.code)?\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
         "`std.mcp`: `Toolset`, `ToolSpec` and `ToolResult`",
         Probe::Program(
             "use std.json\nuse std.mcp\n\n\

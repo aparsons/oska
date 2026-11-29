@@ -23,7 +23,11 @@ fn version_prints_plain_text_by_default() {
     assert_eq!(text(&output.stderr), "");
     assert_eq!(
         text(&output.stdout),
-        format!("oskac {}\n", env!("CARGO_PKG_VERSION"))
+        format!(
+            "oskac {}\nzone data {}\n",
+            env!("CARGO_PKG_VERSION"),
+            oska_check::zone_data_version()
+        )
     );
 }
 
@@ -35,8 +39,9 @@ fn version_prints_json_with_format_json() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "{{\"name\":\"oskac\",\"version\":\"{}\"}}\n",
-            env!("CARGO_PKG_VERSION")
+            "{{\"name\":\"oskac\",\"version\":\"{}\",\"zone_data\":\"{}\"}}\n",
+            env!("CARGO_PKG_VERSION"),
+            oska_check::zone_data_version()
         )
     );
 }
@@ -46,4 +51,28 @@ fn short_version_flag_also_prints_json() {
     let output = oskac(&["-V", "--format=json"]);
     assert_eq!(output.status.code(), Some(0));
     assert!(text(&output.stdout).starts_with("{\"name\":\"oskac\""));
+}
+
+#[test]
+fn the_zone_data_version_is_the_release_time_zone_returns() {
+    // `oskac --version` and `time.zone_data_version()` name one release.
+    let dir = std::env::temp_dir().join(format!("oskac-zone-version-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("main.osk");
+    std::fs::write(
+        &program,
+        "use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {\n    let v = time.zone_data_version()\n    io.println(\"{v}\")?\n    Ok(())\n}\n",
+    )
+    .unwrap();
+    let run = oskac(&["run", program.to_str().unwrap()]);
+    let reported = text(&run.stdout);
+    let version = oskac(&["--version"]);
+    let line = text(&version.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(reported.trim(), oska_check::zone_data_version());
+    assert!(
+        line.lines()
+            .any(|l| l == format!("zone data {}", reported.trim())),
+        "{line}"
+    );
 }

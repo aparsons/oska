@@ -17,6 +17,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Bytes and binary data](bytes.md): `Bytes`, endian reads and writes, the bitwise and wrapping integer operations, and untrusted bytes.
 - [Maps](maps.md): the prelude's `Map<K, V>`, its insertion order, update and remove rules, key types, and limits.
 - [Sets](sets.md): the prelude's `Set<T>`, its insertion order, `union`, `intersection` and `difference`, item types, and limits.
+- [Dates, times and time zones](time.md): `std.time`, instants, durations, civil dates, named zones with gap and fold results, and RFC 3339.
 - [Deques](deques.md): the prelude's `Deque<T>`, pushes and pops at both ends, `get`, and its limit.
 - [Sorted maps and sets](sorted.md): `SortedMap<K, V>` and `SortedSet<T>`, ascending order, `first` and `last`, the `Ord` key rule, and cost.
 - [Floats and std.math](floats.md): `Float`, the rules that pin every result, conversions, text, and the fast tier of `std.math`.
