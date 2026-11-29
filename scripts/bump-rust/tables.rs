@@ -6,6 +6,9 @@
 //   tables escaped     dbg's `escaped_table`: ranges of 12 hex digits
 //   tables lowercase   `lowercase_table`: records of 13 hex digits
 //   tables uppercase   `uppercase_table`: records of 13 hex digits
+//   tables alphabetic|numeric|lowercase|uppercase_chars|white_space|control
+//                      the property tables of std.regex (`regex.osk`,
+//                      ADR 0044): ranges of 12 hex digits
 //
 // The formats are documented above each table in rt.osk and checked, for
 // every character, by `the_dbg_escape_table_is_rusts_for_every_character`
@@ -19,8 +22,16 @@ fn main() -> ExitCode {
         Some("escaped") => print!("{}", escaped()),
         Some("lowercase") => print!("{}", lowercase()),
         Some("uppercase") => print!("{}", uppercase()),
+        Some("alphabetic") => print!("{}", ranges(char::is_alphabetic)),
+        Some("numeric") => print!("{}", ranges(char::is_numeric)),
+        Some("lowercase_chars") => print!("{}", ranges(char::is_lowercase)),
+        Some("uppercase_chars") => print!("{}", ranges(char::is_uppercase)),
+        Some("white_space") => print!("{}", ranges(char::is_whitespace)),
+        Some("control") => print!("{}", ranges(char::is_control)),
         _ => {
-            eprintln!("usage: tables escaped|lowercase|uppercase");
+            eprintln!(
+                "usage: tables escaped|lowercase|uppercase|alphabetic|numeric|lowercase_chars|uppercase_chars|white_space|control"
+            );
             return ExitCode::FAILURE;
         }
     }
@@ -114,6 +125,29 @@ fn records(map: impl Fn(char) -> Option<char>) -> String {
         }
         out.push_str(&format!("{first:05x}{count:02x}{step:01x}{:05x}", delta + 0x40000));
         i += count as usize;
+    }
+    out
+}
+
+// The characters for which `has` holds, as runs: first and last, 6 digits
+// each. Surrogates are not characters and are never listed.
+fn ranges(has: impl Fn(char) -> bool) -> String {
+    let mut out = String::new();
+    let mut open: Option<(u32, u32)> = None;
+    for cp in 0..=0x10FFFFu32 {
+        let member = char::from_u32(cp).is_some_and(&has);
+        open = match (member, open) {
+            (true, None) => Some((cp, cp)),
+            (true, Some((first, _))) => Some((first, cp)),
+            (false, Some((first, last))) => {
+                out.push_str(&format!("{first:06x}{last:06x}"));
+                None
+            }
+            (false, None) => None,
+        };
+    }
+    if let Some((first, last)) = open {
+        out.push_str(&format!("{first:06x}{last:06x}"));
     }
     out
 }
