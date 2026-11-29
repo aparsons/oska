@@ -5,13 +5,15 @@
 //! the graph is read from it, so the commands check and run the whole
 //! graph as one program. `oska-check` stays pure: the cache is read here.
 //!
-//! The cache is `OSKA_PACKAGE_CACHE`, else `packages` in the Oska home
-//! (ADR 0042). Reading never writes it and nothing touches the network.
-//! The lockfile is not written or checked here (#934).
+//! The cache is `--package-cache=<dir>`, else `OSKA_PACKAGE_CACHE`, else
+//! `packages` in the Oska home (ADR 0042). Reading never writes it, so it
+//! may be read-only, and nothing touches the network. The lockfile is
+//! written and verified in `lock.rs`; this returns the files it hashes.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use oska_check::{
     package_cache_dir, parse_manifest, Dependencies, Manifest, ModuleSource, PackageCache,
@@ -21,15 +23,49 @@ use oska_syntax::{Diagnostic, Span};
 
 use crate::package_cache;
 
+/// What the command line says about dependencies: `--package-cache=<dir>`
+/// and `--locked`.
+#[derive(Debug, Default)]
+struct Config {
+    cache: Option<PathBuf>,
+    locked: bool,
+}
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+/// Record the flags of this run: the cache directory `--package-cache`
+/// gives, and whether `--locked` is given.
+pub fn configure(cache: Option<&str>, locked: bool) {
+    let _ = CONFIG.set(Config {
+        cache: cache.map(PathBuf::from),
+        locked,
+    });
+}
+
+/// Whether `oska.lock` may not change: `--locked`, or the default when
+/// `CI` is set and not empty (ADR 0042).
+pub fn locked() -> bool {
+    CONFIG.get().is_some_and(|c| c.locked)
+        || std::env::var_os("CI").is_some_and(|ci| !ci.is_empty())
+}
+
+/// The dependencies of a package and the files they were read from.
+#[derive(Debug, Default)]
+pub struct Read {
+    pub dependencies: Dependencies,
+    /// The files of every package of the graph, by URL.
+    pub files: BTreeMap<String, PackageFiles>,
+}
+
 /// The dependencies of the package whose manifest is `manifest_text` and
 /// whose modules are `modules`: none when it has none, or when its
 /// manifest does not parse (the check reports that).
-pub fn read(manifest_text: &str, modules: &[ModuleSource]) -> Result<Dependencies, Diagnostic> {
+pub fn read(manifest_text: &str, modules: &[ModuleSource]) -> Result<Read, Diagnostic> {
     let Ok(manifest) = parse_manifest(MANIFEST_PATH, manifest_text) else {
-        return Ok(Dependencies::default());
+        return Ok(Read::default());
     };
     if manifest.dependencies.is_empty() {
-        return Ok(Dependencies::default());
+        return Ok(Read::default());
     }
     let cache = Cached {
         cache: PackageCache::new(cache_dir()),
@@ -44,13 +80,18 @@ pub fn read(manifest_text: &str, modules: &[ModuleSource]) -> Result<Dependencie
         }
     }
     let roots: Vec<&str> = modules.iter().map(|m| m.module.as_str()).collect();
-    Dependencies::build(&roots, &resolution, &files)
+    let dependencies = Dependencies::build(&roots, &resolution, &files)?;
+    Ok(Read {
+        dependencies,
+        files,
+    })
 }
 
 /// The package cache's directory.
 fn cache_dir() -> PathBuf {
+    let flag = CONFIG.get().and_then(|c| c.cache.as_deref());
     package_cache_dir(
-        None,
+        flag,
         std::env::var_os("OSKA_PACKAGE_CACHE").as_deref(),
         crate::self_cmd::oska_home()
             .map(PathBuf::into_os_string)

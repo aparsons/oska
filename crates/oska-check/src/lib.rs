@@ -82,10 +82,14 @@ mod unused_authority;
 mod usefulness;
 
 pub use dependencies::{is_dependency_path, Dependencies, DependencyPackage};
-pub use dependency_authority::{check_approvals, lock_entries, package_authorities};
+pub use dependency_authority::{
+    audit_dependencies, check_approvals, lock_entries, package_authorities, AuditApproval,
+    AuditEntry,
+};
 pub use lockfile::{
-    canonical_listing, hex as hex_digest, listing_hash, LockEntry, Lockfile, Sha256,
-    FORMAT as LOCKFILE_FORMAT, LOCKFILE_PATH, MODE as LISTING_MODE,
+    canonical_listing, hex as hex_digest, listing_hash, lock_unwritable, lock_would_change,
+    lockfile_unreadable, LockEntry, Lockfile, Sha256, FORMAT as LOCKFILE_FORMAT, LOCKFILE_PATH,
+    MODE as LISTING_MODE,
 };
 pub use manifest::{
     check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
@@ -239,6 +243,8 @@ pub(crate) mod codes {
     pub const LOCK_MISMATCH: &str = "E0428";
     pub const LISTING_REFUSED: &str = "E0429";
     pub const DEPENDENCY_AUTHORITY: &str = "E0430";
+    pub const LOCK_WOULD_CHANGE: &str = "E0435";
+    pub const LOCK_UNWRITABLE: &str = "E0436";
 }
 
 /// Options that change what is checked.

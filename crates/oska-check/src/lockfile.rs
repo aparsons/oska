@@ -12,6 +12,8 @@
 //!   its commit) differs.
 //! - `E0429`: a package's files have no canonical listing: a path that is
 //!   not a plain relative path, or one path twice.
+//! - `E0435`: under `--locked` the lockfile would change.
+//! - `E0436`: the lockfile cannot be written.
 
 use oska_syntax::{Diagnostic, Span};
 
@@ -32,6 +34,41 @@ pub const LOCKFILE_PATH: &str = "oska.lock";
 
 fn error(code: &'static str, message: String) -> Diagnostic {
     Diagnostic::new(code, message, Span { start: 0, end: 0 }).locate(LOCKFILE_PATH, "")
+}
+
+/// `E0426`: `oska.lock` is there and cannot be read.
+pub fn lockfile_unreadable(why: &str) -> Diagnostic {
+    error(
+        codes::LOCKFILE_MALFORMED,
+        format!(
+            "`{LOCKFILE_PATH}` cannot be read: {why}; it is a regular file written by `oskac`, \
+             so delete it to write it again"
+        ),
+    )
+}
+
+/// `E0435`: the lockfile would change, `changes` says how, and `--locked`
+/// (the default when `CI` is set) refuses any change.
+pub fn lock_would_change(changes: &str) -> Diagnostic {
+    error(
+        codes::LOCK_WOULD_CHANGE,
+        format!(
+            "`{LOCKFILE_PATH}` would change ({changes}), and `--locked` refuses any change, as \
+             it does whenever `CI` is set; run the command without `--locked` and with `CI` \
+             unset to write it, review the change, and commit `{LOCKFILE_PATH}`"
+        ),
+    )
+}
+
+/// `E0436`: the lockfile cannot be written.
+pub fn lock_unwritable(why: &str) -> Diagnostic {
+    error(
+        codes::LOCK_UNWRITABLE,
+        format!(
+            "`{LOCKFILE_PATH}` cannot be written: {why}; make the package directory writable, \
+             or give `--locked` to leave the file as it is"
+        ),
+    )
 }
 
 /// The bytes that are hashed for `files` (ADR 0042): the files sorted

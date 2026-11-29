@@ -92,6 +92,71 @@ pub fn lock_entries(
     Ok(entries)
 }
 
+/// One approval that reaches a dependency package, for `oskac audit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditApproval {
+    /// The direct dependency whose subgraph holds the package.
+    pub alias: String,
+    /// Its `[approved]` array.
+    pub approved: Vec<String>,
+    /// Whether the array covers every kind of the package's authority.
+    pub covers: bool,
+}
+
+/// One package of the graph, with its own authority and the approvals of
+/// the direct dependencies it is reached through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub url: String,
+    pub version: String,
+    /// The package's own authority, sorted.
+    pub authority: Vec<String>,
+    /// In alias order.
+    pub approvals: Vec<AuditApproval>,
+}
+
+/// The audit of every package of `dependencies`, in package order: its own
+/// authority (`own` is [`package_authorities`]) and each approval of a
+/// direct dependency that reaches it, and whether that approval covers it.
+pub fn audit_dependencies(
+    manifest: &Manifest,
+    dependencies: &Dependencies,
+    own: &[BTreeSet<String>],
+) -> Vec<AuditEntry> {
+    let mut entries: Vec<AuditEntry> = dependencies
+        .packages
+        .iter()
+        .zip(own)
+        .map(|(p, authority)| AuditEntry {
+            url: p.url.clone(),
+            version: p.version.clone(),
+            authority: authority.iter().cloned().collect(),
+            approvals: Vec::new(),
+        })
+        .collect();
+    let mut roots: Vec<&(String, usize)> = dependencies.root.iter().collect();
+    roots.sort();
+    for (alias, start) in roots {
+        let approved: Vec<String> = manifest
+            .approved
+            .iter()
+            .find(|a| &a.alias == alias)
+            .map(|a| a.kinds.clone())
+            .unwrap_or_default();
+        for (package, _) in subgraph(dependencies, alias, *start) {
+            let covers = own[package]
+                .iter()
+                .all(|kind| approved.iter().any(|a| covers(a, kind)));
+            entries[package].approvals.push(AuditApproval {
+                alias: alias.clone(),
+                approved: approved.clone(),
+                covers,
+            });
+        }
+    }
+    entries
+}
+
 /// The packages below each direct dependency whose own authority its
 /// `[approved]` array does not cover: `E0430` for each, located at the
 /// approval in `manifest_text`. `own` is [`package_authorities`].

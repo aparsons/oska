@@ -96,7 +96,9 @@ fn read_file(path: &str) -> Read {
 /// The package in `dir`.
 fn read_package(dir: &str) -> Read {
     let (program, refused) = match package::load(dir, "fix") {
-        package::Loaded::Package { package, refused } => (package, refused),
+        package::Loaded::Package {
+            package, refused, ..
+        } => (package, refused),
         package::Loaded::Refused(diagnostics) => {
             return Read::Refused(diagnostics, dir.to_string());
         }

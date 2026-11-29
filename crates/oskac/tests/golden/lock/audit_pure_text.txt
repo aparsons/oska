@@ -1,0 +1,7 @@
+$ oskac audit app
+exit: 0
+--- stdout
+github.com/acme/text@1.2.0
+  authority: pure
+  approved by `text`: nothing (covers)
+--- stderr
