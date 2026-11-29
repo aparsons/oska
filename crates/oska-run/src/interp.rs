@@ -159,6 +159,9 @@ pub struct Interpreter<'p, 'h> {
     /// Keeps the type and variant names values share for the run
     /// ([`memory::shared_name`]).
     _names: memory::Names,
+    /// The tasks this interpreter is running, outermost first
+    /// (`tasks.rs`).
+    pub(crate) running: Vec<usize>,
     /// On a worker thread, the flag that says the run is over.
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -264,6 +267,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             literals: memory::Literals::default(),
             _names: memory::Names::start(),
             cancel: None,
+            running: Vec::new(),
         }
     }
 

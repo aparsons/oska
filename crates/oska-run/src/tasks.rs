@@ -200,6 +200,9 @@ enum Next {
     Done,
     Run(Claim),
     Wait,
+    /// A task of the scope panicked before the one that would run next, so
+    /// nothing after it runs.
+    Failed(Panic),
 }
 
 impl State {
@@ -212,12 +215,6 @@ impl State {
             span: t.span,
             spawned_in: Arc::clone(&t.spawned_in),
         }
-    }
-
-    /// Take the oldest sequential task of `scope` that has not started.
-    fn claim_pending(&mut self, scope: usize) -> Option<Claim> {
-        let task = self.scopes[scope].pending.pop_front()?;
-        Some(self.claim(task))
     }
 
     /// Take `task`, a pure one that has not started, off the ready queue.
@@ -233,54 +230,110 @@ impl State {
             .position(|s| s.pending.iter().any(|&t| self.tasks[t].wanted))
     }
 
-    /// What `task`'s joiner does next. A worker never takes a task that
-    /// runs in order: it asks the main thread for it.
-    fn poll(&mut self, task: usize, worker: bool) -> Next {
-        match self.tasks[task].status {
-            Status::Done => Next::Done,
-            Status::Queued if self.tasks[task].pure => Next::Run(self.claim_ready(task)),
-            Status::Queued if worker => {
-                self.tasks[task].wanted = true;
-                Next::Wait
+    /// What the thread that needs the tasks of `scope` up to `upto` (all
+    /// of them, for the end of its block) finished does next.
+    ///
+    /// Tasks that hold a capability run in spawn order, and a panic stops
+    /// the ones after it, as when every task ran in order. So such a task
+    /// starts only when every task spawned before it has finished without
+    /// a panic, and a join or the end of a block runs the tasks before
+    /// the one it needs, oldest first, as it always has. A pure task that
+    /// has not started is run by the caller, which saves it waiting for a
+    /// worker. A worker never runs a task that holds a capability: it asks
+    /// the main thread for it, which runs it while it waits.
+    fn scan(&mut self, scope: usize, upto: Option<usize>, worker: bool, here: &[usize]) -> Next {
+        if worker {
+            return self.scan_worker(scope, upto);
+        }
+        for i in 0..self.scopes[scope].members.len() {
+            let task = self.scopes[scope].members[i];
+            // A task this thread is running, or that is below it on its
+            // stack, is not waited for by what it runs.
+            if here.contains(&task) {
+                continue;
             }
-            Status::Queued => {
-                let scope = self.tasks[task].scope;
-                Next::Run(self.claim_pending(scope).expect("a queued task is pending"))
-            }
-            Status::Running => match (worker, self.wanted_scope()) {
-                (false, Some(scope)) => {
-                    Next::Run(self.claim_pending(scope).expect("a wanted task is pending"))
+            let status = self.tasks[task].status;
+            match (status, &self.tasks[task].outcome) {
+                (Status::Done, Some(Outcome::Panic(panic))) => return Next::Failed(panic.clone()),
+                (Status::Done, _) => {}
+                (Status::Running, _) => return self.wait_or_run_wanted(worker, here),
+                (Status::Queued, _) if self.tasks[task].pure => {
+                    return Next::Run(self.claim_ready(task));
                 }
-                _ => Next::Wait,
+                (Status::Queued, _) if worker => {
+                    self.tasks[task].wanted = true;
+                    return Next::Wait;
+                }
+                (Status::Queued, _) => {
+                    self.scopes[scope].pending.retain(|&t| t != task);
+                    return Next::Run(self.claim(task));
+                }
+            }
+            if upto == Some(task) {
+                break;
+            }
+        }
+        Next::Done
+    }
+
+    /// What a worker does next: it needs only `upto`, or, at the end of a
+    /// block, the pure tasks of the scope. It never runs a task that holds
+    /// a capability: it asks the main thread for it.
+    fn scan_worker(&mut self, scope: usize, upto: Option<usize>) -> Next {
+        let members: Vec<usize> = match upto {
+            Some(task) => vec![task],
+            None => self.scopes[scope].members.clone(),
+        };
+        for task in members {
+            match (self.tasks[task].status, self.tasks[task].pure) {
+                (Status::Done, _) => {}
+                (Status::Running, _) => return Next::Wait,
+                (Status::Queued, true) => return Next::Run(self.claim_ready(task)),
+                (Status::Queued, false) => {
+                    self.tasks[task].wanted = true;
+                    return Next::Wait;
+                }
+            }
+        }
+        Next::Done
+    }
+
+    /// Wait, unless a worker is waiting for a task that only this thread
+    /// may run: then run it, with the ones before it.
+    fn wait_or_run_wanted(&mut self, worker: bool, here: &[usize]) -> Next {
+        match (worker, self.wanted_scope()) {
+            (false, Some(scope)) => match self.scan_wanted(scope, here) {
+                Some(next) => next,
+                None => Next::Wait,
             },
+            _ => Next::Wait,
         }
     }
 
-    /// What the end of `scope`'s block does next.
-    fn poll_scope(&mut self, scope: usize, worker: bool) -> Next {
-        let mut running = false;
+    /// The oldest task of `scope` that has not started and runs in order,
+    /// when nothing before it is unfinished.
+    fn scan_wanted(&mut self, scope: usize, here: &[usize]) -> Option<Next> {
         for i in 0..self.scopes[scope].members.len() {
             let task = self.scopes[scope].members[i];
-            match self.tasks[task].status {
-                Status::Done => {}
-                Status::Running => running = true,
-                Status::Queued if self.tasks[task].pure => {
-                    return Next::Run(self.claim_ready(task));
+            if here.contains(&task) {
+                continue;
+            }
+            match (self.tasks[task].status, &self.tasks[task].outcome) {
+                (Status::Done, Some(Outcome::Panic(panic))) => {
+                    return Some(Next::Failed(panic.clone()));
                 }
-                Status::Queued if worker => running = true,
-                Status::Queued => {
-                    return Next::Run(self.claim_pending(scope).expect("a queued task is pending"));
+                (Status::Done, _) => {}
+                (Status::Running, _) => return None,
+                (Status::Queued, _) if self.tasks[task].pure => {
+                    return Some(Next::Run(self.claim_ready(task)));
+                }
+                (Status::Queued, _) => {
+                    self.scopes[scope].pending.retain(|&t| t != task);
+                    return Some(Next::Run(self.claim(task)));
                 }
             }
         }
-        match (running, worker, self.wanted_scope()) {
-            (false, _, _) => Next::Done,
-            (true, false, Some(wanted)) => Next::Run(
-                self.claim_pending(wanted)
-                    .expect("a wanted task is pending"),
-            ),
-            _ => Next::Wait,
-        }
+        None
     }
 }
 
@@ -466,7 +519,7 @@ impl Interpreter<'_, '_> {
         loop {
             let shared = Arc::clone(&self.tasks.shared);
             let mut state = shared.lock();
-            let next = state.poll_scope(scope, self.tasks.is_worker());
+            let next = state.scan(scope, None, self.tasks.is_worker(), &self.running);
             match next {
                 Next::Run(claim) => {
                     drop(state);
@@ -475,6 +528,7 @@ impl Interpreter<'_, '_> {
                 Next::Wait => {
                     drop(shared.wait(state));
                 }
+                Next::Failed(panic) => return Err(panic),
                 Next::Done => break,
             }
         }
@@ -499,7 +553,9 @@ impl Interpreter<'_, '_> {
             spawned_in,
         } = claim;
         self.call_from(FrameName::Made(Arc::clone(&spawned_in)));
+        self.running.push(task);
         let result = self.call_value(&code, Vec::new(), span);
+        self.running.pop();
         // A task of a prelude function makes no call to take it.
         self.clear_caller();
         let (outcome, returned) = match result {
@@ -519,7 +575,8 @@ impl Interpreter<'_, '_> {
         loop {
             let shared = Arc::clone(&self.tasks.shared);
             let mut state = shared.lock();
-            let next = state.poll(task, self.tasks.is_worker());
+            let scope = state.tasks[task].scope;
+            let next = state.scan(scope, Some(task), self.tasks.is_worker(), &self.running);
             match next {
                 Next::Run(claim) => {
                     drop(state);
@@ -528,6 +585,7 @@ impl Interpreter<'_, '_> {
                 Next::Wait => {
                     drop(shared.wait(state));
                 }
+                Next::Failed(panic) => return Err(panic),
                 Next::Done => {
                     return match &state.tasks[task].outcome {
                         Some(Outcome::Value(value)) => Ok(value.clone()),
