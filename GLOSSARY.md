@@ -334,6 +334,14 @@ The supported platform `oskac` itself is running on. Unlike an embedder, it is a
 A program outside Oska that runs code a model wrote, in a sandbox it controls, and supplies the tools that code may call, as code-mode agents do. Oska meets an embedder as a tool provider, as the language of the model's code, or as a checker of that code.
 _Avoid_: host, code-mode host, MCP host (for this concept), agent harness
 
+**Target**:
+What `oskac build --target` writes for: a supported platform, or `wasm32`, a WebAssembly module with WASI 0.1 that is not a supported platform, is never in `--target all`, and has a refused set (ADR 0047).
+_Avoid_: triple, architecture, backend (for the thing chosen with `--target`)
+
+**Refused set**:
+The capabilities that a target cannot honour: for `wasm32`, `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched`. A program that can reach a call that needs one does not build for that target, under every flag. One table in the checker lists them, and the docs read it.
+_Avoid_: unsupported list, blocklist, denylist
+
 **Target platform**:
 The supported platform an executable is built for. Any host can build for any target platform, and the same program built by the same `oskac` gives the same bytes on every host.
 _Avoid_: triple, arch
