@@ -110,6 +110,8 @@ const FCNTL: Import = Import {
     fixed: 2,
     ..plain("_fcntl", 3)
 };
+/// `flock(fd, operation)`.
+const FLOCK: Import = plain("_flock", 2);
 /// `mmap`: an address, or `MAP_FAILED` (-1).
 const MMAP: Import = Import {
     wide: true,
@@ -172,7 +174,7 @@ const POLL: Import = plain("_poll", 3);
 /// Every function a macOS executable imports from `libSystem`: always
 /// all of them, whatever the program calls, so the import table depends
 /// on the target alone. [`ERROR`] is first ([`Platform::errno`]).
-const MACOS_IMPORTS: [&Import; 37] = [
+const MACOS_IMPORTS: [&Import; 38] = [
     &ERROR,
     &READ,
     &WRITE,
@@ -189,6 +191,7 @@ const MACOS_IMPORTS: [&Import; 37] = [
     &RENAMEAT,
     &GETCWD,
     &FCNTL,
+    &FLOCK,
     &MMAP,
     &MUNMAP,
     &CLOCK_GETTIME,
@@ -214,7 +217,7 @@ const MACOS_IMPORTS: [&Import; 37] = [
 
 /// [`MACOS_IMPORTS`] with the `$INODE64` functions of x86_64's
 /// `libSystem` in place of the plain ones, in the same slots.
-const MACOS_X86_64_IMPORTS: [&Import; 37] = [
+const MACOS_X86_64_IMPORTS: [&Import; 38] = [
     &ERROR,
     &READ,
     &WRITE,
@@ -231,6 +234,7 @@ const MACOS_X86_64_IMPORTS: [&Import; 37] = [
     &RENAMEAT,
     &GETCWD,
     &FCNTL,
+    &FLOCK,
     &MMAP,
     &MUNMAP,
     &CLOCK_GETTIME,
@@ -277,6 +281,7 @@ fn macos_call(call: Sys) -> OsCall {
         Sys::Renameat => &RENAMEAT,
         Sys::Getcwd => &GETCWD,
         Sys::Fcntl => &FCNTL,
+        Sys::Flock => &FLOCK,
         Sys::Mmap => &MMAP,
         Sys::Munmap => &MUNMAP,
         Sys::ClockGettime => &CLOCK_GETTIME,

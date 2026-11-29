@@ -160,6 +160,9 @@ impl Body<'_, '_> {
         if let Some(value) = self.task_intrinsic(name, values, expr)? {
             return Ok(Some(value));
         }
+        if let ("DirWrite.with_lock", &[root, function]) = (name, values) {
+            return Ok(Some(self.dir_with_lock(root, function, expr)?));
+        }
         if let Some(value) = self.html_intrinsic(name, values, expr)? {
             return Ok(Some(value));
         }

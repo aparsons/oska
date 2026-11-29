@@ -94,6 +94,15 @@ pub enum Sys {
     Renameat,
     Getcwd,
     Fcntl,
+    // `flock(fd, operation)`: Linux's call, and `libSystem`'s on macOS.
+    // Windows has none: its directory lock is an open that shares nothing
+    // (`std.rt`'s `lock_open`).
+    Flock,
+    // `fsync(fd)`: Linux's call. macOS has no row: it flushes with
+    // `fcntl(fd, F_FULLFSYNC)` (`std.rt`'s `sync_open`), which reaches the
+    // drive's platters where its `fsync` stops at the cache. Windows uses
+    // `FlushFileBuffers`.
+    Fsync,
     Mmap,
     Munmap,
     ClockGettime,
@@ -131,6 +140,8 @@ pub enum Sys {
     CloseHandle,
     FinalPathName,
     SetEndOfFile,
+    // `FlushFileBuffers(handle)`: the handle needs write access.
+    FlushFileBuffers,
     NtCreateFile,
     NtQueryInformationFile,
     NtSetInformationFile,

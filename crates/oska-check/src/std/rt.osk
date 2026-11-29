@@ -42,6 +42,11 @@ pub fn rt_sys_readlinkat(dirfd: Int, path: Int, buf: Int, size: Int) -> Int
 // at `buf`: on success a result >= 0, which says nothing more.
 pub fn rt_sys_getcwd(buf: Int, size: Int) -> Int
 pub fn rt_sys_fcntl(fd: Int, command: Int, arg: Int) -> Int
+// `flock(fd, operation)`: Unix only. 0 on success, else `-errno`.
+pub fn rt_sys_flock(fd: Int, operation: Int) -> Int
+// `fsync(fd)`: Linux's call. macOS uses `fcntl(F_FULLFSYNC)` instead, and
+// Windows `FlushFileBuffers`.
+pub fn rt_sys_fsync(fd: Int) -> Int
 pub fn rt_sys_mmap(addr: Int, length: Int, prot: Int, flags: Int, fd: Int, offset: Int) -> Int
 pub fn rt_sys_munmap(addr: Int, length: Int) -> Int
 pub fn rt_sys_clock_gettime(clock: Int, tp: Int) -> Int
@@ -103,6 +108,9 @@ pub fn rt_sys_close_handle(handle: Int) -> Int
 pub fn rt_sys_final_path_name(handle: Int, units: Int, count: Int, flags: Int) -> Int
 // `SetEndOfFile(handle)`.
 pub fn rt_sys_set_end_of_file(handle: Int) -> Int
+// `FlushFileBuffers(handle)`: the handle must have been opened with write
+// access.
+pub fn rt_sys_flush_file_buffers(handle: Int) -> Int
 // `NtCreateFile(handle, access, attributes, status, NULL, file_attributes,
 // share, disposition, options, NULL, 0)`: an `NTSTATUS`.
 pub fn rt_sys_nt_create_file(handle: Int, access: Int, attributes: Int, status: Int, size: Int, file_attributes: Int, share: Int, disposition: Int, options: Int) -> Int
@@ -305,6 +313,10 @@ struct Platform {
     at_removedir: Int,
     // `fcntl`'s `F_DUPFD_CLOEXEC`.
     f_dupfd_cloexec: Int,
+    // `fcntl`'s `F_FULLFSYNC`, which macOS needs to reach the drive's
+    // platters (its `fsync` stops at the drive's cache); 0 where `fsync`
+    // is the whole flush.
+    f_fullfsync: Int,
     // The `ioctl` request that succeeds only on a terminal (Linux's
     // `TCGETS`), and the bytes of the `struct termios` it fills.
     tty_request: Int,
@@ -398,6 +410,7 @@ fn linux_aarch64() -> Platform {
         o_append: 1024,
         at_removedir: 512,
         f_dupfd_cloexec: 1030,
+        f_fullfsync: 0,
         tty_request: 21505,
         termios_bytes: 36,
         map_private_anonymous: 34,
@@ -458,6 +471,7 @@ fn linux_x86_64() -> Platform {
         o_append: 1024,
         at_removedir: 512,
         f_dupfd_cloexec: 1030,
+        f_fullfsync: 0,
         tty_request: 21505,
         termios_bytes: 36,
         map_private_anonymous: 34,
@@ -523,6 +537,7 @@ fn macos() -> Platform {
         o_append: 8,
         at_removedir: 128,
         f_dupfd_cloexec: 67,
+        f_fullfsync: 51,
         tty_request: 1078490131,
         termios_bytes: 72,
         map_private_anonymous: 4098,
@@ -584,6 +599,7 @@ fn windows_x86_64() -> Platform {
         o_append: 0,
         at_removedir: 0,
         f_dupfd_cloexec: 0,
+        f_fullfsync: 0,
         tty_request: 0,
         termios_bytes: 0,
         map_private_anonymous: 0,
@@ -6452,6 +6468,65 @@ fn append_beneath(root: Int, names: List<String>, contents: String) -> Result<()
     Ok(())
 }
 
+// Flush the open `fd` to stable storage: `FlushFileBuffers` on Windows,
+// `fcntl(F_FULLFSYNC)` on macOS and `fsync` elsewhere. 0 or more, or the
+// negative error.
+fn sync_open(fd: Int) -> Int {
+    if on_windows() {
+        return rt_sys_flush_file_buffers(fd)
+    }
+    let full = rt_mem_platform().f_fullfsync
+    var done = flush_call(fd, full)
+    while interrupted(done) {
+        done = flush_call(fd, full)
+    }
+    done
+}
+
+fn flush_call(fd: Int, full: Int) -> Int {
+    if full != 0 {
+        return rt_sys_fcntl(fd, full, 0)
+    }
+    rt_sys_fsync(fd)
+}
+
+// Flush the regular file reached by walking `names` (one at least)
+// beneath `root`: opened to read on Unix, to write on Windows, and never
+// created.
+fn sync_file_beneath(root: Int, names: List<String>) -> Result<(), IoError> {
+    var flags = file_read_flags()
+    if on_windows() {
+        flags = win_file_sync()
+    }
+    let fd = open_file(root, names, flags)?
+    let done = sync_open(fd)
+    close(fd)
+    if done < 0 {
+        return Err(refusal(0 - done, joined(names, names.len()), false))
+    }
+    Ok(())
+}
+
+// Flush the directory `root`, which a Unix `fsync` takes as it is open, and
+// Windows only on a new handle with write access.
+fn sync_dir_beneath(root: Int) -> Result<(), IoError> {
+    var fd = root
+    if on_windows() {
+        fd = win_open_name(root, ".", win_directory_sync())
+        if fd < 0 {
+            return Err(io_error(0 - fd))
+        }
+    }
+    let done = sync_open(fd)
+    if on_windows() {
+        close(fd)
+    }
+    if done < 0 {
+        return Err(io_error(0 - done))
+    }
+    Ok(())
+}
+
 // Whether `names`' last name in the directory `parent` is a regular file
 // with one link, opened for the check and closed again.
 fn check_lone(parent: Int, names: List<String>, flags: Int) -> Result<(), IoError> {
@@ -7002,6 +7077,116 @@ fn path_beneath_or_at(root: String, names: List<String>) -> String {
     path_beneath(root, names)
 }
 
+// ---- Directory locks (`DirWrite.with_lock`) -------------------------------
+
+// The lock file's name, which sits in the locked directory: on Unix it is
+// locked with `flock` (`LOCK_EX | LOCK_NB`, 6), on Windows opened with no
+// sharing, and either way the system releases it when the process ends.
+fn lock_name() -> String {
+    ".oska-lock"
+}
+
+// The error for a lock already held: its code and the lock's name, worded
+// as `oska-sys` and `FakeHost` word it.
+fn lock_held() -> IoError {
+    io_error_text("L0001: the directory lock `.oska-lock` is already held")
+}
+
+// Take the lock on the directory `root` reaches, for `DirWrite.with_lock`
+// (the code calling the closure is `Body::dir_with_lock`): the handle of
+// the open lock file, which `dir_unlock` closes, or why not.
+pub fn dir_lock(root: Root) -> Result<Int, IoError> {
+    usable(root)?
+    if faking() {
+        return fake_lock(root.path)
+    }
+    lock_open(root.handle)
+}
+
+// Release the lock `dir_lock` took on `root`, whose handle is `lock`.
+pub fn dir_unlock(root: Root, lock: Int) {
+    if faking() {
+        fake_unlock(root.path)
+        return
+    }
+    close(lock)
+}
+
+// The open lock file in the directory `root`: created when missing, never
+// emptied, one regular file with one link, no symlink. On Unix it is
+// locked without waiting; a lock held is `lock_held`.
+fn lock_open(root: Int) -> Result<Int, IoError> {
+    let name = lock_name()
+    let flags = if on_windows() { win_file_lock() } else { file_write_flags() }
+    let fd = open_name(root, name, flags)
+    if fd < 0 {
+        // `ERROR_SHARING_VIOLATION`: another open holds the lock file.
+        if on_windows() && fd == -32 {
+            return Err(lock_held())
+        }
+        return Err(refusal(0 - fd, name, false))
+    }
+    match lone_file(fd, [name]) {
+        Ok(_) => {}
+        Err(e) => {
+            close(fd)
+            return Err(e)
+        }
+    }
+    if on_windows() {
+        return Ok(fd)
+    }
+    // `LOCK_EX | LOCK_NB`.
+    var locked = rt_sys_flock(fd, 6)
+    while interrupted(locked) {
+        locked = rt_sys_flock(fd, 6)
+    }
+    if locked < 0 {
+        close(fd)
+        if 0 - locked == rt_mem_platform().e_would_block {
+            return Err(lock_held())
+        }
+        return Err(io_error(0 - locked))
+    }
+    Ok(fd)
+}
+
+// The test host's lock on the directory `dir`: its lock file is made
+// empty when missing and left, as the real OS leaves it, and the lock is
+// a marker in the directories (word 38), `lock ` and the path, which is
+// no path, so no directory lists or finds it.
+fn fake_lock(dir: String) -> Result<Int, IoError> {
+    let file = fake_join(dir, lock_name())
+    if fake_is_dir(file) {
+        return Err(io_error_text("`.oska-lock` is not a regular file"))
+    }
+    if fake_file(file) < 0 {
+        fake_put_file(file, "")?
+    }
+    let marker = "lock {dir}"
+    for held in word_list(38) {
+        if held == marker {
+            return Err(lock_held())
+        }
+    }
+    var dirs = take_word_list(38)
+    dirs.push(marker)
+    put_word_list(38, dirs)
+    Ok(0)
+}
+
+// Drop the marker `fake_lock` made for `dir`.
+fn fake_unlock(dir: String) {
+    let marker = "lock {dir}"
+    var kept: List<String> = []
+    for held in take_word_list(38) {
+        if held != marker {
+            kept.push(held)
+        }
+    }
+    put_word_list(38, kept)
+}
+
 // `DirWrite.write(path, contents)`.
 pub fn dir_write(root: Root, path: Path, contents: String) -> Result<(), IoError> {
     usable(root)?
@@ -7124,6 +7309,31 @@ pub fn file_append(root: Root, contents: String) -> Result<(), IoError> {
         return fake_append(root.path, joined(file_names(root), 1), contents)
     }
     append_beneath(root.handle, file_names(root), contents)
+}
+
+// `DirWrite.sync()`.
+pub fn dir_sync(root: Root) -> Result<(), IoError> {
+    usable(root)?
+    if faking() {
+        return Ok(())
+    }
+    sync_dir_beneath(root.handle)
+}
+
+// `FileWrite.sync()`.
+pub fn file_sync(root: Root) -> Result<(), IoError> {
+    usable(root)?
+    if faking() {
+        let shown = joined(file_names(root), 1)
+        if fake_file(root.path) < 0 {
+            if fake_is_dir(root.path) {
+                return Err(fake_not_regular(shown))
+            }
+            return Err(fake_missing(shown))
+        }
+        return Ok(())
+    }
+    sync_file_beneath(root.handle, file_names(root))
 }
 
 // `DirWrite.remove_file(path)`.
@@ -9416,6 +9626,22 @@ fn win_removing() -> Int {
     7
 }
 
+// The lock file: opened as `win_file_write` opens, sharing nothing.
+fn win_file_lock() -> Int {
+    8
+}
+
+// An existing file to flush: opened for writing, which `FlushFileBuffers`
+// needs, and never created. An existing directory to flush: opened with
+// the right to add files, for the same reason.
+fn win_file_sync() -> Int {
+    9
+}
+
+fn win_directory_sync() -> Int {
+    10
+}
+
 // No Win32 error: what `win_open_name` gives, negated, for a name that is
 // not one plain component (empty, `.`, `..`, or holding `/`, `\`, `:` or
 // NUL), which Windows refuses before any call.
@@ -9497,7 +9723,7 @@ fn win_wide(text: String) -> Int {
 // `disposition` and `options`, never following a reparse point, for
 // synchronous I/O, names matched as Windows matches them: the handle, or a
 // Win32 error, negated.
-fn win_nt_open(parent: Int, units: Int, bytes: Int, access: Int, disposition: Int, options: Int) -> Int {
+fn win_nt_open(parent: Int, units: Int, bytes: Int, access: Int, disposition: Int, options: Int, share: Int) -> Int {
     if bytes > 65535 {
         return 0 - name_too_long()
     }
@@ -9520,9 +9746,10 @@ fn win_nt_open(parent: Int, units: Int, bytes: Int, access: Int, disposition: In
     rt_mem_store64(rt_mem_add(attributes, 24), 64)
     rt_mem_store64(rt_mem_add(attributes, 32), 0)
     rt_mem_store64(rt_mem_add(attributes, 40), 0)
-    // `FILE_ATTRIBUTE_NORMAL`, share read, write and delete, and the
+    // `FILE_ATTRIBUTE_NORMAL`, the `share` mode (7, read, write and
+    // delete, but for the lock file's 0), and the
     // options with `FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT`.
-    let result = rt_sys_nt_create_file(handle, access, attributes, status, 0, 128, 7, disposition, rt_mem_or(options, 2097184))
+    let result = rt_sys_nt_create_file(handle, access, attributes, status, 0, 128, share, disposition, rt_mem_or(options, 2097184))
     let opened = rt_mem_load64(handle)
     free(block)
     if result < 0 {
@@ -9599,7 +9826,7 @@ fn win_single_name(name: String) -> Bool {
 // fail for its own reasons, so what is there is said plainly.
 fn win_reparse_point_at(parent: Int, units: Int, bytes: Int) -> Bool {
     // Read attributes and synchronize; an existing name.
-    let there = win_nt_open(parent, units, bytes, 1048704, 1, 0)
+    let there = win_nt_open(parent, units, bytes, 1048704, 1, 0, 7)
     if there < 0 {
         return false
     }
@@ -9618,7 +9845,20 @@ fn win_open_name(dirfd: Int, name: String, kind: Int) -> Int {
     }
     var access = 1048737
     var disposition = 1
-    if kind == win_file_read() {
+    var share = 7
+    if kind == win_file_lock() {
+        // As a file to write, but no other open may share it.
+        access = 1180054
+        disposition = 3
+        share = 0
+    } else if kind == win_file_sync() {
+        // `FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES`, `FILE_OPEN`.
+        access = 1180054
+    } else if kind == win_directory_sync() {
+        // The directory's access (list, traverse, read attributes,
+        // synchronize) with `FILE_GENERIC_WRITE`.
+        access = 1180087
+    } else if kind == win_file_read() {
         // `FILE_GENERIC_READ`.
         access = 1179785
     } else if kind == win_file_write() {
@@ -9638,7 +9878,7 @@ fn win_open_name(dirfd: Int, name: String, kind: Int) -> Int {
     }
     var handle = 0
     if name == "." {
-        handle = win_nt_open(dirfd, 0, 0, access, disposition, 0)
+        handle = win_nt_open(dirfd, 0, 0, access, disposition, 0, share)
     } else {
         if !win_single_name(name) {
             return 0 - not_single_name()
@@ -9646,7 +9886,7 @@ fn win_open_name(dirfd: Int, name: String, kind: Int) -> Int {
         let wide = win_wide(name)
         let units = rt_mem_add(wide, 16)
         let bytes = rt_mem_shl(rt_mem_load64(rt_mem_add(wide, 8)), 1)
-        handle = win_nt_open(dirfd, units, bytes, access, disposition, 0)
+        handle = win_nt_open(dirfd, units, bytes, access, disposition, 0, share)
         if handle < 0 && win_reparse_point_at(dirfd, units, bytes) {
             handle = 0 - eloop()
         }
@@ -9667,7 +9907,7 @@ fn win_open_name(dirfd: Int, name: String, kind: Int) -> Int {
         close(handle)
         return 0 - eloop()
     }
-    if kind == win_directory() && !win_is_dir(info) {
+    if (kind == win_directory() || kind == win_directory_sync()) && !win_is_dir(info) {
         close(handle)
         return 0 - enotdir()
     }
@@ -9889,7 +10129,7 @@ fn win_make_dir(parent: Int, names: List<String>) -> Result<(), IoError> {
     let units = rt_mem_add(wide, 16)
     let bytes = rt_mem_shl(rt_mem_load64(rt_mem_add(wide, 8)), 1)
     // `FILE_CREATE`, `FILE_DIRECTORY_FILE`.
-    let made = win_nt_open(parent, units, bytes, 1048737, 2, 1)
+    let made = win_nt_open(parent, units, bytes, 1048737, 2, 1, 7)
     var there = false
     if made < 0 && made != -183 && made != -80 {
         there = win_reparse_point_at(parent, units, bytes)

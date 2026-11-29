@@ -213,7 +213,7 @@ Lowering a classification on purpose. Only code that holds a `Declassify` capabi
 _Avoid_: downgrade, unclassify, redact
 
 **Store**:
-A typed, embedded record database that one program opens through a directory capability and a store key. It keeps a hash-chained append-only log and a snapshot, holds one writer at a time, and is queried with typed values, never with query text. Decided in ADR 0040 and not built yet; it is separate from `std.sql`, which talks to an external database.
+A typed, embedded record database that one program opens through a directory capability and a store key. It keeps a hash-chained append-only log and a snapshot, holds one writer at a time, and is queried with typed values, never with query text. Decided in ADR 0040 and built as `std.store`; it is separate from `std.sql`, which talks to an external database.
 _Avoid_: database engine, DB, datastore
 
 **Store key**:
@@ -221,7 +221,7 @@ The secret value that seals the records of one store at rest. Holding the direct
 _Avoid_: password, master key
 
 **Record label**:
-The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040 and not built yet.
+The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
 _Avoid_: row security, policy, tag
 
 **Approval**:

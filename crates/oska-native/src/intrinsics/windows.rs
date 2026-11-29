@@ -17,6 +17,7 @@ pub(super) fn windows_only(call: Sys) -> bool {
             | Sys::CloseHandle
             | Sys::FinalPathName
             | Sys::SetEndOfFile
+            | Sys::FlushFileBuffers
             | Sys::NtCreateFile
             | Sys::NtQueryInformationFile
             | Sys::NtSetInformationFile
@@ -123,6 +124,8 @@ const CLOSE_HANDLE: Import = win("CloseHandle", 1);
 const FINAL_PATH_NAME: Import = win("GetFinalPathNameByHandleW", 4);
 /// `SetEndOfFile(h)`: the file ends at the handle's position.
 const SET_END_OF_FILE: Import = win("SetEndOfFile", 1);
+/// `FlushFileBuffers(h)`: 0 on failure.
+const FLUSH_FILE_BUFFERS: Import = win("FlushFileBuffers", 1);
 /// An `ntdll` function: an `NTSTATUS`, negative for an error, which the
 /// backend turns into a Win32 error ([`Fails::Status`]).
 const fn nt(symbol: &'static str, args: u8) -> Import {
@@ -263,7 +266,7 @@ const GET_ADAPTERS_ADDRESSES: Import = Import {
 /// Every function a Windows executable imports, `kernel32.dll`'s first:
 /// always all of them, so the import table depends on the target alone.
 /// [`GET_LAST_ERROR`] is first ([`Platform::errno`]).
-const WINDOWS_IMPORTS: [&Import; 40] = [
+const WINDOWS_IMPORTS: [&Import; 41] = [
     &GET_LAST_ERROR,
     &GET_STD_HANDLE,
     &WRITE_FILE,
@@ -283,6 +286,7 @@ const WINDOWS_IMPORTS: [&Import; 40] = [
     &CLOSE_HANDLE,
     &FINAL_PATH_NAME,
     &SET_END_OF_FILE,
+    &FLUSH_FILE_BUFFERS,
     &NT_CREATE_FILE,
     &NT_QUERY_INFORMATION_FILE,
     &NT_SET_INFORMATION_FILE,
@@ -328,6 +332,7 @@ fn windows_call(call: Sys) -> OsCall {
         Sys::CloseHandle => &CLOSE_HANDLE,
         Sys::FinalPathName => &FINAL_PATH_NAME,
         Sys::SetEndOfFile => &SET_END_OF_FILE,
+        Sys::FlushFileBuffers => &FLUSH_FILE_BUFFERS,
         Sys::NtCreateFile => &NT_CREATE_FILE,
         Sys::NtQueryInformationFile => &NT_QUERY_INFORMATION_FILE,
         Sys::NtSetInformationFile => &NT_SET_INFORMATION_FILE,

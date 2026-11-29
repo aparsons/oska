@@ -168,6 +168,15 @@ fn windows_makes_each_call_as_kernel32_declares_it() {
             Zero,
             &[],
         ),
+        (
+            "rt_sys_flush_file_buffers",
+            K,
+            "FlushFileBuffers",
+            1,
+            false,
+            Zero,
+            &[],
+        ),
         // NtCreateFile: no extended attributes.
         (
             "rt_sys_nt_create_file",

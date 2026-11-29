@@ -603,6 +603,10 @@ impl Host for TestHost<'_> {
         self.world().create_dir_beneath(root, names)
     }
 
+    fn lock_beneath(&mut self, root: &RootHandle) -> io::Result<crate::host::DirLock> {
+        self.world().lock_beneath(root)
+    }
+
     fn list_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Vec<String>> {
         self.world().list_dir_beneath(root, names)
     }
@@ -622,6 +626,14 @@ impl Host for TestHost<'_> {
         contents: &[u8],
     ) -> io::Result<()> {
         self.world().append_file_beneath(root, names, contents)
+    }
+
+    fn sync_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        self.world().sync_file_beneath(root, names)
+    }
+
+    fn sync_dir_beneath(&mut self, root: &RootHandle) -> io::Result<()> {
+        self.world().sync_dir_beneath(root)
     }
 
     fn remove_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
@@ -660,6 +672,13 @@ impl Host for TestHost<'_> {
 
     fn net_name_servers(&mut self) -> io::Result<Vec<String>> {
         self.world().net_name_servers()
+    }
+
+    fn syncs(&self) -> Vec<String> {
+        match &self.fake {
+            Some(fake) => fake.syncs(),
+            None => self.given.syncs(),
+        }
     }
 
     fn net_attempts(&self) -> Vec<String> {

@@ -20,6 +20,8 @@ pub const RUNTIME: &[(&str, Runtime)] = &[
     ("rt_sys_renameat", Runtime::Syscall(Sys::Renameat)),
     ("rt_sys_getcwd", Runtime::Syscall(Sys::Getcwd)),
     ("rt_sys_fcntl", Runtime::Syscall(Sys::Fcntl)),
+    ("rt_sys_flock", Runtime::Syscall(Sys::Flock)),
+    ("rt_sys_fsync", Runtime::Syscall(Sys::Fsync)),
     ("rt_sys_mmap", Runtime::Syscall(Sys::Mmap)),
     ("rt_sys_munmap", Runtime::Syscall(Sys::Munmap)),
     ("rt_sys_clock_gettime", Runtime::Syscall(Sys::ClockGettime)),
@@ -48,6 +50,10 @@ pub const RUNTIME: &[(&str, Runtime)] = &[
     (
         "rt_sys_set_end_of_file",
         Runtime::Syscall(Sys::SetEndOfFile),
+    ),
+    (
+        "rt_sys_flush_file_buffers",
+        Runtime::Syscall(Sys::FlushFileBuffers),
     ),
     ("rt_sys_nt_create_file", Runtime::Syscall(Sys::NtCreateFile)),
     (

@@ -296,6 +296,10 @@ mod nt {
     /// not found.
     pub const ERROR_DIRECTORY: i32 = 267;
 
+    /// `ERROR_SHARING_VIOLATION`: an open that another open's sharing
+    /// forbids.
+    pub const ERROR_SHARING_VIOLATION: i32 = 32;
+
     // Statuses, as the `NTSTATUS` bits.
     pub const STATUS_NO_MORE_FILES: NtStatus = 0x8000_0006_u32 as NtStatus;
     pub const STATUS_NO_SUCH_FILE: NtStatus = 0xC000_000F_u32 as NtStatus;
@@ -435,6 +439,30 @@ impl Dir {
         }
     }
 
+    /// Take an exclusive lock on this directory: the lock file
+    /// [`crate::LOCK_NAME`] beneath it, created when it is missing and
+    /// never emptied, opened like any file written beneath a `Dir` and
+    /// with no sharing, so no other open of it succeeds while the
+    /// returned file lives. Dropping the file releases the lock, and the
+    /// system releases it when the process ends. A lock already held is
+    /// the error [`refusal::lock_held`].
+    pub fn lock(&self) -> io::Result<File> {
+        let names = [crate::LOCK_NAME];
+        let name = plain_name(OsStr::new(crate::LOCK_NAME))?;
+        let handle = match open_at(self, &name, Open::LOCK) {
+            Ok(handle) => handle,
+            Err(error) if error.raw_os_error() == Some(nt::ERROR_SHARING_VIOLATION) => {
+                return Err(refusal::lock_held())
+            }
+            Err(error) => return Err(refused(self, OsStr::new(crate::LOCK_NAME), error, &names)),
+        };
+        let info = info(&handle)?;
+        if info.is_reparse_point() {
+            return Err(refusal::symlink(crate::LOCK_NAME));
+        }
+        lone_file(handle, info, &names)
+    }
+
     /// Whether anything is at the path `names` reach beneath this one:
     /// `false` when a name, or a directory before it, is not there, and
     /// no names ask about this directory itself. A reparse point anywhere
@@ -503,6 +531,34 @@ impl Dir {
             names,
         )?;
         lone_file(handle, info, names)
+    }
+
+    /// Flush the regular file reached by walking `names` beneath this one,
+    /// data and metadata, to stable storage (`File::sync_all`, which is
+    /// `FlushFileBuffers`). It is opened for writing, which that call
+    /// needs, but never created or changed; a reparse point, a directory
+    /// and a file with another hard link are refused, as for a read.
+    pub fn sync_file<N: AsRef<OsStr>>(&self, names: &[N]) -> io::Result<()> {
+        let (last, parents) = names.split_last().ok_or_else(refusal::no_name)?;
+        let parent = self.walk(parents)?;
+        let (handle, info) = open_name(
+            parent.as_ref().unwrap_or(self),
+            last.as_ref(),
+            Open::FILE_SYNC,
+            names,
+        )?;
+        lone_file(handle, info, names)?
+            .sync_all()
+            .map_err(|error| refusal::at(&refusal::joined(names), error))
+    }
+
+    /// Flush this directory with `FlushFileBuffers` on a new handle of it
+    /// opened with write access, which that call needs. Windows has no
+    /// documented promise that this makes a rename durable (see
+    /// `docs/runtime.md`); NTFS journals the change itself, and this asks
+    /// for what the system offers.
+    pub fn sync(&self) -> io::Result<()> {
+        File::from(open_at(self, &[], Open::DIRECTORY_SYNC)?).sync_all()
     }
 
     /// Remove the regular file reached by walking `names` beneath this
@@ -660,6 +716,8 @@ struct Open {
     access: u32,
     disposition: u32,
     options: u32,
+    /// What other opens may do while this one lives.
+    share: u32,
 }
 
 impl Open {
@@ -668,6 +726,7 @@ impl Open {
         access: nt::DIRECTORY,
         disposition: nt::FILE_OPEN,
         options: 0,
+        share: nt::FILE_SHARE_ALL,
     };
 
     /// A new directory, and an error if anything is at its name.
@@ -675,6 +734,7 @@ impl Open {
         access: nt::DIRECTORY,
         disposition: nt::FILE_CREATE,
         options: nt::FILE_DIRECTORY_FILE,
+        share: nt::FILE_SHARE_ALL,
     };
 
     /// An existing file, to read.
@@ -682,6 +742,7 @@ impl Open {
         access: nt::FILE_READ,
         disposition: nt::FILE_OPEN,
         options: 0,
+        share: nt::FILE_SHARE_ALL,
     };
 
     /// A file to write, created when nothing is at its name. Not
@@ -691,6 +752,16 @@ impl Open {
         access: nt::FILE_WRITE,
         disposition: nt::FILE_OPEN_IF,
         options: 0,
+        share: nt::FILE_SHARE_ALL,
+    };
+
+    /// The lock file: as [`Open::FILE_WRITE`], but no other open of it
+    /// may share it, so a second open fails while this one lives.
+    const LOCK: Open = Open {
+        access: nt::FILE_WRITE,
+        disposition: nt::FILE_OPEN_IF,
+        options: 0,
+        share: 0,
     };
 
     /// A file to append to, created when nothing is at its name.
@@ -698,6 +769,25 @@ impl Open {
         access: nt::FILE_APPEND,
         disposition: nt::FILE_OPEN_IF,
         options: 0,
+        share: nt::FILE_SHARE_ALL,
+    };
+
+    /// An existing file, to flush: opened for writing, which
+    /// `FlushFileBuffers` needs, and never created.
+    const FILE_SYNC: Open = Open {
+        access: nt::FILE_WRITE,
+        disposition: nt::FILE_OPEN,
+        options: 0,
+        share: nt::FILE_SHARE_ALL,
+    };
+
+    /// A directory, to flush: as [`Open::DIRECTORY`], with the right to
+    /// add files and subdirectories, which `FlushFileBuffers` needs.
+    const DIRECTORY_SYNC: Open = Open {
+        access: nt::DIRECTORY | nt::FILE_GENERIC_WRITE,
+        disposition: nt::FILE_OPEN,
+        options: 0,
+        share: nt::FILE_SHARE_ALL,
     };
 
     /// An existing name, to remove or to move.
@@ -705,6 +795,7 @@ impl Open {
         access: nt::REMOVE,
         disposition: nt::FILE_OPEN,
         options: 0,
+        share: nt::FILE_SHARE_ALL,
     };
 
     /// Whatever is at a name, only to read its attributes.
@@ -712,6 +803,7 @@ impl Open {
         access: nt::ATTRIBUTES_ONLY,
         disposition: nt::FILE_OPEN,
         options: 0,
+        share: nt::FILE_SHARE_ALL,
     };
 }
 
@@ -821,7 +913,7 @@ fn open_at(parent: &Dir, name: &[u16], how: Open) -> io::Result<OwnedHandle> {
             &mut status,
             std::ptr::null(),
             nt::FILE_ATTRIBUTE_NORMAL,
-            nt::FILE_SHARE_ALL,
+            how.share,
             how.disposition,
             how.options | nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_OPEN_REPARSE_POINT,
             std::ptr::null_mut(),

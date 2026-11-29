@@ -226,11 +226,17 @@ pub const PRELUDE: &[(&str, Prelude)] = &[
     ("DirWrite.remove_file", Prelude::Runtime("dir_remove_file")),
     ("DirWrite.remove_dir", Prelude::Runtime("dir_remove_dir")),
     ("DirWrite.rename", Prelude::Runtime("dir_rename")),
+    ("DirWrite.sync", Prelude::Runtime("dir_sync")),
     ("FileRead.metadata", Prelude::Runtime("file_metadata")),
     ("FileWrite.append", Prelude::Runtime("file_append")),
+    ("FileWrite.sync", Prelude::Runtime("file_sync")),
     ("DirWrite.write", Prelude::Runtime("dir_write")),
     ("DirWrite.write_bytes", Prelude::Runtime("dir_write_bytes")),
     ("DirWrite.create_dir", Prelude::Runtime("dir_create_dir")),
+    // Lowered by `Body::dir_with_lock`, which calls `std.rt`'s `dir_lock`
+    // and `dir_unlock` around the closure: the name here only makes the
+    // method a known intrinsic.
+    ("DirWrite.with_lock", Prelude::Runtime("dir_lock")),
     (
         "FileRead.read_to_string",
         Prelude::Runtime("file_read_to_string"),

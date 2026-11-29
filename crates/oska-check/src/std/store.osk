@@ -1,0 +1,1060 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.store`: an embedded store of typed records, written in Oska (ADR 0040,
+// spec #842). A module sees it only after `use std.store`.
+//
+// A store is a directory with one file, `log`: an append-only log of
+// records, one per line. Each line is the SHA-256 of the rest of the line
+// in hex, a space, the record's header, a space, and its seal. The header is
+// canonical JSON (`std.json`) in the clear: the sequence number, the hash of
+// the previous line (64 zeros for the first), the record's label (its
+// classification, `public` until ADR 0029 is built, and its trust flag).
+// The seal is hex: a 12-byte nonce and the ChaCha20-Poly1305 sealing of the
+// record's content, canonical JSON with the operation (`put` or `delete`),
+// the key and, for a `put`, the value. A record that carries the hash of the
+// one before makes the log a chain: a changed, removed or reordered record
+// breaks it, and checking the chain needs no key.
+//
+// Sealing. The store key is a `Secret<Bytes>` that the caller gives to
+// `open` and `read`, and that is never written. Each record has its own
+// key and nonce key, which HKDF-SHA-256 derives from the store key and the
+// record's sequence number. The header is the authenticated data of the
+// seal, so a changed sequence number, previous hash or label makes the
+// record not open. The nonce comes from the record's content and its own
+// nonce key, so two different contents never share a key and nonce, even
+// when a torn write is dropped and its sequence number is used again.
+// A record that does not open, because the key is wrong or the seal was
+// changed, is `Corrupt`: a wrong key fails the open and shows nothing.
+// The store key is only ever handed to HKDF. The module has one audit site,
+// `reveal`, where a sealed or opened secret becomes bytes of the file.
+//
+// Recovery. A crash can leave the last line cut short. Opening finds the
+// longest valid prefix of the log: a last line with no line break at its
+// end is a torn write and is dropped (a writer then rewrites the log
+// without it, through a temporary file and a `rename`). Any other record
+// that does not check, whether its hash, its sequence number or its link to
+// the one before, is an error (`Corrupt`), never skipped. A hash chain does
+// not show that the end of the log was cut off at a line break; that needs
+// a signed checkpoint, which is a later spec.
+//
+// Snapshots (spec #842, ticket #851). `Store.snapshot` writes the live
+// records, each with its own label, as one sealed line in `snapshot`, under
+// keys of their own (the snapshot's sequence number is a record's, so the
+// purpose names differ). The order is the one in `formal/tla/store-log.md`:
+// write `snapshot.tmp`, sync it, rename it, sync the directory, and only
+// then drop the log's front, by replacing `log` with its last record
+// through a temporary file and a rename (atomic; durable after the directory
+// sync). The last record stays, so a missing snapshot shows as a log that
+// starts after record 1. Opening checks the snapshot's hash and seal, checks
+// that the log's record at the snapshot's sequence number hashes to the
+// snapshot's `prev`, and replays only the records after it. A snapshot that
+// does not check falls back to the whole log when the log starts at record 1,
+// and `Reader.opened` says so; otherwise, and whenever the log and a good
+// snapshot disagree, the open is `Corrupt`.
+//
+// Queries (spec #842, ticket #852). A `Query` is built from a record's
+// fields as functions (`Query.all().int_ge(|i: Item| i.qty, 3)`), never from
+// text, so the checker rejects a field the record lacks (with the nearest
+// field as a suggestion) and a value of the wrong type. `scan` takes a row
+// budget and fails with `Budget`, reading nothing, when the store has more
+// live records than that. Every row has its label: the stored label, already
+// the higher of the record's and the capability's. `Store.read_only` narrows
+// a writer to a `Reader`, a type with no `put`, `delete` or `snapshot`, so
+// the checker shows that it cannot write (ADR 0008).
+//
+// A record is typed by a `Codec`: a function from the value to JSON and one
+// back. The one back gives `None` for JSON it does not accept, and then the
+// open fails with `Corrupt`.
+//
+// Labels (ADR 0040, spec #842). A record's label is its classification and
+// its trust flag, both in the header, so the seal authenticates them: a
+// label edited in the file makes the record not open. Opening reads the
+// label only after the seal opened. The classification is `public` until
+// data classification (ADR 0029, spec #770) is built; it is written as a
+// name, so a later level is a new name and a new `Classification` variant
+// with a higher rank, not a change of format. A name this version does not
+// know is `Corrupt`: a store never reads a label it cannot rank. A read
+// gives the higher of the record's label and the label of the capability
+// that opened the store, never lower than either. Nothing here lowers a
+// label; once classification exists, only `Declassify` may.
+//
+// Trust. The checker's trust flag is gone at run time, so the store writes
+// it as data. A record written through `Codec.new` is `untrusted`: its text
+// came from outside, and reads decode it as untrusted text. A record
+// written through `Codec.validated` is `trusted`: its author says that
+// every value `from_value` returns passed a validator, which runs again on
+// every read, so a changed file cannot make a trusted value.
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference.
+
+use std.chacha20poly1305
+use std.hkdf
+use std.json
+use std.sha2
+
+// The hash that the first record links to: 64 zeros.
+const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
+
+// Why a store call failed.
+pub enum StoreError {
+    // A file operation failed: a missing directory, a lock that is held
+    // (`L0001`), a failed sync.
+    Io(IoError),
+    // The log is damaged: the text names the line and the reason.
+    Corrupt(String),
+    // A scan was refused because the store holds more live records than
+    // the row budget: the text names both numbers.
+    Budget(String),
+}
+
+impl StoreError {
+    // The error as one line of text. It is untrusted: an `IoError`'s text
+    // comes from the operating system.
+    pub fn message(self) -> Untrusted<String> {
+        match self {
+            StoreError.Io(e) => {
+                let text = e.to_string()
+                "store: {text}"
+            }
+            StoreError.Corrupt(why) => "store: corrupt log: {why}"
+            StoreError.Budget(why) => "store: scan over budget: {why}"
+        }
+    }
+}
+
+// How sure the store is of a record's text. `Untrusted` is the higher.
+pub enum Trust {
+    Trusted,
+    Untrusted,
+}
+
+// How secret a record is. `Public` is the only level until ADR 0029 is
+// built; a later level is a new variant, ranked above the ones before it.
+pub enum Classification {
+    Public,
+}
+
+impl Classification {
+    // The name written to the file.
+    pub fn name(self) -> String {
+        match self {
+            Classification.Public => "public"
+        }
+    }
+
+    // The level named `text`, or `None` for a name this version does not know.
+    fn parse(text: Untrusted<String>) -> Option<Classification> {
+        if text == "public" {
+            Some(Classification.Public)
+        } else {
+            None
+        }
+    }
+
+    // A higher number is a higher level.
+    fn rank(self) -> Int {
+        match self {
+            Classification.Public => 0
+        }
+    }
+}
+
+impl Trust {
+    // The name written to the file.
+    fn name(self) -> String {
+        match self {
+            Trust.Trusted => "trusted"
+            Trust.Untrusted => "untrusted"
+        }
+    }
+
+    fn parse(text: Untrusted<String>) -> Option<Trust> {
+        if text == "trusted" {
+            Some(Trust.Trusted)
+        } else if text == "untrusted" {
+            Some(Trust.Untrusted)
+        } else {
+            None
+        }
+    }
+
+    fn rank(self) -> Int {
+        match self {
+            Trust.Trusted => 0
+            Trust.Untrusted => 1
+        }
+    }
+}
+
+// The label of a record: its classification and its trust flag.
+pub struct Label {
+    classification: Classification,
+    trust: Trust,
+}
+
+impl Label {
+    // A label of `classification` and `trust`.
+    pub fn new(classification: Classification, trust: Trust) -> Label {
+        Label(classification: classification, trust: trust)
+    }
+
+    // The classification's name, such as `public`.
+    pub fn classification_name(self) -> String {
+        self.classification.name()
+    }
+
+    // Whether the record's text is trusted.
+    pub fn is_trusted(self) -> Bool {
+        self.trust.rank() == 0
+    }
+}
+
+// The higher of two labels, each part by itself: never lower than either.
+// This is the rule of a read (ADR 0040): the label of the record and the
+// label of the capability that opened the store.
+pub fn higher(a: Label, b: Label) -> Label {
+    let c = if a.classification.rank() >= b.classification.rank() { a.classification } else { b.classification }
+    let t = if a.trust.rank() >= b.trust.rank() { a.trust } else { b.trust }
+    Label(classification: c, trust: t)
+}
+
+// The label of what a directory capability reads. It has no classification
+// of its own until ADR 0029 is built, so this is the lowest label: it
+// raises nothing. It is the one place a capability's classification joins
+// a read.
+fn capability_label() -> Label {
+    Label(classification: Classification.Public, trust: Trust.Trusted)
+}
+
+// How a record of type `T` becomes JSON and comes back.
+pub struct Codec<T> {
+    to_value: fn(T) -> json.Value,
+    from_value: fn(json.Value) -> Option<T>,
+    trust: Trust,
+}
+
+impl<T> Codec<T> {
+    fn encode(self, value: T) -> json.Value {
+        let f = self.to_value
+        f(value)
+    }
+
+    fn decode(self, value: json.Value) -> Option<T> {
+        let f = self.from_value
+        f(value)
+    }
+}
+
+impl<T> Codec<T> {
+    // A codec from `to_value` and `from_value`. `from_value` gives `None`
+    // for JSON that is not a `T`. Its records are labelled `untrusted`.
+    pub fn new(to_value: fn(T) -> json.Value, from_value: fn(json.Value) -> Option<T>) -> Codec<T> {
+        Codec(to_value: to_value, from_value: from_value, trust: Trust.Untrusted)
+    }
+
+    // A codec whose `from_value` validates every text it returns, so its
+    // records are labelled `trusted`. Use it only when that is true: the
+    // label says so to every reader.
+    pub fn validated(to_value: fn(T) -> json.Value, from_value: fn(json.Value) -> Option<T>) -> Codec<T> {
+        Codec(to_value: to_value, from_value: from_value, trust: Trust.Trusted)
+    }
+}
+
+// What a log says once read: the live records by key, the sequence number
+// of the last record, the hash of the last line, and whether a torn last
+// line was found.
+struct State<T> {
+    index: Map<Untrusted<String>, T>,
+    labels: Map<Untrusted<String>, Label>,
+    floor: Label,
+    seq: Int,
+    head: Untrusted<String>,
+    torn: Bool,
+    kept: Untrusted<String>,
+    fresh: Bool,
+    first: Int,
+    last: Untrusted<String>,
+    opened: String,
+}
+
+// A snapshot that was read and checked: the live records and their labels
+// as of record `seq`, whose line hashes to `head`.
+struct Snap<T> {
+    seq: Int,
+    head: Untrusted<String>,
+    index: Map<Untrusted<String>, T>,
+    labels: Map<Untrusted<String>, Label>,
+}
+
+// What looking for the snapshot found: the snapshot, or the reason it is
+// damaged (`why` is empty when it is missing or good).
+struct Found<T> {
+    snap: Option<Snap<T>>,
+    why: String,
+}
+
+fn empty_state<T>(floor: Label) -> State<T> {
+    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log")
+}
+
+// A record that a scan found: its key, its value, and its label, which is
+// the higher of the label it was written with and the capability's.
+pub struct Row<T> {
+    pub key: Untrusted<String>,
+    pub value: T,
+    pub label: Label,
+}
+
+// A query on records of type `T`: every condition must hold (they join with
+// "and"). A condition is built from a function that reads one field of the
+// record, as in `Query.all().int_ge(|i: Item| i.qty, 3)`, so there is no
+// query text: a field that the record does not have, or a value of the
+// wrong type, is a check error, and the checker suggests the nearest field.
+pub struct Query<T> {
+    tests: List<fn(T) -> Bool>,
+}
+
+impl<T> Query<T> {
+    // The query that every record satisfies.
+    pub fn all() -> Query<T> {
+        Query(tests: [])
+    }
+
+    fn with(self, cond: fn(T) -> Bool) -> Query<T> {
+        var tests = self.tests
+        tests.push(cond)
+        Query(tests: tests)
+    }
+
+    // Records whose `Int` field equals `n`.
+    pub fn int_eq(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) == n)
+    }
+
+    // Records whose `Int` field is at least `n`.
+    pub fn int_ge(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) >= n)
+    }
+
+    // Records whose `Int` field is at most `n`.
+    pub fn int_le(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) <= n)
+    }
+
+    // Records whose text field equals `text`.
+    pub fn text_eq(self, field: fn(T) -> Untrusted<String>, text: Untrusted<String>) -> Query<T> {
+        self.with(|r: T| field(r) == text)
+    }
+
+    // Records whose text field starts with `prefix`.
+    pub fn text_starts_with(self, field: fn(T) -> Untrusted<String>, prefix: Untrusted<String>) -> Query<T> {
+        self.with(|r: T| field(r).starts_with(prefix))
+    }
+
+    fn matches(self, record: T) -> Bool {
+        for cond in self.tests {
+            if !cond(record) {
+                return false
+            }
+        }
+        true
+    }
+}
+
+// The rows of `state` that `query` matches, in the order the records were
+// first written, or `Budget` when the state holds more live records than
+// `budget`. The budget counts the records a scan would examine, not the rows
+// it returns, so a query cannot read more than the caller allowed.
+fn scan_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+    let live = state.index.len()
+    if live > budget {
+        return Err(StoreError.Budget("{live} live records, budget {budget}"))
+    }
+    var rows = []
+    for entry in state.index.entries() {
+        if query.matches(entry.value) {
+            let label = match state.labels.get(entry.key) {
+                Some(l) => l
+                None => state.floor
+            }
+            rows.push(Row(key: entry.key, value: entry.value, label: label))
+        }
+    }
+    Ok(rows)
+}
+
+// A store open for writing. It exists only inside the body of `open`,
+// which holds the lock.
+pub cap struct Store<T> {
+    dir: DirWrite,
+    key: Secret<Bytes>,
+    codec: Codec<T>,
+    state: State<T>,
+}
+
+// A store open for reading.
+pub struct Reader<T> {
+    state: State<T>,
+}
+
+fn hash(body: Untrusted<String>) -> Untrusted<String> {
+    sha2.sha256(body.to_bytes()).to_hex()
+}
+
+// The one audit site: a sealed or opened secret as bytes. Everything
+// reaching it is ciphertext, a nonce, or a plaintext that the caller gets
+// back from its own file.
+fn reveal(secret: Secret<Bytes>) -> Bytes {
+    secret.expose()
+}
+
+// The bytes of `data` as trusted `Bytes`, built from the integers read out
+// of it, which are trusted (as `std.hkdf` does). The copy goes only into a
+// seal or a hash, so the data cannot shape anything structural; what comes
+// back out of a seal is parsed by `json.parse`, whose text is untrusted.
+fn copied(data: Untrusted<Bytes>) -> Bytes {
+    var out = Bytes.new()
+    for i in 0..data.len() {
+        out.push(data.at(i))
+    }
+    out
+}
+
+// The key or nonce key of record `seq`: 32 bytes from HKDF of the store key.
+fn derive(key: Secret<Bytes>, seq: Int, purpose: String) -> Option<Secret<Bytes>> {
+    let prk = hkdf.extract(Secret.new("oska.store.v1".to_bytes()), key)
+    hkdf.expand(prk, "{purpose} {seq}".to_bytes(), 32)
+}
+
+fn header_of(seq: Int, prev: Untrusted<String>, label: Label) -> Untrusted<String> {
+    let class = label.classification.name()
+    let trust = label.trust.name()
+    json.encode(json.Value.Object([
+        json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(seq))),
+        json.Member(key: "prev", value: json.Value.Text(prev)),
+        json.Member(key: "class", value: json.Value.Text(class)),
+        json.Member(key: "trust", value: json.Value.Text(trust)),
+    ]))
+}
+
+// The text after the hash: the header, a space, and the seal of `plain`
+// under the keys that `key_purpose` and `nonce_purpose` name.
+fn seal(key: Secret<Bytes>, seq: Int, key_purpose: String, nonce_purpose: String, header: Untrusted<String>, plain: Secret<Bytes>) -> Result<Untrusted<String>, StoreError> {
+    let enc = match derive(key, seq, key_purpose) {
+        Some(k) => k
+        None => {
+            return Err(StoreError.Corrupt("no record key"))
+        }
+    }
+    let nonce_key = match derive(key, seq, nonce_purpose) {
+        Some(k) => k
+        None => {
+            return Err(StoreError.Corrupt("no record key"))
+        }
+    }
+    var material = nonce_key
+    material.append(plain)
+    let nonce = reveal(sha2.sha256_secret(material).slice(0, 12))
+    let sealed = match chacha20poly1305.seal(enc, nonce, copied(header.to_bytes()), plain) {
+        Some(s) => reveal(s)
+        None => {
+            return Err(StoreError.Corrupt("the record does not seal"))
+        }
+    }
+    let nonce_hex = nonce.to_hex()
+    let sealed_hex = sealed.to_hex()
+    Ok("{header} {nonce_hex}{sealed_hex}")
+}
+
+// The line's text after its hash: the header, a space, and the seal.
+fn body_of(key: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>) -> Result<Untrusted<String>, StoreError> {
+    var members = [
+        json.Member(key: "op", value: json.Value.Text(op)),
+        json.Member(key: "key", value: json.Value.Text(name)),
+    ]
+    match value {
+        Some(v) => {
+            members.push(json.Member(key: "value", value: v))
+        }
+        None => {}
+    }
+    let plain = Secret.new(copied(json.encode(json.Value.Object(members)).to_bytes()))
+    seal(key, seq, "key", "nonce", header_of(seq, prev, label), plain)
+}
+
+// The label in an authenticated header, or `None` if it is missing or names
+// a classification or trust this version does not know.
+fn label_of(head: json.Value) -> Option<Label> {
+    let c = Classification.parse(head.text("class")?)?
+    let t = Trust.parse(head.text("trust")?)?
+    Some(Label(classification: c, trust: t))
+}
+
+fn corrupt(line: Int, why: String) -> StoreError {
+    StoreError.Corrupt("line {line}: {why}")
+}
+
+// The content of a record: `sealed_hex` is its nonce and seal as hex, and
+// `header` is the authenticated data. `None` for a wrong key, a changed
+// header or seal, or content that is not JSON.
+fn unseal(key: Secret<Bytes>, seq: Int, purpose: String, header: Untrusted<String>, sealed_hex: Untrusted<String>) -> Option<json.Value> {
+    let raw = Bytes.from_hex(sealed_hex)?
+    if raw.len() < 12 {
+        return None
+    }
+    let enc = derive(key, seq, purpose)?
+    let plain = chacha20poly1305.open(enc, raw.slice(0, 12), header.to_bytes(), raw.slice(12, raw.len()))?
+    let text = reveal(plain).to_text()?
+    match json.parse(text) {
+        Ok(v) => Some(v)
+        Err(_) => None
+    }
+}
+
+// The sequence number in a line's header, or 0 if it does not read. It
+// checks nothing: the replay does.
+fn first_seq(line: Untrusted<String>) -> Int {
+    let parts = match line.split_once(" ") {
+        Some(p) => p
+        None => {
+            return 0
+        }
+    }
+    let halves = match parts.at(1).split_once(" ") {
+        Some(p) => p
+        None => {
+            return 0
+        }
+    }
+    match json.parse(halves.at(0)) {
+        Ok(v) => {
+            match v.int("seq") {
+                Some(n) => n
+                None => 0
+            }
+        }
+        Err(_) => 0
+    }
+}
+
+// Read the log text into a state. `lenient` is not a mode: the torn last
+// line is always dropped and reported in `torn`. With a snapshot, the
+// records up to its own are not read: the line it ends at must hash to the
+// snapshot's `head`, and the records after it are checked as always. A log
+// that starts after record 1 (its front was dropped after a snapshot) needs
+// the snapshot, and without it the open fails.
+fn replay<T>(text: Untrusted<String>, key: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>) -> Result<State<T>, StoreError> {
+    var state: State<T> = empty_state(floor)
+    state.fresh = false
+    let lines = text.split("\n")
+    let count = lines.len()
+    var n = 0
+    var kept = []
+    let why = found.why
+    if why.len() > 0 {
+        state.opened = "log (the snapshot is damaged: {why})"
+    }
+    var first = 1
+    if count > 1 {
+        first = first_seq(lines.at(0))
+    }
+    match found.snap {
+        Some(snap) => {
+            let ends = snap.seq
+            if count < 2 {
+                return Err(corrupt(1, "the log has no records, and the snapshot ends at record {ends}"))
+            }
+            if first < 1 {
+                return Err(corrupt(1, "the first record does not read"))
+            }
+            if first > ends {
+                return Err(corrupt(1, "the log starts at record {first}, after the record {ends} that the snapshot ends at"))
+            }
+            let at = ends - first
+            if at > count - 2 {
+                return Err(corrupt(1, "the snapshot ends at record {ends}, which the log does not reach"))
+            }
+            let line = lines.at(at)
+            let parts = match line.split_once(" ") {
+                Some(p) => p
+                None => {
+                    return Err(corrupt(at + 1, "no hash"))
+                }
+            }
+            if hash(parts.at(1)) != parts.at(0) {
+                return Err(corrupt(at + 1, "the hash does not match the record"))
+            }
+            if parts.at(0) != snap.head {
+                return Err(corrupt(at + 1, "the record is not the one the snapshot ends at"))
+            }
+            state.index = snap.index
+            for entry in snap.labels.entries() {
+                state.labels.put(entry.key, higher(entry.value, floor))
+            }
+            state.seq = ends
+            state.head = snap.head
+            state.first = first
+            state.opened = "snapshot"
+            while n <= at {
+                kept.push(lines.at(n))
+                n = n + 1
+            }
+        }
+        None => {
+            if first > 1 {
+                let reason = if why.len() > 0 { "damaged: {why}" } else { "missing" }
+                return Err(corrupt(1, "the log starts at record {first} and the snapshot is {reason}"))
+            }
+        }
+    }
+    while n < count {
+        let line = lines.at(n)
+        let number = n + 1
+        n = n + 1
+        if n == count {
+            // The text after the last line break: nothing, or a torn write.
+            if line.len() > 0 {
+                state.torn = true
+            }
+            break
+        }
+        let parts = match line.split_once(" ") {
+            Some(p) => p
+            None => {
+                return Err(corrupt(number, "no hash"))
+            }
+        }
+        let body = parts.at(1)
+        if hash(body) != parts.at(0) {
+            return Err(corrupt(number, "the hash does not match the record"))
+        }
+        let halves = match body.split_once(" ") {
+            Some(p) => p
+            None => {
+                return Err(corrupt(number, "no seal"))
+            }
+        }
+        let header = halves.at(0)
+        let head = match json.parse(header) {
+            Ok(v) => v
+            Err(_) => {
+                return Err(corrupt(number, "the header is not JSON"))
+            }
+        }
+        if head.int("seq") != Some(state.seq + 1) {
+            return Err(corrupt(number, "the sequence number is not the next one"))
+        }
+        if head.text("prev") != Some(state.head) {
+            return Err(corrupt(number, "the record does not follow the one before"))
+        }
+        let value = match unseal(key, state.seq + 1, "key", header, halves.at(1)) {
+            Some(v) => v
+            None => {
+                return Err(corrupt(number, "the record does not open: the key is wrong or the seal was changed"))
+            }
+        }
+        // The header is authenticated now, so its label is the writer's.
+        let written = match label_of(head) {
+            Some(l) => l
+            None => {
+                return Err(corrupt(number, "the label is not one this version knows"))
+            }
+        }
+        let name = match value.text("key") {
+            Some(k) => k
+            None => {
+                return Err(corrupt(number, "no key"))
+            }
+        }
+        let op = value.text("op")
+        if op == Some("put") {
+            let stored = match value.get("value") {
+                Some(v) => v
+                None => {
+                return Err(corrupt(number, "a put without a value"))
+            }
+            }
+            match codec.decode(stored) {
+                Some(t) => {
+                    state.index.put(name, t)
+                    state.labels.put(name, higher(written, floor))
+                }
+                None => {
+                return Err(corrupt(number, "the value is not of the store's type"))
+            }
+            }
+        } else if op == Some("delete") {
+            let _ = state.index.remove(name)
+            let _ = state.labels.remove(name)
+        } else {
+            return Err(corrupt(number, "an unknown operation"))
+        }
+        state.seq = state.seq + 1
+        state.head = parts.at(0)
+        kept.push(line)
+    }
+    state.kept = "\n".join(kept)
+    if kept.len() > 0 {
+        state.last = kept.at(kept.len() - 1)
+    }
+    Ok(state)
+}
+
+// The log's text, and whether the file is there.
+fn read_log(read: DirRead) -> Result<Option<Untrusted<String>>, StoreError> {
+    let present = match read.exists(Path.new("log")) {
+        Ok(p) => p
+        Err(e) => {
+                return Err(StoreError.Io(e))
+            }
+    }
+    if !present {
+        return Ok(None)
+    }
+    match read.read_to_string(Path.new("log")) {
+        Ok(text) => Ok(Some(text))
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+// The snapshot, if it is there and checks: its text is one line, the
+// SHA-256 of the rest, a space, and a header and a seal as a record has
+// them, under keys of its own. The seal holds every live record with its
+// own label, so a snapshot lowers no label. A snapshot that does not check
+// is not an error here: `why` says why, and the replay decides.
+fn find_snapshot<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<Found<T>, StoreError> {
+    let present = match read.exists(Path.new("snapshot")) {
+        Ok(p) => p
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    if !present {
+        return Ok(Found(snap: None, why: ""))
+    }
+    let text = match read.read_to_string(Path.new("snapshot")) {
+        Ok(t) => t
+        Err(_) => {
+            return Ok(Found(snap: None, why: "it cannot be read"))
+        }
+    }
+    Ok(parse_snapshot(text, key, codec, floor))
+}
+
+fn parse_snapshot<T>(text: Untrusted<String>, key: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Found<T> {
+    let lines = text.split("\n")
+    if lines.len() != 2 {
+        return Found(snap: None, why: "it is not one line")
+    }
+    if lines.at(1).len() > 0 {
+        return Found(snap: None, why: "it is cut short")
+    }
+    let parts = match lines.at(0).split_once(" ") {
+        Some(p) => p
+        None => {
+            return Found(snap: None, why: "no hash")
+        }
+    }
+    if hash(parts.at(1)) != parts.at(0) {
+        return Found(snap: None, why: "the hash does not match the snapshot")
+    }
+    let halves = match parts.at(1).split_once(" ") {
+        Some(p) => p
+        None => {
+            return Found(snap: None, why: "no seal")
+        }
+    }
+    let head = match json.parse(halves.at(0)) {
+        Ok(v) => v
+        Err(_) => {
+            return Found(snap: None, why: "the header is not JSON")
+        }
+    }
+    let seq = match head.int("seq") {
+        Some(n) => n
+        None => {
+            return Found(snap: None, why: "no sequence number")
+        }
+    }
+    let prev = match head.text("prev") {
+        Some(p) => p
+        None => {
+            return Found(snap: None, why: "no link to the log")
+        }
+    }
+    if seq < 1 {
+        return Found(snap: None, why: "the sequence number is not a record's")
+    }
+    let content = match unseal(key, seq, "snapshot key", halves.at(0), halves.at(1)) {
+        Some(v) => v
+        None => {
+            return Found(snap: None, why: "it does not open: the key is wrong or the seal was changed")
+        }
+    }
+    let records = match content.list("records") {
+        Some(r) => r
+        None => {
+            return Found(snap: None, why: "no records")
+        }
+    }
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new())
+    for record in records {
+        let name = match record.text("key") {
+            Some(k) => k
+            None => {
+                return Found(snap: None, why: "a record without a key")
+            }
+        }
+        let written = match label_of(record) {
+            Some(l) => l
+            None => {
+                return Found(snap: None, why: "a label this version does not know")
+            }
+        }
+        let stored = match record.get("value") {
+            Some(v) => v
+            None => {
+                return Found(snap: None, why: "a record without a value")
+            }
+        }
+        match codec.decode(stored) {
+            Some(t) => {
+                snap.index.put(name, t)
+                snap.labels.put(name, written)
+            }
+            None => {
+                return Found(snap: None, why: "a value that is not of the store's type")
+            }
+        }
+    }
+    Found(snap: Some(snap), why: "")
+}
+
+// What the files say, through the snapshot when it checks.
+fn recover<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
+    let found = find_snapshot(read, key, codec, floor)?
+    match read_log(read)? {
+        Some(text) => replay(text, key, codec, floor, found)
+        None => {
+            if found.snap.is_some() || found.why.len() > 0 {
+                return Err(StoreError.Corrupt("the log is missing, and a snapshot is there"))
+            }
+            Ok(empty_state(floor))
+        }
+    }
+}
+
+fn load<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<State<T>, StoreError> {
+    recover(read, key, codec, capability_label())
+}
+
+// Open the store in the directory `read` reaches, for reading only. A torn
+// last line is left alone and ignored; a record that does not check is
+// `Corrupt`. A reader never writes, takes no lock, and sees the records
+// that were acknowledged when it opened.
+pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Reader<T>, StoreError> {
+    let state = load(read, key, codec)?
+    Ok(Reader(state: state))
+}
+
+// Open the store for writing and call `body` with it, holding the
+// directory's lock until `body` returns: `Ok` of what `body` returned. `read`
+// and `dir` reach the same directory. Opening recovers the longest valid
+// prefix of the log: a torn last line is cut off, durably, before `body`
+// runs. A record that does not check is `Corrupt` and `body` is not called.
+// A second writer, from this program or another, gets `Io` with `L0001`.
+// After an `Err` from `put` or `delete`, drop the store and open it again:
+// the log may or may not hold the record.
+pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    let floor = capability_label()
+    let locked = dir.with_lock(|locked: DirWrite| {
+        let state = recover(read, key, codec, floor)?
+        if state.fresh || state.torn {
+            rewrite(locked, state.kept)?
+        }
+        Ok(body(Store(dir: locked, key: key, codec: codec, state: state)))
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+// Replace the log with `kept` through a temporary file, so a crash leaves
+// the old log or the new one: write, sync the data, rename, sync the
+// directory.
+fn rewrite(dir: DirWrite, kept: Untrusted<String>) -> Result<(), StoreError> {
+    let text = if kept.len() == 0 { "{kept}" } else { "{kept}\n" }
+    let tmp = Path.new("log.tmp")
+    sync_io(dir.write(tmp, text))?
+    sync_io(dir.restrict_to_file(tmp).sync())?
+    sync_io(dir.rename(tmp, Path.new("log")))?
+    sync_io(dir.sync())
+}
+
+fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
+    match result {
+        Ok(()) => Ok(())
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+impl<T> Reader<T> {
+    // The record under `key`, or `None`.
+    pub fn get(self, key: Untrusted<String>) -> Option<T> {
+        self.state.index.get(key)
+    }
+
+    // How many records there are.
+    pub fn len(self) -> Int {
+        self.state.index.len()
+    }
+
+    // How the store was opened, as a line of text: `snapshot` (the snapshot
+    // and the tail of the log), `log` (the whole log, there being no
+    // snapshot), or `log (the snapshot is damaged: ...)`, the whole log
+    // after a snapshot that did not check. A damaged snapshot never passes
+    // without this saying so.
+    pub fn opened(self) -> String {
+        self.state.opened
+    }
+
+    // The label of the record under `key`: the higher of the label it was
+    // written with and the capability's. `None` if there is no record.
+    pub fn label(self, key: Untrusted<String>) -> Option<Label> {
+        self.state.labels.get(key)
+    }
+
+    // The live records that `query` matches, each with its label. It fails
+    // with `Budget`, reading nothing, when the store holds more live
+    // records than `budget`.
+    pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_state(self.state, query, budget)
+    }
+}
+
+impl<T> Store<T> {
+    // The record under `key`, or `None`.
+    pub fn get(self, key: Untrusted<String>) -> Option<T> {
+        self.state.index.get(key)
+    }
+
+    // How many records there are.
+    pub fn len(self) -> Int {
+        self.state.index.len()
+    }
+
+    // The label of the record under `key`, as `Reader.label` gives it.
+    pub fn label(self, key: Untrusted<String>) -> Option<Label> {
+        self.state.labels.get(key)
+    }
+
+    // The live records that `query` matches, as `Reader.scan` gives them.
+    pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_state(self.state, query, budget)
+    }
+
+    // The store narrowed to what a reader can do: it reads, scans and
+    // labels, and has no `put`, `delete` or `snapshot`, so a caller that is
+    // handed it cannot write (ADR 0008, narrowing). It holds no directory
+    // capability. It sees the records as of this call.
+    pub fn read_only(self) -> Reader<T> {
+        Reader(state: self.state)
+    }
+
+    // The label a new record gets: its codec's trust, and never less than
+    // the capability's label.
+    fn new_label(self) -> Label {
+        higher(Label(classification: Classification.Public, trust: self.codec.trust), self.state.floor)
+    }
+
+    // Write `value` under `key`, replacing a record that was there. It
+    // appends the record to the log and syncs the file, and only then
+    // returns `Ok`: the write is acknowledged and survives a crash.
+    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+        let label = self.new_label()
+        let body = body_of(self.key, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)))?
+        self.commit(body)?
+        self.state.index.put(key, value)
+        self.state.labels.put(key, label)
+        Ok(())
+    }
+
+    // Remove the record under `key`. A key with no record still writes a
+    // `delete` record. Acknowledged as `put` is.
+    pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
+        let label = self.new_label()
+        let body = body_of(self.key, self.state.seq + 1, self.state.head, label, "delete", key, None)?
+        self.commit(body)?
+        let _ = self.state.index.remove(key)
+        let _ = self.state.labels.remove(key)
+        Ok(())
+    }
+
+    fn commit(var self, body: Untrusted<String>) -> Result<(), StoreError> {
+        let id = hash(body)
+        let file = self.dir.restrict_to_file(Path.new("log"))
+        sync_io(file.append("{id} {body}\n"))?
+        sync_io(file.sync())?
+        self.state.seq = self.state.seq + 1
+        self.state.head = id
+        self.state.last = "{id} {body}"
+        Ok(())
+    }
+
+    // Write a snapshot of every live record and drop the log's front, so
+    // the next open reads the snapshot and only the records after it. The
+    // order is the one in `formal/tla/store-log.md`: write the snapshot to
+    // `snapshot.tmp`, sync it, rename it over `snapshot`, sync the
+    // directory, and only then replace the log with its last record, the
+    // one the snapshot ends at (kept so that a snapshot taken away shows).
+    // The snapshot covers only records that `put` already synced. A crash
+    // at any step opens to a prefix of the acknowledged writes. The log is
+    // replaced as a whole through a temporary file and a `rename`, so
+    // dropping its front is atomic and, after the directory sync, durable.
+    // A store with no records writes nothing.
+    pub fn snapshot(var self) -> Result<(), StoreError> {
+        if self.state.seq == 0 {
+            return Ok(())
+        }
+        let text = snapshot_text(self.key, self.codec, self.state)?
+        let tmp = Path.new("snapshot.tmp")
+        sync_io(self.dir.write(tmp, text))?
+        sync_io(self.dir.restrict_to_file(tmp).sync())?
+        sync_io(self.dir.rename(tmp, Path.new("snapshot")))?
+        sync_io(self.dir.sync())?
+        if self.state.first < self.state.seq {
+            rewrite(self.dir, self.state.last)?
+            self.state.first = self.state.seq
+        }
+        Ok(())
+    }
+}
+
+// The text of the snapshot of `state`.
+fn snapshot_text<T>(key: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<Untrusted<String>, StoreError> {
+    var records = []
+    for entry in state.index.entries() {
+        let label = match state.labels.get(entry.key) {
+            Some(l) => l
+            None => state.floor
+        }
+        records.push(json.Value.Object([
+            json.Member(key: "key", value: json.Value.Text(entry.key)),
+            json.Member(key: "class", value: json.Value.Text(label.classification.name())),
+            json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
+            json.Member(key: "value", value: codec.encode(entry.value)),
+        ]))
+    }
+    let content = json.Value.Object([json.Member(key: "records", value: json.Value.List(records))])
+    let plain = Secret.new(copied(json.encode(content).to_bytes()))
+    let header = json.encode(json.Value.Object([
+        json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(state.seq))),
+        json.Member(key: "prev", value: json.Value.Text(state.head)),
+        json.Member(key: "kind", value: json.Value.Text("snapshot")),
+    ]))
+    let body = seal(key, state.seq, "snapshot key", "snapshot nonce", header, plain)?
+    let id = hash(body)
+    Ok("{id} {body}\n")
+}

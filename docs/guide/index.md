@@ -22,6 +22,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Floats and std.math](floats.md): `Float`, the rules that pin every result, conversions, text, and the fast tier of `std.math`.
 - [Hashing, HMAC and verifying SSH signatures](hashing-and-signatures.md): `std.sha2`, `std.hmac`, `std.ed25519`, `std.sshsig`, `std.ecdsa`, `std.rsa` and `std.p256`, and what their assurance is.
 - [Certificates and the root store](x509.md): `std.x509`, which parses certificates, validates a server's chain against Mozilla's pinned roots and checks the host name.
+- [Typed records on disk: std.store](store.md): `std.store`, an embedded store of sealed, typed records with labels, typed queries, scan budgets and snapshots, and what it does not do.
 - [Networking with host capabilities](networking.md): `HostConnect`, `Connection`, loopback listening, and how a test sees the network.
 - [TLS 1.3](tls.md): `std.tls`, a TLS client written in Oska, and what it checks.
 - [HTTPS GET](http.md): `std.http`, which fetches a file over TLS and returns an untrusted body.
@@ -46,6 +47,7 @@ Each example page shows the program's source and its `oskac check` authority rep
 - [hello](examples/hello.md)
 - [capabilities](examples/capabilities.md)
 - [an MCP server](examples/notes_server.md)
+- [an inventory on std.store](examples/store_inventory.md)
 
 ## Reference
 

@@ -168,6 +168,35 @@ pub const ROWS: &[Row] = &[
 }"#,
     ),
     (
+        "DirWrite.with_lock",
+        Run::Main,
+        r#"fn main(io: Stdout, write: FsWrite) -> Result<(), IoError> {
+    let dir = write.restrict_to(".")
+    match dir.with_lock(|d: DirWrite| d.with_lock(|e: DirWrite| 1)) {
+        Ok(Ok(_)) => io.println("second lock taken")
+        Ok(Err(e)) => io.println(e.message)
+        Err(e) => io.println(e.message)
+    }
+}"#,
+    ),
+    (
+        "DirWrite.sync",
+        Run::Main,
+        r#"fn main(write: FsWrite) -> Result<(), IoError> {
+    write.restrict_to(".").sync()
+}"#,
+    ),
+    (
+        "FileWrite.sync",
+        Run::Main,
+        r#"fn main(io: Stdout, write: FsWrite) -> Result<(), IoError> {
+    match write.restrict_to_file("missing.txt").sync() {
+        Ok(_) => io.println("synced")
+        Err(e) => io.println(e.message)
+    }
+}"#,
+    ),
+    (
         "DirRead.exists",
         Run::Main,
         r#"fn main(io: Stdout, read: FsRead) -> Result<(), IoError> {

@@ -20,7 +20,7 @@ use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::prng::SplitMix64;
@@ -122,6 +122,21 @@ pub trait Host: Send {
     /// kept; anything else there, a symlink included, is an error.
     fn create_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()>;
 
+    /// Take an exclusive lock on the directory `root`, for
+    /// `DirWrite.with_lock`: the lock file [`oska_sys::LOCK_NAME`]
+    /// beneath it, which is created if it is missing and kept. A lock
+    /// that is already held, by this program or another process, fails at
+    /// once with [`lock_held`]. The lock is released when the returned
+    /// [`DirLock`] is dropped; a real host's is the operating system's,
+    /// so it is also released when the process ends, however it ends.
+    fn lock_beneath(&mut self, root: &RootHandle) -> io::Result<DirLock> {
+        let _ = root;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this host cannot lock a directory",
+        ))
+    }
+
     /// The names of the entries of the directory reached by walking
     /// `names` beneath `root`, none of them a symlink, sorted by their
     /// bytes so the order is the same on every host. A name is the
@@ -193,6 +208,23 @@ pub trait Host: Send {
         Err(no_file_operation("rename"))
     }
 
+    /// Flush the regular file reached by walking `names` beneath `root`,
+    /// none of them a symlink, to stable storage, data and metadata, as
+    /// `FileWrite.sync` asks. It must exist: nothing is created. A file
+    /// with more than one hard link is refused as a write refuses it.
+    /// When `root` is itself a file, `names` is empty.
+    fn sync_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        let _ = (root, names);
+        Err(no_file_operation("sync"))
+    }
+
+    /// Flush the directory `root` to stable storage, so a name made,
+    /// removed or moved in it is durable, as `DirWrite.sync` asks.
+    fn sync_dir_beneath(&mut self, root: &RootHandle) -> io::Result<()> {
+        let _ = root;
+        Err(no_file_operation("sync"))
+    }
+
     /// Open a connection to `host` at `port`, as `HostConnect.connect`
     /// asks. A host with no network refuses with an error whose message is
     /// the same every time.
@@ -235,6 +267,13 @@ pub trait Host: Send {
         Vec::new()
     }
 
+    /// The syncs a program has asked for, in order: `file ` or `dir `
+    /// and the path, as a host that models a crash reads them. A host
+    /// that records none returns none.
+    fn syncs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Every line written to stdout so far, without its line break: one
     /// per `println`, as `t.printed()` returns them. A host that writes
     /// straight to the real stream records none.
@@ -265,6 +304,33 @@ fn no_file_operation(name: &str) -> io::Error {
 /// message on every platform, so a test can assert it.
 fn no_network() -> io::Error {
     io::Error::other("network access is not available here: a plain test is offline")
+}
+
+/// A directory lock a host holds (`Host::lock_beneath`): dropping it
+/// releases the lock.
+pub struct DirLock {
+    _held: Box<dyn std::any::Any>,
+}
+
+impl DirLock {
+    fn new(held: impl std::any::Any) -> DirLock {
+        DirLock {
+            _held: Box::new(held),
+        }
+    }
+}
+
+/// The error for a directory lock that is already held: its code and the
+/// lock's name, worded as `oska_sys` words it and `std.rt` does.
+pub fn lock_held() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        format!(
+            "{}: the directory lock `{}` is already held",
+            oska_sys::LOCK_CODE,
+            oska_sys::LOCK_NAME
+        ),
+    )
 }
 
 /// The root of a directory or file capability, as a host opened it: a directory,
@@ -391,7 +457,7 @@ fn sorted_names(entries: Vec<std::ffi::OsString>, path: &Path) -> io::Result<Vec
 }
 
 /// `root`'s path joined with `names`.
-fn joined(root: &RootHandle, names: &[String]) -> PathBuf {
+pub(crate) fn joined(root: &RootHandle, names: &[String]) -> PathBuf {
     names
         .iter()
         .fold(root.path.to_path_buf(), |path, name| path.join(name))
@@ -635,6 +701,13 @@ impl Host for RealHost {
         checked_names(root, names)?.create_dir(names)
     }
 
+    fn lock_beneath(&mut self, root: &RootHandle) -> io::Result<DirLock> {
+        if root.is_file() {
+            return Err(a_file_root(root));
+        }
+        Ok(DirLock::new(root_dir(root)?.lock()?))
+    }
+
     fn list_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Vec<String>> {
         if root.is_file() {
             return Err(a_file_root(root));
@@ -661,6 +734,18 @@ impl Host for RealHost {
     ) -> io::Result<()> {
         let (dir, names) = target(root, names)?;
         dir.append_file(&names)?.write_all(contents)
+    }
+
+    fn sync_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        let (dir, names) = target(root, names)?;
+        dir.sync_file(&names)
+    }
+
+    fn sync_dir_beneath(&mut self, root: &RootHandle) -> io::Result<()> {
+        if root.is_file() {
+            return Err(a_file_root(root));
+        }
+        root_dir(root)?.sync()
     }
 
     fn remove_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
@@ -916,6 +1001,28 @@ pub struct FakeHost {
     /// Where the program tried to connect or listen, which this host
     /// refused.
     net_attempts: Vec<String>,
+    /// Every `sync` that succeeded, in order: `file ` or `dir ` and the
+    /// path. This host loses nothing in a crash, so a sync changes
+    /// nothing; the record is for a host that does (#847).
+    syncs: Vec<String>,
+    /// The directories whose lock is held, shared with each [`DirLock`]
+    /// that releases its own on drop.
+    locked: Arc<Mutex<BTreeSet<PathBuf>>>,
+}
+
+/// What a [`FakeHost`]'s lock holds: the directory, released on drop.
+struct FakeLock {
+    locked: Arc<Mutex<BTreeSet<PathBuf>>>,
+    dir: PathBuf,
+}
+
+impl Drop for FakeLock {
+    fn drop(&mut self) {
+        self.locked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.dir);
+    }
 }
 
 impl Default for FakeHost {
@@ -930,6 +1037,8 @@ impl Default for FakeHost {
             links: BTreeMap::new(),
             random: SplitMix64::new(FAKE_SEED),
             net_attempts: Vec::new(),
+            syncs: Vec::new(),
+            locked: Arc::default(),
         }
     }
 }
@@ -937,6 +1046,18 @@ impl Default for FakeHost {
 impl FakeHost {
     pub fn new() -> Self {
         FakeHost::default()
+    }
+
+    /// A host holding `world`: its stdin, environment and filesystem.
+    pub fn from_world(world: FakeWorld) -> Self {
+        FakeHost {
+            stdin: world.stdin.into_iter().collect(),
+            env: world.env,
+            files: world.files,
+            dirs: world.dirs,
+            links: world.links,
+            ..FakeHost::default()
+        }
     }
 
     /// The host with environment variable `name` set to `value`.
@@ -1034,6 +1155,37 @@ impl FakeHost {
         self.files
             .get(&normalize(Path::new(path)))
             .map(Vec::as_slice)
+    }
+
+    /// Take the lock on the directory `dir`: its lock file is made
+    /// empty if missing, and left, as a real host leaves it. A directory
+    /// or a symlink there is refused as a real host refuses it.
+    fn fake_lock(&mut self, dir: PathBuf) -> io::Result<DirLock> {
+        let file = dir.join(oska_sys::LOCK_NAME);
+        if self.links.contains_key(&file) {
+            return Err(fake_symlink(oska_sys::LOCK_NAME));
+        }
+        if self.is_dir(&file) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("`{}` is not a regular file", oska_sys::LOCK_NAME),
+            ));
+        }
+        if !self.files.contains_key(&file) {
+            self.put_file(file, &[])?;
+        }
+        let fresh = self
+            .locked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(dir.clone());
+        if !fresh {
+            return Err(lock_held());
+        }
+        Ok(DirLock::new(FakeLock {
+            locked: Arc::clone(&self.locked),
+            dir,
+        }))
     }
 
     /// A directory root at `path`, already normalized.
@@ -1420,6 +1572,13 @@ impl Host for FakeHost {
         self.put_dir(path)
     }
 
+    fn lock_beneath(&mut self, root: &RootHandle) -> io::Result<DirLock> {
+        if root.is_file() {
+            return Err(a_file_root(root));
+        }
+        self.fake_lock(root.path.to_path_buf())
+    }
+
     fn list_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Vec<String>> {
         if root.is_file() {
             return Err(a_file_root(root));
@@ -1474,6 +1633,31 @@ impl Host for FakeHost {
             }
             None => self.put_file(path, contents),
         }
+    }
+
+    fn sync_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        if !root.is_file() && names.is_empty() {
+            return Err(no_name());
+        }
+        let path = self.walk_file(root, names)?;
+        if !self.files.contains_key(&path) {
+            return Err(match self.is_dir(&path) {
+                true => not_a_regular_file(root, names),
+                false => missing(root, names),
+            });
+        }
+        self.syncs.push(format!("file {}", path.display()));
+        Ok(())
+    }
+
+    fn sync_dir_beneath(&mut self, root: &RootHandle) -> io::Result<()> {
+        if root.is_file() {
+            return Err(a_file_root(root));
+        }
+        // The capability holds the directory open, so as on a real system
+        // a sync still succeeds when the directory has since been removed.
+        self.syncs.push(format!("dir {}", root.path.display()));
+        Ok(())
     }
 
     fn remove_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
@@ -1567,6 +1751,10 @@ impl Host for FakeHost {
     ) -> io::Result<Vec<u8>> {
         self.net_attempts.push(format!("{host}:{port}"));
         Err(no_network())
+    }
+
+    fn syncs(&self) -> Vec<String> {
+        self.syncs.clone()
     }
 
     fn net_attempts(&self) -> Vec<String> {

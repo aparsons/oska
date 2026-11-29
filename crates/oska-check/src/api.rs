@@ -55,6 +55,7 @@ pub const MODULES: &[&str] = &[
     "std.set",
     "std.deque",
     "std.sorted",
+    "std.store",
 ];
 
 /// What kind of item an entry is.

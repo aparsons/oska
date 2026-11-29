@@ -55,6 +55,7 @@ fn macos_makes_each_call_as_the_libsystem_function_declares_it() {
         ("rt_sys_renameat", "_renameat", 4, 4, false, MinusOne, &[]),
         ("rt_sys_getcwd", "_getcwd", 2, 2, true, Null, &[]),
         ("rt_sys_fcntl", "_fcntl", 3, 2, false, MinusOne, &[]),
+        ("rt_sys_flock", "_flock", 2, 2, false, MinusOne, &[]),
         ("rt_sys_mmap", "_mmap", 6, 6, true, MinusOne, &[]),
         ("rt_sys_munmap", "_munmap", 2, 2, false, MinusOne, &[]),
         (
@@ -143,7 +144,8 @@ fn macos_calls(platform: &Platform, inode64: &str, rows: &[Row]) {
         let Runtime::Syscall(call) = implementation else {
             continue;
         };
-        if windows_only(*call) {
+        // `fsync` is Linux's: macOS flushes with `fcntl(F_FULLFSYNC)`.
+        if windows_only(*call) || *call == Sys::Fsync {
             assert_eq!((platform.call)(*call), OsCall::Absent, "`{name}`");
             continue;
         }

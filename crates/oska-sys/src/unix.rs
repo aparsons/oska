@@ -430,6 +430,25 @@ impl Dir {
         lone_file(File::from(fd), names)
     }
 
+    /// Flush the regular file reached by walking `names` beneath this one,
+    /// data and metadata, to stable storage (`File::sync_all`: `fsync` on
+    /// Linux, `fcntl(F_FULLFSYNC)` on macOS, which asks the drive to empty
+    /// its own cache too). The file is opened for reading, as for
+    /// [`Dir::open_file`], so it is never created, and a symlink, a
+    /// directory and a file with another hard link are refused as there.
+    pub fn sync_file<N: AsRef<OsStr>>(&self, names: &[N]) -> io::Result<()> {
+        self.open_file(names)?
+            .sync_all()
+            .map_err(|error| refusal::at(&refusal::joined(names), error))
+    }
+
+    /// Flush this directory to stable storage, so a name made, removed or
+    /// moved in it is durable: `File::sync_all` on a new handle of it
+    /// (`fsync` on Linux, `fcntl(F_FULLFSYNC)` on macOS).
+    pub fn sync(&self) -> io::Result<()> {
+        File::from(self.fd.try_clone()?).sync_all()
+    }
+
     /// Remove the regular file reached by walking `names` beneath this
     /// one. A symlink, a directory and a file with another hard link are
     /// refused, as for a read, so a removal never reaches past the walk.
@@ -502,6 +521,27 @@ impl Dir {
         let fd = open_name(parent, last, c::FILE_READ)
             .map_err(|error| refused(error, &refusal::joined(names), "file"))?;
         lone_file(File::from(fd), names).map(drop)
+    }
+
+    /// Take an exclusive lock on this directory: the lock file
+    /// [`crate::LOCK_NAME`] beneath it, created when it is missing and
+    /// never emptied, opened like any file written beneath a `Dir` (no
+    /// symlink, one link, a regular file) and locked with std's
+    /// `File::try_lock` without waiting. Dropping the returned file releases the lock,
+    /// and the system releases it when the process ends. A lock another
+    /// open file of this process holds conflicts as one from another
+    /// process does. A lock already held is the error
+    /// [`refusal::lock_held`].
+    pub fn lock(&self) -> io::Result<File> {
+        let names = [crate::LOCK_NAME];
+        let fd = open_name(self, OsStr::new(crate::LOCK_NAME), c::FILE_WRITE)
+            .map_err(|error| refused(error, crate::LOCK_NAME, "file"))?;
+        let file = lone_file(File::from(fd), &names)?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => Err(refusal::lock_held()),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
     }
 
     /// The names of the entries of this directory, in the order the

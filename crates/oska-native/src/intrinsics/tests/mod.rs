@@ -84,15 +84,18 @@ const EVERY_CALL: &str = r#"fn main(io: Stdout, input: Stdin, fs: Fs, clock: Clo
     let text = read.read_to_string(Path.new("a.txt"))?
     write.write(Path.new("b.txt"), "b")?
     write.create_dir(Path.new("c"))?
+    write.with_lock(|d: DirWrite| 0)?
     let found = read.exists(Path.new("a.txt"))?
     let meta = read.metadata(Path.new("a.txt"))?
     write.append(Path.new("b.txt"), "b")?
     write.rename(Path.new("b.txt"), Path.new("e.txt"))?
     write.remove_file(Path.new("e.txt"))?
     write.remove_dir(Path.new("c"))?
+    write.sync()?
     let file = fs.write_only().restrict_to_file("root/d.txt")
     file.write("d")?
     file.append("d")?
+    file.sync()?
     let size = fs.read_only().restrict_to_file("root/d.txt").metadata()?
     let listener = net.listen_only().restrict_to_loopback(0)
     let host = net.restrict_to("127.0.0.1", listener.port())
