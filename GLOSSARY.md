@@ -308,6 +308,18 @@ _Avoid_: dynamic build, the Linux binary
 The Linux `oskac` that is a static executable with musl inside it, with no dynamic loader and no shared library, so it runs on any Linux, an empty container included. It is a variant of the Linux supported platform, not a platform of its own: it takes the same target platforms and builds the same bytes as the glibc build. It runs at about the same speed on aarch64, and up to about 1.2x slower on x86_64 for the site build and more for text-heavy work (ADR 0022; `docs/research/2026-11-musl-oskac-performance.md`).
 _Avoid_: static build, Alpine build, musl platform, musl target (for `oskac`'s own build)
 
+**Parallel task**:
+A task that runs at the same time as other tasks of its scope, on a worker. A task that captures no capability may always run in parallel. A task that captures a capability runs in parallel only in a scope that holds `Sched`, and otherwise in spawn order (ADR 0046).
+_Avoid_: thread, async task, green thread
+
+**Worker**:
+One of the fixed number of operating-system threads that run parallel tasks. A task that waits gives its worker back (ADR 0046).
+_Avoid_: thread pool member, executor
+
+**Seeded scheduler**:
+The `Sched` a test receives as `t.sched`. It picks the order of tasks from a seed, so a failing run reproduces and another seed explores another interleaving (ADR 0046).
+_Avoid_: random scheduler, fuzzer
+
 **Parity gate**:
 The rule that a feature is done only when it works natively, with the same output and the same security guarantees, on every supported platform. Where operating systems differ, Oska defines the result: its own error wording, `/` in paths, no newline translation and its own exit codes.
 
@@ -377,6 +389,10 @@ _Avoid_: lint, warning (Oska has neither)
 **Fix applicability**:
 How safe a diagnostic's fix is to apply without a person reading it: `machine` when it is certainly right, `maybe` when it is a guess at what was meant, such as the closest name to an unknown one, and `placeholders` when the program checks afterwards but code is left to write, such as `todo()` arms. It is set by the code and the situation the fix is offered in, and the code catalog records the rule.
 _Avoid_: confidence, safety level
+
+**Contract status**:
+What the checker knows about one `requires` or `ensures` clause, in the JSON report of `oskac check`: `runtime-checked` (evaluated each time the function runs; the only status produced today), `proved` (shown to hold for every allowed input; reserved) or `counterexample` (an input that breaks it; reserved). A proof never removes the run-time check without an explicit flag.
+_Avoid_: verification level, proof state, contract mode
 
 ## Tooling
 

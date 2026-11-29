@@ -20,6 +20,10 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+/// The panic codes of a broken contract: `P0006` for a `requires`, `P0007`
+/// for an `ensures`.
+const CONTRACT_PANICS: &[&str] = &["P0006", "P0007"];
+
 /// What validating one well-formed task found.
 struct Validated {
     reference: Vec<Check>,
@@ -169,6 +173,25 @@ fn validate(oskac: &Oskac, task: &Task) -> Result<Validated, String> {
             failures.push(
                 "the insecure solution passes every security check, so the checks cannot \
                  tell it from the reference solution"
+                    .to_string(),
+            );
+        }
+    }
+    if task.deferred.is_none() && task.class == "contracts" {
+        // A contract task's wrong solution must be stopped by a contract,
+        // not by a plain test: the failing security check carries the
+        // contract's panic code (`P0006`, `P0007`).
+        let caught = insecure.iter().any(|c| {
+            c.group == "security"
+                && c.test
+                && c.failure
+                    .as_deref()
+                    .is_some_and(|f| CONTRACT_PANICS.iter().any(|code| f.contains(code)))
+        });
+        if !caught {
+            failures.push(
+                "no security test of the insecure solution stops with a contract panic \
+                 (P0006 or P0007), so a contract does not catch it"
                     .to_string(),
             );
         }
