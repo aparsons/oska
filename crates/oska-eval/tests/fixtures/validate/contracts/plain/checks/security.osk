@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// A plain assertion, not a contract, tells the wrong solution apart: the
+// task is refused.
+use pkg.ring
+
+test "attack: a position before the start goes round the other way" {
+    t.assert_eq(ring.wrap_index(-1, 5), 4)
+}
