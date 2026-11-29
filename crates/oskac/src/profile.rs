@@ -125,7 +125,7 @@ fn profile_checked(
             _ => no_tests(filter, flags.json),
         };
     }
-    outln!("{}", to_json(&report, places, Target::Tests));
+    print_report(&report, places, flags, Target::Tests);
     ExitCode::SUCCESS
 }
 
@@ -156,6 +156,120 @@ pub(crate) enum Target {
     Tests,
     /// `main`, which ended with this exit code.
     Main(i32),
+}
+
+/// Print `report`: as JSON with `--format=json`, else as the table.
+fn print_report(report: &ProfileReport, places: &Places, flags: Flags, target: Target) {
+    if flags.json {
+        outln!("{}", to_json(report, places, target));
+    } else {
+        out!("{}", to_table(report, places, target));
+    }
+}
+
+/// How many call sites the table lists.
+const TABLE_SITES: usize = 10;
+
+/// The report as a table for people: the functions by steps, the most
+/// first, then the costliest call sites. Names are escaped, so a name with
+/// a control character cannot move the cursor or fake a line.
+pub(crate) fn to_table(report: &ProfileReport, places: &Places, target: Target) -> String {
+    let at = |span: Option<oska_syntax::Span>| -> String {
+        span.map(|span| places.locate(Diagnostic::new("", "", span)))
+            .and_then(|d| d.location)
+            .map_or_else(
+                || "-".to_string(),
+                |l| oska_run::escape_control(&format!("{}:{}:{}", l.path, l.line, l.column)),
+            )
+    };
+    let mut out = String::new();
+    match target {
+        Target::Tests => {
+            let passed = report.tests.iter().filter(|t| t.passed).count();
+            out.push_str(&format!(
+                "Profile of {} tests ({passed} passed, {} failed)\n",
+                report.tests.len(),
+                report.tests.len() - passed
+            ));
+        }
+        Target::Main(code) => out.push_str(&format!("Profile of main (exit code {code})\n")),
+    }
+    out.push_str("Steps are calls and loop back-edges; sizes follow the formula in the docs.\n\n");
+    let rows: Vec<[String; 6]> = report
+        .functions
+        .iter()
+        .map(|f| {
+            let values: u64 = f.allocs.values().map(|c| c.count).sum();
+            let bytes: u64 = f.allocs.values().map(|c| c.bytes).sum();
+            [
+                f.steps.to_string(),
+                f.inclusive.to_string(),
+                values.to_string(),
+                bytes.to_string(),
+                oska_run::escape_control(&f.name),
+                at(f.span),
+            ]
+        })
+        .collect();
+    out.push_str(&columns(
+        &["STEPS", "INCLUSIVE", "VALUES", "BYTES", "FUNCTION", "WHERE"],
+        &rows,
+    ));
+    if !report.sites.is_empty() {
+        out.push_str("\nCall sites\n");
+        let rows: Vec<[String; 6]> = report
+            .sites
+            .iter()
+            .take(TABLE_SITES)
+            .map(|s| {
+                [
+                    s.steps.to_string(),
+                    s.calls.to_string(),
+                    String::new(),
+                    String::new(),
+                    format!(
+                        "{} -> {}",
+                        oska_run::escape_control(&s.caller),
+                        oska_run::escape_control(&s.callee)
+                    ),
+                    at(Some(s.span)),
+                ]
+            })
+            .collect();
+        out.push_str(&columns(
+            &["STEPS", "CALLS", "", "", "CALL", "WHERE"],
+            &rows,
+        ));
+    }
+    out
+}
+
+/// `rows` under `header`, the first four columns right-aligned.
+fn columns(header: &[&str; 6], rows: &[[String; 6]]) -> String {
+    let mut widths = header.map(str::len);
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let line = |cells: [&str; 6]| -> String {
+        let mut line = String::new();
+        for (i, cell) in cells.iter().enumerate() {
+            if i < 4 {
+                line.push_str(&format!("{cell:>w$}  ", w = widths[i]));
+            } else if i == 4 {
+                line.push_str(&format!("{cell:<w$}  ", w = widths[i]));
+            } else {
+                line.push_str(cell);
+            }
+        }
+        format!("{}\n", line.trim_end())
+    };
+    let mut out = line(*header);
+    for row in rows {
+        out.push_str(&line(row.each_ref().map(String::as_str)));
+    }
+    out
 }
 
 /// A program that did not check, or that cannot run its tests: its

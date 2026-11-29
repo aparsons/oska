@@ -52,9 +52,15 @@ fn package(name: &str, lib: &str) -> Scratch {
     dir
 }
 
+/// `oskac profile` with `args`, as JSON.
 fn profile(dir: &Path, args: &[&str]) -> Output {
+    profile_as(dir, &["--format=json"], args)
+}
+
+fn profile_as(dir: &Path, format: &[&str], args: &[&str]) -> Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_oskac"))
         .arg("profile")
+        .args(format)
         .args(args)
         .current_dir(dir)
         .output()
@@ -74,9 +80,38 @@ fn golden(name: &str) -> std::path::PathBuf {
 #[test]
 fn the_json_report_has_the_steps_per_function() {
     let dir = package("golden", LIB);
-    let output = profile(&dir, &["--format=json"]);
+    let output = profile(&dir, &[]);
     assert_eq!(output.status.code(), Some(0));
     assert_golden_file(&golden("steps.json"), &stdout(&output));
+}
+
+#[test]
+fn the_table_lists_the_functions_by_steps() {
+    let dir = package("table", LIB);
+    let output = profile_as(&dir, &[], &[]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_golden_file(&golden("steps.txt"), &stdout(&output));
+}
+
+#[test]
+fn format_json_is_the_json_report_whatever_else_is_given() {
+    let dir = package("format", LIB);
+    let json = stdout(&profile_as(&dir, &["--format=json"], &[]));
+    assert!(json.starts_with("{\"version\":1,"));
+    let text = stdout(&profile_as(&dir, &["--format=text"], &[]));
+    assert!(text.starts_with("Profile of 3 tests"), "{text}");
+}
+
+#[test]
+fn a_name_with_control_characters_is_escaped_in_the_table() {
+    // A test's name may hold any character the source can write.
+    let dir = package(
+        "escape",
+        "test \"a\u{1b}[31mred\" {\n    var i = 0\n    while i < 1 {\n        i = i + 1\n    }\n}\n",
+    );
+    let text = stdout(&profile_as(&dir, &[], &[]));
+    assert!(!text.contains('\u{1b}'), "{text:?}");
+    assert!(text.contains("red"), "{text:?}");
 }
 
 #[test]
@@ -164,7 +199,7 @@ fn stderr(output: &Output) -> String {
 #[test]
 fn a_package_with_no_tests_says_to_use_main() {
     let dir = main_package("notests");
-    let output = profile(&dir, &[]);
+    let output = profile_as(&dir, &[], &[]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("--main"), "{}", stderr(&output));
     assert!(output.stdout.is_empty());
