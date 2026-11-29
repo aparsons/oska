@@ -8,7 +8,9 @@ use crate::cli::Flags;
 use crate::places::{from_here, report_from_here, Places};
 use crate::run::{finish_run, refuse_unsupported, run_file, Gated, RunOptions};
 use crate::test::{finish_test, settle_snapshots, test_file};
-use crate::{authority_gate, build, cache, native, native_test, package, release, DNS_TEST_HOOKS};
+use crate::{
+    authority_gate, build, cache, lock, native, native_test, package, release, DNS_TEST_HOOKS,
+};
 use oska_syntax::Diagnostic;
 use std::process::ExitCode;
 
@@ -82,8 +84,12 @@ pub(crate) fn on_package(
     store: Option<&cache::Store>,
 ) -> ExitCode {
     let json = flags.json;
-    let (package, refused) = match package::load(dir, command.name()) {
-        package::Loaded::Package { package, refused } => (package, refused),
+    let (package, refused, locking) = match package::load(dir, command.name()) {
+        package::Loaded::Package {
+            package,
+            refused,
+            locking,
+        } => (package, refused, locking),
         package::Loaded::Refused(diagnostics) => {
             return refuse(command, diagnostics, json, dir);
         }
@@ -98,7 +104,12 @@ pub(crate) fn on_package(
     let cached = cache::Cached::new(store, cache::package_sources(dir, &package, &refused));
     if let Command::Check(gate) = command {
         let check = || {
-            let report = package::check(&package, &refused, options);
+            let mut report = package::check(&package, &refused, options);
+            // A graph's lockfile is settled on every check, so its result
+            // is never reused from the build cache.
+            if let Err(d) = lock::settle(dir, &package, &locking, &report) {
+                report.diagnostics.push(d);
+            }
             if json {
                 report
             } else {
@@ -107,6 +118,7 @@ pub(crate) fn on_package(
         };
         return match gate {
             Some(_) => finish_check(&check(), json, dir, gate),
+            None if !package.dependencies.is_empty() => render_report(&check(), json, dir).emit(),
             None => cached
                 .check(&check_flags(json, flags.release), || {
                     render_report(&check(), json, dir)
@@ -125,6 +137,9 @@ pub(crate) fn on_package(
     let Some(program) = &report.program else {
         return refuse(command, report.diagnostics, json, dir);
     };
+    if let Err(d) = lock::settle(dir, &package, &locking, &report) {
+        return refuse(command, vec![d], json, dir);
+    }
     let places = Places::Package {
         locator: oska_check::Locator::new(&package),
         dir,

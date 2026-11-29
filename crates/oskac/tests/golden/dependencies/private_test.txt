@@ -1,0 +1,6 @@
+$ oskac test crates/oskac/tests/fixtures/dependencies/app_private
+exit: 1
+--- stdout
+--- stderr
+crates/oskac/tests/fixtures/dependencies/app_private/src/main.osk:3:19: error[E0206]: `shared` is not `pub` in `text.strings`: a package can use only the `pub` items of a package it depends on (bytes 74..80)
+crates/oskac/tests/fixtures/dependencies/app_private/src/main.osk:6:21: error[E0206]: `hidden` is not `pub` in `text.strings`: a package can use only the `pub` items of a package it depends on (bytes 148..154)

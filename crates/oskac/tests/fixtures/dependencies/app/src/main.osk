@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+use text.shout
+use text.strings.{twice}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println(shout.shout("hello"))?
+    io.println(twice("ab"))
+}
+
+test "a dependency's function is called" {
+    t.assert_eq(twice("x"), "xx")
+}

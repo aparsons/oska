@@ -101,3 +101,58 @@ fn locating_many_errors_is_linear_in_the_manifests_length() {
     // second even in a debug build.
     assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
 }
+
+const DEPS: &str = "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\njson = \"github.com/acme/json@1.2.0\"\n[approved]\njson = [\"Net\"]\n";
+
+#[test]
+fn a_dependency_manifest_with_crlf_line_ends_is_accepted() {
+    let m = parse_manifest("oska.toml", &DEPS.replace('\n', "\r\n")).expect("CRLF is a line end");
+    assert_eq!(m.dependencies[0].url, "github.com/acme/json");
+    assert_eq!(m.approved[0].kinds, ["Net"]);
+}
+
+#[test]
+fn a_bare_carriage_return_in_a_dependency_is_one_error_not_a_dependency() {
+    let text = DEPS.replacen("1.2.0\"\n", "1.2.0\"\r", 1);
+    let found = errors(&text);
+    assert_eq!(found[0].code, "E0400", "{found:#?}");
+    assert!(found[0].message.contains("carriage return"));
+}
+
+#[test]
+fn a_byte_order_mark_before_dependencies_is_still_one_error() {
+    let found = errors(&format!("\u{feff}{DEPS}"));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, "E0400");
+}
+
+#[test]
+fn a_loose_escape_in_a_dependency_is_e0400_at_the_escape() {
+    let text = DEPS.replace("github.com/acme/json@", "github.com/acme/json\\u+040");
+    let found = errors(&text);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, "E0400");
+    assert_eq!(&text[found[0].span.start..found[0].span.start + 2], "\\u");
+}
+
+#[test]
+fn locating_many_dependency_errors_is_linear_in_the_manifests_length() {
+    let build = |n: usize| {
+        let mut text =
+            String::from("[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\n");
+        for i in 0..n {
+            text.push_str(&format!("d{i} = \"x\"\n"));
+        }
+        text
+    };
+    let started = Instant::now();
+    assert_eq!(errors(&build(2_000)).len(), 2_000 * 2);
+    let found = errors(&build(20_000));
+    assert_eq!(found.len(), 20_000 * 2);
+    assert_eq!(line_col(&found[39_999]), (20_004, 1));
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "took {:?}",
+        started.elapsed()
+    );
+}

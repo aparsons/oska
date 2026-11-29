@@ -172,6 +172,7 @@ fn a_read_in_another_module_of_the_package_counts() {
                 "pub(pkg) cap struct Tools {\n    pub out: Stdout,\n    pub clock: Clock,\n}\n",
             ),
         ],
+        ..Default::default()
     };
     let report = check_package(&package, CheckOptions { release: true });
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
@@ -384,6 +385,7 @@ fn every_program_the_repository_ships_passes_the_release_check() {
         let package = Package {
             manifest: Some(read(&format!("{dir}/oska.toml"))),
             modules,
+            ..Default::default()
         };
         let report = check_package(&package, release);
         failures.extend(
