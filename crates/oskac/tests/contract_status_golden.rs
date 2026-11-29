@@ -48,5 +48,8 @@ fn each_contract_is_listed_with_its_status_and_a_trait_contract_once() {
 
 #[test]
 fn a_program_with_no_contracts_lists_none_and_counts_zero() {
-    assert_golden("contract_status_none.osk", "check_contract_status_none.json");
+    assert_golden(
+        "contract_status_none.osk",
+        "check_contract_status_none.json",
+    );
 }

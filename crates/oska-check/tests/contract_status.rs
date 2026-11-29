@@ -54,8 +54,18 @@ fn every_clause_of_a_function_and_a_trait_method_is_runtime_checked() {
     assert_eq!(
         got,
         vec![
-            ("Shape.area".into(), "requires", rc, "requires self.sides() > 0".into()),
-            ("Shape.area".into(), "ensures", rc, "ensures |r| r >= 0".into()),
+            (
+                "Shape.area".into(),
+                "requires",
+                rc,
+                "requires self.sides() > 0".into()
+            ),
+            (
+                "Shape.area".into(),
+                "ensures",
+                rc,
+                "ensures |r| r >= 0".into()
+            ),
             ("clamp".into(), "requires", rc, "requires top >= 0".into()),
             ("clamp".into(), "ensures", rc, "ensures |r| r <= top".into()),
         ]
@@ -76,7 +86,9 @@ fn a_package_with_no_contracts_has_an_empty_list_and_zero_counts() {
     let json = compact(&check("fn main() {}\n").to_json());
     assert!(json.contains("\"contracts\":[]"), "{json}");
     assert!(
-        json.contains("\"contract_counts\":{\"runtime-checked\":0,\"proved\":0,\"counterexample\":0}"),
+        json.contains(
+            "\"contract_counts\":{\"runtime-checked\":0,\"proved\":0,\"counterexample\":0}"
+        ),
         "{json}"
     );
 }
@@ -85,7 +97,9 @@ fn a_package_with_no_contracts_has_an_empty_list_and_zero_counts() {
 fn the_counts_sum_the_contracts_by_status() {
     let json = compact(&check(SHAPE).to_json());
     assert!(
-        json.contains("\"contract_counts\":{\"runtime-checked\":4,\"proved\":0,\"counterexample\":0}"),
+        json.contains(
+            "\"contract_counts\":{\"runtime-checked\":4,\"proved\":0,\"counterexample\":0}"
+        ),
         "{json}"
     );
 }
@@ -105,7 +119,10 @@ fn a_package_names_the_file_of_each_contract() {
         "fn pos(n: Int) -> Int\n    requires n > 0\n{ n }\nfn main() { let _ = pos(1) }\n",
     )]);
     assert_eq!(report.contracts.len(), 1);
-    assert_eq!(path_of(report.contracts[0].location.as_ref()), "src/main.osk");
+    assert_eq!(
+        path_of(report.contracts[0].location.as_ref()),
+        "src/main.osk"
+    );
 }
 
 #[test]
