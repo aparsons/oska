@@ -343,7 +343,34 @@ fn package_codes_of(code: &str, example: &Example) -> BTreeSet<String> {
                 .any(|w| w == c || (*c == "test" && w == "tests"))
         })
         .unwrap_or("check");
-    let output = oskac(&[command, &dir.to_string_lossy(), "--format=json"]);
+    // A manifest example may name `github.com/acme/json@1.2.0`: the cache
+    // holds json 1 and 2, so the fixed example resolves (the cache itself is the
+    // subject of E0417 to E0421, which have no example).
+    let cache = dir.with_file_name(format!("catalog_cache_{code}_{}", example.kind));
+    for (path, version) in [("json", "1.2.0"), ("json/v2", "2.0.0")] {
+        let package = cache.join(format!("v1/github.com/acme/{path}/{version}"));
+        std::fs::create_dir_all(package.join("files/src")).expect("should create the cache");
+        std::fs::write(
+            package.join("commit"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .expect("should write the commit");
+        std::fs::write(
+            package.join("files/oska.toml"),
+            format!("[package]\nname = \"json\"\nversion = \"{version}\"\n"),
+        )
+        .expect("should write the manifest");
+        std::fs::write(
+            package.join("files/src/parse.osk"),
+            "// SPDX-License-Identifier: Apache-2.0\npub fn parse() -> Int {\n    1\n}\n",
+        )
+        .expect("should write the module");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args([command, &dir.to_string_lossy(), "--format=json"])
+        .env("OSKA_PACKAGE_CACHE", &cache)
+        .output()
+        .expect("oskac should run");
     let mut found = BTreeSet::new();
     let text = format!(
         "{}{}",
