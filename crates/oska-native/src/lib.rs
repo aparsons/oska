@@ -36,7 +36,8 @@ mod aarch64;
 mod constant_time;
 mod elf;
 mod intrinsics;
-mod ir;
+#[doc(hidden)]
+pub mod ir;
 mod layout;
 mod lower;
 mod macho;
@@ -45,7 +46,13 @@ mod pe;
 mod regalloc;
 mod sha256;
 mod target;
-mod wasm;
+#[doc(hidden)]
+pub mod wasm;
+#[doc(hidden)]
+pub mod wasm_flow;
+mod wasm_program;
+#[doc(hidden)]
+pub mod wasm_runtime;
 mod wasm_tracer;
 mod x86_64;
 
@@ -241,10 +248,30 @@ pub fn build_hooked(
 /// module's bytes, and the WASI 0.1 functions it imports. `wasm32` is
 /// not a [`Target`]: it is an output target, outside `--target all`.
 ///
-/// So far (ticket #976) only a program whose `main` writes text literals
-/// builds; any other is refused with `E0390`.
+/// A program whose `main` only writes text literals builds as the tracer
+/// (ticket #976). Any other goes through the shared IR, the
+/// structured-control-flow pass (`wasm_flow.rs`, #977) and the runtime
+/// (`wasm_runtime.rs`, #978): linear memory, `std.rt`'s allocator on
+/// `memory.grow`, the call depth in a global, panics and exit codes. A
+/// program that needs a system call other than `write`, `mmap`, `munmap`
+/// and `exit` (standard output and input, files, the clock, the arguments)
+/// is refused with `E0390` until ticket #979.
 pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
-    wasm_tracer::build(program)
+    build_wasm32_limited(program, Limits::NONE)
+}
+
+/// [`build_wasm32`] under the run `limits`, as [`build_limited`] builds
+/// for the native targets: the same checks in the same `std.rt` code, so
+/// a program stops at the same step or allocation as the interpreter
+/// (`P0038`, `P0040`). `--max-memory` also caps how far the module's
+/// memory may grow.
+pub fn build_wasm32_limited(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
+    if limits == Limits::NONE {
+        if let Ok(built) = wasm_tracer::build(program) {
+            return Ok(built);
+        }
+    }
+    wasm_program::build(program, limits)
 }
 
 /// Compile the `test` blocks of `program`, which checked with no
@@ -489,7 +516,7 @@ fn compile(
 }
 
 /// The refusal for the first import of a `std` module with no runtime.
-fn unimplemented_module(program: &Program) -> Option<Diagnostic> {
+pub(crate) fn unimplemented_module(program: &Program) -> Option<Diagnostic> {
     let (module, span) = program.imports.iter().find(|(module, _)| {
         oska_check::builtins::std_module_of(module)
             .is_some_and(|m| !MODULES_WITH_A_RUNTIME.contains(&m))
