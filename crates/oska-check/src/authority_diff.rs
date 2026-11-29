@@ -956,6 +956,7 @@ mod tests {
             via: Vec::new(),
             pure: authority.is_empty(),
             toolset: None,
+            package: None,
         }
     }
 

@@ -292,6 +292,7 @@ fn function(name: String, item: &Item, f: &FnDecl, lower: Lower) -> FunctionAuth
         via,
         pure: !total.bearing,
         toolset: None,
+        package: None,
     }
 }
 

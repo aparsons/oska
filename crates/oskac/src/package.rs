@@ -134,10 +134,15 @@ pub fn load(dir: &str, command: &str) -> Loaded {
         )]);
     }
     modules.sort_by(|a, b| a.path.cmp(&b.path));
+    let dependencies = match crate::dependencies::read(&manifest, &modules) {
+        Ok(dependencies) => dependencies,
+        Err(refusal) => return Loaded::Refused(vec![refusal]),
+    };
     Loaded::Package {
         package: Package {
             manifest: Some(manifest),
             modules,
+            dependencies,
         },
         refused,
     }
@@ -433,6 +438,11 @@ fn package_above(dir: &str) -> Option<String> {
 /// for `src/main.osk` of `forge`. The current directory itself adds
 /// nothing.
 pub fn from_here(dir: &str, path: &str) -> String {
+    // A dependency's file is named by its package, not by where the
+    // package is on disk.
+    if oska_check::is_dependency_path(path) {
+        return path.to_string();
+    }
     let dir = Path::new(dir);
     if dir.components().all(|c| c == Component::CurDir) {
         return path.to_string();

@@ -12,6 +12,7 @@
 use oska_syntax::ast::ItemKind;
 use oska_syntax::{Diagnostic, Frame, LineIndex, Location, Span};
 
+use crate::dependencies::Dependencies;
 use crate::manifest::is_snake_case;
 use crate::{
     check_alias_clashes, check_module_with, check_parsed, codes, hoist, link, parse_manifest,
@@ -34,6 +35,9 @@ pub struct Package {
     pub manifest: Option<String>,
     /// Every module, in the order the report lists them.
     pub modules: Vec<ModuleSource>,
+    /// The packages it depends on, read from the package cache and checked
+    /// with it as one program (`dependencies.rs`).
+    pub dependencies: Dependencies,
 }
 
 /// One module of a package: one source file.
@@ -70,6 +74,15 @@ impl Package {
         !self.modules.iter().any(|m| m.module == ENTRY_MODULE)
     }
 
+    /// Every module of the program: the package's own, then each
+    /// dependency's.
+    pub fn program_modules(&self) -> Vec<&ModuleSource> {
+        self.modules
+            .iter()
+            .chain(self.dependencies.modules())
+            .collect()
+    }
+
     /// A single file, the program at `path` with the text `source`: a
     /// package of one module, [`ENTRY_MODULE`], with no manifest.
     pub fn single_file(path: &str, source: &str) -> Package {
@@ -80,6 +93,7 @@ impl Package {
                 path: path.to_string(),
                 source: source.to_string(),
             }],
+            dependencies: Dependencies::default(),
         }
     }
 }
@@ -133,7 +147,7 @@ pub(crate) fn check_package_unfixed(package: &Package, options: CheckOptions) ->
     }
     let mut report = match package.modules.as_slice() {
         [] => CheckReport::default(),
-        [module] if package.manifest.is_none() => {
+        [module] if package.manifest.is_none() && package.dependencies.is_empty() => {
             let mut report = check_module_with(&module.source, options);
             report.diagnostics.extend(layout_diagnostics(module));
             report.diagnostics.sort_by_key(|d| d.span.start);
@@ -142,8 +156,11 @@ pub(crate) fn check_package_unfixed(package: &Package, options: CheckOptions) ->
             }
             locate(report, &Joined::new(vec![module]))
         }
-        modules => check_joined(modules.iter().collect(), options),
+        _ => check_joined(package, options),
     };
+    for function in &mut report.functions {
+        function.package = package.dependencies.package_of_function(&function.name);
+    }
     if let Some(diagnostics) = manifest_errors {
         report.diagnostics.splice(0..0, diagnostics);
         report.program = None;
@@ -374,7 +391,7 @@ pub(crate) fn check_single_with_std(source: &str, options: CheckOptions) -> Chec
         path: String::new(),
         source: source.to_string(),
     };
-    let (report, _) = check_linked(vec![&file], options, true, false);
+    let (report, _) = check_linked(vec![&file], options, &link::Wiring::default(), true, false);
     report
 }
 
@@ -387,26 +404,34 @@ pub(crate) fn check_toolchain_with_std(source: &str) -> CheckReport {
         path: String::new(),
         source: source.to_string(),
     };
-    let (report, _) = check_linked(vec![&file], CheckOptions::default(), true, true);
+    let (report, _) = check_linked(
+        vec![&file],
+        CheckOptions::default(),
+        &link::Wiring::default(),
+        true,
+        true,
+    );
     report
 }
 
 /// Parse every module at its offset in the joined text, link them, and
 /// check the joined module.
-fn check_joined(modules: Vec<&ModuleSource>, options: CheckOptions) -> CheckReport {
-    let (report, joined) = check_linked(modules, options, false, false);
+fn check_joined(package: &Package, options: CheckOptions) -> CheckReport {
+    let wiring = link::Wiring::new(&package.dependencies);
+    let (report, joined) = check_linked(package.program_modules(), options, &wiring, false, false);
     locate(report, &joined)
 }
 
 /// [`check_joined`], with the report's spans still offsets into the
 /// joined text. With `plain_entry`, `modules` is a single file
 /// ([`link::link`]).
-fn check_linked(
-    modules: Vec<&ModuleSource>,
+fn check_linked<'p>(
+    modules: Vec<&'p ModuleSource>,
     options: CheckOptions,
+    wiring: &link::Wiring,
     plain_entry: bool,
     toolchain: bool,
-) -> (CheckReport, Joined<'_>) {
+) -> (CheckReport, Joined<'p>) {
     let joined = Joined::joining(modules, toolchain);
     let mut parsed = Vec::new();
     let mut parse_errors = Vec::new();
@@ -421,6 +446,7 @@ fn check_linked(
             Ok(ast) => parsed.push(link::Parsed {
                 module: module.module.clone(),
                 ast,
+                package: wiring.package_of(&module.module),
             }),
             Err(err) => parse_errors.push(err),
         }
@@ -429,7 +455,7 @@ fn check_linked(
     for (module, start) in joined
         .modules
         .iter()
-        .filter(|(m, _)| !link::is_std_path(&m.module))
+        .filter(|(m, _)| !link::is_std_path(&m.module) && wiring.package_of(&m.module) == 0)
     {
         layout.extend(layout_diagnostics(module).into_iter().map(|mut d| {
             d.span = Span {
@@ -449,7 +475,7 @@ fn check_linked(
         };
         return (report, joined);
     }
-    let linked = link::link(&joined.text, parsed, plain_entry);
+    let linked = link::link(&joined.text, parsed, plain_entry, wiring);
     let ranges = joined
         .modules
         .iter()
@@ -464,7 +490,7 @@ fn check_linked(
     let modules = if plain_entry {
         link::Modules::single_file_with_std(ranges)
     } else {
-        link::Modules::new(ranges)
+        link::Modules::new(ranges, wiring.clone())
     };
     let mut report = check_parsed(&joined.text, &linked.module, options, modules, toolchain);
     report.diagnostics = report
@@ -501,8 +527,7 @@ pub struct Locator<'p> {
 
 impl<'p> Locator<'p> {
     pub fn new(package: &'p Package) -> Locator<'p> {
-        let joined =
-            (!package.modules.is_empty()).then(|| Joined::new(package.modules.iter().collect()));
+        let joined = (!package.modules.is_empty()).then(|| Joined::new(package.program_modules()));
         // The keys of every module, the `std` ones written in Oska that
         // the program imports included.
         let parsed: Vec<(&str, oska_syntax::ast::Module)> = joined

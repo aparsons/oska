@@ -30,6 +30,7 @@ mod cache;
 mod check;
 mod cli;
 mod crash;
+mod dependencies;
 mod dispatch;
 mod doc;
 mod explain;

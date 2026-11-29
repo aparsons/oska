@@ -1,0 +1,6 @@
+$ oskac run crates/oskac/tests/fixtures/dependencies/app
+exit: 0
+--- stdout
+hellohello!
+abab
+--- stderr

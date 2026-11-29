@@ -9,10 +9,6 @@
 //! (`oska_sys::Dir`), so a link swapped in after a check is refused too. A
 //! file that is not regular is refused, and so is a file with an execute
 //! bit where the file system shows one (Linux and macOS).
-//!
-//! The commands that read dependencies call this (#934), so until then
-//! only the tests use it.
-#![allow(dead_code)]
 
 use std::io::Read;
 

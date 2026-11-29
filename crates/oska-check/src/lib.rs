@@ -55,6 +55,7 @@ mod collect;
 mod const_cycles;
 pub mod core_ir;
 mod decl_rules;
+mod dependencies;
 pub mod hashing;
 mod hoist;
 mod infer;
@@ -79,6 +80,7 @@ mod ty;
 mod unused_authority;
 mod usefulness;
 
+pub use dependencies::{is_dependency_path, Dependencies, DependencyPackage};
 pub use lockfile::{
     canonical_listing, hex as hex_digest, listing_hash, LockEntry, Lockfile, Sha256,
     FORMAT as LOCKFILE_FORMAT, LOCKFILE_PATH, MODE as LISTING_MODE,
@@ -511,6 +513,9 @@ pub struct FunctionAuthority {
     /// For `call` of an implementation of `std.mcp`'s `Toolset`: what
     /// each tool reaches (`authority/tools.rs`).
     pub toolset: Option<ToolsetAuthority>,
+    /// The dependency the function is in, as `<url>@<version>`: `None` for
+    /// a function of the package itself.
+    pub package: Option<String>,
 }
 
 /// The tools of an implementation of `std.mcp`'s `Toolset`, listed under
@@ -798,8 +803,12 @@ impl FunctionAuthority {
     /// One line of the human-readable authority report, such as
     /// `fn main: Stdout (io), FsRead (fs)` or `fn add: pure`.
     pub fn to_human(&self) -> String {
+        let package = self
+            .package
+            .as_ref()
+            .map_or_else(String::new, |p| format!(" [{p}]"));
         format!(
-            "{}fn {}: {}",
+            "{}fn {}: {}{package}",
             self.pub_marker(),
             self.name,
             self.authority_words()
@@ -828,8 +837,11 @@ impl FunctionAuthority {
             .toolset
             .as_ref()
             .map_or_else(String::new, |t| format!(",\"toolset\":{}", t.to_json()));
+        let package = self.package.as_ref().map_or_else(String::new, |p| {
+            format!("\"package\":\"{}\",", json_escape(p))
+        });
         format!(
-            "{{\"name\":\"{}\",{}\"authority\":{},\"via\":[{}],\"pure\":{}{toolset}}}",
+            "{{\"name\":\"{}\",{package}{}\"authority\":{},\"via\":[{}],\"pure\":{}{toolset}}}",
             json_escape(&self.name),
             if self.public { "\"pub\":true," } else { "" },
             json_strings(&self.authority),

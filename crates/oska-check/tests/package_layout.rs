@@ -19,6 +19,7 @@ fn package(manifest: &str, modules: &[(&str, &str)]) -> Package {
             .iter()
             .map(|(module, src)| ModuleSource::in_package(module, src))
             .collect(),
+        ..Default::default()
     }
 }
 

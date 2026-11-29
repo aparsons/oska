@@ -162,6 +162,7 @@ pub fn check_modules(modules: &[(&str, &str)]) -> CheckReport {
             .iter()
             .map(|(module, source)| ModuleSource::in_package(module, source))
             .collect(),
+        ..Default::default()
     };
     check_package(&package, CheckOptions::default())
 }

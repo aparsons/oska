@@ -604,6 +604,7 @@ mod tests {
                 path: "src/app.osk".to_string(),
                 source: "a;".to_string(),
             }],
+            ..Default::default()
         };
         std::fs::rename(dir.0.join("src"), dir.0.join("elsewhere")).expect("a rename");
         if !link(&dir.0.join("elsewhere"), &dir.0.join("src")) {
