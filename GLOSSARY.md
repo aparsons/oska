@@ -247,6 +247,14 @@ An argument to a sink that is treated only as data. It accepts untrusted values.
 **Structural position**:
 An argument to a sink that decides code, commands, paths, or destinations. It rejects untrusted values. Examples are SQL query text, a program name, `TrustedHtml`, an attenuation directory, and a network host.
 
+**Pattern**:
+The text of a regular expression, the argument of `regex.compile`. It is a structural position: it must be trusted text, so untrusted text as a pattern is `E0300`. `regex.escape` makes any text a pattern that matches exactly that text. A replacement template is a structural position in the same way.
+_Avoid_: regex string, expression (for the text)
+
+**Regex**:
+A compiled pattern that matches in time proportional to the length of the input times the size of the pattern. It has no backreferences and no lookaround. A match is leftmost-first and reports byte offsets.
+_Avoid_: regexp, regular expression (for the compiled value)
+
 ## Packages
 
 **Module**:
