@@ -913,6 +913,14 @@ impl<T> List<T> {
     pub fn truncate(var self, n: Int)
     // A new list of `f` applied to each item, in order.
     pub fn map<U>(self, f: fn(T) -> U) -> List<U>
+    // `map`, with each call of `f` a task of its own, so that the calls may
+    // run in parallel on several cores. `f` is a plain `fn`, so it holds no
+    // capability, and the result is the one `map` gives: the same items in
+    // the same order, whatever the number of cores. A panic in `f` is the
+    // first one in item order.
+    //
+    //     [1, 2, 3].par_map(|x| x * x)  // [1, 4, 9]
+    pub fn par_map<U>(self, f: fn(T) -> U) -> List<U>
     // A new list of the items for which `keep` is true, in order.
     //
     //     [1, 2, 3, 4].filter(|x| x % 2 == 0)  // [2, 4]

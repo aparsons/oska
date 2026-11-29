@@ -174,3 +174,35 @@ fn the_first_panic_in_spawn_order_ends_the_scope() {
         "[1, 2, 3].at(n)",
     );
 }
+
+#[test]
+fn par_map_gives_what_map_gives() {
+    assert_runs(
+        &program(
+            SUM_TO,
+            "    let xs = [1000, 2000, 3000, 4000, 5000, 6000]
+    let a = xs.map(|n| sum_to(n))
+    let b = xs.par_map(|n| sum_to(n))
+    let same = if a == b { 1 } else { 0 }
+    let n = b.len()
+    let last = b.at(5)
+    io.println(\"{same} {n} {last}\")",
+        ),
+        &[],
+        "1 6 17997000\n",
+    );
+}
+
+#[test]
+fn par_map_of_an_empty_list_is_empty() {
+    assert_runs(
+        &program(
+            "",
+            "    let xs: List<Int> = []
+    let n = xs.par_map(|n| n + 1).len()
+    io.println(\"{n}\")",
+        ),
+        &[],
+        "0\n",
+    );
+}

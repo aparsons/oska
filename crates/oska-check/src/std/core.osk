@@ -16,6 +16,23 @@
 // body-less declaration in `prelude.osk`, a function here, and its name in
 // `CORE_METHODS` (`prelude.rs`).
 
+// `map`, with each call of `f` a task of its own (ADR 0046). `f` is a plain
+// `fn`, so each task is pure and may run on another core, and the result
+// is the one `map` gives.
+pub fn list_par_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U> {
+    scope |s| {
+        var tasks: List<Task<U>> = []
+        for item in items {
+            tasks.push(s.spawn(|| f(item)))
+        }
+        var out: List<U> = []
+        for task in tasks {
+            out.push(task.join())
+        }
+        out
+    }
+}
+
 // A new list of the items for which `keep` is true, in order.
 pub fn list_filter<T>(items: List<T>, keep: fn(T) -> Bool) -> List<T> {
     var found: List<T> = []
