@@ -91,6 +91,10 @@ fn order(a: &str, b: &str) -> Ordering {
     compare_semver(a, b).then_with(|| a.cmp(b))
 }
 
+/// The packages reached, by (url, version), each with its requirements as
+/// (alias, url, minimum version).
+type Nodes = BTreeMap<(String, String), Vec<(String, String, String)>>;
+
 /// A requirement: a URL and the minimum version, and who asked.
 struct Requirement<'a> {
     url: &'a str,
@@ -100,7 +104,7 @@ struct Requirement<'a> {
 /// Resolve the dependencies of `root` by minimal version selection.
 pub fn resolve(root: &Manifest, source: &dyn PackageManifests) -> Result<Resolution, Diagnostic> {
     // Every (url, version) reachable, with its manifest's requirements.
-    let mut nodes: BTreeMap<(String, String), Vec<(String, String, String)>> = BTreeMap::new();
+    let mut nodes: Nodes = BTreeMap::new();
     let mut pending: BTreeSet<(String, String)> = BTreeSet::new();
     let mut selected: BTreeMap<String, String> = BTreeMap::new();
     let mut requirer: BTreeMap<(String, String), String> = BTreeMap::new();
@@ -108,7 +112,7 @@ pub fn resolve(root: &Manifest, source: &dyn PackageManifests) -> Result<Resolut
     let note = |selected: &mut BTreeMap<String, String>,
                 pending: &mut BTreeSet<(String, String)>,
                 requirer: &mut BTreeMap<(String, String), String>,
-                nodes: &BTreeMap<(String, String), Vec<(String, String, String)>>,
+                nodes: &Nodes,
                 want: Requirement,
                 by: &str| {
         let key = (want.url.to_string(), want.version.to_string());
@@ -210,9 +214,7 @@ pub fn resolve(root: &Manifest, source: &dyn PackageManifests) -> Result<Resolut
 }
 
 /// `E0419` for the first cycle of the URL graph, searched in URL order.
-fn refuse_cycle(
-    nodes: &BTreeMap<(String, String), Vec<(String, String, String)>>,
-) -> Result<(), Diagnostic> {
+fn refuse_cycle(nodes: &Nodes) -> Result<(), Diagnostic> {
     let mut graph: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for ((url, _), edges) in nodes {
         let out = graph.entry(url).or_default();
