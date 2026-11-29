@@ -18,6 +18,11 @@
 //! target is compiled before any file is written, so a refusal writes
 //! nothing.
 //!
+//! `--target wasm32` writes a core WebAssembly module, `<name>.wasm`, and
+//! prints the WASI 0.1 functions it imports, one `import
+//! wasi_snapshot_preview1.<name>` line each (ADR 0047); `--target all`
+//! never includes it.
+//!
 //! Success prints nothing, or `{"output": path, "diagnostics": []}` with
 //! `--format=json`; for `--target all`, `{"outputs": [path, ...],
 //! "diagnostics": []}`. A refusal prints its diagnostics as `oskac check`
@@ -49,6 +54,9 @@ pub enum TargetChoice {
     /// `--target all`: every target with a backend, into the output
     /// directory.
     All,
+    /// `--target wasm32`: a core WebAssembly module (ADR 0047). It is
+    /// not a target platform and `All` does not include it.
+    Wasm32,
 }
 
 impl TargetChoice {
@@ -57,6 +65,7 @@ impl TargetChoice {
     pub fn named(platform: Option<&str>) -> Result<TargetChoice, Diagnostic> {
         match platform {
             Some("all") => Ok(TargetChoice::All),
+            Some("wasm32") => Ok(TargetChoice::Wasm32),
             Some(platform) => Target::named(platform).map(TargetChoice::One),
             None => Ok(TargetChoice::One(
                 Target::host().unwrap_or(Target::LinuxAarch64),
@@ -167,6 +176,9 @@ fn compile(
     json: bool,
     cached: &Cached,
 ) -> ExitCode {
+    if options.target == TargetChoice::Wasm32 {
+        return compile_wasm32(program, places, name, options, json);
+    }
     let builds: Vec<(Target, String)> = match options.target {
         TargetChoice::One(target) => vec![(
             target,
@@ -174,6 +186,7 @@ fn compile(
                 .output
                 .map_or_else(|| format!("{name}{}", target.suffix()), str::to_string),
         )],
+        TargetChoice::Wasm32 => unreachable!("built above"),
         TargetChoice::All => Target::ALL
             .iter()
             .map(|target| {
@@ -214,6 +227,49 @@ fn compile(
         match options.target {
             TargetChoice::One(_) => outln!("{{\"output\":{},\"diagnostics\":[]}}", paths.concat()),
             TargetChoice::All => outln!("{{\"outputs\":[{}],\"diagnostics\":[]}}", paths.join(",")),
+            TargetChoice::Wasm32 => unreachable!("built above"),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `oskac build --target wasm32`: write the module, `<name>.wasm` unless
+/// `-o` names it, and list the WASI functions it imports, which are its
+/// authority (ADR 0047). Text output is one `import` line each, or
+/// `imports: none`; JSON output has an `imports` array.
+fn compile_wasm32(
+    program: &Program,
+    places: &Places,
+    name: &str,
+    options: Options,
+    json: bool,
+) -> ExitCode {
+    let module = match oska_native::build_wasm32(program) {
+        Ok(module) => module,
+        Err(refusal) => return refuse(&[places.locate(refusal)], json, ExitCode::from(2)),
+    };
+    let path = options
+        .output
+        .map_or_else(|| format!("{name}.wasm"), str::to_string);
+    if let Err(err) = std::fs::write(&path, &module.bytes) {
+        return refuse(&[unwritable(&path, &err)], json, ExitCode::FAILURE);
+    }
+    if json {
+        let imports: Vec<String> = module
+            .imports
+            .iter()
+            .map(|i| format!("\"{}\"", json_escape(i)))
+            .collect();
+        outln!(
+            "{{\"output\":\"{}\",\"imports\":[{}],\"diagnostics\":[]}}",
+            json_escape(&path),
+            imports.join(",")
+        );
+    } else if module.imports.is_empty() {
+        outln!("imports: none");
+    } else {
+        for import in &module.imports {
+            outln!("import {import}");
         }
     }
     ExitCode::SUCCESS
