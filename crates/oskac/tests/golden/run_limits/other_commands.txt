@@ -43,6 +43,30 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
+    oskac profile [path] [--format=json] [--filter <substring>]
+                  [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
+                  [--max-output=<bytes>] [--max-memory=<bytes>]
+                                           Run the tests of a source file or
+                                           package on the interpreter, with
+                                           the fake clock, random source and
+                                           hosts of `oskac test`, and report
+                                           the steps each function takes and
+                                           the values it makes, as a table or
+                                           JSON: the same on every run and
+                                           platform. Counts and names only,
+                                           never a value of the program. With
+                                           --filter, only the tests whose
+                                           names contain the substring; with
+                                           --main, profile `main` instead,
+                                           with the real capabilities and
+                                           within the --grant, as `run` does
+    oskac profile --compare <before.json> <after.json> [--format=json]
+                                           List the functions whose steps or
+                                           values made changed most between
+                                           two saved profiles, in numbers and
+                                           percent; refuses profiles of two
+                                           schema versions; never fails on a
+                                           difference
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
@@ -158,6 +182,30 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
+    oskac profile [path] [--format=json] [--filter <substring>]
+                  [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
+                  [--max-output=<bytes>] [--max-memory=<bytes>]
+                                           Run the tests of a source file or
+                                           package on the interpreter, with
+                                           the fake clock, random source and
+                                           hosts of `oskac test`, and report
+                                           the steps each function takes and
+                                           the values it makes, as a table or
+                                           JSON: the same on every run and
+                                           platform. Counts and names only,
+                                           never a value of the program. With
+                                           --filter, only the tests whose
+                                           names contain the substring; with
+                                           --main, profile `main` instead,
+                                           with the real capabilities and
+                                           within the --grant, as `run` does
+    oskac profile --compare <before.json> <after.json> [--format=json]
+                                           List the functions whose steps or
+                                           values made changed most between
+                                           two saved profiles, in numbers and
+                                           percent; refuses profiles of two
+                                           schema versions; never fails on a
+                                           difference
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
@@ -273,6 +321,30 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
+    oskac profile [path] [--format=json] [--filter <substring>]
+                  [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
+                  [--max-output=<bytes>] [--max-memory=<bytes>]
+                                           Run the tests of a source file or
+                                           package on the interpreter, with
+                                           the fake clock, random source and
+                                           hosts of `oskac test`, and report
+                                           the steps each function takes and
+                                           the values it makes, as a table or
+                                           JSON: the same on every run and
+                                           platform. Counts and names only,
+                                           never a value of the program. With
+                                           --filter, only the tests whose
+                                           names contain the substring; with
+                                           --main, profile `main` instead,
+                                           with the real capabilities and
+                                           within the --grant, as `run` does
+    oskac profile --compare <before.json> <after.json> [--format=json]
+                                           List the functions whose steps or
+                                           values made changed most between
+                                           two saved profiles, in numbers and
+                                           percent; refuses profiles of two
+                                           schema versions; never fails on a
+                                           difference
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
@@ -388,6 +460,30 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
+    oskac profile [path] [--format=json] [--filter <substring>]
+                  [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
+                  [--max-output=<bytes>] [--max-memory=<bytes>]
+                                           Run the tests of a source file or
+                                           package on the interpreter, with
+                                           the fake clock, random source and
+                                           hosts of `oskac test`, and report
+                                           the steps each function takes and
+                                           the values it makes, as a table or
+                                           JSON: the same on every run and
+                                           platform. Counts and names only,
+                                           never a value of the program. With
+                                           --filter, only the tests whose
+                                           names contain the substring; with
+                                           --main, profile `main` instead,
+                                           with the real capabilities and
+                                           within the --grant, as `run` does
+    oskac profile --compare <before.json> <after.json> [--format=json]
+                                           List the functions whose steps or
+                                           values made changed most between
+                                           two saved profiles, in numbers and
+                                           percent; refuses profiles of two
+                                           schema versions; never fails on a
+                                           difference
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
