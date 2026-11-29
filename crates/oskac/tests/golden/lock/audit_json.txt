@@ -1,0 +1,5 @@
+$ oskac audit app --format=json
+exit: 0
+--- stdout
+{"dependencies":[{"package":"github.com/acme/netio","version":"1.0.0","authority":["Net"],"approvals":[{"alias":"wire","approved":["Net"],"covers":true}]},{"package":"github.com/acme/wire","version":"1.0.0","authority":[],"approvals":[{"alias":"wire","approved":["Net"],"covers":true}]}]}
+--- stderr

@@ -3,3 +3,4 @@ name = "demo"
 version = "0.1.0"
 
 [dependencies]
+json = "github.com/acme/json@1.2.0"

@@ -17,6 +17,7 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 | Traits and `impl` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | Contracts: `requires` and `ensures` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | Packages: `oska.toml` and `use pkg.…` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
+| Dependencies: `[dependencies]`, `use <alias>.x`, `oska.lock`, `--locked`, `oskac audit` (offline only: from the package cache, no fetching from git) | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `test` blocks and `oskac test` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Stdout`, `Stderr` and `Args` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Env` and `Secret` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
@@ -32,6 +33,7 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 | `Set<T>`, an insertion-ordered set | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Deque<T>`, a line open at both ends | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `SortedMap<K, V>` and `SortedSet<T>`, collections in ascending key order | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
+| `std.regex`, linear-time regular expressions | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.time`: instants, dates, time zones and RFC 3339 | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.mcp`: `Toolset`, `ToolSpec` and `ToolResult` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.mcp`: `serve` and `handle`, an MCP server over standard input and output | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |

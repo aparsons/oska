@@ -56,6 +56,7 @@ pub const MODULES: &[&str] = &[
     "std.deque",
     "std.sorted",
     "std.store",
+    "std.regex",
     "std.time",
 ];
 

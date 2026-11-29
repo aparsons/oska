@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+use pkg.stats
+
+test "an even split" {
+    t.assert_eq(stats.average(10, 2), 5)
+}
+
+test "three items" {
+    t.assert_eq(stats.average(9, 3), 3)
+}
+
+test "no total" {
+    t.assert_eq(stats.average(0, 4), 0)
+}
+
+test "one item is its own average" {
+    t.assert_eq(stats.average(8, 1), 8)
+}

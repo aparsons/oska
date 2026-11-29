@@ -247,6 +247,14 @@ An argument to a sink that is treated only as data. It accepts untrusted values.
 **Structural position**:
 An argument to a sink that decides code, commands, paths, or destinations. It rejects untrusted values. Examples are SQL query text, a program name, `TrustedHtml`, an attenuation directory, and a network host.
 
+**Pattern**:
+The text of a regular expression, the argument of `regex.compile`. It is a structural position: it must be trusted text, so untrusted text as a pattern is `E0300`. `regex.escape` makes any text a pattern that matches exactly that text. A replacement template is a structural position in the same way.
+_Avoid_: regex string, expression (for the text)
+
+**Regex**:
+A compiled pattern that matches in time proportional to the length of the input times the size of the pattern. It has no backreferences and no lookaround. A match is leftmost-first and reports byte offsets.
+_Avoid_: regexp, regular expression (for the compiled value)
+
 ## Packages
 
 **Module**:
@@ -304,6 +312,18 @@ _Avoid_: dynamic build, the Linux binary
 The Linux `oskac` that is a static executable with musl inside it, with no dynamic loader and no shared library, so it runs on any Linux, an empty container included. It is a variant of the Linux supported platform, not a platform of its own: it takes the same target platforms and builds the same bytes as the glibc build. It runs at about the same speed on aarch64, and up to about 1.2x slower on x86_64 for the site build and more for text-heavy work (ADR 0022; `docs/research/2026-11-musl-oskac-performance.md`).
 _Avoid_: static build, Alpine build, musl platform, musl target (for `oskac`'s own build)
 
+**Parallel task**:
+A task that runs at the same time as other tasks of its scope, on a worker. A task that captures no capability may always run in parallel. A task that captures a capability runs in parallel only in a scope that holds `Sched`, and otherwise in spawn order (ADR 0046).
+_Avoid_: thread, async task, green thread
+
+**Worker**:
+One of the fixed number of operating-system threads that run parallel tasks. A task that waits gives its worker back (ADR 0046).
+_Avoid_: thread pool member, executor
+
+**Seeded scheduler**:
+The `Sched` a test receives as `t.sched`. It picks the order of tasks from a seed, so a failing run reproduces and another seed explores another interleaving (ADR 0046).
+_Avoid_: random scheduler, fuzzer
+
 **Parity gate**:
 The rule that a feature is done only when it works natively, with the same output and the same security guarantees, on every supported platform. Where operating systems differ, Oska defines the result: its own error wording, `/` in paths, no newline translation and its own exit codes.
 
@@ -313,6 +333,14 @@ The supported platform `oskac` itself is running on. Unlike an embedder, it is a
 **Embedder**:
 A program outside Oska that runs code a model wrote, in a sandbox it controls, and supplies the tools that code may call, as code-mode agents do. Oska meets an embedder as a tool provider, as the language of the model's code, or as a checker of that code.
 _Avoid_: host, code-mode host, MCP host (for this concept), agent harness
+
+**Target**:
+What `oskac build --target` writes for: a supported platform, or `wasm32`, a WebAssembly module with WASI 0.1 that is not a supported platform, is never in `--target all`, and has a refused set (ADR 0047).
+_Avoid_: triple, architecture, backend (for the thing chosen with `--target`)
+
+**Refused set**:
+The capabilities that a target cannot honour: for `wasm32`, `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched`. A program that can reach a call that needs one does not build for that target, under every flag. One table in the checker lists them, and the docs read it.
+_Avoid_: unsupported list, blocklist, denylist
 
 **Target platform**:
 The supported platform an executable is built for. Any host can build for any target platform, and the same program built by the same `oskac` gives the same bytes on every host.
@@ -393,6 +421,10 @@ _Avoid_: lint, warning (Oska has neither)
 **Fix applicability**:
 How safe a diagnostic's fix is to apply without a person reading it: `machine` when it is certainly right, `maybe` when it is a guess at what was meant, such as the closest name to an unknown one, and `placeholders` when the program checks afterwards but code is left to write, such as `todo()` arms. It is set by the code and the situation the fix is offered in, and the code catalog records the rule.
 _Avoid_: confidence, safety level
+
+**Contract status**:
+What the checker knows about one `requires` or `ensures` clause, in the JSON report of `oskac check`: `runtime-checked` (evaluated each time the function runs; the only status produced today), `proved` (shown to hold for every allowed input; reserved) or `counterexample` (an input that breaks it; reserved). A proof never removes the run-time check without an explicit flag.
+_Avoid_: verification level, proof state, contract mode
 
 ## Tooling
 

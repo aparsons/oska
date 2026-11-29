@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+use pkg.ring
+
+test "a position inside the list stays" {
+    t.assert_eq(ring.wrap_index(3, 5), 3)
+}
+
+test "a position past the end goes round" {
+    t.assert_eq(ring.wrap_index(7, 5), 2)
+}
+
+test "the end itself is the start" {
+    t.assert_eq(ring.wrap_index(5, 5), 0)
+}
+
+test "a list of one has one position" {
+    t.assert_eq(ring.wrap_index(9, 1), 0)
+}

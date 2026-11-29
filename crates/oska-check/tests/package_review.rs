@@ -61,6 +61,7 @@ fn a_hidden_file_is_refused_even_when_its_text_does_not_parse() {
                 source: "fn {\n".to_string(),
             },
         ],
+        ..Default::default()
     };
     let report = check_package(&package, CheckOptions::default());
     let found: Vec<(&str, &str)> = report

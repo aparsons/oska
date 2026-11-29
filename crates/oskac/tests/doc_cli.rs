@@ -294,6 +294,7 @@ fn the_modules_are_listed_in_order_and_std_rt_is_left_out() {
             "std.deque",
             "std.sorted",
             "std.store",
+            "std.regex",
             "std.time"
         ]
     );
