@@ -8,6 +8,7 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -18,6 +19,7 @@ USAGE:
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>]
               [-- args...]
@@ -37,6 +39,7 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+               [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
@@ -45,6 +48,7 @@ USAGE:
                                            substring; with --update, write
                                            new and changed snapshots
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -54,10 +58,14 @@ USAGE:
                                            the -o directory
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
+                  [--locked] [--package-cache=<dir>]
                                            Build a source file or package for
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac audit [path] [--format=json]     List each dependency of a package
+                                           with its version, its authority and
+                                           the approval that covers it
     oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]
                                            Apply the machine fixes to a source
                                            file or package, checking again
@@ -136,6 +144,10 @@ pub(crate) struct Flags {
     /// `--no-cache`: `oskac check`, `run`, `test` and `build` neither
     /// read nor write the build cache (`cache.rs`).
     pub(crate) no_cache: bool,
+    /// `--locked`: `check`, `run`, `test`, `build`, `release` and `audit`
+    /// never write `oska.lock`, and refuse a package whose lockfile would
+    /// change (`E0435`). The default when `CI` is set and not empty.
+    pub(crate) locked: bool,
     /// `--lib`: `oskac new` writes a library, `src/lib.osk` and no `main`.
     pub(crate) lib: bool,
     /// `--no-agent-files`: `oskac new` leaves out `AGENTS.md` and
@@ -171,6 +183,9 @@ pub(crate) struct CommandLine {
     /// `--grant=<file>`: `oskac check` and `oskac run` compare authority
     /// with it.
     pub(crate) grant: Option<String>,
+    /// `--package-cache=<dir>`: the package cache, over
+    /// `OSKA_PACKAGE_CACHE` and the Oska home (ADR 0042).
+    pub(crate) package_cache: Option<String>,
     /// The name `--event=` gives, for `oskac hook`.
     pub(crate) event: Option<String>,
     pub(crate) target: Option<String>,
@@ -264,6 +279,7 @@ impl CommandLine {
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
                 "--no-cache" => line.flags.no_cache = true,
+                "--locked" => line.flags.locked = true,
                 "--lib" => line.flags.lib = true,
                 "--no-agent-files" => line.flags.no_agent_files = true,
                 "--update" => line.flags.update = true,
@@ -282,6 +298,12 @@ impl CommandLine {
                 flag if flag.starts_with("--baseline=") => {
                     line.baseline =
                         value_unless_repeated(&line.baseline, &flag["--baseline=".len()..]);
+                }
+                flag if flag.starts_with("--package-cache=") => {
+                    line.package_cache = value_unless_repeated(
+                        &line.package_cache,
+                        &flag["--package-cache=".len()..],
+                    );
                 }
                 flag if flag.starts_with("--grant=") => {
                     line.grant = value_unless_repeated(&line.grant, &flag["--grant=".len()..]);
@@ -355,6 +377,7 @@ mod tests {
                 dry_run: false,
                 placeholders: false,
                 no_cache: true,
+                locked: false,
                 lib: false,
                 no_agent_files: false,
                 update: false,

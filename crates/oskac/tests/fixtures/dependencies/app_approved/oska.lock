@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "packages": [
+    {
+      "url": "github.com/acme/netio",
+      "version": "1.0.0",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "sha256": "4547baf560b074e217cb650cfd4eff8f3cbb6dd5945e3f0a4f8b0c348be6a78f",
+      "authority": [
+        "Net"
+      ]
+    },
+    {
+      "url": "github.com/acme/wire",
+      "version": "1.0.0",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "sha256": "c9cd4d202ca1501f9e10b9bf0978c8823c1bfd08ff83377da698f90c8c12f05e",
+      "authority": []
+    }
+  ]
+}

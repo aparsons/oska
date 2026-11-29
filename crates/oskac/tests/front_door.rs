@@ -106,6 +106,18 @@ const PROBES: &[(&str, Probe)] = &[
         ]),
     ),
     (
+        "Dependencies: `[dependencies]`, `use <alias>.x`, `oska.lock`, `--locked`, `oskac audit` (offline only: from the package cache, no fetching from git)",
+        Probe::Package(&[
+            ("oska.toml", include_str!("fixtures/dependencies/app/oska.toml")),
+            ("oska.lock", include_str!("fixtures/dependencies/app/oska.lock")),
+            ("src/main.osk", include_str!("fixtures/dependencies/app/src/main.osk")),
+            ("../cache/v1/github.com/acme/text/1.2.0/commit", include_str!("fixtures/dependencies/cache/v1/github.com/acme/text/1.2.0/commit")),
+            ("../cache/v1/github.com/acme/text/1.2.0/files/oska.toml", include_str!("fixtures/dependencies/cache/v1/github.com/acme/text/1.2.0/files/oska.toml")),
+            ("../cache/v1/github.com/acme/text/1.2.0/files/src/shout.osk", include_str!("fixtures/dependencies/cache/v1/github.com/acme/text/1.2.0/files/src/shout.osk")),
+            ("../cache/v1/github.com/acme/text/1.2.0/files/src/strings.osk", include_str!("fixtures/dependencies/cache/v1/github.com/acme/text/1.2.0/files/src/strings.osk")),
+        ]),
+    ),
+    (
         "`test` blocks and `oskac test`",
         Probe::Tests(
             "fn double(n: Int) -> Int {\n    n * 2\n}\n\n\
@@ -485,6 +497,7 @@ fn oskac(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oskac"))
         .args(args)
         .env(SECRET.0, SECRET.1)
+        .env("OSKA_PACKAGE_CACHE", dir.join("cache"))
         .current_dir(dir)
         .output()
         .expect("oskac should run")

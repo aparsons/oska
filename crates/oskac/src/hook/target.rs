@@ -89,7 +89,9 @@ pub fn check(shown: &Shown, options: CheckOptions) -> Result<Checked, String> {
             Ok(Checked::File { source, report })
         }
         Target::Dir(dir) => match package::load(dir, "check") {
-            Loaded::Package { package, refused } => {
+            Loaded::Package {
+                package, refused, ..
+            } => {
                 let mut report = package::check(&package, &refused, options);
                 report.diagnostics = report
                     .diagnostics
