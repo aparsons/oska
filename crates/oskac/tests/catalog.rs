@@ -369,6 +369,9 @@ fn package_codes_of(code: &str, example: &Example) -> BTreeSet<String> {
     let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
         .args([command, &dir.to_string_lossy(), "--format=json"])
         .env("OSKA_PACKAGE_CACHE", &cache)
+        // An example has no `oska.lock`: with `CI` set `--locked` would be
+        // the default and refuse to write it (`E0435`).
+        .env_remove("CI")
         .output()
         .expect("oskac should run");
     let mut found = BTreeSet::new();
