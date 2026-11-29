@@ -14,8 +14,8 @@ use oska_syntax::{Diagnostic, Frame, LineIndex, Location, Span};
 
 use crate::manifest::is_snake_case;
 use crate::{
-    check_module_with, check_parsed, codes, hoist, link, parse_manifest, Attenuation, AuditSite,
-    CheckOptions, CheckReport,
+    check_alias_clashes, check_module_with, check_parsed, codes, hoist, link, parse_manifest,
+    Attenuation, AuditSite, CheckOptions, CheckReport,
 };
 
 /// The manifest's path in a package, and in the reports.
@@ -109,10 +109,18 @@ pub fn check_package(package: &Package, options: CheckOptions) -> CheckReport {
 /// [`check_package`], without the fixes that need the program checked
 /// again (`hoist.rs`), which is how those fixes check it.
 pub(crate) fn check_package_unfixed(package: &Package, options: CheckOptions) -> CheckReport {
-    let manifest_errors = package
-        .manifest
-        .as_deref()
-        .and_then(|text| parse_manifest(MANIFEST_PATH, text).err());
+    let manifest_errors = package.manifest.as_deref().and_then(|text| {
+        match parse_manifest(MANIFEST_PATH, text) {
+            Err(errors) => Some(errors),
+            // An alias that is a module of this package needs the modules.
+            Ok(manifest) => {
+                let modules: Vec<&str> =
+                    package.modules.iter().map(|m| m.module.as_str()).collect();
+                let clashes = check_alias_clashes(MANIFEST_PATH, text, &manifest, &modules);
+                (!clashes.is_empty()).then_some(clashes)
+            }
+        }
+    });
     // A package that needs a newer `oskac` is refused before its modules
     // are read: they may use what this `oskac` predates (`E0407`).
     if let Some(errors) = &manifest_errors {

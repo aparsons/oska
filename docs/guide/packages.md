@@ -38,7 +38,21 @@ oska = "0.4.0"
 
 `oska` is a minimum, never an exact pin: a newer `oskac` always accepts it. An older `oskac` refuses the package, from `check`, `run`, `test` and `build`, with `E0407`, which names both versions and how to install a newer one. (An `oskac` that predates the key reports it as an unknown key, `E0402`.) Versions are compared by [semver](https://semver.org) precedence, so `0.5.0-rc.1` is older than `0.5.0`. The key is manifest and tooling, not language: it changes which `oskac` may check a package, never what a checked program means.
 
-Any other key or table is an error (`E0402`), and a `[dependencies]` table is `E0403`. The manifest is a strict subset of TOML: tables, single-line strings, arrays of strings and comments.
+A package names the packages it uses in `[dependencies]`, and approves the authority each may use in `[approved]`:
+
+```text
+[dependencies]
+json = "github.com/acme/json@1.2.0"
+fmt_v2 = "github.com/acme/fmt/v2@2.0.0"
+
+[approved]
+json = ["Fs", "Net"]
+fmt_v2 = []
+```
+
+The key is the **alias**, the first name in `use json.x`. It is snake_case, and it is not `pkg` or `std` or the name of a module of the package (`E0408`). The value is the package URL, then `@`, then the minimum version, bare semver (`E0409`). The URL is a host and a path with no scheme and no `@`. A package at major version 2 or higher ends its URL with `/v<major>`, so a new major version is a new package path, and the version after `@` must match the suffix. Every dependency needs an entry in `[approved]` under its alias, and an `[approved]` entry with no dependency is an error (`E0415`): the array lists the capability kinds the package may use, and `[]` means a pure package. Each error names the key and line, and has a fix where one can be said exactly; `oskac check --json` gives it. (`E0403`, which refused a `[dependencies]` table, no longer exists.) Fetching and building with dependencies come in later releases.
+
+Any other key or table is an error (`E0402`). The manifest is a strict subset of TOML: tables, single-line strings, arrays of strings and comments.
 
 `src/main.osk` is the entry module, and the only module that may declare `main` (`E0412`):
 

@@ -150,3 +150,30 @@ fn a_package_without_a_main_module_is_a_library() {
         "a one-module library has a program"
     );
 }
+
+#[test]
+fn a_dependency_alias_that_is_a_module_of_the_package_is_refused_on_the_manifest() {
+    // Only the loader knows the package's modules (spec #926, ticket #928).
+    let manifest = format!(
+        "{MANIFEST}[dependencies]\nutil = \"github.com/acme/util@1.0.0\"\njson = \"github.com/acme/json@1.0.0\"\n[approved]\nutil = []\njson = []\n"
+    );
+    let report = check_package(
+        &package(&manifest, &[("main", MAIN), ("util.text", "")]),
+        CheckOptions::default(),
+    );
+    let found: Vec<(&str, &str, usize)> = report
+        .diagnostics
+        .iter()
+        .map(|d| {
+            let at = d.location.as_deref();
+            (path_of(at), d.code, at.map_or(0, |l| l.line))
+        })
+        .collect();
+    assert_eq!(found, [("oska.toml", "E0408", 5)]);
+    assert!(report.program.is_none());
+    let ok = check_package(
+        &package(&manifest, &[("main", MAIN), ("text", "")]),
+        CheckOptions::default(),
+    );
+    assert!(ok.diagnostics.is_empty(), "{:#?}", ok.diagnostics);
+}
