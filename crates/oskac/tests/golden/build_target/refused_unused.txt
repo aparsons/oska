@@ -1,0 +1,7 @@
+$ oskac build app.osk --target wasm32
+exit: 0
+--- stdout
+import wasi_snapshot_preview1.fd_write
+--- stderr
+--- written
+app.wasm

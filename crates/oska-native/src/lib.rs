@@ -244,6 +244,12 @@ pub fn build_hooked(
 /// So far (ticket #976) only a program whose `main` writes text literals
 /// builds; any other is refused with `E0390`.
 pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
+    if let Some(refusal) = oska_check::wasm_refusal::refusals(program)
+        .into_iter()
+        .next()
+    {
+        return Err(refusal);
+    }
     wasm_tracer::build(program)
 }
 

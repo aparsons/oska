@@ -440,3 +440,71 @@ fn target_all_does_not_include_wasm32() {
     files_in(&dir, "", &mut files);
     assert!(files.iter().all(|f| !f.ends_with(".wasm")), "{files:?}");
 }
+
+// ---- the refused set (ADR 0047, ticket #981) -------------------------------------
+
+/// A program whose `main` takes `capability` and writes one line.
+fn needing(capability: &str) -> String {
+    format!(
+        "fn main(held: {capability}, io: Stdout) -> Result<(), IoError> {{\n    io.println(\"hello\")\n}}\n"
+    )
+}
+
+#[test]
+fn each_refused_capability_is_refused_with_its_own_error() {
+    for r in oska_check::wasm_refusal::REFUSED {
+        let case = format!("refused_{}", r.capability.to_lowercase());
+        let dir = assert_golden(
+            &case,
+            &[("app.osk", &needing(r.capability))],
+            &["build", "app.osk", "--target", "wasm32"],
+        );
+        assert!(
+            !dir.join("app.wasm").exists(),
+            "{case}: a refused program writes no module"
+        );
+    }
+}
+
+#[test]
+fn a_refused_capability_reached_through_calls_names_the_function_and_the_call() {
+    let program = "fn dial(host: HostConnect) -> Result<(), IoError> {\n    let c = host.connect()?\n    c.close()\n    Ok(())\n}\n\n\
+                   fn main(net: Net, io: Stdout) -> Result<(), IoError> {\n    dial(net.restrict_to(\"example.com\", 80))?\n    io.println(\"done\")\n}\n";
+    assert_golden(
+        "refused_reached",
+        &[("app.osk", program)],
+        &["build", "app.osk", "--target", "wasm32"],
+    );
+}
+
+#[test]
+fn a_refused_program_is_refused_under_every_flag_and_in_json() {
+    let program = needing("Spawn");
+    assert_golden(
+        "refused_json",
+        &[("app.osk", &program)],
+        &["build", "app.osk", "--target", "wasm32", "--format=json"],
+    );
+    let dir = workspace("refused_out", &[("app.osk", &program)]);
+    let out = oskac(
+        &dir,
+        &["build", "app.osk", "--target", "wasm32", "-o", "x.wasm"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0437"));
+    assert!(!dir.join("x.wasm").exists());
+}
+
+/// Linked but never reached: `std.http` is imported and a function that
+/// needs a refused capability is declared, and `main` calls neither.
+#[test]
+fn linked_code_that_main_never_reaches_does_not_block_the_build() {
+    let program = "use std.http\n\nfn unused(host: HostConnect) -> Result<(), IoError> {\n    let c = host.connect()?\n    c.close()\n    Ok(())\n}\n\n\
+                   fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
+    let dir = assert_golden(
+        "refused_unused",
+        &[("app.osk", program)],
+        &["build", "app.osk", "--target", "wasm32"],
+    );
+    assert!(dir.join("app.wasm").exists());
+}
