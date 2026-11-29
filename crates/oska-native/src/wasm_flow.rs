@@ -449,34 +449,33 @@ fn emit(
     depth: &mut dyn FnMut(Label) -> Result<u32, FlowError>,
 ) -> Result<(), FlowError> {
     let mut code = Vec::new();
-    let name: &'static str;
-    match inst {
+    let name: &'static str = match inst {
         Inst::Label(_) => return Ok(()),
         Inst::Const { dst, value } => {
             constant(&mut code, *value);
             set(&mut code, *dst);
-            name = "const";
+            "const"
         }
         // The constant-time marks are for the native targets' own check;
         // the engine decides timing here (ADR 0047).
         Inst::Copy { dst, src } | Inst::Secret { dst, src } | Inst::Expose { dst, src } => {
             get(&mut code, *src);
             set(&mut code, *dst);
-            name = "copy";
+            "copy"
         }
         Inst::Binary { op, dst, lhs, rhs } => {
             get(&mut code, *lhs);
             get(&mut code, *rhs);
             code.push(binary_opcode(*op));
             set(&mut code, *dst);
-            name = "binary";
+            "binary"
         }
         Inst::BinaryImm { op, dst, lhs, imm } => {
             get(&mut code, *lhs);
             constant(&mut code, *imm);
             code.push(binary_opcode(*op));
             set(&mut code, *dst);
-            name = "binary";
+            "binary"
         }
         Inst::Compare {
             cond,
@@ -489,7 +488,7 @@ fn emit(
             code.push(compare_opcode(*cond));
             code.push(I64_EXTEND_I32_U);
             set(&mut code, *dst);
-            name = "compare";
+            "compare"
         }
         Inst::CompareImm {
             cond,
@@ -502,7 +501,7 @@ fn emit(
             code.push(compare_opcode(*cond));
             code.push(I64_EXTEND_I32_U);
             set(&mut code, *dst);
-            name = "compare";
+            "compare"
         }
         Inst::Jump(label) => {
             ops.push(Op::Br(depth(*label)?));
@@ -605,7 +604,7 @@ fn emit(
             code.push(0x10);
             wasm::uleb(&mut code, u64::from(index_of(*callee)));
             set(&mut code, *dst);
-            name = "call";
+            "call"
         }
         Inst::Return(value) => {
             ops.push(Op::Code("value", {
@@ -616,7 +615,7 @@ fn emit(
             return Ok(());
         }
         other => return Err(unsupported(function, other)),
-    }
+    };
     ops.push(Op::Code(name, code));
     Ok(())
 }
