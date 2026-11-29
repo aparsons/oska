@@ -269,6 +269,17 @@ const PROBES: &[(&str, Probe)] = &[
         ),
     ),
     (
+        "`std.regex`, linear-time regular expressions",
+        Probe::Program(
+            "use std.regex\n\n\
+             fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             match regex.compile(\"a+b\") {\n        \
+             Ok(re) => { io.println(if re.is_match(\"caab\") { \"match\" } else { \"none\" })? }\n        \
+             Err(e) => { io.println(e.code)? }\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
         "`std.mcp`: `Toolset`, `ToolSpec` and `ToolResult`",
         Probe::Program(
             "use std.json\nuse std.mcp\n\n\
