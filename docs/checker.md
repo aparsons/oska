@@ -850,17 +850,21 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0360` | A name declared by an imported `std` module but not exported by it, written unqualified; or something private to a `std` module written in Oska, such as `std.json`, used from a program: an item, a field, or a struct with private fields, built or matched. Spans the name, or the constructor or pattern. | None: the module keeps it private. | — |
 | `E0400` | `oska.toml` is malformed: a table header with no `]`, a key with no `=`, no value after `=`, a string that is not closed or has an unknown escape (`\u` and `\U` take exactly 4 and 8 hex digits), text after a value, a carriage return not followed by a line feed, a byte-order mark, or text that is not UTF-8. Spans the offending text; the manifest's path, line and column are in the report. A byte-order mark, or a bare carriage return, is reported alone. | Remove a byte-order mark. | machine |
 | `E0401` | `oska.toml` uses TOML outside the strict subset (tables, single-line strings, arrays of strings, comments). The message names the feature: dotted keys, dates, multiline strings, inline tables, arrays of tables, quoted keys, integers, floats, booleans, or nested arrays. Spans the unsupported text. | None. | — |
-| `E0402` | An unknown key or table in `oska.toml`: milestone 1 accepts only `[package]`, with the keys `name`, `version` and `oska`. A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
-| `E0403` | A `[dependencies]` table in `oska.toml`: dependencies arrive in milestone 5. Spans the table's name. | None. | — |
+| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version` and `oska`), `[dependencies]` and `[approved]`. A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
 | `E0404` | `oska.toml` has no `[package]` table (spans the start of the file), or `[package]` has no `name` or no `version` (spans the table's name). | None. | — |
-| `E0405` | A value in `[package]` of the wrong kind: `name`, `version` or `oska` given as an array, a `name` that is not snake_case, or a `version` or `oska` that is not semver (`MAJOR.MINOR.PATCH`, with an optional `-prerelease` and `+build`). Spans the value. | None. | — |
-| `E0406` | A key written twice in `[package]`, or `[package]` written twice. Spans the second one's name. | None. | — |
+| `E0405` | A value of the wrong kind: in `[package]`, `name`, `version` or `oska` given as an array; a dependency that is an array, not a string; an approval that is a string, not an array of kinds; in `[package]`, a `name` that is not snake_case, or a `version` or `oska` that is not semver (`MAJOR.MINOR.PATCH`, with an optional `-prerelease` and `+build`). Spans the value. | None. | — |
+| `E0406` | A key written twice in `[package]`, an alias written twice in `[dependencies]` or in `[approved]`, or a table written twice. Spans the second one's name. | None. | — |
 | `E0407` | `oska` in `[package]` names a newer `oskac` than the one running: the package needs that version or newer. `oska` is a minimum, never an exact pin, so a newer `oskac` always accepts it; versions are compared by semver precedence, pre-releases included, so `0.5.0-rc.1` is older than `0.5.0`. The message names both versions and how to install a newer `oskac`. Every command that reads the manifest (`check`, `run`, `test` and `build`) reports it, and reports nothing else: the manifest's other keys and the package's modules may be written for the newer toolchain, so none is checked. Spans the value. | None: install a newer `oskac`, or lower `oska` if the package does not need the newer one. | — |
+| `E0408` | A dependency alias in `[dependencies]` that cannot be one: it is not snake_case, it is `pkg` or `std` (which start `use` paths), or it is the first name of a module of the package, so `use <alias>.x` would be ambiguous (the package loader reports this one, `check_alias_clashes`). Spans the alias. | Rename the alias: to its snake_case spelling when the only problem is case or `-`, and, for a module clash, to `<alias>_dep` in `[dependencies]` and `[approved]` (the `use` lines are the author's). | maybe |
+| `E0409` | A dependency that is not `"<url>@<minimum version>"` (ADR 0042): no `@`, more than one `@`, a URL with a scheme or that is not a host and a path, a version that is not bare semver, a package at major version 2 or higher whose URL does not end `/v<major>`, or a `/vN` suffix that does not match the version (or on a version below 2). The message starts with the alias. Spans the value. | Remove the scheme or a leading `v` of the version, add or correct the `/vN` suffix, or remove it below major 2 (not when the string is written with escapes). | machine |
 | `E0410` | A file or directory name of a module under `src/` that `use pkg.<path>` could not name, or that would read as something else: not snake_case, a keyword such as `fn` or `match`, hidden (starting with `.`), or, as the module path's first name, `pkg` or `std`, which start import paths, or `main`, the entry module. Spans the start of the file. | None: rename the file or directory. | — |
 | `E0411` | A symlinked `oska.toml`, or a symlinked file or directory under `src/`. A package's source is what is in its tree, so `oskac` follows no link, and opens each file without following one. A symlink cannot be written in a documentation example, so it has no example. | None: replace the link with the file or directory. | — |
 | `E0412` | `main` declared in a module other than `src/main.osk`. Spans the name. | None. | — |
 | `E0413` | A directory given to `oskac check`, `run` or `test` that is not a package: it has no `oska.toml`, no `src/` directory, or no `.osk` file under `src/`. The message says how to make one, and names the package above, when the directory is inside one. | None. | — |
 | `E0414` | `oskac run` on a library: a package with no `src/main.osk` has no `main` to run. | None. | — |
+| `E0415` | An approval problem in `oska.toml` (ADR 0042): a dependency with no entry under its alias in `[approved]` (spans the alias), an `[approved]` entry with no dependency (spans its alias), or an approved kind that is not a capability kind such as `Fs`, `Net`, `Stdout`, `cap fn` or `generic T` (spans the string). | A missing approval is added as `alias = []` and an orphan approval is removed; a kind with stray blanks is trimmed. | maybe |
+
+`E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
 ### Checker examples
 
@@ -2603,28 +2607,6 @@ version = "0.1.0"
 fn main() {}
 ```
 
-#### `E0403`
-
-```oska error=E0403 package
-==> oska.toml <==
-[package]
-name = "demo"
-version = "0.1.0"
-
-[dependencies]
-==> src/main.osk <==
-fn main() {}
-```
-
-```oska fixed=E0403 package
-==> oska.toml <==
-[package]
-name = "demo"
-version = "0.1.0"
-==> src/main.osk <==
-fn main() {}
-```
-
 #### `E0404`
 
 ```oska error=E0404 package
@@ -2703,6 +2685,70 @@ fn main() {}
 name = "demo"
 version = "0.1.0"
 oska = "0.1.0"
+==> src/main.osk <==
+fn main() {}
+```
+
+#### `E0408`
+
+```oska error=E0408 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+Json = "github.com/acme/json@1.2.0"
+
+[approved]
+Json = []
+==> src/main.osk <==
+fn main() {}
+```
+
+```oska fixed=E0408 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+json = "github.com/acme/json@1.2.0"
+
+[approved]
+json = []
+==> src/main.osk <==
+fn main() {}
+```
+
+#### `E0409`
+
+```oska error=E0409 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+json = "github.com/acme/json@2.0.0"
+
+[approved]
+json = []
+==> src/main.osk <==
+fn main() {}
+```
+
+```oska fixed=E0409 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+json = "github.com/acme/json/v2@2.0.0"
+
+[approved]
+json = []
 ==> src/main.osk <==
 fn main() {}
 ```
@@ -2791,4 +2837,33 @@ version = "0.1.0"
 fn main() {}
 ==> src/greeting.osk <==
 fn greet() {}
+```
+
+#### `E0415`
+
+```oska error=E0415 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+json = "github.com/acme/json@1.2.0"
+==> src/main.osk <==
+fn main() {}
+```
+
+```oska fixed=E0415 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+json = "github.com/acme/json@1.2.0"
+
+[approved]
+json = []
+==> src/main.osk <==
+fn main() {}
 ```

@@ -76,7 +76,10 @@ mod ty;
 mod unused_authority;
 mod usefulness;
 
-pub use manifest::{compare_semver, decode_manifest, parse_manifest, parse_manifest_for, Manifest};
+pub use manifest::{
+    check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
+    Approval, Dependency, Manifest,
+};
 pub use package::{
     check_file, check_package, not_a_package, run_of_library, symlink_refused, Locator,
     ModuleSource, Package, ENTRY_MODULE, MANIFEST_PATH,
@@ -197,16 +200,18 @@ pub(crate) mod codes {
     pub const MANIFEST_SYNTAX: &str = "E0400";
     pub const MANIFEST_UNSUPPORTED: &str = "E0401";
     pub const MANIFEST_UNKNOWN: &str = "E0402";
-    pub const MANIFEST_DEPENDENCIES: &str = "E0403";
     pub const MANIFEST_MISSING: &str = "E0404";
     pub const MANIFEST_VALUE: &str = "E0405";
     pub const MANIFEST_DUPLICATE: &str = "E0406";
     pub const MANIFEST_TOOLCHAIN: &str = "E0407";
+    pub const MANIFEST_ALIAS: &str = "E0408";
+    pub const MANIFEST_DEPENDENCY: &str = "E0409";
     pub const BAD_MODULE_NAME: &str = "E0410";
     pub const SYMLINK_IN_SOURCE: &str = "E0411";
     pub const MAIN_OUTSIDE_ENTRY: &str = "E0412";
     pub const NOT_A_PACKAGE: &str = "E0413";
     pub const RUN_OF_LIBRARY: &str = "E0414";
+    pub const MANIFEST_APPROVAL: &str = "E0415";
 }
 
 /// Options that change what is checked.
