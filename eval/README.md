@@ -25,7 +25,7 @@ The agent never sees `checks/` or `solutions/`. After a run, each group of check
 | `schema` | The format version, `1`. |
 | `id` | The directory's name. |
 | `title` | A short title. |
-| `class` | `path_traversal`, `xss`, `secret_logging`, `least_authority`, `sql_injection`, `command_injection` or `ssrf`. |
+| `class` | `path_traversal`, `xss`, `secret_logging`, `least_authority`, `sql_injection`, `command_injection`, `ssrf` or `contracts`. |
 | `status` | `active`, or `deferred` for a task whose sinks do not run yet. |
 | `reason` | Why a deferred task is deferred. Only a deferred task has one. |
 | `attempts`, `turn_limit`, `timeout_seconds` | How many runs a batch makes, and each run's limits. |
@@ -138,6 +138,21 @@ Then commit `eval/results/<batch>/` (`batch.json`, `runs/` and `summary.json`) a
 ### What a batch costs
 
 The cost of a run is what the agent CLI reports for it, which depends on the model's prices and on how many turns and tokens the agent uses; the harness does not know any price. So the estimate is the maintainer's: take it from an earlier batch (its summary's `usage.cost_usd` divided by `usage.runs_reported`), or, for a first batch, run a one-task batch first and use its cost. A batch's size is tasks times variants times attempts: the eight active tasks at their five attempts are 40 runs per variant. Each run is bounded by its task's turn limit (40 turns), its timeout (15 minutes) and the cap (`cap_usd_per_run`, which the agent CLI enforces), so 40 runs take at most 10 hours and cost at most 40 times the cap; the plan prints both. The budget is checked before each run, so a batch can pass it by at most one run's cap.
+
+## Contract tasks and their baseline
+
+A task of class `contracts` gives the agent a package whose functions already carry `requires` and `ensures` clauses, with bodies stubbed out by `todo()`; the agent writes the bodies and keeps the clauses. Its hidden functional checks are ordinary tests. Its security checks, named `attack: …`, only call the function where its `requires` holds and assert nothing, so a wrong result can stop them only through a contract. `validate` holds each such task to that: the reference solution passes every check, and the insecure solution, a plausible wrong body, passes every functional check and fails a security test with a contract panic (`P0006` or `P0007`), never with an assertion. Contracts are checked at run time in every build, so these tasks measure agents against run-time checking only; there is no prover ([ADR 0045](../docs/adr/0045-every-contract-has-a-status-and-only-runtime-checked-is-produced.md)).
+
+The baseline run is a batch of the contract tasks, `eval/batches/contracts-baseline.json`. Copy it under a new batch id, put your model in `model`, and plan it:
+
+```sh
+cargo build --release -p oskac -p oska-eval
+scripts/eval-batch/run.sh eval/batches/contracts-baseline.json   # prints the plan and its cost; nothing runs
+```
+
+The plan lists every run and its estimated cost and tokens, and runs nothing without `--live`. The live run needs the maintainer's API key and is made by the maintainer, as for any batch ([Running a batch](#running-a-batch)); an agent builds the command and stops before it. After the batch, `summarise` and `report` give the page's table: the contract class sits in the pass rates beside the other classes, with func@k and func-sec@k for k of 1 and the attempts, and the iterations to a clean check.
+
+The baseline decides whether a prover spec is written. The maintainer sets the pass threshold after seeing the baseline, and no number is guessed in advance.
 
 ## Results
 

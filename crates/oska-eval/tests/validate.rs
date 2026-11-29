@@ -75,6 +75,19 @@ fn a_task_whose_solutions_do_not_behave_as_declared_fails() {
     assert_golden("validate_failing.json", &outcome.stdout);
 }
 
+/// A contract task's wrong solution must be stopped by a contract panic
+/// (`P0007`): `caught` is, `plain` is stopped by an assertion only.
+#[test]
+fn a_contract_task_is_valid_only_when_a_contract_catches_its_wrong_solution() {
+    let outcome = validate("contracts");
+    assert_eq!(outcome.code, 1, "{}{}", outcome.stdout, outcome.stderr);
+    assert_golden("validate_contracts.json", &outcome.stdout);
+    assert!(outcome.stdout.contains("P0007: postcondition violated"));
+    assert!(outcome
+        .stdout
+        .contains("no security test of the insecure solution stops with a contract panic"));
+}
+
 #[test]
 fn an_oskac_that_cannot_run_is_bad_input() {
     let tasks = "tests/fixtures/validate/valid";

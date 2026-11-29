@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// The contract checks of this task. Each test only calls `wrap_index` where
+// its `requires` holds and asserts nothing: a wrong result stops the test
+// with the contract's own panic (`P0007`), not with a failed assertion.
+use pkg.ring
+
+test "attack: a position before the start goes round the other way" {
+    let _ = ring.wrap_index(-1, 5)
+}
+
+test "attack: a long way before the start" {
+    let _ = ring.wrap_index(-12, 5)
+}
