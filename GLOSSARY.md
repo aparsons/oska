@@ -342,6 +342,26 @@ _Avoid_: NaN payload, quiet NaN (for this concept)
 A result that the spec fixes down to the bits, so it is the same on the interpreter and on every supported platform. All `Float` operations and all `std.math` functions have one; each `std.math` function is pinned in the fast tier and, where it has one, in the exact tier (ADR 0027).
 _Avoid_: deterministic result, approximate result
 
+**Instant**:
+A point on the Unix timeline, in `std.time`: a count of milliseconds since 1970-01-01T00:00:00Z, from year 1 to year 9999, with no leap seconds (ADR 0043). `time.now(clock)` reads one from a `Clock`. It names no zone and no calendar.
+_Avoid_: timestamp, datetime (for a point with no zone), epoch time
+
+**Duration**:
+A signed count of milliseconds between two instants, in `std.time`. A day, a week or an hour is an exact number of milliseconds. A month or a year is not a duration: it is a calendar step on a date.
+_Avoid_: interval, timespan, period
+
+**Civil time**:
+A date, a time of day or a date-time as people write them on a wall clock, in the proleptic Gregorian calendar, with no zone and no offset. It names an instant only together with a zone or an offset. A civil time in a zone can be a **gap** or a **fold** (ADR 0043).
+_Avoid_: local time (for the type), naive time, wall time
+
+**Zone data**:
+The IANA time zone database at one named release, compiled into the toolchain as generated Oska source and refreshed with each `oskac` release. A program never reads the host's zoneinfo. `time.zone_data_version()` names the release; a zone is exact from 1970 (ADR 0043).
+_Avoid_: tzdata (for the compiled form), zoneinfo, Olson database
+
+**Gap and fold**:
+The two cases in which a civil date-time in a zone is not one instant. A gap is a local time that does not exist, because the clocks went forward. A fold is a local time that occurs twice, because the clocks went back. `std.time` returns each as an explicit result with both candidates, and never picks one (ADR 0043).
+_Avoid_: ambiguous time, invalid time, DST bug
+
 **Obfuscation pass**:
 A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on.
 _Avoid_: packer, protector (for this concept; "stack protector" is a different, always-on mitigation)
