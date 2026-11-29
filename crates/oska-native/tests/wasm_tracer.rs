@@ -139,9 +139,9 @@ fn stdout_and_stderr_writes_keep_their_order_and_descriptors() {
 /// capability.
 #[test]
 fn a_refused_capability_never_reaches_the_backend() {
-    let src = "fn main(host: HostConnect, io: Stdout) -> Result<(), IoError> {\n    io.println(\"hi\")\n}\n";
+    let src = "fn main(net: NetConnect, io: Stdout) -> Result<(), IoError> {\n    io.println(\"hi\")\n}\n";
     let err = build(src).expect_err("refused");
-    assert!(err.contains("HostConnect"), "{err}");
+    assert!(err.contains("NetConnect"), "{err}");
     let report = oska_check::check_file("t.osk", src, oska_check::CheckOptions::default());
     let program = report.program.expect("a checked program");
     let d = oska_native::build_wasm32(&program).expect_err("refused");
