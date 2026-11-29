@@ -1,0 +1,7 @@
+$ oskac build hello.osk --target wasm32 --format=json -o out.wasm
+exit: 0
+--- stdout
+{"output":"out.wasm","imports":["wasi_snapshot_preview1.fd_write"],"diagnostics":[]}
+--- stderr
+--- written
+out.wasm

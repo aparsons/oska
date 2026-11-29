@@ -30,6 +30,7 @@ use oska_check::program::Program;
 use oska_syntax::{Diagnostic, Frame, Frames, SnapshotRecord, Span};
 
 pub use target::Target;
+pub use wasm_tracer::Wasm32;
 
 mod aarch64;
 mod constant_time;
@@ -44,6 +45,8 @@ mod pe;
 mod regalloc;
 mod sha256;
 mod target;
+mod wasm;
+mod wasm_tracer;
 mod x86_64;
 
 /// The codes the native backend reports.
@@ -231,6 +234,17 @@ pub fn build_hooked(
         limits,
         dns_test_hooks,
     )
+}
+
+/// Compile `program`, which checked with no diagnostic, to a core
+/// WebAssembly module (`oskac build --target wasm32`, ADR 0047): the
+/// module's bytes, and the WASI 0.1 functions it imports. `wasm32` is
+/// not a [`Target`]: it is an output target, outside `--target all`.
+///
+/// So far (ticket #976) only a program whose `main` writes text literals
+/// builds; any other is refused with `E0390`.
+pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
+    wasm_tracer::build(program)
 }
 
 /// Compile the `test` blocks of `program`, which checked with no
