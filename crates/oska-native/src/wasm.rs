@@ -14,12 +14,14 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValType {
     I32,
+    I64,
 }
 
 impl ValType {
     fn byte(self) -> u8 {
         match self {
             ValType::I32 => 0x7f,
+            ValType::I64 => 0x7e,
         }
     }
 }
@@ -34,6 +36,8 @@ pub const WASI_MODULE: &str = "wasi_snapshot_preview1";
 pub enum Wasi {
     /// `fd_write(fd, iovs, iovs_len, nwritten) -> errno`.
     FdWrite,
+    /// `proc_exit(code)`: ends the program and does not return.
+    ProcExit,
 }
 
 impl Wasi {
@@ -41,6 +45,7 @@ impl Wasi {
     pub fn name(self) -> &'static str {
         match self {
             Wasi::FdWrite => "fd_write",
+            Wasi::ProcExit => "proc_exit",
         }
     }
 
@@ -48,6 +53,7 @@ impl Wasi {
     fn signature(self) -> (&'static [ValType], &'static [ValType]) {
         match self {
             Wasi::FdWrite => (&[ValType::I32; 4], &[ValType::I32]),
+            Wasi::ProcExit => (&[ValType::I32], &[]),
         }
     }
 }
@@ -66,6 +72,42 @@ pub struct Module {
     pub data: Vec<(u32, Vec<u8>)>,
     /// The pages of 64 KiB the memory starts with.
     pub pages: u32,
+    /// The functions the code defines, after `_start` in the function
+    /// index space: a call reaches function `k` by
+    /// [`Module::function_index`].
+    pub functions: Vec<Function>,
+    /// The mutable `i64` globals the code uses, by index, with the value
+    /// each starts at: none unless the code counts call depth or returns
+    /// a second result.
+    pub globals: Vec<i64>,
+    /// The functions a call through a function value can reach, as
+    /// indices in the function index space: slot `k + 1` of the one
+    /// table holds `table[k]`, and slot 0 stays empty, so that the word 0
+    /// is never a function. Empty: no table.
+    pub table: Vec<u32>,
+    /// The parameter counts of the calls through a function value
+    /// ([`call_indirect`]): each is a type of that many `i64` parameters
+    /// and one `i64` result, after the functions' own types
+    /// ([`Module::indirect_type`]).
+    pub indirect: Vec<u32>,
+    /// The most pages the memory may grow to, if the module limits it.
+    pub max_pages: Option<u32>,
+}
+
+/// A function the code defines. Every parameter, local and result is an
+/// `i64`: the backend's word (`ir.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Function {
+    /// The name it is exported under, if any.
+    pub export: Option<String>,
+    /// How many `i64` parameters it takes.
+    pub params: u32,
+    /// How many `i64` locals it has besides its parameters.
+    pub locals: u32,
+    /// Whether it returns one `i64`.
+    pub result: bool,
+    /// The instructions of its body, without the closing `end`.
+    pub body: Vec<u8>,
 }
 
 impl Module {
@@ -84,6 +126,24 @@ impl Module {
             .position(|i| *i == import)
             .expect("the code reaches only imports the module lists") as u32
     }
+
+    /// The type index of a call through a function value that passes
+    /// `arity` arguments: the imports' types, `_start`'s, the functions'
+    /// own, then these in [`Module::indirect`]'s order.
+    pub fn indirect_type(&self, arity: u32) -> u32 {
+        let at = self
+            .indirect
+            .iter()
+            .position(|a| *a == arity)
+            .expect("the code makes only the calls the module lists");
+        (self.sorted_imports().len() + 1 + self.functions.len() + at) as u32
+    }
+
+    /// The function index of [`Module::functions`]`[k]` in the written
+    /// module: the imports, then `_start`, then the functions in order.
+    pub fn function_index(&self, k: usize) -> u32 {
+        self.sorted_imports().len() as u32 + 1 + k as u32
+    }
 }
 
 // ---- Instructions --------------------------------------------------------------
@@ -100,6 +160,51 @@ pub fn call(out: &mut Vec<u8>, function: u32) {
     uleb(out, u64::from(function));
 }
 
+/// `i64.const value`.
+pub fn i64_const(out: &mut Vec<u8>, value: i64) {
+    out.push(0x42);
+    sleb(out, value);
+}
+
+/// `local.get index`.
+pub fn local_get(out: &mut Vec<u8>, index: u32) {
+    out.push(0x20);
+    uleb(out, u64::from(index));
+}
+
+/// `local.set index`.
+pub fn local_set(out: &mut Vec<u8>, index: u32) {
+    out.push(0x21);
+    uleb(out, u64::from(index));
+}
+
+/// `global.get index`.
+pub fn global_get(out: &mut Vec<u8>, index: u32) {
+    out.push(0x23);
+    uleb(out, u64::from(index));
+}
+
+/// `global.set index`.
+pub fn global_set(out: &mut Vec<u8>, index: u32) {
+    out.push(0x24);
+    uleb(out, u64::from(index));
+}
+
+/// `call_indirect` through the one table, of type `type_index`.
+pub fn call_indirect(out: &mut Vec<u8>, type_index: u32) {
+    out.push(0x11);
+    uleb(out, u64::from(type_index));
+    out.push(0x00);
+}
+
+/// A memory access instruction `opcode` with the alignment hint 0 (any
+/// address is valid) and `offset`.
+pub fn memory_access(out: &mut Vec<u8>, opcode: u8, offset: u32) {
+    out.push(opcode);
+    uleb(out, 0);
+    uleb(out, u64::from(offset));
+}
+
 /// `drop`.
 pub fn drop_value(out: &mut Vec<u8>) {
     out.push(0x1a);
@@ -114,7 +219,10 @@ pub fn encode(module: &Module) -> Vec<u8> {
 
     // Types: one per import, then `_start`'s `() -> ()`.
     let mut types = Vec::new();
-    uleb(&mut types, imports.len() as u64 + 1);
+    uleb(
+        &mut types,
+        (imports.len() + 1 + module.functions.len() + module.indirect.len()) as u64,
+    );
     for import in &imports {
         let (params, results) = import.signature();
         types.push(0x60);
@@ -122,6 +230,22 @@ pub fn encode(module: &Module) -> Vec<u8> {
         vector(&mut types, results.iter().map(|t| t.byte()));
     }
     types.extend([0x60, 0, 0]);
+    for function in &module.functions {
+        types.push(0x60);
+        vector(
+            &mut types,
+            (0..function.params).map(|_| ValType::I64.byte()),
+        );
+        vector(
+            &mut types,
+            (0..u32::from(function.result)).map(|_| ValType::I64.byte()),
+        );
+    }
+    for arity in &module.indirect {
+        types.push(0x60);
+        vector(&mut types, (0..*arity).map(|_| ValType::I64.byte()));
+        vector(&mut types, [ValType::I64.byte()].into_iter());
+    }
     section(&mut out, 1, &types);
 
     if !imports.is_empty() {
@@ -138,35 +262,104 @@ pub fn encode(module: &Module) -> Vec<u8> {
 
     // Functions: `_start`, of the last type.
     let mut functions = Vec::new();
-    uleb(&mut functions, 1);
-    uleb(&mut functions, imports.len() as u64);
+    uleb(&mut functions, 1 + module.functions.len() as u64);
+    for type_index in imports.len()..=imports.len() + module.functions.len() {
+        uleb(&mut functions, type_index as u64);
+    }
     section(&mut out, 3, &functions);
 
-    // Memory: one, with a minimum and no maximum.
+    // Table: one of function references, when a call may go through a
+    // function value.
+    if !module.table.is_empty() {
+        let mut table = Vec::new();
+        uleb(&mut table, 1);
+        table.push(0x70);
+        table.push(0x00);
+        uleb(&mut table, module.table.len() as u64 + 1);
+        section(&mut out, 4, &table);
+    }
+
+    // Memory: one, with a minimum and, if the module limits it, a maximum.
     let mut memory = Vec::new();
     uleb(&mut memory, 1);
-    memory.push(0x00);
-    uleb(&mut memory, u64::from(module.pages));
+    match module.max_pages {
+        None => memory.push(0x00),
+        Some(max) => {
+            memory.push(0x01);
+            uleb(&mut memory, u64::from(module.pages));
+            uleb(&mut memory, u64::from(max.max(module.pages)));
+        }
+    }
+    if module.max_pages.is_none() {
+        uleb(&mut memory, u64::from(module.pages));
+    }
     section(&mut out, 5, &memory);
 
+    if !module.globals.is_empty() {
+        let mut globals = Vec::new();
+        uleb(&mut globals, module.globals.len() as u64);
+        for value in &module.globals {
+            // `i64`, mutable, initialised by a constant.
+            globals.extend([ValType::I64.byte(), 0x01]);
+            i64_const(&mut globals, *value);
+            globals.push(0x0b);
+        }
+        section(&mut out, 6, &globals);
+    }
+
+    // Exports, sorted by name so the bytes never depend on the order the
+    // code was written in: `_start` (0x5f) comes before `memory` (0x6d).
+    let mut named: Vec<(&str, u8, u32)> =
+        vec![("_start", 0x00, imports.len() as u32), ("memory", 0x02, 0)];
+    for (k, function) in module.functions.iter().enumerate() {
+        if let Some(export) = &function.export {
+            named.push((export, 0x00, module.function_index(k)));
+        }
+    }
+    named.sort_by_key(|(name, _, _)| *name);
     let mut exports = Vec::new();
-    uleb(&mut exports, 2);
-    name(&mut exports, "_start");
-    exports.push(0x00);
-    uleb(&mut exports, imports.len() as u64);
-    name(&mut exports, "memory");
-    exports.push(0x02);
-    uleb(&mut exports, 0);
-    // Sorted by name: `_start` (0x5f) comes before `memory` (0x6d).
+    uleb(&mut exports, named.len() as u64);
+    for (export, kind, index) in named {
+        name(&mut exports, export);
+        exports.push(kind);
+        uleb(&mut exports, u64::from(index));
+    }
     section(&mut out, 7, &exports);
+
+    if !module.table.is_empty() {
+        let mut elements = Vec::new();
+        uleb(&mut elements, 1);
+        elements.push(0x00);
+        i32_const(&mut elements, 1);
+        elements.push(0x0b);
+        uleb(&mut elements, module.table.len() as u64);
+        for index in &module.table {
+            uleb(&mut elements, u64::from(*index));
+        }
+        section(&mut out, 9, &elements);
+    }
 
     let mut body = vec![0x00];
     body.extend(&module.start);
     body.push(0x0b);
     let mut code = Vec::new();
-    uleb(&mut code, 1);
+    uleb(&mut code, 1 + module.functions.len() as u64);
     uleb(&mut code, body.len() as u64);
     code.extend(body);
+    for function in &module.functions {
+        let mut body = Vec::new();
+        if function.locals == 0 {
+            body.push(0x00);
+        } else {
+            body.push(0x01);
+            uleb(&mut body, u64::from(function.locals));
+            body.push(ValType::I64.byte());
+        }
+        body.extend(&function.body);
+        body.push(0x0b);
+        uleb(&mut code, body.len() as u64);
+        code.extend(body);
+    }
     section(&mut out, 10, &code);
 
     if !module.data.is_empty() {

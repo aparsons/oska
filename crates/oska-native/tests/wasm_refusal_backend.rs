@@ -14,4 +14,12 @@ fn a_refused_capability_never_reaches_the_backend() {
     let d = oska_native::build_wasm32(&program).expect_err("refused");
     assert_eq!(d.code, "E0437");
     assert!(d.message.contains("NetConnect"), "{}", d.message);
+    // The limited path, which `--max-steps` and `--max-memory` take, is
+    // refused the same way.
+    let limits = oska_check::limits::Limits {
+        max_steps: Some(1000),
+        ..oska_check::limits::Limits::NONE
+    };
+    let d = oska_native::build_wasm32_limited(&program, limits).expect_err("refused");
+    assert_eq!(d.code, "E0437");
 }
