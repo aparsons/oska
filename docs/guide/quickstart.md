@@ -132,6 +132,8 @@ struct Logger { out: Stdout }
   "functions": [],
   "audit": [],
   "attenuations": [],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
   "verdict": "diagnostics"
 }
 ```

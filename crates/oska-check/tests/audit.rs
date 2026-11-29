@@ -62,7 +62,9 @@ fn the_report_lists_audit_sites_with_their_kind_and_span() {
             "diagnostics": [],
             "functions": [{"name":"f","authority":[],"via":[],"pure":true}],
             "audit": [{"function":"f","kind":"assume_trusted","span":{"start":43,"end":61}}],
-            "attenuations": []
+            "attenuations": [],
+            "contracts": [],
+            "contract_counts": {"runtime-checked": 0, "proved": 0, "counterexample": 0}
         }"#,
     );
 }
@@ -94,7 +96,9 @@ fn the_audit_array_is_present_and_empty_without_audit_sites() {
             "diagnostics": [],
             "functions": [{"name":"f","authority":[],"via":[],"pure":true}],
             "audit": [],
-            "attenuations": []
+            "attenuations": [],
+            "contracts": [],
+            "contract_counts": {"runtime-checked": 0, "proved": 0, "counterexample": 0}
         }"#,
     );
 }
