@@ -28,6 +28,11 @@ const APP: &str = "crates/oskac/tests/fixtures/dependencies/app";
 /// The same dependency, with a use of its private and `pub(pkg)` items.
 const PRIVATE: &str = "crates/oskac/tests/fixtures/dependencies/app_private";
 
+/// `wire` approved as `[]`, though `netio` below it needs `Net`, and the
+/// same package with the approval changed to `["Net"]`.
+const WIDENED: &str = "crates/oskac/tests/fixtures/dependencies/app_widened";
+const APPROVED: &str = "crates/oskac/tests/fixtures/dependencies/app_approved";
+
 fn repo_root() -> PathBuf {
     literal_path(Path::new(env!("CARGO_MANIFEST_DIR")), &["..", ".."])
 }
@@ -121,4 +126,25 @@ fn a_dependency_that_is_not_in_the_cache_is_refused_with_where_it_should_be() {
         assert!(text.contains("E0420"), "{command}: {text}");
         assert!(text.contains("github.com/acme/text"), "{command}: {text}");
     }
+}
+
+#[test]
+fn a_widening_below_an_approved_dependency_is_refused_by_every_command() {
+    assert_golden(
+        "widened_check",
+        &transcript(&["check", WIDENED], &["check", WIDENED]),
+    );
+    assert_both_backends("widened_run", &["run", WIDENED]);
+    assert_both_backends("widened_test", &["test", WIDENED]);
+    let build = transcript(&["build", WIDENED], &["build", WIDENED]);
+    assert!(build.contains("E0430"), "{build}");
+}
+
+#[test]
+fn the_same_package_runs_once_the_approval_covers_the_widening() {
+    assert_golden(
+        "approved_check",
+        &transcript(&["check", APPROVED], &["check", APPROVED]),
+    );
+    assert_both_backends("approved_run", &["run", APPROVED]);
 }
