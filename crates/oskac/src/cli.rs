@@ -51,7 +51,8 @@ USAGE:
                                            package on the interpreter, with
                                            the fake clock, random source and
                                            hosts of `oskac test`, and report
-                                           the steps each function takes as
+                                           the steps each function takes and
+                                           the values it makes, as a table or
                                            JSON: the same on every run and
                                            platform. Counts and names only,
                                            never a value of the program. With

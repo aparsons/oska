@@ -33,6 +33,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 
 - [Testing with `oskac test`](testing.md)
 - [Debugging: `dbg`, panics, and `--format=json`](debugging.md)
+- [Profiling: where a program's steps go](profiling.md): `oskac profile`, steps and values per function, `--main`, the JSON report, and `--compare`.
 - [Troubleshooting](troubleshooting.md): by symptom and by diagnostic code.
 - [CLI reference](cli-reference.md)
 - [Releasing an application](releasing.md): `oskac release`, how your users verify a release, and Authenticode and Apple notarization as your own steps.
