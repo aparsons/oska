@@ -44,7 +44,8 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac profile [path] [--format=json] [--max-steps=<n>] [--timeout=<ms>]
+    oskac profile [path] [--format=json] [--filter <substring>]
+                  [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
                                            Run the tests of a source file or
                                            package on the interpreter, with
@@ -53,7 +54,12 @@ USAGE:
                                            the steps each function takes as
                                            JSON: the same on every run and
                                            platform. Counts and names only,
-                                           never a value of the program
+                                           never a value of the program. With
+                                           --filter, only the tests whose
+                                           names contain the substring; with
+                                           --main, profile `main` instead,
+                                           with the real capabilities and
+                                           within the --grant, as `run` does
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
@@ -164,6 +170,9 @@ pub(crate) struct Flags {
     pub(crate) rollback: bool,
     /// `--keep-previous`: `oskac self update` keeps the binary it replaces.
     pub(crate) keep_previous: bool,
+    /// `--main`: `oskac profile` profiles `main` with the program's real
+    /// capabilities, not its tests.
+    pub(crate) main: bool,
 }
 
 /// A command line, parsed: the command and its operands, the flags, the
@@ -281,6 +290,7 @@ impl CommandLine {
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
+                "--main" => line.flags.main = true,
                 event if event.starts_with("--event=") => {
                     line.event = Some(event["--event=".len()..].to_string());
                 }
@@ -372,6 +382,7 @@ mod tests {
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,
+                main: false,
             }
         );
         assert!(line.program_args.is_empty());

@@ -22,7 +22,7 @@ pub(crate) enum Command<'a> {
     /// `oskac test`, with its `--filter`, if any.
     Test(Option<&'a str>),
     /// `oskac profile`, under its run limits.
-    Profile(oska_check::limits::Limits),
+    Profile(crate::profile::Options<'a>),
     /// `oskac build`, with the output path `-o` gives and its target platforms.
     Build(build::Options<'a>),
     /// `oskac release`, with its output directory, version and key.
@@ -61,7 +61,7 @@ pub(crate) fn on_target(
                 Command::Check(gate) => check_file(&file, flags, gate, store),
                 Command::Run(run) => run_file(&file, flags, run, args, store),
                 Command::Test(filter) => test_file(&file, flags, filter, store),
-                Command::Profile(limits) => crate::profile::profile_file(&file, flags, limits),
+                Command::Profile(options) => crate::profile::profile_file(&file, flags, options),
                 Command::Build(options) => {
                     build::file(&file, flags, build::Goal::Build(options), store)
                 }
@@ -121,7 +121,8 @@ pub(crate) fn on_package(
     let report = if matches!(
         command,
         Command::Run(..) | Command::Build(_) | Command::Release(_)
-    ) {
+    ) || matches!(command, Command::Profile(options) if options.main)
+    {
         package::check_to_run(&package, &refused, dir, options)
     } else {
         package::check(&package, &refused, options)
@@ -134,9 +135,8 @@ pub(crate) fn on_package(
         dir,
         json,
     };
-    if let Command::Profile(limits) = command {
-        let profiled = crate::profile::run(program, limits);
-        return crate::profile::finish(&profiled, flags, &places);
+    if let Command::Profile(options) = command {
+        return crate::profile::on_package(&report, program, dir, &places, flags, options);
     }
     match command {
         Command::Build(options) => {

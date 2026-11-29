@@ -146,3 +146,120 @@ fn a_limit_flag_that_is_malformed_is_a_usage_error() {
     let dir = package("badlimit", LIB);
     assert_eq!(profile(&dir, &["--max-steps=0"]).status.code(), Some(2));
 }
+
+const MAIN_PACKAGE: &str = "fn greet(io: Stdout) -> Result<(), IoError> {\n    io.println(\"RAN-MAIN\")\n}\n\nfn main(io: Stdout) -> Result<(), IoError> {\n    greet(io)\n}\n";
+
+fn main_package(name: &str) -> Scratch {
+    let dir = Scratch::new("oskac-profile", name);
+    std::fs::create_dir_all(dir.join("src")).expect("src");
+    std::fs::write(dir.join("oska.toml"), MANIFEST).expect("manifest");
+    std::fs::write(dir.join("src/main.osk"), MAIN_PACKAGE).expect("main");
+    dir
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).expect("UTF-8")
+}
+
+#[test]
+fn a_package_with_no_tests_says_to_use_main() {
+    let dir = main_package("notests");
+    let output = profile(&dir, &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("--main"), "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn one_test_can_be_profiled_by_name() {
+    let dir = package("one", LIB);
+    let text = stdout(&profile(&dir, &["--filter", "recursion"]));
+    assert!(text.contains("\"name\":\"recursion\""), "{text}");
+    assert!(!text.contains("\"name\":\"loop\""), "{text}");
+    assert!(!text.contains("pkg.lib.count"), "{text}");
+    let missing = profile(&dir, &["--filter", "nope"]);
+    assert_eq!(missing.status.code(), Some(1));
+}
+
+#[test]
+fn main_is_profiled_with_its_real_capabilities() {
+    let dir = main_package("main");
+    let output = profile(&dir, &["--main"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stdout(&output);
+    let (program, report) = text.split_once('\n').expect("program output first");
+    assert_eq!(program, "RAN-MAIN");
+    assert!(report.starts_with("{\"version\":1,"), "{report}");
+    assert!(
+        report.contains("\"target\":\"main\",\"exit_code\":0"),
+        "{report}"
+    );
+    assert!(report.contains("pkg.main.greet"), "{report}");
+}
+
+#[test]
+fn main_takes_the_run_limits() {
+    let dir = package("mainlimit", "");
+    std::fs::remove_file(dir.join("src/lib.osk")).expect("remove");
+    std::fs::write(
+        dir.join("src/main.osk"),
+        "fn main() {\n    while true {}\n}\n",
+    )
+    .expect("main");
+    let output = profile(&dir, &["--main", "--max-steps=100"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stderr(&output).contains("P0038"), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("\"steps\":100"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+fn grant(dir: &Path, authority: &str) -> std::path::PathBuf {
+    let file = dir.join("grant.json");
+    std::fs::write(
+        &file,
+        format!(
+            "{{\n  \"format\": 1,\n  \"functions\": [\n    {{\"name\":\"main\",\"authority\":[{authority}],\"pure\":false}}\n  ],\n  \"audit\": [],\n  \"attenuations\": []\n}}\n"
+        ),
+    )
+    .expect("grant");
+    file
+}
+
+#[test]
+fn main_is_refused_past_its_grant_as_run_refuses_it_and_never_runs() {
+    let dir = main_package("attack");
+    let file = grant(&dir, "");
+    let flag = format!("--grant={}", file.display());
+    let output = profile(&dir, &["--main", &flag]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert!(!stdout(&output).contains("RAN-MAIN"), "{}", stdout(&output));
+    // `oskac run` refuses the same program the same way.
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args(["run", &flag])
+        .current_dir(&*dir)
+        .output()
+        .expect("oskac should run");
+    assert_eq!(run.status.code(), Some(3));
+    // Within the grant it runs.
+    let file = grant(&dir, "\"Stdout\"");
+    let flag = format!("--grant={}", file.display());
+    let output = profile(&dir, &["--main", &flag]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stdout(&output).starts_with("RAN-MAIN\n"));
+}
+
+#[test]
+fn a_grant_or_main_on_another_command_is_a_usage_error() {
+    let dir = package("usage", LIB);
+    let flag = "--grant=x.json";
+    assert_eq!(profile(&dir, &[flag]).status.code(), Some(2));
+    let check = std::process::Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args(["check", "--main"])
+        .current_dir(&*dir)
+        .output()
+        .expect("oskac should run");
+    assert_eq!(check.status.code(), Some(2));
+}

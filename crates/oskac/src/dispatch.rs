@@ -18,6 +18,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprintln!("error: {error}");
         return ExitCode::from(2);
     }
+    // Only `profile` profiles `main`.
+    if line.flags.main && positional.first() != Some(&"profile") {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    }
     // Only `run` and `profile` take a limit: `check` is never mistaken
     // for a run.
     if !line.limits.is_empty() && !matches!(positional.first(), Some(&("run" | "profile"))) {
@@ -42,7 +47,12 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     // Only `check` takes a baseline; `check` and `run` take a grant.
     let takes_gate = match gate {
         None => true,
-        Some(Gate::Grant(_)) => matches!(positional.first(), Some(&("check" | "run"))),
+        Some(Gate::Grant(_)) => match positional.first() {
+            Some(&("check" | "run")) => true,
+            // A grant is for the real run of `main`.
+            Some(&"profile") => flags.main,
+            _ => false,
+        },
         Some(_) => positional.first() == Some(&"check"),
     };
     if !takes_gate {
@@ -127,8 +137,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         return ExitCode::from(2);
     }
-    // Only `test` takes a filter or writes snapshots.
-    if (line.filter.is_some() || flags.update) && positional.first() != Some(&"test") {
+    // Only `test` and `profile` take a filter, and only `test` writes
+    // snapshots.
+    if (line.filter.is_some() && !matches!(positional.first(), Some(&("test" | "profile"))))
+        || (flags.update && positional.first() != Some(&"test"))
+    {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -210,7 +223,17 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             &line.program_args,
         ),
         ["profile", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
-            on_target(Command::Profile(line.limits), rest.first(), flags, &[])
+            if flags.main && filter.is_some() {
+                eprint!("{USAGE}");
+                return ExitCode::from(2);
+            }
+            let options = crate::profile::Options {
+                limits: line.limits,
+                grant: run.grant,
+                filter,
+                main: flags.main,
+            };
+            on_target(Command::Profile(options), rest.first(), flags, &[])
         }
         ["build", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             let target = match build::TargetChoice::named(line.target.as_deref()) {

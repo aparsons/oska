@@ -344,6 +344,16 @@ pub fn profile_tests(program: &Program, options: TestOptions, limits: Limits) ->
         });
     }
     tests.sort_by(|a, b| a.name.cmp(&b.name));
+    report_of(program, tests, totals, options.filtered(program))
+}
+
+/// The report of `totals`, what the run of `tests` (or of `main`) counted.
+fn report_of(
+    program: &Program,
+    tests: Vec<ProfiledTest>,
+    totals: Data,
+    filtered: Option<Filtered>,
+) -> ProfileReport {
     let test_spans: BTreeMap<String, Span> = program
         .tests
         .iter()
@@ -399,6 +409,47 @@ pub fn profile_tests(program: &Program, options: TestOptions, limits: Limits) ->
         functions,
         sites,
         diagnostics: Vec::new(),
-        filtered: options.filtered(program),
+        filtered,
     }
+}
+
+/// The profile of one run of `main`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainProfile {
+    pub report: ProfileReport,
+    /// How the run ended, as `oskac run` reports it.
+    pub outcome: crate::RunOutcome,
+}
+
+/// Run `main` of the checked `program` on `host`, as [`crate::run_program_with_limits`]
+/// does, with the program's real capabilities if `host` is the real one,
+/// and count its steps and the values it makes. `oskac profile --main`
+/// uses it under the same grant and limits as `oskac run`.
+pub fn profile_main(
+    program: &Program,
+    host: &mut dyn crate::Host,
+    args: &[String],
+    limits: Limits,
+) -> MainProfile {
+    crate::on_interpreter_stack(|| {
+        if let Some(refusal) = crate::refusal(program) {
+            let mut outcome = crate::RunOutcome::new(crate::UNSUPPORTED_EXIT_CODE, host);
+            outcome.diagnostics.push(refusal);
+            return MainProfile {
+                report: ProfileReport {
+                    diagnostics: outcome.diagnostics.clone(),
+                    ..ProfileReport::default()
+                },
+                outcome,
+            };
+        }
+        let mut data = None;
+        let result = crate::run_main_profiled(program, host, args, limits, &mut data);
+        let outcome = crate::outcome_of(result, host);
+        let data = data.unwrap_or_default();
+        MainProfile {
+            report: report_of(program, Vec::new(), data, None),
+            outcome,
+        }
+    })
 }

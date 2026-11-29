@@ -21,35 +21,141 @@ use std::process::ExitCode;
 /// means, or the removal of one, raises it.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 
-/// `oskac profile <file>`: check the file and profile its tests.
-pub(crate) fn profile_file(path: &str, flags: Flags, limits: Limits) -> ExitCode {
+/// What `oskac profile` profiles and under what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Options<'a> {
+    pub(crate) limits: Limits,
+    /// With `--main`, the authority grant `main` must stay within.
+    pub(crate) grant: Option<&'a str>,
+    /// `--filter`: only the tests whose names contain it.
+    pub(crate) filter: Option<&'a str>,
+    /// `--main`: profile `main` with real capabilities, not the tests.
+    pub(crate) main: bool,
+}
+
+/// `oskac profile <file>`: check the file and profile its tests, or with
+/// `--main` its `main`.
+pub(crate) fn profile_file(path: &str, flags: Flags, options: Options) -> ExitCode {
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
-    let checked = oska_check::check_module(&src);
     let places = Places::File { path, src: &src };
-    match checked
-        .program
-        .as_ref()
-        .filter(|_| checked.diagnostics.is_empty())
-    {
-        Some(program) => finish(&run(program, limits), flags, &places),
-        None => finish_refused(checked.diagnostics, flags, &places),
+    let checked = oska_check::check_file(path, &src, oska_check::CheckOptions { release: false });
+    let program = match &checked.program {
+        Some(program) if checked.diagnostics.is_empty() => program,
+        _ => return finish_refused(checked.diagnostics, flags, &places),
+    };
+    profile_checked(&checked, program, path, &places, flags, options)
+}
+
+/// `oskac profile` on the package in `dir`, already checked as `oskac
+/// test` (or with `--main`, `oskac run`) checks it.
+pub(crate) fn on_package(
+    report: &oska_check::CheckReport,
+    program: &oska_check::program::Program,
+    dir: &str,
+    places: &Places,
+    flags: Flags,
+    options: Options,
+) -> ExitCode {
+    profile_checked(report, program, dir, places, flags, options)
+}
+
+fn profile_checked(
+    checked: &oska_check::CheckReport,
+    program: &oska_check::program::Program,
+    argv0: &str,
+    places: &Places,
+    flags: Flags,
+    options: Options,
+) -> ExitCode {
+    let Options {
+        limits,
+        grant,
+        filter,
+        main,
+    } = options;
+    if main {
+        // The same grant as `oskac run` compares with, before anything runs.
+        if let Some(code) =
+            grant.and_then(|file| crate::authority_gate::refuse_run(checked, flags.json, file))
+        {
+            return code;
+        }
+        let mut host = oska_run::RealHost::new().with_dns_test_hooks(crate::DNS_TEST_HOOKS);
+        let profiled =
+            oska_run::profile::profile_main(program, &mut host, &[argv0.to_string()], limits);
+        if !profiled.report.diagnostics.is_empty() {
+            return finish_refused(profiled.report.diagnostics, flags, places);
+        }
+        // What the program wrote is already out, as for `oskac run`; its
+        // failure is reported there too, and the profile, the last line
+        // of stdout, is still the profile of the run it was.
+        eprint!("{}", profiled.outcome.stderr);
+        let reported: Vec<Diagnostic> = profiled
+            .outcome
+            .panic
+            .into_iter()
+            .map(|d| places.locate(d))
+            .collect();
+        print_diagnostics(&reported);
+        outln!(
+            "{}",
+            to_json(
+                &profiled.report,
+                places,
+                Target::Main(profiled.outcome.exit_code)
+            )
+        );
+        return ExitCode::SUCCESS;
     }
-}
-
-/// Profile the tests of a checked `program`.
-pub(crate) fn run(program: &oska_check::program::Program, limits: Limits) -> ProfileReport {
-    oska_run::profile::profile_tests(program, oska_run::TestOptions::default(), limits)
-}
-
-/// Print `report` and return the exit code.
-pub(crate) fn finish(report: &ProfileReport, flags: Flags, places: &Places) -> ExitCode {
+    let options = oska_run::TestOptions {
+        integration: false,
+        filter,
+    };
+    let report = oska_run::profile::profile_tests(program, options, limits);
     if !report.diagnostics.is_empty() {
-        return finish_refused(report.diagnostics.clone(), flags, places);
+        return finish_refused(report.diagnostics, flags, places);
     }
-    outln!("{}", to_json(report, places));
+    if report.tests.is_empty() {
+        return match &report.filtered {
+            Some(filtered) if filtered.left_out > 0 => {
+                crate::test::no_test_matches(filtered, flags.json)
+            }
+            _ => no_tests(filter, flags.json),
+        };
+    }
+    outln!("{}", to_json(&report, places, Target::Tests));
     ExitCode::SUCCESS
+}
+
+/// The error of a package with no tests to profile: it points to `--main`.
+fn no_tests(filter: Option<&str>, json: bool) -> ExitCode {
+    let message = match filter {
+        Some(filter) => format!(
+            "the program has no tests, so the filter `{}` matches none; use `--main` to profile `main`",
+            oska_run::escape_control(filter)
+        ),
+        None => "the program has no tests to profile; use `--main` to profile `main`".to_string(),
+    };
+    if json {
+        outln!(
+            "{{\"ok\":false,\"error\":\"no_tests\",\"message\":\"{}\"}}",
+            json_escape(&message)
+        );
+    } else {
+        eprintln!("error: {message}");
+    }
+    ExitCode::FAILURE
+}
+
+/// What a report is of.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Target {
+    /// The package's tests.
+    Tests,
+    /// `main`, which ended with this exit code.
+    Main(i32),
 }
 
 /// A program that did not check, or that cannot run its tests: its
@@ -78,7 +184,7 @@ pub(crate) fn finish_refused(
 /// `call_sites`; each function's `allocations` are its values made, by kind,
 /// with their size by the formula in `size_formula`. Positions are 1-based; a frame with none (a closure) has
 /// `null`.
-pub(crate) fn to_json(report: &ProfileReport, places: &Places) -> String {
+pub(crate) fn to_json(report: &ProfileReport, places: &Places, target: Target) -> String {
     let tests: Vec<String> = report
         .tests
         .iter()
@@ -138,7 +244,11 @@ pub(crate) fn to_json(report: &ProfileReport, places: &Places) -> String {
         })
         .collect();
     format!(
-        "{{\"version\":{SCHEMA_VERSION},\"measure\":\"steps\",\"size_formula\":{{\"header\":{},\"item\":{}}},\"tests\":[{}],\"functions\":[{}],\"call_sites\":[{}]}}",
+        "{{\"version\":{SCHEMA_VERSION},\"measure\":\"steps\",{},\"size_formula\":{{\"header\":{},\"item\":{}}},\"tests\":[{}],\"functions\":[{}],\"call_sites\":[{}]}}",
+        match target {
+            Target::Tests => "\"target\":\"tests\"".to_string(),
+            Target::Main(code) => format!("\"target\":\"main\",\"exit_code\":{code}"),
+        },
         oska_run::profile::HEADER,
         oska_run::profile::ITEM,
         tests.join(","),
