@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+pub fn twice(s: String) -> String {
+    "{s}{s}"
+}
+
+fn hidden() -> Int {
+    1
+}
+
+pub(pkg) fn shared() -> Int {
+    2
+}
+
+test "the dependency's own test" {
+    t.assert_eq(twice("a"), "aa")
+}

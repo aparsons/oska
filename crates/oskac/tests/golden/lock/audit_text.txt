@@ -1,0 +1,10 @@
+$ oskac audit app
+exit: 0
+--- stdout
+github.com/acme/netio@1.0.0
+  authority: Net
+  approved by `wire`: Net (covers)
+github.com/acme/wire@1.0.0
+  authority: pure
+  approved by `wire`: Net (covers)
+--- stderr

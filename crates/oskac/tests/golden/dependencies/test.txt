@@ -1,0 +1,7 @@
+$ oskac test crates/oskac/tests/fixtures/dependencies/app
+exit: 0
+--- stdout
+test main: a dependency's function is called ... ok
+
+1 tests: 1 passed, 0 failed, 0 skipped
+--- stderr

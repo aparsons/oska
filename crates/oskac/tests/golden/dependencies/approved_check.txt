@@ -1,0 +1,7 @@
+$ oskac check crates/oskac/tests/fixtures/dependencies/app_approved
+exit: 0
+--- stdout
+fn pkg.main.main: Stdout (io)
+pub fn pkg.netio.fetch.fetch: Net (net) [github.com/acme/netio@1.0.0]
+pub fn pkg.wire.frame.frame: pure [github.com/acme/wire@1.0.0]
+--- stderr

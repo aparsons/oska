@@ -1,0 +1,9 @@
+[package]
+name = "demo_private"
+version = "0.1.0"
+
+[dependencies]
+text = "github.com/acme/text@1.2.0"
+
+[approved]
+text = []

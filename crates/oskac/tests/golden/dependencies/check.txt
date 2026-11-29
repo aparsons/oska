@@ -1,0 +1,9 @@
+$ oskac check crates/oskac/tests/fixtures/dependencies/app
+exit: 0
+--- stdout
+fn pkg.main.main: Stdout (io)
+pub fn pkg.text.shout.shout: pure [github.com/acme/text@1.2.0]
+pub fn pkg.text.strings.twice: pure [github.com/acme/text@1.2.0]
+fn pkg.text.strings.hidden: pure [github.com/acme/text@1.2.0]
+fn pkg.text.strings.shared: pure [github.com/acme/text@1.2.0]
+--- stderr

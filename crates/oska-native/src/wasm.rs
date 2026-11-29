@@ -367,7 +367,8 @@ pub fn encode(module: &Module) -> Vec<u8> {
         uleb(&mut data, module.data.len() as u64);
         for (at, bytes) in &module.data {
             data.push(0x00);
-            i32_const(&mut data, *at as i32);
+            let at = i32::try_from(*at).expect("a data offset fits in i32");
+            i32_const(&mut data, at);
             data.push(0x0b);
             uleb(&mut data, bytes.len() as u64);
             data.extend(bytes);
