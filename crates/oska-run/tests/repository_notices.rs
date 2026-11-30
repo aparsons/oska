@@ -4,6 +4,10 @@
 //! and `CONTRIBUTING.md` (inbound license, section 5; points to
 //! `SECURITY.md`).
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -31,6 +31,10 @@
 //! `max-steps=1000`, `timeout=50` or `max-memory=1048576` (run as `oskac
 //! run` with that flag, for the limits' panics).
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

@@ -8,6 +8,10 @@
 //! The generator runs on the interpreter, on a [`FakeHost`] that holds the
 //! few files it needs beside the reference.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

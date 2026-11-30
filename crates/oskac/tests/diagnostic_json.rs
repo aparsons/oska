@@ -5,6 +5,10 @@
 //! `suggestions`, and every `fix` gains `applicability`. The fields that
 //! were there before keep their names, types and meaning.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

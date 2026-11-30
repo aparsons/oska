@@ -106,6 +106,10 @@ pub fn install() {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::{message, remove_all, track, untrack, TEMPS};
     use std::path::{Path, PathBuf};

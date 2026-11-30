@@ -3,6 +3,10 @@
 //! diagnostic's code and span, then applies the fix's edits to the source
 //! and checks the result.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

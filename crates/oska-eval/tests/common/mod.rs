@@ -6,6 +6,10 @@
     dead_code,
     reason = "only some tests of this binary use each helper, so the rest read as dead code"
 )]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

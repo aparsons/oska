@@ -6,6 +6,10 @@
 //! scratch package or file, on the interpreter (`--interpret`) and
 //! natively, and requires the two backends to report the same.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

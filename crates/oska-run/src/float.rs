@@ -66,9 +66,17 @@ pub fn text(x: f64) -> String {
         return format!("{sign}0.0");
     }
     let shortest = format!("{:e}", x.abs());
+    #[expect(
+        clippy::expect_used,
+        reason = "`{:e}` of a finite number always writes an exponent"
+    )]
     let (mantissa, exponent) = shortest
         .split_once('e')
         .expect("`{:e}` of a finite number has an exponent");
+    #[expect(
+        clippy::expect_used,
+        reason = "the exponent that `{:e}` writes is a decimal integer"
+    )]
     let exponent: i32 = exponent.parse().expect("an exponent is a number");
     let digits: String = mantissa.chars().filter(|&c| c != '.').collect();
     let body = if (-5..16).contains(&exponent) {
@@ -213,6 +221,10 @@ fn to_bits(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
 }
 
 fn from_bits(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types the argument `U64`, which is in `0..2^64`"
+    )]
     let raw = u64::try_from(args[0].as_int()).expect("a `U64` fits `u64`");
     Ok(Value::Float(bits(f64::from_bits(raw))))
 }

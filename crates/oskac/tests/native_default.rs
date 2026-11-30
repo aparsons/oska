@@ -21,6 +21,10 @@
 //! its executable into the temporary directory, which the interpreter
 //! never touches.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

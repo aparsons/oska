@@ -7,6 +7,10 @@
 //! name and the root's refusal comes first. A plain name meets the
 //! root's refusal on every platform.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_run::{FakeHost, Host, RealHost, RootHandle};
 use std::path::Path;

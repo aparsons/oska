@@ -215,6 +215,10 @@ fn a_root_is_trusted_text_but_its_last_component_is_never_a_symlink() {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 #[test]
 fn a_fifo_is_refused_rather_than_waited_on_and_a_directory_is_no_file() {
     let case = case(

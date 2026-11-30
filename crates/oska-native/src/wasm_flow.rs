@@ -267,6 +267,10 @@ fn wasi_call_typed(code: &mut Vec<u8>, function: Option<u32>, args: &[Temp], wid
             code.push(I32_WRAP_I64);
         }
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "every caller passes `Some`: a match guard checked that the helper exists, or the import is named in place"
+    )]
     wasm::call(code, function.expect("checked"));
     code.push(I64_EXTEND_I32_U);
     code.push(I64_SUB);
@@ -757,6 +761,10 @@ fn emit(
             return Ok(());
         }
         Inst::Addr { dst, symbol } if memory.is_some() && !matches!(symbol, Symbol::Import(_)) => {
+            #[expect(
+                clippy::expect_used,
+                reason = "the match guard `memory.is_some()` holds"
+            )]
             let memory = memory.expect("checked above");
             let at = match symbol {
                 Symbol::Rodata(at) => i64::from(memory.rodata) + i64::from(*at),
@@ -807,6 +815,10 @@ fn emit(
             "store"
         }
         Inst::CallIndirect { dst, target, args } if memory.is_some() => {
+            #[expect(
+                clippy::expect_used,
+                reason = "the match guard `memory.is_some()` holds"
+            )]
             let memory = memory.expect("checked above");
             if args.len() > 1000 {
                 return Err(FlowError::Unsupported {
@@ -825,6 +837,10 @@ fn emit(
             "call"
         }
         Inst::Syscall { dst, number, args } if memory.is_some() => {
+            #[expect(
+                clippy::expect_used,
+                reason = "the match guard `memory.is_some()` holds"
+            )]
             let helpers = memory.expect("checked above").helpers;
             // Linux x86_64's numbers: the IR is lowered for that target.
             match (*number, args.as_slice()) {
@@ -833,12 +849,20 @@ fn emit(
                     for arg in [fd, buf, count] {
                         get(&mut code, *arg);
                     }
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "the arm's guard checked that the `write` helper exists"
+                    )]
                     wasm::call(&mut code, helpers.write.expect("checked"));
                     set(&mut code, *dst);
                 }
                 // mmap(addr, length, ...): fresh pages, wherever they are.
                 (9, [_, length, ..]) if helpers.mmap.is_some() => {
                     get(&mut code, *length);
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "the arm's guard checked that the `mmap` helper exists"
+                    )]
                     wasm::call(&mut code, helpers.mmap.expect("checked"));
                     set(&mut code, *dst);
                 }
@@ -853,6 +877,10 @@ fn emit(
                     for arg in [fd, buf, count] {
                         get(&mut code, *arg);
                     }
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "the arm's guard checked that the `read` helper exists"
+                    )]
                     wasm::call(&mut code, helpers.read.expect("checked"));
                     set(&mut code, *dst);
                 }
@@ -860,6 +888,10 @@ fn emit(
                 (228, [clock, tp]) if helpers.clock.is_some() => {
                     get(&mut code, *clock);
                     get(&mut code, *tp);
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "the arm's guard checked that the `clock` helper exists"
+                    )]
                     wasm::call(&mut code, helpers.clock.expect("checked"));
                     set(&mut code, *dst);
                 }
@@ -895,6 +927,10 @@ fn emit(
                 (231, [status]) if helpers.exit.is_some() => {
                     get(&mut code, *status);
                     code.push(I32_WRAP_I64);
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "the arm's guard checked that the `exit` helper exists"
+                    )]
                     wasm::call(&mut code, helpers.exit.expect("checked"));
                     constant(&mut code, 0);
                     set(&mut code, *dst);

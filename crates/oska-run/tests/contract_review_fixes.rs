@@ -3,6 +3,10 @@
 //! effect are refused before the program starts, a `P0007` message counts
 //! its column in characters, and an inherent impl method keeps its own
 //! contract while a trait impl method may not declare one.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

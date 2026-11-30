@@ -213,6 +213,10 @@ fn solution_checks(oskac: &Oskac, task: &Task, name: &str) -> Result<Vec<Check>,
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::map_parallel;
     use std::sync::atomic::{AtomicUsize, Ordering};

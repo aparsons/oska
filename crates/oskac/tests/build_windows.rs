@@ -14,6 +14,10 @@
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test build_windows` and review
 //! the diff.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

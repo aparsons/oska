@@ -289,6 +289,10 @@ impl Drop for Staged {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::ByPath;
     use std::path::{Path, PathBuf};

@@ -10,6 +10,10 @@
 //! regenerate them after an intended change with
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test wasm32_constant_time` and
 //! review the diff.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

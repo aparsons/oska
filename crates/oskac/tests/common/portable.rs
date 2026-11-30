@@ -4,6 +4,10 @@
 //! paths that keep `..` literal. Any test that builds a path, writes a path
 //! into JSON, or sets a home should use these (see `CODING_STANDARDS.md`).
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

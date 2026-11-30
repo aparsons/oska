@@ -2,6 +2,10 @@
 //! Intrinsics resolved once (#502): the interpreter finds each body-less
 //! prelude function without scanning every table on each call, and still
 //! reaches the same implementation by every name a program can call it by.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

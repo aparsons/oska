@@ -15,6 +15,10 @@
 //! comparison waits for native profiling itself, a follow-up. A difference
 //! found is a bug against ADR 0021: report the failing fixture.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

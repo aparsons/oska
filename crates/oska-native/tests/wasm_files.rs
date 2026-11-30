@@ -13,6 +13,10 @@
 //! read the real directory afterwards: what the program must not reach
 //! stays as it was, and what it must not print is not printed.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::Path;
 use std::process::{Command, Stdio};

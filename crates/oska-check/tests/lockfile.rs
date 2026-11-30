@@ -4,6 +4,10 @@
 //! contents changed while the lock did not. The SHA-256 is `oskac`'s own
 //! source file, included here so the checker crate needs no hash of its
 //! own and no new dependency.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 #[path = "../../oskac/src/sha256.rs"]
 #[allow(

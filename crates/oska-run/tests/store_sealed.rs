@@ -4,6 +4,10 @@
 //! The programs are Oska programs, and each runs on the interpreter and
 //! natively (`common/mod.rs`). The tests read the file's bytes and attack
 //! each property: a wrong key, a changed seal, a changed header.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

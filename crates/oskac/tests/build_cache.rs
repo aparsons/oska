@@ -8,6 +8,10 @@
 //! cache info`, never at how the cache lays out its files: the tampering
 //! cases change every file under the cache folder alike.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

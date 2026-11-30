@@ -3,6 +3,10 @@
 //! `agent_setup.rs`: the opt-in Claude Code hook, the Claude Code plugin
 //! (spec #206), its `oska` skill (#211) and its hooks and install steps (#212).
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

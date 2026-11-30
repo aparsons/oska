@@ -14,6 +14,10 @@
 //! and `signing_key_fingerprint` in `latest.json`, is tested by
 //! `scripts/release/test.sh`; here only the workflow's wiring is checked.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

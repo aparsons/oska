@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the `--max-steps` counter.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_check::limits::Limits;
 

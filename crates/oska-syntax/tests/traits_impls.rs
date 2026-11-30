@@ -3,6 +3,10 @@
 //! parameters on type declarations, and where a `self` receiver may appear,
 //! asserted through the JSON export.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

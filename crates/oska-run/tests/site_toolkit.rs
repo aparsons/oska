@@ -4,6 +4,10 @@
 //!
 //! The confinement tests run on [`RealHost`] against a real temporary
 //! directory, with real symlinks; the rest run on [`FakeHost`].
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

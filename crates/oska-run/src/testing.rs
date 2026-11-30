@@ -474,6 +474,10 @@ fn test_context() -> Value {
                     ]),
                 };
             }
+            #[expect(
+                clippy::expect_used,
+                reason = "the checker builds a `TestContext` only from capabilities that have a runtime"
+            )]
             let capability =
                 Capability::granted(ty).expect("a `TestContext` capability has a runtime");
             Value::Capability(capability)
@@ -761,7 +765,15 @@ fn assert_eq(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types `assert_eq` with two arguments"
+    )]
     let expected = args.pop().expect("`expected`");
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types `assert_eq` with two arguments"
+    )]
     let actual = args.pop().expect("`actual`");
     if equal(interp, &actual, &expected, span)? {
         return Ok(Value::Unit);
@@ -783,7 +795,15 @@ fn assert_ne(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types `assert_ne` with two arguments"
+    )]
     let other = args.pop().expect("`other`");
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types `assert_ne` with two arguments"
+    )]
     let actual = args.pop().expect("`actual`");
     if !equal(interp, &actual, &other, span)? {
         return Ok(Value::Unit);

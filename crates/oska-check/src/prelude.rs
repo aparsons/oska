@@ -434,6 +434,10 @@ impl StdModule {
                 })
                 .collect()
         });
+        #[expect(
+            clippy::expect_used,
+            reason = "`STD_MODULES` lists every `StdModule`, and `self` is one of them"
+        )]
         let index = STD_MODULES
             .iter()
             .position(|m| m.path == self.path)
@@ -499,6 +503,10 @@ pub fn module() -> &'static Module {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use crate::{collect::Decls, resolve};
 

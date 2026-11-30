@@ -11,6 +11,10 @@
 //! the real binary there: `oskac fix` for what is applied, and `oskac
 //! check --format=json` for the applicability a diagnostic's fix gives.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

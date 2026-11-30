@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the portable test helpers in `common/portable.rs`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

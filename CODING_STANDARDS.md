@@ -3,7 +3,7 @@
 Reviewers apply these rules to every diff. The mechanical rules are enforced by `scripts/check.sh` and don't appear here:
 
 - rustfmt;
-- clippy with `unwrap_used`, `todo`, `unimplemented` and `panic` denied, and `allow_attributes_without_reason` so every `#[allow]` and `#[expect]` carries a `reason`;
+- clippy with `unwrap_used`, `expect_used`, `todo`, `unimplemented` and `panic` denied, and `allow_attributes_without_reason` so every `#[allow]` and `#[expect]` carries a `reason`;
 - `unsafe_code` forbidden;
 - no crate from outside the repo;
 - only official actions, `dtolnay/rust-toolchain`, `ossf/scorecard-action` and `github/codeql-action/upload-sarif` in workflows, each pinned to a full commit SHA with its version in a trailing comment;
@@ -13,7 +13,7 @@ Everything below needs judgement.
 
 ## Rust source
 
-- **A Rust panic is a bug in the compiler, never a stop of an Oska program** ([ADR 0059](docs/adr/0059-rust-panics-in-the-compiler-are-linted-and-each-allowed-site-states-its-reason.md)). Do not add `expect`, `panic!`, `unreachable!`, `todo!` or `unimplemented!`. Return a `Result`, or, for a real invariant, annotate the site with `#[expect(clippy::..., reason = "...")]` that names the invariant. The reason is the part a reviewer judges. Never use `#[allow]` for these lints.
+- **A Rust panic is a bug in the compiler, never a stop of an Oska program** ([ADR 0059](docs/adr/0059-rust-panics-in-the-compiler-are-linted-and-each-allowed-site-states-its-reason.md)). Do not add `expect`, `panic!`, `unreachable!`, `todo!` or `unimplemented!`. Return a `Result`, or, for a real invariant, annotate the site with `#[expect(clippy::..., reason = "...")]` that names the invariant. The reason is the part a reviewer judges. Never use `#[allow]` for these lints. Test code is covered too, with one scope rule: an integration-test file (and a `tests.rs` or `tests/` module file) takes one inner `#![expect(clippy::expect_used, reason = "test code: a failed expect fails the test")]` after its header comments; a `#[cfg(test)]` module in a source file takes the same as an outer `#[expect]` on the module. Where the expects sit only on code built for some targets (a `cfg(unix)` module, a Linux-only test), put the `#[expect]` on that module or function, not on the whole file, because an `#[expect]` that does not fire on a platform is itself an error. Outside test code, annotate the narrowest statement, match arm or function that holds the site.
 
 ## Language and runtime
 

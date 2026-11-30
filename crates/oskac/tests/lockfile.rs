@@ -3,6 +3,10 @@
 //! cache directory is hashed with `oskac`'s own SHA-256, a CRLF file hashes
 //! as stored, and a file changed on disk after locking is refused. The pure
 //! parts are tested in `crates/oska-check/tests/lockfile.rs`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

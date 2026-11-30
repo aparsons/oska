@@ -482,6 +482,10 @@ fn string_repeat(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value,
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 #[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
     use std::rc::Rc;

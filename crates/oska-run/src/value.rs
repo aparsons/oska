@@ -314,6 +314,10 @@ impl Capability {
     }
 
     /// The name of its type, such as `FsRead` for a read-only filesystem.
+    #[expect(
+        clippy::expect_used,
+        reason = "`IMPLEMENTED` lists every kind of value"
+    )]
     pub fn type_name(&self) -> &'static str {
         let kind = self.kind();
         IMPLEMENTED
@@ -481,6 +485,10 @@ impl Value {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use std::rc::Rc;
     use std::sync::Arc;

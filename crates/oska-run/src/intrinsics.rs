@@ -178,6 +178,10 @@ pub fn resolved(name: &IntrinsicName) -> Intrinsic {
 
 /// Where the intrinsic the call site `name` names is in the [`Index`],
 /// looked up on the first call and kept in `name`.
+#[expect(
+    clippy::expect_used,
+    reason = "`crate::run` refuses a program that calls a missing intrinsic, before the interpreter starts"
+)]
 fn resolved_at(name: &IntrinsicName) -> u32 {
     name.resolve_with(|name| {
         *index()
@@ -257,6 +261,10 @@ fn index() -> &'static Index {
         for (module, table) in TABLES {
             let module = module.map(|path| path.rsplit('.').next().unwrap_or(path));
             for &(name, intrinsic) in table {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the tables hold a few hundred intrinsics, far fewer than 2^32"
+                )]
                 let at = u32::try_from(index.all.len()).expect("fewer than 2^32 intrinsics");
                 index.all.push(intrinsic);
                 index.by_name.entry(name.to_string()).or_insert(at);
@@ -1179,6 +1187,10 @@ fn string_to_string(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value,
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use oska_check::builtins;
     use oska_syntax::ast::{Fields, Item, ItemKind, Type, TypeKind};
@@ -1445,6 +1457,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod access_tests {
     //! The checker gives `DirRead` no `write` and `DirWrite` no
     //! `read_to_string`, so no source program reaches the runtime's own

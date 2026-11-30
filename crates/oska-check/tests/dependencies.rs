@@ -4,6 +4,10 @@
 //! `pub` items are visible, and every report entry names its package and
 //! file. The dependencies are built in memory from a resolution.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeMap;
 

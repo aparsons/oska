@@ -6,6 +6,10 @@
 //! and exposing it is the caller's audit site. Its verdict is a public
 //! `Bool`. Every function in it is pure, and the module has no audit site.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

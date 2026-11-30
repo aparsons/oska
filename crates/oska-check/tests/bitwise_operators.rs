@@ -4,6 +4,10 @@
 //! type with a message naming the three, and `E0108`, with its machine
 //! fix, where one meets a different binary operator without parentheses.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -3,6 +3,10 @@
 //! capability-bearing parameter that its function never uses, directly or
 //! by passing it on. An ordinary check says nothing.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

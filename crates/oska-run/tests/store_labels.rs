@@ -6,6 +6,10 @@
 //! each runs on the interpreter and natively (`common/mod.rs`). The tests
 //! read the file's bytes and attack the label: edit it, with the hash made
 //! to match.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

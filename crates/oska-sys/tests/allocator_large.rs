@@ -29,6 +29,10 @@
 //! The held total is process-wide, so every test holds [`SERIAL`], and
 //! the ones that measure it first [`drain`] the pool, so a test that ran
 //! before cannot leave it near the cap.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_sys::{SizeClassAlloc, HOLD_CAP, HOLD_MAX};
 use std::sync::Mutex;

@@ -7,6 +7,10 @@
 //!
 //! Sorting a list of `Option` or `List` items needs ticket #665 (`Ord` for
 //! both); those tests join this file once it merges.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

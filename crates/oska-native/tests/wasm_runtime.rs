@@ -13,6 +13,10 @@
 //! `oskac run --interpret` by hand when a test is written, and its
 //! expected values are the interpreter's.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::Path;
 use std::process::Command;
