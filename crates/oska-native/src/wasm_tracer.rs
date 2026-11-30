@@ -26,6 +26,10 @@ pub struct Wasm32 {
     /// The functions it imports, as `wasi_snapshot_preview1.name`, sorted
     /// by name: the module's authority.
     pub imports: Vec<String>,
+    /// The user's functions, reachable from `main`, that compute on a
+    /// secret integer, by name (ADR 0047): the engine decides how long
+    /// they take, not the module. Empty for a program that has none.
+    pub variable_time: Vec<String>,
 }
 
 /// Where `fd_write` finds the number of bytes written: scratch that
@@ -97,6 +101,7 @@ pub fn build(program: &Program) -> Result<Wasm32, Diagnostic> {
             .iter()
             .map(|i| format!("{}.{}", wasm::WASI_MODULE, i.name()))
             .collect(),
+        variable_time: Vec::new(),
     })
 }
 

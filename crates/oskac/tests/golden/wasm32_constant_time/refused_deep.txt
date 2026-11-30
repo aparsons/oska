@@ -1,0 +1,7 @@
+$ oskac build app.osk --target wasm32
+exit: 2
+--- stdout
+--- stderr
+app.osk:1:1: error[E0438]: `--target wasm32` does not promise constant time: `inner`, which `main` reaches, computes on a secret integer. The constant-time guarantee of ADR 0012 is not promised on this target, because the engine that runs the module compiles it, and its optimizer and its code generator decide how long an operation takes. Fix: Build for a native platform, or pass `--allow-variable-time` to build anyway, with the guarantee gone. (bytes 0..0)
+app.osk:1:1: error[E0438]: `--target wasm32` does not promise constant time: `other`, which `main` reaches, computes on a secret integer. The constant-time guarantee of ADR 0012 is not promised on this target, because the engine that runs the module compiles it, and its optimizer and its code generator decide how long an operation takes. Fix: Build for a native platform, or pass `--allow-variable-time` to build anyway, with the guarantee gone. (bytes 0..0)
+--- written

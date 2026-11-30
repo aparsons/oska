@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The constant-time rule of `oskac build --target wasm32` (ADR 0047,
+//! ticket #983): a program whose `main` can reach an operation on a secret
+//! integer is refused with `E0438`, unless `--allow-variable-time` says
+//! that the guarantee is not promised; with it the build writes the same
+//! module and prints one note per function on standard error.
+//!
+//! The cases compare the exit code, stdout, stderr and the files the
+//! build left with `tests/golden/wasm32_constant_time/<case>.txt`;
+//! regenerate them after an intended change with
+//! `UPDATE_GOLDEN=1 cargo test -p oskac --test wasm32_constant_time` and
+//! review the diff.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use common::golden::assert_golden_file;
+use common::portable::Scratch;
+
+/// `mix` computes on a secret; `unused` does too but `main` never calls it.
+const MIXES: &str = "fn mix(key: Secret<U32>, word: U32) -> Secret<U32> {\n    key ^ word\n}\n\n\
+fn unused(key: Secret<U32>) -> Secret<U32> {\n    key ^ 1\n}\n\n\
+fn main() {\n    let key: Secret<U32> = Secret.new(305419896)\n    let mixed = mix(key, 7)\n    let shown = mixed.expose().to_int()\n    if shown == 0 {\n        return\n    }\n}\n";
+
+/// Only `unused` computes on a secret, and `main` never reaches it.
+const UNREACHED: &str = "fn unused(key: Secret<U32>) -> Secret<U32> {\n    key ^ 1\n}\n\n\
+fn main() {\n    let a = 1\n    if a == 2 {\n        return\n    }\n}\n";
+
+/// A read out of a `Secret<Bytes>` is a secret integer, through `std.rt`.
+const READS_BYTES: &str = "fn first(key: Secret<Bytes>) -> Secret<U8> {\n    key.at(0)\n}\n\n\
+fn main() {\n    let raw = Bytes.zeroed(4)\n    let key = Secret.new(raw)\n    let b = first(key).expose().to_int()\n    if b == 1 {\n        return\n    }\n}\n";
+
+/// A secret operation behind two calls and a closure, and a second function.
+const DEEP: &str = "fn inner(key: Secret<U32>) -> Secret<U32> {\n    key ^ 3\n}\n\n\
+fn outer(key: Secret<U32>) -> Secret<U32> {\n    inner(key)\n}\n\n\
+fn other(key: Secret<U64>) -> Secret<U64> {\n    key ^ 9\n}\n\n\
+fn main() {\n    let key: Secret<U32> = Secret.new(1)\n    let wide: Secret<U64> = Secret.new(2)\n    let a = outer(key).expose().to_int()\n    let b = other(wide).expose().to_int()\n    if a == b {\n        return\n    }\n}\n";
+
+/// A refused capability and a secret operation together.
+const BOTH: &str = "fn mix(key: Secret<U32>) -> Secret<U32> {\n    key ^ 5\n}\n\n\
+fn main(spawn: Spawn) {\n    let key: Secret<U32> = Secret.new(1)\n    let shown = mix(key).expose().to_int()\n    if shown == 0 {\n        return\n    }\n}\n";
+
+fn workspace(case: &str, source: &str) -> Scratch {
+    let dir = Scratch::new("wasm32-constant-time", case);
+    std::fs::write(dir.join("app.osk"), source).expect("should write the file");
+    dir
+}
+
+fn oskac(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("oskac should run")
+}
+
+fn written(dir: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(dir)
+        .expect("should list the directory")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+/// Run `oskac args` on `source` in a fresh directory and compare with the
+/// golden file `case`. The directory, for a closer look.
+fn assert_golden(case: &str, source: &str, args: &[&str]) -> Scratch {
+    let dir = workspace(case, source);
+    let before = written(&dir);
+    let output = oskac(&dir, args);
+    let after = written(&dir);
+    let actual = format!(
+        "$ oskac {}\nexit: {}\n--- stdout\n{}--- stderr\n{}--- written\n{}",
+        args.join(" "),
+        output
+            .status
+            .code()
+            .map_or("signal".to_string(), |c| c.to_string()),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+        after
+            .difference(&before)
+            .map(|w| format!("{w}\n"))
+            .collect::<String>(),
+    );
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/wasm32_constant_time")
+        .join(format!("{case}.txt"));
+    assert_golden_file(&golden, &actual);
+    dir
+}
+
+const BUILD: [&str; 4] = ["build", "app.osk", "--target", "wasm32"];
+
+fn with_flag(extra: &[&'static str]) -> Vec<&'static str> {
+    let mut args = BUILD.to_vec();
+    args.push("--allow-variable-time");
+    args.extend_from_slice(extra);
+    args
+}
+
+/// The attack: a secret operation must not build for the target silently.
+#[test]
+fn a_secret_operation_that_main_reaches_is_refused_and_writes_no_module() {
+    let dir = assert_golden("refused", MIXES, &BUILD);
+    assert!(!dir.join("app.wasm").exists());
+    let out = oskac(&dir, &BUILD);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E0438"));
+}
+
+#[test]
+fn the_refusal_names_each_function_that_computes_on_a_secret() {
+    assert_golden("refused_deep", DEEP, &BUILD);
+}
+
+#[test]
+fn a_secret_read_out_of_secret_bytes_is_refused() {
+    assert_golden("refused_bytes", READS_BYTES, &BUILD);
+}
+
+#[test]
+fn the_refusal_has_a_json_form() {
+    let mut args = BUILD.to_vec();
+    args.push("--format=json");
+    assert_golden("refused_json", MIXES, &args);
+}
+
+#[test]
+fn the_flag_builds_the_program_and_notes_each_function() {
+    let dir = assert_golden("allowed", MIXES, &with_flag(&[]));
+    let bytes = std::fs::read(dir.join("app.wasm")).expect("a module");
+    assert_eq!(&bytes[..4], b"\0asm");
+    // The module is the same on every build: the flag only lifts the refusal.
+    let again = workspace("allowed_again", MIXES);
+    let out = oskac(&again, &with_flag(&[]));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        std::fs::read(again.join("app.wasm")).expect("a module"),
+        bytes
+    );
+}
+
+#[test]
+fn the_flag_prints_one_note_per_function_even_with_json() {
+    assert_golden("allowed_deep", DEEP, &with_flag(&[]));
+    assert_golden("allowed_json", MIXES, &with_flag(&["--format=json"]));
+}
+
+/// Only functions that `main` reaches count, and a program with no secret
+/// operation builds without the flag and with no note.
+#[test]
+fn a_secret_function_that_main_never_reaches_does_not_count() {
+    let dir = assert_golden("unreached", UNREACHED, &BUILD);
+    assert!(dir.join("app.wasm").exists());
+    assert_golden("unreached_flag", UNREACHED, &with_flag(&[]));
+}
+
+/// The flag lifts the constant-time refusal and nothing else.
+#[test]
+fn the_flag_does_not_lift_a_refused_capability() {
+    let dir = assert_golden("both_flag", BOTH, &with_flag(&[]));
+    assert!(!dir.join("app.wasm").exists());
+    assert_golden("both", BOTH, &BUILD);
+}
+
+/// The flag exists only for `--target wasm32`.
+#[test]
+fn the_flag_belongs_to_the_wasm32_target_alone() {
+    for args in [
+        vec!["build", "app.osk", "--allow-variable-time"],
+        vec![
+            "build",
+            "app.osk",
+            "--target",
+            "linux-x86_64",
+            "--allow-variable-time",
+        ],
+        vec!["check", "app.osk", "--allow-variable-time"],
+    ] {
+        let dir = workspace("flag_elsewhere", MIXES);
+        let out = oskac(&dir, &args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("USAGE:"),
+            "{args:?}"
+        );
+        assert_eq!(written(&dir), BTreeSet::from(["app.osk".to_string()]));
+    }
+}

@@ -1,0 +1,8 @@
+$ oskac build app.osk --target wasm32 --allow-variable-time --format=json
+exit: 0
+--- stdout
+{"output":"app.wasm","imports":["wasi_snapshot_preview1.fd_write","wasi_snapshot_preview1.proc_exit"],"diagnostics":[]}
+--- stderr
+note: `mix`, which `main` reaches, computes on a secret integer; the constant-time guarantee is not promised for `--target wasm32` (--allow-variable-time)
+--- written
+app.wasm

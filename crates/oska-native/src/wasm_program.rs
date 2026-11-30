@@ -33,8 +33,8 @@ pub fn build(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
     let Some(rt) = runtime.program else {
         return Err(refuse("the runtime, `std.rt`, does not check"));
     };
-    let module =
-        lower::wasm_program(program, &rt, &Unplaced, limits).map_err(|d| refuse(&d.message))?;
+    let module = lower::wasm_program(program, &rt, &Unplaced, limits)
+        .map_err(|d| lowering_error(d, &refuse))?;
     let image = Image {
         rodata: &module.rodata,
         // The runtime's globals; the area for arguments past a register's
@@ -52,5 +52,65 @@ pub fn build(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
             .iter()
             .map(|i| format!("{}.{}", crate::wasm::WASI_MODULE, i.name()))
             .collect(),
+        variable_time: module
+            .secret_users
+            .iter()
+            .map(|n| n.strip_prefix("pkg.").unwrap_or(n).to_string())
+            .collect(),
     })
+}
+
+/// What a lowering error becomes: the backend's own internal error
+/// (`E0398`, a secret that would decide a branch or an address) stays
+/// what it is, since it is a bug to report and no flag of `oskac` lifts
+/// it; any other is a program the backend cannot compile yet (`E0390`).
+fn lowering_error(d: Diagnostic, refuse: &dyn Fn(&str) -> Diagnostic) -> Diagnostic {
+    if d.code == codes::NOT_CONSTANT_TIME {
+        d
+    } else {
+        refuse(&d.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that selects between secrets, as the constant-time guard
+    /// is tested on the native targets.
+    const SELECTS: &str = r#"fn main() {
+    let a: Secret<U32> = Secret.new(1)
+    let b: Secret<U32> = Secret.new(2)
+    let c = a.ct_eq(b)
+    let picked = c.ct_select(a, b).expose().to_int()
+    if picked == 0 {
+        return
+    }
+}
+"#;
+
+    /// The backend's `E0398` is not wrapped as `E0390` on the wasm path:
+    /// a broken lowering that makes `ct_select` a branch is reported as
+    /// the bug it is, with or without `--allow-variable-time`.
+    #[test]
+    fn the_constant_time_guard_error_survives_the_wasm_path() {
+        let report = oska_check::check_module(SELECTS);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let program = report.program.expect("a checked program");
+        lower::BRANCHY.with(|b| b.set(true));
+        let built = crate::build_wasm32_allowing_variable_time(&program, Limits::NONE);
+        lower::BRANCHY.with(|b| b.set(false));
+        let d = built.expect_err("the build should fail");
+        assert_eq!(d.code, "E0398", "{}", d.message);
+        assert!(d.message.contains("internal error"), "{}", d.message);
+        assert!(crate::build_wasm32_allowing_variable_time(&program, Limits::NONE).is_ok());
+    }
+
+    /// Any other lowering error is still `E0390`.
+    #[test]
+    fn another_lowering_error_is_still_unsupported() {
+        let refuse = |why: &str| Diagnostic::new(codes::UNSUPPORTED, why.to_string(), NOWHERE);
+        let other = Diagnostic::new("E0371", "x".to_string(), NOWHERE);
+        assert_eq!(lowering_error(other, &refuse).code, codes::UNSUPPORTED);
+    }
 }

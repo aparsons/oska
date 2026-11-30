@@ -47,15 +47,22 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -166,6 +173,9 @@ pub(crate) struct Flags {
     pub(crate) rollback: bool,
     /// `--keep-previous`: `oskac self update` keeps the binary it replaces.
     pub(crate) keep_previous: bool,
+    /// `--allow-variable-time`: `oskac build --target wasm32` builds a
+    /// program that computes on a secret integer, and notes it (ADR 0047).
+    pub(crate) allow_variable_time: bool,
 }
 
 /// A command line, parsed: the command and its operands, the flags, the
@@ -287,6 +297,7 @@ impl CommandLine {
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
+                "--allow-variable-time" => line.flags.allow_variable_time = true,
                 event if event.starts_with("--event=") => {
                     line.event = Some(event["--event=".len()..].to_string());
                 }
@@ -385,6 +396,7 @@ mod tests {
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,
+                allow_variable_time: false,
             }
         );
         assert!(line.program_args.is_empty());
