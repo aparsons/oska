@@ -292,13 +292,25 @@ pub fn build_wasm32_allowing_variable_time(
     program: &Program,
     limits: Limits,
 ) -> Result<Wasm32, Diagnostic> {
+    build_wasm32_located(program, limits, &Unplaced)
+}
+
+/// [`build_wasm32_allowing_variable_time`] with the panic sites and the
+/// call stack placed by `locate`, as [`build_hooked`] places them for the
+/// native targets: the module reports a panic as the interpreter does,
+/// with file, line, column and the names code there uses.
+pub fn build_wasm32_located(
+    program: &Program,
+    limits: Limits,
+    locate: &dyn Locate,
+) -> Result<Wasm32, Diagnostic> {
     if let Some(refusal) = oska_check::wasm_refusal::refusals(program)
         .into_iter()
         .next()
     {
         return Err(refusal);
     }
-    wasm_program::build(program, limits)
+    wasm_program::build(program, limits, locate)
 }
 
 /// The refusal of each function in `functions` for `--target wasm32`

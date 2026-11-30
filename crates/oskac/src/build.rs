@@ -253,9 +253,10 @@ fn compile_wasm32(
         let located: Vec<Diagnostic> = refusals.into_iter().map(|d| places.locate(d)).collect();
         return refuse(&located, json, ExitCode::from(2));
     }
-    let module = match oska_native::build_wasm32_allowing_variable_time(
+    let module = match oska_native::build_wasm32_located(
         program,
         oska_check::limits::Limits::NONE,
+        places,
     ) {
         Ok(module) => module,
         Err(refusal) => return refuse(&[places.locate(refusal)], json, ExitCode::from(2)),

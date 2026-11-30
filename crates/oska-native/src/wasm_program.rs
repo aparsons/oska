@@ -12,7 +12,7 @@ use oska_check::program::Program;
 use oska_syntax::Diagnostic;
 
 use crate::wasm_runtime::{self, Image};
-use crate::{codes, lower, Unplaced, NOWHERE};
+use crate::{codes, lower, Locate, NOWHERE};
 
 /// A module built for `wasm32`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub struct Wasm32 {
     pub variable_time: Vec<String>,
 }
 
-pub fn build(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
+pub fn build(program: &Program, limits: Limits, locate: &dyn Locate) -> Result<Wasm32, Diagnostic> {
     let refuse = |why: &str| {
         Diagnostic::new(
             codes::UNSUPPORTED,
@@ -46,7 +46,7 @@ pub fn build(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
     let Some(rt) = runtime.program else {
         return Err(refuse("the runtime, `std.rt`, does not check"));
     };
-    let module = lower::wasm_program(program, &rt, &Unplaced, limits)
+    let module = lower::wasm_program(program, &rt, locate, limits)
         .map_err(|d| lowering_error(d, &refuse))?;
     let image = Image {
         rodata: &module.rodata,

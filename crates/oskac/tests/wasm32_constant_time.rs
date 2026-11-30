@@ -248,3 +248,17 @@ fn secrets_reached_through_values_closures_and_the_runtime_are_refused() {
         );
     }
 }
+
+/// A panic in a wasm32 module is placed as the interpreter places it, with
+/// the file in the report (`wasmtime/differential.sh` compares stderr): the
+/// build gives the lowering the file's places, not none.
+#[test]
+fn a_wasm32_module_carries_the_places_of_its_panic_sites() {
+    let program = "fn half(n: Int) -> Int {\n    100 / n\n}\n\nfn main(io: Stdout) -> Result<(), IoError> {\n    let r = half(0)\n    io.println(\"{r}\")\n}\n";
+    let dir = workspace("places", program);
+    assert_eq!(oskac(&dir, &BUILD).status.code(), Some(0));
+    let bytes = std::fs::read(dir.join("app.wasm")).expect("a module");
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    assert!(has(b"app.osk"), "the module should name its source file");
+    assert!(!has(b"bytes 0.."), "no unplaced span text");
+}
