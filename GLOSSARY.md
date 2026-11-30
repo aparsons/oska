@@ -426,6 +426,18 @@ _Avoid_: ambiguous time, invalid time, DST bug
 A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on.
 _Avoid_: packer, protector (for this concept; "stack protector" is a different, always-on mitigation)
 
+**Embedded asset**:
+A file bundled into a compiled program with `oskac build --embed` or an `[[embed]]` entry in `oska.toml`. It is read back at run time through `std.embedded.read` and an embedded asset handle, never a bare name, and `--embed-compress`, `--embed-encrypt` and `--embed-obscure` each apply to every embedded asset in a build, never to one asset alone (ADR 0060).
+_Avoid_: resource (for this concept), bundled file
+
+**Embedded asset handle**:
+The typed value that `std.embedded.asset("name")` returns, once the checker has proved at check time that `"name"` names an actual embedded asset. `std.embedded.read` accepts only this handle, never a bare string, so it fails only on a decode error, never on a missing name (ADR 0060).
+_Avoid_: asset reference, resource id
+
+**Obscured asset**:
+An embedded asset run through `--embed-obscure`: encryption whose key is compiled into the binary. It raises the cost of a casual scan (`strings`, a hex viewer) but gives no real confidentiality, unlike `--embed-encrypt`, whose key is supplied from outside the binary. The key and the decrypted bytes both exist in the running process, so anyone who runs the program under a debugger can recover them regardless (ADR 0060).
+_Avoid_: encrypted asset (reserved for `--embed-encrypt`'s externally supplied key)
+
 **Oska Core**:
 The formal calculus that defines the typing and running of a subset of Oska. It has no generics or traits and grows one construct at a time; the core IR export refuses any program outside it. Its semantics is executable, and it is the reference that the interpreter is judged by for programs in that subset (ADR 0018).
 _Avoid_: core language, kernel, mini-Oska
