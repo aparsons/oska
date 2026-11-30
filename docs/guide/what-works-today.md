@@ -25,6 +25,7 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 | `Budget` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | Files: `Fs`, `FsRead`, `FsWrite`, and the directory and file capabilities | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | Structured concurrency: `scope`, `spawn` and `join` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
+| Parallel tasks: tasks that capture no capability run on several workers, `par_map`, `scope(sched)`, seeded `t.sched` | Yes | Yes | No | Interpreter only; native threads are a follow-up (ADR 0046) |
 | `Approval` and `Approver` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Untrusted` text and `assume_trusted` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.html` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
