@@ -91,6 +91,12 @@ fs.writeFileSync(process.argv[3], JSON.stringify(result));
     .expect("write the script");
     let result = dir.join("result.json");
     let _ = std::fs::remove_file(&result);
+    // Without Node every test skips (a missing `sh -c exec node` would
+    // exit 127 and leave no result).
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("node is not installed: skipping");
+        return None;
+    }
     // A larger engine stack needs a larger process stack under it.
     let out = Command::new("sh")
         .args([
@@ -210,8 +216,10 @@ fn a_program_that_allocates_without_bound_stops_at_the_memory_limit() {
     };
     assert_eq!(ran.code, Some(101));
     assert!(ran.stderr.contains("P0040"), "{}", ran.stderr);
-    // Linear memory stopped near the limit.
-    assert!(ran.memory < 64 << 20, "{ran:?}");
+    // Linear memory stopped near the limit: the limit plus a fixed slack
+    // for what is not counted against it (the runtime's call-stack records,
+    // 8 pages = 512 KiB, the program's data and stack, and the growth step).
+    assert!(ran.memory <= (1 << 20) + (1 << 20), "{ran:?}");
 }
 
 #[test]
@@ -267,6 +275,12 @@ fn deep_recursion_reports_p0021_as_the_interpreter_does() {
         .as_deref()
         .is_some_and(|t| t.contains("call stack"))
     {
+        // The engine's own stack ran out first, so P0021 was not tested.
+        // Only a host that cannot give the stack may say so.
+        assert!(
+            std::env::var_os("OSKA_WASM_ALLOW_SHALLOW_STACK").is_some_and(|v| v == "1"),
+            "the host allows no engine stack that deep (set OSKA_WASM_ALLOW_SHALLOW_STACK=1 to skip): {ran:?}"
+        );
         eprintln!("the host allows no engine stack that deep: skipping");
         return;
     }
