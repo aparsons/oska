@@ -12,8 +12,17 @@ use oska_check::program::Program;
 use oska_syntax::Diagnostic;
 
 use crate::wasm_runtime::{self, Image};
-use crate::wasm_tracer::Wasm32;
 use crate::{codes, lower, Unplaced, NOWHERE};
+
+/// A module built for `wasm32`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wasm32 {
+    /// The file's bytes.
+    pub bytes: Vec<u8>,
+    /// The functions it imports, as `wasi_snapshot_preview1.name`, sorted
+    /// by name: the module's authority.
+    pub imports: Vec<String>,
+}
 
 pub fn build(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
     let refuse = |why: &str| {

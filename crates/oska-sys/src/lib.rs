@@ -72,7 +72,7 @@ mod wording;
 
 pub use wording::{
     io_error_message, system_wording, wording, IO_KINDS, LINUX_ERRORS, MACOS_ERRORS, OTHER_WORDING,
-    WINDOWS_ERRORS,
+    WASI_ERRORS, WINDOWS_ERRORS,
 };
 
 pub use heap::{SizeClassAlloc, HOLD_CAP, HOLD_MAX};

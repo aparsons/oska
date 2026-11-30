@@ -1150,16 +1150,27 @@ fn a_program_that_needs_memory_builds_now_that_memory_exists() {
 }
 
 #[test]
-fn a_main_that_prints_is_refused_until_the_stream_calls_exist() {
-    let why = build("fn main(io: Stdout) -> Result<(), IoError> {\n    let n = 1 + 2\n    io.println(\"{n}\")\n}\n")
-        .expect_err("standard output needs system calls (ticket #979)");
-    assert!(why.starts_with("E0390") && why.contains("wasm32"), "{why}");
+fn a_main_that_prints_builds_now_that_the_stream_calls_exist() {
+    build("fn main(io: Stdout) -> Result<(), IoError> {\n    let n = 1 + 2\n    io.println(\"{n}\")\n}\n")
+        .expect("builds");
 }
 
 #[test]
 fn a_main_with_nothing_to_do_builds_and_runs() {
     let built = build("fn main() {\n}\n").expect("builds");
-    assert!(built.imports.is_empty());
+    // What `_start`, the exit and the panic path reach: the arguments and
+    // the environment, `fd_write` for a report, and `proc_exit`.
+    assert_eq!(
+        built.imports,
+        [
+            "wasi_snapshot_preview1.args_get",
+            "wasi_snapshot_preview1.args_sizes_get",
+            "wasi_snapshot_preview1.environ_get",
+            "wasi_snapshot_preview1.environ_sizes_get",
+            "wasi_snapshot_preview1.fd_write",
+            "wasi_snapshot_preview1.proc_exit"
+        ]
+    );
     if let Some(out) = node("empty", "start", &built.bytes, "") {
         assert_eq!(out, ["0"]);
     }

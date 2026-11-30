@@ -19,8 +19,14 @@
 //! records are `std.rt`'s Oska code, the same as on every other target
 //! (`rt.osk`): only its system calls differ. `mmap` is `memory.grow`,
 //! `munmap` gives nothing back (a WebAssembly memory never shrinks, and
-//! `std.rt` keeps the last freed large mapping for reuse), `write` is
-//! `fd_write`, and `exit_group` is `proc_exit`.
+//! `std.rt` keeps the last freed large mapping for reuse), `write` and
+//! `read` are `fd_write` and `fd_read`, `clock_gettime` is
+//! `clock_time_get`, `getrandom` is `random_get`, `exit_group` is
+//! `proc_exit`, and the four calls of `process_init_wasi` are WASI's
+//! arguments and environment (ticket #979). `ioctl` is answered `ENOTTY`
+//! without a call: no standard stream is a terminal. A call's failure is
+//! the negative WASI `errno`, which `std.rt`'s `wasm32` table words, as
+//! the other platforms' tables word theirs (ADR 0014).
 //!
 //! # What is in globals
 //!
@@ -65,16 +71,25 @@ pub fn program_module(
     image: &Image<'_>,
 ) -> Result<wasm::Module, FlowError> {
     let mut module = wasm::Module::default();
-    let mut write = false;
     let mut mmap = false;
-    let mut exit = false;
     let mut function_values = false;
     let mut arities: Vec<u32> = Vec::new();
+    // The WASI imports the calls reach, and the helper functions that
+    // some of them need (a helper is a function of the module that wraps
+    // one or two imports).
+    let mut wanted: Vec<Wasi> = Vec::new();
+    let mut helper_calls: Vec<u16> = Vec::new();
     for inst in functions.iter().flat_map(|f| &f.insts) {
         match inst {
-            Inst::Syscall { number: 1, .. } => write = true,
             Inst::Syscall { number: 9, .. } => mmap = true,
-            Inst::Syscall { number: 231, .. } => exit = true,
+            Inst::Syscall { number, .. } => {
+                if let Some(import) = import_of(*number) {
+                    wanted.push(import);
+                    if matches!(*number, 0 | 1 | 228) {
+                        helper_calls.push(*number);
+                    }
+                }
+            }
             Inst::Addr {
                 symbol: Symbol::Function(_),
                 ..
@@ -89,26 +104,36 @@ pub fn program_module(
             _ => {}
         }
     }
-    if write {
-        module.imports.push(Wasi::FdWrite);
-    }
-    if exit {
-        module.imports.push(Wasi::ProcExit);
-    }
+    helper_calls.sort_unstable();
+    helper_calls.dedup();
+    module.imports = wanted;
+    let has = |import: Wasi| module.imports.contains(&import);
+    let direct = |import: Wasi| has(import).then(|| module.index_of(import));
     let base = module.function_index(0);
     let mut next = base + functions.len() as u32;
     let mut helpers = Helpers {
-        exit: exit.then(|| module.index_of(Wasi::ProcExit)),
+        exit: direct(Wasi::ProcExit),
+        random: direct(Wasi::RandomGet),
+        args_sizes: direct(Wasi::ArgsSizesGet),
+        args: direct(Wasi::ArgsGet),
+        environ_sizes: direct(Wasi::EnvironSizesGet),
+        environ: direct(Wasi::EnvironGet),
         ..Helpers::default()
     };
-    if write {
-        helpers.write = Some(next);
+    // The helpers follow the program's functions, in the order of their
+    // numbers (`helper_calls`), then `mmap`.
+    for number in &helper_calls {
+        match number {
+            0 => helpers.read = Some(next),
+            1 => helpers.write = Some(next),
+            _ => helpers.clock = Some(next),
+        }
         next += 1;
     }
     if mmap {
         helpers.mmap = Some(next);
     }
-    let total = functions.len() as u32 + u32::from(write) + u32::from(mmap);
+    let total = functions.len() as u32 + helper_calls.len() as u32 + u32::from(mmap);
     let imports = module.sorted_imports().len() as u32;
     arities.sort_unstable();
     let indirect_type = |arity: u32| {
@@ -137,10 +162,13 @@ pub fn program_module(
             body: lowered.body(),
         });
     }
-    if write {
-        module
-            .functions
-            .push(write_helper(module.index_of(Wasi::FdWrite)));
+    for number in &helper_calls {
+        let function = match number {
+            0 => io_helper(module.index_of(Wasi::FdRead)),
+            1 => io_helper(module.index_of(Wasi::FdWrite)),
+            _ => clock_helper(module.index_of(Wasi::ClockTimeGet)),
+        };
+        module.functions.push(function);
     }
     if mmap {
         module.functions.push(mmap_helper());
@@ -167,28 +195,31 @@ pub fn program_module(
     Ok(module)
 }
 
-/// WASI's `errno` for what `write` can meet, and Linux's number for it:
-/// `std.rt` words each error from its own table, in Linux's numbers on
-/// this target until the WASI table lands (ticket #979).
-const ERRNO: [(i64, i64); 10] = [
-    (2, 13),  // ACCES
-    (6, 11),  // AGAIN
-    (8, 9),   // BADF
-    (22, 27), // FBIG
-    (27, 4),  // INTR
-    (28, 22), // INVAL
-    (29, 5),  // IO
-    (51, 28), // NOSPC
-    (63, 1),  // PERM
-    (64, 32), // PIPE
-];
+/// The WASI function that the system call `number` (Linux x86-64's, or
+/// `wasm32`'s own, [`crate::intrinsics::WASM32`]) is, when it is one.
+fn import_of(number: u16) -> Option<Wasi> {
+    use crate::intrinsics::{ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET};
+    Some(match number {
+        0 => Wasi::FdRead,
+        1 => Wasi::FdWrite,
+        228 => Wasi::ClockTimeGet,
+        231 => Wasi::ProcExit,
+        318 => Wasi::RandomGet,
+        ARGS_SIZES_GET => Wasi::ArgsSizesGet,
+        ARGS_GET => Wasi::ArgsGet,
+        ENVIRON_SIZES_GET => Wasi::EnvironSizesGet,
+        ENVIRON_GET => Wasi::EnvironGet,
+        _ => return None,
+    })
+}
 
-/// `write(fd, buf, count) -> i64`: one `fd_write` of one `iovec`. The
-/// bytes written, or the negative number of the error, as Linux's `write`
-/// gives it.
-fn write_helper(fd_write: u32) -> wasm::Function {
+/// `write(fd, buf, count) -> i64` by `fd_write`, or `read` by `fd_read`
+/// (the two have one shape): one call with one `iovec`. The bytes
+/// moved, or the negative WASI `errno`, which `std.rt`'s `wasm32` table
+/// words (ADR 0014).
+fn io_helper(call: u32) -> wasm::Function {
     let mut b = Vec::new();
-    let (fd, buf, count, errno, linux) = (0, 1, 2, 3, 4);
+    let (fd, buf, count, errno) = (0, 1, 2, 3);
     // iovec = { buf, count } at SCRATCH.
     for (local, at) in [(buf, 0), (count, 4)] {
         wasm::i32_const(&mut b, SCRATCH);
@@ -201,7 +232,7 @@ fn write_helper(fd_write: u32) -> wasm::Function {
     wasm::i32_const(&mut b, SCRATCH);
     wasm::i32_const(&mut b, 1);
     wasm::i32_const(&mut b, SCRATCH + 8);
-    wasm::call(&mut b, fd_write);
+    wasm::call(&mut b, call);
     b.push(0xad); // i64.extend_i32_u
     wasm::local_set(&mut b, errno);
     wasm::local_get(&mut b, errno);
@@ -211,24 +242,57 @@ fn write_helper(fd_write: u32) -> wasm::Function {
     wasm::memory_access(&mut b, 0x28, 0); // i32.load
     b.push(0xad);
     b.push(0x05); // else
-    wasm::local_get(&mut b, errno);
-    wasm::local_set(&mut b, linux);
-    for (wasi, number) in ERRNO {
-        wasm::i64_const(&mut b, number);
-        wasm::local_get(&mut b, linux);
-        wasm::local_get(&mut b, errno);
-        wasm::i64_const(&mut b, wasi);
-        b.push(0x51); // i64.eq
-        b.push(0x1b); // select
-        wasm::local_set(&mut b, linux);
-    }
     wasm::i64_const(&mut b, 0);
-    wasm::local_get(&mut b, linux);
+    wasm::local_get(&mut b, errno);
     b.push(0x7d); // i64.sub
     b.push(0x0b); // end
     wasm::Function {
         export: None,
         params: 3,
+        locals: 1,
+        result: true,
+        body: b,
+    }
+}
+
+/// `clock_gettime(clock, tp) -> i64`: `clock_time_get`'s nanoseconds as a
+/// `struct timespec` of seconds and nanoseconds at `tp`. `0`, or the
+/// negative WASI `errno`. WASI's realtime clock is 0 and its monotonic
+/// clock 1, which are Linux's `CLOCK_REALTIME` and `CLOCK_MONOTONIC`.
+fn clock_helper(clock_time_get: u32) -> wasm::Function {
+    let mut b = Vec::new();
+    let (clock, tp, errno, nanos) = (0, 1, 2, 3);
+    wasm::local_get(&mut b, clock);
+    b.push(0xa7); // i32.wrap_i64
+    wasm::i64_const(&mut b, 1); // precision: a nanosecond
+    wasm::i32_const(&mut b, SCRATCH + 8);
+    wasm::call(&mut b, clock_time_get);
+    b.push(0xad); // i64.extend_i32_u
+    wasm::local_set(&mut b, errno);
+    wasm::local_get(&mut b, errno);
+    b.push(0x50); // i64.eqz
+    b.extend([0x04, 0x7e]); // if (result i64)
+    wasm::i32_const(&mut b, SCRATCH + 8);
+    wasm::memory_access(&mut b, 0x29, 0); // i64.load
+    wasm::local_set(&mut b, nanos);
+    for (at, op) in [(0, 0x80), (8, 0x82)] {
+        // tp[at] = nanos / 1e9 (i64.div_u), nanos % 1e9 (i64.rem_u)
+        wasm::local_get(&mut b, tp);
+        b.push(0xa7);
+        wasm::local_get(&mut b, nanos);
+        wasm::i64_const(&mut b, 1_000_000_000);
+        b.push(op);
+        wasm::memory_access(&mut b, 0x37, at); // i64.store
+    }
+    wasm::i64_const(&mut b, 0);
+    b.push(0x05); // else
+    wasm::i64_const(&mut b, 0);
+    wasm::local_get(&mut b, errno);
+    b.push(0x7d); // i64.sub
+    b.push(0x0b); // end
+    wasm::Function {
+        export: None,
+        params: 2,
         locals: 2,
         result: true,
         body: b,
@@ -240,7 +304,8 @@ fn write_helper(fd_write: u32) -> wasm::Function {
 /// memory cannot grow (the engine's limit, or the module's own, set by
 /// `--max-memory`).
 fn mmap_helper() -> wasm::Function {
-    const ENOMEM: i64 = 12;
+    // WASI's `NOMEM`.
+    const ENOMEM: i64 = 48;
     let mut b = Vec::new();
     let (length, grown) = (0, 1);
     // More than 4 GiB less a page cannot be an address.
