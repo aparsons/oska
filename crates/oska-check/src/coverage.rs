@@ -23,13 +23,6 @@ pub struct CoverageTable {
     pub functions: Vec<CoverableFunction>,
 }
 
-impl CoverageTable {
-    /// The entry of the function `name`, as the program keys it.
-    pub fn function(&self, name: &str) -> Option<&CoverableFunction> {
-        self.functions.iter().find(|f| f.name == name)
-    }
-}
-
 /// One function: where it is and which lines can run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverableFunction {

@@ -316,14 +316,6 @@ impl<'p> Joined<'p> {
 
     /// `span` within the file of its module: that module, the span, and
     /// the module's index in package order.
-    /// `offset` of the joined text as an offset into the file of the
-    /// module at `index` in package order.
-    fn local_offset(&self, offset: usize, index: usize) -> usize {
-        self.modules
-            .get(index)
-            .map_or(offset, |(_, start)| offset.saturating_sub(*start))
-    }
-
     fn local(&self, span: Span) -> (&'p ModuleSource, Span, usize) {
         let index = self
             .modules
@@ -340,6 +332,16 @@ impl<'p> Joined<'p> {
             end: span.end.saturating_sub(start).min(module.source.len()),
         };
         (module, local, index)
+    }
+
+    /// The line, counted from 1, of `offset` of the joined text, in the
+    /// file of the module at `index` in package order.
+    fn line_in(&self, index: usize, offset: usize) -> usize {
+        let local = self
+            .modules
+            .get(index)
+            .map_or(offset, |(_, start)| offset.saturating_sub(*start));
+        self.location(index, local).line
     }
 }
 
@@ -609,43 +611,30 @@ impl Locator<'_> {
     /// this package (ADR 0030): for each function, its file and the lines
     /// that can run. A function no test calls is in it, and the lines of
     /// a `std` module are marked. It depends on the program alone, so
-    /// every backend reads the same table.
-    pub fn coverage_table(&self, program: &crate::program::Program) -> CoverageTable {
+    /// every backend reads the same table. `None` for a package with no
+    /// modules, which has no file to name.
+    pub fn coverage_table(&self, program: &crate::program::Program) -> Option<CoverageTable> {
+        let joined = self.joined.as_ref()?;
         let functions = program
             .functions
             .iter()
             .map(|(name, function)| {
-                let (file, std, mut lines) = match &self.joined {
-                    Some(joined) => {
-                        let (module, _, index) = joined.local(function.span);
-                        let line = |offset: usize| {
-                            joined
-                                .location(index, joined.local_offset(offset, index))
-                                .line
-                        };
-                        let lines: Vec<usize> = crate::coverage::starts(function)
-                            .into_iter()
-                            .map(line)
-                            .collect();
-                        (
-                            module.path.clone(),
-                            link::is_std_path(&module.module),
-                            lines,
-                        )
-                    }
-                    None => (String::new(), false, Vec::new()),
-                };
+                let (module, _, index) = joined.local(function.span);
+                let mut lines: Vec<usize> = crate::coverage::starts(function)
+                    .into_iter()
+                    .map(|offset| joined.line_in(index, offset))
+                    .collect();
                 lines.sort_unstable();
                 lines.dedup();
                 CoverableFunction {
                     name: name.clone(),
-                    file,
-                    std,
+                    file: module.path.clone(),
+                    std: link::is_std_path(&module.module),
                     lines,
                 }
             })
             .collect();
-        CoverageTable { functions }
+        Some(CoverageTable { functions })
     }
 }
 
