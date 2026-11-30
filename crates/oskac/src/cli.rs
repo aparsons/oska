@@ -47,6 +47,30 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
+    oskac profile [path] [--format=json] [--filter <substring>]
+                  [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
+                  [--max-output=<bytes>] [--max-memory=<bytes>]
+                                           Run the tests of a source file or
+                                           package on the interpreter, with
+                                           the fake clock, random source and
+                                           hosts of `oskac test`, and report
+                                           the steps each function takes and
+                                           the values it makes, as a table or
+                                           JSON: the same on every run and
+                                           platform. Counts and names only,
+                                           never a value of the program. With
+                                           --filter, only the tests whose
+                                           names contain the substring; with
+                                           --main, profile `main` instead,
+                                           with the real capabilities and
+                                           within the --grant, as `run` does
+    oskac profile --compare <before.json> <after.json> [--format=json]
+                                           List the functions whose steps or
+                                           values made changed most between
+                                           two saved profiles, in numbers and
+                                           percent; refuses profiles of two
+                                           schema versions; never fails on a
+                                           difference
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
@@ -173,6 +197,12 @@ pub(crate) struct Flags {
     pub(crate) rollback: bool,
     /// `--keep-previous`: `oskac self update` keeps the binary it replaces.
     pub(crate) keep_previous: bool,
+    /// `--main`: `oskac profile` profiles `main` with the program's real
+    /// capabilities, not its tests.
+    pub(crate) main: bool,
+    /// `--compare`: `oskac profile <before> <after>` diffs two saved
+    /// profiles.
+    pub(crate) compare: bool,
     /// `--allow-variable-time`: `oskac build --target wasm32` builds a
     /// program that computes on a secret integer, and notes it (ADR 0047).
     pub(crate) allow_variable_time: bool,
@@ -297,6 +327,8 @@ impl CommandLine {
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
+                "--main" => line.flags.main = true,
+                "--compare" => line.flags.compare = true,
                 "--allow-variable-time" => line.flags.allow_variable_time = true,
                 event if event.starts_with("--event=") => {
                     line.event = Some(event["--event=".len()..].to_string());
@@ -396,6 +428,8 @@ mod tests {
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,
+                main: false,
+                compare: false,
                 allow_variable_time: false,
             }
         );

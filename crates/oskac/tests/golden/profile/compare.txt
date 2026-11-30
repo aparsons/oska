@@ -1,0 +1,5 @@
+2 functions changed
+
+  STEPS  CHANGE  PERCENT  BYTES  CHANGE  PERCENT  FUNCTION
+     51     +45  +750.0%      0      +0     0.0%  pkg.lib.count
+      1      -1   -50.0%      0      +0     0.0%  pkg.lib.leaf

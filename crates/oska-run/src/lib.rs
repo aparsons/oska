@@ -59,6 +59,7 @@ mod net;
 mod ops;
 mod panics;
 mod prng;
+pub mod profile;
 mod resolve;
 mod secrets;
 pub mod snapshots;
@@ -227,7 +228,12 @@ fn run_checked(
         outcome.diagnostics.push(refusal);
         return outcome;
     }
-    match run_main(program, host, args, limits) {
+    outcome_of(run_main(program, host, args, limits, None), host)
+}
+
+/// How a run that ended with `result` ended.
+fn outcome_of(result: Result<(), Stop>, host: &mut dyn Host) -> RunOutcome {
+    match result {
         Ok(()) => RunOutcome::new(0, host),
         Err(Stop::Failed) => RunOutcome::new(1, host),
         Err(Stop::Panicked(panic)) => {
@@ -236,6 +242,17 @@ fn run_checked(
             outcome
         }
     }
+}
+
+/// [`run_main`] counting its steps and values into `data`.
+fn run_main_profiled(
+    program: &Program,
+    host: &mut dyn Host,
+    args: &[String],
+    limits: Limits,
+    data: &mut Option<profile::Data>,
+) -> Result<(), Stop> {
+    run_main(program, host, args, limits, Some(data))
 }
 
 /// The `std` modules the runtime implements.
@@ -338,6 +355,7 @@ fn run_main(
     host: &mut dyn Host,
     args: &[String],
     limits: Limits,
+    profile: Option<&mut Option<profile::Data>>,
 ) -> Result<(), Stop> {
     let Some(main) = program.functions.get("main") else {
         return Ok(());
@@ -358,8 +376,31 @@ fn run_main(
         .collect();
     // Under `--max-memory`, this thread's values are counted until the
     // run ends (`memory.rs`).
-    let _metering = limits.max_memory.map(memory::Metering::start);
+    // Profiling counts them too, under the limit if there is one.
+    let _metering = limits
+        .max_memory
+        .filter(|_| profile.is_none())
+        .map(memory::Metering::start);
+    let _profiling = profile
+        .as_ref()
+        .map(|_| memory::Profiling::start(limits.max_memory));
     let mut interpreter = Interpreter::new(program, host).with_limits(limits);
+    if profile.is_some() {
+        interpreter = interpreter.with_profile();
+    }
+    let result = run_main_in(&mut interpreter, main, values);
+    if let Some(out) = profile {
+        *out = interpreter.take_profile();
+    }
+    result
+}
+
+/// `main`'s run in `interpreter`: see [`run_main`].
+fn run_main_in(
+    interpreter: &mut Interpreter,
+    main: &oska_check::program::Function,
+    values: Vec<Value>,
+) -> Result<(), Stop> {
     // Nothing in the program calls `main`: its body stands for the call.
     let value = interpreter
         .call(main, values, main.body.span)
