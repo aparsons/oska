@@ -15,10 +15,10 @@ use crate::program::IntType;
 pub enum Ty {
     /// A named type with its arguments: a primitive (`Int`, `String`), a
     /// prelude or user struct or enum, or a built-in capability. Its
-    /// [`Trust`] matters only for the types that carry a trust flag (see
-    /// [`Ty::carries_trust_flag`]); every other type is always
-    /// [`Trust::Trusted`].
-    Named(Name, Vec<Ty>, Trust),
+    /// [`Label`] (trust and classification) matters only for the types
+    /// that carry the flags (see [`Ty::carries_trust_flag`]); every other
+    /// type is always trusted and [`Class::Public`].
+    Named(Name, Vec<Ty>, Label),
     /// `()`.
     Unit,
     /// `fn(T) -> U`, or `cap fn(T) -> U` when `cap` is [`Cap::Bearing`].
@@ -120,6 +120,78 @@ pub enum Trust {
     Var(u32),
 }
 
+/// The classification flag on text and bytes (ADR 0029): the four fixed
+/// names in order, `Public < Internal < Confidential < Restricted`. A
+/// value flows into a slot of the same or a higher classification, never a
+/// lower one (see `infer.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Class {
+    #[default]
+    Public,
+    Internal,
+    Confidential,
+    Restricted,
+    /// A **classification variable**, solved within one body (see
+    /// `infer.rs`). It stands for the join of the classification of
+    /// everything that flows into it. Inference variables and
+    /// classification-following prelude operations introduce them.
+    Var(u32),
+}
+
+/// The levels of [`Class`] in order, with their names as written.
+pub const CLASSES: [(&str, Class); 4] = [
+    ("Public", Class::Public),
+    ("Internal", Class::Internal),
+    ("Confidential", Class::Confidential),
+    ("Restricted", Class::Restricted),
+];
+
+impl Class {
+    /// The level named `name`, such as `Internal`.
+    pub fn named(name: &str) -> Option<Class> {
+        CLASSES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+    }
+
+    /// The position in the order, 0 for `Public`; `None` for a variable.
+    pub fn level(self) -> Option<usize> {
+        CLASSES.iter().position(|(_, c)| *c == self)
+    }
+
+    /// The level at `level` in the order, saturating at `Restricted`.
+    pub fn at(level: usize) -> Class {
+        CLASSES[level.min(CLASSES.len() - 1)].1
+    }
+
+    /// The name as written; a variable reads as `Public`, as an unreached
+    /// flag does.
+    pub fn name(self) -> &'static str {
+        CLASSES[self.level().unwrap_or(0)].0
+    }
+
+    /// The higher of two fixed levels.
+    pub fn join(self, other: Class) -> Class {
+        Class::at(self.level().unwrap_or(0).max(other.level().unwrap_or(0)))
+    }
+}
+
+/// The flags of a text or bytes type: its trust (ADR 0006) and its
+/// classification (ADR 0029). Two independent flags that travel together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Label {
+    pub trust: Trust,
+    pub class: Class,
+}
+
+impl Label {
+    /// A label of trust `trust` and classification `Public`.
+    pub fn of_trust(trust: Trust) -> Label {
+        Label {
+            trust,
+            class: Class::Public,
+        }
+    }
+}
+
 /// The capability flag on a function type: a plain `fn` may flow into a
 /// `cap fn` slot; a `cap fn` never flows into a plain `fn` one (see
 /// `infer.rs`). Inference treats it like [`Trust`], so a plain `fn` and a
@@ -159,7 +231,24 @@ pub const FLOAT: &str = "Float";
 pub const STRING: &str = "String";
 /// The syntax for untrusted text, as in `Untrusted<String>`.
 pub const UNTRUSTED: &str = "Untrusted";
-/// The types that carry a trust flag: text, and bytes (#223).
+/// The syntax for classified text, as in `Classified<String, Confidential>`.
+pub const CLASSIFIED: &str = "Classified";
+/// The classification written as the second argument of `Classified`, such
+/// as `Confidential`: a single name of one of the four levels.
+pub fn class_written(level: &oska_syntax::ast::Type) -> Option<Class> {
+    match &level.kind {
+        oska_syntax::ast::TypeKind::Path { segments, args } if args.is_empty() => {
+            match segments.as_slice() {
+                [name] => Class::named(&name.name),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The types that carry a trust flag: text, and bytes (#223). They carry
+/// the classification flag too (ADR 0029).
 const TRUST_FLAGGED: &[&str] = &[STRING, crate::builtins::BYTES];
 
 /// Whether the type named `name` carries a trust flag.
@@ -194,12 +283,12 @@ pub const SELF: &str = "Self";
 impl Ty {
     /// A named type without arguments, such as `Int`.
     pub fn named(name: &str) -> Ty {
-        Ty::Named(name.into(), Vec::new(), Trust::Trusted)
+        Ty::Named(name.into(), Vec::new(), Label::default())
     }
 
     /// A named type with arguments, such as `Result<T, E>`. Trusted.
     pub fn generic(name: &str, args: Vec<Ty>) -> Ty {
-        Ty::Named(name.into(), args, Trust::Trusted)
+        Ty::Named(name.into(), args, Label::default())
     }
 
     pub fn int() -> Ty {
@@ -237,24 +326,64 @@ impl Ty {
     /// This text type with trust `trust`; any other type unchanged.
     pub fn with_trust(self, trust: Trust) -> Ty {
         match self {
-            Ty::Named(name, args, _) if carries_trust_flag(&name) => Ty::Named(name, args, trust),
+            Ty::Named(name, args, label) if carries_trust_flag(&name) => {
+                Ty::Named(name, args, Label { trust, ..label })
+            }
             other => other,
         }
     }
 
-    /// This type with the trust flag of every text type in it, at any
-    /// depth, replaced by `map` of it. The one walk over trust flags:
-    /// type arguments are mapped before the type that holds them.
-    pub fn map_trust(&self, map: &mut impl FnMut(Trust) -> Trust) -> Ty {
+    /// This text type with classification `class`; any other type
+    /// unchanged.
+    pub fn with_class(self, class: Class) -> Ty {
         match self {
-            Ty::Named(name, args, trust) => {
-                let args = args.iter().map(|a| a.map_trust(map)).collect();
-                let trust = if carries_trust_flag(name) {
-                    map(*trust)
+            Ty::Named(name, args, label) if carries_trust_flag(&name) => {
+                Ty::Named(name, args, Label { class, ..label })
+            }
+            other => other,
+        }
+    }
+
+    /// The label of this type when it carries the flags.
+    pub fn label(&self) -> Option<Label> {
+        match self {
+            Ty::Named(name, _, label) if carries_trust_flag(name) => Some(*label),
+            _ => None,
+        }
+    }
+
+    /// This type with the trust flag of every text type in it, at any
+    /// depth, replaced by `map` of it.
+    pub fn map_trust(&self, map: &mut impl FnMut(Trust) -> Trust) -> Ty {
+        self.map_label(&mut |label| Label {
+            trust: map(label.trust),
+            ..label
+        })
+    }
+
+    /// This type with the classification flag of every text type in it, at
+    /// any depth, replaced by `map` of it.
+    pub fn map_class(&self, map: &mut impl FnMut(Class) -> Class) -> Ty {
+        self.map_label(&mut |label| Label {
+            class: map(label.class),
+            ..label
+        })
+    }
+
+    /// This type with the label of every text type in it, at any depth,
+    /// replaced by `map` of it. The one walk over trust and
+    /// classification flags: type arguments are mapped before the type
+    /// that holds them.
+    pub fn map_label(&self, map: &mut impl FnMut(Label) -> Label) -> Ty {
+        match self {
+            Ty::Named(name, args, label) => {
+                let args = args.iter().map(|a| a.map_label(map)).collect();
+                let label = if carries_trust_flag(name) {
+                    map(*label)
                 } else {
-                    *trust
+                    *label
                 };
-                Ty::Named(name.clone(), args, trust)
+                Ty::Named(name.clone(), args, label)
             }
             Ty::Fn {
                 cap,
@@ -264,8 +393,8 @@ impl Ty {
             } => Ty::Fn {
                 cap: *cap,
                 scoped: *scoped,
-                params: params.iter().map(|p| p.map_trust(map)).collect(),
-                ret: Box::new(ret.map_trust(map)),
+                params: params.iter().map(|p| p.map_label(map)).collect(),
+                ret: Box::new(ret.map_label(map)),
             },
             other => other.clone(),
         }
@@ -276,10 +405,10 @@ impl Ty {
     /// flags.
     pub fn map_cap(&self, map: &mut impl FnMut(Cap) -> Cap) -> Ty {
         match self {
-            Ty::Named(name, args, trust) => Ty::Named(
+            Ty::Named(name, args, label) => Ty::Named(
                 name.clone(),
                 args.iter().map(|a| a.map_cap(map)).collect(),
-                *trust,
+                *label,
             ),
             Ty::Fn {
                 cap,
@@ -297,11 +426,18 @@ impl Ty {
     }
 
     /// This type with every trusted text flag in it, at any depth,
-    /// replaced by `trust`.
-    pub fn trusted_as(&self, trust: Trust) -> Ty {
-        self.map_trust(&mut |t| match t {
-            Trust::Trusted => trust,
-            other => other,
+    /// replaced by `label`'s trust, and every `Public` one by its
+    /// classification: the text follows what flows into `label`.
+    pub fn follows(&self, label: Label) -> Ty {
+        self.map_label(&mut |l| Label {
+            trust: match l.trust {
+                Trust::Trusted => label.trust,
+                other => other,
+            },
+            class: match l.class {
+                Class::Public => label.class,
+                other => other,
+            },
         })
     }
 
@@ -315,8 +451,8 @@ impl Ty {
 
     fn collect_untrusted<'a>(&'a self, names: &mut Vec<&'a str>) {
         match self {
-            Ty::Named(name, args, trust) => {
-                if self.carries_trust_flag() && *trust == Trust::Untrusted {
+            Ty::Named(name, args, label) => {
+                if self.carries_trust_flag() && label.trust == Trust::Untrusted {
                     names.push(name);
                 }
                 args.iter().for_each(|a| a.collect_untrusted(names));
@@ -329,16 +465,39 @@ impl Ty {
         }
     }
 
-    /// Holds a text type that is fixed trusted, at any depth.
-    pub fn has_trusted_text(&self) -> bool {
+    /// The classifications of the text types in this type, at any depth.
+    pub fn classes(&self) -> Vec<Class> {
+        let mut classes = Vec::new();
+        self.collect_classes(&mut classes);
+        classes
+    }
+
+    fn collect_classes(&self, classes: &mut Vec<Class>) {
         match self {
-            Ty::Named(_, args, trust) => {
-                (self.carries_trust_flag() && *trust == Trust::Trusted)
-                    || args.iter().any(Ty::has_trusted_text)
+            Ty::Named(_, args, label) => {
+                if self.carries_trust_flag() {
+                    classes.push(label.class);
+                }
+                args.iter().for_each(|a| a.collect_classes(classes));
             }
             Ty::Fn { params, ret, .. } => {
-                params.iter().any(Ty::has_trusted_text) || ret.has_trusted_text()
+                params.iter().for_each(|p| p.collect_classes(classes));
+                ret.collect_classes(classes);
             }
+            Ty::Unit | Ty::Param(_) | Ty::Var(_) | Ty::Never | Ty::Error => {}
+        }
+    }
+
+    /// Holds a text type with a flag that is fixed low (trusted, or
+    /// `Public`), at any depth: one [`Ty::follows`] would change.
+    pub fn has_low_text(&self) -> bool {
+        match self {
+            Ty::Named(_, args, label) => {
+                (self.carries_trust_flag()
+                    && (label.trust == Trust::Trusted || label.class == Class::Public))
+                    || args.iter().any(Ty::has_low_text)
+            }
+            Ty::Fn { params, ret, .. } => params.iter().any(Ty::has_low_text) || ret.has_low_text(),
             Ty::Unit | Ty::Param(_) | Ty::Var(_) | Ty::Never | Ty::Error => false,
         }
     }
@@ -441,10 +600,10 @@ impl Ty {
                 .iter()
                 .find(|(n, _)| n == name)
                 .map_or_else(|| self.clone(), |(_, ty)| ty.clone()),
-            Ty::Named(name, args, trust) => Ty::Named(
+            Ty::Named(name, args, label) => Ty::Named(
                 name.clone(),
                 args.iter().map(|a| a.substitute(subst)).collect(),
-                *trust,
+                *label,
             ),
             Ty::Fn {
                 cap,
@@ -477,12 +636,20 @@ pub fn args_text(args: &[Ty]) -> String {
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Ty::Named(name, args, trust) => {
-                if *trust == Trust::Untrusted {
+            Ty::Named(name, args, label) => {
+                let untrusted = label.trust == Trust::Untrusted;
+                let level = label.class.level().filter(|l| *l > 0);
+                if untrusted {
                     write!(f, "{UNTRUSTED}<")?;
                 }
+                if level.is_some() {
+                    write!(f, "{CLASSIFIED}<")?;
+                }
                 write!(f, "{name}{}", args_text(args))?;
-                if *trust == Trust::Untrusted {
+                if level.is_some() {
+                    write!(f, ", {}>", label.class.name())?;
+                }
+                if untrusted {
                     write!(f, ">")?;
                 }
                 Ok(())
@@ -530,7 +697,7 @@ mod tests {
         let copies = [
             ty.clone(),
             ty.substitute(&[]),
-            ty.trusted_as(Trust::Untrusted),
+            ty.follows(Label::of_trust(Trust::Untrusted)),
             ty.map_cap(&mut |cap| cap),
         ];
         for copy in &copies {

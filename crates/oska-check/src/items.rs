@@ -13,7 +13,8 @@ use oska_syntax::Span;
 
 use crate::authority::capability_bearing;
 use crate::collect::{DeclKind, Decls};
-use crate::ty::{self, Cap, Trust, Ty};
+use crate::infer::Holders;
+use crate::ty::{self, Cap, Class, Trust, Ty};
 
 /// A function or method signature. Generic parameters appear in the
 /// types as [`Ty::Param`]; instantiate them before use.
@@ -425,12 +426,31 @@ impl TraitInfo {
 /// already known to hold it.
 fn holds(ty: &Ty, holders: &HashSet<String>) -> bool {
     match ty {
-        Ty::Named(name, args, trust) => {
-            (ty.carries_trust_flag() && *trust == Trust::Untrusted)
+        Ty::Named(name, args, label) => {
+            (ty.carries_trust_flag() && label.trust == Trust::Untrusted)
                 || holders.contains(name.as_str())
                 || args.iter().any(|a| holds(a, holders))
         }
         _ => false,
+    }
+}
+
+/// The highest classification a value of type `ty` holds, given the types
+/// already known to hold classified text.
+fn held_class(ty: &Ty, holders: &HashMap<String, Class>) -> Class {
+    match ty {
+        Ty::Named(name, args, label) => {
+            let own = if ty.carries_trust_flag() {
+                label.class
+            } else {
+                Class::Public
+            };
+            args.iter()
+                .map(|a| held_class(a, holders))
+                .chain(holders.get(name.as_str()).copied())
+                .fold(own, Class::join)
+        }
+        _ => Class::Public,
     }
 }
 
@@ -475,9 +495,25 @@ pub struct Items {
     /// command-line text cannot become trusted text by `to_string` or
     /// interpolation (ADR 0006).
     pub untrusted_holders: HashSet<String>,
+    /// The structs and enums that **hold classified text**, with the
+    /// highest classification any field holds, at any depth. Their values
+    /// turn into text of at least that classification (see
+    /// [`crate::infer::Infer::join_into`]), so a struct holding a
+    /// `Confidential` field cannot launder it by `to_string` or
+    /// interpolation (ADR 0029).
+    pub class_holders: HashMap<String, Class>,
 }
 
 impl Items {
+    /// The types that hold untrusted or classified text, for
+    /// [`crate::infer::Infer::join_into`].
+    pub fn holders(&self) -> Holders<'_> {
+        Holders {
+            untrusted: &self.untrusted_holders,
+            class: &self.class_holders,
+        }
+    }
+
     /// Collect the prelude's items and then `module`'s. The first of two
     /// declarations with one name wins; `Decls` reports the duplicate.
     pub fn collect(module: &Module, decls: &Decls) -> Items {
@@ -486,6 +522,7 @@ impl Items {
         items.add(&module.items, decls, false);
         items.trait_methods();
         items.untrusted_holders();
+        items.class_holders();
         items
     }
 
@@ -682,6 +719,42 @@ impl Items {
                 return;
             }
             self.untrusted_holders.extend(found);
+        }
+    }
+
+    /// Find [`Items::class_holders`]: grow the map until no struct or enum
+    /// holds a higher classification than it records.
+    fn class_holders(&mut self) {
+        loop {
+            let holders = &self.class_holders;
+            let held = |f: &FieldsInfo| {
+                f.fields
+                    .iter()
+                    .map(|(_, t)| held_class(t, holders))
+                    .fold(Class::Public, Class::join)
+            };
+            let found: Vec<(String, Class)> = self
+                .structs
+                .iter()
+                .map(|(name, info)| (name, held(&info.fields)))
+                .chain(self.enums.iter().map(|(name, info)| {
+                    let class = info
+                        .variants
+                        .iter()
+                        .map(|(_, f)| held(f))
+                        .fold(Class::Public, Class::join);
+                    (name, class)
+                }))
+                .filter(|(name, class)| {
+                    *class != Class::Public
+                        && holders.get(name.as_str()).copied().unwrap_or(Class::Public) != *class
+                })
+                .map(|(name, class)| (name.clone(), class))
+                .collect();
+            if found.is_empty() {
+                return;
+            }
+            self.class_holders.extend(found);
         }
     }
 
@@ -1000,6 +1073,18 @@ impl<'d, 'a> Lower<'d, 'a> {
                         [arg] => match self.ty(arg) {
                             flagged if flagged.carries_trust_flag() => {
                                 flagged.with_trust(Trust::Untrusted)
+                            }
+                            _ => Ty::Error,
+                        },
+                        _ => Ty::Error,
+                    };
+                }
+                if segments.len() == 1 && name == ty::CLASSIFIED {
+                    // Classification is a flag on text, like trust (ADR 0029).
+                    return match args.as_slice() {
+                        [arg, level] => match (self.ty(arg), ty::class_written(level)) {
+                            (flagged, Some(class)) if flagged.carries_trust_flag() => {
+                                flagged.with_class(class)
                             }
                             _ => Ty::Error,
                         },

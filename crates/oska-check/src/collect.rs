@@ -141,6 +141,17 @@ impl<'a> Decls<'a> {
                 in_prelude: true,
             },
         );
+        // `Classified<String, Confidential>` likewise is the classification
+        // flag on text (ADR 0029); its second argument is a level, not a type.
+        decls.names.insert(
+            ty::CLASSIFIED.to_string(),
+            Decl {
+                kind: DeclKind::Primitive,
+                generics: vec!["T", "L"],
+                field_types: Vec::new(),
+                in_prelude: true,
+            },
+        );
         let prelude_items = decls.prelude_items().collect::<Vec<_>>();
         for item in prelude_items {
             if let Some((name, _, decl)) = declaration(item, true) {

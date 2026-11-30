@@ -20,6 +20,8 @@ Type and trait names in signatures and declarations are resolved, declarations a
 
 Text carries a trust flag (ADR 0006). `Untrusted<String>` is untrusted text; plain `String` is trusted. Text from outside the program is untrusted: `DirRead.read_to_string`, `FileRead.read_to_string`, `Stdin.read_line`, `Env.get`, and `Args.get` return it. Trusted text may be used wherever untrusted text is accepted, so a data position such as `Stdout.println` or `Path.from` takes both; untrusted text is never accepted where trusted `String` is required (`E0300`). A validator vouches for text it has checked with `.assume_trusted()`, which returns trusted `String`; each call is a trust assertion, listed in the report's `audit` array. `Bytes` carries the same flag: `DirRead.read_bytes`, `FileRead.read_bytes` and `Connection.receive_bytes` return `Untrusted<Bytes>`, the byte writes (`write_bytes`, `send_bytes`) take it, untrusted bytes are never accepted where trusted `Bytes` is required (`E0300`), and `.assume_trusted()` on them returns trusted `Bytes` and is listed in `audit` too. Every `Bytes` operation follows trust: bytes or text it gives are untrusted when its receiver or a `Bytes` or `String` argument is, so `to_text()` of untrusted bytes is `Option<Untrusted<String>>` and `to_bytes()` of untrusted text is `Untrusted<Bytes>`; a mutating method that adds untrusted bytes makes its receiver untrusted; the integers and `Bool`s it gives are trusted. `Untrusted<...>` marks text and bytes only (`E0320`).
 
+Text and bytes carry a second flag, a classification (ADR 0029): `Public < Internal < Confidential < Restricted`, written `Classified<String, Confidential>` or `Classified<Bytes, Internal>`. Plain `String` is `Public`. The flag is independent of trust, so `Untrusted<Classified<String, Confidential>>` is both. A value flows into a slot of the same or a higher classification, never a lower one (`E0321`). Every prelude text or byte operation gives its result the highest classification of its inputs, a list, map, struct, option or generic keeps the flag of what it holds, and interpolation joins the holes. The `Int` and `Bool` results of inspecting classified text (`len`, `contains`, `parse_int`) are unclassified, so an implicit flow such as `if name.contains("x") { ... }` is not tracked, and neither are timing or termination channels. Classification is erased after checking, so both backends behave the same. Sink ceilings and `Declassify` follow in later tickets of spec #770. `Classified<...>` marks text and bytes only (`E0322`).
+
 `Env.secret` returns a `Secret<String>`, which code cannot construct itself, nor make with `Secret.new` (`E0271`). A secret cannot be interpolated, nor can a value that holds one (`E0350`). It is not `Eq`, so `==` and `!=` on one are errors (`E0351`); compare it with `.constant_time_eq(text)`, which takes trusted or untrusted text, or with another secret through `.constant_time_eq_secret(other)`, which exposes neither. It is not `Display`, so it cannot be printed (`E0352`). `.to_bytes()` gives its UTF-8 encoding as a `Secret<Bytes>`, such as an HMAC key, and is not an exposure. The only way to read its value is `.expose()`, which returns trusted text; each call is a secret exposure, listed in the report's `audit` array.
 
 Secret integers (`Secret<U8>`, `Secret<U32>`, `Secret<U64>`), `Secret<Bool>` and `Secret<Bytes>` are made with `Secret.new(value)`, which is not an audit site: adding secrecy never weakens a guarantee. `Secret.new` makes these five types only (`E0223` for any other, `E0357` for a `Float`: `Secret<Float>` is refused everywhere, because float arithmetic is not constant-time on common hardware). `expose()` is the only way out of any secret, and every call is listed in `audit`. On secret integers `+`, `-` and `*` wrap, and `& | ^ ~ << >>`, `rotl` and `rotr` work as on the public type; a public operand of the same type, a literal included, joins to a secret result. A shift or rotation amount must be public (`E0355`). Secret integers widen with `to_u32` and `to_u64` and narrow with `wrapping_to_u8` and `wrapping_to_u32`; there is no checked narrowing, which would panic on a secret. `ct_eq` compares two secret integers into a `Secret<Bool>`, which combines with `and`, `or`, `xor` and `not`, and `c.ct_select(a, b)` picks `a` when `c` holds and `b` otherwise, between two secret integers, `Secret<Bool>`s or `Secret<Bytes>`; it evaluates both (`E0223` for any other type). `Secret<Bytes>` has a public `len`, and `at`, `slice` and the 32- and 64-bit endian reads at public offsets, with secret results; `push`, `append` and the endian pushes take secrets; it compares with `constant_time_eq(bytes)`, which takes trusted or untrusted bytes, and `constant_time_eq_secret(other)`. Like `Bytes`'s, its operations follow trust: a secret of untrusted bytes gives untrusted results. No value of a secret can decide a branch (`E0353`), a memory address (`E0354`), a variable-time instruction or a panic (`E0355`), or an ordering (`E0356`), so no operation on a secret takes a path, reads memory, or panics depending on its value. The rules follow the types, so they hold through a generic function's result, a closure, a struct field, and a `List` element.
@@ -847,6 +849,8 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0311` | A sink literal whose tag no `std.*` module provides, such as `sqll"..."`. Spans the tag. | Replace the tag with the single closest known tag, when one is close enough. | maybe |
 | `E0312` | A name that the module does not export, in a `use` brace group (`use std.sql.{Query}`) or a qualified path (`sql.Query`). Spans the name. | Replace the name with the single closest export, when one is close enough. | maybe |
 | `E0320` | `Untrusted<T>` where `T` is neither text nor `Bytes`, such as `Untrusted<Int>`, `Untrusted<List<String>>`, `Untrusted<List<U8>>`, or `Untrusted<T>` for a generic `T`. Trust is a flag on text and bytes only; every other type is trusted. Text inside a container is written inside it, as in `List<Untrusted<String>>`. Checked in signatures, declarations, and type annotations in bodies. Spans the `Untrusted<...>` type. | None. | — |
+| `E0321` | Classified text flowing into a lower classification, such as a `Classified<String, Confidential>` passed where `String` (`Public`) is required, or a `Classified<String, Restricted>` where `Classified<String, Internal>` is. Reported instead of `E0220` when classification is the only difference. Like `E0300`, the rule is part of type compatibility, so it holds on every route: through a slice or any other prelude text or byte operation, a list, a map, a struct field, a generic's result and string interpolation, all of which give the highest classification of their inputs. The message names the value and both classifications. A classification flows up, never down. Spans the expression. | None. | — |
+| `E0322` | `Classified<T, L>` where `T` is neither text nor `Bytes`, or `L` is not `Public`, `Internal`, `Confidential` or `Restricted`, or an argument is missing. Classification is a flag on text and bytes only; text inside a container is written inside it, as in `List<Classified<String, Internal>>`. Spans the `Classified<...>` type. | None. | — |
 | `E0340` | A module's export written unqualified, such as `Db` after a plain `use std.sql`, which imports only the module. Spans the name. | Qualify it with the module's name: `sql.Db`. | maybe |
 | `E0341` | Text where a sink literal type is required, such as a `String`, an `Untrusted<String>`, a string literal, or an interpolated string passed to `Db.query` as query text. Only a `sql"..."` literal makes an `SqlLiteral`, so SQL can't be built from text. Reported instead of `E0220`. Spans the expression. | None. | — |
 | `E0350` | A `Secret` interpolated into a string, such as `"Bearer {key}"`, or a value that holds one anywhere inside, such as a `List<Secret<String>>`, an `Option<Secret<String>>`, or a struct with a `Secret` field. Spans the hole, braces included. | None. | — |
@@ -2398,6 +2402,34 @@ fn count(n: Untrusted<Int>) {}
 ```
 
 ```oska fixed=E0320
+fn count(n: Int) {}
+```
+
+#### `E0321`
+
+```oska error=E0321
+fn log_line(line: String) {}
+
+fn show(email: Classified<String, Confidential>) {
+    log_line(email)
+}
+```
+
+```oska fixed=E0321
+fn log_line(line: Classified<String, Confidential>) {}
+
+fn show(email: Classified<String, Confidential>) {
+    log_line(email)
+}
+```
+
+#### `E0322`
+
+```oska error=E0322
+fn count(n: Classified<Int, Internal>) {}
+```
+
+```oska fixed=E0322
 fn count(n: Int) {}
 ```
 
