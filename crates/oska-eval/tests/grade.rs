@@ -5,6 +5,10 @@
 //! compared with `tests/golden/grade_<case>.json`. Refresh the golden files
 //! with `UPDATE_GOLDEN=1 cargo test -p oska-eval --test grade` and review
 //! the diff.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
