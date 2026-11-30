@@ -58,6 +58,7 @@ pub const MODULES: &[&str] = &[
     "std.store",
     "std.regex",
     "std.time",
+    "std.block",
 ];
 
 /// What kind of item an entry is.

@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.block`: a small block codec, an LZ4-style compressor and
+// decompressor (spec #1072). A module sees it only after `use std.block`.
+// `block.compress(data)` turns bytes into one block, and
+// `block.decompress(block, bound)` turns a block back into the bytes,
+// refusing a block that would give more than `bound` bytes.
+//
+// The format is the LZ4 block format: a run of sequences, each a token, an
+// optional extension of the literal length, the literals, a 2-byte
+// little-endian offset, and an optional extension of the match length. The
+// last sequence has literals only. Empty input compresses to the one byte
+// `00`. The compressor follows LZ4's end rules (the last 5 bytes are
+// literals, and the last match starts at least 12 bytes before the end),
+// and the decompressor accepts any well-formed block.
+//
+// `decompress` is the part that reads untrusted data. It never reads out
+// of bounds and never panics: every read checks the input first, a
+// back-reference checks the output so far, and every append checks `bound`
+// before it copies, so a block that claims a huge run (a decompression
+// bomb) is refused as `TooLarge` before any memory is spent on it. A caller
+// that stores the size of the original in an authenticated field passes it
+// as `bound`.
+//
+// Every function here is a pure function, and the module has no audit
+// site: no `expose()` and no `.assume_trusted()`. It is not for secrets:
+// compressing data that an attacker can influence next to data that they
+// cannot leaks the secret through the compressed size, so a caller never
+// mixes the two in one block.
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference. Each loop
+// iteration is a step on both backends, so the limits are the program's
+// own `--max-steps`.
+
+// The most input the compressor takes, and so the most a block can give
+// back: 64 MiB.
+const MOST: Int = 67108864
+
+// The slots of the compressor's table of recent positions, a prime.
+const SLOTS: Int = 4093
+
+// The shortest match, and the bytes at the end that stay literals.
+const MIN_MATCH: Int = 4
+const END_LITERALS: Int = 5
+const LAST_MATCH_START: Int = 12
+
+// Why `decompress` refused a block.
+pub enum Error {
+    // The block ends in the middle of a sequence, or is empty.
+    Truncated,
+    // A match points before the start of the output, or has offset 0.
+    BadOffset,
+    // The output would pass the bound.
+    TooLarge,
+}
+
+impl Error {
+    // A stable code for this refusal: `truncated`, `bad_offset` or
+    // `too_large`.
+    pub fn code(self) -> String {
+        match self {
+            Error.Truncated => "truncated"
+            Error.BadOffset => "bad_offset"
+            Error.TooLarge => "too_large"
+        }
+    }
+}
+
+impl Display for Error {
+    fn to_string(self) -> String {
+        match self {
+            Error.Truncated => "the block ends inside a sequence"
+            Error.BadOffset => "a match points outside the output"
+            Error.TooLarge => "the block would decompress past the bound"
+        }
+    }
+}
+
+// Compress `data` into one block. `None` for input longer than 64 MiB.
+// The result is never empty, and for input that does not repeat it is a
+// little longer than the input.
+pub fn compress(data: Untrusted<Bytes>) -> Option<Bytes> {
+    let n = data.len()
+    if n > MOST {
+        return None
+    }
+    var out = Bytes.new()
+    var table: List<Int> = []
+    for s in 0..SLOTS {
+        table.push(-1)
+    }
+    var anchor = 0
+    var i = 0
+    while i + LAST_MATCH_START <= n {
+        let h = data.read_u32_le(i).to_int() % SLOTS
+        let candidate = table.at(h)
+        table.set(h, i)
+        let near = candidate >= 0 && i - candidate <= 65535
+        if near && data.read_u32_le(candidate) == data.read_u32_le(i) {
+            var length = MIN_MATCH
+            let limit = n - END_LITERALS
+            while i + length < limit && data.at(candidate + length) == data.at(i + length) {
+                length = length + 1
+            }
+            let literals = i - anchor
+            let extra = length - MIN_MATCH
+            out.push((nibble(literals) * 16 + nibble(extra)).to_u8())
+            if literals >= 15 {
+                out.append(extension(literals - 15))
+            }
+            for k in anchor..i {
+                out.push(data.at(k))
+            }
+            out.push_u16_le((i - candidate).to_u16())
+            if extra >= 15 {
+                out.append(extension(extra - 15))
+            }
+            i = i + length
+            anchor = i
+        } else {
+            i = i + 1
+        }
+    }
+    let rest = n - anchor
+    out.push((nibble(rest) * 16).to_u8())
+    if rest >= 15 {
+        out.append(extension(rest - 15))
+    }
+    for k in anchor..n {
+        out.push(data.at(k))
+    }
+    Some(out)
+}
+
+// Decompress `block`, giving at most `bound` bytes (a negative `bound` is
+// 0). A refusal is an `Error`, and nothing is read or written out of
+// bounds: see the top of this file. The result is untrusted, as the block
+// is.
+pub fn decompress(block: Untrusted<Bytes>, bound: Int) -> Result<Untrusted<Bytes>, Error> {
+    var room = bound
+    if room < 0 {
+        room = 0
+    }
+    let n = block.len()
+    var out = Bytes.new()
+    var i = 0
+    var done = false
+    while !done {
+        if i >= n {
+            return Err(Error.Truncated)
+        }
+        let token = block.at(i).to_int()
+        i = i + 1
+        // The literal run.
+        var literals = token / 16
+        if literals == 15 {
+            var more = true
+            while more {
+                if i >= n {
+                    return Err(Error.Truncated)
+                }
+                let b = block.at(i).to_int()
+                i = i + 1
+                literals = literals + b
+                more = b == 255
+            }
+        }
+        if literals > n - i {
+            return Err(Error.Truncated)
+        }
+        if literals > room - out.len() {
+            return Err(Error.TooLarge)
+        }
+        for k in 0..literals {
+            out.push(block.at(i + k))
+        }
+        i = i + literals
+        if i == n {
+            done = true
+        } else {
+            if n - i < 2 {
+                return Err(Error.Truncated)
+            }
+            let offset = block.at(i).to_int() + block.at(i + 1).to_int() * 256
+            i = i + 2
+            var length = token % 16
+            if length == 15 {
+                var more = true
+                while more {
+                    if i >= n {
+                        return Err(Error.Truncated)
+                    }
+                    let b = block.at(i).to_int()
+                    i = i + 1
+                    length = length + b
+                    more = b == 255
+                }
+            }
+            length = length + MIN_MATCH
+            if offset == 0 || offset > out.len() {
+                return Err(Error.BadOffset)
+            }
+            if length > room - out.len() {
+                return Err(Error.TooLarge)
+            }
+            let from = out.len() - offset
+            for k in 0..length {
+                out.push(out.at(from + k))
+            }
+        }
+    }
+    Ok(out)
+}
+
+// The bytes that carry `rest` once a token's nibble holds 15: 255s, then a
+// last byte below 255.
+fn extension(rest: Int) -> Bytes {
+    var bytes = Bytes.new()
+    var left = rest
+    while left >= 255 {
+        bytes.push(255)
+        left = left - 255
+    }
+    bytes.push(left.to_u8())
+    bytes
+}
+
+// The nibble for a length: the length itself, or 15 when it needs an
+// extension.
+fn nibble(length: Int) -> Int {
+    if length >= 15 {
+        15
+    } else {
+        length
+    }
+}
