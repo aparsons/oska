@@ -4,6 +4,8 @@ Every release's notes, newest first. A change users can see adds its line under 
 
 ## Unreleased
 
+- **`oskac profile`: where a program's steps and values go.** `oskac profile` runs the tests of a file or package (a fixed clock, a seeded random source, fake hosts) and reports, for each function and call site, the steps it takes (exclusive and inclusive) and the values it makes by kind, as a table or with `--format=json`. The numbers are counts, so a profile is the same on every run and platform. `--filter <substring>` profiles some tests, `--main` profiles `main` with its real capabilities under the same `--grant` and run limits as `oskac run`, and `oskac profile --compare <before> <after>` lists the biggest changes between two saved profiles. A profile never fails a build. New guide: [profiling](docs/guide/profiling.md). Nothing to change in a program.
+
 v0.7.0 ships two Linux builds of `oskac`, so it runs on any Linux, and publishes a container image ([ADR 0022](docs/adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md)). These are the changes you can see:
 
 - **A guide for `--target wasm32`.** [Building for WebAssembly](docs/guide/wasm32.md) says what a module runs, the refused set, `E0437` and `E0438`, `--allow-variable-time`, how to run a module with Wasmtime or Node, and what is a later spec (WASI 0.2, sockets, component imports, threads, SIMD, garbage collection).
