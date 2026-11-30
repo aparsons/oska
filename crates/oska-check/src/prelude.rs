@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use oska_syntax::ast::{Item, ItemKind, Module};
+use oska_syntax::TokenKind;
 
 /// The prelude's source text. Read `prelude.osk` for what is in scope.
 pub const SOURCE: &str = include_str!("prelude.osk");
@@ -251,9 +252,11 @@ pub static STD_MODULES: &[StdModule] = &[
 /// The `std` modules written in Oska whose `pub` names are prelude names:
 /// a program uses them with no `use`, as it uses `List`. The module is
 /// still `std.*` source, written in Oska and run by both backends, so it
-/// is joined to a program only when the program's text writes one of the
-/// names (a program that never says `Map` or `Entry` is unchanged).
-/// `use std.map` still works.
+/// is joined to a program only when the program's code writes one of the
+/// names and does not declare it itself (a program that never says `Map`
+/// or `Entry` is unchanged). A type, enum or trait that a program declares
+/// wins over the prelude's name (ADR 0052); `use std.map` still works, and
+/// `std.map.Map` names the prelude's own.
 pub const PRELUDE_STD: &[(&str, &[&str])] = &[
     ("std.map", &["Map", "Entry"]),
     ("std.set", &["Set"]),
@@ -359,6 +362,29 @@ fn mentions(source: &str, name: &str) -> bool {
     })
 }
 
+/// Whether the code of `module`, parsed from `source`, names the prelude
+/// name `name` and does not declare it: a comment or a plain string that
+/// says it does not count, and a program's own declaration wins over the
+/// prelude (ADR 0052), so it needs no module.
+fn names_prelude(module: &Module, source: &str, name: &str) -> bool {
+    if module
+        .items
+        .iter()
+        .any(|item| item_name(item) == Some(name) && !matches!(item.kind, ItemKind::Fn(_)))
+    {
+        return false;
+    }
+    let Ok(tokens) = oska_syntax::lex(source) else {
+        return mentions(source, name);
+    };
+    tokens.iter().any(|token| match &token.kind {
+        TokenKind::Ident(word) => word == name,
+        // Interpolation `{Map.new()}` is code inside the text.
+        TokenKind::Str(text) => text.contains('{') && mentions(text, name),
+        _ => false,
+    })
+}
+
 /// The `std` modules written in Oska that `module`, parsed from `source`,
 /// uses: those it imports, in the order of their first `use`, then those
 /// whose prelude names `source` writes ([`PRELUDE_STD`]).
@@ -380,7 +406,9 @@ pub fn oska_std_imports(module: &Module, source: &str) -> Vec<&'static StdModule
         let Some(std) = std_module(path) else {
             continue;
         };
-        if !found.iter().any(|m| m.path == std.path) && names.iter().any(|n| mentions(source, n)) {
+        if !found.iter().any(|m| m.path == std.path)
+            && names.iter().any(|n| names_prelude(module, source, n))
+        {
             found.push(std);
         }
     }
