@@ -372,8 +372,8 @@ fn compress256_secret(state: List<Secret<U32>>, data: Secret<Bytes>, offset: Int
     var g = state.at(6)
     var h = state.at(7)
     for t in 0..64 {
-        let ch = (e & f) ^ (~e & g)
-        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let ch = g ^ (e & (f ^ g))
+        let maj = (a & b) ^ (c & (a ^ b))
         let t1 = h + big_sigma1_256_secret(e) + ch + k.at(t) + w.at(t)
         let t2 = big_sigma0_256_secret(a) + maj
         h = g
