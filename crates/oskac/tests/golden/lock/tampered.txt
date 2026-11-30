@@ -10,6 +10,7 @@ app/oska.lock:1:1: error[E0428]: package `github.com/acme/text` at `1.2.0` does 
     {
       "url": "github.com/acme/text",
       "version": "1.2.0",
+      "edition": "2026",
       "commit": "0123456789abcdef0123456789abcdef01234567",
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "authority": []

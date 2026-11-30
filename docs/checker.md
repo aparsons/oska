@@ -886,6 +886,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0435` | `oska.lock` would change and `--locked` refuses any change (ADR 0042). `--locked` is the default when `CI` is set and not empty. The message says what changes (the file is missing, or which packages are added, removed or changed) and how to write it. A lockfile is a file on disk, so it has no example. | None: run the command without `--locked` and with `CI` unset to write `oska.lock`, review the change, and commit it. | — |
 | `E0436` | `oska.lock` cannot be written: the package directory is read-only or the file cannot be replaced. The message names the operating system's reason. A directory on disk cannot be made read-only in a documentation example, so it has no example. | None: make the package directory writable, or give `--locked` and commit a current `oska.lock`. | — |
 | `E0437` | `oskac build --target wasm32` refuses a program that can reach, from `main`, a capability that WASI 0.1 cannot honour: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` or `Sched`, and with them the TLS client and `std.http` (ADR 0047). The message names the capability, the call or parameter that needs it and the function that has it. Code that is linked but never reached does not count, and no flag lifts it. It needs a `--target`, so it has no example. | None: remove the call, or build for a native platform; the table in the [CLI reference](guide/cli-reference.md#the-wasm32-refused-set) gives each capability's fix, and [Building for WebAssembly](guide/wasm32.md) explains the target. | — |
+| `E0439` | `edition` in `[package]` is not an edition `oskac` knows (ADR 0052): it is not a four-digit year in a string, or it is a year that has no edition. Spans the value. The message names the editions this `oskac` knows and says that leaving `edition` out means the current one. An `edition` written as an array is `E0405`, and one written twice is `E0406`. A lockfile that names an unknown edition for a package is `E0426`. | Use a known edition, or leave `edition` out. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -2887,6 +2888,28 @@ json = "github.com/acme/json@1.2.0"
 
 [approved]
 json = []
+==> src/main.osk <==
+fn main() {}
+```
+
+#### `E0439`
+
+```oska error=E0439 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2999"
+==> src/main.osk <==
+fn main() {}
+```
+
+```oska fixed=E0439 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2026"
 ==> src/main.osk <==
 fn main() {}
 ```

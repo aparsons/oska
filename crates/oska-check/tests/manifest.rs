@@ -400,7 +400,8 @@ fn an_unknown_key_lists_the_minimum_among_the_keys_and_a_typo_of_it_has_a_fix() 
     let (_, _, _, _, d) =
         error("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\n");
     assert!(
-        d.message.contains("`name`, `version`, `oska` and `edition`"),
+        d.message
+            .contains("`name`, `version`, `oska` and `edition`"),
         "{}",
         d.message
     );
