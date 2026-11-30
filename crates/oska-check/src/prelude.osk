@@ -657,9 +657,11 @@ impl Display for OverBudget {
     fn to_string(self) -> String
 }
 
-// Channels and `select`, for concurrency that is not deterministic. It
-// has no methods and no runtime yet (`E0370`). `scope` and `spawn` need
-// no capability.
+// The capability that names the nondeterminism of parallel tasks
+// (ADR 0046): a `scope(sched)` runs tasks that hold a capability in
+// parallel. It has no methods, and `main` cannot take one (`E0370`); a
+// test has one, `t.sched`, whose seed chooses the order of the tasks.
+// `scope` and `spawn` need no capability.
 #[capability]
 pub struct Sched { handle: Int }
 
@@ -758,6 +760,10 @@ impl Display for ApprovalError {
 // `t.net` is a stand-in `Net` in a plain test: every connection and every
 // listen fails with the same `IoError`, and `net_attempts` lists where code
 // tried to go. Under `--integration` it is the real network.
+//
+// `t.sched` is the `Sched` of a test. Its seed, which `oskac test --seed`
+// sets, chooses the order of the tasks of a `scope(t.sched)`, so a failure
+// that depends on the order happens again with the same seed.
 pub cap struct TestContext {
     pub fs: Fs,
     pub clock: Clock,
@@ -766,6 +772,7 @@ pub cap struct TestContext {
     pub budget: Budget,
     pub approver: Approver,
     pub net: Net,
+    pub sched: Sched,
 }
 
 impl TestContext {

@@ -1418,9 +1418,7 @@ mod tests {
     fn the_exempt_types_are_the_ones_with_no_runtime_and_have_no_intrinsics() {
         let names = bodiless_prelude_functions();
         let exempt = no_runtime();
-        for expected in ["Spawn", "Sched"] {
-            assert!(exempt.iter().any(|e| e == expected), "{exempt:?}");
-        }
+        assert!(exempt.iter().any(|e| e == "Spawn"), "{exempt:?}");
         // The network has a runtime (ADR 0025).
         for run in [
             "Net",

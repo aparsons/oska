@@ -127,7 +127,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         return ExitCode::from(2);
     }
     // Only `test` takes a filter or writes snapshots.
-    if (line.filter.is_some() || flags.update) && positional.first() != Some(&"test") {
+    if (line.filter.is_some() || flags.update || flags.seed.is_some())
+        && positional.first() != Some(&"test")
+    {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }

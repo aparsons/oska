@@ -76,7 +76,7 @@ pub use panics::codes;
 pub use resolve::Files as NameFiles;
 pub use testing::{
     escape_control, test, test_duration_ms, test_program, test_refusal, test_result, Filtered,
-    TestOptions, TestReport, TestResult, TestStatus,
+    TestOptions, TestReport, TestResult, TestStatus, DEFAULT_SEED,
 };
 
 use interp::{Interpreter, Stream};
@@ -283,6 +283,7 @@ fn ungranted(program: &Program) -> Option<Diagnostic> {
         let (kind, how) = match param.as_str() {
             "HostConnect" => ("host", "`restrict_to` on `Net` or `NetConnect`"),
             "LoopbackListen" => ("loopback listener", "`restrict_to_loopback` on `NetListen`"),
+            "Sched" => ("scheduler", "a test's `t.sched`"),
             _ if param.starts_with("File") => (
                 "file",
                 "`restrict_to_file` on `FsRead`, `FsWrite` or a directory capability",

@@ -38,13 +38,16 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
-               [--filter <substring>] [--update]
+               [--filter <substring>] [--seed=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
                                            those whose names contain the
-                                           substring; with --update, write
-                                           new and changed snapshots
+                                           substring; with --seed, the seed
+                                           of `t.sched`, which orders the
+                                           tasks of a `scope(t.sched)`; with
+                                           --update, write new and changed
+                                           snapshots
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
@@ -135,6 +138,7 @@ USAGE:
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
 | `--grant=<file>` | `check`, `run` | Compare the program's authority with the [authority grant](#authority-grant) in `<file>`, and exit with 3 when it goes past it; `run` then runs nothing. Not with `--baseline` or `--update-baseline`; a repeated flag, an empty file name, or the flag on any other command is a usage error (exit code 2). |
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
+| `--seed=<n>` | `test` | The seed of every test's `t.sched`, a whole number. It chooses the order of the tasks of a `scope(t.sched)`, so the same seed gives the same order; the default is a fixed value. A test that used `t.sched` reports its seed: a line `seed: n (run again with --seed n)` under its failure, and `"seed":n` after `failure` in the JSON report. A seed that is not a whole number or is given twice is a usage error (exit code 2); the flag on any other command prints the usage text. |
 | `--filter=<substring>` | `test` | Run only the tests whose names contain `<substring>`, case-sensitive. Also written `--filter <substring>`, unless the substring starts with `--`. The others are neither run nor reported as tests, and the report says how many were filtered out. A filter that matches no test is an error (exit code 1). A missing or empty substring or a repeated flag is a usage error that says which, `error: --filter ...` on standard error (with `--format=json`, `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output); the flag on any other command prints the usage text. Either exits with 2. |
 | `--update` | `test` | Write each snapshot that `t.assert_snapshot` finds missing or different, instead of failing the test, and list what was written. It never deletes a snapshot. Any other command given it is a usage error (exit code 2). See [snapshots](testing.md#snapshots). |
 | `--allow-downgrade` | `self update` | With `--version X`, install release `X` even if it is older than the installed `oskac`; the action is `downgraded`. Without `--version`, or on any other command, it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
@@ -284,7 +288,7 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 
 ## `oskac test`
 
-`oskac test <file.osk> [--format=json] [--integration] [--interpret] [--filter <substring>] [--update]` checks the file and runs its `test` blocks in source order: natively on Linux and macOS, one process per test, or on the interpreter, as `run` chooses. The report is the same either way. The report goes to standard output: one line per test, the failures, and a summary, or one JSON object with `--format=json`. A refused file's diagnostics go to standard error, or into the JSON report's `diagnostics`. See [testing](testing.md).
+`oskac test <file.osk> [--format=json] [--integration] [--interpret] [--filter <substring>] [--seed=<n>] [--update]` checks the file and runs its `test` blocks in source order: natively on Linux and macOS, one process per test, or on the interpreter, as `run` chooses. The report is the same either way. The report goes to standard output: one line per test, the failures, and a summary, or one JSON object with `--format=json`. A refused file's diagnostics go to standard error, or into the JSON report's `diagnostics`. See [testing](testing.md).
 
 `--filter <substring>` (or `--filter=<substring>`) runs only the tests whose names contain the substring, case-sensitive, on either backend. Only the name is matched, not a package test's module. The tests it leaves out are not run and not listed; the summary ends with `, N filtered out`, and the JSON report has `"filtered":N` after `skipped`. A filter that matches no test runs nothing and exits with 1, so a typo is never a passing run: it prints ``error: no test name contains `<substring>`; N tests filtered out`` to standard error, or with `--format=json` one object on standard output, in the shape of the other commands' JSON errors: `{"ok":false,"error":"no_test_matches","message":"no test name contains `<substring>`; N tests filtered out","filter":"<substring>","filtered":N}`. A program with no tests at all says so instead: ``error: the program has no tests, so the filter `<substring>` matches none``, or `{"ok":false,"error":"no_tests","message":"the program has no tests, so the filter `<substring>` matches none","filter":"<substring>","filtered":0}`. A missing or empty substring or a repeated `--filter` is a usage error, exit code 2: `error: --filter ...` on standard error, or with `--format=json` `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output.
 
@@ -507,7 +511,7 @@ A parse error is reported alone, with empty `functions`, `audit` and `attenuatio
 {"tests":[{"name":"adds","status":"passed","duration_ms":2,"failure":null}],"passed":1,"failed":0,"skipped":0,"diagnostics":[]}
 ```
 
-`status` is `passed`, `failed`, or `skipped`. `duration_ms` is an integer, how long the test took in whole milliseconds, rounded down: natively, the test's process from start to exit, process start included; with `--interpret`, the test's run on a fresh interpreter, in-process. A skipped test has 0. It varies from run to run. `failure` is a diagnostic object or `null`. With `--filter`, `"filtered":n` follows `skipped`: the number of tests the filter left out. With `--update`, `"snapshots"` follows those: the snapshots written, each `{"path":"snapshots/lib/shows evens.snap","status":"new"}`, its `/`-separated path from the package's directory or the file's, and its `status` `new` or `changed`.
+`status` is `passed`, `failed`, or `skipped`. `duration_ms` is an integer, how long the test took in whole milliseconds, rounded down: natively, the test's process from start to exit, process start included; with `--interpret`, the test's run on a fresh interpreter, in-process. A skipped test has 0. It varies from run to run. `failure` is a diagnostic object or `null`; `"seed":n` follows it for a test that used `t.sched`. With `--filter`, `"filtered":n` follows `skipped`: the number of tests the filter left out. With `--update`, `"snapshots"` follows those: the snapshots written, each `{"path":"snapshots/lib/shows evens.snap","status":"new"}`, its `/`-separated path from the package's directory or the file's, and its `status` `new` or `changed`.
 
 ### `run --format=json`
 

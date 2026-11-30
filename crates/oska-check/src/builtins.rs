@@ -34,6 +34,9 @@ pub const BYTES: &str = "Bytes";
 /// `t.approver` is one, which each backend builds for a test.
 pub const APPROVER: &str = "Approver";
 
+/// The prelude's `Sched`, which `t.sched` is.
+pub const SCHED: &str = "Sched";
+
 /// The prelude's `Approval`: each backend keeps whether it was used in
 /// its runtime, and `dbg` shows `<approval>`.
 pub const APPROVAL: &str = "Approval";
@@ -184,7 +187,7 @@ mod tests {
     fn a_test_context_holds_its_capabilities_in_order() {
         assert_eq!(
             test_context_fields(),
-            ["Fs", "Clock", "Random", "Stdout", "Budget", "Approver", "Net"]
+            ["Fs", "Clock", "Random", "Stdout", "Budget", "Approver", "Net", "Sched"]
         );
     }
 }

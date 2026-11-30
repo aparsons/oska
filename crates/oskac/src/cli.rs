@@ -37,13 +37,16 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
-               [--filter <substring>] [--update]
+               [--filter <substring>] [--seed=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
                                            those whose names contain the
-                                           substring; with --update, write
-                                           new and changed snapshots
+                                           substring; with --seed, the seed
+                                           of `t.sched`, which orders the
+                                           tasks of a `scope(t.sched)`; with
+                                           --update, write new and changed
+                                           snapshots
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
@@ -125,6 +128,8 @@ pub(crate) struct Flags {
     pub(crate) release: bool,
     /// `--integration`: `oskac test` runs `#[integration]` tests too.
     pub(crate) integration: bool,
+    /// `--seed=<n>`: the seed of every test's `t.sched`, for `oskac test`.
+    pub(crate) seed: Option<u64>,
     /// `--interpret`: `oskac run` and `oskac test` use the interpreter
     /// on a host with a native backend too (`native.rs`).
     pub(crate) interpret: bool,
@@ -258,6 +263,15 @@ impl CommandLine {
                 target if target.starts_with("--target=") => {
                     line.target = target.strip_prefix("--target=").map(str::to_string);
                 }
+                seed if seed.starts_with("--seed=") => {
+                    match seed["--seed=".len()..].parse::<u64>() {
+                        Ok(seed) if line.flags.seed.is_none() => line.flags.seed = Some(seed),
+                        Ok(_) => line.refuse_filter("--seed is given more than once"),
+                        Err(_) => {
+                            line.refuse_filter("--seed takes a whole number, such as --seed=7")
+                        }
+                    }
+                }
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
@@ -351,6 +365,7 @@ mod tests {
                 json: true,
                 release: false,
                 integration: true,
+                seed: None,
                 interpret: false,
                 dry_run: false,
                 placeholders: false,

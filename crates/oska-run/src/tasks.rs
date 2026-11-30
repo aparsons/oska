@@ -48,6 +48,7 @@ use crate::interp::{FrameName, Interpreter};
 use crate::intrinsics::Intrinsic::HigherOrder;
 use crate::intrinsics::{Args, Table};
 use crate::panics::{codes, Panic};
+use crate::prng::SplitMix64;
 use crate::value::Value;
 
 /// Every task intrinsic, by qualified name.
@@ -55,6 +56,18 @@ pub const INTRINSICS: Table = &[
     ("Scope.spawn", HigherOrder(scope_spawn)),
     ("Task.join", HigherOrder(task_join)),
 ];
+
+thread_local! {
+    /// Whether a scope has held a seeded `Sched` on this thread since
+    /// [`take_seeded`] was last called.
+    static SEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a scope that holds a seeded `Sched` was opened on this thread
+/// since the last call, which a test report uses to name its seed.
+pub(crate) fn take_seeded() -> bool {
+    SEEDED.with(|seeded| seeded.replace(false))
+}
 
 /// The most worker threads a run starts: `OSKA_WORKERS` when it is a
 /// positive number, else the number of cores. At 1 nothing runs in
@@ -153,6 +166,10 @@ struct ScopeState {
     /// The tasks that run in spawn order on the main thread and have not
     /// started, oldest first.
     pending: VecDeque<usize>,
+    /// The seeded generator of a scope that holds a test's `Sched`: it
+    /// puts each new task at a place in `members` it chooses, so the
+    /// scope's order is the seed's.
+    order: Option<SplitMix64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -365,13 +382,20 @@ impl Tasks {
         Arc::clone(&self.shared.cancel)
     }
 
-    /// Open a scope, for a `scope` block that is starting.
-    pub fn open(&mut self) -> usize {
+    /// Open a scope, for a `scope` block that is starting. If it holds a
+    /// `Sched` with `seed`: the
+    /// order of its tasks is then chosen from the seed, not spawn order, and
+    /// the same seed gives the same order (ADR 0046).
+    pub fn open_seeded(&mut self, seed: Option<u64>) -> usize {
+        if seed.is_some() {
+            SEEDED.with(|seeded| seeded.set(true));
+        }
         let mut state = self.shared.lock();
         state.scopes.push(ScopeState {
             open: true,
             members: Vec::new(),
             pending: VecDeque::new(),
+            order: seed.map(SplitMix64::new),
         });
         state.scopes.len() - 1
     }
@@ -415,7 +439,14 @@ impl Tasks {
             wanted: false,
             outcome: None,
         });
-        state.scopes[scope].members.push(task);
+        let scope_state = &mut state.scopes[scope];
+        match &mut scope_state.order {
+            Some(order) => {
+                let at = (order.next() % (scope_state.members.len() as u64 + 1)) as usize;
+                scope_state.members.insert(at, task);
+            }
+            None => scope_state.members.push(task),
+        }
         if parallel {
             state.ready.push_back(task);
             self.start_worker(&mut state, program);
@@ -743,7 +774,7 @@ mod tests {
     #[test]
     fn a_scope_accepts_tasks_only_while_it_is_open() {
         let mut tasks = Tasks::default();
-        let scope = tasks.open();
+        let scope = tasks.open_seeded(None);
         assert_eq!(
             tasks.spawn(
                 scope,

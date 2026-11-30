@@ -99,6 +99,9 @@ pub enum Capability {
     Env,
     Clock,
     Random,
+    /// A `Sched`, which only a test has (`t.sched`): the seed that chooses
+    /// the order of the tasks of a scope that holds it (ADR 0046).
+    Sched(u64),
     /// A `Budget`: the number of its counters in the interpreter
     /// (`budget.rs`), so every copy draws from the same counters.
     Budget(usize),
@@ -235,6 +238,7 @@ enum Kind {
     Net(NetCap),
     Host,
     Loopback,
+    Sched,
 }
 
 /// Each capability the runtime implements, by the name of its type: the
@@ -248,6 +252,7 @@ const IMPLEMENTED: &[(&str, Kind)] = &[
     ("Env", Kind::Env),
     ("Clock", Kind::Clock),
     ("Random", Kind::Random),
+    ("Sched", Kind::Sched),
     ("Budget", Kind::Budget),
     ("Fs", Kind::Fs(Access::ReadWrite)),
     ("FsRead", Kind::Fs(Access::Read)),
@@ -290,7 +295,9 @@ impl Capability {
                 access,
             }),
             Kind::Net(net) => Capability::Net(net),
-            Kind::Dir(_) | Kind::File(_) | Kind::Host | Kind::Loopback => return None,
+            Kind::Dir(_) | Kind::File(_) | Kind::Host | Kind::Loopback | Kind::Sched => {
+                return None
+            }
         })
     }
 
@@ -302,6 +309,7 @@ impl Capability {
             Capability::Env => Kind::Env,
             Capability::Clock => Kind::Clock,
             Capability::Random => Kind::Random,
+            Capability::Sched(_) => Kind::Sched,
             Capability::Budget(_) => Kind::Budget,
             Capability::Fs(fs) => Kind::Fs(fs.access),
             Capability::Dir(dir) => Kind::Dir(dir.access),
@@ -550,6 +558,7 @@ mod tests {
                 Kind::Loopback => {
                     Capability::Loopback(super::LoopbackCap(Err(Arc::from("no listener"))))
                 }
+                Kind::Sched => Capability::Sched(0),
                 _ => Capability::granted(name).expect("granted"),
             };
             assert_eq!(capability.type_name(), *name);

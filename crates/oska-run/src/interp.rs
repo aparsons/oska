@@ -816,12 +816,17 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             } => self.try_expr(operand, convert.as_ref(), expr.span, frame),
             ExprKind::FnValue { callee, .. } => Ok(Value::Function(Arc::new(callee.clone()))),
             ExprKind::Scope(body) => self.scope(body, frame),
-            // Parallel tasks are not built yet (ADR 0046): the scope holds
-            // the `Sched` and runs its tasks in spawn order, as a scope
-            // without one does.
+            // A scope that holds a `Sched` (ADR 0046). A test's `t.sched`
+            // carries a seed, and the scope's tasks then run in the order
+            // the seed chooses. Running tasks that hold a capability on
+            // several threads at once is not built yet, so they still run
+            // one at a time.
             ExprKind::SchedScope { sched, body } => {
-                self.eval(sched, frame)?;
-                self.scope(body, frame)
+                let seed = match self.eval(sched, frame)? {
+                    Value::Capability(crate::value::Capability::Sched(seed)) => Some(seed),
+                    _ => None,
+                };
+                self.scope_seeded(body, frame, seed)
             }
             ExprKind::Unit
             | ExprKind::Int(..)
@@ -1034,7 +1039,18 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// panic ends the program, so its tasks never run.
     #[inline(never)]
     fn scope(&mut self, body: &Expr, frame: &mut Frame) -> Result<Value, Unwind> {
-        let scope = self.tasks.open();
+        self.scope_seeded(body, frame, None)
+    }
+
+    /// A `scope` block whose tasks run in the order `seed` chooses, if
+    /// there is a seed.
+    fn scope_seeded(
+        &mut self,
+        body: &Expr,
+        frame: &mut Frame,
+        seed: Option<u64>,
+    ) -> Result<Value, Unwind> {
+        let scope = self.tasks.open_seeded(seed);
         let height = frame.slots.len();
         frame.slots.push(Value::Scope(scope));
         let result = self.eval(body, frame);
