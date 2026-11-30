@@ -383,7 +383,10 @@ fn port_taken(err: &io::Error) -> bool {
 /// there. `IP_ADAPTER_DNS_SERVER_ADDRESS` has `Next` at 8, then a
 /// `SOCKET_ADDRESS` (`lpSockaddr` at 16, `iSockaddrLength` at 24), 32
 /// bytes.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only the Windows build calls this function")
+)]
 pub(crate) fn servers_from_adapter_addresses(buffer: &[u8], base: usize) -> Vec<String> {
     const ADAPTER: usize = 224;
     const NODE: usize = 32;

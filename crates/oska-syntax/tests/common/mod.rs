@@ -5,7 +5,10 @@
 //! written inline. Both sides are normalized by dropping whitespace outside
 //! strings, so the inline JSON can be laid out for readability.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 
 use oska_syntax::{module_to_json, parse_module, Diagnostic};
 

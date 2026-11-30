@@ -31,7 +31,10 @@
 //! and calls [`assert_same`], which also returns the outcome for any
 //! assertion of what the program should print.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 
 use std::collections::BTreeMap;
 use std::io::Write;

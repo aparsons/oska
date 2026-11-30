@@ -12,7 +12,10 @@
 //! exactly what it did on the interpreter (`native.rs`). The cases that
 //! cannot be reproduced on a real OS are in one skip list, `skips.rs`.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 
 pub mod inert;
 #[cfg(all(

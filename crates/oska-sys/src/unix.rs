@@ -213,7 +213,10 @@ pub fn fill_random(buf: &mut [u8]) -> io::Result<()> {
 
 /// The name servers the operating system lists: none here. Unix keeps
 /// them in `resolv.conf`, which `std.dns` reads itself.
-#[allow(clippy::unnecessary_wraps)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the signature matches the Windows twin of this function, which can fail"
+)]
 pub fn system_name_servers() -> io::Result<Vec<String>> {
     Ok(Vec::new())
 }
