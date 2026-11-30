@@ -115,8 +115,8 @@ A method that declares `var self`. It can change its receiver in place, and can 
 _Avoid_: inout, mut ref
 
 **Prelude**:
-The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities.
-_Avoid_: stdlib (for this subset), builtins
+The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities. A type that a program declares itself shadows a prelude name in that program (ADR 0052). It holds no function that does I/O, and the manifest's `edition` key versions it.
+_Avoid_: stdlib (for this subset), builtins, ambient names
 
 **Checked program**:
 A program the checker has accepted, with every name, method call, and conversion already resolved, and every expression and slot typed. Both the interpreter and the native backend run only checked programs.
@@ -219,6 +219,14 @@ _Avoid_: database engine, DB, datastore
 **Store key**:
 The secret value that seals the records of one store at rest. Holding the directory capability without the store key gives no access to the contents, and a subkey can cover one table or one classification.
 _Avoid_: password, master key
+
+**Checkpoint**:
+A signed pair of a sequence number and the head hash of a store's log at that sequence. Open checks it against the log, so a log that was cut short or replaced by an older copy of the directory is refused instead of opening without an error. Decided in ADR 0053. It is not the snapshot, which is the store's own compact copy of its records.
+_Avoid_: save point, backup, anchor
+
+**Checkpoint capability**:
+The capability that holds the signing key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
+_Avoid_: signing key, anchor
 
 **Record label**:
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
