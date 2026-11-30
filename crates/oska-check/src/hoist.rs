@@ -795,4 +795,103 @@ mod tests {
         add_fixes(&package, &mut elsewhere);
         assert!(elsewhere[0].fix.is_none());
     }
+
+    /// A function whose hole is `expr`, where `c`, `n` and `p.x` are in
+    /// scope and `pair` is a plain function.
+    fn with_hole(expr: &str) -> String {
+        format!(
+            "struct P {{ x: Int }}\n\nfn f(c: Bool, n: Int, p: P) -> String {{\n    let s = \"{{{expr}}}\"\n    s\n}}\n"
+        )
+    }
+
+    #[test]
+    fn a_return_anywhere_in_the_expression_makes_the_fix_maybe() {
+        // Each pair is an expression that checks and has the same shape
+        // with a `return` in the position the walk looks in: the plain one
+        // is hoisted by `oskac fix`, the other is only offered.
+        let pairs = [
+            (
+                "-(if c { n } else { 0 })",
+                "-(if c { return 0 } else { n })",
+            ),
+            (
+                "(if c { n } else { 0 }) + 1",
+                "(if c { return 0 } else { n }) + 1",
+            ),
+            (
+                "[if c { n } else { 0 }].len()",
+                "[if c { return 0 } else { n }].len()",
+            ),
+            (
+                "if (if c { c } else { false }) { n } else { 0 }",
+                "if (if c { return 0 } else { c }) { n } else { 0 }",
+            ),
+            (
+                "if c { n } else { if c { 0 } else { 1 } }",
+                "if c { n } else { return 0 }",
+            ),
+        ];
+        for (plain, leaving) in pairs {
+            let program = with_hole(plain);
+            let (applicability, _) = fixed(&program, &format!("{{{plain}}}"))
+                .unwrap_or_else(|| panic!("no fix: {plain}"));
+            assert_eq!(applicability, Applicability::Machine, "{plain}");
+            let program = with_hole(leaving);
+            let Some((applicability, _)) = fixed(&program, &format!("{{{leaving}}}")) else {
+                panic!("no fix: {leaving}");
+            };
+            assert_eq!(applicability, Applicability::Maybe, "{leaving}");
+        }
+    }
+
+    #[test]
+    fn only_plain_values_before_the_hole_leave_the_fix_machine() {
+        // Fields, `!`, `&&`, ranges and lists run nothing, so the hole's
+        // expression moves ahead of them safely.
+        let program = "struct P { x: Int }\n\nfn pair(a: Int, b: Bool, d: Bool, e: List<Int>, s: String) -> String {\n    s\n}\n\nfn f(c: Bool, n: Int, p: P) -> String {\n    let s = pair(p.x, !c, c && c, [1, 2], \"{n + 1}\")\n    s\n}\n";
+        let (applicability, after) = fixed(program, "{n + 1}").expect("a fix");
+        assert_eq!(applicability, Applicability::Machine);
+        assert!(
+            after.contains("    let value = n + 1\n    let s = pair("),
+            "{after}"
+        );
+        // A call before it is not plain.
+        let call = program.replace("p.x", "n.abs()");
+        assert_eq!(
+            fixed(&call, "{n + 1}").expect("fix").0,
+            Applicability::Maybe
+        );
+    }
+
+    #[test]
+    fn a_hole_after_a_comparison_in_its_statement_is_maybe() {
+        // A comparison may call an `Eq` implementation, so it is not plain.
+        let program = "fn pair(a: Bool, s: String) -> String {\n    s\n}\n\nfn f(n: Int) -> String {\n    let s = pair(n == 1, \"{n + 1}\")\n    s\n}\n";
+        assert_eq!(
+            fixed(program, "{n + 1}").expect("fix").0,
+            Applicability::Maybe
+        );
+    }
+
+    #[test]
+    fn a_hole_in_a_closure_body_that_is_a_block_is_hoisted_in_the_closure() {
+        let program = "fn f(n: Int) -> String {\n    let show = |k: Int| {\n        \"{k + n}\"\n    }\n    show(1)\n}\n";
+        let (_, after) = fixed(program, "{k + n}").expect("a fix");
+        assert!(
+            after.contains("        let value = k + n\n        \"{value}\"\n"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_hole_in_a_function_other_than_the_first_is_found_by_its_span() {
+        let program = "fn a() -> Int {\n    1\n}\n\nfn b(n: Int) -> String {\n    \"{n + 1}\"\n}\n";
+        let (_, after) = fixed(program, "{n + 1}").expect("a fix");
+        assert!(
+            after.contains("fn b(n: Int) -> String {\n    let value = n + 1\n"),
+            "{after}"
+        );
+        // A span that is in no item has no statement to go before.
+        assert!(fixed("fn a() {\n}\n\n\"{1 + 1}\"\n", "{1 + 1}").is_none());
+    }
 }
