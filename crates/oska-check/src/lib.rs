@@ -114,6 +114,19 @@ pub use toolchain::{
     RT_SOURCE as STD_RT_SOURCE,
 };
 
+/// The IANA time zone database release that `std.time`'s zone data was
+/// generated from, such as `2026e`. It is what `time.zone_data_version()`
+/// returns and what `oskac --version` prints (ADR 0043).
+pub fn zone_data_version() -> &'static str {
+    const SOURCE: &str = include_str!("std/tzdata.osk");
+    // The line `"2026e"` after `pub fn version() -> String {`.
+    let after = SOURCE
+        .split("pub fn version() -> String {")
+        .nth(1)
+        .unwrap_or("");
+    after.split('"').nth(1).unwrap_or("")
+}
+
 /// Whether `path` names a `std` module written in Oska, such as
 /// `std.json`: a program that imports it runs the module's code as its
 /// own, on every backend.

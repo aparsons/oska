@@ -148,11 +148,13 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         ["--version" | "-V"] => {
             if flags.json {
                 outln!(
-                    "{{\"name\":\"oskac\",\"version\":\"{}\"}}",
-                    env!("CARGO_PKG_VERSION")
+                    "{{\"name\":\"oskac\",\"version\":\"{}\",\"zone_data\":\"{}\"}}",
+                    env!("CARGO_PKG_VERSION"),
+                    oska_check::zone_data_version()
                 );
             } else {
                 outln!("oskac {}", env!("CARGO_PKG_VERSION"));
+                outln!("zone data {}", oska_check::zone_data_version());
             }
             ExitCode::SUCCESS
         }
