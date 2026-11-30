@@ -19,7 +19,7 @@ fn pure() -> Int {\n    scope |s| {\n        s.spawn(|| 1 + 2).join()\n    }\n}\
 fn main(io: Stdout) {\n    ordered(io)\n}\n";
 
 fn report(name: &str, args: &[&str]) {
-    let dir = program("parallel-audit", SRC);
+    let dir = program(&format!("parallel-audit-{name}"), SRC);
     let out = oskac_in(&dir, args);
     assert_eq!(
         out.status.code(),
