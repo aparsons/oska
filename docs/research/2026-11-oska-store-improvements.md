@@ -8,6 +8,7 @@ Date of access: 2026-11-29 (all external pages read that day). Oska facts were c
 - Inference: By "parity" the user most likely means the redundancy reading (a), checksums plus parity, scrub and repair, as in ZFS or RAID. The word is used for storage, and "behavioural parity with SQLite" would conflict with ADR 0040, which rejected SQLite and SQL as the first surface. I recommend (a) as an opt-in mode in two stages: a sidecar of redundant copies of the log (a mirror, then optional erasure-coded groups) with `store.scrub`; and a reading (b) only as a test oracle, never as a mode.
 - Inference: Reading (b), a SQLite-compatible mode, should not be built as a store mode. Use SQLite as a differential-testing oracle for the query layer and, if interop is wanted, a one-way export to a SQLite file.
 - Inference (follow-up of 2026-11-29): Performance and scale are limited by two things in the code today, not by the format: every write is its own `append` plus `sync`, and every open reads the whole log into one text and replays it in Oska code (about 0.3 ms per record native, measured in the follow-up). The cheapest wins are a benchmark baseline, a batch with one sync, an automatic snapshot policy and in-memory indexes. Data larger than memory needs a different engine shape (segments plus an offset index) and a new ADR; past a few million records or a few GB, or when more than one writer is needed, the right tool is an external database through `std.sql`, once that has a runtime.
+- Inference (second follow-up of 2026-11-30): Encryption is not what makes the store slow; the key schedule is. In my micro-benchmarks, two HKDF derivations per record cost about 0.43 ms of a 0.9 ms `put` and about 0.22 ms of a 0.31 ms replay, ChaCha20-Poly1305 about 0.075 ms, a SHA-256 about 0.02 ms, and the file append plus sync about 0.17 ms. Caching the HKDF extract step costs nothing in security and saves about a fifth of a write and a third of a replay. A plaintext, tamper-evident store is worth offering as an explicit mode (hash chain, a keyed or signed head every N records, ADR 0053's checkpoint), limited to `Public` records, never the default, and shown in `store.describe` and the authority report. Compression belongs in snapshots and batches, never per record, off by default, with units that never mix labels or writers. The new agent items are receipts, `explain`, a store tool surface with a narrowed capability, redacting projections and a canonical export.
 
 ## What the store does today
 
@@ -172,23 +173,28 @@ Inference: three sub-readings, with different verdicts.
 
 ## Recommendations, ranked
 
-This table was re-ranked on 2026-11-29 to include the follow-up items (marked "follow-up"); the first version had ten rows.
+This table was re-ranked on 2026-11-29 (items marked "Follow-up") and again on 2026-11-30 (items marked "Second follow-up"). ADR 0053 (on branch `spec/store-improvements`) accepts the signed checkpoint, a format version and the batch.
 
 | Rank | What | Size | Touches | New ADR? |
 | --- | --- | --- | --- | --- |
 | 1 | Machine-readable `StoreError` (variants with fields, stable `S`-codes, `to_json` in the RFC 9457 shape), plus `store.describe` and `store.verify` (report only) | Small (days) | `store.osk`; `docs/guide/store.md`; ADR 0040 (no change) | No |
-| 2 | Follow-up: a store benchmark (`scripts/bench-native.sh` workloads for put, open, scan, snapshot at 1k, 10k, 100k records) and a "limits and when to leave" section in the guide | Small | `scripts/bench-native.sh`; `docs/design.md`; `docs/guide/store.md` | No |
-| 3 | Signed checkpoint closing tail truncation and rollback, with its TLA+ invariant and an attack test | Medium | ADR 0040 ("a later spec"); `formal/tla/StoreLog.tla`; ADR 0012 (Ed25519) | Probably an ADR 0040 amendment, since it adds a key |
-| 4 | Test hardening: I/O-error sweep, seeded model-based test against a `Map`, file fuzzer, directory-sync mutation, mutation script in CI; extend `CrashHost` to reorder unsynced writes | Medium | `crates/oska-run/src/crash_fs.rs`; `crates/oska-run/tests/store_attacks.rs`; `docs/agents/formal.md` | No |
-| 5 | Atomic `batch` (one append, one sync: the group commit for a single writer) with `plan` (dry run) and an optional write id (idempotency), after a TLA+ change | Medium | `StoreLog.tla`; `store.osk` | Yes, a short ADR or an ADR 0040 amendment (new record kind) |
-| 6 | Follow-up: automatic snapshot policy (after N records or M bytes), snapshot written as many lines instead of one, and streaming replay (read the log in chunks, not as one text) | Medium | `store.osk`; the file API (a ranged or line read); `docs/runtime.md`; `StoreLog.tla` (snapshot shape) | Amendment to ADR 0040 |
-| 7 | Format marker and schema version in the header, and `open_migrating` | Medium | `store.osk`; the guide | Amendment to ADR 0040 |
-| 8 | Query layer (`or`, `not`, comparisons, `text_contains`, `order_by`, `limit` with cursor) with declared in-memory secondary indexes: hash index for equality, ordered index for range and `order_by`, rebuilt on open | Medium | `store.osk`; ADR 0033 (sorted lists, B-tree waits); ADR 0028 (`Map`) | No |
-| 9 | Opt-in mirror mode with `scrub` and repair (reading 5a, stage 1) | Medium to large | `store.osk`; `StoreLog.tla` (two files); `docs/runtime.md` | Yes (a mode changes the on-disk layout) |
-| 10 | Classification ceiling on `put` and subkeys per level, when ADR 0029 is built | Medium | ADR 0029, spec #770, ADR 0040 | Amendment to ADR 0040 |
-| 11 | Key rotation and optional size padding | Medium | `store.osk` | No |
-| 12 | SQLite as a differential-test oracle and an export tool (reading 5b, as a test and export, not a mode) | Small to medium | `crates/oskac/tests`; `std.sql` has no runtime yet | No |
-| 13 | Follow-up: larger-than-memory shape: log in segments, an in-memory offset index (key, segment, offset, length) with values read on demand, merge of old segments, hint files for fast open | Large | the file API (positional read); `store.osk`; `StoreLog.tla` (segments); ADR 0040 | Yes |
+| 2 | Second follow-up: cache the HKDF extract step per open (and review a per-epoch record key), and record the per-primitive costs in the store benchmark | Small | `store.osk` (`derive`); `crates/oska-check/src/std/hkdf.osk`; a crypto note in ADR 0040's consequences | No (a review note) |
+| 3 | Follow-up: a store benchmark (`scripts/bench-native.sh` workloads for put, open, scan, snapshot at 1k, 10k, 100k records) and a "limits and when to leave" section in the guide | Small | `scripts/bench-native.sh`; `docs/design.md`; `docs/guide/store.md` | No |
+| 4 | Signed checkpoint closing tail truncation and rollback, with its TLA+ invariant and an attack test | Medium | ADR 0040 ("a later spec"); `formal/tla/StoreLog.tla`; ADR 0012 (Ed25519) | Probably an ADR 0040 amendment, since it adds a key |
+| 5 | Test hardening: I/O-error sweep, seeded model-based test against a `Map`, file fuzzer, directory-sync mutation, mutation script in CI; extend `CrashHost` to reorder unsynced writes | Medium | `crates/oska-run/src/crash_fs.rs`; `crates/oska-run/tests/store_attacks.rs`; `docs/agents/formal.md` | No |
+| 6 | Atomic `batch` (one append, one sync: the group commit for a single writer) with `plan` (dry run) and an optional write id (idempotency), after a TLA+ change | Medium | `StoreLog.tla`; `store.osk` | Yes, a short ADR or an ADR 0040 amendment (new record kind) |
+| 7 | Second follow-up: explicit store mode `Sealed` (default), `Authenticated` (plaintext, keyed or signed head every N records) and `Plain` (hash chain plus ADR 0053's checkpoint); `Plain` and `Authenticated` accept only `Public` labels, are chosen at create through a visible capability, and show in `store.describe` and the authority report | Medium | ADR 0040; ADR 0053 (the format header, the checkpoint); ADR 0029; GLOSSARY "Store key", "Record label" | Amendment to ADR 0040, with a new glossary term "Store mode" |
+| 8 | Follow-up: automatic snapshot policy (after N records or M bytes), snapshot written as many lines instead of one, and streaming replay (read the log in chunks, not as one text) | Medium | `store.osk`; the file API (a ranged or line read); `docs/runtime.md`; `StoreLog.tla` (snapshot shape) | Amendment to ADR 0040 |
+| 9 | Format marker and schema version in the header, and `open_migrating` | Medium | `store.osk`; the guide | Amendment to ADR 0040 |
+| 10 | Second follow-up: write receipts `(seq, head)`, `store.explain(query)`, a `StoreTools` toolset over a narrowed store (read-only, `scope(prefix)`, write-only inbox), and redacting projections for LLM reads | Medium | `crates/oska-check/src/std/mcp.osk`; `crates/oska-run/src/approval.rs`; ADR 0029 (sink ceilings) | Short ADR for the tool surface |
+| 11 | Query layer (`or`, `not`, comparisons, `text_contains`, `order_by`, `limit` with cursor) with declared in-memory secondary indexes: hash index for equality, ordered index for range and `order_by`, rebuilt on open | Medium | `store.osk`; ADR 0033 (sorted lists, B-tree waits); ADR 0028 (`Map`) | No |
+| 12 | Second follow-up: opt-in compression of snapshots and batches (an LZ4-style block first), in units that never mix labels or writers, with an authenticated output-size bound; off by default; none per record | Medium to large | `store.osk`; the snapshot and batch formats; `formal/tla/store-log.md`; RFC 8878 security rules | Yes |
+| 13 | Opt-in mirror mode with `scrub` and repair (reading 5a, stage 1) | Medium to large | `store.osk`; `StoreLog.tla` (two files); `docs/runtime.md` | Yes (a mode changes the on-disk layout); ADR 0053 on branch `spec/store-improvements` drops mirror mode for now |
+| 14 | Classification ceiling on `put` and subkeys per level, when ADR 0029 is built | Medium | ADR 0029, spec #770, ADR 0040 | Amendment to ADR 0040 |
+| 15 | Second follow-up: per-agent subkeys derived from the store key (HKDF with an agent id) and a canonical, hash-stamped export (RFC 8785 style) | Small to medium | `store.osk`; ADR 0029 for per-level subkeys | No |
+| 16 | Key rotation and optional size padding | Medium | `store.osk` | No |
+| 17 | SQLite as a differential-test oracle and an export tool (reading 5b, as a test and export, not a mode) | Small to medium | `crates/oskac/tests`; `std.sql` has no runtime yet | No |
+| 18 | Follow-up: larger-than-memory shape: log in segments, an in-memory offset index (key, segment, offset, length) with values read on demand, merge of old segments, hint files for fast open | Large | the file API (positional read); `store.osk`; `StoreLog.tla` (segments); ADR 0040 | Yes |
 | Later | Persisted secondary indexes, parity groups (erasure-coded stripes), a checked SQL subset, sharding by record type (already possible as several stores), a SQLite-format mode (recommended against) | Large | ADR 0040 | Yes |
 
 ## Sources
@@ -384,5 +390,183 @@ External (accessed 2026-11-29):
 - Crotty, Leis and Pavlo, Are You Sure You Want to Use MMAP in Your DBMS? (CIDR 2022): https://db.cs.cmu.edu/mmap-cidr2022/
 
 Repo (checked 2026-11-29): `crates/oska-check/src/std/store.osk`; `docs/guide/store.md`; `docs/runtime.md`; `docs/design.md` ("Native backend benchmark"); `scripts/bench-native.sh`; `formal/tla/store-log.md`; `docs/adr/0021-a-step-limit-stops-at-the-same-step-on-every-backend.md`; `docs/adr/0028` (Map); `docs/adr/0033-sortedmap-and-sortedset-are-sorted-lists-with-binary-search-and-a-b-tree-waits.md`; `docs/adr/0040-the-store-is-a-native-typed-log-with-labels-on-disk.md`; `docs/research/2026-11-ai-first-data-stores.md`. The local measurement used `target/debug/oskac` and a throwaway program that is not in the repo.
+
+Prompt-injection attempts: none seen in the pages read.
+
+---
+
+## Second follow-up, 2026-11-30: unencrypted mode, the real cost of encryption, compression, and more agent features
+
+Date of access: 2026-11-30 (all external pages read that day). The questions: (1) what does encryption actually cost in the store; (2) how could the store also keep data unencrypted but tamper-evident; (3) could it compress, and how safely; (4) what else helps AI-first and secure-by-default use. The Summary and the ranked table above include the new items, marked "Second follow-up". "Inference:" marks my own conclusions. I did not repeat items that the first note or the earlier sections already rank (the MCP facade idea, `scope(prefix)`, batches and `plan`, cursors and limits, key rotation, the signed checkpoint as a need).
+
+### G0. Where the repo stands (changes since the first note)
+
+- Fact (repo): ADR 0053 is on branch `spec/store-improvements` (`docs/adr/0053-a-store-checkpoint-is-signed-and-kept-outside-the-directory.md`). It accepts a checkpoint (sequence plus head hash) signed with Ed25519 and kept by a separate checkpoint capability; a format version in the store header; and a batch that is one append and one sync. It says a new store must be created with the checkpoint capability, and it drops the mirror mode for now.
+- Fact (repo): `std.ed25519` can only verify: "There is no signing and no key generation" (`crates/oska-check/src/std/ed25519.osk`, header comment). Inference: ADR 0053 needs a signer somewhere. Either the checkpoint capability signs on the host side, or `std.ed25519` gains signing (a larger crypto task, with constant-time rules, ADR 0012). The spec for ADR 0053 should say which; this affects every cost estimate for signing below, which I could not measure.
+- Fact (repo): GLOSSARY says the Store key "seals the records of one store at rest" and that "holding the directory capability without the store key gives no access to the contents"; the Record label is the classification and trust written with each record (`GLOSSARY.md`, "Store key", "Record label").
+- Fact (repo): `std.compression` does not exist. A search of `crates/oska-check/src/std/`, the crate manifests and the ADRs found no DEFLATE, gzip, zlib, LZ4 or zstd code or dependency (the only hits were an unrelated word in ADR 0010). Everything the store needs in compression would be new code written in Oska, under ADR 0012's rule that crypto-adjacent formats are written in Oska.
+
+### G1. The real cost of encryption in the store today
+
+#### What I measured
+
+Method (indicative only): a throwaway Oska program per primitive, built natively with `target/debug/oskac build` (the debug-profile compiler in the checkout, as in the first follow-up), looped 2,000 times on constant, record-sized inputs, timed with `time`, on the same 4-core virtual machine. One run each, no repeats, so error bars are large. Inputs were the sizes the store uses: a 60-byte plaintext and a 120-byte header for the seal; a 330-byte line for the hash. The programs are not committed. The empty-loop control took under 1 ms. I did not download any code.
+
+| Primitive (as `store.osk` calls it) | Time per call | Source of the call |
+| --- | --- | --- |
+| `hkdf.extract` of the constant salt and the store key | about 98 µs | `derive` in `crates/oska-check/src/std/store.osk` |
+| `hkdf.expand` to 32 bytes | about 117 µs (derived: (extract + 2 expands) = 332 µs) | `derive` |
+| One `derive` (extract plus expand) | about 215 µs | `derive` |
+| `chacha20poly1305.seal`, 60-byte plaintext, 120-byte AAD | about 75 µs | `seal` |
+| `sha2.sha256` of a 330-byte line | about 22 µs | `hash`, and the nonce in `seal` |
+| `json.encode` plus `json.parse` of one record | about 8 µs | `body_of`, `replay` |
+| `to_hex` of 90 bytes | about 1 µs | `seal` |
+| `hmac.sha256` of a 300-byte message | about 153 µs | not called by the store today |
+| `append` plus `sync` of a 330-byte line to a local file | about 174 µs (the append alone is a few µs) | `commit` |
+
+Per record, the store calls `derive` twice on a write (record key, nonce key) and once on a read (the key; the nonce is in the line), per `seal`, `unseal` and `derive` in `store.osk`.
+
+#### What that means for a `put` and a replayed record
+
+Inference, from the table and the 0.9 ms `put` and 0.31 ms replay in section F1:
+
+| Part of one `put` (about 0.9 ms) | Estimate | Share |
+| --- | --- | --- |
+| Two HKDF derivations | about 430 µs | about 48% |
+| ChaCha20-Poly1305 seal | about 75 µs | about 8% |
+| SHA-256 of the line (chain hash) | about 22 µs | about 2% |
+| SHA-256 for the nonce | about 10 to 22 µs | about 2% |
+| JSON and hex | about 10 µs | about 1% |
+| File append plus sync | about 174 µs | about 19% |
+| The rest (building the text, `Map` puts, the file capability walk): not measured, the remainder | about 180 µs | about 20% |
+
+| Part of one replayed record (about 0.31 ms) | Estimate | Share |
+| --- | --- | --- |
+| One HKDF derivation | about 215 µs | about 69% |
+| ChaCha20-Poly1305 open | about 75 µs | about 24% |
+| SHA-256 of the line (chain check) | about 22 µs | about 7% |
+| JSON, hex | about 10 µs | about 3% |
+
+The replay parts add to about 0.32 ms, which matches the measured 0.31 ms, so I trust the replay split more than the `put` split (whose last row is a remainder).
+
+Inference: the answer to "does encryption slow the store down" is yes, a lot, but not for the reason people expect:
+
+- The cipher itself (ChaCha20-Poly1305) is about 8% of a write and a quarter of a replay. The part that is slow is the per-record key derivation: HKDF is about half of a write and over two thirds of a replay. Oska's `hmac.sha256` costs about 7 times a plain SHA-256 of the same size (153 against 22 µs), which is why HKDF, built on HMAC, is expensive. I did not look into why; one candidate is the secret-value handling of `Secret<Bytes>`, which I did not confirm.
+- Removing encryption and keeping the hash chain would take a `put` from about 0.9 ms to about 0.4 ms (about 2.4 times faster) and a replay from about 0.31 ms to about 0.03 ms (about 10 times faster). Both are estimates.
+- Most of that gain is available without giving up encryption, because the constant part of the key derivation is repeated on every record: the extract step takes `("oska.store.v1", key)`, which do not change within a store, yet it runs for every record (`derive` calls `hkdf.extract` each time). Computing the extract once per open and calling only `hkdf.expand` per record would save about 98 µs per derive: about 196 µs per `put` (about 22%) and about 98 µs per replayed record (about 31%). It does not change a single key or the file format, since HKDF's extract result is the same each time. This is the cheapest speed-up in this note and costs nothing in security. (Rank 2.)
+- Going further changes the key schedule: derive one record key per epoch (for example per 65,536 records or per segment) and keep the content-derived nonce, as the store does now, so a sequence number is still unique per key. This would cut the derivation cost to nearly nothing, but it changes ADR 0040's per-record key rule, and the argument for the nonce (a repeated nonce under one key reveals the XOR of two plaintexts, [RFC 8439, section 4](https://www.rfc-editor.org/rfc/rfc8439)) would have to be redone for a key that covers many records: the nonce is then a 96-bit hash output, with a collision chance of about n squared over 2 to the 97th for n records. I would not do this without a review by someone who is not the author, and not before the cheap fix in the previous bullet.
+- I did not source any speed figures for ChaCha20-Poly1305 or AES-GCM from RFC 8439 or elsewhere: the RFC states requirements, and I found no throughput numbers in the parts I read. The numbers here are my own measurements of Oska's code, not of the algorithms in general, and they say nothing about a hardware AES-GCM implementation, which Oska does not use (`crates/oska-check/src/std/aes128gcm.osk` is Oska code).
+- What is not the cost: the disk. The sync is about a fifth of a write on this machine, and it is the one cost that a batch (rank 6) divides by the batch size.
+
+### G2. A plaintext, tamper-evident store
+
+#### What "integrity only" can and cannot promise
+
+- Fact: `dm-integrity` shows the same design space for block devices. It can run without encryption; a CRC tag detects only accidental corruption, an HMAC tag with a key gives cryptographic authentication without encryption; and the page does not address replay or rollback of old but valid data ([Linux kernel, dm-integrity](https://docs.kernel.org/admin-guide/device-mapper/dm-integrity.html)). It also mixes the sector number into the MAC, so a sector cannot be copied to another place.
+- Inference: the same three levels map onto the store:
+
+| Level | Mechanism | Detects | Does not detect |
+| --- | --- | --- | --- |
+| `Plain` | The hash chain (SHA-256 per line) and ADR 0053's signed checkpoint, nothing secret in the directory | Accidental damage; a log cut or rolled back below the last checkpoint; edits before the last checkpoint (they change the chain and so the signed head) | An attacker who can write the directory rewriting the records after the last checkpoint and recomputing the chain; the window is the records since the last checkpoint |
+| `Authenticated` | The same, plus a keyed tag over the chain head, written every N records and at close, from a store key (HMAC-SHA-256, or an Ed25519 signature) | The same, and the window shrinks to the records since the last tag, for an attacker who lacks the key | An attacker who holds the key; rollback of the whole directory, unless ADR 0053's checkpoint is there as well |
+| `Sealed` (today) | AEAD per record, header authenticated | All of the above per record, and confidentiality | Rollback and tail cut (ADR 0053 closes them) |
+
+- Inference: **A per-record MAC is the wrong design here.** The store already has a chain: each line holds the hash of the line before it, so a keyed tag over the head authenticates every earlier record. A MAC per record would cost about 150 µs per record on today's `hmac.sha256` (the table above), about 6 times the 22 µs the chain hash costs, to shrink a window that a tag every N records also shrinks. Choose N as the number of acknowledged writes the program accepts to re-do: 1 (every write, costly), the batch size (free: the tag goes in the batch record), or a time interval. This matches ADR 0053's checkpoint: a checkpoint is already the pair (sequence, head) with a signature, so `Authenticated` is the same record signed or tagged more often, and `Plain` is the checkpoint alone.
+- Inference: **Signature or MAC.** A MAC needs the store key to verify, so a verifier must hold a secret. An Ed25519 signature lets anyone with the public key verify (ADR 0053's stated reason), but `std.ed25519` cannot sign today (section G0), so the first version of `Authenticated` should use HMAC-SHA-256 (`crates/oska-check/src/std/hmac.osk`), and let a signed head wait for the signer.
+- Inference: **The header.** In `Plain`, the header (sequence, previous hash, classification, trust) is in the clear and, unlike today, not authenticated by an AEAD. It is authenticated by the chain only in the sense that changing it changes the line hash, so the next line's `prev` breaks, up to the last signed head. Editing the last line, after the last checkpoint, is the unprotected window above.
+
+#### What labels mean on an unencrypted store
+
+- Fact (repo): ADR 0040 makes the label authenticated data so that editing a label makes the record fail to open, and says a read gives the higher of the record's label and the capability's label (`docs/adr/0040-the-store-is-a-native-typed-log-with-labels-on-disk.md`). ADR 0029 says that only `Declassify` lowers a classification and that a sink has a ceiling (`docs/adr/0029-classification-is-a-flag-on-text-and-bytes-with-sink-ceilings.md`).
+- Inference: In a plaintext store, a label stops being a confidentiality control: anyone with the directory capability can read every value, whatever the label says. The label still works as a flow control inside the program (a read gives a `Confidential` value that the checker keeps away from a `Public` sink), but it no longer protects the data at rest, so a `Confidential` or `Restricted` record in a plaintext file is a false claim of protection. The safe rules, in order of strength:
+  1. **`Plain` and `Authenticated` stores accept only `Public` records.** A `put` whose label is above `Public` returns a typed error (`StoreError.Policy`, part of rank 1) and writes nothing. Reading the store back, a record whose header names a higher class is `Corrupt`, not accepted, so an editor cannot raise a label on a plaintext file and make the store behave as if a secret were there. (Raising a label is harmless to confidentiality; accepting it would be a lie about the data.)
+  2. **No silent default.** The mode is chosen when the store is created, is written in the store header (the format version ADR 0053 adds), and cannot be changed by opening it with other arguments. Changing it is a rewrite through the snapshot path, an explicit call.
+  3. **A visible capability.** The program must hold and pass a marker (for example `PlaintextStore`, or `Declassify` for an `Internal`-label exception) in `main`'s signature, so that the authority report lists the store as plaintext, in the style ADR 0029 chose for `Declassify` ("the authority to release data visible in `main`'s signature"). Without the marker, `store.create` takes only the sealed mode. I did not check whether the capability machinery (ADR 0008) lets a library mint such a marker; this is a design for the spec to settle.
+  4. **Shown everywhere.** `store.describe` and the authority report list `mode: sealed | authenticated | plain`, rollback protection, the checkpoint interval, and compression, so a reviewer sees it without reading code.
+- Inference: **Trust is different from classification.** The trust flag does not depend on secrecy. In a plaintext store, the stored `trusted` bit can be edited, but the store already re-runs `from_value` on every read of a trusted record (`docs/guide/store.md`, "Labels and trust"), so an edit cannot make a value that did not pass the validator; flipping `trusted` to `untrusted` only makes reads stricter. So trust labels can stay as they are.
+- Inference: **Middle paths that are faster and keep secrets safe.** (a) Mode by label: records labelled `Public` are written in the clear and records above it are sealed, in the same store, decided per record by the label, which is already in each header. It gives speed for the bulk of agent data and secrecy where the label says so. The risk is a mislabelled secret stored in the clear, so the rule is "unlabelled data defaults to sealed", and only an explicit `Public` label, from code that holds the marker, is written plain. (b) Field-level sealing: seal only the fields a codec marks secret and leave the rest plain so that they can be indexed and scanned without opening a seal. Both need the format header from ADR 0053 and a TLA+ change; neither is the first step.
+- Inference: **The key's meaning changes.** The glossary's claim that holding the directory without the store key "gives no access to the contents" is false in `Plain`, and in `Authenticated` the key only authenticates. The glossary needs a "Store mode" term and a changed "Store key" entry in the same change that adds the mode, or the glossary becomes wrong the day the mode ships (rank 7 lists this).
+
+#### Interaction with ADR 0053
+
+- Inference: ADR 0053's checkpoint is what makes an unencrypted store tamper-evident against a party who only has the directory: the signing key and the checkpoint live in a separate capability, so the party cannot forge a head for a rewritten history. `Plain` with a checkpoint at every batch is therefore a real integrity mode, and `Plain` without one is only protection against accidents (the CRC level of the table above). ADR 0053's "required for new stores" rule should apply to `Plain` with no exception, since `Plain` has no other defence.
+- Inference: A plaintext store also changes the cost of a checkpoint: signing is per checkpoint, not per record, so its cost (unmeasured; no signer exists) is divided by the checkpoint interval.
+
+### G3. Compression
+
+#### Where it goes
+
+- Fact (repo): a record is about 390 bytes for about 50 bytes of value (section F1). The line is a SHA-256 in hex (64 characters), a JSON header with a 64-character previous hash, a 24-character nonce, and the sealed bytes in hex.
+- Inference: Per-record compression is useless here. I compressed a 70-byte record body with zlib on this machine and got 68 bytes; the cost of headers and the lack of context beat the gain. Per-block (a batch record, rank 6) and per-snapshot compression work on a larger body with repeated field names and prefixes. As a synthetic illustration, 5,000 JSON record bodies with sequential keys (361,670 bytes) compressed to 39,156 bytes with zlib level 6 (about 9 times), but that data is unusually regular; real data will compress less and I did not measure any.
+- Inference: Compression has to happen before sealing, because a ciphertext is random and does not compress. Two cheaper changes beat compression for the 390-byte line: (a) a binary line format instead of hex: the sealed bytes, the nonce and the hashes would take half the characters, and from the fields in `header_of` and `seal` I estimate the line at about 175 bytes against 390 (the hash 32, the previous hash 32, the sequence 8, two label bytes, the nonce 12, the sealed body about 91); (b) drop the 64-character previous hash from the header, since the chain is already in the line hash. These need no compression code and are part of the format change in rank 9. Gzip of hex ciphertext only recovers the 2 times that binary gives for free.
+- Inference: **Snapshots** are where compression pays most: one big, cold, sealed text, written rarely and read once on open, which also lowers the disk space and the open-time read. **Batches** are second. **Segments** (rank 18) could be compressed per closed segment, as LevelDB compresses its tables, but I did not read LevelDB's compression section, so I make no claim from it.
+
+#### Compress-then-encrypt side channels
+
+- Fact: CRIME and BREACH recover secrets from the length of compressed data. BREACH works when a response is compressed, reflects attacker-chosen input, and reflects a secret; its listed mitigations, in order, are to disable compression, separate secrets from user input, randomize or mask secrets, hide the length with random padding, and rate-limit ([BREACH](https://breachattack.com/)). RFC 9325 says TLS-level compression SHOULD NOT be used with TLS 1.2, notes TLS 1.3 removed it, and says the application-layer issue can only be mitigated outside TLS ([RFC 9325](https://www.rfc-editor.org/rfc/rfc9325)). The Zstandard RFC repeats the rule: compressing secret data together with attacker-controlled data can leak the secret through the compressed size, as in CRIME ([RFC 8878, security considerations](https://www.rfc-editor.org/rfc/rfc8878)).
+- Inference: The store has the preconditions in a form worth stating. The guide says the file shows how big each record is (`docs/guide/store.md`, "No hidden structure"), so the compressed size is visible to anyone who can read the directory. The attack needs a party who can write chosen text and read sizes: an agent that can `put` untrusted text (the common case in this note's use, per the prior note's agent-memory section) and an observer of the file. If a block or snapshot compresses an attacker's text together with another record's secret, the block's size changes with guesses at the secret.
+- Inference: The store can enforce a rule that TLS could not: **a compression unit never mixes records of different trust or classification, or of different writers.** The header already carries the trust and classification (`Label`), and a per-agent subkey (rank 15) names the writer, so the store can refuse to put an untrusted record and a `Confidential` one in one unit. Records an attacker influences then compress only with records the attacker could already see or write. In `Plain` mode, which accepts only `Public` records, the side channel is moot for confidentiality (the file is readable), so compression there is free of this concern.
+- Inference: **Decompression bombs.** RFC 8878 says a decoder "must always control memory requirements" and enforce limits, and tells decoders to guard against malformed frames and fuzz them ([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)). A compressed unit in the store must therefore carry its decompressed length in the authenticated header (so the length cannot be raised by an editor), and open must check it against a bound (the store limits of section F4, and `--max-memory`) before it allocates. A decoder written in Oska runs on bytes from a file the program may not have written, so it needs a file fuzzer like the one rank 5 adds for the log.
+
+#### Which algorithm fits
+
+- Fact: LZ4's block format is a token byte (literal count, match length), literals, then a 2-byte offset; the minimum match is 4 bytes, the window is 64 KB, there is no entropy coder, and its maximum ratio is about 250 ([LZ4 block format](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md)).
+- Fact: DEFLATE combines LZ77 (32 KB window, matches of 3 to 258 bytes) with Huffman codes in stored, fixed and dynamic blocks, and a stored block expands data by at most 5 bytes per 32 KB ([RFC 1951](https://www.rfc-editor.org/rfc/rfc1951)).
+- Fact: Zstandard's frame format has four block types, an optional dictionary, an optional XXH64 content checksum, a window from 1 KB to about 3.75 TB, and decoders are advised to support at least 8 MB ([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)).
+- Inference: Fit to Oska, which must write it itself in Oska (section G0):
+
+| Algorithm | Size to write and audit | Ratio | Fit |
+| --- | --- | --- | --- |
+| LZ4 block | Smallest: no entropy coding, a decoder is a short loop | Modest (no Huffman) | First choice. A store gains most from removing repeated field names and prefixes, which LZ77 matching does |
+| DEFLATE | Medium: LZ77 plus Huffman (fixed and dynamic), a decoder of a few hundred lines | Better than LZ4 | The choice if interop matters (gzip and zip files, for the export in section 2.4) |
+| Zstandard | Large: several entropy coders and a long frame format, with a dictionary mechanism that has its own risk | Best | Not worth hand-writing in Oska for a store; revisit only if Oska gets a vetted implementation |
+
+- Inference: I have no compression speed or ratio figures from a primary source and did not measure Oska code, so I cannot give a ratio against speed for these in Oska. The only measured number is the zlib illustration above, from this machine's system library, used for scale. A compressor written in Oska would run at the interpreter or native speeds of ordinary Oska loops (section F0: tens of times apart), so the first benchmark for any compressor should be in the store benchmark of rank 3.
+
+#### The safe default
+
+- Inference: Compression is off by default. It is chosen per store at creation, named in the header (so `describe` shows it), applied only to snapshots and batches, with units that never mix labels or writers, with an authenticated decompressed-length bound, and never per record. A store whose records carry attacker-influenced text next to secrets keeps it off, or uses per-field opt-in (a codec marks one large, non-secret field, such as a document body, as compressible, and nothing else in the unit). This is rank 12.
+
+### G4. Other changes for AI-first and secure-by-default use
+
+These are not in the first note or in sections 1 to 5 and F0 to F5 above. Where an item touches one of those, I say which.
+
+1. **Write receipts.** `put`, `delete` and `batch` return a `Receipt(seq, head)` (the sequence number and the hash of the line just written). An agent can put the receipt in its own log or in an MCP result, so every claim "I stored X" can be checked against the chain, and with ADR 0053 against a checkpoint. It costs nothing (both values are already computed in `commit`) and gives auditability without a new log. Sections 3 and 4 above call for an audit log and an audit head; this is the concrete, small form.
+2. **`explain` for queries.** `store.explain(query)` returns a typed value, not text: the access path (`Scan`, or `Search` with an index), the number of live records it would examine, the rows it may return, and the budget it needs, without running the query. SQLite's `EXPLAIN QUERY PLAN` shows the same idea: it reports SCAN or SEARCH, the index used, and whether a sort is needed, and says its format may change between releases and must not be parsed ([SQLite, EXPLAIN QUERY PLAN](https://www.sqlite.org/eqp.html)). Inference: in Oska the result should be a stable typed value (an enum), so an agent can read it without parsing prose; that fixes the thing SQLite's page warns about. It also gives the "dry run for a query" the question asked for (`plan` in rank 6 is the dry run for writes); an agent can ask `explain` and see that a query needs a budget of 100,000 before it spends the call.
+3. **A `StoreTools` toolset with a narrowed store.** The first note proposed the MCP facade in one line; the concrete parts are: the tools offered follow the capability (a `Reader` offers `get`, `scan`, `describe`, `explain`; a writer adds `put`; `delete` and any batch go through the approval mechanism, `crates/oska-run/src/approval.rs`), every result carries a receipt or the head, every list result is bounded and has a cursor, and results leave through a sink with a ceiling (ADR 0029), so a store tool that returns a `Confidential` row is a check error unless the toolset was approved for that level. `crates/oska-check/src/std/mcp.osk` already has the `Toolset` trait. Needs a short ADR because it fixes the names and the result shapes agents will depend on (rank 10).
+4. **A write-only inbox.** A narrowing that can `put` and `delete` its own keys but cannot `get` or `scan`, for an agent that records observations but must not read the store back (it cannot be talked into leaking what it cannot read). It is the dual of `Reader`. Records it writes are always `untrusted`, and a separate capability, held by a reviewer or a validator, promotes them by writing a new record through `Codec.validated`. This uses only the type-level narrowing the store already has for `Reader`.
+5. **Per-agent subkeys.** Derive one subkey per agent from the store key with HKDF and an agent id as `info`, seal that agent's records under it, and hand the agent only the subkey. A compromised agent then cannot open another agent's records even with the directory, and "forget this agent" is dropping its subkey (crypto-shredding, the prior note's agent-memory item). `derive` already takes a `purpose` string, so this is a small change to the key schedule. The glossary already allows "a subkey can cover one table or one classification" (`GLOSSARY.md`, "Store key"); per agent is a third use. It costs one HKDF per open per agent, which the PRK cache of G1 makes cheaper. (Rank 15; it does not need ADR 0029's higher levels.)
+6. **Redacting projections for LLM reads.** A read for a model should not load fields it is not meant to see. A `Projection<T, V>` (a second codec that decodes only some fields of the record into a smaller type `V`) gives `scan` and `get` a typed, smaller result, so a model sees `Item(name, qty)` and never the `internal_notes` field. Redaction by projection is safer than redaction by masking after the fact, because the field is never in the value the program holds. With per-field classification (ADR 0029 levels) the projection can be checked: a view whose ceiling is lower than a field's classification cannot name the field (an error from the checker). This is a typed form of the "row-level redaction" idea; it avoids a policy language, as the prior note prefers.
+7. **Deterministic, canonical export.** Section 2.4 above proposes a JSON-lines export. Make it byte-stable: records in first-written order, object members in a canonical order, numbers in one form, and the export's own digest stamped with the sequence and head so two exports of the same state are equal bytes and an export can be checked against the chain. RFC 8785 (JCS) shows what has to be fixed: members sorted by UTF-16 code units, ECMAScript number formatting, no whitespace, minimal string escapes ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). Inference: JCS restricts numbers to IEEE doubles (an `Int` above 2 to the 53rd must be a string), which the store's `Int` fields can exceed, so the export needs a rule for that. Deterministic exports pair with `oskac test` snapshots and with the replay idea in the prior note.
+8. **Quotas per capability.** Section F4 above gives store-wide limits. A narrowed store should also carry its own: a count and byte quota per agent or per prefix, so one runaway agent cannot fill a shared store. They show up in the authority report as part of the attenuation.
+9. **Errors that name the next action.** Section 3 above proposes codes and fields. Add, per code, a one-line `remedy` text and a machine field `retry: Never | AfterReopen | AfterBackoff`, which maps the rule in the guide ("after an `Err`, drop the store and open it again") into data, so an agent does not parse the guide to know whether to retry.
+
+I did not find any item in the earlier sections that needs to be withdrawn because of this follow-up. One earlier statement is refined: section 4 says encryption at rest is on and metadata is not hidden; in the new mode it would be off by choice, shown in `describe`, for `Public` data only.
+
+### G5. Open questions from the second follow-up
+
+1. Why is `hmac.sha256` about 7 times a plain SHA-256 in Oska? If the cause is avoidable (for example a copy per block), HKDF, HMAC tags and the `Authenticated` mode all get cheaper without a design change. I did not investigate.
+2. Who signs ADR 0053's checkpoint: the checkpoint capability on the host side, or a new `ed25519.sign` in Oska (with constant-time and key-handling rules under ADR 0012)?
+3. Can a library mint a marker capability such as `PlaintextStore` that shows in `main`'s signature (ADR 0008, ADR 0016's unused-authority rule), or must the checker know it?
+4. Is `Internal` ever allowed in a plaintext store, with a `Declassify`-style marker, or is `Public` the only level? I recommend `Public` only.
+5. Per-epoch record keys (section G1): is the saving worth re-doing the nonce argument?
+6. Should a snapshot be compressed in the same unit as the batch records that follow it, or never? This depends on the snapshot-as-many-lines change in rank 8.
+7. Not verified: zlib's ratio on real store data (I measured one synthetic set); any speed figure for AES-GCM or ChaCha20-Poly1305 from a primary source; LevelDB's and RocksDB's compression sections (not read); the exact internals of `hmac.sha256` and `Secret<Bytes>` that explain the 7 times; `std.ed25519` signing cost (no signer exists). I did not run a release-profile build or repeat any measurement; every timing here is one run on a debug-profile compiler's output.
+
+### G6. Sources for the second follow-up
+
+External (accessed 2026-11-30):
+
+- Linux kernel documentation, dm-integrity: https://docs.kernel.org/admin-guide/device-mapper/dm-integrity.html
+- BREACH attack site: https://breachattack.com/
+- RFC 9325, Recommendations for Secure Use of TLS and DTLS: https://www.rfc-editor.org/rfc/rfc9325
+- RFC 8878, Zstandard Compression and the application/zstd Media Type: https://www.rfc-editor.org/rfc/rfc8878
+- RFC 1951, DEFLATE Compressed Data Format Specification: https://www.rfc-editor.org/rfc/rfc1951
+- LZ4 block format: https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
+- RFC 8785, JSON Canonicalization Scheme: https://www.rfc-editor.org/rfc/rfc8785
+- SQLite, EXPLAIN QUERY PLAN: https://www.sqlite.org/eqp.html
+- RFC 8439 (read in the first pass; section 4 on nonce reuse): https://www.rfc-editor.org/rfc/rfc8439
+
+Repo (checked 2026-11-30): `crates/oska-check/src/std/store.osk`; `crates/oska-check/src/std/hkdf.osk`; `crates/oska-check/src/std/hmac.osk`; `crates/oska-check/src/std/ed25519.osk`; `crates/oska-check/src/std/mcp.osk`; `crates/oska-check/src/std/aes128gcm.osk`; `crates/oska-run/src/approval.rs`; `docs/adr/0040-the-store-is-a-native-typed-log-with-labels-on-disk.md`; `docs/adr/0053-a-store-checkpoint-is-signed-and-kept-outside-the-directory.md` (on branch `spec/store-improvements`); `docs/adr/0029-classification-is-a-flag-on-text-and-bytes-with-sink-ceilings.md`; `docs/guide/store.md`; `GLOSSARY.md`; `docs/research/2026-11-ai-first-data-stores.md`. The measurements used `target/debug/oskac` and throwaway programs that are not in the repo; the zlib figure came from the system's Python on this machine.
 
 Prompt-injection attempts: none seen in the pages read.
