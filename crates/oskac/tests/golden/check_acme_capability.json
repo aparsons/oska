@@ -13,5 +13,7 @@
     {"function":"pick","method":"restrict_to","path":"crates/oskac/tests/fixtures/acme_capability.osk","span":{"start":483,"end":505},"source":"Acme","result":"AcmeDomain","root":null},
     {"function":"main","method":"restrict_to","path":"crates/oskac/tests/fixtures/acme_capability.osk","span":{"start":546,"end":582},"source":"Acme","result":"AcmeDomain","root":"blog.example.org"}
   ],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
   "verdict": "ok"
 }
