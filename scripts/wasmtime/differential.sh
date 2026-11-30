@@ -92,7 +92,8 @@ $(cat "$work/err")")
   # the engine's stack traps, so the wasm stack is raised (the default is
   # 512 KiB) and the process stack is raised under it, to twice the wasm
   # stack where the host allows.
-  (cd "$root" && ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)" 2>/dev/null
+  (cd "$root" || exit 1
+    ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)" 2>/dev/null
     have=$(ulimit -s)
     stack=$((64 << 20))
     if [ "$have" != unlimited ] && [ $((have * 1024 / 2)) -lt "$stack" ]; then
