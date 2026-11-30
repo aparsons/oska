@@ -301,6 +301,7 @@ fn the_authority_report_escapes_its_strings() {
         }],
         pure: false,
         toolset: None,
+        package: None,
     };
     assert_eq!(
         function.to_json(),

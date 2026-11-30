@@ -683,6 +683,7 @@ fn checked(files: &[(&str, &str)], target: &str) -> oska_check::program::Program
                     ))
                 })
                 .collect(),
+            ..Default::default()
         };
         oska_check::check_package(&package, oska_check::CheckOptions::default())
     };

@@ -17,8 +17,10 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Bytes and binary data](bytes.md): `Bytes`, endian reads and writes, the bitwise and wrapping integer operations, and untrusted bytes.
 - [Maps](maps.md): the prelude's `Map<K, V>`, its insertion order, update and remove rules, key types, and limits.
 - [Sets](sets.md): the prelude's `Set<T>`, its insertion order, `union`, `intersection` and `difference`, item types, and limits.
+- [Dates, times and time zones](time.md): `std.time`, instants, durations, civil dates, named zones with gap and fold results, and RFC 3339.
 - [Deques](deques.md): the prelude's `Deque<T>`, pushes and pops at both ends, `get`, and its limit.
 - [Sorted maps and sets](sorted.md): `SortedMap<K, V>` and `SortedSet<T>`, ascending order, `first` and `last`, the `Ord` key rule, and cost.
+- [Regular expressions](regex.md): `std.regex`, a pattern that cannot take exponential time, groups, replace and split, the error codes, and why a pattern must be trusted text.
 - [Floats and std.math](floats.md): `Float`, the rules that pin every result, conversions, text, and the fast tier of `std.math`.
 - [Hashing, HMAC and verifying SSH signatures](hashing-and-signatures.md): `std.sha2`, `std.hmac`, `std.ed25519`, `std.sshsig`, `std.ecdsa`, `std.rsa` and `std.p256`, and what their assurance is.
 - [Certificates and the root store](x509.md): `std.x509`, which parses certificates, validates a server's chain against Mozilla's pinned roots and checks the host name.

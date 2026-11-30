@@ -480,6 +480,27 @@ pub fn package_sources(dir: &str, package: &Package, refused: &[Diagnostic]) -> 
         key.field(module.path.as_bytes());
         key.field(module.source.as_bytes());
     }
+    // The dependencies are inputs too: their files, by package and path.
+    key.field(&(package.dependencies.packages.len() as u64).to_le_bytes());
+    for dependency in &package.dependencies.packages {
+        key.field(dependency.url.as_bytes());
+        key.field(dependency.version.as_bytes());
+        key.field(dependency.namespace.as_bytes());
+        key.field(&(dependency.modules.len() as u64).to_le_bytes());
+        for module in &dependency.modules {
+            key.field(module.module.as_bytes());
+            key.field(module.path.as_bytes());
+            key.field(module.source.as_bytes());
+        }
+        for (alias, index) in &dependency.aliases {
+            key.field(alias.as_bytes());
+            key.field(&(*index as u64).to_le_bytes());
+        }
+    }
+    for (alias, index) in &package.dependencies.root {
+        key.field(alias.as_bytes());
+        key.field(&(*index as u64).to_le_bytes());
+    }
     key.field(&(refused.len() as u64).to_le_bytes());
     for diagnostic in refused {
         key.field(diagnostic.to_json().as_bytes());

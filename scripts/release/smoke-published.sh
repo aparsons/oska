@@ -92,7 +92,7 @@ fi
 
 binary=$(field .path)
 [ -x "$binary" ] || die "$binary is not an executable file"
-version=$("$binary" --version) || die "$binary --version failed"
+version=$("$binary" --version | head -n 1) || die "$binary --version failed"
 [ "$version" = "oskac $expected" ] || die "--version printed '$version'"
 json=$("$binary" --version --format=json) || die "$binary --version --format=json failed"
 [ "$(printf '%s' "$json" | jq -r .version)" = "$expected" ] ||

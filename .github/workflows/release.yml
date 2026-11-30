@@ -199,7 +199,7 @@ jobs:
         id: tag
         run: |
           chmod +x builds/oskac-linux-x86_64-gnu
-          built=$(builds/oskac-linux-x86_64-gnu --version)
+          built=$(builds/oskac-linux-x86_64-gnu --version | head -n 1)
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             tag=$GITHUB_REF_NAME
             if [ "$built" != "oskac ${tag#v}" ]; then

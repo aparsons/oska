@@ -16,6 +16,7 @@ fn run_modules(modules: &[(&str, &str)]) -> RunOutcome {
             .iter()
             .map(|(module, source)| ModuleSource::in_package(module, source))
             .collect(),
+        ..Default::default()
     };
     let report = check_package(&package, CheckOptions::default());
     let program = report

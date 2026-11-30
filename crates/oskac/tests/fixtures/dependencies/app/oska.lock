@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "packages": [
+    {
+      "url": "github.com/acme/text",
+      "version": "1.2.0",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "sha256": "4e5e226b2ca585b06c74fa3b31d86f37ad87afc9b7608e605dc4a90858ad8eba",
+      "authority": []
+    }
+  ]
+}

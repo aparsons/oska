@@ -24,12 +24,14 @@ macro_rules! outln {
 /// builds without it.
 pub(crate) const DNS_TEST_HOOKS: bool = cfg!(debug_assertions);
 
+mod audit;
 mod authority_gate;
 mod build;
 mod cache;
 mod check;
 mod cli;
 mod crash;
+mod dependencies;
 mod dispatch;
 mod doc;
 mod explain;
@@ -40,10 +42,12 @@ mod hook;
 mod json;
 mod lex;
 mod limits;
+mod lock;
 mod native;
 mod native_test;
 mod new;
 mod package;
+mod package_cache;
 mod parse;
 mod places;
 mod release;

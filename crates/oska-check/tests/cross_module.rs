@@ -483,6 +483,7 @@ fn a_package_of_one_module_may_not_import_a_module_it_lacks() {
             "main",
             "use pkg.util\n\nfn main() {}\n",
         )],
+        ..Default::default()
     };
     let report = oska_check::check_package(&package, oska_check::CheckOptions::default());
     let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code).collect();

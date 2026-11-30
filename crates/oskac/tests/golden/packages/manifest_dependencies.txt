@@ -3,4 +3,5 @@ exit: 1
 --- stdout
 fn pkg.main.main: pure
 --- stderr
-crates/oskac/tests/fixtures/packages/manifest_dependencies/oska.toml:5:2: error[E0403]: `[dependencies]` is not supported yet: dependencies arrive in milestone 5 (bytes 44..56)
+crates/oskac/tests/fixtures/packages/manifest_dependencies/oska.toml:6:1: error[E0415]: the dependency `json` has no entry in `[approved]`; approve the authority it may use, such as `json = ["Net"]`, or `json = []` for a package with none (bytes 58..62)
+    fix (maybe): approve `json` for no authority (`[]`); widen it if the package needs more
