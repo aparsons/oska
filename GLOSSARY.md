@@ -217,7 +217,7 @@ A typed, embedded record database that one program opens through a directory cap
 _Avoid_: database engine, DB, datastore
 
 **Store key**:
-The secret value that seals the records of one store at rest. Holding the directory capability without the store key gives no access to the contents, and a subkey can cover one table or one classification.
+The secret value that seals the records of one store at rest in the Sealed mode. Holding the directory capability without the store key gives no access to the contents of a Sealed store, and a subkey can cover one table or one classification. An Authenticated store uses it only to tag the log, and a Plain store has none.
 _Avoid_: password, master key
 
 **Checkpoint**:
@@ -227,6 +227,30 @@ _Avoid_: save point, backup, anchor
 **Checkpoint capability**:
 The capability that holds the signing key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
 _Avoid_: signing key, anchor
+
+**Store mode**:
+How a store protects its records on disk, fixed when the store is created and shown by `describe` and in the authority report. Sealed (the default) encrypts and authenticates each record with the store key. Authenticated writes records in the clear and makes the log tamper-evident with the hash chain and a keyed tag. Plain writes records in the clear and relies on the hash chain and the checkpoint. Authenticated and Plain stores accept only `Public` records. Not built yet.
+_Avoid_: encryption setting, security level, plaintext flag
+
+**Revision**:
+The sequence number of the write that last changed one key of a store. A conditional write names the revision it expects and fails with a typed conflict if the key has changed since. Not built yet.
+_Avoid_: version number, etag
+
+**Retention policy**:
+The rule a snapshot applies to decide which old versions of a record the store keeps. The default keeps only the current version, and a policy that keeps more is chosen when the store is created. Not built yet.
+_Avoid_: expiry, TTL, history setting
+
+**Redaction**:
+Replacing the body of one stored version with its hash, so the chain and the checkpoint stay valid while the data is gone. It is not a delete, which writes a tombstone and keeps the earlier versions. Not built yet.
+_Avoid_: scrub, wipe
+
+**Subject key**:
+A random key for one subject, such as a person, an agent or a document, that seals that subject's records in a Sealed store. Destroying it makes the records unreadable in every copy, backups included. It sits in a keyring wrapped by a key that the erasure capability holds. Not built yet.
+_Avoid_: user key, per-record key
+
+**Erasure capability**:
+The capability that holds the key that wraps the subject keys, and so the right to erase a subject. It is kept apart from the checkpoint capability and appears as its own line in the authority report. Not built yet.
+_Avoid_: delete permission, admin key
 
 **Record label**:
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
