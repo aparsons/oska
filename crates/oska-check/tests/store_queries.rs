@@ -75,6 +75,53 @@ fn a_wrong_type_in_a_query_is_a_check_error() {
 }
 
 #[test]
+fn the_richer_operators_check_on_the_records_fields() {
+    assert_ok(&with(
+        "fn q() -> store.Query<Item> {\n    \
+         let a = store.Query.all().int_lt(|i: Item| i.qty, 9).int_gt(|i: Item| i.qty, 1)\n    \
+         let b = store.Query.all().int_ne(|i: Item| i.qty, 4).text_contains(|i: Item| i.name, \"e\")\n    \
+         a.or(b).not()\n}\n",
+    ));
+}
+
+#[test]
+fn each_new_operator_rejects_a_wrong_type_with_a_catalog_code() {
+    // (call, the span the error names); every code is in docs/checker.md.
+    let cases = [
+        ("int_lt(|i: Item| i.qty, \"two\")", "\"two\""),
+        ("int_gt(|i: Item| i.name, 2)", "i.name"),
+        ("int_ne(|i: Item| i.qty, \"two\")", "\"two\""),
+        ("text_contains(|i: Item| i.name, 2)", "2"),
+        ("text_contains(|i: Item| i.qty, \"p\")", "i.qty"),
+        ("or(3)", "3"),
+        ("or(\"x\")", "\"x\""),
+    ];
+    for (call, span) in cases {
+        let src = with(&format!(
+            "fn q() -> store.Query<Item> {{\n    store.Query.all().{call}\n}}\n"
+        ));
+        assert_errors(&src, &[("E0220", span)]);
+    }
+    // `not` takes no argument.
+    assert_errors(
+        &with("fn q() -> store.Query<Item> {\n    store.Query.all().not(1)\n}\n"),
+        &[("E0224", "store.Query.all().not(1)")],
+    );
+    // A query of one record type does not join a query of another.
+    assert_errors(
+        &with(
+            "struct Other { n: Int }\n\
+             fn q(o: store.Query<Other>) -> store.Query<Item> {\n    store.Query.all().or(o)\n}\n",
+        ),
+        &[("E0220", "o")],
+    );
+    let src = with(
+        "fn q() -> store.Query<Item> {\n    store.Query.all().text_contains(|i: Item| i.nme, \"p\")\n}\n",
+    );
+    assert_errors(&src, &[("E0227", "nme")]);
+}
+
+#[test]
 fn a_scan_needs_a_row_budget_that_is_an_int() {
     assert_errors(
         &with("fn f(r: store.Reader<Item>) -> Int {\n    match r.scan(store.Query.all()) {\n        Ok(rows) => rows.len()\n        Err(_) => 0\n    }\n}\n"),
