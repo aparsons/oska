@@ -99,6 +99,14 @@ fn linux_shared() -> Vec<(&'static str, i128)> {
         ("e_timed_out", 110),
         ("e_net_unreach", 101),
         ("e_host_unreach", 113),
+        // Files (#980). asm-generic/errno-base.h: ENOENT, EEXIST, EACCES,
+        // EISDIR, ENOTDIR. Only `wasm32` takes WASI's calls.
+        ("e_noent", 2),
+        ("e_exist", 17),
+        ("e_acces", 13),
+        ("e_isdir", 21),
+        ("e_notdir", 20),
+        ("wasi", 0),
     ]
 }
 

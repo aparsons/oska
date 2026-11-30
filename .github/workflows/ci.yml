@@ -352,6 +352,27 @@ jobs:
           name: cross-build-${{ matrix.os }}
           path: manifest-*.txt
 
+  wasm:
+    # Spec #974 (ADR 0047), ticket #982: the WASM column of the differential
+    # corpus. Every corpus program is built for wasm32 and run on the pinned
+    # Wasmtime (scripts/wasmtime/pinned.env, checksum verified by
+    # install.sh), and must match the interpreter byte for byte: stdout,
+    # stderr and exit code. A program the target does not build yet is listed
+    # in scripts/wasmtime/refused.txt, and the list must be exact. Linux
+    # x86_64 only; Wasmtime is a test tool and never linked into oskac.
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
+    runs-on: ubuntu-latest
+    # A build of oskac and a few seconds per corpus program.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: test "$(uname -m)" = x86_64
+      - run: cargo build -p oskac
+      - run: scripts/wasmtime/install.sh "$RUNNER_TEMP/wasmtime"
+      - run: scripts/wasmtime/differential.sh target/debug/oskac "$RUNNER_TEMP/wasmtime/wasmtime"
+
   cross-build-compare:
     needs: cross-build
     runs-on: ubuntu-latest

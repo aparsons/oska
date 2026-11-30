@@ -30,12 +30,14 @@ use oska_check::program::Program;
 use oska_syntax::{Diagnostic, Frame, Frames, SnapshotRecord, Span};
 
 pub use target::Target;
+pub use wasm_program::Wasm32;
 
 mod aarch64;
 mod constant_time;
 mod elf;
 mod intrinsics;
-mod ir;
+#[doc(hidden)]
+pub mod ir;
 mod layout;
 mod lower;
 mod macho;
@@ -44,6 +46,13 @@ mod pe;
 mod regalloc;
 mod sha256;
 mod target;
+#[doc(hidden)]
+pub mod wasm;
+#[doc(hidden)]
+pub mod wasm_flow;
+mod wasm_program;
+#[doc(hidden)]
+pub mod wasm_runtime;
 mod x86_64;
 
 /// The codes the native backend reports.
@@ -76,10 +85,14 @@ pub mod codes {
     /// depend on a secret (`constant_time.rs`): an internal error, a bug
     /// in the backend, never in the program.
     pub const NOT_CONSTANT_TIME: &str = "E0398";
+    /// `oskac build --target wasm32` on a program that can reach an
+    /// operation on a secret integer, without `--allow-variable-time`
+    /// (ADR 0047): the engine decides how long it takes.
+    pub const WASM_VARIABLE_TIME: &str = "E0438";
 
     /// The backend's own codes, in the order `docs/runtime.md` lists
     /// them. `E0371` is the interpreter's, shared.
-    pub const ALL: [&str; 9] = [
+    pub const ALL: [&str; 10] = [
         UNSUPPORTED,
         UNWRITABLE_OUTPUT,
         PROCESS_FAULT,
@@ -89,6 +102,7 @@ pub mod codes {
         NOT_A_SIGNING_KEY,
         BAD_RELEASE_NAME,
         NOT_CONSTANT_TIME,
+        WASM_VARIABLE_TIME,
     ];
 
     /// The `P`-codes native code panics with: the interpreter's.
@@ -231,6 +245,119 @@ pub fn build_hooked(
         limits,
         dns_test_hooks,
     )
+}
+
+/// Compile `program`, which checked with no diagnostic, to a core
+/// WebAssembly module (`oskac build --target wasm32`, ADR 0047): the
+/// module's bytes, and the WASI 0.1 functions it imports. `wasm32` is
+/// not a [`Target`]: it is an output target, outside `--target all`.
+///
+/// A program goes through the shared IR, the structured-control-flow pass
+/// (`wasm_flow.rs`, #977) and the runtime (`wasm_runtime.rs`, #978, #979):
+/// linear memory, `std.rt`'s allocator on `memory.grow`, the call depth in
+/// a global, panics and exit codes, and WASI 0.1's calls for the standard
+/// streams, the clock, random bytes, arguments, the environment, and files
+/// and directories on the host's pre-opened directories (#980). A program
+/// the backend cannot compile yet is refused with `E0390`.
+pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
+    build_wasm32_limited(program, Limits::NONE)
+}
+
+/// [`build_wasm32`] under the run `limits`, as [`build_limited`] builds
+/// for the native targets: the same checks in the same `std.rt` code, so
+/// a program stops at the same step or allocation as the interpreter
+/// (`P0038`, `P0040`). `--max-memory` also caps how far the module's
+/// memory may grow.
+///
+/// A program that needs a capability `wasm32` cannot honour is refused
+/// with `E0437` first, on every path, before the backend looks at it.
+pub fn build_wasm32_limited(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
+    let built = build_wasm32_allowing_variable_time(program, limits)?;
+    match variable_time_refusals(&built.variable_time)
+        .into_iter()
+        .next()
+    {
+        Some(refusal) => Err(refusal),
+        None => Ok(built),
+    }
+}
+
+/// [`build_wasm32_limited`] for a build that was given
+/// `--allow-variable-time` (ADR 0047): a program that computes on a secret
+/// integer builds, with the same bytes as it would without the flag, and
+/// [`Wasm32::variable_time`] names the functions for the caller to note.
+/// A program that needs a refused capability is still refused, and the
+/// backend's own constant-time check (`E0398`) still runs on the IR.
+pub fn build_wasm32_allowing_variable_time(
+    program: &Program,
+    limits: Limits,
+) -> Result<Wasm32, Diagnostic> {
+    build_wasm32_located(program, limits, &Unplaced)
+}
+
+/// [`build_wasm32_allowing_variable_time`] with the panic sites and the
+/// call stack placed by `locate`, as [`build_hooked`] places them for the
+/// native targets: the module reports a panic as the interpreter does,
+/// with file, line, column and the names code there uses.
+pub fn build_wasm32_located(
+    program: &Program,
+    limits: Limits,
+    locate: &dyn Locate,
+) -> Result<Wasm32, Diagnostic> {
+    if let Some(refusal) = oska_check::wasm_refusal::refusals(program)
+        .into_iter()
+        .next()
+    {
+        return Err(refusal);
+    }
+    wasm_program::build(program, limits, locate)
+}
+
+/// The refusal of each function in `functions` for `--target wasm32`
+/// without `--allow-variable-time` (ADR 0047, `E0438`): the engine, not the
+/// module, decides how long an operation on a secret integer takes, so
+/// the guarantee of ADR 0012 is not promised.
+pub fn variable_time_refusals(functions: &[String]) -> Vec<Diagnostic> {
+    functions
+        .iter()
+        .map(|f| {
+            Diagnostic::new(
+                codes::WASM_VARIABLE_TIME,
+                format!(
+                    "`--target wasm32` does not promise constant time: {} computes on a secret integer. \
+                     The constant-time guarantee of ADR 0012 is not promised on this target, because \
+                     the engine that runs the module compiles it, and its optimizer and its code \
+                     generator decide how long an operation takes. Fix: Build for a native platform, \
+                     or pass `--allow-variable-time` to build anyway, with the guarantee gone.",
+                    who(f)
+                ),
+                NOWHERE,
+            )
+        })
+        .collect()
+}
+
+/// The note that `--allow-variable-time` prints for each function in
+/// `functions`, on standard error, in this text on every host.
+pub fn variable_time_notes(functions: &[String]) -> Vec<String> {
+    functions
+        .iter()
+        .map(|f| {
+            format!(
+                "note: {} computes on a secret integer; the constant-time guarantee is not promised for `--target wasm32` (--allow-variable-time)",
+                who(f)
+            )
+        })
+        .collect()
+}
+
+/// A function as a message names it.
+fn who(function: &str) -> String {
+    if function == "main" {
+        "`main`".to_string()
+    } else {
+        format!("`{function}`, which `main` reaches,")
+    }
 }
 
 /// Compile the `test` blocks of `program`, which checked with no
@@ -475,7 +602,7 @@ fn compile(
 }
 
 /// The refusal for the first import of a `std` module with no runtime.
-fn unimplemented_module(program: &Program) -> Option<Diagnostic> {
+pub(crate) fn unimplemented_module(program: &Program) -> Option<Diagnostic> {
     let (module, span) = program.imports.iter().find(|(module, _)| {
         oska_check::builtins::std_module_of(module)
             .is_some_and(|m| !MODULES_WITH_A_RUNTIME.contains(&m))

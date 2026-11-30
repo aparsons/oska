@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The guard, fed code that a broken lowering or optimizer could make.
 
-use super::{secrets, verify, Leak};
+use super::{secret_users, secrets, verify, Leak};
+use crate::ir::Symbol;
 use crate::ir::{BinOp, Cond, Function, Inst, Width};
 
 /// A function `name` of `params` parameters with the code `insts`.
@@ -992,4 +993,48 @@ fn main(io: Stdout, env: Env, args: Args) {
             }
         }
     }
+}
+
+/// A function reaches a secret operation of another function only through
+/// a function value: `secret_users` follows an indirect call to every
+/// function whose address the program takes (ADR 0047).
+#[test]
+fn an_indirect_call_reaches_a_secret_in_a_function_whose_address_is_taken() {
+    // 0: the user's `main`, which takes 2's address and calls it.
+    let main = function(
+        "main",
+        0,
+        vec![
+            Inst::Addr {
+                dst: 0,
+                symbol: Symbol::Function(2),
+            },
+            Inst::CallIndirect {
+                dst: 1,
+                target: 0,
+                args: vec![],
+            },
+            Inst::Return(1),
+        ],
+    );
+    // 1: a function of `std.rt` with no mark and no caller.
+    let other = function("std.rt.other", 0, vec![Inst::Return(0)]);
+    // 2: a function of `std.rt` that marks a secret.
+    let marks = function(
+        "std.rt.marks",
+        1,
+        vec![Inst::Secret { dst: 1, src: 0 }, Inst::Return(1)],
+    );
+    assert_eq!(
+        secret_users(&[main, other, marks], &[0]),
+        vec!["main".to_string()]
+    );
+    // Without a call that can reach it, nothing is flagged.
+    let quiet = function("main", 0, vec![Inst::Return(0)]);
+    let marks = function(
+        "std.rt.marks",
+        1,
+        vec![Inst::Secret { dst: 1, src: 0 }, Inst::Return(1)],
+    );
+    assert!(secret_users(&[quiet, marks], &[0]).is_empty());
 }
