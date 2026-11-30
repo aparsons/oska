@@ -206,3 +206,76 @@ fn par_map_of_an_empty_list_is_empty() {
         "0\n",
     );
 }
+
+/// A run under a limit runs every task in order on the main thread, so a
+/// budget cannot be spent past by several threads at once, and the panic
+/// stops at the same step every time (ADR 0021, ADR 0046).
+fn under_limits(src: &str, limits: oska_run::Limits) -> oska_run::RunOutcome {
+    oska_run::run_with_limits(
+        src,
+        &mut oska_run::FakeHost::new(),
+        &["prog.osk".to_string()],
+        limits,
+    )
+}
+
+const FOUR_LONG_TASKS: &str = "fn main(io: Stdout) -> Result<(), IoError> {
+    let total = scope |s| {
+        let a = s.spawn(|| sum_to(2000000))
+        let b = s.spawn(|| sum_to(2000000))
+        let c = s.spawn(|| sum_to(2000000))
+        let d = s.spawn(|| sum_to(2000000))
+        a.join() + b.join() + c.join() + d.join()
+    }
+    io.println(\"{total}\")
+}
+";
+
+#[test]
+fn the_step_limit_holds_across_tasks_and_stops_at_the_same_step() {
+    let src = format!("{SUM_TO}{FOUR_LONG_TASKS}");
+    let limits = oska_run::Limits {
+        max_steps: Some(3_000_000),
+        ..oska_run::Limits::NONE
+    };
+    let first = under_limits(&src, limits);
+    let panic = first.panic.as_ref().expect("the step limit stops the run");
+    assert_eq!(panic.code, "P0038");
+    for _ in 0..5 {
+        let again = under_limits(&src, limits);
+        let again = again.panic.as_ref().expect("the step limit stops the run");
+        assert_eq!((again.code, again.span), (panic.code, panic.span));
+    }
+}
+
+#[test]
+fn the_memory_limit_holds_across_tasks() {
+    let src = program(
+        "fn grow(n: Int) -> Int {
+    var xs: List<Int> = []
+    var i = 0
+    while i < n {
+        xs.push(i)
+        i = i + 1
+    }
+    xs.len()
+}
+",
+        "    let total = scope |s| {
+        let a = s.spawn(|| grow(400000))
+        let b = s.spawn(|| grow(400000))
+        let c = s.spawn(|| grow(400000))
+        a.join() + b.join() + c.join()
+    }
+    io.println(\"{total}\")",
+    );
+    let limits = oska_run::Limits {
+        max_memory: Some(1_000_000),
+        ..oska_run::Limits::NONE
+    };
+    let outcome = under_limits(&src, limits);
+    assert_eq!(
+        outcome.panic.expect("the memory limit stops the run").code,
+        "P0040"
+    );
+}
