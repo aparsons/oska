@@ -15,8 +15,6 @@ crates/oskac/tests/fixtures/attenuations.osk E0390
 crates/oskac/tests/fixtures/cap_fn_join.osk E0390
 crates/oskac/tests/fixtures/chacha20poly1305_rfc8439.osk E0390
 crates/oskac/tests/fixtures/chacha20poly1305_wycheproof.osk E0390
-crates/oskac/tests/fixtures/contract_status.osk E0390
-crates/oskac/tests/fixtures/contract_status_none.osk E0390
 crates/oskac/tests/fixtures/dns_messages.osk E0390
 crates/oskac/tests/fixtures/ecdsa_vectors.osk E0390
 crates/oskac/tests/fixtures/ed25519_rfc8032.osk E0390
