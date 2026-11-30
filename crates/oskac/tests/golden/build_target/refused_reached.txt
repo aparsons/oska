@@ -1,0 +1,7 @@
+$ oskac build app.osk --target wasm32
+exit: 2
+--- stdout
+--- stderr
+app.osk:8:5: error[E0437]: `--target wasm32` cannot honour the capability `HostConnect`: `dial`, which `main` reaches, needs it through its parameter `host`. Opens a connection to a host, and WASI 0.1 has no call to connect. The TLS client and `std.http` need it. Fix: Do the network work in a native build, or hand the module its data on standard input or in a file. (bytes 167..207)
+app.osk:7:4: error[E0437]: `--target wasm32` cannot honour the capability `Net`: `main` needs it through its parameter `net`. Grants connecting and listening, and WASI 0.1 has neither. Fix: Do the network work in a native build, or hand the module its data on standard input or in a file. (bytes 111..115)
+--- written
