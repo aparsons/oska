@@ -7,7 +7,8 @@
 Reads each lcov file (one per test shard), sums the hit counts of every
 source line, and writes OUT_DIR/lcov.info (the merged file, paths relative
 to the repository root) and OUT_DIR/summary.md: a table with a row a crate,
-then one with a row a file. A line is covered when any shard ran it.
+then the 20 files with the most uncovered lines (also printed to stdout, so
+the job log shows them), then one with a row a file. A line is covered when any shard ran it.
 """
 
 import os
@@ -68,6 +69,13 @@ def main():
         found, hit = crates[crate]
         md.append(f"| {crate} | {found} | {hit} | {pct(hit, found)} |")
     md.append(f"| **Total** | {total_found} | {total_hit} | **{pct(total_hit, total_found)}** |")
+    worst = sorted(files, key=lambda f: (f[1] - f[2], f[0]), reverse=True)[:20]
+    top = ["| File | Uncovered | Lines | Coverage |", "| --- | ---: | ---: | ---: |"]
+    for source, found, hit in worst:
+        top.append(f"| `{source}` | {found - hit} | {found} | {pct(hit, found)} |")
+    print("Files with the most uncovered lines:")
+    print("\n".join(top))
+    md += ["", "## Most uncovered lines", ""] + top
     md += ["", "## By file", "", "| File | Lines | Covered | Coverage |", "| --- | ---: | ---: | ---: |"]
     for source, found, hit in sorted(files):
         md.append(f"| `{source}` | {found} | {hit} | {pct(hit, found)} |")
