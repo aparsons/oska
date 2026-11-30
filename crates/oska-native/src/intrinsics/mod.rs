@@ -23,6 +23,7 @@ mod prelude;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod wasm32;
 mod windows;
 
 use crate::ir::{BinOp, Width};
@@ -31,6 +32,12 @@ pub use linux::{LINUX_AARCH64, LINUX_X86_64};
 pub use macos::{MACOS_AARCH64, MACOS_X86_64};
 pub use prelude::{prelude, unqualified, Check, Prelude, SECRET_BYTES};
 pub use runtime::runtime;
+pub use wasm32::{
+    ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET, FD_CLOSE, FD_FILESTAT_GET,
+    FD_FILESTAT_SET_SIZE, FD_PRESTAT_DIR_NAME, FD_PRESTAT_GET, FD_READDIR, FD_SYNC,
+    PATH_CREATE_DIRECTORY, PATH_FILESTAT_GET, PATH_OPEN, PATH_REMOVE_DIRECTORY, PATH_RENAME,
+    PATH_UNLINK_FILE, WASM32,
+};
 pub use windows::{NT_STATUS_TO_ERROR, WINDOWS_X86_64};
 
 /// How a `std.rt` intrinsic is lowered.
@@ -160,6 +167,27 @@ pub enum Sys {
     CloseSocket,
     IoctlSocket,
     GetAdaptersAddresses,
+    // WASI 0.1's own calls (ADR 0047): the arguments and the environment,
+    // which no Unix call gives. No other platform has them.
+    ArgsSizesGet,
+    ArgsGet,
+    EnvironSizesGet,
+    EnvironGet,
+    // WASI 0.1's file and directory calls (ADR 0047, ticket #980), one
+    // function of `wasi_snapshot_preview1` each.
+    PathOpen,
+    FdClose,
+    FdReaddir,
+    PathCreateDirectory,
+    PathRemoveDirectory,
+    PathUnlinkFile,
+    FdFilestatGet,
+    FdFilestatSetSize,
+    PathRename,
+    FdPrestatGet,
+    FdPrestatDirName,
+    FdSync,
+    PathFilestatGet,
 }
 
 /// What the backend gives `std.rt` for a target platform: how its

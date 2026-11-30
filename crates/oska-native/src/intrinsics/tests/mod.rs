@@ -3,6 +3,7 @@
 
 use super::prelude::PRELUDE;
 use super::runtime::RUNTIME;
+use super::wasm32::not_unix;
 use super::windows::windows_only;
 use super::*;
 

@@ -32,6 +32,47 @@ pub const RUNTIME: &[(&str, Runtime)] = &[
     ("rt_sys_getpid", Runtime::Syscall(Sys::Getpid)),
     ("rt_sys_kill", Runtime::Syscall(Sys::Kill)),
     ("rt_sys_exit", Runtime::Syscall(Sys::Exit)),
+    ("rt_sys_args_sizes_get", Runtime::Syscall(Sys::ArgsSizesGet)),
+    ("rt_sys_args_get", Runtime::Syscall(Sys::ArgsGet)),
+    (
+        "rt_sys_environ_sizes_get",
+        Runtime::Syscall(Sys::EnvironSizesGet),
+    ),
+    ("rt_sys_environ_get", Runtime::Syscall(Sys::EnvironGet)),
+    ("rt_sys_path_open", Runtime::Syscall(Sys::PathOpen)),
+    ("rt_sys_fd_close", Runtime::Syscall(Sys::FdClose)),
+    ("rt_sys_fd_readdir", Runtime::Syscall(Sys::FdReaddir)),
+    (
+        "rt_sys_path_create_directory",
+        Runtime::Syscall(Sys::PathCreateDirectory),
+    ),
+    (
+        "rt_sys_path_remove_directory",
+        Runtime::Syscall(Sys::PathRemoveDirectory),
+    ),
+    (
+        "rt_sys_path_unlink_file",
+        Runtime::Syscall(Sys::PathUnlinkFile),
+    ),
+    (
+        "rt_sys_fd_filestat_get",
+        Runtime::Syscall(Sys::FdFilestatGet),
+    ),
+    (
+        "rt_sys_fd_filestat_set_size",
+        Runtime::Syscall(Sys::FdFilestatSetSize),
+    ),
+    ("rt_sys_path_rename", Runtime::Syscall(Sys::PathRename)),
+    ("rt_sys_fd_prestat_get", Runtime::Syscall(Sys::FdPrestatGet)),
+    (
+        "rt_sys_fd_prestat_dir_name",
+        Runtime::Syscall(Sys::FdPrestatDirName),
+    ),
+    ("rt_sys_fd_sync", Runtime::Syscall(Sys::FdSync)),
+    (
+        "rt_sys_path_filestat_get",
+        Runtime::Syscall(Sys::PathFilestatGet),
+    ),
     ("rt_sys_get_std_handle", Runtime::Syscall(Sys::GetStdHandle)),
     ("rt_sys_write_file", Runtime::Syscall(Sys::WriteFile)),
     ("rt_sys_read_file", Runtime::Syscall(Sys::ReadFile)),

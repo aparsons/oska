@@ -25,7 +25,7 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 | `Budget` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | Files: `Fs`, `FsRead`, `FsWrite`, and the directory and file capabilities | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | Structured concurrency: `scope`, `spawn` and `join` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
-| Parallel tasks: tasks that capture no capability run on several workers, `par_map`, `scope(sched)`, seeded `t.sched` | Yes | Yes | No | Interpreter only; native threads are a follow-up (ADR 0046) |
+| Parallel tasks that capture no capability, and `par_map` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Approval` and `Approver` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Untrusted` text and `assume_trusted` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.html` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
@@ -47,5 +47,14 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 The network runs on both backends. A program connects through a host capability (`net.restrict_to(host, port).connect()`) and listens on the loopback address only; plain `test` blocks reach no network, and `t.net` fails every connect with one stable error. Both backends word every failure the same. A host is an IPv4 or IPv6 address or a DNS name, which both backends resolve with `std.dns`. `t.net_attempts()` runs on the interpreter only.
 
 Within a feature that runs, a few constructs do not yet: the interpreter refuses them with `E0380`, and the native backend refuses them with `E0390`, an error on every platform, which `--interpret` works around. The [runtime notes](../runtime.md#native-builds) list what the native backend compiles, and [troubleshooting](troubleshooting.md) lists the known gaps.
+
+The `wasm32` target is not a row of the table, because it is not a supported platform and `oskac run` has no such target. `oskac build --target wasm32` writes a WebAssembly module for WASI 0.1, never as part of `--target all`. What it runs and what it refuses, from [the guide](wasm32.md):
+
+- Runs: `Stdout`, `Stderr`, `Stdin`, `Args`, `Env` and `Secret`, `Clock`, `Random`, and files and directories on the directories the host pre-opened. `scope`, `spawn` and `join` run one task at a time, in spawn order.
+- Refused with `E0437`, under every flag: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched` (channels and `select`), and with them the TLS client and `std.http`, when `main` can reach them.
+- Refused with `E0438` unless you pass `--allow-variable-time`: an operation on a secret integer, because the constant-time guarantee is not promised on this target.
+- Limits: the call depth limit (`P0021`) needs an engine stack that holds 50,000 nested calls. Linear memory stops at the engine's limit or 4 GiB, and `oskac build` takes no step or memory limit flag.
+- Differences from the native targets, for files: see [accepted differences](wasm32.md#accepted-differences).
+- Later spec: WASI 0.2, sockets, component imports, threads, SIMD and garbage collection.
 
 `cargo test` holds this table to the toolchain: a small program for each row must check, run and build exactly as the row says.
