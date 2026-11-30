@@ -256,9 +256,9 @@ pub fn build_hooked(
 /// (`wasm_flow.rs`, #977) and the runtime (`wasm_runtime.rs`, #978, #979):
 /// linear memory, `std.rt`'s allocator on `memory.grow`, the call depth in
 /// a global, panics and exit codes, and WASI 0.1's calls for the standard
-/// streams, the clock, random bytes, arguments and the environment. A
-/// program that needs a system call beyond those (files and directories)
-/// is refused with `E0390` until ticket #980.
+/// streams, the clock, random bytes, arguments, the environment, and files
+/// and directories on the host's pre-opened directories (#980). A program
+/// the backend cannot compile yet is refused with `E0390`.
 pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
     build_wasm32_limited(program, Limits::NONE)
 }

@@ -51,7 +51,8 @@ The `wasm32` target is not a row of the table, because it is not a supported pla
 - Runs: `Stdout`, `Stderr`, `Stdin`, `Args`, `Env` and `Secret`, `Clock`, `Random`, and files and directories on the directories the host pre-opened. `scope`, `spawn` and `join` run one task at a time, in spawn order.
 - Refused with `E0437`, under every flag: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched` (channels and `select`), and with them the TLS client and `std.http`, when `main` can reach them.
 - Refused with `E0438` unless you pass `--allow-variable-time`: an operation on a secret integer, because the constant-time guarantee is not promised on this target.
-- Limits: the call depth limit (`P0021`) needs an engine stack that holds 50,000 nested calls, and `oskac build` takes no step or memory limit flag.
+- Limits: the call depth limit (`P0021`) needs an engine stack that holds 50,000 nested calls. Linear memory stops at the engine's limit or 4 GiB, and `oskac build` takes no step or memory limit flag.
+- Differences from the native targets, for files: see [accepted differences](wasm32.md#accepted-differences).
 - Later spec: WASI 0.2, sockets, component imports, threads, SIMD and garbage collection.
 
 `cargo test` holds this table to the toolchain: a small program for each row must check, run and build exactly as the row says.

@@ -52,9 +52,9 @@ import wasi_snapshot_preview1.fd_write
 import wasi_snapshot_preview1.proc_exit
 ```
 
-A module that imports nothing prints `imports: none`. With `--format=json` the output is one object, `{"output":"hello.wasm","imports":["wasi_snapshot_preview1.args_get",...],"diagnostics":[]}`. A host that grants less than the list names makes the module fail to instantiate. It never runs with a call missing.
+With `--format=json` the output is one object, `{"output":"hello.wasm","imports":["wasi_snapshot_preview1.args_get",...],"diagnostics":[]}`. A host that grants less than the list names makes the module fail to instantiate. It never runs with a call missing.
 
-Every module imports `args_get`, `args_sizes_get`, `environ_get` and `environ_sizes_get`, whether or not the program reads its arguments, because the runtime reads them when it starts. Rebuild a `.wasm` file you committed from an earlier `oskac`.
+Every module imports `args_get`, `args_sizes_get`, `environ_get` and `environ_sizes_get`, whether or not the program reads its arguments, because the runtime reads them when it starts.
 
 ### `--target all` leaves it out
 
@@ -94,7 +94,7 @@ Run it as `node run.mjs hello.wasm Ada`. Node prints an experimental warning for
 
 ## What runs
 
-A program that builds for `wasm32` does what it does on the other targets, with the same bytes of output and the same exit codes (ADR 0014). `oskac` refuses a program that the backend cannot compile yet with `E0390` here as elsewhere, such as a file with no `main`.
+A program that builds for `wasm32` does what it does on the other targets, with the same bytes of output and the same exit codes ([ADR 0014](../adr/0014-every-supported-platform-builds-and-runs-natively.md)). `oskac` refuses a program that the backend cannot compile yet with `E0390` here as elsewhere, such as a file with no `main` (`oskac build --target wasm32` has nothing to start from).
 
 | What | How it runs |
 | --- | --- |
@@ -110,7 +110,7 @@ A program that builds for `wasm32` does what it does on the other targets, with 
 
 ### Files and directories
 
-A program reads, writes, lists, renames and removes through `Dir` and `File` capabilities only beneath a directory the host pre-opened. The name the host gave it does not matter: a root such as `fs.restrict_to("/data")` must lie in a pre-opened directory, the longest match wins, and any other directory cannot be reached. Every path is opened one name at a time beneath the pre-opened descriptor and never through a symlink, even on a host that follows one, and `..` and absolute paths are refused as on every target (ADR 0008). The runtime's own confinement is a second layer, not a replacement for the engine's.
+A program reads, writes, lists, renames and removes through `Dir` and `File` capabilities only beneath a directory the host pre-opened. The name the host gave it does not matter: a root such as `fs.restrict_to("/data")` must lie in a pre-opened directory, the longest match wins, and any other directory cannot be reached. Every path is opened one name at a time beneath the pre-opened descriptor. It never goes through a symlink, even on a host that follows one. `..` and absolute paths are refused as on every target ([ADR 0008](../adr/0008-file-access-goes-through-confined-capabilities.md)). The runtime's own confinement is a second layer, not a replacement for the engine's.
 
 Give the module the directory when you run it, or it has none: `--dir <host path>` with Wasmtime, `preopens` with Node.
 
@@ -118,11 +118,11 @@ Give the module the directory when you run it, or it has none: `--dir <host path
 
 - **Call depth.** A module stops with `P0021` after 50,000 nested calls, as the interpreter does. The engine must have a stack that holds that many calls, or it traps first: raise it with Node's `--stack-size`, or with Wasmtime's `-W max-wasm-stack=<bytes>`.
 - **Memory.** Linear memory grows through `memory.grow` and stops at the engine's own limit, or at 4 GiB, the most a 32-bit module can address.
-- **Steps and budget.** The backend honours a step limit and a memory limit as the interpreter does (`P0038`, `P0040`, ADR 0021), but `oskac build` has no flag that sets one: `--max-steps`, `--timeout`, `--max-output` and `--max-memory` belong to `oskac run`. A module that `oskac build` writes has none of them, and you stop it from outside, as you stop any module, with the engine's own limits (fuel, a timeout).
+- **Steps and budget.** The backend honours a step limit and a memory limit as the interpreter does (`P0038`, `P0040`, [ADR 0021](../adr/0021-a-step-limit-stops-at-the-same-step-on-every-backend.md)), but `oskac build` has no flag that sets one: `--max-steps`, `--timeout`, `--max-output` and `--max-memory` belong to `oskac run`. A module that `oskac build` writes has none of them, and you stop it from outside, as you stop any module, with the engine's own limits (fuel, a timeout).
 
 ## What is refused
 
-A program that can reach, from `main`, a capability of the refused set does not build. The check follows the calls that `main` can reach, not the modules a program links, so a program that links `std.http` and never calls it builds. A call through a trait counts every implementation of that method, and a closure's body counts where the closure is written. There is no flag that turns the refusal into a warning, and nothing fails at run time because a capability is missing.
+A program that can reach, from `main`, a capability of the refused set does not build. The check follows the calls that `main` can reach, not the modules a program links. So a program that links `std.http` and never calls it builds. A call through a trait counts every implementation of that method, and a closure's body counts where the closure is written. There is no flag that turns the refusal into a warning, and nothing fails at run time because a capability is missing.
 
 The refused set is one table in `oska-check`, which the CLI reference prints and a test holds to the checker: [the `wasm32` refused set](cli-reference.md#the-wasm32-refused-set). It is `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched`, and with them the TLS client and `std.http`, which need a connect. In short:
 
@@ -136,20 +136,29 @@ The refused set is one table in `oska-check`, which the CLI reference prints and
 
 ### `E0437`: a refused capability
 
-The error names the capability, the call or parameter that needs it, the function that has it, and a fix. A program that opens a connection:
+The error names the capability, the call or parameter that needs it, the function that has it, and a fix. A program whose `dial` opens a connection:
 
-```oska
-fn main(out: Stdout, net: Net) -> Result<(), IoError> {
-    let c = net.restrict_to("example.com", 80).connect()
-    out.println("connected")
+```oska file=app.osk
+fn dial(net: Net) -> Result<(), IoError> {
+    let narrow = net.connect_only()
+    let host = narrow.restrict_to("example.com", 80)
+    let c = host.connect()?
+    c.close()
+    Ok(())
+}
+
+fn main(net: Net, io: Stdout) -> Result<(), IoError> {
+    dial(net)?
+    io.println("done")
 }
 ```
 
-builds and runs everywhere else, and is refused here, once for each capability it needs:
+builds and runs on the other targets. Here it is refused once for each capability it needs, in the order of the refused table:
 
 ```text
-net.osk:2:13: error[E0437]: `--target wasm32` cannot honour the capability `HostConnect`: `main` needs it through its call `HostConnect.connect`. Opens a connection to a host, and WASI 0.1 has no call to connect. The TLS client and `std.http` need it. Fix: Do the network work in a native build, or hand the module its data on standard input or in a file. (bytes 68..112)
-net.osk:1:4: error[E0437]: `--target wasm32` cannot honour the capability `Net`: `main` needs it through its parameter `net`. Grants connecting and listening, and WASI 0.1 has neither. Fix: Do the network work in a native build, or hand the module its data on standard input or in a file. (bytes 3..7)
+app.osk:10:5: error[E0437]: `--target wasm32` cannot honour the capability `HostConnect`: `dial`, which `main` reaches, needs it through its call `HostConnect.connect`. Opens a connection to a host, and WASI 0.1 has no call to connect. The TLS client and `std.http` need it. Fix: Do the network work in a native build, or hand the module its data on standard input or in a file. (bytes 247..256)
+app.osk:10:5: error[E0437]: `--target wasm32` cannot honour the capability `NetConnect`: `dial`, which `main` reaches, needs it through its call `NetConnect.restrict_to`. Opens connections, and WASI 0.1 has no call to connect. Fix: Do the network work in a native build, or hand the module its data on standard input or in a file. (bytes 247..256)
+app.osk:9:4: error[E0437]: `--target wasm32` cannot honour the capability `Net`: `main` needs it through its parameter `net`. Grants connecting and listening, and WASI 0.1 has neither. Fix: Do the network work in a native build, or hand the module its data on standard input or in a file. (bytes 191..195)
 ```
 
 The exit code is 2 and nothing is written. The fix is to do that work in a native build, or to hand the module its data on standard input or in a file. If the checker cannot tell what a program needs, because a function or a type it names is not in the program, it refuses with `E0437` too and says that this is a compiler fault: report it.
@@ -183,11 +192,13 @@ note: `mix`, which `main` reaches, computes on a secret integer; the constant-ti
 oskac build mix.osk --target wasm32 --allow-variable-time
 ```
 
-The flag changes whether `oskac` builds, never what it writes: the module has the same bytes. The backend's own check (`E0398`) still runs on the code it lowers, so no branch and no address in the module depends on a secret, and the types still keep a secret out of text, branches, indexes, division and shifts. What the flag gives up is the promise about the engine. A secret in linear memory is also visible to the host, whatever the types say; the runtime clears memory as it does elsewhere, and that protection ends at the engine. [Secrets and constant-time code](secrets.md) says what the native targets promise. See [secret integers on `wasm32`](cli-reference.md#secret-integers-on-wasm32).
+The flag changes whether `oskac` builds, never what it writes: the module has the same bytes. The backend's own check (`E0398`) still runs on the code it lowers, so no branch and no address in the module depends on a secret. The types still keep a secret out of text, branches, indexes, division and shifts.
+
+What the flag gives up is the promise about the engine. A secret in linear memory is also visible to the host, whatever the types say; the runtime clears memory as it does elsewhere, and that protection ends at the engine. [Secrets and constant-time code](secrets.md) says what the native targets promise. See [secret integers on `wasm32`](cli-reference.md#secret-integers-on-wasm32).
 
 ## Accepted differences
 
-Files on `wasm32` differ from the other targets in four ways, which ADR 0047 accepts:
+Files on `wasm32` differ from the other targets in four ways, which [ADR 0047](../adr/0047-wasm32-is-an-output-target-with-a-refused-capability-set.md) accepts:
 
 1. A root must lie in a directory the host pre-opened, and no component of its own path is followed if it is a symlink. The other targets follow the ones before the last.
 2. A host may follow a symlink though `path_open` says not to (Node's WASI does). The runtime looks at each name without following it first, and the file it opens must be the one it looked at (the same device and inode); a host that honours the flag refuses in the open itself.
