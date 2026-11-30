@@ -1378,7 +1378,7 @@ mod tests {
             vec![
                 (0, 6, "// top".to_string()),
                 (17, 25, "// after".to_string()),
-                (30, 39, "// alone".to_string()),
+                (29, 37, "// alone".to_string()),
             ]
         );
     }
