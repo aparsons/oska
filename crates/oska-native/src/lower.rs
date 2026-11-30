@@ -382,6 +382,8 @@ fn program_for(
     optimize::module(&mut lowering.functions);
     // The code is final: no secret may decide a branch or an address.
     crate::constant_time::verify(&lowering.functions)?;
+    let secret_users =
+        crate::constant_time::secret_users(&lowering.functions, &lowering.user_functions);
     let stack = if wasm { 0 } else { lowering.size_stack(entry) };
     // The globals, then the step counter under `--max-steps`, then the
     // memory limit's report under `--max-memory` (which keeps the counter's
@@ -400,6 +402,7 @@ fn program_for(
         extra_args: globals * layout::WORD,
         callback: lowering.callback,
         stack,
+        secret_users,
     })
 }
 

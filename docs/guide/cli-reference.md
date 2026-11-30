@@ -48,15 +48,22 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -145,6 +152,7 @@ USAGE:
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
 | `--filter=<substring>` | `test` | Run only the tests whose names contain `<substring>`, case-sensitive. Also written `--filter <substring>`, unless the substring starts with `--`. The others are neither run nor reported as tests, and the report says how many were filtered out. A filter that matches no test is an error (exit code 1). A missing or empty substring or a repeated flag is a usage error that says which, `error: --filter ...` on standard error (with `--format=json`, `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output); the flag on any other command prints the usage text. Either exits with 2. |
 | `--update` | `test` | Write each snapshot that `t.assert_snapshot` finds missing or different, instead of failing the test, and list what was written. It never deletes a snapshot. Any other command given it is a usage error (exit code 2). See [snapshots](testing.md#snapshots). |
+| `--allow-variable-time` | `build --target wasm32` | Build a program that computes on a secret integer, which is otherwise refused with `E0438`. The module is the same, and `oskac` prints one note per function on standard error. The constant-time guarantee is not promised on this target; see [secret integers on `wasm32`](#secret-integers-on-wasm32). Any other command or target takes it as a usage error. |
 | `--allow-downgrade` | `self update` | With `--version X`, install release `X` even if it is older than the installed `oskac`; the action is `downgraded`. Without `--version`, or on any other command, it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--rollback` | `self update` | Go back exactly one version, to the receipt's `previous_version`, by downloading and verifying that release like an install, or from the copy `--keep-previous` kept if the update checker finds its SHA-256 is the recorded one. The action is `downgraded` and the JSON `source` is `downloaded` or `kept`. Without a recorded previous version it fails with `no_previous_version`. Not with `--version` or `--allow-downgrade`; on any other command it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--keep-previous` | `self update` | Keep a copy of the binary this update replaces, beside the live one, for this update only: the receipt records its version, path and SHA-256 from the release's signed `SHA256SUMS` (`kept_previous` in the JSON). The next update or rollback discards the copy unless it passes `--keep-previous` again; `oskac self uninstall` and the installer's `--uninstall` remove it. A binary that is not the published release is not kept. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
@@ -308,7 +316,7 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 
 ## `oskac build`
 
-`oskac build [path] [-o out] [--target <platform>|all] [--format=json]` checks a file or package as `check` does and, when it has no diagnostics, compiles it to a static executable for a target platform. Building works on every host and writes the same bytes on each. The executable is the file's stem, or the package directory's name, in the current directory; `-o out` names it instead.
+`oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json] [--allow-variable-time]` checks a file or package as `check` does and, when it has no diagnostics, compiles it to a static executable for a target platform. Building works on every host and writes the same bytes on each. The executable is the file's stem, or the package directory's name, in the current directory; `-o out` names it instead.
 
 - `--target` names the platform as release assets name `oskac` builds: `linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` or `windows-x86_64`. Every platform has a backend; an unknown name is refused with `E0393`, which lists the names. A Windows executable's name ends with `.exe`. Without `--target`, the build is for the host's platform when it has a backend, else for `linux-aarch64`.
 - `--target all` writes one executable for each platform with a backend, named `<name>-<platform>` (such as `hello-linux-aarch64`), into the directory `-o` names, or the current one.
@@ -321,9 +329,30 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 | --- | --- |
 | `0` | The executable was written. |
 | `1` | The checker refused the program, or the executable could not be written (`E0391`). |
-| `2` | The program uses something the native backend cannot compile yet (`E0371`, `E0390`), the backend's code would depend on a secret (`E0398`, a bug in `oskac`), or `--target` names a platform it cannot build for (`E0393`, `E0394`). |
+| `2` | The program uses something the native backend cannot compile yet (`E0371`, `E0390`), the backend's code would depend on a secret (`E0398`, a bug in `oskac`), `--target wasm32` is asked for a program that computes on a secret integer, without `--allow-variable-time` (`E0438`), or `--target` names a platform it cannot build for (`E0393`, `E0394`). |
 
 See the [runtime notes](../runtime.md#native-builds) for the codes.
+
+### Secret integers on `wasm32`
+
+`oskac build --target wasm32` does not promise constant time ([ADR 0012](../adr/0012-tls-git-and-crypto-are-written-in-oska.md) says what the native targets promise). The engine that runs the module compiles it, and the engine's optimizer and code generator decide how long an operation takes; `oskac` never sees that code. So a program that can reach, from `main`, an operation on a secret integer (`Secret<U8>`, `Secret<U32>`, `Secret<U64>`, `Secret<Bool>`, or a read out of a `Secret<Bytes>`) is refused with `E0438`, one error per function, and nothing is written. Only code that `main` can reach counts: a function that is never called does not.
+
+`--allow-variable-time` lifts the refusal. It exists only for `--target wasm32`, and any other use is a usage error. With it the build succeeds and `oskac` prints one note per function on standard error, in this text, with `--format=json` too:
+
+```text
+note: `mix`, which `main` reaches, computes on a secret integer; the constant-time guarantee is not promised for `--target wasm32` (--allow-variable-time)
+```
+
+What is promised, with or without the flag:
+
+- The module is the same bytes. The flag changes whether `oskac` builds, never what it writes.
+- The backend's own check (`E0398`) still runs on the code it lowers: no branch and no address in the module depends on a secret, so the module is as safe as a module can be before the engine sees it.
+- The types still keep a secret out of text, branches, indexes, division and shifts, as for every target.
+
+What is not promised:
+
+- Constant time. A WebAssembly engine may compile a secret operation into code whose time depends on its value.
+- That a secret stays hidden from the host. A WebAssembly host can read the module's linear memory, and a browser host can read all of it, so a secret held in memory is visible to it. The runtime clears memory as it does elsewhere, and that protection ends at the engine.
 
 ### The `wasm32` refused set
 
