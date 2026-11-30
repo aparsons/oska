@@ -2,6 +2,10 @@
 //! Golden files: compare what a test saw with a file under `tests/golden/`,
 //! or rewrite the file when `UPDATE_GOLDEN` is set.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::Path;
 

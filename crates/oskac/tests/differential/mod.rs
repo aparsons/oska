@@ -36,6 +36,10 @@
     reason = "only some tests of this binary use each helper, so the rest read as dead code"
 )]
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeMap;
 use std::io::Write;

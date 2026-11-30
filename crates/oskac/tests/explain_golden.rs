@@ -7,6 +7,10 @@
 //! intended change, run `UPDATE_GOLDEN=1 cargo test -p oskac --test
 //! explain_golden` and review the diff.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

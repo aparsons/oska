@@ -2,6 +2,10 @@
 //! `oskac run` on a broken precondition (#106, spec #105): `P0006` is an
 //! ordinary panic, reported in the JSON shape of every panic, with exit
 //! code 101, and `--release` evaluates contracts too.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

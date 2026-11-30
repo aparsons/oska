@@ -5,6 +5,10 @@
     dead_code,
     reason = "only some tests of this binary use each helper, so the rest read as dead code"
 )]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 pub mod agent_setup;
 pub mod fixture_cache;
