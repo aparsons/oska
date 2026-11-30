@@ -37,7 +37,7 @@
 //! none, so a limit cannot be got around by a thread.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
@@ -69,10 +69,23 @@ pub(crate) fn take_seeded() -> bool {
     SEEDED.with(|seeded| seeded.replace(false))
 }
 
-/// The most worker threads a run starts: `OSKA_WORKERS` when it is a
-/// positive number, else the number of cores. At 1 nothing runs in
-/// parallel.
+/// The count `--workers` gave, or 0 when it was not given.
+static WORKERS_FLAG: AtomicUsize = AtomicUsize::new(0);
+
+/// Cap the worker threads of every run in this process at `count`, which
+/// beats `OSKA_WORKERS`: what `--workers=<n>` does. `count` is positive.
+pub fn set_workers(count: usize) {
+    WORKERS_FLAG.store(count, Ordering::Relaxed);
+}
+
+/// The most worker threads a run starts: the count `--workers` gave, else
+/// `OSKA_WORKERS` when it is a positive number, else the number of cores.
+/// At 1 nothing runs in parallel.
 pub fn workers() -> usize {
+    let flag = WORKERS_FLAG.load(Ordering::Relaxed);
+    if flag > 0 {
+        return flag;
+    }
     std::env::var("OSKA_WORKERS")
         .ok()
         .and_then(|n| n.parse::<usize>().ok())

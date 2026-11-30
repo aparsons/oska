@@ -22,7 +22,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -41,7 +41,7 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--seed=<n>] [--update]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -153,6 +153,7 @@ USAGE:
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
 | `--grant=<file>` | `check`, `run` | Compare the program's authority with the [authority grant](#authority-grant) in `<file>`, and exit with 3 when it goes past it; `run` then runs nothing. Not with `--baseline` or `--update-baseline`; a repeated flag, an empty file name, or the flag on any other command is a usage error (exit code 2). |
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
+| `--workers=<n>` | `run`, `test` | The most worker threads for tasks, a positive whole number. It beats `OSKA_WORKERS`, which beats the number of cores; `--workers=1` runs every task in order. A zero, a value that is not a whole number or a repeated flag is a usage error (exit code 2); the flag on any other command prints the usage text. |
 | `--seed=<n>` | `test` | The seed of every test's `t.sched`, a whole number. It chooses the order of the tasks of a `scope(t.sched)`, so the same seed gives the same order; the default is a fixed value. A test that used `t.sched` reports its seed: a line `seed: n (run again with --seed n)` under its failure, and `"seed":n` after `failure` in the JSON report. A seed that is not a whole number or is given twice is a usage error (exit code 2); the flag on any other command prints the usage text. |
 | `--filter=<substring>` | `test` | Run only the tests whose names contain `<substring>`, case-sensitive. Also written `--filter <substring>`, unless the substring starts with `--`. The others are neither run nor reported as tests, and the report says how many were filtered out. A filter that matches no test is an error (exit code 1). A missing or empty substring or a repeated flag is a usage error that says which, `error: --filter ...` on standard error (with `--format=json`, `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output); the flag on any other command prints the usage text. Either exits with 2. |
 | `--update` | `test` | Write each snapshot that `t.assert_snapshot` finds missing or different, instead of failing the test, and list what was written. It never deletes a snapshot. Any other command given it is a usage error (exit code 2). See [snapshots](testing.md#snapshots). |
@@ -306,7 +307,7 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 
 ### Workers
 
-A task that captures no capability may run on another thread (ADR 0046). A run starts at most `OSKA_WORKERS` worker threads when it is a positive whole number, else one per core; `OSKA_WORKERS=1` runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
+A task that captures no capability may run on another thread (ADR 0046). A run starts at most `--workers=<n>` worker threads, else `OSKA_WORKERS` when it is a positive whole number, else one per core; one worker runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
 
 ## `oskac test`
 

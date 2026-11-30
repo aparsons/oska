@@ -158,6 +158,14 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
+    // Only `run` and `test` run tasks.
+    if let Some(count) = flags.workers {
+        if !matches!(positional.first(), Some(&"run" | &"test")) {
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+        oska_run::set_workers(count);
+    }
     let filter = line.filter.as_deref();
     match positional.as_slice() {
         ["--version" | "-V"] => {

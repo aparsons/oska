@@ -20,7 +20,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -39,7 +39,7 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--seed=<n>] [--update]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -153,7 +153,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -172,7 +172,7 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--seed=<n>] [--update]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -286,7 +286,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -305,7 +305,7 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--seed=<n>] [--update]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -419,7 +419,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -438,7 +438,7 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--seed=<n>] [--update]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only

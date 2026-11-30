@@ -64,6 +64,7 @@ mod secrets;
 pub mod snapshots;
 mod support;
 mod tasks;
+pub use tasks::{set_workers, workers};
 mod testing;
 mod traits;
 mod value;

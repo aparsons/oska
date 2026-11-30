@@ -279,3 +279,32 @@ fn the_memory_limit_holds_across_tasks() {
         "P0040"
     );
 }
+
+#[test]
+fn a_long_chain_of_tasks_that_join_each_other_never_hangs() {
+    // Each task joins the one before it, so at any moment most workers
+    // wait on a task that has not finished, or has not started. A waiting
+    // task gives its worker back or runs what it waits for, so the chain
+    // ends. A handle exists only after its task is spawned, so the tasks
+    // a task waits for can never wait for it: a cycle cannot be written,
+    // and a program that waits on a task that cannot finish (one that
+    // panicked) gets that task's panic, not a hang.
+    assert_runs(
+        &program(
+            "",
+            "    let total = scope |s| {
+        var prev = s.spawn(|| 1)
+        var i = 0
+        while i < 200 {
+            let before = prev
+            prev = s.spawn(|| before.join() + 1)
+            i = i + 1
+        }
+        prev.join()
+    }
+    io.println(\"{total}\")",
+        ),
+        &[],
+        "201\n",
+    );
+}
