@@ -34,13 +34,6 @@ fn build_limited(src: &str, limits: Limits) -> Wasm32 {
         .unwrap_or_else(|d| panic!("{}: {}", d.code, d.message))
 }
 
-fn refusal(src: &str) -> String {
-    match oska_native::build_wasm32(&check(src)) {
-        Ok(_) => panic!("the program builds"),
-        Err(d) => format!("{}: {}", d.code, d.message),
-    }
-}
-
 /// How a module ended on the engine.
 #[derive(Debug)]
 struct Ran {
@@ -473,9 +466,13 @@ fn a_program_that_prints_builds_now_that_the_stream_calls_exist() {
 }
 
 #[test]
-fn a_program_that_needs_files_is_refused_until_their_calls_exist() {
-    let why = refusal(
-        "fn main(fs: Fs) -> Result<(), IoError> {\n    let dir = fs.restrict_to(\"root\")\n    let text = dir.read_only().read_to_string(Path.new(\"a.txt\"))?\n    Ok(())\n}\n",
+fn a_program_that_needs_files_builds_with_the_wasi_path_calls() {
+    // Files are #980's: the calls are WASI's, and `crates/oska-native/tests/wasm_files.rs`
+    // runs them.
+    let built = build(
+        "fn main(fs: FsRead) -> Result<(), IoError> {\n    let dir = fs.restrict_to(\"root\")\n    let text = dir.read_to_string(Path.new(\"a.txt\"))?\n    Ok(())\n}\n",
     );
-    assert!(why.starts_with("E0390") && why.contains("wasm32"), "{why}");
+    assert!(built
+        .imports
+        .contains(&"wasi_snapshot_preview1.path_open".to_string()));
 }

@@ -36,7 +36,7 @@
 
 use crate::ir::{self, Inst, Symbol};
 use crate::wasm::{self, Wasi};
-use crate::wasm_flow::{self, FlowError, Helpers, Memory, DEPTH_GLOBAL, SECOND_GLOBAL};
+use crate::wasm_flow::{self, Files, FlowError, Helpers, Memory, DEPTH_GLOBAL, SECOND_GLOBAL};
 
 /// Where `fd_write`'s `iovec` and byte count are.
 const SCRATCH: i32 = 0;
@@ -118,6 +118,21 @@ pub fn program_module(
         args: direct(Wasi::ArgsGet),
         environ_sizes: direct(Wasi::EnvironSizesGet),
         environ: direct(Wasi::EnvironGet),
+        files: Files {
+            path_open: direct(Wasi::PathOpen),
+            fd_close: direct(Wasi::FdClose),
+            fd_readdir: direct(Wasi::FdReaddir),
+            path_create_directory: direct(Wasi::PathCreateDirectory),
+            path_remove_directory: direct(Wasi::PathRemoveDirectory),
+            path_unlink_file: direct(Wasi::PathUnlinkFile),
+            fd_filestat_get: direct(Wasi::FdFilestatGet),
+            fd_filestat_set_size: direct(Wasi::FdFilestatSetSize),
+            path_rename: direct(Wasi::PathRename),
+            fd_prestat_get: direct(Wasi::FdPrestatGet),
+            fd_prestat_dir_name: direct(Wasi::FdPrestatDirName),
+            fd_sync: direct(Wasi::FdSync),
+            path_filestat_get: direct(Wasi::PathFilestatGet),
+        },
         ..Helpers::default()
     };
     // The helpers follow the program's functions, in the order of their
@@ -198,7 +213,7 @@ pub fn program_module(
 /// The WASI function that the system call `number` (Linux x86-64's, or
 /// `wasm32`'s own, [`crate::intrinsics::WASM32`]) is, when it is one.
 fn import_of(number: u16) -> Option<Wasi> {
-    use crate::intrinsics::{ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET};
+    use crate::intrinsics::*;
     Some(match number {
         0 => Wasi::FdRead,
         1 => Wasi::FdWrite,
@@ -209,6 +224,19 @@ fn import_of(number: u16) -> Option<Wasi> {
         ARGS_GET => Wasi::ArgsGet,
         ENVIRON_SIZES_GET => Wasi::EnvironSizesGet,
         ENVIRON_GET => Wasi::EnvironGet,
+        PATH_OPEN => Wasi::PathOpen,
+        FD_CLOSE => Wasi::FdClose,
+        FD_READDIR => Wasi::FdReaddir,
+        PATH_CREATE_DIRECTORY => Wasi::PathCreateDirectory,
+        PATH_REMOVE_DIRECTORY => Wasi::PathRemoveDirectory,
+        PATH_UNLINK_FILE => Wasi::PathUnlinkFile,
+        FD_FILESTAT_GET => Wasi::FdFilestatGet,
+        FD_FILESTAT_SET_SIZE => Wasi::FdFilestatSetSize,
+        PATH_RENAME => Wasi::PathRename,
+        FD_PRESTAT_GET => Wasi::FdPrestatGet,
+        FD_PRESTAT_DIR_NAME => Wasi::FdPrestatDirName,
+        FD_SYNC => Wasi::FdSync,
+        PATH_FILESTAT_GET => Wasi::PathFilestatGet,
         _ => return None,
     })
 }

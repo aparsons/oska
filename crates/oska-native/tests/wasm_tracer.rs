@@ -123,12 +123,18 @@ fn a_main_returning_ok_imports_what_the_runtime_needs() {
 }
 
 #[test]
-fn a_program_that_needs_files_is_still_refused() {
-    let why = build(
-        "fn main(fs: Fs) -> Result<(), IoError> {\n    let dir = fs.restrict_to(\"root\")\n    let text = dir.read_only().read_to_string(Path.new(\"a.txt\"))?\n    Ok(())\n}\n",
+fn a_program_that_needs_files_builds_and_lists_the_path_calls() {
+    let built = build(
+        "fn main(fs: FsRead) -> Result<(), IoError> {\n    let dir = fs.restrict_to(\"root\")\n    let text = dir.read_to_string(Path.new(\"a.txt\"))?\n    Ok(())\n}\n",
     )
-    .expect_err("files wait for #980");
-    assert!(why.contains("wasm32"), "{why}");
+    .expect("files build for wasm32 (#980)");
+    assert!(
+        built
+            .imports
+            .contains(&"wasi_snapshot_preview1.path_open".to_string()),
+        "{:?}",
+        built.imports
+    );
 }
 
 #[test]
