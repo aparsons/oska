@@ -1,0 +1,6 @@
+$ oskac build app.osk --target wasm32 --format=json
+exit: 2
+--- stdout
+{"output":null,"diagnostics":[{"code":"E0438","message":"`--target wasm32` does not promise constant time: `mix`, which `main` reaches, computes on a secret integer. The constant-time guarantee of ADR 0012 is not promised on this target, because the engine that runs the module compiles it, and its optimizer and its code generator decide how long an operation takes. Fix: Build for a native platform, or pass `--allow-variable-time` to build anyway, with the guarantee gone.","path":"app.osk","span":{"start":0,"end":0},"line":1,"column":1,"end_line":1,"end_column":1,"severity":"error","url":"https://oskalang.dev/codes/E0438","related":[],"suggestions":[]}]}
+--- stderr
+--- written

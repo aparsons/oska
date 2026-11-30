@@ -46,15 +46,22 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -169,15 +176,22 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -292,15 +306,22 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -415,15 +436,22 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]

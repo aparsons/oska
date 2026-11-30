@@ -23,9 +23,12 @@ crates/oskac/tests/fixtures/hmac_wycheproof.osk E0390
 crates/oskac/tests/fixtures/http_reader.osk E0390
 crates/oskac/tests/fixtures/p256_rfc5903.osk E0390
 crates/oskac/tests/fixtures/rsa_vectors.osk E0390
+crates/oskac/tests/fixtures/secret_crypto/chacha20_secret.osk E0438
+crates/oskac/tests/fixtures/secret_crypto/sha256_secret.osk E0438
 crates/oskac/tests/fixtures/sha2_cavp.osk E0390
 crates/oskac/tests/fixtures/sha2_fips.osk E0390
 crates/oskac/tests/fixtures/sha384_fips.osk E0390
+crates/oskac/tests/fixtures/store_notes.osk E0438
 crates/oskac/tests/fixtures/test_durations.osk E0390
 crates/oskac/tests/fixtures/test_filter.osk E0390
 crates/oskac/tests/fixtures/test_filter_none.osk E0390
@@ -34,3 +37,4 @@ crates/oskac/tests/fixtures/tls_engine.osk E0390
 crates/oskac/tests/fixtures/x25519_rfc7748.osk E0390
 crates/oskac/tests/fixtures/x25519_wycheproof.osk E0390
 crates/oskac/tests/fixtures/x509_cases.osk E0390
+examples/store_inventory.osk E0438
