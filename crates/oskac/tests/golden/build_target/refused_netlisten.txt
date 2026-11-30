@@ -1,0 +1,6 @@
+$ oskac build app.osk --target wasm32
+exit: 2
+--- stdout
+--- stderr
+app.osk:1:4: error[E0437]: `--target wasm32` cannot honour the capability `NetListen`: `main` needs it through its parameter `held`. Accepts connections, and WASI 0.1 has no call to listen. Fix: Serve in a native build, or read the request from standard input. (bytes 3..7)
+--- written

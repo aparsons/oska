@@ -138,6 +138,19 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         return ExitCode::from(2);
     }
+    // Only `build --target wasm32` takes `--allow-variable-time`.
+    if flags.allow_variable_time
+        && (positional.first() != Some(&"build") || line.target.as_deref() != Some("wasm32"))
+    {
+        if flags.json {
+            outln!(
+                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--allow-variable-time belongs to `oskac build --target wasm32` alone\"}}"
+            );
+        } else {
+            eprint!("{USAGE}");
+        }
+        return ExitCode::from(2);
+    }
     // Only `test` takes a filter or writes snapshots.
     if (line.filter.is_some() || flags.update) && positional.first() != Some(&"test") {
         eprint!("{USAGE}");
@@ -230,6 +243,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             let options = build::Options {
                 output: line.output.as_deref(),
                 target,
+                allow_variable_time: flags.allow_variable_time,
             };
             on_target(Command::Build(options), rest.first(), flags, &[])
         }

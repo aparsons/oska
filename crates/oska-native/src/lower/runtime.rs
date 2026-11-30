@@ -320,7 +320,7 @@ impl Body<'_, '_> {
     ) -> Result<Temp, Diagnostic> {
         let arg = |i: usize| args.get(i).copied().unwrap_or_default();
         Ok(match runtime {
-            Runtime::Syscall(call) => match (self.lowering.target.platform().call)(call) {
+            Runtime::Syscall(call) => match (self.platform().call)(call) {
                 OsCall::Trap { number, extra_args } => {
                     let mut args = args.to_vec();
                     for &value in extra_args {
@@ -332,7 +332,7 @@ impl Body<'_, '_> {
                 }
                 OsCall::Library(import) => self.library_call(import, args),
                 OsCall::Same => self.copy(arg(0)),
-                OsCall::Absent => self.constant(self.lowering.target.platform().absent),
+                OsCall::Absent => self.constant(self.platform().absent),
             },
             Runtime::Load(width) => {
                 let dst = self.temp();
@@ -380,10 +380,21 @@ impl Body<'_, '_> {
             Runtime::DnsTestHooks => self.constant(i64::from(self.lowering.dns_test_hooks)),
             // A call of the target platform's table, a static object.
             Runtime::PlatformTable => {
-                let table = self.lowering.target.platform().table;
+                let table = self.platform().table;
                 self.call_runtime(table, Vec::new(), NOWHERE)?
             }
         })
+    }
+
+    /// The platform whose calls and table this body is lowered for:
+    /// `wasm32`'s ([`crate::intrinsics::WASM32`]) in a module for it, the
+    /// target's otherwise.
+    fn platform(&self) -> crate::intrinsics::Platform {
+        if self.lowering.wasm {
+            crate::intrinsics::WASM32
+        } else {
+            self.lowering.target.platform()
+        }
     }
 
     /// Call `main` with its capabilities and, when it returns `Err(e)`,

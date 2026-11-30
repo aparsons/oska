@@ -164,6 +164,8 @@ The checker's rules mean that no operation on a secret takes a path, reads memor
 
 The native backend checks part of that again in the machine code it writes, on every target platform. After optimizing, it follows each value read out of a secret, and each value computed from one, through the functions it is passed to and returned from. It refuses to build (`E0398`, exit code 2) if one would be the condition of a branch, an operand of checked arithmetic (which branches on overflow), the address of a load, a store or a call, or an argument of an indirect call. No program is meant to reach `E0398`; if one does, it is a bug in `oskac`, and the build stops instead of writing an executable that leaks.
 
+**`wasm32` has no guarantee.** `oskac build --target wasm32` does not promise constant time, because the engine that runs the module compiles it and decides how long an operation takes. A program that can reach an operation on a secret integer from `main` is refused (`E0438`) unless you pass `--allow-variable-time`, which builds the same module and prints one note per function. The backend's `E0398` check still runs, but a WebAssembly host can also read the module's memory, so a secret there is not hidden from it. See [the CLI reference](cli-reference.md#secret-integers-on-wasm32).
+
 What the guarantee does not cover:
 
 - Variable-time instructions. The backend does not check which instructions a secret reaches; only the checker's `E0355` keeps secrets out of division and shift amounts.

@@ -145,7 +145,7 @@ fn macos_calls(platform: &Platform, inode64: &str, rows: &[Row]) {
             continue;
         };
         // `fsync` is Linux's: macOS flushes with `fcntl(F_FULLFSYNC)`.
-        if windows_only(*call) || *call == Sys::Fsync {
+        if not_unix(*call) || *call == Sys::Fsync {
             assert_eq!((platform.call)(*call), OsCall::Absent, "`{name}`");
             continue;
         }

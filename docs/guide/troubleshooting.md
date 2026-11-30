@@ -298,6 +298,10 @@ main.osk:3:18: error[E0293]: `todo()` is not allowed in a release build; finish 
 
 These come from `oskac run` and `oskac test`, not from `oskac check`. The refusals have exit code 2. The panics have exit code 101, and under `oskac test` they fail only their own test. See [debugging](debugging.md#panics) for the panic table.
 
+### The `wasm32` target: `E0437` and `E0438`
+
+`oskac build --target wasm32` refuses a program whose `main` can reach a capability WASI 0.1 cannot give (`E0437`: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` or `Sched`), and one that computes on a secret integer (`E0438`) unless you pass `--allow-variable-time`. Both exit with 2 and write nothing. See [Building for WebAssembly](wasm32.md).
+
 ## Getting the explanation from the toolchain
 
 `oskac explain <code>` prints the catalog entry for a diagnostic code offline: what it means, a program that fails with it, and the same program fixed. The documentation site has the same entry as one page per code at `/codes/E0300`, and all of them as data in `/codes.json`. See [the CLI reference](cli-reference.md#oskac-explain).

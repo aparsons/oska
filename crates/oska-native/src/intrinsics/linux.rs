@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Linux platforms: system calls (ADR 0013).
 
-use super::windows::windows_only;
+use super::wasm32::not_unix;
 use super::*;
 
 /// `linux-aarch64`.
@@ -20,7 +20,7 @@ pub const LINUX_AARCH64: Platform = Platform {
 /// processor: `getrandom`'s flags (none), and `rt_sigaction`'s old
 /// action (none kept) and the size of its signal mask in bytes.
 fn linux_call(call: Sys, number: fn(Sys) -> Option<u16>) -> OsCall {
-    if windows_only(call) {
+    if not_unix(call) {
         return OsCall::Absent;
     }
     let Some(number) = number(call) else {
@@ -108,7 +108,7 @@ pub const LINUX_X86_64: Platform = Platform {
     start: Start::Stack,
 };
 
-fn linux_x86_64_call(call: Sys) -> OsCall {
+pub(super) fn linux_x86_64_call(call: Sys) -> OsCall {
     linux_call(call, linux_x86_64_syscall)
 }
 
