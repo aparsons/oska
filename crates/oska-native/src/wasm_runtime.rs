@@ -213,7 +213,12 @@ pub fn program_module(
 /// The WASI function that the system call `number` (Linux x86-64's, or
 /// `wasm32`'s own, [`crate::intrinsics::WASM32`]) is, when it is one.
 fn import_of(number: u16) -> Option<Wasi> {
-    use crate::intrinsics::*;
+    use crate::intrinsics::{
+        ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET, FD_CLOSE, FD_FILESTAT_GET,
+        FD_FILESTAT_SET_SIZE, FD_PRESTAT_DIR_NAME, FD_PRESTAT_GET, FD_READDIR, FD_SYNC,
+        PATH_CREATE_DIRECTORY, PATH_FILESTAT_GET, PATH_OPEN, PATH_REMOVE_DIRECTORY, PATH_RENAME,
+        PATH_UNLINK_FILE,
+    };
     Some(match number {
         0 => Wasi::FdRead,
         1 => Wasi::FdWrite,

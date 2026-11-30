@@ -32,7 +32,12 @@ pub use linux::{LINUX_AARCH64, LINUX_X86_64};
 pub use macos::{MACOS_AARCH64, MACOS_X86_64};
 pub use prelude::{prelude, unqualified, Check, Prelude, SECRET_BYTES};
 pub use runtime::runtime;
-pub use wasm32::*;
+pub use wasm32::{
+    ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET, FD_CLOSE, FD_FILESTAT_GET,
+    FD_FILESTAT_SET_SIZE, FD_PRESTAT_DIR_NAME, FD_PRESTAT_GET, FD_READDIR, FD_SYNC,
+    PATH_CREATE_DIRECTORY, PATH_FILESTAT_GET, PATH_OPEN, PATH_REMOVE_DIRECTORY, PATH_RENAME,
+    PATH_UNLINK_FILE, WASM32,
+};
 pub use windows::{NT_STATUS_TO_ERROR, WINDOWS_X86_64};
 
 /// How a `std.rt` intrinsic is lowered.

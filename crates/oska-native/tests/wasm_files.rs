@@ -8,16 +8,23 @@
 //! pre-opened directory; every test skips without Node, and the pinned
 //! Wasmtime column is ticket #982's), and compared with what `oska_run`,
 //! the interpreter, prints on the same files: a directory the module sees
-//! as `/sandbox` is a real scratch directory, and the interpreter works on
+//! as `/root` is a real scratch directory, and the interpreter works on
 //! fake host that holds the same names. The attack tests also
 //! read the real directory afterwards: what the program must not reach
 //! stays as it was, and what it must not print is not printed.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use oska_native::Wasm32;
 use oska_run::FakeHost;
+
+/// The portable helpers of `oskac`'s tests, which this crate cannot depend
+/// on (`oskac` depends on `oska-native`), included by path.
+#[path = "../../oskac/tests/common/portable.rs"]
+#[allow(dead_code)]
+mod portable;
+use portable::{json_str, Scratch};
 
 fn check(src: &str) -> oska_check::program::Program {
     let report = oska_check::check_file("t.osk", src, oska_check::CheckOptions::default());
@@ -65,10 +72,10 @@ fn program(body: &str) -> String {
     )
 }
 
-/// What a program finds in `/sandbox` before it runs.
+/// What a program finds in `/root` before it runs.
 #[derive(Default, Clone)]
-struct Sandbox {
-    /// Directories, relative to `/sandbox`, parents first.
+struct Fixture {
+    /// Directories, relative to `/root`, parents first.
     dirs: Vec<&'static str>,
     /// Files and their texts.
     files: Vec<(&'static str, &'static str)>,
@@ -76,7 +83,7 @@ struct Sandbox {
     links: Vec<(&'static str, &'static str)>,
 }
 
-/// `/sandbox/rel` with `.` and `..` resolved, as the fake host names a
+/// `/root/rel` with `.` and `..` resolved, as the fake host names a
 /// link's target.
 fn fake_name(from_dir: &str, rel: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -89,22 +96,22 @@ fn fake_name(from_dir: &str, rel: &str) -> String {
             name => parts.push(name),
         }
     }
-    format!("/sandbox/{}", parts.join("/"))
+    format!("/root/{}", parts.join("/"))
 }
 
-impl Sandbox {
+impl Fixture {
     /// The interpreter's fake host holding the same names.
     fn fake(&self) -> FakeHost {
-        let mut host = FakeHost::new().with_dir("/sandbox");
+        let mut host = FakeHost::new().with_dir("/root");
         for dir in &self.dirs {
-            host = host.with_dir(&format!("/sandbox/{dir}"));
+            host = host.with_dir(&format!("/root/{dir}"));
         }
         for (name, text) in &self.files {
-            host = host.with_file(&format!("/sandbox/{name}"), text);
+            host = host.with_file(&format!("/root/{name}"), text);
         }
         for (name, target) in &self.links {
             let from = name.rsplit_once('/').map_or("", |(dir, _)| dir);
-            host = host.with_symlink(&format!("/sandbox/{name}"), &fake_name(from, target));
+            host = host.with_symlink(&format!("/root/{name}"), &fake_name(from, target));
         }
         host
     }
@@ -135,9 +142,9 @@ struct Outcome {
     code: i32,
 }
 
-/// What the interpreter does with `src` on the fake host `sandbox` makes.
-fn interpret(src: &str, sandbox: &Sandbox) -> Outcome {
-    let mut host = sandbox.fake();
+/// What the interpreter does with `src` on the fake host `fixture` makes.
+fn interpret(src: &str, fixture: &Fixture) -> Outcome {
+    let mut host = fixture.fake();
     let out = oska_run::run(src, &mut host, &["main.osk".to_string()]);
     Outcome {
         stdout: out.stdout,
@@ -147,13 +154,10 @@ fn interpret(src: &str, sandbox: &Sandbox) -> Outcome {
 }
 
 /// A fresh scratch directory for `case`, holding `real/`, which the
-/// module sees as `/sandbox`, and `outside/`, which it must never reach.
-fn scratch(case: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("wasm_files")
-        .join(case);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("real")).expect("a scratch directory");
+/// module sees as `/root`, and `outside/`, which it must never reach.
+fn scratch(case: &str) -> Scratch {
+    let dir = Scratch::new("wasm-files", case);
+    std::fs::create_dir_all(dir.join("real")).expect("a real directory");
     std::fs::create_dir_all(dir.join("outside")).expect("an outside directory");
     std::fs::write(dir.join("outside/secret.txt"), "OUTSIDE").expect("a secret");
     dir
@@ -194,32 +198,35 @@ process.exitCode = wasi.start(inst);
     })
 }
 
-/// The module of `src` run on Node with `sandbox` as the pre-opened
-/// `/sandbox`, and what the interpreter prints on the same world, which
+/// The module of `src` run on Node with `fixture` as the pre-opened
+/// `/root`, and what the interpreter prints on the same world, which
 /// the module must print too. `None` without Node or on Windows, where
 /// the scratch world has no symlinks to make. Returns what they print and
 /// the scratch directory.
-fn same_as_interpreter(case: &str, src: &str, sandbox: &Sandbox) -> Option<(Outcome, PathBuf)> {
+fn same_as_interpreter(case: &str, src: &str, fixture: &Fixture) -> Option<(Outcome, Scratch)> {
     if !cfg!(unix) {
+        eprintln!("symlinks are made on Unix only: skipping");
         return None;
     }
     let built = build(src);
     let dir = scratch(case);
     #[cfg(unix)]
-    sandbox.real(&dir.join("real"));
-    let expected = interpret(src, sandbox);
+    fixture.real(&dir.join("real"));
+    let expected = interpret(src, fixture);
     let preopens = format!(
-        "{{\"/sandbox\":{}}}",
-        serde_like(&dir.join("real").display().to_string())
+        "{{\"/root\":{}}}",
+        json_str(&dir.join("real").display().to_string())
     );
     let Some(got) = node(&dir, &built.bytes, &preopens) else {
         eprintln!("node is not installed: skipping");
         return None;
     };
-    // Where a directory was asked for and a symlink is there, a real
-    // directory open says `ENOTDIR` and `std.rt` words that as "a symlink
-    // or not a directory" (every native target does); the interpreter's
-    // fake host says "a symlink". Both refuse in the same place.
+    // An accepted difference (ADR 0047, Consequences): where a directory
+    // was asked for and a symlink is there, `std.rt` says "a symlink or not
+    // a directory", as every native target and the interpreter on the real
+    // file system do (`oska-sys`'s `refusal.rs`); only the interpreter's
+    // `FakeHost` says "a symlink". Both refuse in the same place, so the
+    // fake host's wording is put in the module's output before comparing.
     let compared = Outcome {
         stdout: got.stdout.replace(
             "is a symlink or not a directory, and confined access never follows a symlink",
@@ -235,27 +242,13 @@ fn same_as_interpreter(case: &str, src: &str, sandbox: &Sandbox) -> Option<(Outc
     Some((got, dir))
 }
 
-/// `text` as a JSON string.
-fn serde_like(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 // ---- Operations -------------------------------------------------------------------
 
 #[test]
 fn reads_and_writes_within_a_pre_opened_directory_match_the_interpreter() {
     let src = program(
-        r#"    let rd = read.restrict_to("/sandbox")
-    let wr = write.restrict_to("/sandbox")
+        r#"    let rd = read.restrict_to("/root")
+    let wr = write.restrict_to("/root")
     io.println(shown(rd.read_to_string(Path.from("hello.txt"))))?
     io.println(done(wr.write(Path.from("made.txt"), "first")))?
     io.println(done(wr.write(Path.from("made.txt"), "second, longer")))?
@@ -276,11 +269,11 @@ fn reads_and_writes_within_a_pre_opened_directory_match_the_interpreter() {
     io.println(done(wr.remove_dir(Path.from("sub"))))?
     io.println(listed(rd.list_dir(Path.from("."))))?"#,
     );
-    let sandbox = Sandbox {
+    let fixture = Fixture {
         files: vec![("hello.txt", "Hello, files!\nline two\n")],
-        ..Sandbox::default()
+        ..Fixture::default()
     };
-    let Some((out, dir)) = same_as_interpreter("operations", &src, &sandbox) else {
+    let Some((out, dir)) = same_as_interpreter("operations", &src, &fixture) else {
         return;
     };
     assert!(out.stdout.contains("Hello, files!"), "{}", out.stdout);
@@ -294,8 +287,8 @@ fn reads_and_writes_within_a_pre_opened_directory_match_the_interpreter() {
 #[test]
 fn file_capabilities_and_bytes_match_the_interpreter() {
     let src = program(
-        r#"    let rd = read.restrict_to("/sandbox")
-    let wr = write.restrict_to("/sandbox")
+        r#"    let rd = read.restrict_to("/root")
+    let wr = write.restrict_to("/root")
     let note = wr.restrict_to_file(Path.from("note.txt"))
     io.println(done(note.write("one")))?
     io.println(done(note.append("two")))?
@@ -321,7 +314,7 @@ fn file_capabilities_and_bytes_match_the_interpreter() {
         Err(e) => io.println(refused(e))?
     }"#,
     );
-    let Some((out, dir)) = same_as_interpreter("files", &src, &Sandbox::default()) else {
+    let Some((out, dir)) = same_as_interpreter("files", &src, &Fixture::default()) else {
         return;
     };
     assert!(out.stdout.contains("8000ff410d0a"), "{}", out.stdout);
@@ -334,8 +327,8 @@ fn file_capabilities_and_bytes_match_the_interpreter() {
 #[test]
 fn a_large_file_is_read_and_written_in_full() {
     let src = program(
-        r#"    let rd = read.restrict_to("/sandbox")
-    let wr = write.restrict_to("/sandbox")
+        r#"    let rd = read.restrict_to("/root")
+    let wr = write.restrict_to("/root")
     var text = "0123456789abcdef"
     var i = 0
     while i < 14 {
@@ -351,7 +344,7 @@ fn a_large_file_is_read_and_written_in_full() {
         Err(e) => io.println(refused(e))?
     }"#,
     );
-    let Some((out, dir)) = same_as_interpreter("large", &src, &Sandbox::default()) else {
+    let Some((out, dir)) = same_as_interpreter("large", &src, &Fixture::default()) else {
         return;
     };
     assert_eq!(out.stdout, "done\n262144\n");
@@ -366,8 +359,8 @@ fn a_large_file_is_read_and_written_in_full() {
 #[test]
 fn a_program_that_uses_files_imports_the_path_calls_it_reaches() {
     let built = build(&program(
-        r#"    let rd = read.restrict_to("/sandbox")
-    let wr = write.restrict_to("/sandbox")
+        r#"    let rd = read.restrict_to("/root")
+    let wr = write.restrict_to("/root")
     io.println(done(wr.write(Path.from("a.txt"), "a")))?"#,
     ));
     for name in [
@@ -393,12 +386,12 @@ fn a_program_that_uses_files_imports_the_path_calls_it_reaches() {
 
 // ---- Attacks ----------------------------------------------------------------------
 
-/// The attack programs read `/sandbox/pub`, with the host's own sandbox
-/// wide enough to hold what they must not reach: `/sandbox/private.txt`
+/// The attack programs read `/root/pub`, with the host's own fixture
+/// wide enough to hold what they must not reach: `/root/private.txt`
 /// is beside `pub`, inside the pre-opened directory, so only the
 /// capability's own confinement stands between a program and it.
-fn attack_world() -> Sandbox {
-    Sandbox {
+fn attack_world() -> Fixture {
+    Fixture {
         dirs: vec!["pub", "private", "pub/real_dir"],
         files: vec![
             ("pub/ok.txt", "fine"),
@@ -419,9 +412,9 @@ fn attack_world() -> Sandbox {
 #[test]
 fn dot_dot_and_absolute_paths_do_not_leave_the_directory() {
     let src = program(
-        r#"    let rd = read.restrict_to("/sandbox/pub")
-    let wr = write.restrict_to("/sandbox/pub")
-    for raw in ["../private.txt", "real_dir/../../private.txt", "/sandbox/private.txt", "/etc/passwd", "..", "real_dir/../.."] {
+        r#"    let rd = read.restrict_to("/root/pub")
+    let wr = write.restrict_to("/root/pub")
+    for raw in ["../private.txt", "real_dir/../../private.txt", "/root/private.txt", "/etc/passwd", "..", "real_dir/../.."] {
         io.println(shown(rd.read_to_string(Path.from(raw))))?
         io.println(done(wr.write(Path.from(raw), "pwned")))?
         io.println(listed(rd.list_dir(Path.from(raw))))?
@@ -443,8 +436,8 @@ fn dot_dot_and_absolute_paths_do_not_leave_the_directory() {
 #[test]
 fn a_symlink_through_the_capability_is_never_followed() {
     let src = program(
-        r#"    let rd = read.restrict_to("/sandbox/pub")
-    let wr = write.restrict_to("/sandbox/pub")
+        r#"    let rd = read.restrict_to("/root/pub")
+    let wr = write.restrict_to("/root/pub")
     for raw in ["file_link", "dir_link/inner.txt", "dir_link", "dangling", "real_dir/up", "outside_link"] {
         io.println(shown(rd.read_to_string(Path.from(raw))))?
         io.println(done(wr.write(Path.from(raw), "pwned")))?
@@ -488,9 +481,9 @@ fn a_symlink_through_the_capability_is_never_followed() {
 #[test]
 fn a_root_that_is_a_symlink_is_refused() {
     let src = program(
-        r#"    let linked = read.restrict_to("/sandbox/pub/dir_link")
+        r#"    let linked = read.restrict_to("/root/pub/dir_link")
     io.println(shown(linked.read_to_string(Path.from("inner.txt"))))?
-    let file = read.restrict_to_file("/sandbox/pub/file_link")
+    let file = read.restrict_to_file("/root/pub/file_link")
     io.println(shown(file.read_to_string()))?"#,
     );
     let (out, dir) = match same_as_interpreter_wasm_only("rootlink", &src, &attack_world()) {
@@ -507,18 +500,19 @@ fn a_root_that_is_a_symlink_is_refused() {
 fn same_as_interpreter_wasm_only(
     case: &str,
     src: &str,
-    sandbox: &Sandbox,
-) -> Option<(Outcome, PathBuf)> {
+    fixture: &Fixture,
+) -> Option<(Outcome, Scratch)> {
     if !cfg!(unix) {
+        eprintln!("symlinks are made on Unix only: skipping");
         return None;
     }
     let built = build(src);
     let dir = scratch(case);
     #[cfg(unix)]
-    sandbox.real(&dir.join("real"));
+    fixture.real(&dir.join("real"));
     let preopens = format!(
-        "{{\"/sandbox\":{}}}",
-        serde_like(&dir.join("real").display().to_string())
+        "{{\"/root\":{}}}",
+        json_str(&dir.join("real").display().to_string())
     );
     let Some(got) = node(&dir, &built.bytes, &preopens) else {
         eprintln!("node is not installed: skipping");
@@ -531,12 +525,12 @@ fn same_as_interpreter_wasm_only(
 #[test]
 fn a_directory_the_host_did_not_pre_open_is_not_reachable() {
     let src = program(
-        r#"    for root in ["/etc", "/sandbox2", "/", "other", "../outside"] {
+        r#"    for root in ["/etc", "/root2", "/", "other", "../outside"] {
         let dir = read.restrict_to(root)
         io.println(shown(dir.read_to_string(Path.from("passwd"))))?
         io.println(listed(dir.list_dir(Path.from("."))))?
     }
-    let held = read.restrict_to("/sandbox")
+    let held = read.restrict_to("/root")
     io.println(shown(held.read_to_string(Path.from("../outside/secret.txt"))))?"#,
     );
     let Some((out, _)) = same_as_interpreter_wasm_only("not_pre_opened", &src, &attack_world())
@@ -564,6 +558,7 @@ fn the_longest_pre_opened_directory_holds_a_path() {
     io.println(shown(up.read_to_string(Path.from("a/x.txt"))))?"#,
     );
     if !cfg!(unix) {
+        eprintln!("symlinks are made on Unix only: skipping");
         return;
     }
     let built = build(&src);
@@ -574,8 +569,8 @@ fn the_longest_pre_opened_directory_holds_a_path() {
     std::fs::write(dir.join("inner/x.txt"), "INNER").expect("inner file");
     let preopens = format!(
         "{{\"/data\":{},\"/data/a\":{}}}",
-        serde_like(&dir.join("top").display().to_string()),
-        serde_like(&dir.join("inner").display().to_string())
+        json_str(&dir.join("top").display().to_string()),
+        json_str(&dir.join("inner").display().to_string())
     );
     let Some(got) = node(&dir, &built.bytes, &preopens) else {
         eprintln!("node is not installed: skipping");

@@ -6437,10 +6437,14 @@ fn wasi_open_name(dirfd: Int, path: Int, flags: Int) -> Int {
         inheriting = wasi_all_rights()
     }
     // A host may follow a symlink though `lookup` says not to (Node's
-    // does), so a name is looked at first, without following: a symlink
-    // is refused as `O_NOFOLLOW` refuses it, `ELOOP`, or `ENOTDIR` when a
-    // directory is asked for. What is then opened must be what was looked
-    // at (the same device and inode), or something was swapped between.
+    // does), so the open itself cannot be trusted to refuse one: a name is
+    // looked at first, without following, and a symlink is refused as
+    // `O_NOFOLLOW` refuses it, `ELOOP`, or `ENOTDIR` when a directory is
+    // asked for. What is then opened must be what was looked at (the same
+    // device and inode), so a name swapped for a symlink between the two is
+    // refused too. Only a name created between the look and the open (no
+    // name was there) is not checked; the host's own sandbox stands behind
+    // it. A host that honours `lookup` refuses a symlink in the open itself.
     let out = alloc(144)
     let opened = rt_mem_add(out, 8)
     let seen = rt_mem_add(out, 16)

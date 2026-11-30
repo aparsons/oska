@@ -36,7 +36,12 @@
 
 use std::fmt::{self, Write as _};
 
-use crate::intrinsics::*;
+use crate::intrinsics::{
+    ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET, FD_CLOSE, FD_FILESTAT_GET,
+    FD_FILESTAT_SET_SIZE, FD_PRESTAT_DIR_NAME, FD_PRESTAT_GET, FD_READDIR, FD_SYNC,
+    PATH_CREATE_DIRECTORY, PATH_FILESTAT_GET, PATH_OPEN, PATH_REMOVE_DIRECTORY, PATH_RENAME,
+    PATH_UNLINK_FILE,
+};
 use crate::ir::{
     self, Arith, BinOp, Cond, FloatCond, FloatOp, FnId, Inst, IntKind, Label, Symbol, Temp, Width,
 };
@@ -879,14 +884,6 @@ fn emit(
                     wasi_call(&mut code, helpers.environ, &[*environ, *buf]);
                     set(&mut code, *dst);
                 }
-                // The file and directory calls: one import each, with the
-                // intrinsic's arguments as the import's.
-                (number, args) if file_call(number, args.len(), helpers.files).is_some() => {
-                    let (function, wide) =
-                        file_call(number, args.len(), helpers.files).expect("checked");
-                    wasi_call_typed(&mut code, Some(function), args, wide);
-                    set(&mut code, *dst);
-                }
                 // ioctl(fd, request, arg): the only request `std.rt` makes
                 // asks whether a descriptor is a terminal, and none is
                 // here: `ENOTTY`.
@@ -902,7 +899,15 @@ fn emit(
                     constant(&mut code, 0);
                     set(&mut code, *dst);
                 }
-                _ => return Err(unsupported(function, inst)),
+                // The file and directory calls: one import each, with the
+                // intrinsic's arguments as the import's.
+                _ => match file_call(*number, args.len(), helpers.files) {
+                    Some((import, wide)) => {
+                        wasi_call_typed(&mut code, Some(import), args, wide);
+                        set(&mut code, *dst);
+                    }
+                    None => return Err(unsupported(function, inst)),
+                },
             }
             "syscall"
         }
