@@ -22,6 +22,10 @@
 //! is `required`: `scripts/check.sh` sets that in CI, where the formal
 //! step installs Lean, so the gate cannot pass by skipping.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

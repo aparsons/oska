@@ -8,6 +8,10 @@
 //! natively on aarch64 and x86_64 Linux (`common`). Every page a test builds
 //! goes through the same inertness check as in `site.rs`.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

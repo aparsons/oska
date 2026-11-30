@@ -10,6 +10,10 @@
 //! the walk refuses it either way, so the race is tested without timing.
 
 #![cfg(unix)]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

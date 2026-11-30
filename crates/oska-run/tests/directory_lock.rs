@@ -20,6 +20,10 @@
     clippy::incompatible_msrv,
     reason = "File::try_lock is Rust 1.89, newer than the declared MSRV, and the pinned toolchain has it"
 )]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

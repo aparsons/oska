@@ -6,6 +6,10 @@
 //! The confinement tests run on [`RealHost`] against a real temporary
 //! directory, with real symlinks, so they exercise the OS's own path
 //! resolution. Everything else runs on [`FakeHost`].
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

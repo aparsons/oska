@@ -11,6 +11,10 @@
 //! `.html` only when the site holds the file `pdf-skipped`; the Pages
 //! workflow never writes it, so a missing PDF there fails the build.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

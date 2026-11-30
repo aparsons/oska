@@ -8,6 +8,10 @@
 //! These run the interpreter; the native backend's are in
 //! `crates/oskac/tests/native_sockets.rs`. The real-network tests use only
 //! the loopback address.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};

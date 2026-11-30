@@ -3,6 +3,10 @@
 //! written in Oska, read back in ascending `Ord` order. Each helper that
 //! runs a program also runs it natively on Linux and compares.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

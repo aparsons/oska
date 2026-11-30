@@ -137,6 +137,10 @@ impl Interpreter<'_, '_> {
     }
 
     /// The result of `task`, running the tasks queued before it first.
+    #[expect(
+        clippy::expect_used,
+        reason = "a task can only join tasks spawned before it, which are queued or already have a result, so the loop always finds one to run"
+    )]
     fn join(&mut self, task: usize) -> Result<Value, Panic> {
         let scope = self.tasks.tasks[task].scope;
         while self.tasks.tasks[task].result.is_none() {
@@ -183,6 +187,10 @@ fn task_join(interp: &mut Interpreter<'_, '_>, args: &mut Args, _: Span) -> Resu
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     //! The checker (`E0292`) keeps a handle inside its block, so no
     //! source program can spawn on a finished scope. The runtime guard is

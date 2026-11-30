@@ -7,6 +7,10 @@
 //!
 //! The generator runs through the interpreter on a `FakeHost`, over the
 //! repository's real docs (`common`).
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

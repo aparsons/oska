@@ -757,6 +757,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         match &expr.kind {
             ExprKind::Str(text) => Ok(self.literals.text(text, expr.span)?),
             ExprKind::Interpolated(parts) => self.interpolated(parts, expr.span, frame),
+            #[expect(
+                clippy::expect_used,
+                reason = "the checker allows `self` only in a method, which always has a receiver"
+            )]
             ExprKind::SelfValue => Ok(frame
                 .receiver
                 .clone()
@@ -1137,6 +1141,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         span: Span,
         frame: &mut Frame,
     ) -> Result<Value, Unwind> {
+        #[expect(
+            clippy::expect_used,
+            reason = "the checker rejects a trait method without a receiver, so `exprs` is never empty"
+        )]
         let (first, rest) = exprs.split_first().expect("a trait method has a receiver");
         let receiver = self.eval(first, frame)?;
         match self.dispatch(callee, &receiver) {
@@ -1406,6 +1414,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         if let Some(&found) = self.calls_seen.functions.get(name) {
             return found;
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "`crate::run` refuses a program that calls a function it lacks, before the interpreter starts"
+        )]
         let (name, function) = self
             .program
             .functions
@@ -1491,6 +1503,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         } else {
             // A struct or enum without an `impl Hash` derives it.
             let derived = (trait_name == builtins::HASH).then_some(traits::DERIVED_HASH);
+            #[expect(
+                clippy::expect_used,
+                reason = "`crate::run` refuses a program that calls a missing intrinsic, before the interpreter starts"
+            )]
             let intrinsic = intrinsics::lookup(&format!("{tag}.{method}"))
                 .or_else(|| derived.and_then(intrinsics::lookup))
                 .expect("`crate::run` refuses a call to a missing intrinsic");
@@ -1645,7 +1661,12 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         let result = result.map_err(|panic| self.stamped(panic));
         self.leave();
         let (value, after) = result?;
-        *receiver = after.expect("a method keeps its receiver");
+        #[expect(
+            clippy::expect_used,
+            reason = "`call_with` returns the receiver it was given for a method"
+        )]
+        let kept = after.expect("a method keeps its receiver");
+        *receiver = kept;
         Ok(value)
     }
 
@@ -1770,6 +1791,10 @@ fn shown_in_place(text: &mut String, display: &Callee, value: &Value) -> bool {
 fn place_mut<'f>(place: &Place, frame: &'f mut Frame) -> &'f mut Value {
     match place {
         Place::Local(slot) => &mut frame.slots[*slot],
+        #[expect(
+            clippy::expect_used,
+            reason = "the checker allows `self` only in a method, which always has a receiver"
+        )]
         Place::SelfValue => frame
             .receiver
             .as_mut()
@@ -1838,6 +1863,10 @@ fn field_lists<'f>(place: &Place, frame: &'f Frame, out: &mut Vec<&'f Rc<Vec<Val
 fn place_ref<'f>(place: &Place, frame: &'f Frame) -> &'f Value {
     match place {
         Place::Local(slot) => &frame.slots[*slot],
+        #[expect(
+            clippy::expect_used,
+            reason = "the checker allows `self` only in a method, which always has a receiver"
+        )]
         Place::SelfValue => frame
             .receiver
             .as_ref()
@@ -1928,6 +1957,10 @@ impl Iterator for ListIter {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::room;
 

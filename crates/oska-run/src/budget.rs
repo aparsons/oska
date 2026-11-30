@@ -117,6 +117,10 @@ impl Budgets {
     fn chain(&mut self, budget: usize) -> Vec<usize> {
         self.ensure_root();
         let mut chain = vec![budget];
+        #[expect(
+            clippy::expect_used,
+            reason = "`chain` starts with one budget and only grows"
+        )]
         while let Some(parent) = self.nodes[*chain.last().expect("not empty")].parent {
             chain.push(parent);
         }

@@ -4,6 +4,10 @@
 //! executables of the differential suite (`native.rs`) and the Lean
 //! reference (`lean_reference.rs`) both run through [`run_bounded`].
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};

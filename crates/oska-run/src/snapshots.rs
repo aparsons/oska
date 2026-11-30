@@ -408,6 +408,10 @@ fn read(root: &Path, path: &str) -> io::Result<Option<String>> {
 /// following it, so nothing is written outside the root.
 fn write(root: &Path, path: &str, value: &str) -> io::Result<()> {
     let names: Vec<&str> = path.split('/').collect();
+    #[expect(
+        clippy::expect_used,
+        reason = "`split` yields at least one piece, so a path has a last name"
+    )]
     let (file, dirs) = names.split_last().expect("a path has a file name");
     let mut at = root.to_path_buf();
     for name in dirs {

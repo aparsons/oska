@@ -9,6 +9,10 @@
 //! rounded value: both are pure Rust, with no call into the C library, so
 //! they are the same on musl and glibc. The native backend writes both in
 //! Oska, so these tests are what holds the two apart.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

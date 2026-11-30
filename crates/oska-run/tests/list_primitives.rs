@@ -7,6 +7,10 @@
 //! (`common/mod.rs`). The step counts and the golden of the `P0002` report
 //! are in `crates/oskac/tests/list_primitives.rs`.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
