@@ -2434,6 +2434,21 @@ fn count(n: Classified<Int, Internal>) {}
 fn count(n: Int) {}
 ```
 
+#### `E0323`
+
+```oska error=E0323
+fn show(io: Stdout, email: Classified<String, Confidential>) -> Result<(), IoError> {
+    io.println(email)
+}
+```
+
+```oska fixed=E0323
+fn show(io: Stdout, email: Classified<String, Confidential>) -> Result<(), IoError> {
+    let n = email.len()
+    io.println("{n} characters")
+}
+```
+
 #### `E0340`
 
 ```oska error=E0340
