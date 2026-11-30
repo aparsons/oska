@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// `Stdout.println` has the ceiling `Public`. Text interpolating `Internal`
+// text is `Internal`, so printing it is `E0323`.
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let email: Classified<String, Internal> = "ada@example.com"
+    io.println("user {email}")
+}
