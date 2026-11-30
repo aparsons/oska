@@ -561,6 +561,10 @@ pub fn describe(err: &io::Error) -> &'static str {
 const NETWORK_UNREACHABLE: &[i32] = &[101, 113, 51, 65, 10051, 10065];
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::*;
 

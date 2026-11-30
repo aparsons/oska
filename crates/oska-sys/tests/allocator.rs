@@ -24,6 +24,10 @@
 //! The musl CI job runs this file with the musl build
 //! (`cargo test -p oska-sys --target x86_64-unknown-linux-musl`); every
 //! other job runs it with its own C library underneath.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_sys::SizeClassAlloc;
 
