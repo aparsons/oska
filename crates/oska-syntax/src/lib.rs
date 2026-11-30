@@ -11,10 +11,12 @@ use std::fmt;
 pub mod ast;
 pub mod edits;
 mod export;
+mod format;
 mod json;
 mod parser;
 
 pub use export::{module_to_json, module_to_tree, AST_VERSION};
+pub use format::{format_source, FormatError};
 pub use json::{parse_json, parse_json_at, JsonError, JsonValue};
 pub use parser::{
     parse_expr, parse_module, parse_module_at, parse_prelude, parse_prelude_at, parse_stmts,
