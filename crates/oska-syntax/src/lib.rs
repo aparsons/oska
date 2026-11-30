@@ -915,9 +915,37 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
     lex_from(src, 0)
 }
 
+/// A `//` comment the lexer skipped. `span` runs from the first `/` to the
+/// end of the line, not including the line break.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub span: Span,
+}
+
+impl Comment {
+    /// The comment's text in `src`, including the leading `//`.
+    pub fn text<'a>(&self, src: &'a str) -> &'a str {
+        &src[self.span.start..self.span.end]
+    }
+}
+
+/// [`lex`], also returning the comments it skips, in source order. The
+/// tokens are the same as [`lex`] returns.
+pub fn lex_with_comments(src: &str) -> Result<(Vec<Token>, Vec<Comment>), LexError> {
+    lex_collecting(src, 0)
+}
+
 /// [`lex`] `src[start..]`, with spans in all of `src`.
 pub(crate) fn lex_from(src: &str, start: usize) -> Result<Vec<Token>, LexError> {
-    let mut lexer = Lexer { src, pos: start };
+    lex_collecting(src, start).map(|(tokens, _)| tokens)
+}
+
+fn lex_collecting(src: &str, start: usize) -> Result<(Vec<Token>, Vec<Comment>), LexError> {
+    let mut lexer = Lexer {
+        src,
+        pos: start,
+        comments: Vec::new(),
+    };
     let mut tokens: Vec<Token> = Vec::new();
     let mut brackets: Vec<Punct> = Vec::new();
     loop {
@@ -948,7 +976,7 @@ pub(crate) fn lex_from(src: &str, start: usize) -> Result<Vec<Token>, LexError> 
         }
         tokens.push(token);
     }
-    Ok(tokens)
+    Ok((tokens, lexer.comments))
 }
 
 /// Whether a line break between `prev` and `next` ends a statement.
@@ -1029,6 +1057,7 @@ fn fence_edits(src: &str) -> Option<Vec<Edit>> {
 struct Lexer<'a> {
     src: &'a str,
     pos: usize,
+    comments: Vec<Comment>,
 }
 
 impl Lexer<'_> {
@@ -1078,12 +1107,19 @@ impl Lexer<'_> {
                     self.bump();
                 }
                 Some('/') if self.peek_second() == Some('/') => {
+                    let start = self.pos;
                     while let Some(c) = self.peek() {
                         if c == '\n' {
                             break;
                         }
                         self.bump();
                     }
+                    self.comments.push(Comment {
+                        span: Span {
+                            start,
+                            end: self.pos,
+                        },
+                    });
                 }
                 _ => break,
             }
@@ -1324,6 +1360,41 @@ mod tests {
                 TokenKind::Int("1_000".into()),
             ]
         );
+    }
+
+    fn comment_texts(src: &str) -> Vec<(usize, usize, String)> {
+        let (_, comments) = lex_with_comments(src).unwrap();
+        comments
+            .iter()
+            .map(|c| (c.span.start, c.span.end, c.text(src).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn returns_comment_after_code_and_comment_only_lines() {
+        let src = "// top\nlet x = 1 // after\n\n  // alone\nlet y = 2\n";
+        assert_eq!(
+            comment_texts(src),
+            vec![
+                (0, 6, "// top".to_string()),
+                (17, 25, "// after".to_string()),
+                (30, 39, "// alone".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn comment_markers_inside_strings_are_not_comments() {
+        assert!(comment_texts("let s = \"a // b\" // real").len() == 1);
+        assert_eq!(comment_texts("sql\"x // y\"").len(), 0);
+    }
+
+    #[test]
+    fn comment_list_leaves_tokens_unchanged() {
+        let src = "fn f() { // c\n  1 // d\n}\n// e";
+        let (tokens, comments) = lex_with_comments(src).unwrap();
+        assert_eq!(tokens, lex(src).unwrap());
+        assert_eq!(comments.len(), 3);
     }
 
     #[test]
