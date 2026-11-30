@@ -1057,6 +1057,10 @@ if step "cross-build manifest tests" --fast-when 'scripts/cross-build/*' --concu
   bash scripts/cross-build/test.sh
 fi
 
+if step "wasmtime install and differential tests" --fast-when 'scripts/wasmtime/*' --concurrent --group scripts; then
+  bash scripts/wasmtime/test.sh
+fi
+
 if step "cargo cache tests" --fast-when 'scripts/cargo-cache/*' --concurrent --group scripts; then
   bash scripts/cargo-cache/test.sh
 fi
