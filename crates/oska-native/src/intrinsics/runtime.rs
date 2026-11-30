@@ -32,6 +32,13 @@ pub const RUNTIME: &[(&str, Runtime)] = &[
     ("rt_sys_getpid", Runtime::Syscall(Sys::Getpid)),
     ("rt_sys_kill", Runtime::Syscall(Sys::Kill)),
     ("rt_sys_exit", Runtime::Syscall(Sys::Exit)),
+    ("rt_sys_args_sizes_get", Runtime::Syscall(Sys::ArgsSizesGet)),
+    ("rt_sys_args_get", Runtime::Syscall(Sys::ArgsGet)),
+    (
+        "rt_sys_environ_sizes_get",
+        Runtime::Syscall(Sys::EnvironSizesGet),
+    ),
+    ("rt_sys_environ_get", Runtime::Syscall(Sys::EnvironGet)),
     ("rt_sys_get_std_handle", Runtime::Syscall(Sys::GetStdHandle)),
     ("rt_sys_write_file", Runtime::Syscall(Sys::WriteFile)),
     ("rt_sys_read_file", Runtime::Syscall(Sys::ReadFile)),

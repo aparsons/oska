@@ -12,8 +12,21 @@ use oska_check::program::Program;
 use oska_syntax::Diagnostic;
 
 use crate::wasm_runtime::{self, Image};
-use crate::wasm_tracer::Wasm32;
 use crate::{codes, lower, Unplaced, NOWHERE};
+
+/// A module built for `wasm32`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wasm32 {
+    /// The file's bytes.
+    pub bytes: Vec<u8>,
+    /// The functions it imports, as `wasi_snapshot_preview1.name`, sorted
+    /// by name: the module's authority.
+    pub imports: Vec<String>,
+    /// The user's functions, reachable from `main`, that compute on a
+    /// secret integer, by name (ADR 0047): the engine decides how long
+    /// they take, not the module.
+    pub variable_time: Vec<String>,
+}
 
 pub fn build(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
     let refuse = |why: &str| {
@@ -78,14 +91,12 @@ mod tests {
 
     /// A program that selects between secrets, as the constant-time guard
     /// is tested on the native targets.
-    const SELECTS: &str = r#"fn main() {
+    const SELECTS: &str = r#"fn main(io: Stdout) {
     let a: Secret<U32> = Secret.new(1)
     let b: Secret<U32> = Secret.new(2)
     let c = a.ct_eq(b)
     let picked = c.ct_select(a, b).expose().to_int()
-    if picked == 0 {
-        return
-    }
+    let _ = io.println("{picked}")
 }
 "#;
 

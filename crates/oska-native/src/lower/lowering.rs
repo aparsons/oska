@@ -242,11 +242,12 @@ impl<'p> Lowering<'p> {
 
     /// The entry point of a `wasm32` module: start the call stack's
     /// records, then run `_main`. What `_start` does natively that this
-    /// does not: `process_init` (the arguments, the environment, the
-    /// signal handlers) waits for the WASI calls that give the first two
-    /// (ticket #979), and the stack is the engine's.
+    /// does not: the signal handlers of `process_init` (there are no
+    /// signals; `process_init_wasi` reads the arguments and the
+    /// environment by WASI's calls), and the stack, which is the engine's.
     fn wasm_entry(&mut self, start: FnId, run: FnId) -> Result<FnId, Diagnostic> {
         let mut body = Body::new(self, Source::User, None);
+        body.call_runtime("process_init_wasi", Vec::new(), NOWHERE)?;
         let human = body.lowering.human;
         let depth = body.constant(i64::from(MAX_CALL_DEPTH));
         let (end, before, after) = if human {

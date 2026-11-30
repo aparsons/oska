@@ -36,6 +36,7 @@
 
 use std::fmt::{self, Write as _};
 
+use crate::intrinsics::{ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET};
 use crate::ir::{
     self, Arith, BinOp, Cond, FloatCond, FloatOp, FnId, Inst, IntKind, Label, Symbol, Temp, Width,
 };
@@ -205,6 +206,37 @@ pub struct Helpers {
     pub mmap: Option<u32>,
     /// The import `proc_exit`.
     pub exit: Option<u32>,
+    /// `read(fd, buf, count)`: Linux's call, by `fd_read`.
+    pub read: Option<u32>,
+    /// `clock_gettime(clock, tp)`: a `struct timespec` from
+    /// `clock_time_get`'s nanoseconds.
+    pub clock: Option<u32>,
+    /// The imports `random_get`, `args_sizes_get`, `args_get`,
+    /// `environ_sizes_get` and `environ_get`, which a call reaches
+    /// directly: its two addresses as 32-bit values, and the result `0`
+    /// or the negative `errno`.
+    pub random: Option<u32>,
+    pub args_sizes: Option<u32>,
+    pub args: Option<u32>,
+    pub environ_sizes: Option<u32>,
+    pub environ: Option<u32>,
+}
+
+/// WASI's `errno` `NOTTY`.
+const ENOTTY: u32 = 59;
+
+/// A call of the WASI import `function` with `args`, which are 32-bit
+/// addresses or sizes: its result is `0` or the negative `errno`, as a
+/// word.
+fn wasi_call(code: &mut Vec<u8>, function: Option<u32>, args: &[Temp]) {
+    constant(code, 0);
+    for arg in args {
+        get(code, *arg);
+        code.push(I32_WRAP_I64);
+    }
+    wasm::call(code, function.expect("checked"));
+    code.push(I64_EXTEND_I32_U);
+    code.push(I64_SUB);
 }
 
 /// Lower `function`, which uses no linear memory and no system call.
@@ -757,6 +789,49 @@ fn emit(
                     constant(&mut code, 0);
                     set(&mut code, *dst);
                 }
+                // read(fd, buf, count)
+                (0, [fd, buf, count]) if helpers.read.is_some() => {
+                    for arg in [fd, buf, count] {
+                        get(&mut code, *arg);
+                    }
+                    wasm::call(&mut code, helpers.read.expect("checked"));
+                    set(&mut code, *dst);
+                }
+                // clock_gettime(clock, tp)
+                (228, [clock, tp]) if helpers.clock.is_some() => {
+                    get(&mut code, *clock);
+                    get(&mut code, *tp);
+                    wasm::call(&mut code, helpers.clock.expect("checked"));
+                    set(&mut code, *dst);
+                }
+                // getrandom(buf, length, flags): `random_get(buf, length)`.
+                (318, [buf, length, ..]) if helpers.random.is_some() => {
+                    wasi_call(&mut code, helpers.random, &[*buf, *length]);
+                    set(&mut code, *dst);
+                }
+                (ARGS_SIZES_GET, [count, size]) if helpers.args_sizes.is_some() => {
+                    wasi_call(&mut code, helpers.args_sizes, &[*count, *size]);
+                    set(&mut code, *dst);
+                }
+                (ARGS_GET, [argv, buf]) if helpers.args.is_some() => {
+                    wasi_call(&mut code, helpers.args, &[*argv, *buf]);
+                    set(&mut code, *dst);
+                }
+                (ENVIRON_SIZES_GET, [count, size]) if helpers.environ_sizes.is_some() => {
+                    wasi_call(&mut code, helpers.environ_sizes, &[*count, *size]);
+                    set(&mut code, *dst);
+                }
+                (ENVIRON_GET, [environ, buf]) if helpers.environ.is_some() => {
+                    wasi_call(&mut code, helpers.environ, &[*environ, *buf]);
+                    set(&mut code, *dst);
+                }
+                // ioctl(fd, request, arg): the only request `std.rt` makes
+                // asks whether a descriptor is a terminal, and none is
+                // here: `ENOTTY`.
+                (16, _) => {
+                    constant(&mut code, -i64::from(ENOTTY));
+                    set(&mut code, *dst);
+                }
                 // exit_group(status)
                 (231, [status]) if helpers.exit.is_some() => {
                     get(&mut code, *status);
@@ -871,7 +946,7 @@ fn unsupported(function: &ir::Function, inst: &Inst) -> FlowError {
             "needs linear memory, which the wasm32 backend does not have yet"
         }
         Inst::Syscall { .. } | Inst::LibCall { .. } => {
-            "needs a system call that the wasm32 backend does not make yet (write, mmap, munmap and exit are the only ones)"
+            "needs a system call that the wasm32 backend does not make yet (the standard streams, the clock, random bytes, arguments and the environment, mmap, munmap and exit are the only ones)"
         }
         Inst::CallIndirect { .. } => "calls a function value, outside a program's module",
         Inst::Enter { .. } | Inst::Leave | Inst::Depth { .. } => {

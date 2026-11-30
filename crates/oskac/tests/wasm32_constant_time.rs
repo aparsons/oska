@@ -23,25 +23,25 @@ use common::portable::Scratch;
 /// `mix` computes on a secret; `unused` does too but `main` never calls it.
 const MIXES: &str = "fn mix(key: Secret<U32>, word: U32) -> Secret<U32> {\n    key ^ word\n}\n\n\
 fn unused(key: Secret<U32>) -> Secret<U32> {\n    key ^ 1\n}\n\n\
-fn main() {\n    let key: Secret<U32> = Secret.new(305419896)\n    let mixed = mix(key, 7)\n    let shown = mixed.expose().to_int()\n    if shown == 0 {\n        return\n    }\n}\n";
+fn main(io: Stdout) -> Result<(), IoError> {\n    let key: Secret<U32> = Secret.new(305419896)\n    let shown = mix(key, 7).expose().to_int()\n    io.println(\"{shown}\")\n}\n";
 
 /// Only `unused` computes on a secret, and `main` never reaches it.
 const UNREACHED: &str = "fn unused(key: Secret<U32>) -> Secret<U32> {\n    key ^ 1\n}\n\n\
-fn main() {\n    let a = 1\n    if a == 2 {\n        return\n    }\n}\n";
+fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
 
 /// A read out of a `Secret<Bytes>` is a secret integer, through `std.rt`.
 const READS_BYTES: &str = "fn first(key: Secret<Bytes>) -> Secret<U8> {\n    key.at(0)\n}\n\n\
-fn main() {\n    let raw = Bytes.zeroed(4)\n    let key = Secret.new(raw)\n    let b = first(key).expose().to_int()\n    if b == 1 {\n        return\n    }\n}\n";
+fn main(io: Stdout) -> Result<(), IoError> {\n    let raw = Bytes.zeroed(4)\n    let key = Secret.new(raw)\n    let b = first(key).expose().to_int()\n    io.println(\"{b}\")\n}\n";
 
 /// A secret operation behind two calls and a closure, and a second function.
 const DEEP: &str = "fn inner(key: Secret<U32>) -> Secret<U32> {\n    key ^ 3\n}\n\n\
 fn outer(key: Secret<U32>) -> Secret<U32> {\n    inner(key)\n}\n\n\
 fn other(key: Secret<U64>) -> Secret<U64> {\n    key ^ 9\n}\n\n\
-fn main() {\n    let key: Secret<U32> = Secret.new(1)\n    let wide: Secret<U64> = Secret.new(2)\n    let a = outer(key).expose().to_int()\n    let b = other(wide).expose().to_int()\n    if a == b {\n        return\n    }\n}\n";
+fn main(io: Stdout) -> Result<(), IoError> {\n    let key: Secret<U32> = Secret.new(1)\n    let wide: Secret<U64> = Secret.new(2)\n    let a = outer(key).expose().to_int()\n    let b = other(wide).expose().to_int()\n    io.println(\"{a} {b}\")\n}\n";
 
 /// A refused capability and a secret operation together.
 const BOTH: &str = "fn mix(key: Secret<U32>) -> Secret<U32> {\n    key ^ 5\n}\n\n\
-fn main(spawn: Spawn) {\n    let key: Secret<U32> = Secret.new(1)\n    let shown = mix(key).expose().to_int()\n    if shown == 0 {\n        return\n    }\n}\n";
+fn main(spawn: Spawn, io: Stdout) -> Result<(), IoError> {\n    let key: Secret<U32> = Secret.new(1)\n    let shown = mix(key).expose().to_int()\n    io.println(\"{shown}\")\n}\n";
 
 fn workspace(case: &str, source: &str) -> Scratch {
     let dir = Scratch::new("wasm32-constant-time", case);
@@ -194,4 +194,24 @@ fn the_flag_belongs_to_the_wasm32_target_alone() {
         );
         assert_eq!(written(&dir), BTreeSet::from(["app.osk".to_string()]));
     }
+}
+
+/// Printing programs no longer meet `E0390` on the target (#979): the
+/// constant-time answer is the only one, and with the flag the build works.
+#[test]
+fn a_program_that_prints_never_gets_the_unsupported_error() {
+    for (case, source) in [("print_secret", MIXES), ("print_plain", UNREACHED)] {
+        let dir = workspace(case, source);
+        for args in [BUILD.to_vec(), with_flag(&[])] {
+            let out = oskac(&dir, &args);
+            assert!(
+                !String::from_utf8_lossy(&out.stderr).contains("E0390"),
+                "{case} {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    let dir = workspace("print_flag", MIXES);
+    assert_eq!(oskac(&dir, &with_flag(&[])).status.code(), Some(0));
+    assert!(dir.join("app.wasm").exists());
 }

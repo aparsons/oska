@@ -6,7 +6,7 @@
 //!
 //! Node 22 (`node:wasi`) runs the modules and every test skips without it;
 //! the pinned Wasmtime column is ticket #982's. Programs here print
-//! nothing (standard output waits for ticket #979's calls): each checks
+//! nothing (printing is `tests/wasm_wasi.rs`'s): each checks
 //! its own results with `assert_eq`, so a wrong value is a panic, and the
 //! test reads the exit code, the panic report on standard error and the
 //! size of the module's memory. Every program that is run also runs under
@@ -240,6 +240,10 @@ fn imports_list_only_what_the_runtime_calls() {
     assert_eq!(
         built.imports,
         [
+            "wasi_snapshot_preview1.args_get",
+            "wasi_snapshot_preview1.args_sizes_get",
+            "wasi_snapshot_preview1.environ_get",
+            "wasi_snapshot_preview1.environ_sizes_get",
             "wasi_snapshot_preview1.fd_write",
             "wasi_snapshot_preview1.proc_exit"
         ]
@@ -462,10 +466,16 @@ fn deep_recursion_panics_with_p0021_instead_of_trapping() {
 // ---- Refusals -------------------------------------------------------------------
 
 #[test]
-fn a_program_that_prints_is_refused_until_the_stream_calls_exist() {
-    let why = refusal(
+fn a_program_that_prints_builds_now_that_the_stream_calls_exist() {
+    build(
         "fn main(io: Stdout) -> Result<(), IoError> {\n    let n = 1 + 2\n    io.println(\"{n}\")\n}\n",
     );
+}
+
+#[test]
+fn a_program_that_needs_files_is_refused_until_their_calls_exist() {
+    let why = refusal(
+        "fn main(fs: Fs) -> Result<(), IoError> {\n    let dir = fs.restrict_to(\"root\")\n    let text = dir.read_only().read_to_string(Path.new(\"a.txt\"))?\n    Ok(())\n}\n",
+    );
     assert!(why.starts_with("E0390") && why.contains("wasm32"), "{why}");
-    assert!(why.contains("system call"), "{why}");
 }

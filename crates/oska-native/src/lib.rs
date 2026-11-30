@@ -30,7 +30,7 @@ use oska_check::program::Program;
 use oska_syntax::{Diagnostic, Frame, Frames, SnapshotRecord, Span};
 
 pub use target::Target;
-pub use wasm_tracer::Wasm32;
+pub use wasm_program::Wasm32;
 
 mod aarch64;
 mod constant_time;
@@ -53,7 +53,6 @@ pub mod wasm_flow;
 mod wasm_program;
 #[doc(hidden)]
 pub mod wasm_runtime;
-mod wasm_tracer;
 mod x86_64;
 
 /// The codes the native backend reports.
@@ -253,14 +252,13 @@ pub fn build_hooked(
 /// module's bytes, and the WASI 0.1 functions it imports. `wasm32` is
 /// not a [`Target`]: it is an output target, outside `--target all`.
 ///
-/// A program whose `main` only writes text literals builds as the tracer
-/// (ticket #976). Any other goes through the shared IR, the
-/// structured-control-flow pass (`wasm_flow.rs`, #977) and the runtime
-/// (`wasm_runtime.rs`, #978): linear memory, `std.rt`'s allocator on
-/// `memory.grow`, the call depth in a global, panics and exit codes. A
-/// program that needs a system call other than `write`, `mmap`, `munmap`
-/// and `exit` (standard output and input, files, the clock, the arguments)
-/// is refused with `E0390` until ticket #979.
+/// A program goes through the shared IR, the structured-control-flow pass
+/// (`wasm_flow.rs`, #977) and the runtime (`wasm_runtime.rs`, #978, #979):
+/// linear memory, `std.rt`'s allocator on `memory.grow`, the call depth in
+/// a global, panics and exit codes, and WASI 0.1's calls for the standard
+/// streams, the clock, random bytes, arguments and the environment. A
+/// program that needs a system call beyond those (files and directories)
+/// is refused with `E0390` until ticket #980.
 pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
     build_wasm32_limited(program, Limits::NONE)
 }
@@ -299,11 +297,6 @@ pub fn build_wasm32_allowing_variable_time(
         .next()
     {
         return Err(refusal);
-    }
-    if limits == Limits::NONE {
-        if let Ok(built) = wasm_tracer::build(program) {
-            return Ok(built);
-        }
     }
     wasm_program::build(program, limits)
 }
