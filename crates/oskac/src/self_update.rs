@@ -552,7 +552,10 @@ fn replace(staged: &Path, live: &Path) -> std::io::Result<()> {
 /// moved to its name, and the old one is deleted when the system allows,
 /// which is not while it runs; [`sweep_aside`] deletes it later. If the new
 /// file cannot be moved in, the old one is put back.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only the Windows build calls this function")
+)]
 fn replace_aside(staged: &Path, live: &Path) -> std::io::Result<()> {
     let aside = live.with_file_name(format!(
         "{ASIDE}{}{}",

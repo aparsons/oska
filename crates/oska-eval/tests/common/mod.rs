@@ -2,7 +2,10 @@
 //! Helpers shared by the harness's CLI tests. Each test runs the
 //! `oska-eval` binary on files and checks what it prints and its exit code.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -398,9 +398,15 @@ struct Cache {
     armed: Cell<bool>,
 }
 
-#[allow(clippy::declare_interior_mutable_const)] // copied into each array slot, never shared
+#[allow(
+    clippy::declare_interior_mutable_const,
+    reason = "the const is copied into each array slot and never shared"
+)]
 const NO_BLOCK: Cell<*mut u8> = Cell::new(ptr::null_mut());
-#[allow(clippy::declare_interior_mutable_const)] // copied into each array slot, never shared
+#[allow(
+    clippy::declare_interior_mutable_const,
+    reason = "the const is copied into each array slot and never shared"
+)]
 const NO_COUNT: Cell<usize> = Cell::new(0);
 
 thread_local! {

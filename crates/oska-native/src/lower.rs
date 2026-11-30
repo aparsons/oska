@@ -344,7 +344,10 @@ pub fn wasm_program(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct piece of lowering state; a struct would only rename them"
+)]
 fn program_for(
     user: &Program,
     rt: &Program,

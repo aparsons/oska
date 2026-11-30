@@ -9,7 +9,10 @@ mod common;
 #[path = "../src/package_cache.rs"]
 mod package_cache;
 #[path = "../src/sha256.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 mod sha256;
 
 use common::fixture_cache::FixtureCache;

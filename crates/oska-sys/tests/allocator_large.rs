@@ -172,7 +172,7 @@ fn a_block_goes_back_to_the_allocator_it_came_from_large_and_small() {
 
 /// 32-aligned, 32 bytes.
 #[repr(align(32))]
-#[allow(dead_code)] // only its size and alignment matter
+#[allow(dead_code, reason = "only its size and alignment matter")]
 struct Wide([u8; 32]);
 
 #[test]

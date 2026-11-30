@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Helpers shared by the `oskac` integration tests.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 
 pub mod agent_setup;
 pub mod fixture_cache;

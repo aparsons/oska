@@ -6,7 +6,10 @@
 //! own and no new dependency.
 
 #[path = "../../oskac/src/sha256.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 mod sha256;
 
 use oska_check::{canonical_listing, listing_hash, CachedFile, LockEntry, Lockfile, PackageFiles};

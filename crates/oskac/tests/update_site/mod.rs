@@ -4,7 +4,10 @@
 //! site, and the `oskac` built with the test-only feature `test-site`.
 //! Each test file declares `mod differential;` and `mod update_site;`.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
