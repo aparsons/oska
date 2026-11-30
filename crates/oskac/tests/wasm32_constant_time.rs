@@ -39,6 +39,18 @@ fn outer(key: Secret<U32>) -> Secret<U32> {\n    inner(key)\n}\n\n\
 fn other(key: Secret<U64>) -> Secret<U64> {\n    key ^ 9\n}\n\n\
 fn main(io: Stdout) -> Result<(), IoError> {\n    let key: Secret<U32> = Secret.new(1)\n    let wide: Secret<U64> = Secret.new(2)\n    let a = outer(key).expose().to_int()\n    let b = other(wide).expose().to_int()\n    io.println(\"{a} {b}\")\n}\n";
 
+/// A secret operation behind a function value and a closure.
+const THROUGH_VALUES: &str = "fn mix(key: Secret<U32>) -> Secret<U32> {\n    key ^ 5\n}\n\n\
+fn apply(f: fn(Secret<U32>) -> Secret<U32>, key: Secret<U32>) -> Secret<U32> {\n    f(key)\n}\n\n\
+fn main(io: Stdout) -> Result<(), IoError> {\n    let key: Secret<U32> = Secret.new(1)\n    let a = apply(mix, key).expose().to_int()\n    let add = |k: Secret<U32>| k ^ 7\n    let b = add(key).expose().to_int()\n    io.println(\"{a} {b}\")\n}\n";
+
+/// A closure that is the only secret operation.
+const CLOSURE_ONLY: &str = "fn main(io: Stdout) -> Result<(), IoError> {\n    let key: Secret<U32> = Secret.new(1)\n    let add = |k: Secret<U32>| k ^ 7\n    let b = add(key).expose().to_int()\n    io.println(\"{b}\")\n}\n";
+
+/// A constant-time comparison of `std.rt`, reached through a call.
+const COMPARES: &str = "fn same(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool {\n    a.constant_time_eq_secret(b)\n}\n\n\
+fn main(io: Stdout) -> Result<(), IoError> {\n    let a = Secret.new(Bytes.zeroed(4))\n    let b = Secret.new(Bytes.zeroed(4))\n    if same(a, b) {\n        io.println(\"same\")\n    } else {\n        io.println(\"differ\")\n    }\n}\n";
+
 /// A refused capability and a secret operation together.
 const BOTH: &str = "fn mix(key: Secret<U32>) -> Secret<U32> {\n    key ^ 5\n}\n\n\
 fn main(spawn: Spawn, io: Stdout) -> Result<(), IoError> {\n    let key: Secret<U32> = Secret.new(1)\n    let shown = mix(key).expose().to_int()\n    io.println(\"{shown}\")\n}\n";
@@ -214,4 +226,25 @@ fn a_program_that_prints_never_gets_the_unsupported_error() {
     let dir = workspace("print_flag", MIXES);
     assert_eq!(oskac(&dir, &with_flag(&[])).status.code(), Some(0));
     assert!(dir.join("app.wasm").exists());
+}
+
+/// Secret operations reached through a closure, a function value, or a
+/// `std.rt` comparison are refused as well, and the flag builds them.
+#[test]
+fn secrets_reached_through_values_closures_and_the_runtime_are_refused() {
+    for (case, source) in [
+        ("through_values", THROUGH_VALUES),
+        ("closure_only", CLOSURE_ONLY),
+        ("compares", COMPARES),
+    ] {
+        let dir = assert_golden(case, source, &BUILD);
+        assert!(!dir.join("app.wasm").exists(), "{case}");
+        let flagged = workspace(&format!("{case}_flag"), source);
+        let out = oskac(&flagged, &with_flag(&[]));
+        assert_eq!(out.status.code(), Some(0), "{case}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("note:"),
+            "{case}"
+        );
+    }
 }

@@ -95,14 +95,31 @@ pub fn secret_users(functions: &[Function], users: &[FnId]) -> Vec<String> {
         .iter()
         .map(|f| f.insts.iter().any(|i| matches!(i, Inst::Secret { .. })))
         .collect();
+    // An indirect call may reach any function whose address the program
+    // takes, as `secrets` assumes.
+    let address_taken: Vec<FnId> = functions
+        .iter()
+        .flat_map(|f| &f.insts)
+        .filter_map(|inst| match inst {
+            Inst::Addr {
+                symbol: Symbol::Function(id),
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     let calls = |f: &Function| -> Vec<FnId> {
-        f.insts
-            .iter()
-            .filter_map(|i| match i {
-                Inst::Call { callee, .. } => Some(*callee),
-                _ => None,
-            })
-            .collect()
+        let mut out = Vec::new();
+        for i in &f.insts {
+            match i {
+                Inst::Call { callee, .. } => out.push(*callee),
+                Inst::CallIndirect { .. } => out.extend(address_taken.iter().copied()),
+                _ => {}
+            }
+        }
+        out
     };
     // Which functions reach a mark, through calls, to a fixed point.
     let mut reaches = marks.clone();
