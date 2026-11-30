@@ -14,14 +14,26 @@
 //! it parses its own output and compares the two trees without spans, and
 //! refuses to return text whose tree differs.
 //!
-//! Input with a comment is refused for now: the comment rules are a later
-//! step, and a formatter that dropped a comment would lose text.
+//! Comments come from the lexer's list, never from a text search, and each
+//! is printed exactly once, at the place its position in the source names:
+//! an own-line comment above the entry (item, statement, arm, variant, field,
+//! argument, list item) that follows it, at that entry's indentation; a
+//! comment after code at the end of that line; an own-line comment with
+//! nothing after it in its block, list or file just before the closer. A
+//! trailing comment does not count toward the line width. A comment in any
+//! other position (inside an expression or a header, before `else`, in an
+//! empty `()` or `[]`, in a type) is refused with its line number, never
+//! moved. A comment's trailing whitespace is dropped.
 
 use crate::ast::{
     Arg, Attribute, BinaryOp, Block, Expr, ExprKind, Field, Fields, FnDecl, GenericParam, Item,
     ItemKind, MatchArm, Module, Pattern, PatternKind, Stmt, StmtKind, Type, TypeKind, Visibility,
 };
-use crate::{lex_with_comments, module_to_tree, parse_module, Diagnostic, Span};
+use crate::{
+    lex_with_comments, module_to_tree, parse_module, Comment, Diagnostic, Punct, Span, Token,
+    TokenKind,
+};
+use std::cell::RefCell;
 
 /// The maximum line width, in columns.
 const WIDTH: usize = 100;
@@ -33,9 +45,11 @@ const INDENT: usize = 4;
 pub enum FormatError {
     /// The text does not parse. The formatter never guesses at it.
     Syntax(Diagnostic),
-    /// The text has a comment, which the formatter does not place yet.
-    /// `span` covers the first one.
-    Comment { span: Span },
+    /// A comment is in a position where printing it in the canonical place
+    /// would change which token it describes, or where the construct has no
+    /// line to put it on. `span` covers the first such comment and `line`
+    /// is its line, counted from 1.
+    Comment { span: Span, line: usize },
     /// The formatted text parsed to a different tree. This is a bug in the
     /// formatter; the output is withheld.
     ChangedTree,
@@ -45,10 +59,10 @@ impl std::fmt::Display for FormatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Syntax(diagnostic) => write!(f, "{diagnostic}"),
-            Self::Comment { span } => write!(
+            Self::Comment { line, .. } => write!(
                 f,
-                "cannot format a file with comments yet (first comment at byte {})",
-                span.start
+                "line {line}: cannot place this comment without changing which code it \
+                 describes; move it above or to the end of a statement, item, argument or field"
             ),
             Self::ChangedTree => {
                 write!(
@@ -68,15 +82,38 @@ impl std::error::Error for FormatError {}
 /// formatting it again returns it unchanged.
 pub fn format_source(src: &str) -> Result<String, FormatError> {
     let module = parse_module(src).map_err(FormatError::Syntax)?;
-    if let Ok((_, comments)) = lex_with_comments(src) {
-        if let Some(first) = comments.first() {
-            return Err(FormatError::Comment { span: first.span });
-        }
+    let (tokens, comments) = lex_with_comments(src).unwrap_or_default();
+    let printer = Printer {
+        src,
+        used: RefCell::new(vec![false; comments.len()]),
+        tokens,
+        comments,
+    };
+    let out = printer.module(&module);
+    if let Some(i) = printer.used.borrow().iter().position(|used| !used) {
+        let span = printer.comments[i].span;
+        let line = src[..span.start].matches('\n').count() + 1;
+        return Err(FormatError::Comment { span, line });
     }
-    let out = Printer { src }.module(&module);
     match parse_module(&out) {
-        Ok(again) if tree_without_spans(&again) == tree_without_spans(&module) => Ok(out),
+        Ok(again)
+            if tree_without_spans(&again) == tree_without_spans(&module)
+                && comment_texts(&out) == comment_texts(src) =>
+        {
+            Ok(out)
+        }
         _ => Err(FormatError::ChangedTree),
+    }
+}
+
+/// The text of each comment of `src`, in order, without trailing whitespace.
+fn comment_texts(src: &str) -> Vec<String> {
+    match lex_with_comments(src) {
+        Ok((_, comments)) => comments
+            .iter()
+            .map(|c| c.text(src).trim_end().to_string())
+            .collect(),
+        Err(_) => Vec::new(),
     }
 }
 
@@ -133,6 +170,9 @@ enum Doc {
     Group(Box<Doc>),
     /// The first when the group is broken, the second when it is flat.
     IfBreak(Box<Doc>, Box<Doc>),
+    /// A trailing comment: a space and the text. It ends its line, so a flat
+    /// group that holds one does not fit, and its width is not counted.
+    Comment(String),
 }
 
 fn text(s: impl Into<String>) -> Doc {
@@ -180,6 +220,21 @@ fn delimited(open: &str, close: &str, items: Vec<Doc>) -> Doc {
         ])),
         Doc::IfBreak(Box::new(text(",")), Box::new(nil())),
         Doc::Soft,
+        text(close),
+    ]))
+}
+
+/// `{ items }` with the spaces kept when it fits on one line, else one item
+/// per line with a trailing comma.
+fn braces(open: &str, close: &str, items: Vec<Doc>) -> Doc {
+    group(cat(vec![
+        text(open),
+        indent(cat(vec![
+            Doc::Line,
+            join(items, || cat(vec![text(","), Doc::Line])),
+        ])),
+        Doc::IfBreak(Box::new(text(",")), Box::new(nil())),
+        Doc::Line,
         text(close),
     ]))
 }
@@ -238,6 +293,11 @@ fn render(doc: &Doc) -> String {
             Doc::IfBreak(broken, unbroken) => {
                 stack.push((ind, flat, if flat { unbroken } else { broken }));
             }
+            Doc::Comment(s) => {
+                out.push(' ');
+                out.push_str(s);
+                col += 1 + width(s);
+            }
         }
     }
     out
@@ -290,6 +350,7 @@ fn fits(room: usize, group: &Doc, rest: &[Cmd]) -> bool {
             Doc::IfBreak(broken, unbroken) => {
                 local.push((flat, if flat { unbroken } else { broken }))
             }
+            Doc::Comment(_) => return !flat,
         }
     }
 }
@@ -298,6 +359,10 @@ fn fits(room: usize, group: &Doc, rest: &[Cmd]) -> bool {
 
 struct Printer<'a> {
     src: &'a str,
+    tokens: Vec<Token>,
+    comments: Vec<Comment>,
+    /// Which comments have been printed. A comment left over is refused.
+    used: RefCell<Vec<bool>>,
 }
 
 /// Where a binary operator may be chained without nesting to the left.
@@ -318,25 +383,213 @@ fn chains(op: BinaryOp) -> bool {
 
 impl Printer<'_> {
     fn module(&self, module: &Module) -> String {
-        if module.items.is_empty() {
-            return String::new();
-        }
-        let items = module
+        let items: Vec<(Span, Doc)> = module
             .items
             .iter()
             .map(|i| (i.span, self.item(i)))
             .collect();
-        let mut out = render(&self.stack(items));
+        let (lo, hi) = self.bounds(&items, 0, self.src.len());
+        let body = self.stack(items, lo, hi, false);
+        let mut out = render(&body);
+        if out.is_empty() {
+            return out;
+        }
         out.push('\n');
         out
     }
 
-    /// Entries one per line, with one blank line where the source has at
-    /// least one between two entries.
-    fn stack(&self, entries: Vec<(Span, Doc)>) -> Doc {
+    // ----- comments -----
+
+    /// [`delimited`] (or, with `spaced`, a brace group that keeps its spaces
+    /// when flat) for items that carry spans, with the comments among them:
+    /// an own-line comment above an item or before the closer, and a
+    /// comment after an item's comma. A comment forces the one-item-per-line
+    /// form. A comment after the opener on its line is not placed (refused).
+    fn list(&self, open: &str, close: &str, items: Vec<(Span, Doc)>, spaced: bool) -> Doc {
+        let (Some(first), Some(last)) = (items.first(), items.last()) else {
+            return text(format!("{open}{close}"));
+        };
+        let lo = self.prev_token_end(first.0.start);
+        let hi = self.next_token_start(last.0.end);
+        if !self.has_comment(lo, hi) {
+            let docs = items.into_iter().map(|(_, d)| d).collect();
+            return if spaced {
+                braces(open, close, docs)
+            } else {
+                delimited(open, close, docs)
+            };
+        }
+        // Each item with the comments above it and the one after its comma.
+        let mut slots: Vec<(Vec<String>, Doc, Option<String>)> = Vec::new();
+        let mut dangling = Vec::new();
+        let mut cursor = lo;
+        for (index, (span, doc)) in items.into_iter().enumerate() {
+            let mut leading = Vec::new();
+            for c in self.take(cursor, span.start, |c| index > 0 || self.own_line(c)) {
+                let body = self.comment_text(c);
+                if self.own_line(c) {
+                    leading.push(body);
+                } else if let Some(prev) = slots.last_mut() {
+                    prev.2 = Some(body);
+                }
+            }
+            slots.push((leading, doc, None));
+            cursor = span.end;
+        }
+        for c in self.take(cursor, hi, |_| true) {
+            let body = self.comment_text(c);
+            if self.own_line(c) {
+                dangling.push(body);
+            } else if let Some(prev) = slots.last_mut() {
+                prev.2 = Some(body);
+            }
+        }
+        let edge = || if spaced { Doc::Line } else { Doc::Soft };
+        let count = slots.len();
         let mut parts = Vec::new();
-        let mut prev_end = None;
+        for (i, (leading, doc, trailing)) in slots.into_iter().enumerate() {
+            if i > 0 {
+                parts.push(Doc::Line);
+            }
+            for body in leading {
+                parts.push(text(body));
+                parts.push(Doc::Hard);
+            }
+            parts.push(doc);
+            if i + 1 < count {
+                parts.push(text(","));
+            } else {
+                parts.push(Doc::IfBreak(Box::new(text(",")), Box::new(nil())));
+            }
+            if let Some(body) = trailing {
+                parts.push(Doc::Comment(body));
+            }
+        }
+        for body in dangling {
+            parts.push(Doc::Hard);
+            parts.push(text(body));
+        }
+        group(cat(vec![
+            text(open),
+            indent(cat(vec![edge(), cat(parts)])),
+            edge(),
+            text(close),
+        ]))
+    }
+
+    /// Whether only blank text precedes `comment` on its line.
+    fn own_line(&self, comment: &Comment) -> bool {
+        let before = &self.src[..comment.span.start];
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        line.trim().is_empty()
+    }
+
+    fn comment_text(&self, comment: &Comment) -> String {
+        comment.text(self.src).trim_end().to_string()
+    }
+
+    /// Whether a comment not yet printed starts in `lo..hi`.
+    fn has_comment(&self, lo: usize, hi: usize) -> bool {
+        let used = self.used.borrow();
+        self.comments
+            .iter()
+            .enumerate()
+            .any(|(i, c)| !used[i] && c.span.start >= lo && c.span.start < hi)
+    }
+
+    /// Take the unprinted comments that start in `lo..hi` and satisfy
+    /// `want`, marking them printed.
+    fn take(&self, lo: usize, hi: usize, want: impl Fn(&Comment) -> bool) -> Vec<&Comment> {
+        let mut used = self.used.borrow_mut();
+        let mut out = Vec::new();
+        for (i, c) in self.comments.iter().enumerate() {
+            if !used[i] && c.span.start >= lo && c.span.start < hi && want(c) {
+                used[i] = true;
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The end of the last token that starts before `pos`, ignoring line
+    /// breaks (the lexer puts a `Newline` after a trailing comment).
+    fn prev_token_end(&self, pos: usize) -> usize {
+        let at = self.tokens.partition_point(|t| t.span.start < pos);
+        self.tokens[..at]
+            .iter()
+            .rev()
+            .find(|t| t.kind != TokenKind::Newline)
+            .map_or(0, |t| t.span.end)
+    }
+
+    /// The start of the first token at or after `pos` that is not a line
+    /// break or a comma, or the end of the text.
+    fn next_token_start(&self, pos: usize) -> usize {
+        let at = self.tokens.partition_point(|t| t.span.start < pos);
+        self.tokens[at..]
+            .iter()
+            .find(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Punct(Punct::Comma)))
+            .map_or(self.src.len(), |t| t.span.start)
+    }
+
+    /// The range around `entries` in which comments belong to them: from
+    /// the token before the first to the token after the last.
+    fn bounds(&self, entries: &[(Span, Doc)], lo: usize, hi: usize) -> (usize, usize) {
+        match (entries.first(), entries.last()) {
+            (Some(first), Some(last)) => (
+                self.prev_token_end(first.0.start),
+                self.next_token_start(last.0.end),
+            ),
+            _ => (lo, hi),
+        }
+    }
+
+    /// Entries one per line, with one blank line where the source has at
+    /// least one between two entries, and the comments of `lo..hi` placed
+    /// among them. With `leading_break` the result starts with a line break
+    /// (after a trailing comment of the opening brace, if there is one).
+    /// With no entry and no own-line comment, only that trailing comment.
+    fn stack(&self, entries: Vec<(Span, Doc)>, lo: usize, hi: usize, leading_break: bool) -> Doc {
+        let mut pieces: Vec<(Span, Doc)> = Vec::new();
+        let mut open_trailing: Option<String> = None;
+        let mut cursor = lo;
+        let mut gaps: Vec<(usize, Option<(Span, Doc)>)> = Vec::new();
         for (span, doc) in entries {
+            gaps.push((span.start, Some((span, doc))));
+        }
+        gaps.push((hi, None));
+        for (stop, entry) in gaps {
+            for c in self.take(cursor, stop, |_| true) {
+                let text_doc = self.comment_text(c);
+                if !self.own_line(c) {
+                    match pieces.last_mut() {
+                        Some(last) => {
+                            let doc = std::mem::replace(&mut last.1, nil());
+                            last.1 = cat(vec![doc, Doc::Comment(text_doc)]);
+                        }
+                        None => open_trailing = Some(text_doc),
+                    }
+                } else {
+                    pieces.push((c.span, text(text_doc)));
+                }
+            }
+            if let Some((span, doc)) = entry {
+                cursor = span.end;
+                pieces.push((span, doc));
+            }
+        }
+        if pieces.is_empty() {
+            return open_trailing.map_or_else(nil, Doc::Comment);
+        }
+        let mut parts = Vec::new();
+        if leading_break {
+            if let Some(comment) = open_trailing {
+                parts.push(Doc::Comment(comment));
+            }
+            parts.push(Doc::Hard);
+        }
+        let mut prev_end = None;
+        for (span, doc) in pieces {
             if let Some(end) = prev_end {
                 parts.push(Doc::Hard);
                 if self.blank_between(end, span.start) {
@@ -375,8 +628,8 @@ impl Printer<'_> {
                 match &decl.names {
                     None => text(format!("use {}", path.join("."))),
                     Some(names) => {
-                        let names = names.iter().map(|n| text(&n.name)).collect();
-                        delimited(&format!("use {}.{{", path.join(".")), "}", names)
+                        let names = names.iter().map(|n| (n.span, text(&n.name))).collect();
+                        self.list(&format!("use {}.{{", path.join(".")), "}", names, false)
                     }
                 }
             }
@@ -417,7 +670,7 @@ impl Printer<'_> {
                 if decl.variants.is_empty() {
                     parts.push(text(" {}"));
                 } else {
-                    let variants = decl
+                    let variants: Vec<(Span, Doc)> = decl
                         .variants
                         .iter()
                         .map(|v| {
@@ -436,8 +689,9 @@ impl Printer<'_> {
                             (v.span, cat(doc))
                         })
                         .collect();
+                    let (lo, hi) = self.bounds(&variants, 0, 0);
                     parts.push(text(" {"));
-                    parts.push(indent(cat(vec![Doc::Hard, self.stack(variants)])));
+                    parts.push(indent(self.stack(variants, lo, hi, true)));
                     parts.push(Doc::Hard);
                     parts.push(text("}"));
                 }
@@ -468,10 +722,11 @@ impl Printer<'_> {
         if methods.is_empty() {
             return text("{}");
         }
-        let entries = methods.iter().map(|m| (m.span, self.item(m))).collect();
+        let entries: Vec<(Span, Doc)> = methods.iter().map(|m| (m.span, self.item(m))).collect();
+        let (lo, hi) = self.bounds(&entries, 0, 0);
         cat(vec![
             text("{"),
-            indent(cat(vec![Doc::Hard, self.stack(entries)])),
+            indent(self.stack(entries, lo, hi, true)),
             Doc::Hard,
             text("}"),
         ])
@@ -508,21 +763,13 @@ impl Printer<'_> {
         if fields.is_empty() {
             return text("{}");
         }
-        let fields = fields.iter().map(|f| self.field(f)).collect();
-        group(cat(vec![
-            text("{"),
-            indent(cat(vec![
-                Doc::Line,
-                join(fields, || cat(vec![text(","), Doc::Line])),
-            ])),
-            Doc::IfBreak(Box::new(text(",")), Box::new(nil())),
-            Doc::Line,
-            text("}"),
-        ]))
+        let fields = fields.iter().map(|f| (f.span, self.field(f))).collect();
+        self.list("{", "}", fields, true)
     }
 
     fn positional_fields(&self, fields: &[Field]) -> Doc {
-        delimited("(", ")", fields.iter().map(|f| self.field(f)).collect())
+        let fields = fields.iter().map(|f| (f.span, self.field(f))).collect();
+        self.list("(", ")", fields, false)
     }
 
     fn field(&self, field: &Field) -> Doc {
@@ -540,18 +787,24 @@ impl Printer<'_> {
     fn fn_decl(&self, decl: &FnDecl) -> Doc {
         let mut items = Vec::new();
         if let Some(receiver) = &decl.receiver {
-            items.push(text(if receiver.mutable { "var self" } else { "self" }));
+            items.push((
+                receiver.span,
+                text(if receiver.mutable { "var self" } else { "self" }),
+            ));
         }
         for param in &decl.params {
-            items.push(cat(vec![
-                text(format!("{}: ", param.name.name)),
-                self.ty(&param.ty),
-            ]));
+            items.push((
+                param.span,
+                cat(vec![
+                    text(format!("{}: ", param.name.name)),
+                    self.ty(&param.ty),
+                ]),
+            ));
         }
         let mut parts = vec![
             text(format!("fn {}", decl.name.name)),
             self.generics(&decl.generics),
-            delimited("(", ")", items),
+            self.list("(", ")", items, false),
         ];
         if let Some(ret) = &decl.return_type {
             parts.push(text(" -> "));
@@ -624,10 +877,12 @@ impl Printer<'_> {
     // ----- statements -----
 
     fn block(&self, block: &Block, always_broken: bool) -> Doc {
-        if block.stmts.is_empty() {
+        let (lo, hi) = (block.span.start + 1, block.span.end - 1);
+        let commented = self.has_comment(lo, hi);
+        if block.stmts.is_empty() && !commented {
             return text("{}");
         }
-        if !always_broken && block.stmts.len() == 1 {
+        if !always_broken && block.stmts.len() == 1 && !commented {
             return group(cat(vec![
                 text("{"),
                 indent(cat(vec![Doc::Line, self.stmt(&block.stmts[0])])),
@@ -638,7 +893,7 @@ impl Printer<'_> {
         let entries = block.stmts.iter().map(|s| (s.span, self.stmt(s))).collect();
         cat(vec![
             text("{"),
-            indent(cat(vec![Doc::Hard, self.stack(entries)])),
+            indent(self.stack(entries, lo, hi, true)),
             Doc::Hard,
             text("}"),
         ])
@@ -756,9 +1011,12 @@ impl Printer<'_> {
             ExprKind::Range { start, end } => {
                 cat(vec![self.expr(start), text(".."), self.expr(end)])
             }
-            ExprKind::List(items) => {
-                delimited("[", "]", items.iter().map(|e| self.expr(e)).collect())
-            }
+            ExprKind::List(items) => self.list(
+                "[",
+                "]",
+                items.iter().map(|e| (e.span, self.expr(e))).collect(),
+                false,
+            ),
             ExprKind::Closure { params, body } => {
                 let mut parts = Vec::new();
                 if params.is_empty() {
@@ -790,10 +1048,11 @@ impl Printer<'_> {
                 if arms.is_empty() {
                     return cat(vec![head, text("}")]);
                 }
-                let arms = arms.iter().map(|a| (a.span, self.arm(a))).collect();
+                let arms: Vec<(Span, Doc)> = arms.iter().map(|a| (a.span, self.arm(a))).collect();
+                let (lo, hi) = self.bounds(&arms, 0, 0);
                 cat(vec![
                     head,
-                    indent(cat(vec![Doc::Hard, self.stack(arms)])),
+                    indent(self.stack(arms, lo, hi, true)),
                     Doc::Hard,
                     text("}"),
                 ])
@@ -835,26 +1094,18 @@ impl Printer<'_> {
 
     /// A block whose layout the enclosing group decides.
     fn block_parts(&self, block: &Block) -> Doc {
-        if block.stmts.is_empty() {
+        let (lo, hi) = (block.span.start + 1, block.span.end - 1);
+        let commented = self.has_comment(lo, hi);
+        if block.stmts.is_empty() && !commented {
             return text("{}");
         }
-        let entries = block.stmts.iter().map(|s| (s.span, self.stmt(s))).collect();
-        let body = if block.stmts.len() == 1 {
-            self.stmt(&block.stmts[0])
+        let body = if block.stmts.len() == 1 && !commented {
+            cat(vec![Doc::Line, self.stmt(&block.stmts[0])])
         } else {
-            self.stack(entries)
+            let entries = block.stmts.iter().map(|s| (s.span, self.stmt(s))).collect();
+            self.stack(entries, lo, hi, true)
         };
-        let sep = if block.stmts.len() == 1 {
-            Doc::Line
-        } else {
-            Doc::Hard
-        };
-        cat(vec![
-            text("{"),
-            indent(cat(vec![sep, body])),
-            Doc::Line,
-            text("}"),
-        ])
+        cat(vec![text("{"), indent(body), Doc::Line, text("}")])
     }
 
     /// A chain of one left-associative operator prints as one group, so it
@@ -901,11 +1152,17 @@ impl Printer<'_> {
     }
 
     fn args(&self, args: &[Arg]) -> Doc {
-        let docs: Vec<Doc> = args
+        let docs: Vec<(Span, Doc)> = args
             .iter()
             .map(|a| match &a.label {
-                Some(label) => cat(vec![text(format!("{}: ", label.name)), self.expr(&a.value)]),
-                None => self.expr(&a.value),
+                Some(label) => (
+                    Span {
+                        start: label.span.start,
+                        end: a.value.span.end,
+                    },
+                    cat(vec![text(format!("{}: ", label.name)), self.expr(&a.value)]),
+                ),
+                None => (a.value.span, self.expr(&a.value)),
             })
             .collect();
         // A closure with a block body as the last argument hugs the call:
@@ -918,12 +1175,14 @@ impl Printer<'_> {
             ) && !self.parenthesized(&last.value);
             if hugs {
                 let mut parts = vec![text("(")];
-                parts.push(join(docs, || text(", ")));
+                parts.push(join(docs.into_iter().map(|(_, d)| d).collect(), || {
+                    text(", ")
+                }));
                 parts.push(text(")"));
                 return cat(parts);
             }
         }
-        delimited("(", ")", docs)
+        self.list("(", ")", docs, false)
     }
 
     fn arm(&self, arm: &MatchArm) -> Doc {

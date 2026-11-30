@@ -3,7 +3,7 @@
 //! construct, and the three properties over every Oska file in the
 //! repository.
 
-use oska_syntax::{format_source, lex_with_comments, module_to_tree, parse_module, FormatError};
+use oska_syntax::{format_source, module_to_tree, parse_module, FormatError};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -83,20 +83,6 @@ fn golden_pairs() {
     }
 }
 
-fn strip_comments(src: &str) -> String {
-    let Ok((_, comments)) = lex_with_comments(src) else {
-        return src.to_string();
-    };
-    let mut out = String::new();
-    let mut at = 0;
-    for comment in comments {
-        out.push_str(&src[at..comment.span.start]);
-        at = comment.span.end;
-    }
-    out.push_str(&src[at..]);
-    out
-}
-
 fn repo_osk_files() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut out = Vec::new();
@@ -141,8 +127,6 @@ fn repo_files_format_stably_and_keep_their_tree() {
         if parse_module(&src).is_err() {
             continue;
         }
-        // The formatter refuses comments for now, so test the code under them.
-        let src = strip_comments(&src);
         match format_source(&src) {
             Err(e) => panic!("{rel}: {e}"),
             Ok(out) => {
@@ -173,13 +157,6 @@ fn literals_are_byte_for_byte() {
     ] {
         assert!(out.contains(literal), "{literal} in {out}");
     }
-}
-
-#[test]
-fn a_comment_is_refused() {
-    let err = format_source("fn main() {\n    // hi\n}\n").expect_err("refused");
-    assert!(matches!(err, FormatError::Comment { .. }));
-    assert!(format_source("fn main() { let s = \"// not one\" }\n").is_ok());
 }
 
 #[test]
