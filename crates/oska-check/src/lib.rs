@@ -222,6 +222,8 @@ pub(crate) mod codes {
     pub const UNKNOWN_SINK_TAG: &str = "E0311";
     pub const NOT_EXPORTED: &str = "E0312";
     pub const UNTRUSTED_WITHOUT_TRUST_FLAG: &str = "E0320";
+    pub const CLASSIFICATION_LOST: &str = "E0321";
+    pub const CLASSIFIED_MISUSE: &str = "E0322";
     pub const QUALIFIED_ONLY: &str = "E0340";
     pub const TEXT_AS_SINK_LITERAL: &str = "E0341";
     pub const SECRET_INTERPOLATED: &str = "E0350";

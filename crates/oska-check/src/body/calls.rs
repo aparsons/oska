@@ -417,12 +417,12 @@ impl Body<'_, '_, '_> {
                 self.instance(*key, ty, at);
             }
         }
-        let follows_type_args = !subst.is_empty() && sig.ret.has_trusted_text();
-        let joined = (sig.follows_trust || follows_type_args).then(|| self.infer.fresh_trust());
+        let follows_type_args = !subst.is_empty() && sig.ret.has_low_text();
+        let joined = (sig.follows_trust || follows_type_args).then(|| self.infer.fresh_label());
         let lower_with = |t: &Ty, whole: bool| {
             let t = t.substitute(&subst);
             match joined {
-                Some(trust) if whole || sig.follows_trust => t.trusted_as(trust),
+                Some(label) if whole || sig.follows_trust => t.follows(label),
                 _ => t,
             }
         };
@@ -638,9 +638,9 @@ impl Body<'_, '_, '_> {
     /// Let `callable`'s result follow the trust of `type_arg` as well, as
     /// a generic's instantiation does (see [`Body::instantiate`]).
     fn follow_type_arg(&mut self, callable: &mut Callable, type_arg: Ty) {
-        if callable.joined.is_none() && callable.ret.has_trusted_text() {
-            let joined = self.infer.fresh_trust();
-            callable.ret = callable.ret.trusted_as(joined);
+        if callable.joined.is_none() && callable.ret.has_low_text() {
+            let joined = self.infer.fresh_label();
+            callable.ret = callable.ret.follows(joined);
             callable.joined = Some(joined);
         }
         callable.type_args.push(type_arg);
@@ -850,8 +850,8 @@ impl Body<'_, '_, '_> {
         }
         if let Some(joined) = callable.joined {
             for ty in &callable.type_args {
-                self.infer
-                    .join_into(ty, joined, &self.items.untrusted_holders);
+                let holders = self.items.holders();
+                self.infer.join_into(ty, joined, &holders);
             }
         }
         if !callable.obligations.is_empty() {

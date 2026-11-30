@@ -21,7 +21,7 @@ use crate::collect::{DeclKind, Decls};
 use crate::items::Items;
 use crate::link::Modules;
 use crate::prelude;
-use crate::ty::{Trust, Ty};
+use crate::ty::{Label, Ty};
 
 /// The name of the module that holds the prelude's items.
 pub const PRELUDE: &str = "prelude";
@@ -411,7 +411,7 @@ fn type_reach(decls: &Decls, name: &str, params: &[GenericParam]) -> Reach {
         .iter()
         .map(|g| Ty::Param(g.name.name.as_str().into()))
         .collect();
-    let ty = Ty::Named(name.into(), args, Trust::Trusted);
+    let ty = Ty::Named(name.into(), args, Label::default());
     let capabilities = match decls.get(name).map(|d| &d.kind) {
         Some(DeclKind::Capability) => vec![name.to_string()],
         _ => authority::capabilities_of(&ty, decls),

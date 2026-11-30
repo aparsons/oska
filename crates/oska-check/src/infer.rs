@@ -7,14 +7,17 @@
 //!
 //! Unification is directional: a value of the `actual` type flows where
 //! the `expected` type is required. The types must be equal except for
-//! three one-way **flags**, which unification enforces itself so that no
+//! four one-way **flags**, which unification enforces itself so that no
 //! route a value can take loses them:
 //!
 //! - the **`cap` rule**: a `cap fn` never becomes a plain `fn`;
 //! - the **scope rule**: a scoped closure, which captures a `Scope`
 //!   handle, never becomes an unscoped `fn`, so it cannot reach a slot
 //!   that outlives its `scope` block;
-//! - the **trust rule** (ADR 0006): untrusted text never becomes trusted.
+//! - the **trust rule** (ADR 0006): untrusted text never becomes trusted;
+//! - the **classification rule** (ADR 0029): text never flows into a slot
+//!   of a lower classification, `Public < Internal < Confidential <
+//!   Restricted`.
 //!
 //! The `cap` rule and the trust rule are solved alike, as one-bit
 //! subtyping problems (see `infer/flags.rs`): plain `fn` ≤ `cap fn`, and
@@ -27,6 +30,13 @@
 //! is a [`Mismatch::CapLost`] or a [`Mismatch::TrustLost`]. Edges are
 //! kept, so a value that turns out high later in the body still reaches
 //! every slot it flowed into.
+//!
+//! The classification rule has four levels, and is solved as three such
+//! one-bit problems at once: the bits "at least `Internal`", "at least
+//! `Confidential`" and "`Restricted`". A level is a monotone triple of
+//! bits, `a ≤ b` holds when it holds bit by bit, and a **classification
+//! variable** ([`Class::Var`]) is the same variable in each of the three
+//! stores. It stands for the join of everything that flows into it.
 //!
 //! Flag variables give two things:
 //!
@@ -57,9 +67,9 @@
 
 mod flags;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::ty::{Cap, Trust, Ty};
+use crate::ty::{Cap, Class, Label, Trust, Ty};
 use flags::{Flag, Flags};
 
 /// Why a value cannot flow where a type is expected.
@@ -74,6 +84,9 @@ pub enum Mismatch {
     ScopeLost,
     /// The types match, except that untrusted text would become trusted.
     TrustLost,
+    /// The types match, except that text would flow into a slot of a lower
+    /// classification.
+    ClassLost,
 }
 
 /// Which way values flow at a position inside a type: the same way as the
@@ -118,6 +131,7 @@ struct Rules {
     cap: bool,
     scope: bool,
     trust: bool,
+    class: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -136,8 +150,35 @@ pub struct Infer {
     in_flow: bool,
     /// The trust variables.
     trust: Flags,
+    /// The classification variables: one store for each bit of the level
+    /// (see the module docs), always the same length.
+    classes: [Flags; CLASS_BITS],
     /// The capability variables.
     caps: Flags,
+}
+
+/// The bits of a classification: one for each level above `Public`.
+const CLASS_BITS: usize = 3;
+
+/// What holds trust or classified text in a field (see
+/// [`crate::items::Items`]), for [`Infer::join_into`].
+pub struct Holders<'a> {
+    /// The types that hold untrusted text.
+    pub untrusted: &'a HashSet<String>,
+    /// The types that hold classified text, with the highest
+    /// classification held.
+    pub class: &'a HashMap<String, Class>,
+}
+
+/// The flag of bit `bit` of the fixed or variable classification `class`.
+fn class_flag(class: Class, bit: usize) -> Flag {
+    match class {
+        Class::Var(v) => Flag::Var(v),
+        fixed => match fixed.level().is_some_and(|level| level > bit) {
+            true => Flag::High,
+            false => Flag::Low,
+        },
+    }
 }
 
 fn trust_flag(trust: Trust) -> Flag {
@@ -166,6 +207,22 @@ impl Infer {
     /// A new trust variable, with nothing flowing into or out of it.
     pub fn fresh_trust(&mut self) -> Trust {
         Trust::Var(self.trust.fresh())
+    }
+
+    /// A new classification variable, with nothing flowing into or out of
+    /// it.
+    pub fn fresh_class(&mut self) -> Class {
+        let vars = self.classes.each_mut().map(Flags::fresh);
+        debug_assert!(vars.iter().all(|v| *v == vars[0]));
+        Class::Var(vars[0])
+    }
+
+    /// A new trust variable and a new classification variable.
+    pub fn fresh_label(&mut self) -> Label {
+        Label {
+            trust: self.fresh_trust(),
+            class: self.fresh_class(),
+        }
     }
 
     /// `ty` with every text flag replaced by a fresh trust variable, so
@@ -238,35 +295,46 @@ impl Infer {
     }
 
     fn refresh(&mut self, ty: &Ty, variables_too: bool) -> Ty {
-        ty.map_trust(&mut |trust| match trust {
-            Trust::Var(_) if !variables_too => trust,
-            _ => self.fresh_trust(),
+        ty.map_label(&mut |label| Label {
+            trust: match label.trust {
+                Trust::Var(_) if !variables_too => label.trust,
+                _ => self.fresh_trust(),
+            },
+            class: match label.class {
+                Class::Var(_) if !variables_too => label.class,
+                _ => self.fresh_class(),
+            },
         })
     }
 
-    /// Let the trust of every text type in a value of type `ty` flow into
-    /// `into`, as the holes of an interpolated string do. Function types
-    /// are skipped: they are not text. A generic parameter counts as
-    /// untrusted text, since it may be instantiated with some: text a
-    /// generic body makes from a `T` is untrusted. So does a type in
-    /// `holders`, which holds untrusted text in a field (see
-    /// [`crate::items::Items::untrusted_holders`]): the text of an
-    /// `IoError` is untrusted.
-    pub fn join_into(&mut self, ty: &Ty, into: Trust, holders: &HashSet<String>) {
+    /// Let the trust and classification of every text type in a value of
+    /// type `ty` flow into `into`, as the holes of an interpolated string
+    /// do. Function types are skipped: they are not text. A generic
+    /// parameter counts as untrusted text, since it may be instantiated
+    /// with some: text a generic body makes from a `T` is untrusted. So
+    /// does a type in `holders.untrusted`, which holds untrusted text in a
+    /// field (see [`crate::items::Items::untrusted_holders`]): the text of
+    /// an `IoError` is untrusted. A type in `holders.class` holds
+    /// classified text, so its text has at least that classification.
+    pub fn join_into(&mut self, ty: &Ty, into: Label, holders: &Holders) {
         // Each flow only fails when `into` is pinned, which the caller
         // rules out.
         match self.shallow(ty) {
-            Ty::Named(name, args, trust) => {
-                self.trust_flow(trust, into);
-                if holders.contains(name.as_str()) {
-                    self.trust_flow(Trust::Untrusted, into);
+            Ty::Named(name, args, label) => {
+                self.trust_flow(label.trust, into.trust);
+                self.class_flow(label.class, into.class);
+                if holders.untrusted.contains(name.as_str()) {
+                    self.trust_flow(Trust::Untrusted, into.trust);
+                }
+                if let Some(held) = holders.class.get(name.as_str()) {
+                    self.class_flow(*held, into.class);
                 }
                 for arg in &args {
                     self.join_into(arg, into, holders);
                 }
             }
             Ty::Param(_) => {
-                self.trust_flow(Trust::Untrusted, into);
+                self.trust_flow(Trust::Untrusted, into.trust);
             }
             _ => {}
         }
@@ -281,6 +349,33 @@ impl Infer {
             Trust::Var(v) if self.trust.is_high(v) => Trust::Untrusted,
             other => other,
         }
+    }
+
+    /// A classification flag as solved so far: a variable is `Restricted`
+    /// once restricted text reaches it, which is final. Any other variable
+    /// is kept, since a higher classification may still reach it.
+    fn class_of(&self, class: Class) -> Class {
+        match class {
+            Class::Var(v) if self.classes[CLASS_BITS - 1].is_high(v) => Class::Restricted,
+            other => other,
+        }
+    }
+
+    /// The classification of `class` as far as it is known now: for a
+    /// variable, the highest level that has reached it. For reports, not
+    /// for solving.
+    pub fn current_class(&self, class: Class) -> Class {
+        match class {
+            Class::Var(v) => Class::at(self.classes.iter().filter(|bit| bit.is_high(v)).count()),
+            fixed => fixed,
+        }
+    }
+
+    /// `ty`, resolved, with every classification variable read at its
+    /// current level: how a diagnostic names a type.
+    pub fn settled(&self, ty: &Ty) -> Ty {
+        self.resolve(ty)
+            .map_class(&mut |class| self.current_class(class))
     }
 
     /// A capability flag as solved so far: a variable is a `cap fn` once
@@ -299,6 +394,12 @@ impl Infer {
         self.trust.flow(trust_flag(a), trust_flag(b))
     }
 
+    /// Add the edge `a ≤ b`: text of classification `a` flows where `b` is
+    /// required. Fails when it would reach a lower classification.
+    fn class_flow(&mut self, a: Class, b: Class) -> bool {
+        (0..CLASS_BITS).all(|bit| self.classes[bit].flow(class_flag(a, bit), class_flag(b, bit)))
+    }
+
     /// Whether every inference variable in `ty` is one of this context's,
     /// rather than one a trial copy of it made.
     pub fn knows(&self, ty: &Ty) -> bool {
@@ -306,8 +407,9 @@ impl Infer {
             Ty::Var(v) => (*v as usize) < self.solutions.len(),
             // A trial copy's flag variables are not this context's either:
             // resolving one here would index past the flags.
-            Ty::Named(_, args, trust) => {
-                !matches!(trust, Trust::Var(v) if !self.trust.has(*v))
+            Ty::Named(_, args, label) => {
+                !matches!(label.trust, Trust::Var(v) if !self.trust.has(v))
+                    && !matches!(label.class, Class::Var(v) if !self.classes[0].has(v))
                     && args.iter().all(|a| self.knows(a))
             }
             Ty::Fn {
@@ -326,6 +428,11 @@ impl Infer {
         self.trust.has(v)
     }
 
+    /// Whether the classification variable `v` is one of this context's.
+    pub fn knows_class(&self, v: u32) -> bool {
+        self.classes[0].has(v)
+    }
+
     /// Follow solved variables at the top of `ty` only.
     pub fn shallow(&self, ty: &Ty) -> Ty {
         let mut ty = ty.clone();
@@ -341,10 +448,13 @@ impl Infer {
     /// Replace every solved variable in `ty`, all the way down.
     pub fn resolve(&self, ty: &Ty) -> Ty {
         match self.shallow(ty) {
-            Ty::Named(name, args, trust) => Ty::Named(
+            Ty::Named(name, args, label) => Ty::Named(
                 name,
                 args.iter().map(|a| self.resolve(a)).collect(),
-                self.trust_of(trust),
+                Label {
+                    trust: self.trust_of(label.trust),
+                    class: self.class_of(label.class),
+                },
             ),
             Ty::Fn {
                 cap,
@@ -366,13 +476,15 @@ impl Infer {
     /// caller can report one mismatch and carry on. [`Ty::Error`] and
     /// [`Ty::Never`] unify with anything.
     ///
-    /// The types must be equal, except for three one-way flags:
+    /// The types must be equal, except for four one-way flags:
     ///
     /// - a `cap fn` can carry authority, so it never flows into a plain
     ///   `fn`, while a plain `fn` may flow into a `cap fn`;
     /// - a scoped closure never flows into an unscoped `fn`;
     /// - untrusted text never flows into trusted text, while trusted text
-    ///   may flow into untrusted.
+    ///   may flow into untrusted;
+    /// - text never flows into a lower classification, while it may flow
+    ///   into the same or a higher one.
     ///
     /// The rules apply at every depth: covariantly through type arguments
     /// and results, contravariantly through a function type's parameters.
@@ -400,6 +512,7 @@ impl Infer {
             self.solutions[v as usize] = None;
         }
         self.trust.undo();
+        self.classes.iter_mut().for_each(Flags::undo);
         self.caps.undo();
     }
 
@@ -412,6 +525,7 @@ impl Infer {
     fn forget_changes(&mut self) {
         self.solved.clear();
         self.trust.forget();
+        self.classes.iter_mut().for_each(Flags::forget);
         self.caps.forget();
     }
 
@@ -424,38 +538,35 @@ impl Infer {
 
     /// [`Infer::unify`], saying why it failed.
     pub fn flow(&mut self, actual: &Ty, expected: &Ty) -> Result<(), Mismatch> {
+        let all = Rules {
+            cap: true,
+            scope: true,
+            trust: true,
+            class: true,
+        };
         let attempts = [
+            (all, None),
+            (Rules { cap: false, ..all }, Some(Mismatch::CapLost)),
             (
                 Rules {
-                    cap: true,
-                    scope: true,
-                    trust: true,
-                },
-                None,
-            ),
-            (
-                Rules {
-                    cap: false,
-                    scope: true,
-                    trust: true,
-                },
-                Some(Mismatch::CapLost),
-            ),
-            (
-                Rules {
-                    cap: true,
                     scope: false,
-                    trust: true,
+                    ..all
                 },
                 Some(Mismatch::ScopeLost),
             ),
             (
                 Rules {
-                    cap: true,
-                    scope: true,
                     trust: false,
+                    ..all
                 },
                 Some(Mismatch::TrustLost),
+            ),
+            (
+                Rules {
+                    class: false,
+                    ..all
+                },
+                Some(Mismatch::ClassLost),
             ),
         ];
         self.begin_attempts();
@@ -498,13 +609,15 @@ impl Infer {
                 self.solve(*v, solution.clone());
                 self.unify_inner(other, &solution, polarity, rules)
             }
-            (Ty::Named(n1, a1, t1), Ty::Named(n2, a2, t2)) => {
+            (Ty::Named(n1, a1, l1), Ty::Named(n2, a2, l2)) => {
                 if n1 != n2 || a1.len() != a2.len() {
                     return false;
                 }
-                let (from, into) = polarity.order(*t1, *t2);
-                let trust_kept = !rules.trust || self.trust_flow(from, into);
+                let (from, into) = polarity.order(*l1, *l2);
+                let trust_kept = !rules.trust || self.trust_flow(from.trust, into.trust);
+                let class_kept = !rules.class || self.class_flow(from.class, into.class);
                 trust_kept
+                    && class_kept
                     && a1
                         .iter()
                         .zip(a2)
