@@ -115,8 +115,8 @@ A method that declares `var self`. It can change its receiver in place, and can 
 _Avoid_: inout, mut ref
 
 **Prelude**:
-The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities.
-_Avoid_: stdlib (for this subset), builtins
+The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities. A type that a program declares itself shadows a prelude name in that program (ADR 0052). It holds no function that does I/O, and the manifest's `edition` key versions it.
+_Avoid_: stdlib (for this subset), builtins, ambient names
 
 **Checked program**:
 A program the checker has accepted, with every name, method call, and conversion already resolved, and every expression and slot typed. Both the interpreter and the native backend run only checked programs.
