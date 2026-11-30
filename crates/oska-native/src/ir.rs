@@ -45,6 +45,9 @@ pub struct Module {
     /// The bytes the program's stack needs, which `_start` maps on Linux
     /// and macOS and Windows' executable header reserves.
     pub stack: u64,
+    /// The user's functions that compute on a secret
+    /// (`constant_time::secret_users`), by name.
+    pub secret_users: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

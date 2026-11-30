@@ -3377,6 +3377,7 @@ fn emit_patches_each_bl_with_the_word_distance_to_the_start_of_its_callee() {
         extra_args: 0,
         callback: None,
         stack: 0,
+        secret_users: Vec::new(),
     };
     let text = emit(&module).expect("the module should be emitted");
     assert_words(&text.words, &[0xa9bf_7bfd, 0x9100_03fd, 0x9400_0002, 0xaa00_03ec, 0xa9bf_7bfd, 0x9100_03fd, 0x9100_079c, 0xa9bf_7bfd, 0x9100_03fd, 0x97ff_fff7, 0xaa00_03ec], "stp x29, x30, [sp, #-16]!; mov x29, sp; bl #8; mov x12, x0; stp x29, x30, [sp, #-16]!; mov x29, sp; add x28, x28, #1; stp x29, x30, [sp, #-16]!; mov x29, sp; bl #-36; mov x12, x0");
@@ -3414,6 +3415,7 @@ fn a_function_address_fixup_holds_the_byte_offset_of_the_function() {
         extra_args: 0,
         callback: None,
         stack: 0,
+        secret_users: Vec::new(),
     };
     let text = emit(&module).expect("the module should be emitted");
     assert_words(

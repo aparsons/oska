@@ -80,6 +80,8 @@ impl TargetChoice {
 pub struct Options<'a> {
     pub output: Option<&'a str>,
     pub target: TargetChoice,
+    /// `--allow-variable-time`, for `--target wasm32` only (ADR 0047).
+    pub allow_variable_time: bool,
 }
 
 /// What to make of a program that checked: `oskac build`'s executables,
@@ -251,10 +253,28 @@ fn compile_wasm32(
         let located: Vec<Diagnostic> = refusals.into_iter().map(|d| places.locate(d)).collect();
         return refuse(&located, json, ExitCode::from(2));
     }
-    let module = match oska_native::build_wasm32(program) {
+    let module = match oska_native::build_wasm32_located(
+        program,
+        oska_check::limits::Limits::NONE,
+        places,
+    ) {
         Ok(module) => module,
         Err(refusal) => return refuse(&[places.locate(refusal)], json, ExitCode::from(2)),
     };
+    // A program that computes on a secret integer is refused unless the
+    // build says that the guarantee is not promised (ADR 0047).
+    if !module.variable_time.is_empty() && !options.allow_variable_time {
+        let located: Vec<Diagnostic> = oska_native::variable_time_refusals(&module.variable_time)
+            .into_iter()
+            .map(|d| places.locate(d))
+            .collect();
+        return refuse(&located, json, ExitCode::from(2));
+    }
+    // With the flag the module is the same; one note per function says so,
+    // on standard error, even with `--format=json`.
+    for note in oska_native::variable_time_notes(&module.variable_time) {
+        eprintln!("{note}");
+    }
     let path = options
         .output
         .map_or_else(|| format!("{name}.wasm"), str::to_string);
