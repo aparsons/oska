@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The macOS platforms: `libSystem` calls (ADR 0015).
 
-use super::windows::windows_only;
+use super::wasm32::not_unix;
 use super::*;
 
 /// `macos-aarch64`: every call is a function of `libSystem`, through the
@@ -262,7 +262,7 @@ const MACOS_X86_64_IMPORTS: [&Import; 38] = [
 /// listed through a `DIR *` that owns its descriptor (`fdopendir`,
 /// `readdir`, `closedir`), one record at a time.
 fn macos_call(call: Sys) -> OsCall {
-    if windows_only(call) {
+    if not_unix(call) {
         return OsCall::Absent;
     }
     OsCall::Library(match call {

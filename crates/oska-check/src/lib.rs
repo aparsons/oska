@@ -53,8 +53,11 @@ pub mod builtins;
 mod coherence;
 mod collect;
 mod const_cycles;
+pub mod contracts;
 pub mod core_ir;
 mod decl_rules;
+mod dependencies;
+mod dependency_authority;
 pub mod hashing;
 mod hoist;
 mod infer;
@@ -62,12 +65,15 @@ mod instantiation;
 mod items;
 pub mod limits;
 mod link;
+mod lockfile;
 mod manifest;
 mod package;
+mod package_cache;
 mod prelude;
 pub mod program;
 mod recursion;
 mod release;
+mod resolution;
 mod resolve;
 mod suggest;
 mod toolchain;
@@ -75,19 +81,52 @@ mod traits;
 mod ty;
 mod unused_authority;
 mod usefulness;
+pub mod wasm_refusal;
 
-pub use manifest::{compare_semver, decode_manifest, parse_manifest, parse_manifest_for, Manifest};
+pub use dependencies::{is_dependency_path, Dependencies, DependencyPackage};
+pub use dependency_authority::{
+    audit_dependencies, check_approvals, lock_entries, package_authorities, AuditApproval,
+    AuditEntry,
+};
+pub use lockfile::{
+    canonical_listing, hex as hex_digest, listing_hash, lock_unwritable, lock_would_change,
+    lockfile_unreadable, LockEntry, Lockfile, Sha256, FORMAT as LOCKFILE_FORMAT, LOCKFILE_PATH,
+    MODE as LISTING_MODE,
+};
+pub use manifest::{
+    check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
+    Approval, Dependency, Manifest,
+};
 pub use package::{
     check_file, check_package, not_a_package, run_of_library, symlink_refused, Locator,
     ModuleSource, Package, ENTRY_MODULE, MANIFEST_PATH,
 };
 /// Every diagnostic code that only the release check
 /// (`CheckOptions { release: true }`) reports.
+pub use package_cache::{
+    is_plain as is_plain_cache_name, package_cache_dir, parse_commit, CachedFile, PackageCache,
+    PackageFiles, LAYOUT as PACKAGE_CACHE_LAYOUT, MAX_COMMIT_BYTES,
+    MAX_DEPTH as PACKAGE_CACHE_MAX_DEPTH,
+};
 pub use release::CODES as RELEASE_CODES;
+pub use resolution::{resolve, PackageManifests, Resolution, ResolvedDependency, ResolvedPackage};
 pub use toolchain::{
     debug_escapes, declared_intrinsics as std_rt_intrinsics, is_intrinsic,
     RT_SOURCE as STD_RT_SOURCE,
 };
+
+/// The IANA time zone database release that `std.time`'s zone data was
+/// generated from, such as `2026e`. It is what `time.zone_data_version()`
+/// returns and what `oskac --version` prints (ADR 0043).
+pub fn zone_data_version() -> &'static str {
+    const SOURCE: &str = include_str!("std/tzdata.osk");
+    // The line `"2026e"` after `pub fn version() -> String {`.
+    let after = SOURCE
+        .split("pub fn version() -> String {")
+        .nth(1)
+        .unwrap_or("");
+    after.split('"').nth(1).unwrap_or("")
+}
 
 /// Whether `path` names a `std` module written in Oska, such as
 /// `std.json`: a program that imports it runs the module's code as its
@@ -197,16 +236,31 @@ pub(crate) mod codes {
     pub const MANIFEST_SYNTAX: &str = "E0400";
     pub const MANIFEST_UNSUPPORTED: &str = "E0401";
     pub const MANIFEST_UNKNOWN: &str = "E0402";
-    pub const MANIFEST_DEPENDENCIES: &str = "E0403";
     pub const MANIFEST_MISSING: &str = "E0404";
     pub const MANIFEST_VALUE: &str = "E0405";
     pub const MANIFEST_DUPLICATE: &str = "E0406";
     pub const MANIFEST_TOOLCHAIN: &str = "E0407";
+    pub const MANIFEST_ALIAS: &str = "E0408";
+    pub const MANIFEST_DEPENDENCY: &str = "E0409";
     pub const BAD_MODULE_NAME: &str = "E0410";
     pub const SYMLINK_IN_SOURCE: &str = "E0411";
     pub const MAIN_OUTSIDE_ENTRY: &str = "E0412";
     pub const NOT_A_PACKAGE: &str = "E0413";
     pub const RUN_OF_LIBRARY: &str = "E0414";
+    pub const MANIFEST_APPROVAL: &str = "E0415";
+    pub const PACKAGE_NOT_CACHED: &str = "E0417";
+    pub const PACKAGE_CACHE_REFUSED: &str = "E0418";
+    pub const DEPENDENCY_CYCLE: &str = "E0419";
+    pub const DEPENDENCY_UNSATISFIED: &str = "E0420";
+    pub const DEPENDENCY_WRONG_VERSION: &str = "E0421";
+    pub const LOCKFILE_MALFORMED: &str = "E0426";
+    pub const LOCKFILE_FORMAT: &str = "E0427";
+    pub const LOCK_MISMATCH: &str = "E0428";
+    pub const LISTING_REFUSED: &str = "E0429";
+    pub const DEPENDENCY_AUTHORITY: &str = "E0430";
+    pub const LOCK_WOULD_CHANGE: &str = "E0435";
+    pub const LOCK_UNWRITABLE: &str = "E0436";
+    pub const WASM_REFUSED: &str = "E0437";
 }
 
 /// Options that change what is checked.
@@ -227,6 +281,9 @@ pub struct CheckReport {
     pub audit: Vec<AuditSite>,
     /// Every attenuation of a capability, in source order.
     pub attenuations: Vec<Attenuation>,
+    /// Every `requires` and `ensures` clause with its status, in source
+    /// order (ADR 0045).
+    pub contracts: Vec<contracts::Contract>,
     /// The **checked program** a backend runs (`program.rs`): present
     /// only when there are no diagnostics.
     pub program: Option<program::Program>,
@@ -484,6 +541,9 @@ pub struct FunctionAuthority {
     /// For `call` of an implementation of `std.mcp`'s `Toolset`: what
     /// each tool reaches (`authority/tools.rs`).
     pub toolset: Option<ToolsetAuthority>,
+    /// The dependency the function is in, as `<url>@<version>`: `None` for
+    /// a function of the package itself.
+    pub package: Option<String>,
 }
 
 /// The tools of an implementation of `std.mcp`'s `Toolset`, listed under
@@ -708,12 +768,19 @@ impl CheckReport {
         let audit: Vec<String> = self.audit.iter().map(AuditSite::to_json).collect();
         let attenuations: Vec<String> =
             self.attenuations.iter().map(Attenuation::to_json).collect();
+        let contract_lines: Vec<String> = self
+            .contracts
+            .iter()
+            .map(contracts::Contract::to_json)
+            .collect();
         format!(
-            "{{\n  \"diagnostics\": {},\n  \"functions\": {},\n  \"audit\": {},\n  \"attenuations\": {}{extra}\n}}\n",
+            "{{\n  \"diagnostics\": {},\n  \"functions\": {},\n  \"audit\": {},\n  \"attenuations\": {},\n  \"contracts\": {},\n  \"contract_counts\": {}{extra}\n}}\n",
             json_lines(&diagnostics),
             json_lines(&functions),
             json_lines(&audit),
-            json_lines(&attenuations)
+            json_lines(&attenuations),
+            json_lines(&contract_lines),
+            contracts::counts_json(&self.contracts)
         )
     }
 
@@ -771,8 +838,12 @@ impl FunctionAuthority {
     /// One line of the human-readable authority report, such as
     /// `fn main: Stdout (io), FsRead (fs)` or `fn add: pure`.
     pub fn to_human(&self) -> String {
+        let package = self
+            .package
+            .as_ref()
+            .map_or_else(String::new, |p| format!(" [{p}]"));
         format!(
-            "{}fn {}: {}",
+            "{}fn {}: {}{package}",
             self.pub_marker(),
             self.name,
             self.authority_words()
@@ -801,8 +872,11 @@ impl FunctionAuthority {
             .toolset
             .as_ref()
             .map_or_else(String::new, |t| format!(",\"toolset\":{}", t.to_json()));
+        let package = self.package.as_ref().map_or_else(String::new, |p| {
+            format!("\"package\":\"{}\",", json_escape(p))
+        });
         format!(
-            "{{\"name\":\"{}\",{}\"authority\":{},\"via\":[{}],\"pure\":{}{toolset}}}",
+            "{{\"name\":\"{}\",{package}{}\"authority\":{},\"via\":[{}],\"pure\":{}{toolset}}}",
             json_escape(&self.name),
             if self.public { "\"pub\":true," } else { "" },
             json_strings(&self.authority),
@@ -946,6 +1020,7 @@ fn check_source(
     if options.release && diagnostics.iter().all(|d| release::CODES.contains(&d.code)) {
         unused_authority::fields(src, module, &decls, &field_reads, &mut diagnostics);
     }
+    let contracts = contracts::report(module, &items, &modules);
     let program = diagnostics
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));
@@ -976,6 +1051,7 @@ fn check_source(
         functions,
         audit,
         attenuations,
+        contracts,
         program,
     }
 }

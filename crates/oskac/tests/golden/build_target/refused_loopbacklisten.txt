@@ -1,0 +1,6 @@
+$ oskac build app.osk --target wasm32
+exit: 1
+--- stdout
+--- stderr
+app.osk:1:15: error[E0217]: `main` cannot take `LoopbackListen`: only attenuation makes a directory, file or network capability: `restrict_to` or `restrict_to_file` on `Fs`, `FsRead` or `FsWrite`, `restrict_to` on `Net` or `NetConnect`, or `restrict_to_loopback` on `NetListen`, so declare one of those and narrow it (bytes 14..28)
+--- written

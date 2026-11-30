@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod agent_setup;
+pub mod fixture_cache;
 pub mod frames;
 pub mod golden;
 pub mod hook;

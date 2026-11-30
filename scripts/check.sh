@@ -1057,6 +1057,10 @@ if step "cross-build manifest tests" --fast-when 'scripts/cross-build/*' --concu
   bash scripts/cross-build/test.sh
 fi
 
+if step "wasmtime install and differential tests" --fast-when 'scripts/wasmtime/*' --concurrent --group scripts; then
+  bash scripts/wasmtime/test.sh
+fi
+
 if step "cargo cache tests" --fast-when 'scripts/cargo-cache/*' --concurrent --group scripts; then
   bash scripts/cargo-cache/test.sh
 fi
@@ -1118,6 +1122,10 @@ fi
 
 if step "x509 roots generator tests" --no-slot --fast-when 'scripts/x509-roots/*' --fast-when 'crates/oska-check/src/std/x509_roots.osk' --concurrent --group scripts; then
   bash scripts/x509-roots/test.sh
+fi
+
+if step "zone data generator tests" --no-slot --fast-when 'scripts/zone-data/*' --fast-when 'crates/oska-check/src/std/tzdata.osk' --concurrent --group scripts; then
+  bash scripts/zone-data/test.sh
 fi
 
 if step "expected workflows tests" --no-slot --fast-when 'scripts/expected-workflows/*' --concurrent --group scripts; then

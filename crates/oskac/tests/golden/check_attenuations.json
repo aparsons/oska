@@ -46,5 +46,7 @@
     {"function":"test \"reads a note\"","method":"read_only","path":"crates/oskac/tests/fixtures/attenuations.osk","span":{"start":2689,"end":2705},"source":"Fs","result":"FsRead","root":null},
     {"function":"test \"reads a note\"","method":"restrict_to","path":"crates/oskac/tests/fixtures/attenuations.osk","span":{"start":2689,"end":2726},"source":"FsRead","result":"DirRead","root":"notes"}
   ],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
   "verdict": "ok"
 }

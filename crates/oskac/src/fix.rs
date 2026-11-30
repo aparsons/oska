@@ -96,7 +96,9 @@ fn read_file(path: &str) -> Read {
 /// The package in `dir`.
 fn read_package(dir: &str) -> Read {
     let (program, refused) = match package::load(dir, "fix") {
-        package::Loaded::Package { package, refused } => (package, refused),
+        package::Loaded::Package {
+            package, refused, ..
+        } => (package, refused),
         package::Loaded::Refused(diagnostics) => {
             return Read::Refused(diagnostics, dir.to_string());
         }
@@ -604,6 +606,7 @@ mod tests {
                 path: "src/app.osk".to_string(),
                 source: "a;".to_string(),
             }],
+            ..Default::default()
         };
         std::fs::rename(dir.0.join("src"), dir.0.join("elsewhere")).expect("a rename");
         if !link(&dir.0.join("elsewhere"), &dir.0.join("src")) {

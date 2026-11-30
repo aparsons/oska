@@ -92,17 +92,6 @@ fn a_key_outside_any_table_is_an_unknown_key() {
 }
 
 #[test]
-fn a_dependencies_table_says_dependencies_arrive_in_milestone_5() {
-    let (code, line, column, spanned, d) =
-        error("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
-    assert_eq!(
-        (code, line, column, spanned.as_str()),
-        ("E0403", 5, 2, "dependencies")
-    );
-    assert!(d.message.contains("milestone 5"), "{}", d.message);
-}
-
-#[test]
 fn unsupported_toml_syntax_is_an_error_that_names_the_feature() {
     let cases = [
         (
@@ -256,14 +245,22 @@ fn a_repeated_key_or_table_is_an_error() {
 #[test]
 fn every_error_is_reported_not_just_the_first() {
     let diagnostics =
-        parse("[package]\nnaem = \"a\"\nversion = \"1\"\n[dependencies]\n").expect_err("refused");
+        parse("[package]\nnaem = \"a\"\nversion = \"1\"\n[dependencies]\nJson = \"x\"\n")
+            .expect_err("refused");
     let found: Vec<(&str, usize)> = diagnostics
         .iter()
         .map(|d| (d.code, d.location.as_ref().map_or(0, |l| l.line)))
         .collect();
     assert_eq!(
         found,
-        [("E0402", 2), ("E0405", 3), ("E0403", 4), ("E0404", 1)]
+        [
+            ("E0402", 2),
+            ("E0405", 3),
+            ("E0408", 5),
+            ("E0409", 5),
+            ("E0415", 5),
+            ("E0404", 1)
+        ]
     );
 }
 
@@ -412,4 +409,324 @@ fn an_unknown_key_lists_the_minimum_among_the_keys_and_a_typo_of_it_has_a_fix() 
     assert_eq!((code, spanned.as_str()), ("E0402", "osk"));
     assert!(d.message.ends_with("did you mean `oska`?"), "{}", d.message);
     assert_eq!(d.fix.as_ref().expect("a fix").edits[0].replacement, "oska");
+}
+
+// ---- Dependencies and approvals (spec #926, ticket #928) ----------------------
+
+const HEAD: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+
+/// The manifest `HEAD` followed by `rest`.
+fn with(rest: &str) -> String {
+    format!("{HEAD}{rest}")
+}
+
+/// Every diagnostic `text` gives: code, line and column.
+fn found(text: &str) -> Vec<(&'static str, usize, usize)> {
+    parse(text)
+        .expect_err("the manifest should be refused")
+        .iter()
+        .map(|d| {
+            let l = d.location.as_ref().expect("located");
+            (d.code, l.line, l.column)
+        })
+        .collect()
+}
+
+/// `text` with the fix of its one error applied.
+fn fixed(text: &str) -> String {
+    let (.., d) = error(text);
+    let fix = d.fix.expect("a fix");
+    let mut out = text.to_string();
+    let mut edits = fix.edits;
+    edits.sort_by_key(|e| std::cmp::Reverse(e.span.start));
+    for e in edits {
+        out.replace_range(e.span.start..e.span.end, &e.replacement);
+    }
+    out
+}
+
+#[test]
+fn a_valid_dependency_table_and_its_approvals_parse() {
+    let m = manifest(&with(
+        "[dependencies]\njson = \"github.com/acme/json@1.2.0\" # the parser\nfmt_v2 = \"github.com/acme/fmt/v2@2.0.1-rc.1\"\n\n[approved]\njson = [\"Fs\", \"Net\"]\nfmt_v2 = []\n",
+    ));
+    let deps: Vec<(&str, &str, &str)> = m
+        .dependencies
+        .iter()
+        .map(|d| (d.alias.as_str(), d.url.as_str(), d.version.as_str()))
+        .collect();
+    assert_eq!(
+        deps,
+        [
+            ("json", "github.com/acme/json", "1.2.0"),
+            ("fmt_v2", "github.com/acme/fmt/v2", "2.0.1-rc.1")
+        ]
+    );
+    assert_eq!(m.approved[0].alias, "json");
+    assert_eq!(m.approved[0].kinds, ["Fs", "Net"]);
+    assert!(m.approved[1].kinds.is_empty(), "[] is a pure package");
+    assert!(manifest(HEAD).dependencies.is_empty());
+}
+
+#[test]
+fn the_tables_may_be_empty_and_kinds_may_be_cap_fn_or_generic() {
+    let m = manifest(&with("[dependencies]\n[approved]\n"));
+    assert!(m.dependencies.is_empty() && m.approved.is_empty());
+    let m = manifest(&with(
+        "[dependencies]\nmap = \"github.com/a/map@1.0.0\"\n[approved]\nmap = [\n  \"cap fn\", # a closure\n  \"generic T\",\n]\n",
+    ));
+    assert_eq!(m.approved[0].kinds, ["cap fn", "generic T"]);
+}
+
+#[test]
+fn e0403_is_retired_and_a_dependencies_table_is_not_refused() {
+    assert!(parse(&with("[dependencies]\n")).is_ok());
+    let docs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/checker.md"
+    ))
+    .expect("the error catalog");
+    assert!(
+        docs.contains("`E0403`, which refused a `[dependencies]` table, is retired"),
+        "the catalog says E0403 is retired"
+    );
+    assert!(!docs.contains("```oska error=E0403"));
+}
+
+#[test]
+fn a_bad_alias_is_e0408_at_the_key_and_a_case_fix_renames_it() {
+    let text = with(
+        "[dependencies]\nMy-Json = \"github.com/acme/json@1.2.0\"\n[approved]\nMy-Json = []\n",
+    );
+    let (code, line, column, spanned, d) = error(&text);
+    assert_eq!(
+        (code, line, column, spanned.as_str()),
+        ("E0408", 5, 1, "My-Json")
+    );
+    assert!(d.message.contains("snake_case"), "{}", d.message);
+    assert_eq!(
+        d.fix.as_ref().expect("a fix").edits[0].replacement,
+        "my_json"
+    );
+}
+
+#[test]
+fn pkg_and_std_are_not_aliases() {
+    for alias in ["pkg", "std"] {
+        let text = with(&format!(
+            "[dependencies]\n{alias} = \"github.com/acme/x@1.0.0\"\n[approved]\n{alias} = []\n"
+        ));
+        let (code, line, _, spanned, d) = error(&text);
+        assert_eq!((code, line, spanned.as_str()), ("E0408", 5, alias));
+        assert!(d.message.contains("`pkg` and `std`"), "{}", d.message);
+    }
+}
+
+fn dep(value: &str) -> String {
+    with(&format!(
+        "[dependencies]\njson = {value}\n[approved]\njson = []\n"
+    ))
+}
+
+#[test]
+fn a_dependency_without_a_version_names_the_key_and_line() {
+    let (code, line, column, spanned, d) = error(&dep("\"github.com/acme/json\""));
+    assert_eq!((code, line, column), ("E0409", 5, 8));
+    assert_eq!(spanned, "\"github.com/acme/json\"");
+    assert!(d.message.starts_with("`json`: "), "{}", d.message);
+    assert!(d.message.contains("`@`"), "{}", d.message);
+}
+
+#[test]
+fn a_scheme_a_second_at_a_bad_path_and_a_bad_version_are_e0409() {
+    let cases = [
+        ("\"https://github.com/acme/json@1.2.0\"", "no scheme"),
+        ("\"github.com/acme/json@1.2.0@1\"", "one `@`"),
+        ("\"git@github.com/acme/json@1.2.0\"", "one `@`"),
+        ("\"github.com@1.2.0\"", "a host and a path"),
+        ("\"github.com//json@1.2.0\"", "a host and a path"),
+        ("\"github.com/../json@1.2.0\"", "a host and a path"),
+        ("\"github.com/a b/json@1.2.0\"", "a host and a path"),
+        ("\"github.com/acme/json@1.2\"", "bare semver"),
+        ("\"github.com/acme/json@^1.2.0\"", "bare semver"),
+        ("\"github.com/acme/json@\"", "bare semver"),
+    ];
+    for (value, why) in cases {
+        let (code, _, _, _, d) = error(&dep(value));
+        assert_eq!(code, "E0409", "{value}");
+        assert!(d.message.contains(why), "{value}: {}", d.message);
+    }
+}
+
+#[test]
+fn the_scheme_and_a_v_before_the_version_have_fixes() {
+    let text = dep("\"https://github.com/acme/json@1.2.0\"");
+    assert_eq!(fixed(&text), dep("\"github.com/acme/json@1.2.0\""));
+    let text = dep("\"github.com/acme/json@v1.2.0\"");
+    assert_eq!(fixed(&text), dep("\"github.com/acme/json@1.2.0\""));
+}
+
+#[test]
+fn a_major_two_or_higher_needs_its_suffix_and_a_lower_one_has_none() {
+    let (code, _, _, _, d) = error(&dep("\"github.com/acme/json@2.0.0\""));
+    assert_eq!(code, "E0409");
+    assert!(d.message.contains("`/v2`"), "{}", d.message);
+    assert_eq!(
+        fixed(&dep("\"github.com/acme/json@2.0.0\"")),
+        dep("\"github.com/acme/json/v2@2.0.0\"")
+    );
+    assert_eq!(
+        fixed(&dep("\"github.com/acme/json/v2@3.1.0\"")),
+        dep("\"github.com/acme/json/v3@3.1.0\"")
+    );
+    assert_eq!(
+        fixed(&dep("\"github.com/acme/json/v2@1.9.0\"")),
+        dep("\"github.com/acme/json@1.9.0\"")
+    );
+    assert_eq!(
+        error(&dep("\"github.com/acme/json/v1@1.0.0\"")).0,
+        "E0409",
+        "major 1 has no suffix"
+    );
+    manifest(&dep("\"github.com/acme/json/v12@12.0.0\""));
+    manifest(&dep("\"github.com/acme/json@0.3.0\""));
+}
+
+#[test]
+fn an_escaped_value_is_checked_but_gets_no_fix_inside_the_string() {
+    let (code, _, _, _, d) = error(&dep("\"github.com/acme/json\\u0040\\u0032\""));
+    assert_eq!(code, "E0409");
+    assert!(d.fix.is_none());
+    manifest(&dep("'github.com/acme/json@1.2.0'"));
+    manifest(&dep("\"github.com/acme/json\\u00401.2.0\""));
+}
+
+#[test]
+fn a_dependency_that_is_not_a_string_is_e0405_and_an_inline_table_e0401() {
+    assert_eq!(error(&dep("[\"github.com/acme/json@1.0.0\"]")).0, "E0405");
+    let (code, _, _, spanned, _) = error(&dep(
+        "{ url = \"github.com/acme/json\", version = \"1.2.0\" }",
+    ));
+    assert_eq!((code, spanned.as_str()), ("E0401", "{"));
+    let text = with("[dependencies]\njson.url = \"x\"\n");
+    assert_eq!(found(&text), [("E0401", 5, 1)]);
+}
+
+#[test]
+fn a_dependency_without_an_approval_is_e0415_and_the_fix_approves_nothing() {
+    let text = with("[dependencies]\njson = \"github.com/acme/json@1.2.0\"\n");
+    let (code, line, column, spanned, d) = error(&text);
+    assert_eq!(
+        (code, line, column, spanned.as_str()),
+        ("E0415", 5, 1, "json")
+    );
+    assert!(d.message.contains("json = []"), "{}", d.message);
+    let fixed_text = fixed(&text);
+    let m = manifest(&fixed_text);
+    assert!(m.approved[0].kinds.is_empty(), "{fixed_text}");
+    // With an `[approved]` table already there, the entry goes into it.
+    let text = with("[dependencies]\njson = \"github.com/acme/json@1.2.0\"\nfs = \"github.com/acme/fs@1.0.0\"\n[approved]\nfs = [\"Fs\"]\n");
+    let fixed_text = fixed(&text);
+    assert_eq!(manifest(&fixed_text).approved.len(), 2, "{fixed_text}");
+}
+
+#[test]
+fn an_approval_without_a_dependency_is_e0415_and_the_fix_removes_it() {
+    let text = with("[dependencies]\n[approved]\nghost = [\"Net\"]\n");
+    let (code, line, column, spanned, d) = error(&text);
+    assert_eq!(
+        (code, line, column, spanned.as_str()),
+        ("E0415", 6, 1, "ghost")
+    );
+    assert!(
+        d.message.contains("not in `[dependencies]`"),
+        "{}",
+        d.message
+    );
+    assert_eq!(fixed(&text), with("[dependencies]\n[approved]\n"));
+}
+
+#[test]
+fn an_approved_kind_that_is_not_a_kind_is_e0415_at_the_kind() {
+    let text = dep("\"github.com/acme/json@1.2.0\"")
+        .replace("json = []", "json = [\"Fs\", \"net access\"]");
+    let (code, line, _, spanned, _) = error(&text);
+    assert_eq!(
+        (code, line, spanned.as_str()),
+        ("E0415", 7, "\"net access\"")
+    );
+    let text = text.replace("net access", " Net");
+    assert_eq!(fixed(&text), text.replace(" Net", "Net"));
+    let (code, ..) =
+        error(&dep("\"github.com/acme/json@1.2.0\"").replace("json = []", "json = \"Fs\""));
+    assert_eq!(code, "E0405");
+}
+
+#[test]
+fn a_repeated_alias_or_table_is_e0406() {
+    let text = with("[dependencies]\na = \"github.com/x/a@1.0.0\"\na = \"github.com/x/b@1.0.0\"\n[approved]\na = []\n");
+    assert_eq!(found(&text), [("E0406", 6, 1)]);
+    let text = with("[dependencies]\na = \"github.com/x/a@1.0.0\"\n[approved]\na = []\na = []\n");
+    assert_eq!(found(&text), [("E0406", 8, 1)]);
+    assert_eq!(
+        found(&with("[dependencies]\n[dependencies]\n")),
+        [("E0406", 5, 2)]
+    );
+    assert_eq!(found(&with("[approved]\n[approved]\n")), [("E0406", 5, 2)]);
+}
+
+#[test]
+fn an_unknown_table_still_has_a_fix_and_lists_the_tables() {
+    let text = with("[dependancies]\n");
+    let (code, _, _, _, d) = error(&text);
+    assert_eq!(code, "E0402");
+    assert!(d.message.contains("`[approved]`"), "{}", d.message);
+    assert_eq!(fixed(&text), with("[dependencies]\n"));
+}
+
+#[test]
+fn every_dependency_problem_is_reported_not_just_the_first() {
+    let text = with("[dependencies]\nStd = \"x\"\nok = \"github.com/a/ok@1.0.0\"\n[approved]\nok = []\nghost = []\n");
+    assert_eq!(
+        found(&text),
+        [
+            ("E0408", 5, 1),
+            ("E0409", 5, 7),
+            ("E0415", 5, 1),
+            ("E0415", 9, 1)
+        ]
+    );
+}
+
+#[test]
+fn an_alias_that_is_a_module_of_the_package_is_e0408_with_a_rename_fix() {
+    use oska_check::check_alias_clashes;
+    let text = with("[dependencies]\nutil = \"github.com/acme/util@1.0.0\"\njson = \"github.com/acme/json@1.0.0\"\n[approved]\nutil = []\njson = []\n");
+    let m = manifest(&text);
+    let none = check_alias_clashes("oska.toml", &text, &m, &["main", "text.util", "utility"]);
+    assert!(none.is_empty(), "{none:#?}");
+    let clashes = check_alias_clashes("oska.toml", &text, &m, &["main", "util.text"]);
+    assert_eq!(clashes.len(), 1, "{clashes:#?}");
+    let d = &clashes[0];
+    let l = d.location.as_ref().expect("located");
+    assert_eq!((d.code, l.line, l.column), ("E0408", 5, 1));
+    assert_eq!(&text[d.span.start..d.span.end], "util");
+    assert!(d.message.contains("`util.text`"), "{}", d.message);
+    let edits = &d.fix.as_ref().expect("a fix").edits;
+    assert_eq!(edits.len(), 2, "the dependency and its approval");
+    let mut renamed = text.clone();
+    for e in edits.iter().rev() {
+        renamed.replace_range(e.span.start..e.span.end, &e.replacement);
+    }
+    let m = manifest(&renamed);
+    assert_eq!(m.dependencies[0].alias, "util_dep");
+    assert_eq!(m.approved[0].alias, "util_dep");
+    assert!(check_alias_clashes("oska.toml", &renamed, &m, &["main", "util.text"]).is_empty());
+    // The entry module is a module too.
+    let text = with("[dependencies]\nmain = \"github.com/acme/m@1.0.0\"\n[approved]\nmain = []\n");
+    let m = manifest(&text);
+    assert_eq!(
+        check_alias_clashes("oska.toml", &text, &m, &["main"]).len(),
+        1
+    );
 }

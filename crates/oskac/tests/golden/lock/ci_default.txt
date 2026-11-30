@@ -1,0 +1,12 @@
+$ oskac check app
+exit: 1
+--- stdout
+fn pkg.main.main: Stdout (io)
+pub fn pkg.text.shout.shout: pure [github.com/acme/text@1.2.0]
+pub fn pkg.text.strings.twice: pure [github.com/acme/text@1.2.0]
+fn pkg.text.strings.hidden: pure [github.com/acme/text@1.2.0]
+fn pkg.text.strings.shared: pure [github.com/acme/text@1.2.0]
+--- stderr
+app/oska.lock:1:1: error[E0435]: `oska.lock` would change (it is missing), and `--locked` refuses any change, as it does whenever `CI` is set; run the command without `--locked` and with `CI` unset to write it, review the change, and commit `oska.lock` (bytes 0..0)
+--- oska.lock
+(absent)
