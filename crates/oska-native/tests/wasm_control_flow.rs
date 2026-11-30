@@ -10,6 +10,10 @@
 //! tests skip that part without it; the pinned Wasmtime column is ticket
 //! #982's.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

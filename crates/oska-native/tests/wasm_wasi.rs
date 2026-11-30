@@ -10,6 +10,10 @@
 //! --interpret` is, prints for the same program, arguments, environment
 //! and standard input.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::io::Write;
 use std::path::Path;
