@@ -517,7 +517,7 @@ Recorded on 2026-11-20, `oskac` 0.5.0 with the Windows backend (#179), by `bench
 ### Concurrency in v0
 
 - A task that captures no capability may run in parallel on a worker thread, and `join` waits for it. A task that captures a capability runs one at a time, in the order it was spawned, with the host's effects in that order. Both preserve the semantics, because tasks share only immutable values, and a parallel pure task gives the result that spawn order gives. In the interpreter this is built; the native backends still run every task in spawn order, and a task that holds a capability does not yet run in parallel even under `scope(sched)`.
-- The worker count is `OSKA_WORKERS`, else the number of cores; at 1 everything runs in order, as it does under `--max-steps`, `--max-memory` and `--timeout` until those limits hold across workers.
+- The worker count is `--workers=<n>`, else `OSKA_WORKERS`, else the number of cores; at 1 everything runs in order, as it does under `--max-steps`, `--max-memory` and `--timeout`, so a limit stops the program at the same step every run.
 - A task that waits for one that has not started runs it itself, so a fixed number of workers cannot deadlock on joins (`formal/tla/parallel-tasks.md`).
 - Calling `spawn` on a scope that has already finished panics.
 - `Sched` channels and `select` come later.
