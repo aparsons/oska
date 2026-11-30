@@ -122,6 +122,22 @@ fn each_new_operator_rejects_a_wrong_type_with_a_catalog_code() {
 }
 
 #[test]
+fn a_receiver_of_or_and_not_must_be_a_query() {
+    // A value that is not a `Query` has no `or` or `not`; a `Reader` has none either.
+    for call in ["3.or(q)", "\"x\".not()", "r.or(q)", "r.not()", "i.or(q)"] {
+        let src = with(&format!(
+            "fn f(q: store.Query<Item>, r: store.Reader<Item>, i: Item) -> Bool {{\n    let _ = {call}\n    true\n}}\n"
+        ));
+        let report = check(&src);
+        assert!(
+            report.diagnostics.iter().any(|d| d.code == "E0228"),
+            "{call}: {:#?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
 fn a_scan_needs_a_row_budget_that_is_an_int() {
     assert_errors(
         &with("fn f(r: store.Reader<Item>) -> Int {\n    match r.scan(store.Query.all()) {\n        Ok(rows) => rows.len()\n        Err(_) => 0\n    }\n}\n"),

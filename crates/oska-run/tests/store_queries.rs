@@ -329,6 +329,58 @@ fn a_query_with_the_new_operators_keeps_each_rows_label() {
 }
 
 #[test]
+fn every_row_of_the_new_operators_has_exactly_the_label_the_store_holds() {
+    // `store.Classification` has only `Public` until ADR 0029 is built, so a
+    // `Confidential` or `Restricted` record cannot be written yet. What can
+    // be pinned now: a row's label is the store's own label of that key
+    // (`Reader.label`, the higher of the record's and the capability's), for
+    // every query shape, so a classification added later survives `or`,
+    // `not` and `text_contains`, which only choose rows.
+    let mut host = written();
+    let queries = [
+        "store.Query.all().text_contains(|i: Item| i.name, \"p\")",
+        "store.Query.all().int_ge(|i: Item| i.qty, 9).or(store.Query.all().int_le(|i: Item| i.qty, 1))",
+        "store.Query.all().text_contains(|i: Item| i.name, \"a\").not()",
+        "store.Query.all().int_lt(|i: Item| i.qty, 5).not().or(store.Query.all().text_eq(|i: Item| i.name, \"pen\")).not()",
+    ];
+    for query in queries {
+        let body = format!(
+            r#"    match store.read(read, key, codec) {{
+        Ok(rd) => {{
+            let q: store.Query<Item> = {query}
+            match rd.scan(q, 10) {{
+                Ok(rows) => {{
+                    for row in rows {{
+                        let rc = row.label.classification_name()
+                        let rt = if row.label.is_trusted() {{ "t" }} else {{ "u" }}
+                        let got = "{{rc}} {{rt}}"
+                        let held = match rd.label(row.key) {{
+                            Some(l) => {{
+                                let hc = l.classification_name()
+                                let ht = if l.is_trusted() {{ "t" }} else {{ "u" }}
+                                "{{hc}} {{ht}}"
+                            }}
+                            None => "none"
+                        }}
+                        let same = if held == got {{ "same" }} else {{ "differs" }}
+                        io.println("{{row.key}} {{same}}")?
+                    }}
+                }}
+                Err(_) => io.println("scan failed")?
+            }}
+        }}
+        Err(e) => io.println(e.message())?
+    }}"#
+        );
+        let out = run_with(&mut host, &body);
+        assert!(!out.is_empty(), "{query} matched nothing");
+        for line in out.lines() {
+            assert!(line.ends_with(" same"), "{query}: {out}");
+        }
+    }
+}
+
+#[test]
 fn text_from_a_row_of_an_or_query_stays_untrusted() {
     let src = program(
         "    match store.read(read, key, codec) {\n        Ok(rd) => {\n            \
