@@ -26,7 +26,7 @@ Oska gets two generic collections in the prelude, `Set<T>` and `Deque<T>`. Each 
 ### Both
 
 - **Not iterable.** `for` accepts only a `List` or a range (`E0235`). `to_list()` is the way in, and it costs a copy ([ADR 0031](0031-list-gets-set-pop-and-truncate-and-no-fixed-arrays-iterators-tuples-or-literals-yet.md)).
-- **Names.** `Set` and `Deque` are prelude names. A program that declares its own gets `E0202`, as for `Map`. `use std.set` and `use std.deque` also work.
+- **Names.** `Set` and `Deque` are prelude names. A program that declares its own shadows the prelude name, as for `Map` ([ADR 0052](0052-a-prelude-type-name-can-be-shadowed-and-the-prelude-is-versioned-by-edition.md)). `use std.set` and `use std.deque` also work.
 - **Classification.** Collections add nothing to [ADR 0029](0029-classification-is-a-flag-on-text-and-bytes-with-sink-ceilings.md): the flag is on the text and bytes inside.
 
 ## Why

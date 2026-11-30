@@ -54,7 +54,7 @@ There is **no entry-limit panic and no `with_max_entries`**, and so no new `P` c
 
 ### Names
 
-`SortedMap` and `SortedSet` are prelude names. A program that declares its own gets `E0202`, as for `Map`. `use std.sorted` also works.
+`SortedMap` and `SortedSet` are prelude names. A program that declares its own shadows the prelude name, as for `Map` ([ADR 0052](0052-a-prelude-type-name-can-be-shadowed-and-the-prelude-is-versioned-by-edition.md)). `use std.sorted` also works.
 
 ## Why
 

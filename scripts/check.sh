@@ -1124,6 +1124,10 @@ if step "x509 roots generator tests" --no-slot --fast-when 'scripts/x509-roots/*
   bash scripts/x509-roots/test.sh
 fi
 
+if step "zone data generator tests" --no-slot --fast-when 'scripts/zone-data/*' --fast-when 'crates/oska-check/src/std/tzdata.osk' --concurrent --group scripts; then
+  bash scripts/zone-data/test.sh
+fi
+
 if step "expected workflows tests" --no-slot --fast-when 'scripts/expected-workflows/*' --concurrent --group scripts; then
   bash scripts/expected-workflows/test.sh
 fi
