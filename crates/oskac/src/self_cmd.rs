@@ -1072,6 +1072,7 @@ mod tests {
         let bad = dir.join("bad.json");
         std::fs::write(&bad, "{not json").expect("a file");
         assert!(read_receipt(&bad).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

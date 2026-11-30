@@ -375,17 +375,28 @@ mod tests {
     use std::path::PathBuf;
 
     /// A receipt file in a scratch directory, read back as `receipt()` would.
-    fn receipt_at(name: &str, text: &str) -> Receipt {
+    fn receipt_at(name: &str, text: &str) -> (Receipt, Scratch) {
         let dir =
             std::env::temp_dir().join(format!("oskac-self-check-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let guard = Scratch(dir.clone());
         let path = dir.join("receipt.json");
         std::fs::write(&path, text).expect("the receipt");
-        Receipt {
+        let receipt = Receipt {
             path,
             text: text.to_string(),
             json: Json::parse(text).expect("a receipt"),
             managed: false,
+        };
+        (receipt, guard)
+    }
+
+    /// A scratch directory, removed when dropped, even on a panic.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -441,20 +452,32 @@ mod tests {
 
     #[test]
     fn the_remembered_serial_is_zero_unless_the_receipt_holds_a_number() {
-        assert_eq!(remembered(&receipt_at("rem-none", "{\"a\": 1}")), 0);
         assert_eq!(
-            remembered(&receipt_at("rem-str", "{\"index_serial\": \"7\"}")),
+            {
+                let (r, _dir) = receipt_at("rem-none", "{\"a\": 1}");
+                remembered(&r)
+            },
             0
         );
         assert_eq!(
-            remembered(&receipt_at("rem-num", "{\"index_serial\": 7}")),
+            {
+                let (r, _dir) = receipt_at("rem-str", "{\"index_serial\": \"7\"}");
+                remembered(&r)
+            },
+            0
+        );
+        assert_eq!(
+            {
+                let (r, _dir) = receipt_at("rem-num", "{\"index_serial\": 7}");
+                remembered(&r)
+            },
             7
         );
     }
 
     #[test]
     fn a_higher_serial_is_written_atomically_and_nothing_else_changes() {
-        let r = receipt_at(
+        let (r, _dir) = receipt_at(
             "raise",
             "{\n  \"version\": \"1\",\n  \"index_serial\": 3\n}\n",
         );
@@ -469,7 +492,7 @@ mod tests {
     #[test]
     fn a_serial_is_never_lowered_and_an_equal_one_writes_nothing() {
         let text = "{\"index_serial\": 5}";
-        let r = receipt_at("lower", text);
+        let (r, _dir) = receipt_at("lower", text);
         raise_serial(&r, 2).expect("no change is not an error");
         raise_serial(&r, 5).expect("no change is not an error");
         assert_eq!(on_disk(&r), text);
@@ -478,7 +501,7 @@ mod tests {
 
     #[test]
     fn a_receipt_with_no_serial_gains_one_and_still_reads_as_the_same_receipt() {
-        let r = receipt_at("gain", "{\"version\": \"1\"}");
+        let (r, _dir) = receipt_at("gain", "{\"version\": \"1\"}");
         raise_serial(&r, 2).expect("raised");
         let after = Json::parse(&on_disk(&r)).expect("still JSON");
         assert_eq!(after.get("index_serial"), Some(&Json::Num("2".to_string())));
@@ -491,7 +514,7 @@ mod tests {
         // top-level field the receipt remembers: rewriting it would change
         // another part of the receipt, so nothing is written.
         let text = "{\"note\": {\"index_serial\": 1}, \"index_serial\": 2}";
-        let r = receipt_at("nested", text);
+        let (r, _dir) = receipt_at("nested", text);
         let why = raise_serial(&r, 9).expect_err("refused");
         assert!(why.contains("more than its serial"), "{why}");
         assert_eq!(on_disk(&r), text);
@@ -501,7 +524,7 @@ mod tests {
     #[test]
     fn a_receipt_whose_serial_is_not_a_number_is_left_alone() {
         let text = "{\"index_serial\": \"x\"}";
-        let r = receipt_at("string-serial", text);
+        let (r, _dir) = receipt_at("string-serial", text);
         assert!(raise_serial(&r, 9).is_err());
         assert_eq!(on_disk(&r), text);
         assert!(leftovers(&r).is_empty());
@@ -509,7 +532,7 @@ mod tests {
 
     #[test]
     fn an_unwritable_receipt_directory_is_reported_not_ignored() {
-        let mut r = receipt_at("gone", "{\"index_serial\": 1}");
+        let (mut r, _dir) = receipt_at("gone", "{\"index_serial\": 1}");
         r.path = r
             .path
             .parent()
