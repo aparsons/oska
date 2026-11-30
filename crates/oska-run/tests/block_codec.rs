@@ -439,11 +439,11 @@ fn a_corrupt_block_returns_a_typed_error() {
 fn a_block_past_the_bound_is_refused() {
     let mut bomb = vec![0x1f, 0x41, 0x01, 0x00];
     // A match of 19 + 255 * 4000 bytes from one byte of input.
-    bomb.extend(std::iter::repeat(255).take(4000));
+    bomb.extend(std::iter::repeat_n(255, 4000));
     bomb.extend([0, 0x00]);
     // 100 literals that are all there, under a bound of 50.
     let mut literal_run = vec![0xf0, 85];
-    literal_run.extend(std::iter::repeat(7).take(100));
+    literal_run.extend(std::iter::repeat_n(7, 100));
     let exact = vec![0x1f, 0x41, 0x01, 0x00, 0x00, 0x00];
     let cases: Vec<(Vec<u8>, i64)> = vec![
         (bomb.clone(), 1_000_000),
@@ -466,7 +466,7 @@ fn a_block_past_the_bound_is_refused() {
     );
     assert_eq!(
         lines[2],
-        "ok ".to_string() + &hex(&reference_decode(&cases[2].0, i64::MAX).unwrap())
+        "ok ".to_string() + &hex(&reference_decode(&cases[2].0, i64::MAX).expect("a valid block"))
     );
     assert_eq!(lines[4], "too_large", "100 literals under a bound of 50");
     assert_eq!(lines[5], format!("ok {}", hex(&[0x41; 20])));
