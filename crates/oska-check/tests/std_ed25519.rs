@@ -3,8 +3,8 @@
 //! another (`std.sha2`): a program that imports it has both linked in and
 //! checked under the rules for user code. A key loads from untrusted
 //! bytes with no trust assertion, its point and the module's helpers stay
-//! private, the module adds no audit site, and every function in it is
-//! pure. Its verdicts are held by test vectors that run as Oska tests
+//! private, the module has one audit site (`declassify`), and every function in it
+//! is pure but `generate`. Its verdicts are held by test vectors that run as Oska tests
 //! (`crates/oskac/tests/fixtures/ed25519_rfc8032.osk`).
 
 mod common;
@@ -14,9 +14,13 @@ use oska_check::CheckReport;
 
 /// The public functions and methods of `std.ed25519`, as the authority
 /// report names them.
-const FUNCTIONS: [&str; 3] = [
+const FUNCTIONS: [&str; 7] = [
     "std.ed25519.PublicKey.from_bytes",
     "std.ed25519.PublicKey.to_bytes",
+    "std.ed25519.SigningKey.from_seed",
+    "std.ed25519.SigningKey.public_key",
+    "std.ed25519.SigningKey.seed",
+    "std.ed25519.SigningKey.sign",
     "std.ed25519.verify",
 ];
 
@@ -146,7 +150,7 @@ fn a_keys_point_is_private_and_a_key_cannot_be_forged() {
 // ---- Purity and audit sites ---------------------------------------------------------
 
 #[test]
-fn every_function_is_pure_and_the_module_has_no_audit_site() {
+fn every_function_is_pure_but_generate_and_the_module_has_one_audit_site() {
     // A program that imports the module is checked with it linked in, and
     // the report lists only the program's own functions: the module's are
     // the toolchain's code. So its purity is checked on the module itself,
@@ -169,10 +173,23 @@ fn every_function_is_pure_and_the_module_has_no_audit_site() {
         let f = function(&report, name);
         assert!(f.pure, "`{name}` should be pure: {:?}", f.authority);
     }
+    // `generate` draws secure random bytes, so it holds `Random`; every
+    // other function is pure.
     for f in &report.functions {
-        assert!(f.pure, "`{}` should be pure: {:?}", f.name, f.authority);
+        if f.name == "generate" {
+            assert!(!f.pure, "`generate` reaches `Random`");
+        } else {
+            assert!(f.pure, "`{}` should be pure: {:?}", f.name, f.authority);
+        }
     }
-    assert!(report.audit.is_empty(), "{:#?}", report.audit);
+    // The one audit site is `declassify`: a public key or a signature
+    // leaves the secret domain there.
+    assert_eq!(report.audit.len(), 1, "{:#?}", report.audit);
+    assert!(
+        format!("{:?}", report.audit[0]).contains("declassify"),
+        "{:#?}",
+        report.audit
+    );
 }
 
 #[test]
@@ -180,17 +197,20 @@ fn the_module_checks_cleanly_under_the_rules_for_user_code() {
     let source = include_str!("../src/std/ed25519.osk");
     let report = check(source);
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
-    assert!(report.audit.is_empty(), "{:#?}", report.audit);
     let code: Vec<&str> = source
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect();
-    for word in [".expose()", ".assume_trusted()", "Secret"] {
-        assert!(
-            !code.iter().any(|line| line.contains(word)),
-            "std.ed25519 uses `{word}`"
-        );
-    }
+    // `.expose()` appears once, in `declassify`, and never a trust vouch.
+    let exposes = code
+        .iter()
+        .filter(|line| line.contains(".expose()"))
+        .count();
+    assert_eq!(exposes, 1, "std.ed25519 has one `.expose()`");
+    assert!(
+        !code.iter().any(|line| line.contains(".assume_trusted()")),
+        "std.ed25519 uses `.assume_trusted()`"
+    );
 }
 
 // ---- Packages ---------------------------------------------------------------------------

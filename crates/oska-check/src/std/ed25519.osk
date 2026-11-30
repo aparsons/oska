@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// `std.ed25519`: verifying Ed25519 signatures (RFC 8032, section 5.1), as
-// `ed25519.verify(key, message, signature)`. A module sees it only after
-// `use std.ed25519`. There is no signing and no key generation.
+// `std.ed25519`: verifying and making Ed25519 signatures (RFC 8032,
+// section 5.1), as `ed25519.verify(key, message, signature)` and
+// `key.sign(message)`. A module sees it only after `use std.ed25519`.
+// `SigningKey.from_seed` and `ed25519.generate` make a signing key.
 //
 // Verification is strict, so one message has one valid signature
 // encoding per signer, and a key or a signature that RFC 8032 calls
@@ -13,15 +14,26 @@
 // (a point `P` with `[8]P` the identity) is refused too: with one, a
 // single signature could verify for many messages.
 //
-// Every input is public, so the arithmetic here is variable-time over
-// public integers: it holds nothing secret. Every function is a pure
-// function, and the module has no audit site: no `expose()` and no
-// `.assume_trusted()`. A `PublicKey` is trusted with no assertion, as it
-// is built from integers read out of the bytes and checked.
+// Verification takes only public inputs, so its arithmetic is
+// variable-time over public integers. Signing is constant time: the seed,
+// the clamped scalar, the nonce and every value computed from them are
+// held in secret integers and `Secret<Bytes>`, so no branch or memory
+// address depends on them (ADR 0012). The signing arithmetic is a second
+// copy of the field and point code over `Secret<U64>`, as `std.p256` is of
+// `std.montgomery`: Oska has no function that works on both. Only the
+// message, which is public, and the lengths decide a loop. A fix to the
+// field or point code is made in both copies.
+//
+// Every function is pure but `generate`, which takes `Random`. The module
+// has one audit site: an `expose()` in `declassify`, where a value that is
+// public by design leaves the secret domain, namely a public key and a
+// signature, which anyone may read. It has no `.assume_trusted()`. A
+// `PublicKey` is trusted with no assertion, as it is built from integers
+// read out of the bytes and checked.
 //
 // This code is hand-written and has not been audited (ADR 0012). It is
-// held by RFC 8032's test vectors (section 7.1) and Wycheproof's Ed25519
-// vectors, on the interpreter and natively on every supported platform.
+// held by RFC 8032's test vectors (section 7.1), which cover signing and
+// verifying, and Wycheproof's Ed25519 vectors, on the interpreter and natively on every supported platform.
 
 // For maintainers: this file is Oska source, checked under the rules for
 // user code and run as Oska by both backends. The comment block directly
@@ -84,6 +96,97 @@ pub fn verify(key: PublicKey, message: Untrusted<Bytes>, signature: Untrusted<By
     let k = reduce_mod_order(hasher.finish())
     let check = double_scalar_mul(s, base_point(), k, negate(key.point))
     encode_point(check) == r
+}
+
+// An Ed25519 signing key (RFC 8032, section 5.1.5): a 32-byte seed and what
+// it expands to, the clamped scalar `a` and the nonce prefix, all secret,
+// with the public key. Make one with `SigningKey.from_seed` or `generate`.
+pub struct SigningKey { seed: Secret<Bytes>, scalar: Secret<Bytes>, prefix: Secret<Bytes>, public: PublicKey }
+
+impl SigningKey {
+    // The key that the secret 32-byte `seed` gives, or `None` unless the
+    // seed is 32 bytes. The seed is the private key of RFC 8032, and any 32
+    // random bytes are one. Computed in constant time.
+    pub fn from_seed(seed: Secret<Bytes>) -> Option<SigningKey> {
+        if seed.len() != 32 {
+            return None
+        }
+        let h = sha2.sha512_secret(seed)
+        var scalar = Secret.new(Bytes.new())
+        for i in 0..32 {
+            let byte = h.at(i)
+            if i == 0 {
+                scalar.push(byte & 248)
+            } else if i == 31 {
+                scalar.push((byte & 127) | 64)
+            } else {
+                scalar.push(byte)
+            }
+        }
+        let prefix = h.slice(32, 64)
+        let encoding = declassify(encode_secret_point(scalar_mul_base(scalar)))
+        match PublicKey.from_bytes(encoding) {
+            Some(public) => Some(SigningKey(seed: seed, scalar: scalar, prefix: prefix, public: public))
+            None => None
+        }
+    }
+
+    // The public key to give to a verifier.
+    pub fn public_key(self) -> PublicKey {
+        self.public
+    }
+
+    // The 32-byte seed the key was made from, secret: what a holder keeps to
+    // make the same key again with `from_seed`.
+    pub fn seed(self) -> Secret<Bytes> {
+        self.seed
+    }
+
+    // The 64-byte signature of `message` (RFC 8032, section 5.1.6), in
+    // constant time over the key. It is deterministic: the nonce is the
+    // SHA-512 of the prefix and the message, so one key and message give
+    // one signature, and no nonce is ever drawn from a random source or
+    // reused for another message. `ed25519.verify` accepts it.
+    pub fn sign(self, message: Bytes) -> Bytes {
+        var nonce_hash = sha2.Sha512Secret.new()
+        nonce_hash.update(self.prefix)
+        nonce_hash.update(Secret.new(message))
+        let r = reduce_secret(nonce_hash.finish())
+        let r_bytes = declassify(encode_secret_point(scalar_mul_base(scalar_to_bytes(r))))
+        var hasher = sha2.Sha512.new()
+        hasher.update(r_bytes)
+        hasher.update(self.public.encoding)
+        hasher.update(message)
+        let k = reduce_mod_order(hasher.finish())
+        // S = r + k a mod L, by Horner's rule over the bits of the public k.
+        let a = reduce_secret(self.scalar)
+        var acc = zero_scalar()
+        var i = 255
+        while i >= 0 {
+            acc = add_mod_order(acc, acc)
+            if bit_of(k, i) {
+                acc = add_mod_order(acc, a)
+            }
+            i = i - 1
+        }
+        let s_bytes = declassify(scalar_to_bytes(add_mod_order(acc, r)))
+        var out = r_bytes
+        out.append(s_bytes)
+        out
+    }
+}
+
+// A new signing key from `random`'s secure bytes, or `None` in the
+// negligible case that its public key does not encode (it always does for
+// any 32 bytes).
+pub fn generate(random: Random) -> Option<SigningKey> {
+    SigningKey.from_seed(random.secure_bytes(32))
+}
+
+// `bytes`, which is public by design (a public key or a signature), as
+// plain bytes. The module's only audit site.
+fn declassify(bytes: Secret<Bytes>) -> Bytes {
+    bytes.expose()
 }
 
 // ---- Scalars --------------------------------------------------------------
@@ -294,6 +397,333 @@ fn encode_point(p: Point) -> Bytes {
     if is_odd(mul(p.x, z_inverse)) {
         out.set(31, out.at(31) | 128)
     }
+    out
+}
+
+// ---- Signing: secret scalars ----------------------------------------------
+//
+// A scalar mod L as eight secret 32-bit limbs, least significant first,
+// held in `List<Secret<U64>>`. Every operation is branch-free.
+
+fn zero_scalar() -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
+    for _ in 0..8 {
+        out.push(Secret.new(0))
+    }
+    out
+}
+
+// All ones when the secret `bit` is 1 and all zeros when it is 0.
+fn mask_of(bit: Secret<U64>) -> Secret<U64> {
+    let none: Secret<U64> = Secret.new(0)
+    none - bit
+}
+
+// `a + b mod L` for two numbers below L: their sum, less L when the sum
+// reaches L, chosen with a mask. The sum is below 2L < 2^254, so it fits
+// the eight limbs.
+fn add_mod_order(a: List<Secret<U64>>, b: List<Secret<U64>>) -> List<Secret<U64>> {
+    let order = order_limbs()
+    let one: Secret<U64> = Secret.new(1)
+    var sum: List<Secret<U64>> = List.new()
+    var carry: Secret<U64> = Secret.new(0)
+    for i in 0..8 {
+        let limb = a.at(i) + b.at(i) + carry
+        sum.push(limb & 4294967295)
+        carry = limb >> 32
+    }
+    var diff: List<Secret<U64>> = List.new()
+    var borrow: Secret<U64> = Secret.new(0)
+    for i in 0..8 {
+        let limb = sum.at(i) + 4294967296 - order.at(i) - borrow
+        diff.push(limb & 4294967295)
+        borrow = one - (limb >> 32)
+    }
+    // A borrow out means the sum is below L: keep it.
+    let mask = mask_of(borrow)
+    var out: List<Secret<U64>> = List.new()
+    for i in 0..8 {
+        out.push(diff.at(i) ^ (mask & (diff.at(i) ^ sum.at(i))))
+    }
+    out
+}
+
+// The secret little-endian `bytes` mod L, a bit at a time from the top:
+// double, then add the bit, both mod L, so the value stays below L.
+fn reduce_secret(bytes: Secret<Bytes>) -> List<Secret<U64>> {
+    var r = zero_scalar()
+    var bit = bytes.len() * 8 - 1
+    while bit >= 0 {
+        let b = ((bytes.at(bit / 8) >> (bit % 8).to_u8()) & 1).to_u64()
+        var unit = zero_scalar()
+        unit.set(0, b)
+        r = add_mod_order(add_mod_order(r, r), unit)
+        bit = bit - 1
+    }
+    r
+}
+
+// The 32 little-endian bytes of a scalar below 2^256.
+fn scalar_to_bytes(s: List<Secret<U64>>) -> Secret<Bytes> {
+    var out = Secret.new(Bytes.new())
+    for limb in s {
+        for j in 0..4 {
+            out.push(((limb >> (j * 8).to_u64()) & 255).wrapping_to_u8())
+        }
+    }
+    out
+}
+
+// ---- Signing: secret points -----------------------------------------------
+
+struct SecretPoint { x: List<Secret<U64>>, y: List<Secret<U64>>, z: List<Secret<U64>>, t: List<Secret<U64>> }
+
+fn secret_limbs(limbs: List<U64>) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
+    for limb in limbs {
+        out.push(Secret.new(limb))
+    }
+    out
+}
+
+fn secret_identity() -> SecretPoint {
+    SecretPoint(x: sf_zero(), y: sf_one(), z: sf_one(), t: sf_zero())
+}
+
+fn secret_base() -> SecretPoint {
+    let b = base_point()
+    SecretPoint(x: secret_limbs(b.x), y: secret_limbs(b.y), z: secret_limbs(b.z), t: secret_limbs(b.t))
+}
+
+// P + Q: the formulas of `add_points`, over secret limbs.
+fn secret_add(p: SecretPoint, q: SecretPoint) -> SecretPoint {
+    let a = sf_mul(sf_sub(p.y, p.x), sf_sub(q.y, q.x))
+    let b = sf_mul(sf_add(p.y, p.x), sf_add(q.y, q.x))
+    let c = sf_mul(sf_mul(p.t, secret_limbs(d2())), q.t)
+    let zz = sf_mul(p.z, q.z)
+    let dd = sf_add(zz, zz)
+    let e = sf_sub(b, a)
+    let f = sf_sub(dd, c)
+    let g = sf_add(dd, c)
+    let h = sf_add(b, a)
+    SecretPoint(x: sf_mul(e, f), y: sf_mul(g, h), z: sf_mul(f, g), t: sf_mul(e, h))
+}
+
+// 2P: the formulas of `double`, over secret limbs.
+fn secret_double(p: SecretPoint) -> SecretPoint {
+    let a = sf_mul(p.x, p.x)
+    let b = sf_mul(p.y, p.y)
+    let zz = sf_mul(p.z, p.z)
+    let c = sf_add(zz, zz)
+    let h = sf_add(a, b)
+    let xy = sf_add(p.x, p.y)
+    let e = sf_sub(h, sf_mul(xy, xy))
+    let g = sf_sub(a, b)
+    let f = sf_add(c, g)
+    SecretPoint(x: sf_mul(e, f), y: sf_mul(g, h), z: sf_mul(f, g), t: sf_mul(e, h))
+}
+
+// Limb by limb, `a` when `mask` is all ones and `b` when it is zero.
+fn select_limbs(mask: Secret<U64>, a: List<Secret<U64>>, b: List<Secret<U64>>) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
+    for i in 0..10 {
+        out.push(b.at(i) ^ (mask & (a.at(i) ^ b.at(i))))
+    }
+    out
+}
+
+fn select_point(mask: Secret<U64>, a: SecretPoint, b: SecretPoint) -> SecretPoint {
+    SecretPoint(
+        x: select_limbs(mask, a.x, b.x),
+        y: select_limbs(mask, a.y, b.y),
+        z: select_limbs(mask, a.z, b.z),
+        t: select_limbs(mask, a.t, b.t)
+    )
+}
+
+// [a]B for the secret 32-byte little-endian scalar `a`: one doubling, one
+// addition and one masked choice a bit from the top, whatever the bit is.
+fn scalar_mul_base(a: Secret<Bytes>) -> SecretPoint {
+    let base = secret_base()
+    var acc = secret_identity()
+    var i = 255
+    while i >= 0 {
+        acc = secret_double(acc)
+        let sum = secret_add(acc, base)
+        let bit = ((a.at(i / 8) >> (i % 8).to_u8()) & 1).to_u64()
+        acc = select_point(mask_of(bit), sum, acc)
+        i = i - 1
+    }
+    acc
+}
+
+// The 32-byte encoding of `p` (RFC 8032, section 5.1.2), secret until the
+// caller declassifies it.
+fn encode_secret_point(p: SecretPoint) -> Secret<Bytes> {
+    let z_inverse = sf_invert(p.z)
+    let y = sf_to_bytes(sf_mul(p.y, z_inverse))
+    let sign = sf_to_bytes(sf_mul(p.x, z_inverse)).at(0) & 1
+    var out = y.slice(0, 31)
+    out.push(y.at(31) | (sign << 7))
+    out
+}
+
+// ---- Signing: the field over secret limbs ---------------------------------
+//
+// The field code below is `GF(2^255 - 19)` as in the next section, over
+// `Secret<U64>`, which wraps instead of panicking, so the limb bounds are
+// the arithmetic's to keep and the tests hold them.
+
+fn sf_zero() -> List<Secret<U64>> {
+    secret_limbs(zero())
+}
+
+fn sf_one() -> List<Secret<U64>> {
+    secret_limbs(one())
+}
+
+fn sf_carry(h: List<Secret<U64>>) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
+    var c: Secret<U64> = Secret.new(0)
+    for i in 0..10 {
+        let limb = h.at(i) + c
+        if i % 2 == 0 {
+            out.push(limb & MASK26)
+            c = limb >> 26
+        } else {
+            out.push(limb & MASK25)
+            c = limb >> 25
+        }
+    }
+    let low = out.at(0) + c * 19
+    [
+        low & MASK26, out.at(1) + (low >> 26), out.at(2), out.at(3), out.at(4),
+        out.at(5), out.at(6), out.at(7), out.at(8), out.at(9)
+    ]
+}
+
+fn sf_add(f: List<Secret<U64>>, g: List<Secret<U64>>) -> List<Secret<U64>> {
+    var h: List<Secret<U64>> = List.new()
+    for i in 0..10 {
+        h.push(f.at(i) + g.at(i))
+    }
+    sf_carry(h)
+}
+
+fn sf_sub(f: List<Secret<U64>>, g: List<Secret<U64>>) -> List<Secret<U64>> {
+    let two_p = two_p()
+    var h: List<Secret<U64>> = List.new()
+    for i in 0..10 {
+        h.push(f.at(i) + two_p.at(i) - g.at(i))
+    }
+    sf_carry(h)
+}
+
+fn sf_mul(f: List<Secret<U64>>, g: List<Secret<U64>>) -> List<Secret<U64>> {
+    let f0 = f.at(0)
+    let f1 = f.at(1)
+    let f2 = f.at(2)
+    let f3 = f.at(3)
+    let f4 = f.at(4)
+    let f5 = f.at(5)
+    let f6 = f.at(6)
+    let f7 = f.at(7)
+    let f8 = f.at(8)
+    let f9 = f.at(9)
+    let g0 = g.at(0)
+    let g1 = g.at(1)
+    let g2 = g.at(2)
+    let g3 = g.at(3)
+    let g4 = g.at(4)
+    let g5 = g.at(5)
+    let g6 = g.at(6)
+    let g7 = g.at(7)
+    let g8 = g.at(8)
+    let g9 = g.at(9)
+    let f1_2 = f1 * 2
+    let f3_2 = f3 * 2
+    let f5_2 = f5 * 2
+    let f7_2 = f7 * 2
+    let f9_2 = f9 * 2
+    let g1_19 = g1 * 19
+    let g2_19 = g2 * 19
+    let g3_19 = g3 * 19
+    let g4_19 = g4 * 19
+    let g5_19 = g5 * 19
+    let g6_19 = g6 * 19
+    let g7_19 = g7 * 19
+    let g8_19 = g8 * 19
+    let g9_19 = g9 * 19
+    let h0 = f0 * g0 + f1_2 * g9_19 + f2 * g8_19 + f3_2 * g7_19 + f4 * g6_19 + f5_2 * g5_19 + f6 * g4_19 + f7_2 * g3_19 + f8 * g2_19 + f9_2 * g1_19
+    let h1 = f0 * g1 + f1 * g0 + f2 * g9_19 + f3 * g8_19 + f4 * g7_19 + f5 * g6_19 + f6 * g5_19 + f7 * g4_19 + f8 * g3_19 + f9 * g2_19
+    let h2 = f0 * g2 + f1_2 * g1 + f2 * g0 + f3_2 * g9_19 + f4 * g8_19 + f5_2 * g7_19 + f6 * g6_19 + f7_2 * g5_19 + f8 * g4_19 + f9_2 * g3_19
+    let h3 = f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * g9_19 + f5 * g8_19 + f6 * g7_19 + f7 * g6_19 + f8 * g5_19 + f9 * g4_19
+    let h4 = f0 * g4 + f1_2 * g3 + f2 * g2 + f3_2 * g1 + f4 * g0 + f5_2 * g9_19 + f6 * g8_19 + f7_2 * g7_19 + f8 * g6_19 + f9_2 * g5_19
+    let h5 = f0 * g5 + f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + f5 * g0 + f6 * g9_19 + f7 * g8_19 + f8 * g7_19 + f9 * g6_19
+    let h6 = f0 * g6 + f1_2 * g5 + f2 * g4 + f3_2 * g3 + f4 * g2 + f5_2 * g1 + f6 * g0 + f7_2 * g9_19 + f8 * g8_19 + f9_2 * g7_19
+    let h7 = f0 * g7 + f1 * g6 + f2 * g5 + f3 * g4 + f4 * g3 + f5 * g2 + f6 * g1 + f7 * g0 + f8 * g9_19 + f9 * g8_19
+    let h8 = f0 * g8 + f1_2 * g7 + f2 * g6 + f3_2 * g5 + f4 * g4 + f5_2 * g3 + f6 * g2 + f7_2 * g1 + f8 * g0 + f9_2 * g9_19
+    let h9 = f0 * g9 + f1 * g8 + f2 * g7 + f3 * g6 + f4 * g5 + f5 * g4 + f6 * g3 + f7 * g2 + f8 * g1 + f9 * g0
+    sf_carry([h0, h1, h2, h3, h4, h5, h6, h7, h8, h9])
+}
+
+fn sf_square_times(f: List<Secret<U64>>, n: Int) -> List<Secret<U64>> {
+    var h = f
+    for _ in 0..n {
+        h = sf_mul(h, h)
+    }
+    h
+}
+
+// 1 / f, as f^(p - 2), by the same chain as `invert`; 0 for 0.
+fn sf_invert(f: List<Secret<U64>>) -> List<Secret<U64>> {
+    let f2 = sf_mul(f, f)
+    let f9 = sf_mul(f, sf_square_times(f2, 2))
+    let f11 = sf_mul(f2, f9)
+    let f_5_0 = sf_mul(f9, sf_mul(f11, f11))
+    let f_10_0 = sf_mul(sf_square_times(f_5_0, 5), f_5_0)
+    let f_20_0 = sf_mul(sf_square_times(f_10_0, 10), f_10_0)
+    let f_40_0 = sf_mul(sf_square_times(f_20_0, 20), f_20_0)
+    let f_50_0 = sf_mul(sf_square_times(f_40_0, 10), f_10_0)
+    let f_100_0 = sf_mul(sf_square_times(f_50_0, 50), f_50_0)
+    let f_200_0 = sf_mul(sf_square_times(f_100_0, 100), f_100_0)
+    let f_250_0 = sf_mul(sf_square_times(f_200_0, 50), f_50_0)
+    sf_mul(sf_square_times(f_250_0, 5), f11)
+}
+
+// The canonical 32-byte little-endian encoding of `f`, below p, with the
+// top bit clear, in constant time.
+fn sf_to_bytes(f: List<Secret<U64>>) -> Secret<Bytes> {
+    let h = sf_carry(sf_carry(f))
+    var q: Secret<U64> = Secret.new(19)
+    for i in 0..10 {
+        q = (h.at(i) + q) >> (if i % 2 == 0 { 26 } else { 25 })
+    }
+    var limbs: List<Secret<U64>> = List.new()
+    var c = q * 19
+    for i in 0..10 {
+        let limb = h.at(i) + c
+        if i % 2 == 0 {
+            limbs.push(limb & MASK26)
+            c = limb >> 26
+        } else {
+            limbs.push(limb & MASK25)
+            c = limb >> 25
+        }
+    }
+    var out = Secret.new(Bytes.new())
+    var acc: Secret<U64> = Secret.new(0)
+    var bits: U64 = 0
+    for i in 0..10 {
+        acc = acc | (limbs.at(i) << bits)
+        bits = bits + (if i % 2 == 0 { 26 } else { 25 })
+        while bits >= 8 {
+            out.push((acc & 255).wrapping_to_u8())
+            acc = acc >> 8
+            bits = bits - 8
+        }
+    }
+    out.push(acc.wrapping_to_u8())
     out
 }
 

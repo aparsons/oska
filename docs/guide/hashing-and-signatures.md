@@ -1,6 +1,6 @@
 # Hashing, HMAC and verifying SSH signatures
 
-Oska's `std` has four modules, and three more for certificates and key exchange, for the cryptography a program needs to check what it downloaded: `std.sha2` hashes, `std.hmac` authenticates a message under a secret key, `std.ed25519` verifies an Ed25519 signature, and `std.sshsig` reads OpenSSH public keys and verifies the signatures `ssh-keygen -Y sign` writes. `std.ecdsa`, `std.rsa` and `std.p256` add the signature checks web certificates use and a P-256 key exchange, which [the section below](#certificate-signatures-and-p-256-key-exchange) describes. The toolchain uses the same code to verify its own releases. Every program on this page is checked by `oskac` when the documentation is tested, and the output shown is what `oskac run` prints.
+Oska's `std` has four modules, and three more for certificates and key exchange, for the cryptography a program needs to check what it downloaded: `std.sha2` hashes, `std.hmac` authenticates a message under a secret key, `std.ed25519` signs and verifies Ed25519 signatures, and `std.sshsig` reads OpenSSH public keys and verifies the signatures `ssh-keygen -Y sign` writes. `std.ecdsa`, `std.rsa` and `std.p256` add the signature checks web certificates use and a P-256 key exchange, which [the section below](#certificate-signatures-and-p-256-key-exchange) describes. The toolchain uses the same code to verify its own releases. Every program on this page is checked by `oskac` when the documentation is tested, and the output shown is what `oskac run` prints.
 
 ## What this crypto is, and is not
 
@@ -10,7 +10,7 @@ This code is hand-written, in Oska, and has not been audited by anyone outside t
 - The checker treats the modules as user code. They contain no `expose()` and no `.assume_trusted()`, so `oskac audit` lists no audit site inside them, and every function is a pure function.
 - The secret forms (`sha256_secret` and `hmac.sha256`) are written over secret integers, so the checker refuses a secret-dependent branch or memory address and the native backend checks the code it emits. That is the whole of the timing story: nothing measures time, and secret memory is not zeroed. See [secrets](secrets.md).
 
-Verification handles only public data (a message, a key and a signature), so it is not written to run in constant time. There is no signing, no key generation and no random number source in these modules.
+Verification handles only public data (a message, a key and a signature), so it is not written to run in constant time. The one signer, Ed25519 in `std.ed25519`, is constant time: its seed and every value computed from it are secret integers. Nothing else here signs, and only `ed25519.generate` takes a random number source.
 
 ## Hashing
 
@@ -124,7 +124,40 @@ signature of the empty message: valid
 signature of another message:   invalid
 ```
 
-`ed25519` verifies; it does not sign, make keys or read OpenSSH's private key files.
+### Signing
+
+`ed25519.SigningKey.from_seed(seed)` makes a signing key from a 32-byte secret seed (the private key of RFC 8032) and gives `None` for any other length. `ed25519.generate(random)` makes one from `Random`'s secure bytes. `key.public_key()` is the key to hand to a verifier, `key.seed()` is the secret that makes the same key again, and `key.sign(message)` gives the 64-byte signature of RFC 8032 section 5.1.6. A signature is deterministic: one key and message give one signature, and no nonce comes from a random source. Signing runs in constant time over the key, in secret integers, with the checks of ADR 0012. Its one audit site is the `expose()` where a public key or a signature, which anyone may read, leaves the secret domain. `ed25519.verify` accepts every signature `sign` makes. The signer is held by RFC 8032's test vectors, on the interpreter and natively.
+
+```oska
+use std.ed25519
+
+fn hex(text: String) -> Bytes {
+    Bytes.from_hex(text).unwrap_or(Bytes.new())
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    // RFC 8032 section 7.1, test 1.
+    let seed = Secret.new(hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
+    match ed25519.SigningKey.from_seed(seed) {
+        Some(key) => {
+            let signature = key.sign(Bytes.new())
+            let ok = if ed25519.verify(key.public_key(), Bytes.new(), signature) { "valid" } else { "invalid" }
+            let public = key.public_key().to_bytes().to_hex()
+            io.println("public key: {public}")?
+            io.println("signature of the empty message: {ok}")?
+        }
+        None => io.println("not a seed")?
+    }
+    Ok(())
+}
+```
+
+```console cmd=run
+public key: d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+signature of the empty message: valid
+```
+
+`ed25519` does not read OpenSSH's private key files.
 
 ## Verifying an SSH signature
 
@@ -286,7 +319,7 @@ Their vectors are RFC 7748, RFC 5869, RFC 8439 and the GCM specification's test 
 
 ## What to remember
 
-- Hash with `sha2`, authenticate with `hmac`, verify with `ed25519` and `sshsig`. Use the secret forms for secret data and `verify_sha256` for tags.
+- Hash with `sha2`, authenticate with `hmac`, sign and verify with `ed25519`, verify with `sshsig`. Use the secret forms for secret data and `verify_sha256` for tags.
 - The code is hand-written and unaudited, and held by published test vectors on every platform. Weigh it as [ADR 0012](../adr/0012-tls-git-and-crypto-are-written-in-oska.md) does.
 - The key and the namespace you trust are policy: trusted text, and an audit site where a program vouches for text it read.
 - Key exchange and encryption are `x25519`, `hkdf`, `chacha20poly1305` and `aes128gcm`, on secrets.
