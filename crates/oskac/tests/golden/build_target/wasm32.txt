@@ -1,7 +1,12 @@
 $ oskac build hello.osk --target wasm32
 exit: 0
 --- stdout
+import wasi_snapshot_preview1.args_get
+import wasi_snapshot_preview1.args_sizes_get
+import wasi_snapshot_preview1.environ_get
+import wasi_snapshot_preview1.environ_sizes_get
 import wasi_snapshot_preview1.fd_write
+import wasi_snapshot_preview1.proc_exit
 --- stderr
 --- written
 hello.wasm
