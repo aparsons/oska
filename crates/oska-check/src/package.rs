@@ -17,7 +17,7 @@ use crate::dependencies::Dependencies;
 use crate::manifest::is_snake_case;
 use crate::{
     check_alias_clashes, check_module_with, check_parsed, codes, hoist, link, parse_manifest,
-    Attenuation, AuditSite, CheckOptions, CheckReport,
+    Attenuation, AuditSite, CheckOptions, CheckReport, CoverableFunction, CoverageTable,
 };
 
 /// The manifest's path in a package, and in the reports.
@@ -316,6 +316,14 @@ impl<'p> Joined<'p> {
 
     /// `span` within the file of its module: that module, the span, and
     /// the module's index in package order.
+    /// `offset` of the joined text as an offset into the file of the
+    /// module at `index` in package order.
+    fn local_offset(&self, offset: usize, index: usize) -> usize {
+        self.modules
+            .get(index)
+            .map_or(offset, |(_, start)| offset.saturating_sub(*start))
+    }
+
     fn local(&self, span: Span) -> (&'p ModuleSource, Span, usize) {
         let index = self
             .modules
@@ -593,6 +601,51 @@ impl<'p> Locator<'p> {
         }
         let (module, _, _) = self.joined.as_ref()?.local(span);
         Some(module.module.as_str())
+    }
+}
+
+impl Locator<'_> {
+    /// The table of coverable lines of `program`, the checked program of
+    /// this package (ADR 0030): for each function, its file and the lines
+    /// that can run. A function no test calls is in it, and the lines of
+    /// a `std` module are marked. It depends on the program alone, so
+    /// every backend reads the same table.
+    pub fn coverage_table(&self, program: &crate::program::Program) -> CoverageTable {
+        let functions = program
+            .functions
+            .iter()
+            .map(|(name, function)| {
+                let (file, std, mut lines) = match &self.joined {
+                    Some(joined) => {
+                        let (module, _, index) = joined.local(function.span);
+                        let line = |offset: usize| {
+                            joined
+                                .location(index, joined.local_offset(offset, index))
+                                .line
+                        };
+                        let lines: Vec<usize> = crate::coverage::starts(function)
+                            .into_iter()
+                            .map(line)
+                            .collect();
+                        (
+                            module.path.clone(),
+                            link::is_std_path(&module.module),
+                            lines,
+                        )
+                    }
+                    None => (String::new(), false, Vec::new()),
+                };
+                lines.sort_unstable();
+                lines.dedup();
+                CoverableFunction {
+                    name: name.clone(),
+                    file,
+                    std,
+                    lines,
+                }
+            })
+            .collect();
+        CoverageTable { functions }
     }
 }
 
