@@ -24,7 +24,7 @@ This project is written in [Oska](https://oskalang.dev), a language where a func
 
 ### Layout
 
-A program is one `.osk` file, or a package: an `oska.toml` (`[package]` with a `name` and a `version`) and modules under `src/`, where `src/main.osk` is the entry and `use pkg.a.b` imports `src/a/b.osk`. For a package, run `oskac check`, `oskac run` and `oskac test` in its directory, with no file. Items are private to their module until marked `pub(pkg)` (the whole package) or `pub` (its API); when `E0206` offers a fix, it adds that marker. There are no dependencies, re-exports or import renaming yet. `oskac build <file.osk>` (or `oskac build` in a package) writes an executable, on any host, that runs without `oskac`: for the host's platform (`linux-aarch64` where the host has no backend), or with `--target` and `linux-aarch64`, `linux-x86_64`, `macos-aarch64` or `macos-x86_64` for another one (`--target all` writes all four, named `<name>-<platform>`, into the `-o` directory); `-o out` names it.
+A program is one `.osk` file, or a package: an `oska.toml` (`[package]` with a `name` and a `version`) and modules under `src/`, where `src/main.osk` is the entry and `use pkg.a.b` imports `src/a/b.osk`. For a package, run `oskac check`, `oskac run` and `oskac test` in its directory, with no file. Items are private to their module until marked `pub(pkg)` (the whole package) or `pub` (its API); when `E0206` offers a fix, it adds that marker. A package can list `[dependencies]` and approve their authority in `[approved]`, read offline from the package cache; nothing fetches them yet. There are no re-exports or import renaming yet. `oskac build <file.osk>` (or `oskac build` in a package) writes an executable, on any host, that runs without `oskac`: for the host's platform (`linux-aarch64` where the host has no backend), or with `--target` and `linux-aarch64`, `linux-x86_64`, `macos-aarch64` or `macos-x86_64` for another one (`--target all` writes all four, named `<name>-<platform>`, into the `-o` directory); `-o out` names it.
 
 ### Rules
 
@@ -43,4 +43,5 @@ A program is one `.osk` file, or a package: an `oska.toml` (`[package]` with a `
 - Packages and modules: https://oskalang.dev/guide/packages.md.
 - Binary data and key material: https://oskalang.dev/guide/bytes.md and https://oskalang.dev/guide/secrets.md.
 - How this `oskac` was installed: `oskac self info --format=json` (offline; it reads the install receipt).
-- Whether an update exists: run the installer with `--check --json` (it installs nothing). To update Oska, run the installer again: https://oskalang.dev/install.sh or https://oskalang.dev/install.ps1.
+- Whether an update exists, and whether this binary is the published one: `oskac self check --format=json` (it changes nothing). To update a managed install: `oskac self update`; `oskac self update --rollback` goes back one version. Use these, not an ad-hoc download.
+  For an install that is not managed, run the installer again (its `--check --json` asks and installs nothing): https://oskalang.dev/install.sh or https://oskalang.dev/install.ps1.

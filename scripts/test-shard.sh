@@ -50,15 +50,15 @@ shards_of() {
 }
 heavy_of() { # SET SHARD
   case "$1 $2" in
-    "musl sites-1") echo "oska-run:site_api oska-run:site_home oska-run:site_meta" ;;
-    "musl sites-2") echo "oska-run:site_links oska-run:site_corpus oska-run:site_compliance" ;;
+    "musl sites-1") echo "oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:store_log oska-run:store_snapshot" ;;
+    "musl sites-2") echo "oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:store_sealed oska-run:store_labels oska-run:store_queries oska-run:crash_fs" ;;
     "linux site") echo "oska-run:site oska-run:site_api oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:site_home oska-run:site_meta" ;;
     # Linux `rest` is some 14 minutes of test binaries, one after another, so
     # it runs as two shards. The binaries that take 14 s or more are pinned
     # (their times from CI run 45754852640: 220 s and 233 s); the other
     # targets alternate by position, as on Windows.
     "linux rest-1") echo "oskac:native_sockets oska-run:text_toolkit oskac:native_x509 oskac:native_http oska-run:postconditions" ;;
-    "linux rest-2") echo "oskac:native_tls oska-run:lean_reference oska-run:scopes oskac:native_p256 oskac:native_ecdsa oska-run:oska_core oska-run:core oskac:native_kex_primitives" ;;
+    "linux rest-2") echo "oskac:native_tls oska-run:lean_reference oska-run:scopes oskac:native_p256 oskac:native_ecdsa oska-run:oska_core oska-run:oska_core_closures oska-run:core oskac:native_kex_primitives" ;;
     # Linux `native`: some 490 s of tests in 7 binaries (CI run 45908735193),
     # in two shards of about 250 s each; the native_tests corpus cases run in
     # the same CORPUS_SPLIT slices as on macOS.
@@ -112,7 +112,7 @@ plan() { # SET SHARD
     all=$(universe "$set")
     if [ "$set" = musl ]; then
       # oskac: only the differential suite and its own unit tests run on musl.
-      all="$all"$'\n'"oskac test native_files"$'\n'"oskac test native_parity"$'\n'"oskac test native_default"$'\n'"oskac bins"
+      all="$all"$'\n'"oskac test native_files"$'\n'"oskac test native_files_swaps"$'\n'"oskac test native_parity"$'\n'"oskac test native_default"$'\n'"oskac bins"
     fi
     # A rest-K shard first runs the targets pinned to it.
     case $shard in rest-[0-9]*)

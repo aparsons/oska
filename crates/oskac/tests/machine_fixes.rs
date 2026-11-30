@@ -92,6 +92,7 @@ fn program_of(body: &str) -> Package {
     let mut program = Package {
         manifest: None,
         modules: Vec::new(),
+        ..Default::default()
     };
     for (path, source) in files {
         if path == MANIFEST_PATH {

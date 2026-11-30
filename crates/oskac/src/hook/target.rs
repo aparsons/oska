@@ -89,19 +89,21 @@ pub fn check(shown: &Shown, options: CheckOptions) -> Result<Checked, String> {
             Ok(Checked::File { source, report })
         }
         Target::Dir(dir) => match package::load(dir, "check") {
-            Loaded::Package { package, refused } => {
+            Loaded::Package {
+                package, refused, ..
+            } => {
                 let mut report = package::check(&package, &refused, options);
                 report.diagnostics = report
                     .diagnostics
                     .into_iter()
-                    .map(|d| crate::from_here(&shown.name, d))
+                    .map(|d| crate::places::from_here(&shown.name, d))
                     .collect();
                 Ok(Checked::Package { package, report })
             }
             Loaded::Refused(diagnostics) => Ok(Checked::Refused(
                 diagnostics
                     .into_iter()
-                    .map(|d| crate::from_here(&shown.name, d))
+                    .map(|d| crate::places::from_here(&shown.name, d))
                     .collect(),
             )),
             Loaded::Unreadable(message) => Err(message),

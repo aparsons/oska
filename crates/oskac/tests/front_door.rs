@@ -106,6 +106,18 @@ const PROBES: &[(&str, Probe)] = &[
         ]),
     ),
     (
+        "Dependencies: `[dependencies]`, `use <alias>.x`, `oska.lock`, `--locked`, `oskac audit` (offline only: from the package cache, no fetching from git)",
+        Probe::Package(&[
+            ("oska.toml", include_str!("fixtures/dependencies/app/oska.toml")),
+            ("oska.lock", include_str!("fixtures/dependencies/app/oska.lock")),
+            ("src/main.osk", include_str!("fixtures/dependencies/app/src/main.osk")),
+            ("../cache/v1/github.com/acme/text/1.2.0/commit", include_str!("fixtures/dependencies/cache/v1/github.com/acme/text/1.2.0/commit")),
+            ("../cache/v1/github.com/acme/text/1.2.0/files/oska.toml", include_str!("fixtures/dependencies/cache/v1/github.com/acme/text/1.2.0/files/oska.toml")),
+            ("../cache/v1/github.com/acme/text/1.2.0/files/src/shout.osk", include_str!("fixtures/dependencies/cache/v1/github.com/acme/text/1.2.0/files/src/shout.osk")),
+            ("../cache/v1/github.com/acme/text/1.2.0/files/src/strings.osk", include_str!("fixtures/dependencies/cache/v1/github.com/acme/text/1.2.0/files/src/strings.osk")),
+        ]),
+    ),
+    (
         "`test` blocks and `oskac test`",
         Probe::Tests(
             "fn double(n: Int) -> Int {\n    n * 2\n}\n\n\
@@ -229,6 +241,63 @@ const PROBES: &[(&str, Probe)] = &[
              m.put(\"a\", 2)\n    \
              for e in m.entries() {\n        \
              io.println(e.key)?\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
+        "`Set<T>`, an insertion-ordered set",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             var s: Set<String> = Set.new()\n    \
+             s.add(\"b\")\n    \
+             s.add(\"a\")\n    \
+             for item in s.to_list() {\n        \
+             io.println(item)?\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
+        "`Deque<T>`, a line open at both ends",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             var d: Deque<String> = Deque.new()\n    \
+             d.push_back(\"b\")\n    \
+             d.push_front(\"a\")\n    \
+             for item in d.to_list() {\n        \
+             io.println(item)?\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
+        "`SortedMap<K, V>` and `SortedSet<T>`, collections in ascending key order",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             var m: SortedMap<String, Int> = SortedMap.new()\n    \
+             m.put(\"b\", 1)\n    \
+             m.put(\"a\", 2)\n    \
+             for e in m.to_list() {\n        \
+             io.println(e.key)?\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
+        "`std.regex`, linear-time regular expressions",
+        Probe::Program(
+            "use std.regex\n\n\
+             fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             match regex.compile(\"a+b\") {\n        \
+             Ok(re) => { io.println(if re.is_match(\"caab\") { \"match\" } else { \"none\" })? }\n        \
+             Err(e) => { io.println(e.code)? }\n    }\n    \
+             Ok(())\n}\n",
+        ),
+    ),
+    (
+        "`std.time`: instants, dates, time zones and RFC 3339",
+        Probe::Program(
+            "use std.time\n\nfn main(io: Stdout) -> Result<(), IoError> {\n    \
+             match time.parse_instant(\"2026-11-29T01:06:04-06:00\") {\n        \
+             Ok(i) => io.println(i.to_rfc3339())?\n        \
+             Err(e) => io.println(e.code)?\n    }\n    \
              Ok(())\n}\n",
         ),
     ),
@@ -438,6 +507,7 @@ fn oskac(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oskac"))
         .args(args)
         .env(SECRET.0, SECRET.1)
+        .env("OSKA_PACKAGE_CACHE", dir.join("cache"))
         .current_dir(dir)
         .output()
         .expect("oskac should run")

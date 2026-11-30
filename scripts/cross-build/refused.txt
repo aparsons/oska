@@ -9,6 +9,8 @@ crates/oskac/tests/fixtures/bytes_trust.osk E0300
 crates/oskac/tests/fixtures/cap_fn_join_plain.osk E0270
 crates/oskac/tests/fixtures/contract_placement.osk E0218
 crates/oskac/tests/fixtures/qualified_removed.osk E0273
+crates/oskac/tests/fixtures/store_queries_bad.osk E0227
+crates/oskac/tests/fixtures/unknown_method_closure.osk E0228
 
 # Packages whose layout is refused.
 crates/oskac/tests/fixtures/packages/bad_name E0410
@@ -24,7 +26,7 @@ crates/oskac/tests/fixtures/packages/symlink E0411
 crates/oskac/tests/fixtures/packages/manifest_bad_name E0405
 crates/oskac/tests/fixtures/packages/manifest_bad_version E0405
 crates/oskac/tests/fixtures/packages/manifest_date E0401
-crates/oskac/tests/fixtures/packages/manifest_dependencies E0403
+crates/oskac/tests/fixtures/packages/manifest_dependencies E0415
 crates/oskac/tests/fixtures/packages/manifest_dotted_key E0401
 crates/oskac/tests/fixtures/packages/manifest_inline_table E0401
 crates/oskac/tests/fixtures/packages/manifest_missing_name E0404

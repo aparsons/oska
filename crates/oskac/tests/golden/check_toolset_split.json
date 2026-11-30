@@ -14,5 +14,7 @@
     {"function":"main","method":"write_only","path":"crates/oskac/tests/fixtures/toolset_split.osk","span":{"start":2075,"end":2090},"source":"Fs","result":"FsWrite","root":null},
     {"function":"main","method":"restrict_to","path":"crates/oskac/tests/fixtures/toolset_split.osk","span":{"start":2075,"end":2112},"source":"FsWrite","result":"DirWrite","root":"drafts"}
   ],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
   "verdict": "ok"
 }

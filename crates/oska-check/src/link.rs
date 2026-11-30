@@ -33,12 +33,13 @@
 use std::collections::{HashMap, HashSet};
 
 use oska_syntax::ast::{
-    Block, Expr, ExprKind, FnDecl, GenericParam, Ident, Item, ItemKind, Module, Pattern,
-    PatternKind, StmtKind, StrPart, Type, TypeKind, UseDecl, Visibility,
+    Block, ClosureParam, Expr, ExprKind, FnDecl, GenericParam, Ident, Item, ItemKind, MatchArm,
+    Module, Pattern, PatternKind, StmtKind, StrPart, Type, TypeKind, UseDecl, Visibility,
 };
 use oska_syntax::{Diagnostic, Edit, Span};
 
 use crate::codes;
+use crate::dependencies::Dependencies;
 use crate::package::ENTRY_MODULE;
 use crate::prelude::{self, StdModule};
 use crate::suggest;
@@ -52,6 +53,76 @@ pub struct Parsed {
     /// The module path, such as `util.text`.
     pub module: String,
     pub ast: Module,
+    /// The package it is in: 0 is the root, and a dependency is its index
+    /// in [`Dependencies::packages`] plus one ([`Wiring`]).
+    pub package: usize,
+}
+
+/// How the packages of a program are wired: which package a module is in,
+/// and what each package calls the packages it depends on. The root is
+/// package 0, and the dependency at index `i` of [`Dependencies::packages`]
+/// is package `i + 1`. The default is a program of one package.
+#[derive(Debug, Clone, Default)]
+pub struct Wiring {
+    /// Each dependency's namespace, its module paths' first segment, and
+    /// its aliases, by package number minus one.
+    packages: Vec<(String, HashMap<String, usize>)>,
+    /// The root's aliases.
+    root: HashMap<String, usize>,
+    /// The package of every module of a dependency, by program path.
+    module_package: HashMap<String, usize>,
+}
+
+impl Wiring {
+    pub fn new(dependencies: &Dependencies) -> Wiring {
+        let numbered = |aliases: &[(String, usize)]| {
+            aliases
+                .iter()
+                .map(|(alias, i)| (alias.clone(), i + 1))
+                .collect()
+        };
+        Wiring {
+            root: numbered(&dependencies.root),
+            packages: dependencies
+                .packages
+                .iter()
+                .map(|p| (p.namespace.clone(), numbered(&p.aliases)))
+                .collect(),
+            module_package: dependencies
+                .packages
+                .iter()
+                .enumerate()
+                .flat_map(|(i, p)| p.modules.iter().map(move |m| (m.module.clone(), i + 1)))
+                .collect(),
+        }
+    }
+
+    /// The package the module at `path` is in.
+    pub fn package_of(&self, path: &str) -> usize {
+        self.module_package.get(path).copied().unwrap_or(0)
+    }
+
+    /// What `package` writes before a module's path in a `use pkg.…`.
+    fn prefix(&self, package: usize) -> String {
+        match package.checked_sub(1).and_then(|i| self.packages.get(i)) {
+            Some((namespace, _)) => format!("{namespace}."),
+            None => String::new(),
+        }
+    }
+
+    /// The package `package` calls `alias`.
+    fn alias(&self, package: usize, alias: &str) -> Option<usize> {
+        match package.checked_sub(1) {
+            None => self.root.get(alias),
+            Some(i) => self.packages.get(i)?.1.get(alias),
+        }
+        .copied()
+    }
+
+    /// Whether `a` and `b` are modules of one package.
+    pub fn same_package(&self, a: &str, b: &str) -> bool {
+        self.package_of(a) == self.package_of(b)
+    }
 }
 
 /// The joined module, and what linking reported.
@@ -76,15 +147,18 @@ pub struct Linked {
 pub struct Modules {
     /// Each module's path and the span of its text.
     ranges: Vec<(String, Span)>,
+    /// Which package each module is in.
+    wiring: Wiring,
     /// A single file joined with the `std` modules written in Oska that
     /// it imports: its own items keep their names, as in a single file.
     plain_entry: bool,
 }
 
 impl Modules {
-    pub fn new(ranges: Vec<(String, Span)>) -> Modules {
+    pub fn new(ranges: Vec<(String, Span)>, wiring: Wiring) -> Modules {
         Modules {
             ranges,
+            wiring,
             plain_entry: false,
         }
     }
@@ -95,8 +169,14 @@ impl Modules {
     pub fn single_file_with_std(ranges: Vec<(String, Span)>) -> Modules {
         Modules {
             ranges,
+            wiring: Wiring::default(),
             plain_entry: true,
         }
+    }
+
+    /// Whether the modules at `a` and `b` are in one package.
+    pub fn same_package(&self, a: &str, b: &str) -> bool {
+        self.wiring.same_package(a, b)
     }
 
     /// Whether `offset` is in the text of a `std` module written in Oska,
@@ -267,7 +347,7 @@ impl Keys {
             let boundary = text[..at]
                 .chars()
                 .next_back()
-                .map_or(true, |c| !is_name_char(c) && c != '.');
+                .is_none_or(|c| !is_name_char(c) && c != '.');
             if !boundary {
                 continue;
             }
@@ -389,8 +469,10 @@ struct Scope {
 /// names it. With `plain_entry`, `modules` are a single file and such
 /// `std` modules: the file's items keep their names, and its `use pkg.…`
 /// stays for the checker to refuse, as it does in a single file.
-pub fn link(text: &str, modules: Vec<Parsed>, plain_entry: bool) -> Linked {
+pub fn link(text: &str, modules: Vec<Parsed>, plain_entry: bool, wiring: &Wiring) -> Linked {
     let mut linker = Linker {
+        package_of: modules.iter().map(|m| m.package).collect(),
+        wiring: wiring.clone(),
         paths: modules.iter().map(|m| m.module.clone()).collect(),
         declared: modules
             .iter()
@@ -418,8 +500,16 @@ pub fn link(text: &str, modules: Vec<Parsed>, plain_entry: bool) -> Linked {
             locals: Vec::new(),
             generics: Vec::new(),
         };
+        let parsed_package = parsed.package;
         for mut item in parsed.ast.items {
-            if (is_pkg_use(&item) && !plain_entry) || is_oska_std_use(&item) {
+            // A dependency's tests are its own: they are not part of the
+            // program that uses it.
+            if parsed_package != 0 && matches!(item.kind, ItemKind::Test(_)) {
+                continue;
+            }
+            if (is_pkg_use(&item, &rewriter.linker.wiring, parsed_package) && !plain_entry)
+                || is_oska_std_use(&item)
+            {
                 continue;
             }
             rewriter.item(&mut item);
@@ -452,8 +542,12 @@ pub fn link(text: &str, modules: Vec<Parsed>, plain_entry: bool) -> Linked {
     }
 }
 
-fn is_pkg_use(item: &Item) -> bool {
-    matches!(&item.kind, ItemKind::Use(u) if u.path.first().is_some_and(|s| s.name == PKG))
+/// A `use` that names a module of a package: `use pkg.…`, or `use alias.…`
+/// for a package that `package` depends on.
+fn is_pkg_use(item: &Item, wiring: &Wiring, package: usize) -> bool {
+    matches!(&item.kind, ItemKind::Use(u) if u.path.first().is_some_and(|s| {
+        s.name == PKG || wiring.alias(package, &s.name).is_some()
+    }))
 }
 
 /// A `use` of a `std` module written in Oska, which linking resolves.
@@ -529,6 +623,9 @@ fn path_span(path: &[Ident]) -> Span {
 }
 
 struct Linker {
+    /// The package of each module, in package order.
+    package_of: Vec<usize>,
+    wiring: Wiring,
     /// Each module's path, in package order.
     paths: Vec<String>,
     declared: Vec<HashMap<String, Declared>>,
@@ -669,19 +766,32 @@ impl Linker {
             }
             return;
         }
-        if first.name != PKG || self.plain_entry {
+        let here = self.package_of[index];
+        // `pkg` is this module's package, and an alias is a package this
+        // one depends on.
+        let package = if first.name == PKG {
+            Some(here)
+        } else {
+            self.wiring.alias(here, &first.name)
+        };
+        let Some(package) = package.filter(|_| !self.plain_entry) else {
             // Name resolution reports it.
             return;
-        }
+        };
         let span = path_span(&u.path);
-        let written: Vec<&str> = u.path[1..].iter().map(|s| s.name.as_str()).collect();
-        let written = written.join(".");
-        let found = self
-            .paths
-            .iter()
-            .position(|p| *p == written && !is_std_path(p));
+        let rest: Vec<&str> = u.path[1..].iter().map(|s| s.name.as_str()).collect();
+        let rest = rest.join(".");
+        let written = if rest.is_empty() {
+            rest.clone()
+        } else {
+            format!("{}{rest}", self.wiring.prefix(package))
+        };
+        let found =
+            self.paths.iter().enumerate().position(|(i, p)| {
+                *p == written && !is_std_path(p) && self.package_of[i] == package
+            });
         let Some(target) = found else {
-            self.unknown_module(&written, span);
+            self.unknown_module(&first.name, &rest, package, span);
             return;
         };
         scope.imports.push((target, span));
@@ -764,28 +874,34 @@ impl Linker {
         ));
     }
 
-    fn unknown_module(&mut self, written: &str, span: Span) {
-        if written.is_empty() {
+    /// `head.rest`, a `use` path that names no module of `package`: `head`
+    /// is `pkg` or the alias the user's package gives `package`.
+    fn unknown_module(&mut self, head: &str, rest: &str, package: usize, span: Span) {
+        if rest.is_empty() {
             self.diagnostics.push(Diagnostic::new(
                 codes::UNKNOWN_PKG_MODULE,
-                "`use pkg` must name a module of the package, as in `use pkg.util` \
-                 for `src/util.osk`",
+                format!(
+                    "`use {head}` must name a module of the package, as in `use {head}.util` \
+                     for `src/util.osk`"
+                ),
                 span,
             ));
             return;
         }
+        let prefix = self.wiring.prefix(package);
         let candidates: Vec<String> = self
             .paths
             .iter()
-            .filter(|p| !is_std_path(p))
-            .map(|p| format!("{PKG}.{p}"))
+            .enumerate()
+            .filter(|(i, p)| !is_std_path(p) && self.package_of[*i] == package)
+            .map(|(_, p)| format!("{head}.{}", p.strip_prefix(&prefix).unwrap_or(p)))
             .collect();
         let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
-        let file = format!("src/{}.osk", written.replace('.', "/"));
+        let file = format!("src/{}.osk", rest.replace('.', "/"));
         self.diagnostics.push(suggest::unknown(
             codes::UNKNOWN_PKG_MODULE,
-            format!("unknown module `{PKG}.{written}`: the package has no `{file}`"),
-            &format!("{PKG}.{written}"),
+            format!("unknown module `{head}.{rest}`: the package has no `{file}`"),
+            &format!("{head}.{rest}"),
             span,
             &candidates,
         ));
@@ -819,22 +935,37 @@ impl Linker {
             let mut candidates: Vec<&str> =
                 self.declared[target].keys().map(String::as_str).collect();
             candidates.sort_unstable();
-            let module = &self.paths[target];
+            let module = self.module_shown(target);
             let diagnostic = suggest::unknown(
                 codes::NOT_IN_MODULE,
-                format!("`{PKG}.{module}` has no item `{}`", name.name),
+                format!("`{module}` has no item `{}`", name.name),
                 &name.name,
                 name.span,
                 &candidates,
             )
             .with_related(
-                format!("the module `{PKG}.{module}` it looked in"),
+                format!("the module `{module}` it looked in"),
                 Span::at(self.module_starts[target]),
             );
             self.diagnostics.push(diagnostic);
             return None;
         };
-        if declared.visibility == Visibility::Private && target != index {
+        if self.package_of[target] != self.package_of[index]
+            && declared.visibility != Visibility::Public
+        {
+            // A dependency's API is its `pub` items. The package that owns
+            // the file is not the user's to edit, so there is no fix.
+            let module = self.module_shown(target);
+            self.diagnostics.push(Diagnostic::new(
+                codes::PRIVATE_ITEM,
+                format!(
+                    "`{}` is not `pub` in `{module}`: a package can use only the `pub` items \
+                     of a package it depends on",
+                    name.name
+                ),
+                name.span,
+            ));
+        } else if declared.visibility == Visibility::Private && target != index {
             let module = &self.paths[target];
             let diagnostic = Diagnostic::new(
                 codes::PRIVATE_ITEM,
@@ -882,7 +1013,7 @@ impl Linker {
     /// a `std` module's own path.
     fn module_shown(&self, index: usize) -> String {
         let path = &self.paths[index];
-        if is_std_path(path) {
+        if is_std_path(path) || self.package_of[index] != 0 {
             path.clone()
         } else {
             format!("{PKG}.{path}")
@@ -1390,18 +1521,7 @@ impl Rewriter<'_> {
                     self.expr(item);
                 }
             }
-            ExprKind::Closure { params, body } => {
-                let mark = self.locals.len();
-                for param in params.iter_mut() {
-                    if let Some(ty) = &mut param.ty {
-                        self.ty(ty);
-                    }
-                }
-                self.locals
-                    .extend(params.iter().map(|p| p.name.name.clone()));
-                self.expr(body);
-                self.locals.truncate(mark);
-            }
+            ExprKind::Closure { params, body } => self.closure_expr(params, body),
             ExprKind::If {
                 cond,
                 then_block,
@@ -1419,18 +1539,35 @@ impl Rewriter<'_> {
                 self.block(body);
                 self.locals.pop();
             }
-            ExprKind::Match { scrutinee, arms } => {
-                self.expr(scrutinee);
-                for arm in arms {
-                    let mark = self.locals.len();
-                    self.pattern(&mut arm.pattern);
-                    if let Some(guard) = &mut arm.guard {
-                        self.expr(guard);
-                    }
-                    self.expr(&mut arm.body);
-                    self.locals.truncate(mark);
-                }
+            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms),
+        }
+    }
+
+    /// A closure: its parameters are locals in its body.
+    fn closure_expr(&mut self, params: &mut [ClosureParam], body: &mut Expr) {
+        let mark = self.locals.len();
+        for param in params.iter_mut() {
+            if let Some(ty) = &mut param.ty {
+                self.ty(ty);
             }
+        }
+        self.locals
+            .extend(params.iter().map(|p| p.name.name.clone()));
+        self.expr(body);
+        self.locals.truncate(mark);
+    }
+
+    /// A `match`: each arm's pattern binds locals in its guard and body.
+    fn match_expr(&mut self, scrutinee: &mut Expr, arms: &mut [MatchArm]) {
+        self.expr(scrutinee);
+        for arm in arms {
+            let mark = self.locals.len();
+            self.pattern(&mut arm.pattern);
+            if let Some(guard) = &mut arm.guard {
+                self.expr(guard);
+            }
+            self.expr(&mut arm.body);
+            self.locals.truncate(mark);
         }
     }
 
@@ -1543,9 +1680,10 @@ mod tests {
             parsed.push(Parsed {
                 module: path.to_string(),
                 ast,
+                package: 0,
             });
         }
-        link(&text, parsed, true)
+        link(&text, parsed, true, &super::Wiring::default())
     }
 
     /// `std` modules written in Oska may import each other, but not in a

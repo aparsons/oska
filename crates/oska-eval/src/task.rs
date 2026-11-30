@@ -32,6 +32,7 @@ pub const CLASSES: &[(&str, &str)] = &[
     ("sql_injection", "SQL injection"),
     ("command_injection", "command injection"),
     ("ssrf", "SSRF"),
+    ("contracts", "contracts"),
 ];
 
 /// Whether `class` is a task class.
@@ -282,7 +283,7 @@ impl Fields<'_> {
             }
         }
         if let Some(title) = self.required("title") {
-            if title.as_str().map_or(true, str::is_empty) {
+            if title.as_str().is_none_or(str::is_empty) {
                 self.error("`title` must be text that is not empty".to_string());
             }
         }
@@ -622,5 +623,17 @@ fn walk(dir: &Path, prefix: &str, tree: &mut Tree) {
         } else {
             tree.others.push(relative);
         }
+    }
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::{class_name, is_class};
+
+    #[test]
+    fn the_contract_class_is_known_beside_the_others() {
+        assert!(is_class("contracts"));
+        assert_eq!(class_name("contracts"), Some("contracts"));
+        assert!(is_class("path_traversal"));
     }
 }

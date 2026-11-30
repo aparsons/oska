@@ -90,20 +90,31 @@ pub const INTRINSICS: Table = &[
     ("Dir.read_only", Plain(fs_read_only)),
     ("Dir.restrict_to", Plain(dir_restrict_to)),
     ("Dir.write_only", Plain(fs_write_only)),
+    ("DirRead.exists", Plain(fs_exists)),
     ("DirRead.list_dir", Plain(fs_list_dir)),
+    ("DirRead.metadata", Plain(fs_metadata)),
     ("DirRead.read_bytes", Plain(fs_read_bytes)),
     ("DirRead.read_to_string", Plain(fs_read_to_string)),
     ("DirRead.restrict_to", Plain(dir_restrict_to)),
     ("DirRead.restrict_to_file", Plain(dir_restrict_to_file)),
+    ("DirWrite.append", Plain(fs_append)),
     ("DirWrite.create_dir", Plain(fs_create_dir)),
+    ("DirWrite.remove_dir", Plain(fs_remove_dir)),
+    ("DirWrite.remove_file", Plain(fs_remove_file)),
+    ("DirWrite.rename", Plain(fs_rename)),
     ("DirWrite.restrict_to", Plain(dir_restrict_to)),
+    ("DirWrite.sync", Plain(fs_sync)),
     ("DirWrite.restrict_to_file", Plain(dir_restrict_to_file)),
+    ("DirWrite.with_lock", HigherOrder(fs_with_lock)),
     ("DirWrite.write", Plain(fs_write)),
     ("DirWrite.write_bytes", Plain(fs_write_bytes)),
     ("Env.get", Plain(env_get)),
     ("Env.secret", HigherOrder(env_secret)),
+    ("FileRead.metadata", Plain(file_metadata)),
     ("FileRead.read_bytes", Plain(file_read_bytes)),
     ("FileRead.read_to_string", Plain(file_read_to_string)),
+    ("FileWrite.append", Plain(file_append)),
+    ("FileWrite.sync", Plain(file_sync)),
     ("FileWrite.write", Plain(file_write)),
     ("FileWrite.write_bytes", Plain(file_write_bytes)),
     ("Fs.read_only", Plain(fs_read_only)),
@@ -144,6 +155,7 @@ pub const INTRINSICS: Table = &[
     ("todo", Plain(todo)),
     ("map_entry_limit", Plain(map_entry_limit)),
     ("map_probe_limit", Plain(map_probe_limit)),
+    ("deque_item_limit", Plain(deque_item_limit)),
 ];
 
 /// The intrinsic named `name`, from every module's table.
@@ -857,6 +869,147 @@ fn fs_create_dir(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Val
     io_unit(result, span)
 }
 
+/// `DirWrite.with_lock(self, f)`: take the host's exclusive lock on the
+/// directory (`Host::lock_beneath`), call `f` with this same capability,
+/// and release the lock when `f` returns or panics (the guard drops as
+/// the result leaves this function). A lock already held, or one that
+/// cannot be taken, is `Err(IoError)` and `f` is not called.
+fn fs_with_lock(
+    interp: &mut Interpreter<'_, '_>,
+    args: &mut Args,
+    span: Span,
+) -> Result<Value, Panic> {
+    let locked =
+        root_for(fs_cap(&args[0]), Intent::Write).and_then(|root| interp.host().lock_beneath(root));
+    let _lock = match locked {
+        Ok(lock) => lock,
+        Err(err) => return io_failure(&err, span),
+    };
+    let capability = args[0].clone();
+    let result = interp.call_value(&args[1], vec![capability], span)?;
+    Ok(Value::ok(result))
+}
+
+/// `DirRead.exists(self, path)`: whether anything is at `path`, which
+/// `.` makes the root itself. A path that leaves the root is an error,
+/// not `false`.
+fn fs_exists(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let raw = args[1].fields()[0].as_str();
+    let result = root_for(fs_cap(&args[0]), Intent::Read).and_then(|root| {
+        let names = confine::names(raw)?;
+        host.exists_beneath(root, &names)
+    });
+    match result {
+        Ok(there) => Ok(Value::ok(Value::Bool(there))),
+        Err(err) => io_failure(&err, span),
+    }
+}
+
+/// `DirRead.metadata(self, path)`: the kind and size of what is at
+/// `path`.
+fn fs_metadata(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let raw = args[1].fields()[0].as_str();
+    let result = root_for(fs_cap(&args[0]), Intent::Read).and_then(|root| {
+        let names = confine::names(raw)?;
+        host.metadata_beneath(root, &names)
+    });
+    metadata_value(result, span)
+}
+
+/// `FileRead.metadata(self)`: the kind and size of the file.
+fn file_metadata(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let result = file_root(&args[0]).and_then(|root| host.metadata_beneath(root, &[]));
+    metadata_value(result, span)
+}
+
+/// The `Metadata` `result` describes, or the failure.
+fn metadata_value(result: io::Result<crate::host::Meta>, span: Span) -> Result<Value, Panic> {
+    use crate::host::Kind;
+    match result {
+        Ok(meta) => {
+            let kind = match meta.kind {
+                Kind::File => "File",
+                Kind::Directory => "Directory",
+                Kind::Other => "Other",
+            };
+            Ok(Value::ok(Value::Struct {
+                ty: "Metadata".into(),
+                fields: Rc::new(vec![
+                    Value::variant("FileKind", kind, Vec::new()),
+                    Value::int(i128::from(meta.size)),
+                ]),
+            }))
+        }
+        Err(err) => io_failure(&err, span),
+    }
+}
+
+/// `DirWrite.append(self, path, contents)`: confined like a write, so
+/// `path` ends in a plain name.
+fn fs_append(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let raw = args[1].fields()[0].as_str();
+    let contents = text(args, 2).as_bytes();
+    let result = root_for(fs_cap(&args[0]), Intent::Write).and_then(|root| {
+        let names = confine::names_to_create(raw)?;
+        host.append_file_beneath(root, &names, contents)
+    });
+    io_unit(result, span)
+}
+
+/// `FileWrite.append(self, contents)`.
+fn file_append(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let contents = text(args, 1).as_bytes();
+    let result = file_root(&args[0]).and_then(|root| host.append_file_beneath(root, &[], contents));
+    io_unit(result, span)
+}
+
+/// `DirWrite.sync(self)`: flush the directory the capability is rooted
+/// at.
+fn fs_sync(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let result =
+        root_for(fs_cap(&args[0]), Intent::Write).and_then(|root| host.sync_dir_beneath(root));
+    io_unit(result, span)
+}
+
+/// `FileWrite.sync(self)`: flush the one file the capability reaches.
+fn file_sync(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let result = file_root(&args[0]).and_then(|root| host.sync_file_beneath(root, &[]));
+    io_unit(result, span)
+}
+
+/// `DirWrite.remove_file(self, path)`: confined like a write.
+fn fs_remove_file(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let raw = args[1].fields()[0].as_str();
+    let result = root_for(fs_cap(&args[0]), Intent::Write).and_then(|root| {
+        let names = confine::names_to_create(raw)?;
+        host.remove_file_beneath(root, &names)
+    });
+    io_unit(result, span)
+}
+
+/// `DirWrite.remove_dir(self, path)`: confined like a write.
+fn fs_remove_dir(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let raw = args[1].fields()[0].as_str();
+    let result = root_for(fs_cap(&args[0]), Intent::Write).and_then(|root| {
+        let names = confine::names_to_create(raw)?;
+        host.remove_dir_beneath(root, &names)
+    });
+    io_unit(result, span)
+}
+
+/// `DirWrite.rename(self, from, to)`: both paths are confined like a
+/// write, and walked beneath this one root.
+fn fs_rename(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let from = args[1].fields()[0].as_str();
+    let to = args[2].fields()[0].as_str();
+    let result = root_for(fs_cap(&args[0]), Intent::Write).and_then(|root| {
+        let from = confine::names_to_create(from)?;
+        let to = confine::names_to_create(to)?;
+        host.rename_beneath(root, &from, &to)
+    });
+    io_unit(result, span)
+}
+
 /// `FileRead.read_to_string(self)`: the file's text, opened by its name
 /// beneath the parent directory's handle (`confine.rs`).
 fn file_read_to_string(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
@@ -973,10 +1126,21 @@ fn map_probe_limit(_: &mut dyn Host, _: &mut Args, span: Span) -> Result<Value, 
     ))
 }
 
-/// The messages of `P0044` and `P0045`, the same in the native backend.
-pub const MAP_ENTRY_LIMIT_MESSAGE: &str = "the map holds as many entries as its limit allows";
-pub const MAP_PROBE_LIMIT_MESSAGE: &str =
-    "the map's keys collide under every hash it tries: they look chosen to flood it";
+/// `std.deque`'s `P0051`: an item past the deque's item limit.
+fn deque_item_limit(_: &mut dyn Host, _: &mut Args, span: Span) -> Result<Value, Panic> {
+    Err(Panic::new(
+        codes::DEQUE_ITEM_LIMIT,
+        DEQUE_ITEM_LIMIT_MESSAGE,
+        span,
+    ))
+}
+
+/// The messages of `P0044`, `P0045` and `P0051` are the native backend's,
+/// so that the two backends cannot drift.
+use oska_check::limits::messages::{
+    DEQUE_ITEM_LIMIT as DEQUE_ITEM_LIMIT_MESSAGE, MAP_ENTRY_LIMIT as MAP_ENTRY_LIMIT_MESSAGE,
+    MAP_PROBE_LIMIT as MAP_PROBE_LIMIT_MESSAGE,
+};
 
 /// `U8.rotl(self, n)`, and `U32`'s and `U64`'s: `P0008` for an amount
 /// out of range (`ops::rotate`).
@@ -1206,6 +1370,12 @@ mod tests {
         let missing: Vec<&String> = names
             .iter()
             .filter(|name| !exempt.iter().any(|e| e == owner(name)))
+            // A `List` method written in Oska in `std.core` (ADR 0034) is
+            // a call of that function, not of an intrinsic.
+            .filter(|name| {
+                let (ty, method) = name.split_once('.').unwrap_or((name, ""));
+                !builtins::is_core_method(ty, method)
+            })
             .filter(|name| !implemented(name))
             .collect();
         assert!(

@@ -61,6 +61,20 @@ impl Body<'_, '_, '_> {
         self.out.diagnostics.push(diagnostic);
     }
 
+    /// Report the use at `span` of `what`, declared in `module` of another
+    /// package without `pub`. That package's file is not the user's to
+    /// edit, so there is no fix.
+    fn not_public(&mut self, what: &str, module: &str, span: Span) {
+        self.out.diagnostics.push(Diagnostic::new(
+            codes::PRIVATE_ITEM,
+            format!(
+                "{what} is not `pub` in `{module}`: a package can use only the `pub` items \
+                 of a package it depends on"
+            ),
+            span,
+        ));
+    }
+
     /// Whether `sig`, a method of `type_name` called at `span`, may be
     /// called here: an inherent method must be `pub(pkg)` or `pub`, or in
     /// this module; a trait's method needs the trait to be. Reports one
@@ -73,17 +87,29 @@ impl Body<'_, '_, '_> {
         let Some(declared) = declared else {
             return true;
         };
-        if declared.visibility != Visibility::Private {
-            return true;
-        }
         let Some(module) = self.foreign(declared.start) else {
             return true;
         };
+        // A dependency's methods and traits are for its users only when
+        // `pub`: `pub(pkg)` is for the package that declares them.
+        let other_package = !self.out.modules.same_package(&module, self.here());
+        let needed = if other_package {
+            Visibility::Public
+        } else {
+            Visibility::Package
+        };
+        if declared.visibility >= needed {
+            return true;
+        }
         // The message is made only for a method it refuses (#572).
         let what = match &sig.trait_name {
             None => format!("the method `{}` of `{}`", sig.name, type_name),
             Some(trait_name) => format!("the trait `{}` of the method `{}`", trait_name, sig.name),
         };
+        if other_package {
+            self.not_public(&what, &module, span);
+            return false;
+        }
         let at = self.marker_at(&declared);
         self.private(&what, &module, "pub(pkg) ", at, span);
         false

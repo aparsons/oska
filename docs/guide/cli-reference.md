@@ -9,6 +9,7 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -19,6 +20,7 @@ USAGE:
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>]
               [-- args...]
@@ -38,6 +40,7 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+               [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
@@ -46,6 +49,7 @@ USAGE:
                                            substring; with --update, write
                                            new and changed snapshots
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -55,10 +59,14 @@ USAGE:
                                            the -o directory
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
+                  [--locked] [--package-cache=<dir>]
                                            Build a source file or package for
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac audit [path] [--format=json]     List each dependency of a package
+                                           with its version, its authority and
+                                           the approval that covers it
     oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]
                                            Apply the machine fixes to a source
                                            file or package, checking again
@@ -95,6 +103,22 @@ USAGE:
                                            install receipt
     oskac self uninstall [--format=json]   Remove this managed install, as the
                                            installer's uninstall does
+    oskac self check [--format=json] [--no-identify]
+                                           Ask oskalang.dev whether a newer
+                                           release exists, verified against the
+                                           pinned release key, and whether this
+                                           binary is the published one; with
+                                           self update, the only commands that
+                                           use the network
+    oskac self update [--version X [--allow-downgrade] | --rollback]
+                      [--keep-previous] [--format=json]
+                                           Replace this managed install with
+                                           the latest verified release, or
+                                           with release X; an older release
+                                           needs --allow-downgrade. --rollback
+                                           goes back one version.
+                                           --keep-previous keeps the replaced
+                                           binary for this update only
     oskac --version [--format=json]        Print the version
     oskac --help                           Print this help
 ```
@@ -104,7 +128,7 @@ USAGE:
 - A flag may come anywhere before `--`. Anything else is a positional argument.
 - Everything after `--` belongs to the program being run, and only `oskac run` uses it.
 - `--target <platform>`, or `--target=<platform>`, is for `oskac build` only: any other command given it prints the usage text to standard error and exits with 2.
-- `--version <X.Y.Z>` and `--key <file>` (or `--version=<X.Y.Z>` and `--key=<file>`) are for `oskac release` only: any other command given `--key` or `--version=` prints the usage text to standard error and exits with 2. `--version` alone, with no command, prints `oskac`'s own version.
+- `--version <X.Y.Z>` and `--key <file>` (or `--version=<X.Y.Z>` and `--key=<file>`) are for `oskac release` only (`--version <X.Y.Z>` is also taken by `oskac self update`): any other command given `--key` or `--version=` prints the usage text to standard error and exits with 2. `--version` alone, with no command, prints `oskac`'s own version.
 - Any `--format=` value other than `json` means the default, human-readable output.
 - An unknown flag is treated as a positional argument, so the command is not recognized. `oskac` then prints the usage text to standard error and exits with 2. Running `oskac` with no arguments does the same.
 - A file that cannot be read prints `error: cannot read <path>: <reason>` to standard error and exits with 1, even with `--format=json`.
@@ -121,6 +145,10 @@ USAGE:
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
 | `--filter=<substring>` | `test` | Run only the tests whose names contain `<substring>`, case-sensitive. Also written `--filter <substring>`, unless the substring starts with `--`. The others are neither run nor reported as tests, and the report says how many were filtered out. A filter that matches no test is an error (exit code 1). A missing or empty substring or a repeated flag is a usage error that says which, `error: --filter ...` on standard error (with `--format=json`, `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output); the flag on any other command prints the usage text. Either exits with 2. |
 | `--update` | `test` | Write each snapshot that `t.assert_snapshot` finds missing or different, instead of failing the test, and list what was written. It never deletes a snapshot. Any other command given it is a usage error (exit code 2). See [snapshots](testing.md#snapshots). |
+| `--allow-downgrade` | `self update` | With `--version X`, install release `X` even if it is older than the installed `oskac`; the action is `downgraded`. Without `--version`, or on any other command, it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
+| `--rollback` | `self update` | Go back exactly one version, to the receipt's `previous_version`, by downloading and verifying that release like an install, or from the copy `--keep-previous` kept if the update checker finds its SHA-256 is the recorded one. The action is `downgraded` and the JSON `source` is `downloaded` or `kept`. Without a recorded previous version it fails with `no_previous_version`. Not with `--version` or `--allow-downgrade`; on any other command it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
+| `--keep-previous` | `self update` | Keep a copy of the binary this update replaces, beside the live one, for this update only: the receipt records its version, path and SHA-256 from the release's signed `SHA256SUMS` (`kept_previous` in the JSON). The next update or rollback discards the copy unless it passes `--keep-previous` again; `oskac self uninstall` and the installer's `--uninstall` remove it. A binary that is not the published release is not kept. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
+| `--no-identify` | `self check` | Skip the comparison of the running `oskac`'s SHA-256 with the release's signed `SHA256SUMS`, and the two extra downloads it needs; `identity.state` is `skipped`. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--event=post-edit`, `--event=stop` | `hook` | The event the hook handles. It is required. |
 | `--interpret` | `run`, `test` | Run on the interpreter, on Linux and macOS too, where the program is otherwise compiled and run natively. See [platform support](#platform-support). The other commands accept the flag and ignore it. |
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
@@ -134,6 +162,8 @@ USAGE:
 | `--max-memory=<bytes>` | `run` | Stop the program with `P0040` (exit code 101) before its values (texts, lists, structs, enum values, closures) take more than `<bytes>` bytes, net of those it let go of. The backends may stop at different points. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
 | `--lib` | `new` | Lay out a library: `src/lib.osk` and no `main`. Any other command given it is a usage error (exit code 2). |
 | `--no-agent-files` | `new` | Leave out `AGENTS.md` and `CLAUDE.md`. Any other command given it is a usage error (exit code 2). |
+| `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. Any other command refuses the flag as a usage error (exit code 2). |
+| `--package-cache=<dir>` | `check`, `run`, `test`, `build`, `release`, `audit` | Read dependencies from the package cache in `<dir>`. It beats `OSKA_PACKAGE_CACHE`, which beats `packages` in the Oska home (`$OSKA_HOME/packages`, else `~/.oska/packages`). Reading never writes the cache, so a read-only directory works, such as one mounted into CI. An empty value, a repeated flag, or the flag on any other command is a usage error (exit code 2). |
 | `--no-cache` | `check`, `run`, `test`, `build`, `release` | Neither read nor write the [build cache](#oskac-cache). Any other command refuses it as a usage error (exit code 2). |
 
 ## `oskac lex`
@@ -314,6 +344,21 @@ The first line puts the name and the version under the signature, so a signed re
 | `1` | The checker refused the program, the directory could not be written or already exists (`E0391`), the key is missing, is not an SSH signing key, or could not sign (`E0396`), or the program's name cannot name a release (`E0397`). |
 | `2` | The version is missing or is not `X.Y.Z` (`E0395`), or the program uses something the native backend cannot compile yet (`E0371`, `E0390`), or the backend's code would depend on a secret (`E0398`, a bug in `oskac`). |
 
+## `oskac audit`
+
+`oskac audit [path] [--format=json]` lists every package the package in `path` (the current directory with none) depends on, directly or not, with its version, its own authority (counted over its `pub` items, as the lockfile records it) and each approval that reaches it: the `[approved]` array of every direct dependency whose subgraph holds the package, and whether that array covers its authority. It checks the package first, as `oskac check` does, and refuses with the diagnostics, such as a widening below an approved dependency (`E0430`), when there are any. The cached packages are verified against `oska.lock` (`E0428`), and `audit` never writes the lockfile or the cache. A package with no dependencies prints `no dependencies`.
+
+```text
+github.com/acme/netio@1.0.0
+  authority: Net
+  approved by `wire`: Net (covers)
+github.com/acme/wire@1.0.0
+  authority: pure
+  approved by `wire`: Net (covers)
+```
+
+With `--format=json` it prints one JSON object on one line, `{"dependencies": [...]}`, each entry with `package` (the URL), `version`, `authority` (sorted kinds, `[]` for a pure package) and `approvals`, a list of `{"alias", "approved", "covers"}`. Exit code 0 when it lists them, 1 when the package is refused, 2 for a usage error, such as a file instead of a directory.
+
 ## `oskac fix`
 
 `oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]` applies the fixes that are safe to apply automatically to a file or package, as `check` takes them. With `--release` each check is the release check, so the release check's `machine` fixes are applied too, such as removing `dbg` (`E0216`) and an unused parameter of `main` (`E0296`). It checks the program, applies the fix of the first diagnostic, in the order `check` reports them, whose applicability is `machine`, checks again, and repeats until no such fix is left. With `--placeholders` it applies `placeholders` fixes too, such as `match` arms whose body is `todo()`, which compile but are left to fill in. It never applies a `maybe` fix or a suggestion. It stops early when a fix leaves its own diagnostic in place, which it then undoes, or after 100 rounds.
@@ -397,7 +442,9 @@ On success it prints the files it wrote and exits with 0. With `--format=json` i
 
 ## `oskac self`
 
-`oskac self info [--format=json]` and `oskac self uninstall [--format=json]` ask `oskac` about its own installation and remove it, without the installer. They read the [install receipt](install.md#the-install-receipt) in the Oska home (`~/.oska`, or `OSKA_HOME`), and `oskac` makes no network connection to do it. Any other `self` command or flag is a usage error (exit code 2); with `--format=json` it prints `{"ok":false,"error":"usage","message":"..."}`.
+`oskac self info [--format=json]`, `oskac self check [--format=json] [--no-identify]` and `oskac self uninstall [--format=json]` ask `oskac` about its own installation, check it against the signed release index and remove it, without the installer. They read the [install receipt](install.md#the-install-receipt) in the Oska home (`~/.oska`, or `OSKA_HOME`). `info` and `uninstall` make no network connection; `self check` and `self update` are the only commands that do, to `https://oskalang.dev` only, and `oskac` uses the network for nothing else. The [install guide](install.md#update-with-oskac-self-update) has the managed-install rule, rollback, every error code and the residual risks.
+
+`oskac self check` reports the installed and the latest version and whether the running binary is a genuine release, verified against the release key built into `oskac`. It exits 0 whether or not an update exists. It installs, replaces and deletes nothing; its only write is raising the receipt's `index_serial` after a verified check, and it raises the receipt found in the Oska home even when the running binary is not the managed one (the serial memory is shared). `--no-identify` skips the comparison of the binary's SHA-256 with the release's signed `SHA256SUMS`. The JSON fields, the identity states and the error codes are in [Check with `oskac self check`](install.md#check-with-oskac-self-check). `oskac self update [--version X [--allow-downgrade]]` replaces this `oskac` with the latest release, or with release `X`, after the update checker has verified the signed index, the `SHA256SUMS` signature, the binary's SHA-256 and the version the new binary reports, and only on a managed install (one the installer put in place and recorded in the receipt, at the path of the running `oskac`); any other install is refused with `unmanaged_install` before any network use. It prints `updated`, `current` or `downgraded` (`--format=json`: `ok`, `action`, `from`, `to`, `index_serial`, `site`, `warnings`, and `source` with `--rollback` (`downloaded` or `kept`) and `kept_previous` with `--keep-previous` (`{"version","path","sha256"}`, or `null` when nothing was kept)). A release older than the installed one is refused with `downgrade_refused` unless `--version X --allow-downgrade` names it. `oskac self update --rollback` goes back exactly one version, to the receipt's `previous_version`: with no kept copy it downloads that release from oskalang.dev and verifies it exactly like an install, and reports `downgraded` with `"source":"downloaded"`. `--keep-previous` keeps the binary an update replaces, for that update only, and records its version, path and SHA-256 (from the signed `SHA256SUMS`) in the receipt's `kept_previous`; a rollback from it has the update checker re-hash the file and uses it only if that is the recorded SHA-256 (`"source":"kept"`), otherwise it ignores the copy, warns, and downloads. A failure leaves the installed `oskac` and the receipt as they were. Any other `self` command or flag is a usage error (exit code 2); with `--format=json` it prints `{"ok":false,"error":"usage","message":"..."}`.
 
 `self info` prints the version, the platform (on Linux with the build, `gnu` or `musl`), the canonical path of the running executable, the Oska home and the receipt. With `--format=json` it prints one object: `version`, `platform`, `linux_build` (`"gnu"` for the glibc build or `"musl"` for the musl build, from the target `oskac` was compiled for; `null` on macOS and Windows), `executable`, `oska_home` (`null` with no home), `receipt` (the receipt as parsed, with every field it has, or `null` when there is none or it cannot be read), `receipt_error` (why it cannot be read, else `null`), `receipt_matches` and `digest_checked`. `receipt_matches` is `true` when the receipt's `version` is this `oskac`'s and it lists this executable as a `binary`, by path. `digest_checked` is always `false`: `oskac` does not check the receipt's SHA-256 digests, so it identifies its install by path and version only. It exits with 0.
 
@@ -425,7 +472,7 @@ Then it removes `bin` and the Oska home if they are left empty, and it never tou
 
 ## `oskac --version` and `oskac --help`
 
-`oskac --version` prints `oskac` and the version on one line, such as `oskac 0.5.0`, and `oskac --help` prints the text at the top of this page. Both also answer to the short forms `-V` and `-h`. With `--format=json`, `--version` prints a JSON object instead: `{"name":"oskac","version":"0.5.0"}`.
+`oskac --version` prints `oskac` and the version on one line, such as `oskac 0.5.0`, then the release of the time zone data that `std.time` uses on a second line, such as `zone data 2026e` (the text `time.zone_data_version()` returns), and `oskac --help` prints the text at the top of this page. Both also answer to the short forms `-V` and `-h`. With `--format=json`, `--version` prints a JSON object instead: `{"name":"oskac","version":"0.5.0","zone_data":"2026e"}`.
 
 ## Output formats
 
@@ -467,11 +514,14 @@ One object on standard output, produced even when there are diagnostics:
   "attenuations": [
     {"function":"main","method":"restrict_to","span":{"start":88,"end":112},"source":"FsRead","result":"DirRead","root":"docs"}
   ],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
   "verdict": "ok"
 }
 ```
 
 - `diagnostics`, in source order.
+- `contracts`: each `requires` and `ensures` clause, with its function, `kind`, `span` and `status`; `contract_counts` counts them by status. The statuses are `runtime-checked`, `proved` and `counterexample`. Only `runtime-checked` is produced today; the other two are reserved for a prover that does not exist yet. A trait's contracts are listed once, on the trait method. See the [checker report](../checker.md).
 - `functions`: one entry per function and method, in source order. `name` is the function's name, `Type.method` for a method of an inherent `impl`, or `<Type as Trait>.method` for one of `impl Trait for Type`, with a generic trait's arguments, as in `<AppError as From<IoError>>.from`, and a generic type's arguments, as in `<Pair<Int> as Show>.show`; in a package `pkg.` and the module path come first, as in `pkg.util.text.shout` or `pkg.main.main`, and a method is named by its type's module. No two entries share a name. `"pub":true` marks a function declared `pub`. `authority` lists the built-in capabilities it can reach, in order of first appearance. `via` lists each capability-bearing parameter and what it supplies, with a method's receiver as `self`; a parameter whose type is or holds a bounded type parameter is listed too, naming it in `generics`. `pure` is `true` when `via` is empty.
 - `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion or `expose` for a secret exposure, and `span` covers the whole call.
 - `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `read_only` or `write_only`, `source` and `result` are the capability kinds before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.

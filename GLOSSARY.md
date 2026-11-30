@@ -126,6 +126,14 @@ _Avoid_: IR, compiled program
 A runtime failure that stops the current task and cannot be caught, such as integer overflow or an out-of-bounds index. A panic means the program has a bug; an `Err` returned from `main` does not.
 _Avoid_: exception, crash
 
+**Ord**:
+The prelude trait of a type whose values have one total order, through `cmp(self, other) -> Ordering`. `<`, `<=`, `>` and `>=` work on every `Ord` type. The integer types, `Bool`, `String` (by Unicode code point), `Option<T>` and `List<T>` are `Ord` (the last two when `T` is). `Float` and `Secret<T>` are not.
+_Avoid_: Comparable, PartialOrd
+
+**Ordering**:
+The enum `Less`, `Equal`, `Greater`, which `cmp` returns and a custom sort key gives to `sorted_by`.
+_Avoid_: Comparison, sign
+
 ## Untrusted data
 
 **Untrusted value**:
@@ -144,8 +152,28 @@ _Avoid_: dictionary, hash table, hash map
 One key and its value in a map. `entries()` gives them in insertion order.
 _Avoid_: pair, item, member (a `std.json` member is a different type)
 
+**Set**:
+`Set<T>`, in the prelude (no `use`): a value that holds distinct items in insertion order. Items need `Eq` and `Hash`; ADR 0032 refuses `Float` and secret values as items. It is built over a `Map` and shares its limits (`P0044`, `P0045`). There is no literal: `Set.of(list)` builds one. `a.union(b)`, `a.intersection(b)` and `a.difference(b)` give a new set in `a`'s order (union: `a`'s items, then `b`'s new ones). Its items are not `Entry` values: `Entry` stays `Map`-only.
+_Avoid_: hash set
+
+**Deque**:
+`Deque<T>`, in the prelude (no `use`): a value that holds items in a line, with amortized O(1) `push_back`, `push_front`, `pop_back` and `pop_front`. A pop on an empty deque gives `None`. It has an item limit (`P0051`). There is no literal: `Deque.of(list)` builds one.
+_Avoid_: queue, stack, ring buffer
+
+**SortedMap**:
+`SortedMap<K, V>`, in the prelude (no `use`): a value that holds entries in ascending key order, over a sorted `List` with binary search (O(log n) `get`, O(n) `put` and `remove`). Keys need `Ord` (ADR 0034); `Float` and `Secret` keys are refused. `first` and `last` give an `Option`. A repeated key in `SortedMap.of(entries)` keeps the last value. A bad user `Ord` gives a wrong answer, never a memory error. There is no literal and no entry-limit panic. A B-tree is a later option (ADR 0033).
+_Avoid_: ordered map, tree map
+
+**SortedSet**:
+`SortedSet<T>`, in the prelude (no `use`): a value that holds distinct items in ascending order, over a sorted `List` with binary search. Items need `Ord`; `Float` and `Secret` are refused. `SortedSet.of(list)` drops repeats. There is no literal. See `SortedMap` and ADR 0033.
+_Avoid_: tree set, ordered set
+
+**SortedEntry**:
+One key and its value in a `SortedMap`, as `to_list()`, `first()` and `last()` give them: a struct with `key` and `value`. Not an `Entry`, which stays `Map`-only.
+_Avoid_: pair, item, member
+
 **Insertion order**:
-The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end.
+The order in which a map's keys were first added. Iteration always follows it, on every platform and both backends. Updating a key keeps its place; removing it and adding it again moves it to the end. `SortedMap` and `SortedSet` are the exception: they iterate in key order.
 _Avoid_: hash order, sorted order
 
 **Validator**:
@@ -184,6 +212,18 @@ _Avoid_: clearance, limit
 Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and not built yet.
 _Avoid_: downgrade, unclassify, redact
 
+**Store**:
+A typed, embedded record database that one program opens through a directory capability and a store key. It keeps a hash-chained append-only log and a snapshot, holds one writer at a time, and is queried with typed values, never with query text. Decided in ADR 0040 and built as `std.store`; it is separate from `std.sql`, which talks to an external database.
+_Avoid_: database engine, DB, datastore
+
+**Store key**:
+The secret value that seals the records of one store at rest. Holding the directory capability without the store key gives no access to the contents, and a subkey can cover one table or one classification.
+_Avoid_: password, master key
+
+**Record label**:
+The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
+_Avoid_: row security, policy, tag
+
 **Approval**:
 A person's yes to one consequential action, such as a tool deleting a file, recorded with the action's summary and details. Only an approver makes one, and it is single use: the tool it is given to consumes it, and the runtime refuses a second use. It is not the approval of a widening, which is a change to an authority baseline that a reviewer makes before a build.
 _Avoid_: consent, confirmation token
@@ -207,6 +247,14 @@ An argument to a sink that is treated only as data. It accepts untrusted values.
 **Structural position**:
 An argument to a sink that decides code, commands, paths, or destinations. It rejects untrusted values. Examples are SQL query text, a program name, `TrustedHtml`, an attenuation directory, and a network host.
 
+**Pattern**:
+The text of a regular expression, the argument of `regex.compile`. It is a structural position: it must be trusted text, so untrusted text as a pattern is `E0300`. `regex.escape` makes any text a pattern that matches exactly that text. A replacement template is a structural position in the same way.
+_Avoid_: regex string, expression (for the text)
+
+**Regex**:
+A compiled pattern that matches in time proportional to the length of the input times the size of the pattern. It has no backreferences and no lookaround. A match is leftmost-first and reports byte offsets.
+_Avoid_: regexp, regular expression (for the compiled value)
+
 ## Packages
 
 **Module**:
@@ -220,11 +268,27 @@ _Avoid_: crate, library (for this concept)
 The file in which a package states its identity, its direct dependencies, and the authority approved for each one.
 _Avoid_: package file, config
 
+**Package cache**:
+A local directory that holds fetched packages, keyed by package URL and version tag. The build reads packages from it and never from the network.
+_Avoid_: vendor directory, registry
+
 **Lockfile**:
 The record of the exact version, commit, content hash and computed authority of every package in the dependency graph.
 
 **Direct dependency**:
 A package named in the manifest. Only direct dependencies need authority approval.
+
+**Dependency alias**:
+The snake_case key under which the manifest names a direct dependency, and the first segment of a `use` path into it (`use json.x`). It is never `pkg` or `std`.
+_Avoid_: import name, package name (for this concept)
+
+**Approved authority**:
+The capability kinds that the manifest's `[approved]` table lists for a direct dependency. It covers the dependency's whole subgraph, and a package whose authority goes past it fails the build. Written in the words of an authority baseline.
+_Avoid_: permissions, allowlist (for this concept)
+
+**Canonical listing**:
+The ordered record of a package's files that its lockfile hash covers: sorted path, mode and contents, with no time stamp or owner. The same files give the same bytes on every platform.
+_Avoid_: archive hash, tarball hash
 
 ## Execution
 
@@ -248,6 +312,18 @@ _Avoid_: dynamic build, the Linux binary
 The Linux `oskac` that is a static executable with musl inside it, with no dynamic loader and no shared library, so it runs on any Linux, an empty container included. It is a variant of the Linux supported platform, not a platform of its own: it takes the same target platforms and builds the same bytes as the glibc build. It runs at about the same speed on aarch64, and up to about 1.2x slower on x86_64 for the site build and more for text-heavy work (ADR 0022; `docs/research/2026-11-musl-oskac-performance.md`).
 _Avoid_: static build, Alpine build, musl platform, musl target (for `oskac`'s own build)
 
+**Parallel task**:
+A task that runs at the same time as other tasks of its scope, on a worker. A task that captures no capability may always run in parallel. A task that captures a capability runs in parallel only in a scope that holds `Sched`, and otherwise in spawn order (ADR 0046).
+_Avoid_: thread, async task, green thread
+
+**Worker**:
+One of the fixed number of operating-system threads that run parallel tasks. A task that waits gives its worker back (ADR 0046).
+_Avoid_: thread pool member, executor
+
+**Seeded scheduler**:
+The `Sched` a test receives as `t.sched`. It picks the order of tasks from a seed, so a failing run reproduces and another seed explores another interleaving (ADR 0046).
+_Avoid_: random scheduler, fuzzer
+
 **Parity gate**:
 The rule that a feature is done only when it works natively, with the same output and the same security guarantees, on every supported platform. Where operating systems differ, Oska defines the result: its own error wording, `/` in paths, no newline translation and its own exit codes.
 
@@ -257,6 +333,14 @@ The supported platform `oskac` itself is running on. Unlike an embedder, it is a
 **Embedder**:
 A program outside Oska that runs code a model wrote, in a sandbox it controls, and supplies the tools that code may call, as code-mode agents do. Oska meets an embedder as a tool provider, as the language of the model's code, or as a checker of that code.
 _Avoid_: host, code-mode host, MCP host (for this concept), agent harness
+
+**Target**:
+What `oskac build --target` writes for: a supported platform, or `wasm32`, a WebAssembly module with WASI 0.1 that is not a supported platform, is never in `--target all`, and has a refused set (ADR 0047).
+_Avoid_: triple, architecture, backend (for the thing chosen with `--target`)
+
+**Refused set**:
+The capabilities that a target cannot honour: for `wasm32`, `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched`. A program that can reach a call that needs one does not build for that target, under every flag. One table in the checker lists them, and the docs read it.
+_Avoid_: unsupported list, blocklist, denylist
 
 **Target platform**:
 The supported platform an executable is built for. Any host can build for any target platform, and the same program built by the same `oskac` gives the same bytes on every host.
@@ -285,6 +369,26 @@ _Avoid_: NaN payload, quiet NaN (for this concept)
 **Pinned result**:
 A result that the spec fixes down to the bits, so it is the same on the interpreter and on every supported platform. All `Float` operations and all `std.math` functions have one; each `std.math` function is pinned in the fast tier and, where it has one, in the exact tier (ADR 0027).
 _Avoid_: deterministic result, approximate result
+
+**Instant**:
+A point on the Unix timeline, in `std.time`: a count of milliseconds since 1970-01-01T00:00:00Z, from year 1 to year 9999, with no leap seconds (ADR 0043). `time.now(clock)` reads one from a `Clock`. It names no zone and no calendar.
+_Avoid_: timestamp, datetime (for a point with no zone), epoch time
+
+**Duration**:
+A signed count of milliseconds between two instants, in `std.time`. A day, a week or an hour is an exact number of milliseconds. A month or a year is not a duration: it is a calendar step on a date.
+_Avoid_: interval, timespan, period
+
+**Civil time**:
+A date, a time of day or a date-time as people write them on a wall clock, in the proleptic Gregorian calendar, with no zone and no offset. It names an instant only together with a zone or an offset. A civil time in a zone can be a **gap** or a **fold** (ADR 0043).
+_Avoid_: local time (for the type), naive time, wall time
+
+**Zone data**:
+The IANA time zone database at one named release, compiled into the toolchain as generated Oska source and refreshed with each `oskac` release. A program never reads the host's zoneinfo. `time.zone_data_version()` names the release; a zone is exact from 1970 (ADR 0043).
+_Avoid_: tzdata (for the compiled form), zoneinfo, Olson database
+
+**Gap and fold**:
+The two cases in which a civil date-time in a zone is not one instant. A gap is a local time that does not exist, because the clocks went forward. A fold is a local time that occurs twice, because the clocks went back. `std.time` returns each as an explicit result with both candidates, and never picks one (ADR 0043).
+_Avoid_: ambiguous time, invalid time, DST bug
 
 **Obfuscation pass**:
 A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on.
@@ -317,6 +421,10 @@ _Avoid_: lint, warning (Oska has neither)
 **Fix applicability**:
 How safe a diagnostic's fix is to apply without a person reading it: `machine` when it is certainly right, `maybe` when it is a guess at what was meant, such as the closest name to an unknown one, and `placeholders` when the program checks afterwards but code is left to write, such as `todo()` arms. It is set by the code and the situation the fix is offered in, and the code catalog records the rule.
 _Avoid_: confidence, safety level
+
+**Contract status**:
+What the checker knows about one `requires` or `ensures` clause, in the JSON report of `oskac check`: `runtime-checked` (evaluated each time the function runs; the only status produced today), `proved` (shown to hold for every allowed input; reserved) or `counterexample` (an input that breaks it; reserved). A proof never removes the run-time check without an explicit flag.
+_Avoid_: verification level, proof state, contract mode
 
 ## Tooling
 
