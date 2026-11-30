@@ -3,6 +3,7 @@
 //! carries the type the checker inferred, and every call of a generic
 //! records its type arguments, so a backend can lay out values and
 //! monomorphize without re-deriving anything (ADR 0007).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::ops::ControlFlow;
 

@@ -18,6 +18,7 @@
     ),
     all(windows, target_arch = "x86_64")
 ))]
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod differential;
 

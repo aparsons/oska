@@ -2,6 +2,7 @@
 //! Helpers shared by the run-limits tests (every `run_limits*.rs` test
 //! file): running `oskac` in a scratch directory, and golden files under
 //! `tests/golden/run_limits/`.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

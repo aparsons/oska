@@ -3,6 +3,7 @@
 //! program, parses as a module. The design notes are embedded at compile time
 //! and the examples directory is scanned at run time, so editing either side
 //! re-runs this check against the new text.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use oska_syntax::parse_module;
 

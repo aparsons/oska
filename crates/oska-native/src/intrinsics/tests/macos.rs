@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! macOS.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use super::*;
 

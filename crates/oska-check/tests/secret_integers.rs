@@ -11,6 +11,7 @@
 //! timing, a panic or memory access. Without the check each one either
 //! checks cleanly or is reported under another code, so each test names
 //! the exact code and a fragment of the message.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

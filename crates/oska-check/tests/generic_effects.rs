@@ -4,6 +4,7 @@
 //! parameter is authority-carrying: the type argument may be capability-
 //! bearing, and the bound gives the body methods to call on it. The report
 //! names it `generic T (param)`, the way it names a `cap fn` parameter.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

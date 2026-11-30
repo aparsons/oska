@@ -9,6 +9,7 @@
 //! #982's), and compared with what `oska_run`, the interpreter `oskac run
 //! --interpret` is, prints for the same program, arguments, environment
 //! and standard input.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::io::Write;
 use std::path::Path;

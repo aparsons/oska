@@ -3,6 +3,7 @@
 //! (spec #416, ticket #545): `NOTICE` (license section 4), `CODEOWNERS`,
 //! and `CONTRIBUTING.md` (inbound license, section 5; points to
 //! `SECURITY.md`).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

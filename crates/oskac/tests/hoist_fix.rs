@@ -10,6 +10,7 @@
 //! Each case writes its program into a fresh scratch directory and runs
 //! the real binary there: `oskac fix` for what is applied, and `oskac
 //! check --format=json` for the applicability a diagnostic's fix gives.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

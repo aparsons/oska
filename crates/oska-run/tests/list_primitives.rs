@@ -6,6 +6,7 @@
 //! natively too, and must print, exit and panic as the interpreter does
 //! (`common/mod.rs`). The step counts and the golden of the `P0002` report
 //! are in `crates/oskac/tests/list_primitives.rs`.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

@@ -9,6 +9,7 @@
 //!
 //! The generator runs through the interpreter on a [`FakeHost`], and
 //! natively on aarch64 and x86_64 Linux (`common`).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

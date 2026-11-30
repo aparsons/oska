@@ -4,6 +4,7 @@
 //! the CLI fixtures and the site generator. No expression or slot is left
 //! without a solved type, and no type names a generic parameter the
 //! function it is in does not have.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};

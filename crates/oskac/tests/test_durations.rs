@@ -11,6 +11,7 @@
 //! with `--interpret`. To regenerate the golden file after an intended
 //! change, run `UPDATE_GOLDEN=1 cargo test -p oskac --test test_durations`
 //! and review the diff.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

@@ -688,6 +688,7 @@ fn rename_uses(inst: &mut Inst, from: Temp, to: Temp) {
 }
 
 #[cfg(test)]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
     use super::{module, Code};
     use crate::constant_time::secrets;

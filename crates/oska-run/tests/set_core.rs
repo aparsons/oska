@@ -4,6 +4,7 @@
 //! insertion order. Each helper that runs a program also runs it natively
 //! on Linux and compares (`common/mod.rs`), so each expected output holds
 //! on the interpreter and the native backend alike.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

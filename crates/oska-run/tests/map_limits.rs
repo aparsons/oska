@@ -6,6 +6,7 @@
 //!
 //! The same-step check on both backends is `crates/oskac/tests/map_steps.rs`
 //! (ADR 0021): the step limit and the native backend live there.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

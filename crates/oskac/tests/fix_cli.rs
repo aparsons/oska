@@ -9,6 +9,7 @@
 //! golden files after an intended change, run
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test fix_cli` and review the
 //! diff.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

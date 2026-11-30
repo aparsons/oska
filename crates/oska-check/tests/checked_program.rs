@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The checked program a backend runs (ADR 0007): what the checker
 //! exports beyond its diagnostics.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::ops::ControlFlow;
 

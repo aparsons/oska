@@ -99,6 +99,7 @@ fn field(bytes: &[u8], at: usize, size: usize) -> u64 {
 
 /// Linux only: an ELF's segments, read from `/proc/<pid>/maps`.
 #[cfg(target_os = "linux")]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #[test]
 fn the_kernel_maps_each_segment_with_only_its_own_permissions() {
     use std::io::{BufRead, BufReader, Read, Write};

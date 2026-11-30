@@ -7,6 +7,7 @@
 //! written straight into the interpolated text, and a struct or variant
 //! shares its type's name. A program sees the same text as before, and
 //! under `--max-memory` each text is still charged as a text of its own.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 
