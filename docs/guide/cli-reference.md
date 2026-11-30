@@ -296,6 +296,10 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 - The [build cache](#oskac-cache) keys the module by its bytes, as it keys a file, so a second `check -` of the same snippet is a hit with the same output.
 - `-` is a path only for `check` and `run`: `lex`, `parse`, `test`, `build` and `fix` refuse it as a usage error (exit code 2).
 
+### Workers
+
+A task that captures no capability may run on another thread (ADR 0046). A run starts at most `OSKA_WORKERS` worker threads when it is a positive whole number, else one per core; `OSKA_WORKERS=1` runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
+
 ## `oskac test`
 
 `oskac test <file.osk> [--format=json] [--integration] [--interpret] [--filter <substring>] [--seed=<n>] [--update]` checks the file and runs its `test` blocks in source order: natively on Linux and macOS, one process per test, or on the interpreter, as `run` chooses. The report is the same either way. The report goes to standard output: one line per test, the failures, and a summary, or one JSON object with `--format=json`. A refused file's diagnostics go to standard error, or into the JSON report's `diagnostics`. See [testing](testing.md).
