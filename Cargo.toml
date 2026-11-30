@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 unwrap_used = "deny"
 todo = "deny"
+unimplemented = "deny"
 allow_attributes_without_reason = "deny"
 
 # Release builds use fat link-time optimisation and one codegen unit: a

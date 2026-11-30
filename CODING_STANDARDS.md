@@ -3,7 +3,7 @@
 Reviewers apply these rules to every diff. The mechanical rules are enforced by `scripts/check.sh` and don't appear here:
 
 - rustfmt;
-- clippy with `unwrap_used` and `todo` denied, and `allow_attributes_without_reason` so every `#[allow]` and `#[expect]` carries a `reason`;
+- clippy with `unwrap_used`, `todo` and `unimplemented` denied, and `allow_attributes_without_reason` so every `#[allow]` and `#[expect]` carries a `reason`;
 - `unsafe_code` forbidden;
 - no crate from outside the repo;
 - only official actions, `dtolnay/rust-toolchain`, `ossf/scorecard-action` and `github/codeql-action/upload-sarif` in workflows, each pinned to a full commit SHA with its version in a trailing comment;
