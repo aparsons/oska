@@ -36,7 +36,12 @@
 
 use std::fmt::{self, Write as _};
 
-use crate::intrinsics::{ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET};
+use crate::intrinsics::{
+    ARGS_GET, ARGS_SIZES_GET, ENVIRON_GET, ENVIRON_SIZES_GET, FD_CLOSE, FD_FILESTAT_GET,
+    FD_FILESTAT_SET_SIZE, FD_PRESTAT_DIR_NAME, FD_PRESTAT_GET, FD_READDIR, FD_SYNC,
+    PATH_CREATE_DIRECTORY, PATH_FILESTAT_GET, PATH_OPEN, PATH_REMOVE_DIRECTORY, PATH_RENAME,
+    PATH_UNLINK_FILE,
+};
 use crate::ir::{
     self, Arith, BinOp, Cond, FloatCond, FloatOp, FnId, Inst, IntKind, Label, Symbol, Temp, Width,
 };
@@ -220,6 +225,26 @@ pub struct Helpers {
     pub args: Option<u32>,
     pub environ_sizes: Option<u32>,
     pub environ: Option<u32>,
+    /// The file and directory imports (ticket #980), reached the same way.
+    pub files: Files,
+}
+
+/// The function indices of the WASI file and directory imports.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Files {
+    pub path_open: Option<u32>,
+    pub fd_close: Option<u32>,
+    pub fd_readdir: Option<u32>,
+    pub path_create_directory: Option<u32>,
+    pub path_remove_directory: Option<u32>,
+    pub path_unlink_file: Option<u32>,
+    pub fd_filestat_get: Option<u32>,
+    pub fd_filestat_set_size: Option<u32>,
+    pub path_rename: Option<u32>,
+    pub fd_prestat_get: Option<u32>,
+    pub fd_prestat_dir_name: Option<u32>,
+    pub fd_sync: Option<u32>,
+    pub path_filestat_get: Option<u32>,
 }
 
 /// WASI's `errno` `NOTTY`.
@@ -229,14 +254,48 @@ const ENOTTY: u32 = 59;
 /// addresses or sizes: its result is `0` or the negative `errno`, as a
 /// word.
 fn wasi_call(code: &mut Vec<u8>, function: Option<u32>, args: &[Temp]) {
+    wasi_call_typed(code, function, args, &[])
+}
+
+/// `wasi_call` where the arguments at the positions `wide` are 64-bit
+/// (WASI's `filesize`, `rights` and `dircookie`) and stay words.
+fn wasi_call_typed(code: &mut Vec<u8>, function: Option<u32>, args: &[Temp], wide: &[usize]) {
     constant(code, 0);
-    for arg in args {
+    for (at, arg) in args.iter().enumerate() {
         get(code, *arg);
-        code.push(I32_WRAP_I64);
+        if !wide.contains(&at) {
+            code.push(I32_WRAP_I64);
+        }
     }
     wasm::call(code, function.expect("checked"));
     code.push(I64_EXTEND_I32_U);
     code.push(I64_SUB);
+}
+
+/// The import behind the file or directory call `number` given `count`
+/// arguments, and which of its arguments are 64-bit, when the module
+/// has it.
+fn file_call(number: u16, count: usize, files: Files) -> Option<(u32, &'static [usize])> {
+    let (function, arity, wide): (Option<u32>, usize, &'static [usize]) = match number {
+        PATH_OPEN => (files.path_open, 9, &[5, 6]),
+        FD_CLOSE => (files.fd_close, 1, &[]),
+        FD_READDIR => (files.fd_readdir, 5, &[3]),
+        PATH_CREATE_DIRECTORY => (files.path_create_directory, 3, &[]),
+        PATH_REMOVE_DIRECTORY => (files.path_remove_directory, 3, &[]),
+        PATH_UNLINK_FILE => (files.path_unlink_file, 3, &[]),
+        FD_FILESTAT_GET => (files.fd_filestat_get, 2, &[]),
+        FD_FILESTAT_SET_SIZE => (files.fd_filestat_set_size, 2, &[1]),
+        PATH_RENAME => (files.path_rename, 6, &[]),
+        FD_PRESTAT_GET => (files.fd_prestat_get, 2, &[]),
+        FD_PRESTAT_DIR_NAME => (files.fd_prestat_dir_name, 3, &[]),
+        FD_SYNC => (files.fd_sync, 1, &[]),
+        PATH_FILESTAT_GET => (files.path_filestat_get, 5, &[]),
+        _ => return None,
+    };
+    (arity == count)
+        .then_some(())
+        .and(function)
+        .map(|f| (f, wide))
 }
 
 /// Lower `function`, which uses no linear memory and no system call.
@@ -840,7 +899,15 @@ fn emit(
                     constant(&mut code, 0);
                     set(&mut code, *dst);
                 }
-                _ => return Err(unsupported(function, inst)),
+                // The file and directory calls: one import each, with the
+                // intrinsic's arguments as the import's.
+                _ => match file_call(*number, args.len(), helpers.files) {
+                    Some((import, wide)) => {
+                        wasi_call_typed(&mut code, Some(import), args, wide);
+                        set(&mut code, *dst);
+                    }
+                    None => return Err(unsupported(function, inst)),
+                },
             }
             "syscall"
         }

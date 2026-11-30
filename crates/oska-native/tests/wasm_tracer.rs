@@ -109,16 +109,32 @@ fn a_main_returning_ok_imports_what_the_runtime_needs() {
     // `Ok(())` is outside the tracer's slice: the runtime builds it (#978),
     // and its exit and its panic report import `proc_exit` and `fd_write`.
     let built = built.expect("builds");
-    assert_eq!(built.imports.len(), 6, "{:?}", built.imports);
+    assert_eq!(
+        built.imports,
+        [
+            "wasi_snapshot_preview1.args_get",
+            "wasi_snapshot_preview1.args_sizes_get",
+            "wasi_snapshot_preview1.environ_get",
+            "wasi_snapshot_preview1.environ_sizes_get",
+            "wasi_snapshot_preview1.fd_write",
+            "wasi_snapshot_preview1.proc_exit"
+        ]
+    );
 }
 
 #[test]
-fn a_program_that_needs_files_is_still_refused() {
-    let why = build(
-        "fn main(fs: Fs) -> Result<(), IoError> {\n    let dir = fs.restrict_to(\"root\")\n    let text = dir.read_only().read_to_string(Path.new(\"a.txt\"))?\n    Ok(())\n}\n",
+fn a_program_that_needs_files_builds_and_lists_the_path_calls() {
+    let built = build(
+        "fn main(fs: FsRead) -> Result<(), IoError> {\n    let dir = fs.restrict_to(\"root\")\n    let text = dir.read_to_string(Path.new(\"a.txt\"))?\n    Ok(())\n}\n",
     )
-    .expect_err("files wait for #980");
-    assert!(why.contains("wasm32"), "{why}");
+    .expect("files build for wasm32 (#980)");
+    assert!(
+        built
+            .imports
+            .contains(&"wasi_snapshot_preview1.path_open".to_string()),
+        "{:?}",
+        built.imports
+    );
 }
 
 #[test]
@@ -140,7 +156,17 @@ fn stdout_and_stderr_writes_keep_their_order_and_descriptors() {
     let Ok(built) = built else {
         panic!("a block of printlns builds: {built:?}");
     };
-    assert_eq!(built.imports.len(), 6);
+    assert_eq!(
+        built.imports,
+        [
+            "wasi_snapshot_preview1.args_get",
+            "wasi_snapshot_preview1.args_sizes_get",
+            "wasi_snapshot_preview1.environ_get",
+            "wasi_snapshot_preview1.environ_sizes_get",
+            "wasi_snapshot_preview1.fd_write",
+            "wasi_snapshot_preview1.proc_exit"
+        ]
+    );
     if let Some((stdout, stderr)) = run_on_node("order", &built.bytes) {
         assert_eq!(stdout, "a\nc\n");
         assert_eq!(stderr, "b\n");

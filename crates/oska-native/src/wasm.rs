@@ -52,6 +52,32 @@ pub enum Wasi {
     EnvironGet,
     /// `environ_sizes_get(count, size) -> errno`.
     EnvironSizesGet,
+    /// `path_open`.
+    PathOpen,
+    /// `fd_close`.
+    FdClose,
+    /// `fd_readdir`.
+    FdReaddir,
+    /// `path_create_directory`.
+    PathCreateDirectory,
+    /// `path_remove_directory`.
+    PathRemoveDirectory,
+    /// `path_unlink_file`.
+    PathUnlinkFile,
+    /// `fd_filestat_get`.
+    FdFilestatGet,
+    /// `fd_filestat_set_size`.
+    FdFilestatSetSize,
+    /// `path_rename`.
+    PathRename,
+    /// `fd_prestat_get`.
+    FdPrestatGet,
+    /// `fd_prestat_dir_name`.
+    FdPrestatDirName,
+    /// `fd_sync`.
+    FdSync,
+    /// `path_filestat_get`.
+    PathFilestatGet,
 }
 
 impl Wasi {
@@ -67,11 +93,24 @@ impl Wasi {
             Wasi::ArgsSizesGet => "args_sizes_get",
             Wasi::EnvironGet => "environ_get",
             Wasi::EnvironSizesGet => "environ_sizes_get",
+            Wasi::PathOpen => "path_open",
+            Wasi::FdClose => "fd_close",
+            Wasi::FdReaddir => "fd_readdir",
+            Wasi::PathCreateDirectory => "path_create_directory",
+            Wasi::PathRemoveDirectory => "path_remove_directory",
+            Wasi::PathUnlinkFile => "path_unlink_file",
+            Wasi::FdFilestatGet => "fd_filestat_get",
+            Wasi::FdFilestatSetSize => "fd_filestat_set_size",
+            Wasi::PathRename => "path_rename",
+            Wasi::FdPrestatGet => "fd_prestat_get",
+            Wasi::FdPrestatDirName => "fd_prestat_dir_name",
+            Wasi::FdSync => "fd_sync",
+            Wasi::PathFilestatGet => "path_filestat_get",
         }
     }
 
     /// Its parameters and results.
-    fn signature(self) -> (&'static [ValType], &'static [ValType]) {
+    pub(crate) fn signature(self) -> (&'static [ValType], &'static [ValType]) {
         match self {
             Wasi::FdWrite | Wasi::FdRead => (&[ValType::I32; 4], &[ValType::I32]),
             Wasi::ClockTimeGet => (&[ValType::I32, ValType::I64, ValType::I32], &[ValType::I32]),
@@ -81,6 +120,39 @@ impl Wasi {
             | Wasi::EnvironGet
             | Wasi::EnvironSizesGet => (&[ValType::I32; 2], &[ValType::I32]),
             Wasi::ProcExit => (&[ValType::I32], &[]),
+            Wasi::PathOpen => (
+                &[
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I64,
+                    ValType::I64,
+                    ValType::I32,
+                    ValType::I32,
+                ],
+                &[ValType::I32],
+            ),
+            Wasi::PathFilestatGet => (&[ValType::I32; 5], &[ValType::I32]),
+            Wasi::FdClose | Wasi::FdSync => (&[ValType::I32], &[ValType::I32]),
+            Wasi::FdReaddir => (
+                &[
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I64,
+                    ValType::I32,
+                ],
+                &[ValType::I32],
+            ),
+            Wasi::PathCreateDirectory
+            | Wasi::PathRemoveDirectory
+            | Wasi::PathUnlinkFile
+            | Wasi::FdPrestatDirName => (&[ValType::I32; 3], &[ValType::I32]),
+            Wasi::FdFilestatGet | Wasi::FdPrestatGet => (&[ValType::I32; 2], &[ValType::I32]),
+            Wasi::FdFilestatSetSize => (&[ValType::I32, ValType::I64], &[ValType::I32]),
+            Wasi::PathRename => (&[ValType::I32; 6], &[ValType::I32]),
         }
     }
 }

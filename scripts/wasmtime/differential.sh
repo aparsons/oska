@@ -17,7 +17,8 @@
 # unlisted program that fails to build, and a listed name that is no corpus
 # program all fail. Programs run from the repository root, with the root as
 # the module's one pre-opened directory, no standard input and no
-# arguments, and at most 60 seconds each.
+# arguments, and at most 60 seconds each. A file a run leaves in the root is
+# removed before the next run, so the two runs of a program see the same tree.
 
 set -euo pipefail
 shopt -s nullglob
@@ -56,6 +57,23 @@ corpus() {
 }
 programs=$(corpus | LC_ALL=C sort)
 
+# The files a run leaves in the repository root (a program that writes, such
+# as the store example, does), so that each of the two runs of a program
+# starts from the same tree: untracked files that appeared since `before`
+# are removed, and the directories they leave empty. Without git there is
+# nothing to compare, and nothing is removed.
+untracked() {
+  { git -C "$root" ls-files --others --exclude-standard 2>/dev/null || true; } | LC_ALL=C sort
+}
+clean_since() {
+  local before=$1 file
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    rm -f -- "$root/$file"
+    rmdir -p --ignore-fail-on-non-empty -- "$root/$(dirname "$file")" 2>/dev/null || true
+  done < <(comm -13 <(printf '%s\n' "$before") <(untracked))
+}
+
 errors=()
 compared=0
 refused=0
@@ -85,9 +103,11 @@ $(cat "$work/err")")
     continue
   fi
 
+  before=$(untracked)
   set +e
   (cd "$root" && timeout 60 "$oskac" run "$program" </dev/null >"$work/want.out" 2>"$work/want.err")
   want_rc=$?
+  clean_since "$before"
   # A module's own depth limit (P0021, 50,000 nested calls) must fire before
   # the engine's stack traps, so the wasm stack is raised (the default is
   # 512 KiB) and the process stack is raised under it, to twice the wasm
@@ -102,6 +122,7 @@ $(cat "$work/err")")
     timeout 60 "$wasmtime" run -W "max-wasm-stack=$stack" --dir . --argv0 "$program" "$module" </dev/null >"$work/got.out" 2>"$work/got.err")
   got_rc=$?
   set -e
+  clean_since "$before"
 
   bad=()
   [ "$want_rc" -eq "$got_rc" ] || bad+=("exit code: the interpreter $want_rc, wasmtime $got_rc")
