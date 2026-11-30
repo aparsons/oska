@@ -3,6 +3,7 @@
 //! #930): `use <alias>.x` reaches module `x` of the dependency, only its
 //! `pub` items are visible, and every report entry names its package and
 //! file. The dependencies are built in memory from a resolution.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::collections::BTreeMap;
 

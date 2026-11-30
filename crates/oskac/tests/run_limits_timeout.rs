@@ -15,6 +15,7 @@
 //! The expected output is in `tests/golden/run_limits/`. To regenerate it
 //! after an intended change, run `UPDATE_GOLDEN=1 cargo test -p oskac
 //! --test run_limits_timeout` and review the diff.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

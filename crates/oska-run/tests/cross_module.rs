@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A package's modules run as one program (spec #115, #118): the checker
 //! joins them into one checked program, and the interpreter runs it.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

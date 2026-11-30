@@ -12,6 +12,7 @@
 //! size of the module's memory. Every program that is run also runs under
 //! `oskac run --interpret` by hand when a test is written, and its
 //! expected values are the interpreter's.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::path::Path;
 use std::process::Command;

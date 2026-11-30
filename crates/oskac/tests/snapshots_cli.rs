@@ -5,6 +5,7 @@
 //! writes new and changed snapshots. Each test runs `oskac test` on a
 //! scratch package or file, on the interpreter (`--interpret`) and
 //! natively, and requires the two backends to report the same.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

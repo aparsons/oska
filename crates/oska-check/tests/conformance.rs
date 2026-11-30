@@ -7,6 +7,7 @@
 //!
 //! Design-notes samples are left out on purpose: they are fragments that use
 //! types they never declare.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

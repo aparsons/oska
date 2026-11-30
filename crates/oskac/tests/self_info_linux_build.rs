@@ -3,6 +3,7 @@
 //! glibc build (`gnu`) or the musl build (`musl`), from the target it was
 //! compiled for (spec #461, ticket #464, ADR 0022). On macOS and Windows
 //! there is one build, and `linux_build` is `null`.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

@@ -6,6 +6,7 @@
 //! output, so the documentation cannot drift from it. Likewise its
 //! "Running a batch" section documents exactly the batch config's fields,
 //! and its example config plans against the real task set.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

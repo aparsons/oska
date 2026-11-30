@@ -11,6 +11,7 @@
 //! the hook script must do what it says. The rules the prompt makes for
 //! the agent (no pipe to a shell but the installer, no secrets, no unseen
 //! changes) are held in place too.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

@@ -3,6 +3,7 @@
 //! `wrapping_add`, `wrapping_sub` and `wrapping_mul` on `U8`, `U32` and
 //! `U64`; `to_<type>()` between `Int`, `U8`, `U16`, `U32` and `U64`; and
 //! `wrapping_to_<type>()` from a wider unsigned type to a narrower one.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

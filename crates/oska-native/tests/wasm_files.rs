@@ -12,6 +12,7 @@
 //! fake host that holds the same names. The attack tests also
 //! read the real directory afterwards: what the program must not reach
 //! stays as it was, and what it must not print is not printed.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::path::Path;
 use std::process::{Command, Stdio};

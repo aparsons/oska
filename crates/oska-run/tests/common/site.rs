@@ -6,6 +6,7 @@
 //! Every run is differential like any other helper here: on aarch64 and
 //! x86_64 Linux the program also runs natively on the same files and must
 //! do the same.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

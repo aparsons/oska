@@ -26,6 +26,7 @@
 //!
 //! What cannot be reproduced is in the one skip list,
 //! [`super::skips::SKIPS`], by test, each with its reason.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -6,6 +6,7 @@
 //! refused as another host's; elsewhere the device name is an ordinary
 //! name and the root's refusal comes first. A plain name meets the
 //! root's refusal on every platform.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use oska_run::{FakeHost, Host, RealHost, RootHandle};
 use std::path::Path;

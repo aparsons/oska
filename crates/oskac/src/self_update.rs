@@ -971,6 +971,7 @@ impl Done {
 }
 
 #[cfg(test)]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
     use super::*;
 

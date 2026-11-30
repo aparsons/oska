@@ -11,6 +11,7 @@
 //! Golden files are in `tests/golden/`. To regenerate them after an
 //! intended change, run `UPDATE_GOLDEN=1 cargo test -p oskac --test
 //! doc_cli` and review the diff.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

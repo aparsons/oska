@@ -4,6 +4,7 @@
 //! no code in the program reads, with `E0297`. Any read counts: a field
 //! access, a destructuring `match`, passing the field on. An ordinary
 //! check says nothing.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

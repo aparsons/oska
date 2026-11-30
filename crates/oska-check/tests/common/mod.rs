@@ -9,6 +9,7 @@
     dead_code,
     reason = "only some tests of this binary use each helper, so the rest read as dead code"
 )]
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 pub mod platform;
 

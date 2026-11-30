@@ -4,6 +4,7 @@
 //! Untrusted bytes never flow into a trusted `Bytes` slot (`E0300`), every
 //! `Bytes` operation that gives bytes or text follows the trust of its
 //! inputs, and `.assume_trusted()` on bytes is an audit site.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

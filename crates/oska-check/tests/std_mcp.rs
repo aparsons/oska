@@ -5,6 +5,7 @@
 //! human and JSON reports are golden-tested in
 //! `oskac/tests/toolset_golden.rs`; these cases pin down how a tool's
 //! reach is computed.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

@@ -290,6 +290,7 @@ const FAULT_SIGNALS: [(i32, &str); 6] = [
 /// Unix only: nothing outside a Windows process can raise an exception
 /// in it.
 #[cfg(unix)]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #[test]
 fn every_fault_signal_shows_the_output_then_a_report_and_kills_the_program() {
     use std::os::unix::process::ExitStatusExt;

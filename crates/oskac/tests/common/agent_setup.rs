@@ -2,6 +2,7 @@
 //! Helpers shared by the agent-setup suites (`agent_setup.rs` and
 //! `agent_setup_hook.rs`): the repository's files, the `oskac` binary, and the
 //! files an agent reads.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

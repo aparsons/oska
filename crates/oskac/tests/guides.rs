@@ -29,6 +29,7 @@
 //!
 //! An `oska` block may add `file=name.osk`; the program is saved under that
 //! name (default `main.osk`), because it appears in the toolchain's output.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

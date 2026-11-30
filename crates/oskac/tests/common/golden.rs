@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Golden files: compare what a test saw with a file under `tests/golden/`,
 //! or rewrite the file when `UPDATE_GOLDEN` is set.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::path::Path;
 

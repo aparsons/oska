@@ -3,6 +3,7 @@
 //! hung process fails the test instead of hanging it: the native
 //! executables of the differential suite (`native.rs`) and the Lean
 //! reference (`lean_reference.rs`) both run through [`run_bounded`].
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};

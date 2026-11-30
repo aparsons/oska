@@ -6,6 +6,7 @@
 //! with the batch's committed `summary.json`, which the `report` tests
 //! read. Refresh them with `UPDATE_GOLDEN=1 cargo test -p oska-eval --test
 //! summarise` and review the diff. No test calls a model.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

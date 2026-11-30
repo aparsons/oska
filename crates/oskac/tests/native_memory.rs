@@ -24,6 +24,7 @@ use differential::{assert_same, Case};
 
 /// Where `main`'s stack is, read from Linux's `/proc`.
 #[cfg(target_os = "linux")]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod stack {
     use super::differential;
     use super::Case;

@@ -21,6 +21,7 @@
 //! Without Lean the test says so and skips, unless `OSKA_LEAN_REFERENCE`
 //! is `required`: `scripts/check.sh` sets that in CI, where the formal
 //! step installs Lean, so the gate cannot pass by skipping.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

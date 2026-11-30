@@ -8,6 +8,7 @@
 //! section (a pre-release `X.Y.Z-rc.N`, its base `## vX.Y.Z`), so a release
 //! always has notes. Git merges the changelog with
 //! the union driver, which can reorder lines, so the order is checked here.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::path::{Path, PathBuf};
 

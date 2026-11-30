@@ -8,6 +8,7 @@
 //! that run as Oska tests (`crates/oskac/tests/fixtures/p256_rfc5903.osk`),
 //! and its machine code's freedom from secret-dependent branches by
 //! `oska-native`'s constant-time tests.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

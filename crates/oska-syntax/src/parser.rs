@@ -2175,6 +2175,7 @@ fn hole_path(inner: &str, offset: usize) -> Option<Vec<Ident>> {
 }
 
 #[cfg(test)]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
     use super::*;
 

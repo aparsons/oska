@@ -15,6 +15,7 @@
 //! building it with `format!`: `lean_reference.rs` collects only whole
 //! string literals, so a program assembled at run time would not be
 //! compared with the Lean reference.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

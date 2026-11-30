@@ -41,6 +41,7 @@
 //! is not the next one), since a log cannot tell them apart at the first
 //! bad line; the two tests differ in the line. A wrong key and a changed
 //! seal likewise share a reason (an AEAD cannot tell them apart).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use oska_run::{run, CrashHost, FakeHost, Tears};
 use std::sync::OnceLock;

@@ -3,6 +3,7 @@
 //! a scratch directory, JSON escapes for paths, a home environment, and
 //! paths that keep `..` literal. Any test that builds a path, writes a path
 //! into JSON, or sets a home should use these (see `CODING_STANDARDS.md`).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

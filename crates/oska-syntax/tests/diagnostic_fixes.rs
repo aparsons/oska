@@ -2,6 +2,7 @@
 //! Machine-applicable fixes attached to diagnostics. Each test checks the
 //! diagnostic's code and span, then applies the fix's edits to the source
 //! and checks the result.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

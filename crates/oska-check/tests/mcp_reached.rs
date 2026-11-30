@@ -4,6 +4,7 @@
 //! computed, and `serve` derives each tool's annotations from it. It must
 //! fail closed: nothing a program writes can make it answer less than the
 //! checker computed.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

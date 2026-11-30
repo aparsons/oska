@@ -7,6 +7,7 @@
 //! `Secret`, so every Oska Core program is typed and run as before. These
 //! tests pin both halves: a secret type, and the choice without a branch
 //! that `ct_select` lowers to, are each refused by the export.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use oska_check::core_ir::{self, Refusal};
 use oska_check::program::{Expr, ExprKind, Program};

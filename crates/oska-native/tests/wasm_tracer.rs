@@ -9,6 +9,7 @@
 //! `UPDATE_GOLDEN=1 cargo test -p oska-native --test wasm_tracer` and
 //! review the diff. Node 22 (`node:wasi`) is the engine here and the test
 //! skips without it; the pinned Wasmtime column is ticket #982's.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

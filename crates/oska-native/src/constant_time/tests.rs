@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The guard, fed code that a broken lowering or optimizer could make.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use super::{secret_users, secrets, verify, Leak};
 use crate::ir::Symbol;

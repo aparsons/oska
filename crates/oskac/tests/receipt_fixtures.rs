@@ -7,6 +7,7 @@
 //!
 //! `oskac` computes no SHA-256, so the `@SHA:name@` placeholders are filled
 //! with a fixed digest here: what `oskac` checks instead is in the rules.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

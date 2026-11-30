@@ -3,6 +3,7 @@
 //! are fixed, the generator's words little-endian from `FAKE_SEED`, so a
 //! recorded handshake replays byte for byte, and the interpreter and the
 //! native backend agree on them. A bad length panics as `Bytes.zeroed`'s.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

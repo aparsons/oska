@@ -10,6 +10,7 @@
 //! build has none, so the link checker accepts a missing `.pdf` beside its
 //! `.html` only when the site holds the file `pdf-skipped`; the Pages
 //! workflow never writes it, so a missing PDF there fails the build.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

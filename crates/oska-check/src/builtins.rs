@@ -143,6 +143,10 @@ pub fn test_context_fields() -> &'static [&'static str] {
                     .last()
                     .map(|s| s.name.as_str())
                     .expect("a path has a segment"),
+                #[expect(
+                    clippy::panic,
+                    reason = "the prelude is compiled in, and a test pins that every `TestContext` field is a path type"
+                )]
                 other => panic!("`TestContext` holds a field of type {other:?}"),
             })
             .collect()

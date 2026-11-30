@@ -5,6 +5,7 @@
 //! written inline. Both sides are normalized by dropping whitespace outside
 //! strings, so the inline JSON can be laid out for readability.
 
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![allow(
     dead_code,
     reason = "only some tests of this binary use each helper, so the rest read as dead code"
