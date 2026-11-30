@@ -319,7 +319,8 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 `oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json] [--allow-variable-time]` checks a file or package as `check` does and, when it has no diagnostics, compiles it to a static executable for a target platform. Building works on every host and writes the same bytes on each. The executable is the file's stem, or the package directory's name, in the current directory; `-o out` names it instead.
 
 - `--target` names the platform as release assets name `oskac` builds: `linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` or `windows-x86_64`. Every platform has a backend; an unknown name is refused with `E0393`, which lists the names. A Windows executable's name ends with `.exe`. Without `--target`, the build is for the host's platform when it has a backend, else for `linux-aarch64`.
-- `--target all` writes one executable for each platform with a backend, named `<name>-<platform>` (such as `hello-linux-aarch64`), into the directory `-o` names, or the current one.
+- `--target wasm32` writes a WebAssembly module, `<name>.wasm`, and prints one `import wasi_snapshot_preview1.<name>` line for each WASI 0.1 function it imports (`imports: none` for none; with `--format=json`, `{"output":"<path>","imports":[...],"diagnostics":[]}`). It is a target, not a supported platform. A program that can reach a capability of [the refused set](#the-wasm32-refused-set) is refused with `E0437`, and one that computes on a secret integer with `E0438` unless `--allow-variable-time` is given. `oskac build` takes no run-limit flags for it. See [Building for WebAssembly](wasm32.md).
+- `--target all` writes one executable for each platform with a backend (never `wasm32`), named `<name>-<platform>` (such as `hello-linux-aarch64`), into the directory `-o` names, or the current one.
 - Success prints nothing, or `{"output":"<path>","diagnostics":[]}` with `--format=json` (`{"outputs":["<path>",...],"diagnostics":[]}` with `--target all`).
 - A refused program's diagnostics go to standard error as `check` prints them, or to standard output as `{"output":null,"diagnostics":[...]}` with `--format=json`.
 - The native backend compiles only part of the language so far. Anything else is refused with `E0390` before a file is written, never compiled wrongly; `oskac run` and `oskac test` refuse it the same way, and `--interpret` runs it on the interpreter.
@@ -329,7 +330,7 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 | --- | --- |
 | `0` | The executable was written. |
 | `1` | The checker refused the program, or the executable could not be written (`E0391`). |
-| `2` | The program uses something the native backend cannot compile yet (`E0371`, `E0390`), the backend's code would depend on a secret (`E0398`, a bug in `oskac`), `--target wasm32` is asked for a program that computes on a secret integer, without `--allow-variable-time` (`E0438`), or `--target` names a platform it cannot build for (`E0393`, `E0394`). |
+| `2` | The program uses something the native backend cannot compile yet (`E0371`, `E0390`), the backend's code would depend on a secret (`E0398`, a bug in `oskac`), `--target wasm32` is asked for a program that needs a capability of the refused set (`E0437`) or that computes on a secret integer, without `--allow-variable-time` (`E0438`), or `--target` names a platform it cannot build for (`E0393`, `E0394`). |
 
 See the [runtime notes](../runtime.md#native-builds) for the codes.
 
@@ -356,7 +357,7 @@ What is not promised:
 
 ### The `wasm32` refused set
 
-`oskac build --target wasm32` (ADR 0047) refuses a program that can reach, from `main`, a capability below, under every flag. Linking `std.http` or another module that uses one is not enough: only a call that `main` can reach counts. The error is `E0437`; it names the capability, the call that needs it and a fix. The table is the checker's own (`oska_check::wasm_refusal::REFUSED`), and a test fails when this page and the checker differ.
+`oskac build --target wasm32` (ADR 0047) refuses a program that can reach, from `main`, a capability below, under every flag. Linking `std.http` or another module that uses one is not enough: only a call that `main` can reach counts. The error is `E0437`; it names the capability, the call that needs it and a fix. [Building for WebAssembly](wasm32.md) says what else the target does. The table is the checker's own (`oska_check::wasm_refusal::REFUSED`), and a test fails when this page and the checker differ.
 
 | Capability | Why it is refused | Fix |
 | --- | --- | --- |
