@@ -38,7 +38,7 @@ fn json_package(contents: &[u8]) -> PackageFiles {
 
 fn entry(url: &str, package: &PackageFiles, authority: &[&str]) -> LockEntry {
     let authority: Vec<String> = authority.iter().map(|s| s.to_string()).collect();
-    LockEntry::of(url, "1.2.0", package, &authority, sha).expect("entry")
+    LockEntry::of(url, "1.2.0", "2026", package, &authority, sha).expect("entry")
 }
 
 // ---- The canonical listing ------------------------------------------------------
@@ -102,8 +102,15 @@ fn a_path_that_is_not_plain_or_is_listed_twice_is_e0429() {
 #[test]
 fn the_lockfile_bytes_are_golden() {
     let json = entry(URL, &json_package(b"fn a() {}\r\n"), &["Net", "Fs"]);
-    let pure =
-        LockEntry::of("github.com/acme/abc", "0.3.1", &package(vec![]), &[], sha).expect("pure");
+    let pure = LockEntry::of(
+        "github.com/acme/abc",
+        "0.3.1",
+        "2026",
+        &package(vec![]),
+        &[],
+        sha,
+    )
+    .expect("pure");
     // Given out of order: the file is sorted by URL.
     let text = Lockfile::new(vec![json, pure]).write();
     let expected = r#"{
@@ -112,6 +119,7 @@ fn the_lockfile_bytes_are_golden() {
     {
       "url": "github.com/acme/abc",
       "version": "0.3.1",
+      "edition": "2026",
       "commit": "0123456789abcdef0123456789abcdef01234567",
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "authority": []
@@ -119,6 +127,7 @@ fn the_lockfile_bytes_are_golden() {
     {
       "url": "github.com/acme/json",
       "version": "1.2.0",
+      "edition": "2026",
       "commit": "0123456789abcdef0123456789abcdef01234567",
       "sha256": "f3479c09071d26ff74b97da08dffc15634b22ae4ca400d70755c392a835f2aa6",
       "authority": [
@@ -179,6 +188,9 @@ fn text_that_is_not_a_lockfile_is_e0426() {
         good.replace(hash, "XYZ"),
         good.replace(hash, &hash.to_uppercase()),
         good.replace("\"version\": \"1.2.0\",", ""),
+        good.replace("      \"edition\": \"2026\",\n", ""),
+        good.replace("\"edition\": \"2026\"", "\"edition\": \"2999\""),
+        good.replace("\"edition\": \"2026\"", "\"edition\": 2026"),
         good.replace("\"authority\": []", "\"authority\": [\"Net\", \"Fs\"]"),
     ];
     for case in cases {
@@ -264,4 +276,38 @@ fn another_commit_with_the_same_files_is_refused() {
     let d = lock.verify(&other, sha).expect_err("commit");
     assert_eq!(d.code, "E0428");
     assert!(d.message.contains(COMMIT) && d.message.contains(&"f".repeat(40)));
+}
+
+#[test]
+fn the_lock_records_each_packages_edition_and_a_changed_edition_changes_it() {
+    let files = json_package(b"x");
+    let authority: Vec<String> = vec![];
+    let of = |edition: &str| {
+        LockEntry::of(URL, "1.2.0", edition, &files, &authority, sha).expect("entry")
+    };
+    let current = of(oska_check::CURRENT_EDITION);
+    assert_eq!(current.edition, oska_check::CURRENT_EDITION);
+    let text = Lockfile::new(vec![current.clone()]).write();
+    assert!(
+        text.contains(&format!("\"edition\": \"{}\"", oska_check::CURRENT_EDITION)),
+        "{text}"
+    );
+    // Same files, hash and commit: the edition alone changes the lock.
+    let mut other = current.clone();
+    other.edition = "2999".to_string();
+    assert_eq!(other.sha256, current.sha256);
+    assert_ne!(Lockfile::new(vec![other]).write(), text);
+}
+
+#[test]
+fn a_lock_with_an_unknown_edition_is_refused_naming_the_package() {
+    let good = Lockfile::new(vec![entry(URL, &json_package(b"x"), &[])]).write();
+    let bad = good.replace("\"edition\": \"2026\"", "\"edition\": \"2999\"");
+    let d = Lockfile::parse(&bad).expect_err("unknown edition");
+    assert_eq!(d.code, "E0426");
+    assert!(
+        d.message.contains("2999") && d.message.contains(URL),
+        "{}",
+        d.message
+    );
 }

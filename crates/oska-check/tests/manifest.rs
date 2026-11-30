@@ -400,7 +400,7 @@ fn an_unknown_key_lists_the_minimum_among_the_keys_and_a_typo_of_it_has_a_fix() 
     let (_, _, _, _, d) =
         error("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\n");
     assert!(
-        d.message.contains("`name`, `version` and `oska`"),
+        d.message.contains("`name`, `version`, `oska` and `edition`"),
         "{}",
         d.message
     );
@@ -729,4 +729,76 @@ fn an_alias_that_is_a_module_of_the_package_is_e0408_with_a_rename_fix() {
         check_alias_clashes("oska.toml", &text, &m, &["main"]).len(),
         1
     );
+}
+
+// ---- `edition` (ADR 0052) -------------------------------------------------------
+
+fn with_edition(value: &str) -> String {
+    format!("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = {value}\n")
+}
+
+#[test]
+fn a_manifest_without_an_edition_means_the_current_edition() {
+    let m = manifest("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n");
+    assert_eq!(m.edition, oska_check::CURRENT_EDITION);
+}
+
+#[test]
+fn a_known_edition_is_accepted_in_either_string_form() {
+    let current = oska_check::CURRENT_EDITION;
+    for value in [format!("\"{current}\""), format!("'{current}'")] {
+        let m = manifest(&with_edition(&value));
+        assert_eq!(m.edition, current, "{value}");
+    }
+}
+
+#[test]
+fn an_unknown_edition_is_e0439_naming_the_value_and_the_known_editions() {
+    let text = with_edition("\"2999\"");
+    let (code, line, _, spanned, d) = error(&text);
+    assert_eq!((code, line, spanned.as_str()), ("E0439", 4, "\"2999\""));
+    assert!(d.message.contains("2999"), "{}", d.message);
+    assert!(
+        d.message.contains(oska_check::CURRENT_EDITION),
+        "the message names the known editions: {}",
+        d.message
+    );
+}
+
+#[test]
+fn an_edition_that_is_not_a_four_digit_year_is_e0439() {
+    for value in [
+        "\"\"",
+        "\"latest\"",
+        "\"26\"",
+        "\"2026a\"",
+        "\"20260\"",
+        "\" 2026\"",
+    ] {
+        let (code, _, _, spanned, _) = error(&with_edition(value));
+        assert_eq!((code, spanned.as_str()), ("E0439", value), "{value}");
+    }
+}
+
+#[test]
+fn an_edition_that_is_an_array_is_e0405_like_every_other_package_key() {
+    let (code, _, _, _, _) = error(&with_edition("[\"2026\"]"));
+    assert_eq!(code, "E0405");
+}
+
+#[test]
+fn an_edition_written_twice_is_e0406() {
+    let text = format!("{}edition = \"2026\"\n", with_edition("\"2026\""));
+    let (code, line, ..) = error(&text);
+    assert_eq!((code, line), ("E0406", 5));
+}
+
+#[test]
+fn edition_is_not_a_toolchain_minimum_and_does_not_hide_other_errors() {
+    // `edition` and `oska` are independent keys.
+    let m = manifest(&format!(
+        "{}oska = \"0.1.0\"\n",
+        with_edition(&format!("\"{}\"", oska_check::CURRENT_EDITION))
+    ));
+    assert_eq!(m.oska.as_deref(), Some("0.1.0"));
 }
