@@ -88,7 +88,17 @@ $(cat "$work/err")")
   set +e
   (cd "$root" && timeout 60 "$oskac" run "$program" </dev/null >"$work/want.out" 2>"$work/want.err")
   want_rc=$?
-  (cd "$root" && timeout 60 "$wasmtime" run --dir . --argv0 "$program" "$module" </dev/null >"$work/got.out" 2>"$work/got.err")
+  # A module's own depth limit (P0021, 50,000 nested calls) must fire before
+  # the engine's stack traps, so the wasm stack is raised (the default is
+  # 512 KiB) and the process stack is raised under it, to twice the wasm
+  # stack where the host allows.
+  (cd "$root" && ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)" 2>/dev/null
+    have=$(ulimit -s)
+    stack=$((64 << 20))
+    if [ "$have" != unlimited ] && [ $((have * 1024 / 2)) -lt "$stack" ]; then
+      stack=$((have * 1024 / 2))
+    fi
+    timeout 60 "$wasmtime" run -W "max-wasm-stack=$stack" --dir . --argv0 "$program" "$module" </dev/null >"$work/got.out" 2>"$work/got.err")
   got_rc=$?
   set -e
 
