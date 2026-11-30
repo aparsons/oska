@@ -1,0 +1,19 @@
+fn main() {
+    let a = (1 + 2) * 3
+    let b = a - -1
+    let c = !(x && y) || z
+    let d = (a | b) & (c ^ d)
+    let e = x << 2
+    let f = a implies b
+    let g = (a)
+    let h = (f(x)).y
+    let u = (())
+    let very_long_condition = first_condition_name &&
+        second_condition_name &&
+        third_condition_name &&
+        fourth
+    let sum = first_value_in_the_sum +
+        second_value_in_the_sum +
+        third_value_in_the_sum +
+        fourth_value_in
+}
