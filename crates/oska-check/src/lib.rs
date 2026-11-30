@@ -224,6 +224,8 @@ pub(crate) mod codes {
     pub const UNTRUSTED_WITHOUT_TRUST_FLAG: &str = "E0320";
     pub const CLASSIFICATION_LOST: &str = "E0321";
     pub const CLASSIFIED_MISUSE: &str = "E0322";
+    pub const LOWER_LEVEL_NOT_WRITTEN: &str = "E0325";
+    pub const LOWER_NOTHING: &str = "E0326";
     pub const QUALIFIED_ONLY: &str = "E0340";
     pub const TEXT_AS_SINK_LITERAL: &str = "E0341";
     pub const SECRET_INTERPOLATED: &str = "E0350";
@@ -313,6 +315,8 @@ pub enum AuditKind {
     TrustAssertion,
     /// Reads a secret's value: `.expose()`.
     SecretExposure,
+    /// Lowers a classification: `Declassify.lower` (ADR 0029).
+    Declassification,
 }
 
 impl AuditKind {
@@ -322,6 +326,7 @@ impl AuditKind {
         match self {
             AuditKind::TrustAssertion => "assume_trusted",
             AuditKind::SecretExposure => "expose",
+            AuditKind::Declassification => "lower",
         }
     }
 }

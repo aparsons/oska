@@ -21,6 +21,9 @@ pub enum Prelude {
     Confirm,
     /// Its one argument is its result, as `String.to_string`'s is.
     Identity,
+    /// Its result is argument `n`, as `Declassify.lower`'s is: the others
+    /// hold no reference.
+    Argument(usize),
     /// Its result is field `n` of its struct receiver.
     Field(usize),
     /// A call of the `std.rt` function of this name, which gives the word
@@ -256,6 +259,7 @@ pub const PRELUDE: &[(&str, Prelude)] = &[
         "TestContext.approvals_asked",
         Prelude::Runtime("test_approvals_asked"),
     ),
+    ("Declassify.lower", Prelude::Argument(1)),
     ("Approver.terminal", Prelude::Runtime("approver_terminal")),
     ("Approver.confirm", Prelude::Confirm),
     ("Approval.summary", Prelude::Field(0)),

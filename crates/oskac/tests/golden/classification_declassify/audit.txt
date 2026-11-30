@@ -1,0 +1,7 @@
+$ oskac audit .
+exit: 0
+--- stdout
+no dependencies
+declassification sites:
+  src/main.osk:2:5 in `pkg.main.release`: lower
+--- stderr

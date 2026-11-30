@@ -100,6 +100,8 @@ pub enum Capability {
     Env,
     Clock,
     Random,
+    /// A `Declassify`: it holds nothing.
+    Declassify,
     /// A `Budget`: the number of its counters in the interpreter
     /// (`budget.rs`), so every copy draws from the same counters.
     Budget(usize),
@@ -229,6 +231,7 @@ enum Kind {
     Env,
     Clock,
     Random,
+    Declassify,
     Budget,
     Fs(Access),
     Dir(Access),
@@ -249,6 +252,7 @@ const IMPLEMENTED: &[(&str, Kind)] = &[
     ("Env", Kind::Env),
     ("Clock", Kind::Clock),
     ("Random", Kind::Random),
+    ("Declassify", Kind::Declassify),
     ("Budget", Kind::Budget),
     ("Fs", Kind::Fs(Access::ReadWrite)),
     ("FsRead", Kind::Fs(Access::Read)),
@@ -285,6 +289,7 @@ impl Capability {
             Kind::Env => Capability::Env,
             Kind::Clock => Capability::Clock,
             Kind::Random => Capability::Random,
+            Kind::Declassify => Capability::Declassify,
             Kind::Budget => Capability::Budget(crate::budget::ROOT),
             Kind::Fs(access) => Capability::Fs(FsCap {
                 root: Root::Anywhere,
@@ -303,6 +308,7 @@ impl Capability {
             Capability::Env => Kind::Env,
             Capability::Clock => Kind::Clock,
             Capability::Random => Kind::Random,
+            Capability::Declassify => Kind::Declassify,
             Capability::Budget(_) => Kind::Budget,
             Capability::Fs(fs) => Kind::Fs(fs.access),
             Capability::Dir(dir) => Kind::Dir(dir.access),

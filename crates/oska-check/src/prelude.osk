@@ -668,6 +668,37 @@ pub struct Sched { handle: Int }
 #[capability]
 pub struct Spawn { handle: Int }
 
+// ---- Declassification -----------------------------------------------------
+
+// The four classifications as a value, written where `Declassify.lower`
+// names the level to lower to: `Public`, `Internal`, `Confidential` or
+// `Restricted` (ADR 0029). They are the names of the levels of
+// `Classified<String, ...>`. Only `lower` takes one.
+pub enum ClassLevel {
+    Public,
+    Internal,
+    Confidential,
+    Restricted,
+}
+
+// Authority to lower a classification (ADR 0029). `main` can ask for one
+// and pass it down like any other capability; only code that holds it can
+// call `lower`, and each call is an audit site that `oskac check` lists in
+// `audit`. A `Declassify` that nothing uses is an error under
+// `--release` (`E0296`). It has no state, so every copy is the same.
+#[capability]
+pub struct Declassify { handle: Int }
+
+impl Declassify {
+    // `value` at the classification `level`, which is written out: one of
+    // the four names, as in `declass.lower(email, Public)`. The text or
+    // bytes are not changed. `value` is text or bytes, or a list, map,
+    // option, struct or other type that holds them, and every text and
+    // byte value in it is lowered. Its trust is not changed: untrusted
+    // text stays untrusted.
+    pub fn lower<T>(self, value: T, level: ClassLevel) -> T
+}
+
 // ---- Approval ------------------------------------------------------------
 
 // Someone who can say yes to a consequential action, such as a tool that

@@ -20,7 +20,7 @@ Type and trait names in signatures and declarations are resolved, declarations a
 
 Text carries a trust flag (ADR 0006). `Untrusted<String>` is untrusted text; plain `String` is trusted. Text from outside the program is untrusted: `DirRead.read_to_string`, `FileRead.read_to_string`, `Stdin.read_line`, `Env.get`, and `Args.get` return it. Trusted text may be used wherever untrusted text is accepted, so a data position such as `Stdout.println` or `Path.from` takes both; untrusted text is never accepted where trusted `String` is required (`E0300`). A validator vouches for text it has checked with `.assume_trusted()`, which returns trusted `String`; each call is a trust assertion, listed in the report's `audit` array. `Bytes` carries the same flag: `DirRead.read_bytes`, `FileRead.read_bytes` and `Connection.receive_bytes` return `Untrusted<Bytes>`, the byte writes (`write_bytes`, `send_bytes`) take it, untrusted bytes are never accepted where trusted `Bytes` is required (`E0300`), and `.assume_trusted()` on them returns trusted `Bytes` and is listed in `audit` too. Every `Bytes` operation follows trust: bytes or text it gives are untrusted when its receiver or a `Bytes` or `String` argument is, so `to_text()` of untrusted bytes is `Option<Untrusted<String>>` and `to_bytes()` of untrusted text is `Untrusted<Bytes>`; a mutating method that adds untrusted bytes makes its receiver untrusted; the integers and `Bool`s it gives are trusted. `Untrusted<...>` marks text and bytes only (`E0320`).
 
-Text and bytes carry a second flag, a classification (ADR 0029): `Public < Internal < Confidential < Restricted`, written `Classified<String, Confidential>` or `Classified<Bytes, Internal>`. Plain `String` is `Public`. The flag is independent of trust, so `Untrusted<Classified<String, Confidential>>` is both. A value flows into a slot of the same or a higher classification, never a lower one (`E0321`). Every prelude text or byte operation gives its result the highest classification of its inputs, a list, map, struct, option or generic keeps the flag of what it holds, and interpolation joins the holes. The `Int` and `Bool` results of inspecting classified text (`len`, `contains`, `parse_int`) are unclassified, so an implicit flow such as `if name.contains("x") { ... }` is not tracked, and neither are timing or termination channels. Classification is erased after checking, so both backends behave the same. Sink ceilings and `Declassify` follow in later tickets of spec #770. `Classified<...>` marks text and bytes only (`E0322`).
+Text and bytes carry a second flag, a classification (ADR 0029): `Public < Internal < Confidential < Restricted`, written `Classified<String, Confidential>` or `Classified<Bytes, Internal>`. Plain `String` is `Public`. The flag is independent of trust, so `Untrusted<Classified<String, Confidential>>` is both. A value flows into a slot of the same or a higher classification, never a lower one (`E0321`). Every prelude text or byte operation gives its result the highest classification of its inputs, a list, map, struct, option or generic keeps the flag of what it holds, and interpolation joins the holes. The `Int` and `Bool` results of inspecting classified text (`len`, `contains`, `parse_int`) are unclassified, so an implicit flow such as `if name.contains("x") { ... }` is not tracked, and neither are timing or termination channels. Classification is erased after checking, so both backends behave the same. Sink ceilings follow in a later ticket of spec #770. Only code that holds a `Declassify` capability lowers a classification: `main` takes `declass: Declassify` like any capability and passes it down, and `declass.lower(value, Public)` returns the value at the level written (`Public`, `Internal`, `Confidential`, `Restricted`, or `ClassLevel.Public`), lowering every text and byte value in it, with its trust unchanged. A function that was not handed one has no `declass` to call (`E0221`), and a capability cannot be made in code. Every `lower` call is an audit site of kind `lower` in the report's `audit` array, and `oskac audit` lists each one. A `Declassify` that nothing uses is `E0296` under `--release` (ADR 0016). `lower` is the identity at run time, so both backends print the same. `Classified<...>` marks text and bytes only (`E0322`).
 
 `Env.secret` returns a `Secret<String>`, which code cannot construct itself, nor make with `Secret.new` (`E0271`). A secret cannot be interpolated, nor can a value that holds one (`E0350`). It is not `Eq`, so `==` and `!=` on one are errors (`E0351`); compare it with `.constant_time_eq(text)`, which takes trusted or untrusted text, or with another secret through `.constant_time_eq_secret(other)`, which exposes neither. It is not `Display`, so it cannot be printed (`E0352`). `.to_bytes()` gives its UTF-8 encoding as a `Secret<Bytes>`, such as an HMAC key, and is not an exposure. The only way to read its value is `.expose()`, which returns trusted text; each call is a secret exposure, listed in the report's `audit` array.
 
@@ -851,6 +851,8 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0320` | `Untrusted<T>` where `T` is neither text nor `Bytes`, such as `Untrusted<Int>`, `Untrusted<List<String>>`, `Untrusted<List<U8>>`, or `Untrusted<T>` for a generic `T`. Trust is a flag on text and bytes only; every other type is trusted. Text inside a container is written inside it, as in `List<Untrusted<String>>`. Checked in signatures, declarations, and type annotations in bodies. Spans the `Untrusted<...>` type. | None. | — |
 | `E0321` | Classified text flowing into a lower classification, such as a `Classified<String, Confidential>` passed where `String` (`Public`) is required, or a `Classified<String, Restricted>` where `Classified<String, Internal>` is. Reported instead of `E0220` when classification is the only difference. Like `E0300`, the rule is part of type compatibility, so it holds on every route: through a slice or any other prelude text or byte operation, a list, a map, a struct field, a generic's result and string interpolation, all of which give the highest classification of their inputs. The message names the value and both classifications. A classification flows up, never down. Spans the expression. | None. | — |
 | `E0322` | `Classified<T, L>` where `T` is neither text nor `Bytes`, or `L` is not `Public`, `Internal`, `Confidential` or `Restricted`, or an argument is missing. Classification is a flag on text and bytes only; text inside a container is written inside it, as in `List<Classified<String, Internal>>`. Spans the `Classified<...>` type. | None. | — |
+| `E0325` | `declass.lower(value, level)` where `level` is not written out as one of `Public`, `Internal`, `Confidential`, `Restricted` or `ClassLevel.Public` and so on, such as a variable of type `ClassLevel`. The checker lowers the type by the level, so it must see it. Spans the level. | None. | — |
+| `E0326` | `declass.lower(value, level)` where `value` holds no text or bytes, such as an `Int`: there is no classification to lower. Spans the value. | None. | — |
 | `E0340` | A module's export written unqualified, such as `Db` after a plain `use std.sql`, which imports only the module. Spans the name. | Qualify it with the module's name: `sql.Db`. | maybe |
 | `E0341` | Text where a sink literal type is required, such as a `String`, an `Untrusted<String>`, a string literal, or an interpolated string passed to `Db.query` as query text. Only a `sql"..."` literal makes an `SqlLiteral`, so SQL can't be built from text. Reported instead of `E0220`. Spans the expression. | None. | — |
 | `E0350` | A `Secret` interpolated into a string, such as `"Bearer {key}"`, or a value that holds one anywhere inside, such as a `List<Secret<String>>`, an `Option<Secret<String>>`, or a struct with a `Secret` field. Spans the hole, braces included. | None. | — |
@@ -2431,6 +2433,34 @@ fn count(n: Classified<Int, Internal>) {}
 
 ```oska fixed=E0322
 fn count(n: Int) {}
+```
+
+#### `E0325`
+
+```oska error=E0325
+fn show(declass: Declassify, email: Classified<String, Confidential>, level: ClassLevel) -> String {
+    declass.lower(email, level)
+}
+```
+
+```oska fixed=E0325
+fn show(declass: Declassify, email: Classified<String, Confidential>, level: ClassLevel) -> String {
+    declass.lower(email, Public)
+}
+```
+
+#### `E0326`
+
+```oska error=E0326
+fn show(declass: Declassify, n: Int) -> Int {
+    declass.lower(n, Public)
+}
+```
+
+```oska fixed=E0326
+fn show(declass: Declassify, n: Int) -> Int {
+    n
+}
 ```
 
 #### `E0340`

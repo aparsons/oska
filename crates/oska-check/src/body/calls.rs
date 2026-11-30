@@ -547,6 +547,9 @@ impl Body<'_, '_, '_> {
                 self.expect(declared, &receiver, base.span);
             }
         }
+        if sig.trait_name.is_none() && sig.intrinsic && type_name == crate::builtins::DECLASSIFY {
+            return self.declassify_call(&callable, args, span);
+        }
         self.follow_held_trust(&mut callable, &type_name, &receiver);
         if let Ty::Param(_) = receiver {
             // A bound's method on a generic parameter: the parameter may
@@ -567,6 +570,60 @@ impl Body<'_, '_, '_> {
                 ret
             }
         }
+    }
+
+    /// `declass.lower(value, level)` (ADR 0029): `value` with every
+    /// classification in its type replaced by the level written as the
+    /// second argument. It is the one call that lowers a classification,
+    /// so it is checked here, not as a generic call whose result would
+    /// follow its argument.
+    fn declassify_call(&mut self, callable: &Callable, args: &[Arg], span: Span) -> Ty {
+        if args.len() != 2 {
+            self.error(
+                codes::ARGUMENT_COUNT,
+                format!(
+                    "{} takes 2 arguments, but {} {} given",
+                    callable.description,
+                    args.len(),
+                    if args.len() == 1 { "was" } else { "were" },
+                ),
+                span,
+            );
+            self.infer_args(args);
+            return Ty::Error;
+        }
+        let value = self.infer(&args[0].value);
+        let value = self.infer.resolve(&value);
+        let level_ty = Ty::named(crate::builtins::CLASS_LEVEL);
+        let written = self.expr(&args[1].value, Some(&level_ty));
+        self.expect(&written, &level_ty, args[1].value.span);
+        let level = level_written(&args[1].value);
+        if level.is_none() && written != Ty::Error {
+            self.error(
+                codes::LOWER_LEVEL_NOT_WRITTEN,
+                "`lower` needs the level written out, as in `declass.lower(value, Public)`: \
+                 the checker lowers the type by it",
+                args[1].value.span,
+            );
+        }
+        if value.classes().is_empty() && value != Ty::Error && !value.has_vars() {
+            self.error(
+                codes::LOWER_NOTHING,
+                format!(
+                    "`lower` takes text, bytes or a type that holds them, but this is `{value}`"
+                ),
+                args[0].value.span,
+            );
+            return Ty::Error;
+        }
+        let Some(level) = level else {
+            return Ty::Error;
+        };
+        let lowered = value.map_class(&mut |_| level);
+        if let Some(generic) = callable.instance.first() {
+            self.infer.unify(generic, &lowered);
+        }
+        lowered
     }
 
     /// The method `name` of the receiver's type, or of the bound that its
@@ -1008,5 +1065,21 @@ fn same_heads(self_ty: &Ty, receiver: &Ty, strict: bool) -> bool {
         // Not a type with arguments, as `Unit` or a function type: one
         // `impl` at most.
         _ => !strict,
+    }
+}
+
+/// The classification an expression writes out: `Public`, or
+/// `ClassLevel.Public`, and likewise for the other three levels.
+fn level_written(expr: &Expr) -> Option<crate::ty::Class> {
+    use crate::ty::Class;
+    match &expr.kind {
+        ExprKind::Name(name) => Class::named(&name.name),
+        ExprKind::Field { base, name } => match &base.kind {
+            ExprKind::Name(ty) if ty.name == crate::builtins::CLASS_LEVEL => {
+                Class::named(&name.name)
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }

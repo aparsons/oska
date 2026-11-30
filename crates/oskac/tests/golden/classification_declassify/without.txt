@@ -1,0 +1,7 @@
+$ oskac check .
+exit: 1
+--- stdout
+fn pkg.main.leak: pure
+fn pkg.main.main: Stdout (out)
+--- stderr
+src/main.osk:2:5: error[E0221]: unknown name `declass` (bytes 65..72)
