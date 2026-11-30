@@ -122,6 +122,10 @@ fn secret_call(
         }
         // `Secret<String>.to_bytes` is `String.to_bytes` on the text
         // inside, made secret, as a method of a secret integer is below.
+        #[expect(
+            clippy::expect_used,
+            reason = "the checker only lets a `Secret<String>.to_bytes` call type-check to a secret result"
+        )]
         ("to_bytes", Some(Type::String)) => {
             let text = args.into_iter().map(reveal).collect();
             Ok(conceal(intrinsic(
@@ -155,6 +159,10 @@ fn secret_call(
             };
             let mut args = args.into_iter().map(reveal);
             let value = match method {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the checker gives a secret `ct_eq` its receiver and `other`, so `args` holds both"
+                )]
                 "ct_eq" => {
                     let (a, b) = (
                         args.next().expect("a receiver"),
@@ -162,6 +170,10 @@ fn secret_call(
                     );
                     binary(BinaryOp::Eq, a, b, result, span)
                 }
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the checker gives a secret `xor` its receiver and `other`, so `args` holds both"
+                )]
                 "xor" => {
                     let (a, b) = (
                         args.next().expect("a receiver"),
@@ -169,11 +181,19 @@ fn secret_call(
                     );
                     binary(BinaryOp::Ne, a, b, result, span)
                 }
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the checker gives a secret `not` its receiver, so `args` holds it"
+                )]
                 "not" => Expr {
                     kind: ExprKind::Not(Box::new(args.next().expect("a receiver"))),
                     ty: result,
                     span,
                 },
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the checker gives these secret methods their receiver and operands, so `args` holds them"
+                )]
                 "and" | "or" | "ct_select" => {
                     let cond = args.next().expect("a receiver");
                     let other = args.next().expect("an operand");

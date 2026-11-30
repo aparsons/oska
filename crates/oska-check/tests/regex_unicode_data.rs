@@ -6,6 +6,10 @@
 //! table, or a Rust upgrade that `scripts/bump-rust.sh` did not follow with
 //! new tables, fails here.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 const SOURCE: &str = include_str!("../src/std/regex.osk");
 

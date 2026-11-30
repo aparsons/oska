@@ -2,6 +2,10 @@
 //! Attenuations inside a `test` block (#150): the authority report names
 //! the test as `test "<name>"`, in the human report's heading and in the
 //! JSON `function` field, so a reviewer can tell which test narrows what.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
