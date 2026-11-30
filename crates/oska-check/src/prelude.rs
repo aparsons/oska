@@ -362,27 +362,65 @@ fn mentions(source: &str, name: &str) -> bool {
     })
 }
 
-/// Whether the code of `module`, parsed from `source`, names the prelude
-/// name `name` and does not declare it: a comment or a plain string that
-/// says it does not count, and a program's own declaration wins over the
-/// prelude (ADR 0052), so it needs no module.
-fn names_prelude(module: &Module, source: &str, name: &str) -> bool {
-    if module
-        .items
-        .iter()
-        .any(|item| item_name(item) == Some(name) && !matches!(item.kind, ItemKind::Fn(_)))
-    {
-        return false;
+/// What the code of a source writes, lexed once: its identifiers, and the
+/// text of each string with interpolation (`{Map.new()}` is code). A
+/// comment and a plain string are not in it.
+struct Written<'s> {
+    source: &'s str,
+    /// `None` when the source does not lex: then the text decides.
+    words: std::cell::OnceCell<Option<(std::collections::HashSet<String>, Vec<String>)>>,
+}
+
+impl<'s> Written<'s> {
+    fn of(source: &'s str) -> Written<'s> {
+        Written {
+            source,
+            words: std::cell::OnceCell::new(),
+        }
     }
-    let Ok(tokens) = oska_syntax::lex(source) else {
-        return mentions(source, name);
-    };
-    tokens.iter().any(|token| match &token.kind {
-        TokenKind::Ident(word) => word == name,
-        // Interpolation `{Map.new()}` is code inside the text.
-        TokenKind::Str(text) => text.contains('{') && mentions(text, name),
-        _ => false,
-    })
+
+    fn lexed(&self) -> &Option<(std::collections::HashSet<String>, Vec<String>)> {
+        self.words.get_or_init(|| {
+            oska_syntax::lex(self.source).ok().map(|tokens| {
+                let mut idents = std::collections::HashSet::new();
+                let mut texts = Vec::new();
+                for token in tokens {
+                    match token.kind {
+                        TokenKind::Ident(word) => {
+                            idents.insert(word);
+                        }
+                        TokenKind::Str(text) if text.contains('{') => texts.push(text),
+                        _ => {}
+                    }
+                }
+                (idents, texts)
+            })
+        })
+    }
+
+    /// Whether the code names the prelude name `name` that `module` does
+    /// not declare: a program's own declaration wins over the prelude
+    /// (ADR 0052), so it needs no module.
+    fn names(&self, module: &Module, name: &str) -> bool {
+        if module
+            .items
+            .iter()
+            .any(|item| item_name(item) == Some(name) && !matches!(item.kind, ItemKind::Fn(_)))
+        {
+            return false;
+        }
+        // The text is a cheap first test; only a source that writes the
+        // word anywhere is lexed.
+        if !mentions(self.source, name) {
+            return false;
+        }
+        match self.lexed() {
+            None => mentions(self.source, name),
+            Some((idents, texts)) => {
+                idents.contains(name) || texts.iter().any(|t| mentions(t, name))
+            }
+        }
+    }
 }
 
 /// The `std` modules written in Oska that `module`, parsed from `source`,
@@ -402,12 +440,13 @@ pub fn oska_std_imports(module: &Module, source: &str) -> Vec<&'static StdModule
             found.push(std);
         }
     }
+    let written = Written::of(source);
     for (path, names) in PRELUDE_STD {
         let Some(std) = std_module(path) else {
             continue;
         };
         if !found.iter().any(|m| m.path == std.path)
-            && names.iter().any(|n| names_prelude(module, source, n))
+            && names.iter().any(|n| written.names(module, n))
         {
             found.push(std);
         }
