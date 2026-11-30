@@ -9,7 +9,7 @@ ADR 0040 chains the records of a store, but a hash chain cannot see a log cut at
 
 ## Why
 
-The checkpoint is the only fix that closes rollback, and it needs a witness that the attacker of the directory cannot rewrite. Ed25519 is already in the standard library, and a signature lets a verifier check a checkpoint without holding the store key.
+The checkpoint is the only fix that closes rollback, and it needs a witness that the attacker of the directory cannot rewrite. A signature lets a verifier check a checkpoint without holding the store key. `std.ed25519` can verify today but cannot sign and cannot make keys, so the spec must choose where signing lives: in the checkpoint capability on the host side, or in a new signing function in `std.ed25519` that follows the constant-time rules of ADR 0012.
 
 ## Options considered
 
@@ -20,6 +20,7 @@ The checkpoint is the only fix that closes rollback, and it needs a witness that
 ## Consequences
 
 - `Store.open` and `Store.create` take a checkpoint capability. The authority report lists it as a capability the program holds (ADR 0008).
+- Signing is not built yet (see Why), so the checkpoint tickets are blocked on that choice.
 - A lost signing key means a store can no longer be opened with protection on. The spec must say how a person replaces it on purpose, which is a widening that needs review.
 - The mirror mode, the parity mode that the research note describes, is not part of this decision. It was dropped for now.
 - This amends ADR 0040 and does not replace it.
