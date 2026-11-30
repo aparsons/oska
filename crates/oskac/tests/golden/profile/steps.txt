@@ -1,0 +1,20 @@
+Profile of 3 tests (3 passed, 0 failed)
+Steps are calls and loop back-edges; sizes follow the formula in the docs.
+
+STEPS  INCLUSIVE  VALUES  BYTES  FUNCTION          WHERE
+    6          6       0      0  pkg.lib.count     src/lib.osk:1:4
+    4          4       0      0  pkg.lib.down      src/lib.osk:9:4
+    2          2       0      0  pkg.lib.leaf      src/lib.osk:13:4
+    1          3       0      0  pkg.lib.top       src/lib.osk:15:4
+    0          3       0      0  test "chain"      src/lib.osk:25:1
+    0          6       0      0  test "loop"       src/lib.osk:17:1
+    0          4       0      0  test "recursion"  src/lib.osk:21:1
+
+Call sites
+STEPS  CALLS      CALL                              WHERE
+    6      3      pkg.lib.down -> pkg.lib.down      src/lib.osk:10:28
+    6      1      test "loop" -> pkg.lib.count      src/lib.osk:18:17
+    4      1      test "recursion" -> pkg.lib.down  src/lib.osk:22:17
+    3      1      test "chain" -> pkg.lib.top       src/lib.osk:26:17
+    1      1      pkg.lib.top -> pkg.lib.leaf       src/lib.osk:15:19
+    1      1      pkg.lib.top -> pkg.lib.leaf       src/lib.osk:15:28

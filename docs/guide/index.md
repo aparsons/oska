@@ -35,6 +35,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 
 - [Testing with `oskac test`](testing.md)
 - [Debugging: `dbg`, panics, and `--format=json`](debugging.md)
+- [Profiling: where a program's steps go](profiling.md): `oskac profile`, steps and values per function, `--main`, the JSON report, and `--compare`.
 - [Troubleshooting](troubleshooting.md): by symptom and by diagnostic code.
 - [CLI reference](cli-reference.md)
 - [Building for WebAssembly](wasm32.md): `oskac build --target wasm32`, what runs, the refused set, `E0437` and `E0438`, `--allow-variable-time`, and what is a later spec.

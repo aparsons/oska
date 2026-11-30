@@ -50,6 +50,8 @@ mod package;
 mod package_cache;
 mod parse;
 mod places;
+mod profile;
+mod profile_compare;
 mod release;
 mod run;
 mod self_check;
