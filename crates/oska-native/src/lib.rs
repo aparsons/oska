@@ -263,7 +263,16 @@ pub fn build_wasm32(program: &Program) -> Result<Wasm32, Diagnostic> {
 /// a program stops at the same step or allocation as the interpreter
 /// (`P0038`, `P0040`). `--max-memory` also caps how far the module's
 /// memory may grow.
+///
+/// A program that needs a capability `wasm32` cannot honour is refused
+/// with `E0437` first, on every path, before the backend looks at it.
 pub fn build_wasm32_limited(program: &Program, limits: Limits) -> Result<Wasm32, Diagnostic> {
+    if let Some(refusal) = oska_check::wasm_refusal::refusals(program)
+        .into_iter()
+        .next()
+    {
+        return Err(refusal);
+    }
     wasm_program::build(program, limits)
 }
 

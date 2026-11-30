@@ -325,6 +325,20 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 
 See the [runtime notes](../runtime.md#native-builds) for the codes.
 
+### The `wasm32` refused set
+
+`oskac build --target wasm32` (ADR 0047) refuses a program that can reach, from `main`, a capability below, under every flag. Linking `std.http` or another module that uses one is not enough: only a call that `main` can reach counts. The error is `E0437`; it names the capability, the call that needs it and a fix. The table is the checker's own (`oska_check::wasm_refusal::REFUSED`), and a test fails when this page and the checker differ.
+
+| Capability | Why it is refused | Fix |
+| --- | --- | --- |
+| `HostConnect` | Opens a connection to a host, and WASI 0.1 has no call to connect. The TLS client and `std.http` need it. | Do the network work in a native build, or hand the module its data on standard input or in a file. |
+| `NetConnect` | Opens connections, and WASI 0.1 has no call to connect. | Do the network work in a native build, or hand the module its data on standard input or in a file. |
+| `Net` | Grants connecting and listening, and WASI 0.1 has neither. | Do the network work in a native build, or hand the module its data on standard input or in a file. |
+| `NetListen` | Accepts connections, and WASI 0.1 has no call to listen. | Serve in a native build, or read the request from standard input. |
+| `LoopbackListen` | Listens on the loopback address, and WASI 0.1 has no call to listen; it can only accept a socket the host opened before the program started. | Serve in a native build, or read the request from standard input. |
+| `Spawn` | Starts a process (`std.proc`), and WASI 0.1 has no call that starts a process. | Run the other program from a native build, or do its work in Oska. |
+| `Sched` | Needs threads for channels and `select`, and WASI 0.1 has none. | Use a native build for channels and `select`. |
+
 ## `oskac release`
 
 `oskac release [path] --version <X.Y.Z> --key <ssh-key> [-o dir] [--format=json]` builds a file or package for every platform into one directory and signs the result, in the format `oskac`'s own releases use. The directory, `<name>-v<X.Y.Z>` in the current directory unless `-o` names it, must not exist yet. It holds:

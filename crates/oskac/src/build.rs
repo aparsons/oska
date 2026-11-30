@@ -244,6 +244,13 @@ fn compile_wasm32(
     options: Options,
     json: bool,
 ) -> ExitCode {
+    // A program that needs a refused capability never reaches the backend
+    // (ADR 0047): every one is named, under every flag.
+    let refusals = oska_check::wasm_refusal::refusals(program);
+    if !refusals.is_empty() {
+        let located: Vec<Diagnostic> = refusals.into_iter().map(|d| places.locate(d)).collect();
+        return refuse(&located, json, ExitCode::from(2));
+    }
     let module = match oska_native::build_wasm32(program) {
         Ok(module) => module,
         Err(refusal) => return refuse(&[places.locate(refusal)], json, ExitCode::from(2)),
