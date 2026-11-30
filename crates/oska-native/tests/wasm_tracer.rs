@@ -109,7 +109,17 @@ fn a_main_returning_ok_imports_what_the_runtime_needs() {
     // `Ok(())` is outside the tracer's slice: the runtime builds it (#978),
     // and its exit and its panic report import `proc_exit` and `fd_write`.
     let built = built.expect("builds");
-    assert_eq!(built.imports.len(), 6, "{:?}", built.imports);
+    assert_eq!(
+        built.imports,
+        [
+            "wasi_snapshot_preview1.args_get",
+            "wasi_snapshot_preview1.args_sizes_get",
+            "wasi_snapshot_preview1.environ_get",
+            "wasi_snapshot_preview1.environ_sizes_get",
+            "wasi_snapshot_preview1.fd_write",
+            "wasi_snapshot_preview1.proc_exit"
+        ]
+    );
 }
 
 #[test]
@@ -140,7 +150,17 @@ fn stdout_and_stderr_writes_keep_their_order_and_descriptors() {
     let Ok(built) = built else {
         panic!("a block of printlns builds: {built:?}");
     };
-    assert_eq!(built.imports.len(), 6);
+    assert_eq!(
+        built.imports,
+        [
+            "wasi_snapshot_preview1.args_get",
+            "wasi_snapshot_preview1.args_sizes_get",
+            "wasi_snapshot_preview1.environ_get",
+            "wasi_snapshot_preview1.environ_sizes_get",
+            "wasi_snapshot_preview1.fd_write",
+            "wasi_snapshot_preview1.proc_exit"
+        ]
+    );
     if let Some((stdout, stderr)) = run_on_node("order", &built.bytes) {
         assert_eq!(stdout, "a\nc\n");
         assert_eq!(stderr, "b\n");

@@ -4134,10 +4134,11 @@ fn errno_message(errno: Int) -> String {
 
 // The wording of the kinds of every platform's system errors, in order,
 // separated by `|`; empty for a number whose kind has no wording of its
-// own. First Linux's errors 1 to 133, then macOS's 1 to 106 (`ELAST`), then WASI's 1 to 76 (`NOTCAPABLE`):
-// `oska-sys`'s tables (`LINUX_ERRORS`, `MACOS_ERRORS`) worded by their
-// kinds (`IO_KINDS`). Each platform's table says where its part is
-// (`errors_at`, `errors_count`), and a test (`oskac`'s
+// own. First Linux's errors 1 to 133, then macOS's 1 to 106 (`ELAST`),
+// then WASI's 1 to 76 (`NOTCAPABLE`): `oska-sys`'s tables
+// (`LINUX_ERRORS`, `MACOS_ERRORS`) worded by their kinds (`IO_KINDS`).
+// Each platform's table says where its part is (`errors_at`,
+// `errors_count`), and a test (`oskac`'s
 // `std_rt_errors.rs`) checks every number of every part against
 // `oska-sys`.
 fn system_errors() -> String {

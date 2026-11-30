@@ -423,7 +423,7 @@ fn each_run_is_seeded_by_the_engines_random_bytes() {
 // ---- Imports --------------------------------------------------------------------
 
 #[test]
-fn a_program_that_prints_imports_fd_write_and_proc_exit_only() {
+fn a_program_that_prints_imports_the_startup_calls_fd_write_and_proc_exit() {
     let built = build("fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hi\")\n}\n");
     assert_eq!(
         built.imports,
