@@ -7110,6 +7110,12 @@ fn sync_dir_beneath(root: Int) -> Result<(), IoError> {
     if on_windows() {
         close(fd)
     }
+    // Wasmtime answers `fd_sync` on a directory with `BADF`, and WASI 0.1
+    // has no other call that flushes one: a directory sync that the host
+    // cannot make is no error there (the rename it follows is the host's).
+    if done < 0 && on_wasi() && (done == -8 || done == -28 || done == -58) {
+        return Ok(())
+    }
     if done < 0 {
         return Err(io_error(0 - done))
     }
