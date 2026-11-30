@@ -104,6 +104,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -444,6 +452,16 @@ github.com/acme/wire@1.0.0
 ```
 
 With `--format=json` it prints one JSON object on one line, `{"dependencies": [...]}`, each entry with `package` (the URL), `version`, `authority` (sorted kinds, `[]` for a pure package) and `approvals`, a list of `{"alias", "approved", "covers"}`. Exit code 0 when it lists them, 1 when the package is refused, 2 for a usage error, such as a file instead of a directory.
+
+## `oskac fmt`
+
+`oskac fmt [path] [--check] [--format=json]` rewrites a source file, or every `.osk` file under `src/` and `tests/` of a package (the current directory with no path), into the one canonical style. It lists each file it changed on standard output, one path per line. `target/` and dependencies are not looked at.
+
+- `--check` changes nothing and lists the files that are not formatted. Exit code 0 when all are formatted, 1 when some are not.
+- `oskac fmt -` reads one module on standard input and writes the formatted text to standard output (with `--check`, nothing is written and the exit code says whether it was formatted). `--format=json` is a usage error with `-`.
+- A file with a syntax error is refused with the diagnostics `oskac check` prints, and left untouched. A file the formatter cannot format, a symlink (a file, or a directory under `src/` or `tests/`) and a file that cannot be read are refused too. Exit code 2 when any file is refused, whatever else happened.
+- A file is written to a new file beside it that then replaces it in one step, as `oskac fix` writes, and never through a symlink. When the write fails the original is untouched.
+- `--format=json` prints one line: `{"check": <bool>, "formatted": [paths], "unchanged": [paths], "refused": [{"path", "error", "diagnostics"}]}`. With `--check`, `formatted` lists the files that are not formatted.
 
 ## `oskac fix`
 
