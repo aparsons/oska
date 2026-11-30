@@ -17,6 +17,7 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 | Traits and `impl` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | Contracts: `requires` and `ensures` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | Packages: `oska.toml` and `use pkg.…` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
+| Dependencies: `[dependencies]`, `use <alias>.x`, `oska.lock`, `--locked`, `oskac audit` (offline only: from the package cache, no fetching from git) | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `test` blocks and `oskac test` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Stdout`, `Stderr` and `Args` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Env` and `Secret` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
@@ -32,6 +33,8 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 | `Set<T>`, an insertion-ordered set | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `Deque<T>`, a line open at both ends | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `SortedMap<K, V>` and `SortedSet<T>`, collections in ascending key order | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
+| `std.regex`, linear-time regular expressions | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
+| `std.time`: instants, dates, time zones and RFC 3339 | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.mcp`: `Toolset`, `ToolSpec` and `ToolResult` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.mcp`: `serve` and `handle`, an MCP server over standard input and output | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.sql` | Yes | No (`E0371`) | No (`E0371`) | None yet: checks only |
@@ -43,5 +46,14 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 The network runs on both backends. A program connects through a host capability (`net.restrict_to(host, port).connect()`) and listens on the loopback address only; plain `test` blocks reach no network, and `t.net` fails every connect with one stable error. Both backends word every failure the same. A host is an IPv4 or IPv6 address or a DNS name, which both backends resolve with `std.dns`. `t.net_attempts()` runs on the interpreter only.
 
 Within a feature that runs, a few constructs do not yet: the interpreter refuses them with `E0380`, and the native backend refuses them with `E0390`, an error on every platform, which `--interpret` works around. The [runtime notes](../runtime.md#native-builds) list what the native backend compiles, and [troubleshooting](troubleshooting.md) lists the known gaps.
+
+The `wasm32` target is not a row of the table, because it is not a supported platform and `oskac run` has no such target. `oskac build --target wasm32` writes a WebAssembly module for WASI 0.1, never as part of `--target all`. What it runs and what it refuses, from [the guide](wasm32.md):
+
+- Runs: `Stdout`, `Stderr`, `Stdin`, `Args`, `Env` and `Secret`, `Clock`, `Random`, and files and directories on the directories the host pre-opened. `scope`, `spawn` and `join` run one task at a time, in spawn order.
+- Refused with `E0437`, under every flag: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched` (channels and `select`), and with them the TLS client and `std.http`, when `main` can reach them.
+- Refused with `E0438` unless you pass `--allow-variable-time`: an operation on a secret integer, because the constant-time guarantee is not promised on this target.
+- Limits: the call depth limit (`P0021`) needs an engine stack that holds 50,000 nested calls. Linear memory stops at the engine's limit or 4 GiB, and `oskac build` takes no step or memory limit flag.
+- Differences from the native targets, for files: see [accepted differences](wasm32.md#accepted-differences).
+- Later spec: WASI 0.2, sockets, component imports, threads, SIMD and garbage collection.
 
 `cargo test` holds this table to the toolchain: a small program for each row must check, run and build exactly as the row says.

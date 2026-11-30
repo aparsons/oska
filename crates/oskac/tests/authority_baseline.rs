@@ -504,6 +504,8 @@ fn baseline_flags_are_usage_errors_out_of_place() {
     assert!(help.contains("--baseline=<file>") && help.contains("--update-baseline=<file>"));
     // `oskac self update --allow-downgrade` (#259) lets a version go back,
     // which has nothing to do with authority.
-    let help = help.replace("--allow-downgrade", "");
+    let help = help
+        .replace("--allow-downgrade", "")
+        .replace("--allow-variable-time", "");
     assert!(!help.contains("allow"), "{help}");
 }

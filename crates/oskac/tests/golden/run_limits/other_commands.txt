@@ -7,6 +7,7 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -17,6 +18,7 @@ USAGE:
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>]
               [-- args...]
@@ -36,6 +38,7 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+               [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
@@ -43,20 +46,32 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
+                  [--locked] [--package-cache=<dir>]
                                            Build a source file or package for
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac audit [path] [--format=json]     List each dependency of a package
+                                           with its version, its authority and
+                                           the approval that covers it
     oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]
                                            Apply the machine fixes to a source
                                            file or package, checking again
@@ -122,6 +137,7 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -132,6 +148,7 @@ USAGE:
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>]
               [-- args...]
@@ -151,6 +168,7 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+               [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
@@ -158,20 +176,32 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
+                  [--locked] [--package-cache=<dir>]
                                            Build a source file or package for
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac audit [path] [--format=json]     List each dependency of a package
+                                           with its version, its authority and
+                                           the approval that covers it
     oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]
                                            Apply the machine fixes to a source
                                            file or package, checking again
@@ -237,6 +267,7 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -247,6 +278,7 @@ USAGE:
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>]
               [-- args...]
@@ -266,6 +298,7 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+               [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
@@ -273,20 +306,32 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
+                  [--locked] [--package-cache=<dir>]
                                            Build a source file or package for
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac audit [path] [--format=json]     List each dependency of a package
+                                           with its version, its authority and
+                                           the approval that covers it
     oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]
                                            Apply the machine fixes to a source
                                            file or package, checking again
@@ -352,6 +397,7 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -362,6 +408,7 @@ USAGE:
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>]
               [-- args...]
@@ -381,6 +428,7 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+               [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
@@ -388,20 +436,32 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
+                  [--locked] [--package-cache=<dir>]
                                            Build a source file or package for
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac audit [path] [--format=json]     List each dependency of a package
+                                           with its version, its authority and
+                                           the approval that covers it
     oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]
                                            Apply the machine fixes to a source
                                            file or package, checking again

@@ -13,6 +13,7 @@ fn checked() -> oska_check::program::Program {
     let package = Package {
         manifest: Some("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n".to_string()),
         modules: vec![ModuleSource::in_package("main", MAIN)],
+        ..Default::default()
     };
     let report = check_package(&package, CheckOptions::default());
     report.program.expect("the package checks")

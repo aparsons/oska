@@ -83,6 +83,74 @@ pub fn verify(functions: &[Function]) -> Result<(), Diagnostic> {
     })
 }
 
+/// The user functions that compute on a secret (ADR 0047, `--target
+/// wasm32`), by name, sorted: those with an [`Inst::Secret`] mark of their
+/// own, and those that call a function of `std.rt` that can reach one
+/// (`bytes_read_secret`, the constant-time comparisons). `users` are the
+/// user's functions among `functions`; every one of them was lowered
+/// because `main` can reach it, so the list is the functions `main` can
+/// reach that compute on a secret.
+pub fn secret_users(functions: &[Function], users: &[FnId]) -> Vec<String> {
+    let marks: Vec<bool> = functions
+        .iter()
+        .map(|f| f.insts.iter().any(|i| matches!(i, Inst::Secret { .. })))
+        .collect();
+    // An indirect call may reach any function whose address the program
+    // takes, as `secrets` assumes.
+    let address_taken: Vec<FnId> = functions
+        .iter()
+        .flat_map(|f| &f.insts)
+        .filter_map(|inst| match inst {
+            Inst::Addr {
+                symbol: Symbol::Function(id),
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let calls = |f: &Function| -> Vec<FnId> {
+        let mut out = Vec::new();
+        for i in &f.insts {
+            match i {
+                Inst::Call { callee, .. } => out.push(*callee),
+                Inst::CallIndirect { .. } => out.extend(address_taken.iter().copied()),
+                _ => {}
+            }
+        }
+        out
+    };
+    // Which functions reach a mark, through calls, to a fixed point.
+    let mut reaches = marks.clone();
+    loop {
+        let mut changed = false;
+        for (id, f) in functions.iter().enumerate() {
+            if !reaches[id] && calls(f).into_iter().any(|c| reaches[c]) {
+                reaches[id] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let user: HashSet<FnId> = users.iter().copied().collect();
+    let mut names: Vec<String> = users
+        .iter()
+        .filter(|&&id| {
+            marks[id]
+                || calls(&functions[id])
+                    .into_iter()
+                    .any(|c| !user.contains(&c) && reaches[c])
+        })
+        .map(|&id| functions[id].name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// For each function of `functions`, which of its temporaries ever hold
 /// a secret; or the first place a secret decides a branch or an address.
 pub fn secrets(functions: &[Function]) -> Result<Vec<Vec<bool>>, Leak> {

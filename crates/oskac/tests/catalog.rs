@@ -52,11 +52,14 @@ use fence::{FenceLine, Fences};
 /// a program, `P0047` and `P0048` are
 /// defined ahead of the first function that panics with them (ADR 0027: a
 /// function that needs a number, a statistic), and
+/// `E0417` and `E0418` a package cache, which is a directory on disk, `E0419` to `E0421`
+/// the resolution of the packages in one, `E0426` to `E0429` a lockfile and a cached package, `E0430` a widening in a cached package, `E0435` and `E0436` the lockfile that `--locked` refuses to change or that cannot be written, `E0437` a `--target wasm32` build that needs a refused capability, `E0438` a `--target wasm32` build that computes on a secret integer, and
 /// `E0392` a fault in the native backend and `E0398` a bug in it, which no
 /// program is meant to reach.
-const UNREACHABLE: [&str; 13] = [
+const UNREACHABLE: [&str; 27] = [
     "E0170", "E0391", "E0392", "E0393", "E0394", "E0395", "E0396", "E0397", "E0398", "E0411",
-    "P0005", "P0047", "P0048",
+    "E0417", "E0418", "E0419", "E0420", "E0421", "E0426", "E0427", "E0428", "E0429", "E0430",
+    "E0435", "E0436", "E0437", "E0438", "P0005", "P0047", "P0048",
 ];
 
 /// How the meaning of a code with no example ends, after the reason why.
@@ -340,7 +343,37 @@ fn package_codes_of(code: &str, example: &Example) -> BTreeSet<String> {
                 .any(|w| w == c || (*c == "test" && w == "tests"))
         })
         .unwrap_or("check");
-    let output = oskac(&[command, &dir.to_string_lossy(), "--format=json"]);
+    // A manifest example may name `github.com/acme/json@1.2.0`: the cache
+    // holds json 1 and 2, so the fixed example resolves (the cache itself is the
+    // subject of E0417 to E0421, which have no example).
+    let cache = dir.with_file_name(format!("catalog_cache_{code}_{}", example.kind));
+    for (path, version) in [("json", "1.2.0"), ("json/v2", "2.0.0")] {
+        let package = cache.join(format!("v1/github.com/acme/{path}/{version}"));
+        std::fs::create_dir_all(package.join("files/src")).expect("should create the cache");
+        std::fs::write(
+            package.join("commit"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .expect("should write the commit");
+        std::fs::write(
+            package.join("files/oska.toml"),
+            format!("[package]\nname = \"json\"\nversion = \"{version}\"\n"),
+        )
+        .expect("should write the manifest");
+        std::fs::write(
+            package.join("files/src/parse.osk"),
+            "// SPDX-License-Identifier: Apache-2.0\npub fn parse() -> Int {\n    1\n}\n",
+        )
+        .expect("should write the module");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args([command, &dir.to_string_lossy(), "--format=json"])
+        .env("OSKA_PACKAGE_CACHE", &cache)
+        // An example has no `oska.lock`: with `CI` set `--locked` would be
+        // the default and refuse to write it (`E0435`).
+        .env_remove("CI")
+        .output()
+        .expect("oskac should run");
     let mut found = BTreeSet::new();
     let text = format!(
         "{}{}",

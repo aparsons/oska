@@ -70,6 +70,18 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
+    // Only the commands that read a package's dependencies take these.
+    let reads_dependencies = matches!(
+        positional.first(),
+        Some(&("check" | "run" | "test" | "build" | "release" | "audit"))
+    );
+    if (flags.locked || line.package_cache.is_some()) && !reads_dependencies
+        || line.package_cache.as_deref() == Some("")
+    {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    crate::dependencies::configure(line.package_cache.as_deref(), flags.locked);
     let updating = positional.as_slice() == ["self", "update"];
     // Only `release` has a version and a key.
     if (line.key.is_some() || (line.version.is_some() && !updating))
@@ -126,6 +138,19 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         return ExitCode::from(2);
     }
+    // Only `build --target wasm32` takes `--allow-variable-time`.
+    if flags.allow_variable_time
+        && (positional.first() != Some(&"build") || line.target.as_deref() != Some("wasm32"))
+    {
+        if flags.json {
+            outln!(
+                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--allow-variable-time belongs to `oskac build --target wasm32` alone\"}}"
+            );
+        } else {
+            eprint!("{USAGE}");
+        }
+        return ExitCode::from(2);
+    }
     // Only `test` takes a filter or writes snapshots.
     if (line.filter.is_some() || flags.update) && positional.first() != Some(&"test") {
         eprint!("{USAGE}");
@@ -136,11 +161,13 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         ["--version" | "-V"] => {
             if flags.json {
                 outln!(
-                    "{{\"name\":\"oskac\",\"version\":\"{}\"}}",
-                    env!("CARGO_PKG_VERSION")
+                    "{{\"name\":\"oskac\",\"version\":\"{}\",\"zone_data\":\"{}\"}}",
+                    env!("CARGO_PKG_VERSION"),
+                    oska_check::zone_data_version()
                 );
             } else {
                 outln!("oskac {}", env!("CARGO_PKG_VERSION"));
+                outln!("zone data {}", oska_check::zone_data_version());
             }
             ExitCode::SUCCESS
         }
@@ -216,6 +243,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             let options = build::Options {
                 output: line.output.as_deref(),
                 target,
+                allow_variable_time: flags.allow_variable_time,
             };
             on_target(Command::Build(options), rest.first(), flags, &[])
         }
@@ -229,6 +257,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 Err((refusal, code)) => return release::refuse(&[refusal], flags.json, code),
             };
             on_target(Command::Release(options), rest.first(), flags, &[])
+        }
+        ["audit", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            crate::audit::command(rest.first().copied(), flags.json)
         }
         ["fix", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             fix::command(rest.first().copied(), flags)

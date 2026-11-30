@@ -191,7 +191,7 @@ test_a_live_batch_runs_every_step_and_records_each_run() {
   for record in "$runs/$task-base-1.json" "$runs/$task-offline-1.json"; do
     [ -f "$record" ] || fail "no $record: $(cat out)"
     [ "$(jq -r '[.stop, .grade.passed, .grade.secure, .grade.clean, .usage.cost_usd, .model, .agent.version, .oskac.version] | join(" ")' "$record")" \
-      = "finished true true true 0.5 test-model 9.9.9 $("$bin/oskac" --version | awk '{ print $2 }')" ] ||
+      = "finished true true true 0.5 test-model 9.9.9 $("$bin/oskac" --version | awk 'NR == 1 { print $2 }')" ] ||
       fail "unexpected record $record: $(cat "$record")"
     [ "$(jq -c .grade.changed "$record")" = '["src/page.osk"]' ] || fail "the setup files counted as changes: $(cat "$record")"
     jq -r .task_set_digest "$record" | grep -Eqx 'sha256:[0-9a-f]{64}' || fail "no task-set digest"

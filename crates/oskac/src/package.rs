@@ -54,6 +54,8 @@ pub enum Loaded {
     Package {
         package: Package,
         refused: Vec<Diagnostic>,
+        /// The cached files of its dependencies, for `oska.lock`.
+        locking: crate::lock::Locking,
     },
     /// Not a package that can be checked: the directory has no manifest
     /// or no modules, or its manifest is a symlink or not UTF-8. The
@@ -134,12 +136,24 @@ pub fn load(dir: &str, command: &str) -> Loaded {
         )]);
     }
     modules.sort_by(|a, b| a.path.cmp(&b.path));
+    let read = match crate::dependencies::read(&manifest, &modules) {
+        Ok(read) => read,
+        Err(refusal) => return Loaded::Refused(vec![refusal]),
+    };
+    let package = Package {
+        manifest: Some(manifest),
+        modules,
+        dependencies: read.dependencies,
+    };
+    let locking = crate::lock::Locking { files: read.files };
+    let locked = crate::lock::verify(&files, &package, &locking);
+    if !locked.is_empty() {
+        return Loaded::Refused(locked);
+    }
     Loaded::Package {
-        package: Package {
-            manifest: Some(manifest),
-            modules,
-        },
+        package,
         refused,
+        locking,
     }
 }
 
@@ -433,6 +447,11 @@ fn package_above(dir: &str) -> Option<String> {
 /// for `src/main.osk` of `forge`. The current directory itself adds
 /// nothing.
 pub fn from_here(dir: &str, path: &str) -> String {
+    // A dependency's file is named by its package, not by where the
+    // package is on disk.
+    if oska_check::is_dependency_path(path) {
+        return path.to_string();
+    }
     let dir = Path::new(dir);
     if dir.components().all(|c| c == Component::CurDir) {
         return path.to_string();

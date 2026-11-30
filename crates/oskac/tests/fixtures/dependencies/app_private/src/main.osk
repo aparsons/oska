@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+use text.strings
+use text.strings.{shared}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let n = strings.hidden() + shared()
+    io.println("{n}")
+}
