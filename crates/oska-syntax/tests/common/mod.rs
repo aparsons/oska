@@ -10,6 +10,10 @@
     dead_code,
     reason = "only some tests of this binary use each helper, so the rest read as dead code"
 )]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_syntax::{module_to_json, parse_module, Diagnostic};
 
