@@ -1363,7 +1363,7 @@ mod tests {
     }
 
     fn comment_texts(src: &str) -> Vec<(usize, usize, String)> {
-        let (_, comments) = lex_with_comments(src).unwrap();
+        let (_, comments) = lex_with_comments(src).expect("lexes");
         comments
             .iter()
             .map(|c| (c.span.start, c.span.end, c.text(src).to_string()))
@@ -1392,8 +1392,8 @@ mod tests {
     #[test]
     fn comment_list_leaves_tokens_unchanged() {
         let src = "fn f() { // c\n  1 // d\n}\n// e";
-        let (tokens, comments) = lex_with_comments(src).unwrap();
-        assert_eq!(tokens, lex(src).unwrap());
+        let (tokens, comments) = lex_with_comments(src).expect("lexes");
+        assert_eq!(tokens, lex(src).expect("lexes"));
         assert_eq!(comments.len(), 3);
     }
 
