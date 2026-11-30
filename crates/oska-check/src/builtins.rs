@@ -105,6 +105,13 @@ pub fn is_capability(name: &str) -> bool {
     capabilities().contains(&name)
 }
 
+/// The `std` modules written in Oska whose `pub` names are prelude names,
+/// each with those names: `("std.map", ["Map", "Entry"])`. A program
+/// writes them with no `use`.
+pub fn prelude_std_names() -> &'static [(&'static str, &'static [&'static str])] {
+    prelude::PRELUDE_STD
+}
+
 /// The path of every `std` module a program can import, such as
 /// `std.sql`.
 pub fn std_modules() -> impl Iterator<Item = &'static str> {
