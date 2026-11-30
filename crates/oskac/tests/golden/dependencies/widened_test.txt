@@ -1,0 +1,5 @@
+$ oskac test crates/oskac/tests/fixtures/dependencies/app_widened
+exit: 1
+--- stdout
+--- stderr
+crates/oskac/tests/fixtures/dependencies/app_widened/oska.toml:9:1: error[E0430]: `github.com/acme/netio@1.0.0` has authority `Net` that the approval of `wire` does not cover (reached through wire -> netio); `[approved]` lists nothing for `wire`: review the package, then add the kinds to `wire` in `oska.toml`, or pin a version that does not need them (bytes 114..118)

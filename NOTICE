@@ -2,3 +2,15 @@ Oska
 Copyright 2026 Adam Parsons
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Time zone data
+The rules of the named time zones in std.time are generated from the IANA
+time zone database (https://www.iana.org/time-zones), which is in the public
+domain. The release is named in crates/oska-check/src/std/tzdata.osk and by
+`oskac --version`; the input is scripts/zone-data/tzdata2026e.zi.
+
+The character class tables of std.regex (crates/oska-check/src/std/regex.osk)
+are generated from the Unicode Character Database as the pinned Rust
+toolchain ships it (Unicode 18.0.0 for Rust 1.100.0). Unicode data files and
+software are Copyright (c) 1991-2026 Unicode, Inc. and are distributed under
+the Unicode License v3 (https://www.unicode.org/license.txt).

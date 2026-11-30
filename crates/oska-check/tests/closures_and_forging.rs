@@ -159,7 +159,7 @@ fn a_cap_fn_parameter_makes_its_function_impure() {
     assert_authority(src, "run", &[], false);
     assert_report_json(
         src,
-        r#"{"diagnostics":[],"functions":[{"name":"run","authority":[],"via":[{"param":"f","capabilities":[]}],"pure":false}],"audit":[],"attenuations":[]}"#,
+        r#"{"diagnostics":[],"functions":[{"name":"run","authority":[],"via":[{"param":"f","capabilities":[]}],"pure":false}],"audit":[],"attenuations":[],"contracts":[],"contract_counts":{"runtime-checked":0,"proved":0,"counterexample":0}}"#,
     );
 }
 

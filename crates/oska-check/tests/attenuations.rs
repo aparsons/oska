@@ -284,7 +284,9 @@ fn the_json_report_has_a_top_level_attenuations_array() {
                 {{"function":"f","method":"restrict_to","span":{{"start":{s1},"end":{e1}}},"source":"FsRead","result":"DirRead","root":"docs"}},
                 {{"function":"f","method":"restrict_to","span":{{"start":{s2},"end":{e2}}},"source":"FsRead","result":"DirRead","root":null}},
                 {{"function":"f","method":"read_only","span":{{"start":{s3},"end":{e3}}},"source":"Dir","result":"DirRead","root":null}}
-              ]
+              ],
+              "contracts": [],
+              "contract_counts": {{"runtime-checked": 0, "proved": 0, "counterexample": 0}}
             }}"#,
             report.functions[0].to_json()
         ),

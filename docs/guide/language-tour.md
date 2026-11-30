@@ -442,6 +442,8 @@ A contract must be pure, and it must be a plain condition:
 
 A trait method's contract lives on the trait and binds every impl, whether the call goes through the trait, a qualified call such as `Shape.area(x)`, or a direct `x.area()`. A method of `impl Trait for Type` declares no contract of its own (`E0218`); move the clause to the trait. `main` declares none either (`E0219`), because nothing calls it. A method of an inherent `impl` can declare contracts.
 
+`oskac check --format=json` lists every contract in its `contracts` array, with a **contract status**: `runtime-checked`, `proved` or `counterexample`. Only `runtime-checked` is produced today. There is no prover; the other two names are reserved, so a tool that reads the report keeps working when one exists. `contract_counts` gives the number of contracts with each status. The report format is in the [checker report](../checker.md).
+
 ```oska
 trait Shape {
     fn scale(self, k: Int) -> Int

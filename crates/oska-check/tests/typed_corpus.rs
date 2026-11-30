@@ -65,6 +65,7 @@ fn package(dir: &Path) -> Package {
             .ok()
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
         modules: found,
+        ..Default::default()
     }
 }
 

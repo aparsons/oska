@@ -1,0 +1,18 @@
+$ oskac check app
+exit: 1
+--- stdout
+--- stderr
+app/oska.lock:1:1: error[E0428]: package `github.com/acme/text` at `1.2.0` does not match `oska.lock`: the lock says sha256 0000000000000000000000000000000000000000000000000000000000000000, the cached files hash to <hash>; the package changed after it was locked, so refill the cache with the locked package, or delete `oska.lock` and review the new contents before locking them (bytes 0..0)
+--- oska.lock
+{
+  "format": 1,
+  "packages": [
+    {
+      "url": "github.com/acme/text",
+      "version": "1.2.0",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "authority": []
+    }
+  ]
+}

@@ -21,20 +21,55 @@
 //! - `E0400`: malformed text.
 //! - `E0401`: valid TOML outside the subset.
 //! - `E0402`: an unknown key or table, with a "did you mean" fix.
-//! - `E0403`: `[dependencies]`, which arrives in milestone 5.
+//! - `E0408`: a dependency alias that is not snake_case, is `pkg` or
+//!   `std`, or is the name of a module of the package.
+//! - `E0409`: a dependency that is not `"<url>@<minimum version>"`: a bad
+//!   URL or version, or a `/vN` suffix that does not match the version.
+//! - `E0415`: a dependency with no `[approved]` entry, an `[approved]`
+//!   entry with no dependency, or an approved kind that is not one.
 //! - `E0404`: a missing `[package]`, `name` or `version`.
 //! - `E0405`: a value of the wrong type, a name that is not snake_case,
 //!   or a version that is not semver.
 //! - `E0406`: a repeated key or table.
 //! - `E0407`: `oska` names a newer toolchain than the running `oskac`.
+//!
+//! `[dependencies]` and `[approved]` are ADR 0042's: a dependency is one
+//! string, `alias = "url@version"`, and its approval is one array of
+//! capability kinds under the same alias. `E0403`, which refused the
+//! table, is retired.
 
 use std::cmp::Ordering;
 
-use oska_syntax::{Diagnostic, Edit, LineIndex, Span};
+use oska_syntax::{Applicability, Diagnostic, Edit, LineIndex, Span};
 
 use crate::{codes, suggest};
 
-/// A valid manifest: the `[package]` table.
+/// One entry of `[dependencies]`: `alias = "url@version"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    /// The alias: snake_case, the first segment of `use alias.x`.
+    pub alias: String,
+    /// The package URL: a host and a path, no scheme, no `@`.
+    pub url: String,
+    /// The minimum version: bare semver.
+    pub version: String,
+    /// The alias as written in `oska.toml`.
+    pub span: Span,
+}
+
+/// One entry of `[approved]`: `alias = [kinds]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    /// The dependency's alias.
+    pub alias: String,
+    /// The capability kinds approved, as written: `[]` is a pure package.
+    pub kinds: Vec<String>,
+    /// The alias as written in `oska.toml`.
+    pub span: Span,
+}
+
+/// A valid manifest: the `[package]` table, the dependencies and what is
+/// approved for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     /// The package's name: snake_case.
@@ -43,6 +78,10 @@ pub struct Manifest {
     pub version: String,
     /// The oldest `oskac` the package works with: semver, as written.
     pub oska: Option<String>,
+    /// `[dependencies]`, in the order written. Each has an approval.
+    pub dependencies: Vec<Dependency>,
+    /// `[approved]`, in the order written. Each has a dependency.
+    pub approved: Vec<Approval>,
 }
 
 /// Parse `text`, the manifest at `path`. A manifest with any error gives
@@ -85,6 +124,12 @@ pub fn parse_manifest_for(
         running,
         too_old: None,
         keys_seen: Vec::new(),
+        dependencies: Vec::new(),
+        approved: Vec::new(),
+        dep_table: None,
+        approved_table: None,
+        dep_keys: Vec::new(),
+        approved_keys: Vec::new(),
     };
     parser.run();
     parser.finish()
@@ -246,6 +291,10 @@ enum Table {
     None,
     /// `[package]`.
     Package,
+    /// `[dependencies]`.
+    Dependencies,
+    /// `[approved]`.
+    Approved,
     /// A table already reported: its keys are skipped.
     Skipped,
 }
@@ -253,7 +302,16 @@ enum Table {
 /// A parsed value.
 enum Value {
     Str(String),
-    Strings,
+    /// The strings of an array, each with where it was written.
+    Strings(Vec<(String, Span)>),
+}
+
+/// A key of `[dependencies]` or `[approved]` and the entry it starts: the
+/// key and the whole entry as written.
+struct EntryKey {
+    alias: String,
+    key: Span,
+    entry: Span,
 }
 
 struct Parser<'a> {
@@ -273,6 +331,15 @@ struct Parser<'a> {
     too_old: Option<Diagnostic>,
     /// The keys of `[package]` seen so far, and where each was written.
     keys_seen: Vec<(String, Span)>,
+    dependencies: Vec<Dependency>,
+    approved: Vec<Approval>,
+    /// Where `[dependencies]` and `[approved]` were written.
+    dep_table: Option<Span>,
+    approved_table: Option<Span>,
+    /// Every key of each table, valid or not, so that a bad entry is not
+    /// also reported unpaired.
+    dep_keys: Vec<EntryKey>,
+    approved_keys: Vec<EntryKey>,
 }
 
 impl Parser<'_> {
@@ -439,18 +506,45 @@ impl Parser<'_> {
                 self.package = Some(span);
                 self.table = Table::Package;
             }
-            ("dependencies", _) => self.error(
-                codes::MANIFEST_DEPENDENCIES,
-                "`[dependencies]` is not supported yet: dependencies arrive in milestone 5",
-                span,
-            ),
+            ("dependencies", _) if self.dep_table.is_some() => {
+                let first = self.dep_table.unwrap_or(span);
+                self.push(
+                    Diagnostic::new(
+                        codes::MANIFEST_DUPLICATE,
+                        "`[dependencies]` is written twice",
+                        span,
+                    )
+                    .with_related("first written here", first),
+                );
+            }
+            ("dependencies", _) => {
+                self.dep_table = Some(span);
+                self.table = Table::Dependencies;
+            }
+            ("approved", _) if self.approved_table.is_some() => {
+                let first = self.approved_table.unwrap_or(span);
+                self.push(
+                    Diagnostic::new(
+                        codes::MANIFEST_DUPLICATE,
+                        "`[approved]` is written twice",
+                        span,
+                    )
+                    .with_related("first written here", first),
+                );
+            }
+            ("approved", _) => {
+                self.approved_table = Some(span);
+                self.table = Table::Approved;
+            }
             _ => {
                 let d = suggest::unknown(
                     codes::MANIFEST_UNKNOWN,
-                    format!("unknown table `{name}`; `oska.toml` has only `[package]` for now"),
+                    format!(
+                        "unknown table `{name}`; `oska.toml` has `[package]`, `[dependencies]` and `[approved]`"
+                    ),
                     name,
                     span,
-                    &["package"],
+                    &["package", "dependencies", "approved"],
                 );
                 self.push(d);
             }
@@ -536,6 +630,17 @@ impl Parser<'_> {
             if self.table == Table::Package && ["name", "version"].contains(&key) {
                 self.keys_seen.push((key.to_string(), key_span));
             }
+            // An entry whose value was refused still has its key.
+            let entry = EntryKey {
+                alias: key.to_string(),
+                key: key_span,
+                entry: key_span,
+            };
+            match self.table {
+                Table::Dependencies => self.dep_keys.push(entry),
+                Table::Approved => self.approved_keys.push(entry),
+                _ => {}
+            }
             self.skip_line();
             return;
         };
@@ -575,9 +680,11 @@ impl Parser<'_> {
     fn assign(&mut self, key: &str, key_span: Span, value: Value, value_span: Span) {
         match self.table {
             Table::Skipped => {}
+            Table::Dependencies => self.dependency(key, key_span, value, value_span),
+            Table::Approved => self.approval(key, key_span, value, value_span),
             Table::None => self.error(
                 codes::MANIFEST_UNKNOWN,
-                format!("`{key}` is outside any table; milestone 1 keys go under `[package]`"),
+                format!("`{key}` is outside any table; keys go under `[package]`, `[dependencies]` or `[approved]`"),
                 key_span,
             ),
             Table::Package => {
@@ -607,7 +714,6 @@ impl Parser<'_> {
                 }
                 self.keys_seen.push((key.to_string(), key_span));
                 let Value::Str(text) = value else {
-                    debug_assert!(matches!(value, Value::Strings));
                     self.error(
                         codes::MANIFEST_VALUE,
                         format!("`{key}` must be a string, not an array"),
@@ -652,6 +758,261 @@ impl Parser<'_> {
                 }
             }
         }
+    }
+
+    // ---- Dependencies and approvals -----------------------------------
+
+    /// An entry of `[dependencies]`: `alias = "url@version"`.
+    fn dependency(&mut self, alias: &str, key: Span, value: Value, value_span: Span) {
+        let entry = Span {
+            start: key.start,
+            end: value_span.end,
+        };
+        if let Some(first) = self.dep_keys.iter().find(|k| k.alias == alias) {
+            let first = first.key;
+            self.push(
+                Diagnostic::new(
+                    codes::MANIFEST_DUPLICATE,
+                    format!("`{alias}` is written twice in `[dependencies]`"),
+                    key,
+                )
+                .with_related("first written here", first),
+            );
+            return;
+        }
+        self.dep_keys.push(EntryKey {
+            alias: alias.to_string(),
+            key,
+            entry,
+        });
+        let valid = self.alias_problem(alias, key);
+        let Value::Str(text) = value else {
+            self.error(
+                codes::MANIFEST_VALUE,
+                format!("`{alias}` must be a string, `\"<url>@<minimum version>\"`, not an array"),
+                value_span,
+            );
+            return;
+        };
+        match dependency_problem(&text) {
+            Some(problem) => {
+                // An edit inside the string is only exact when the string
+                // is written without escapes.
+                let plain = self.text[value_span.start..value_span.end]
+                    .strip_prefix(['"', '\''])
+                    .and_then(|t| t.strip_suffix(['"', '\'']))
+                    == Some(text.as_str());
+                let inside = |at: usize| value_span.start + 1 + at;
+                let mut d = Diagnostic::new(
+                    codes::MANIFEST_DEPENDENCY,
+                    format!("`{alias}`: {}", problem.message),
+                    value_span,
+                );
+                if let (true, Some((range, replacement, note))) = (plain, problem.fix) {
+                    d = d.with_fix(
+                        note,
+                        vec![Edit {
+                            span: Span {
+                                start: inside(range.0),
+                                end: inside(range.1),
+                            },
+                            replacement,
+                        }],
+                    );
+                }
+                self.push(d);
+            }
+            None if valid => {
+                if let Some((url, version)) = text.split_once('@') {
+                    self.dependencies.push(Dependency {
+                        alias: alias.to_string(),
+                        url: url.to_string(),
+                        version: version.to_string(),
+                        span: key,
+                    });
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Report `alias` when it is not a usable alias. Whether it is the
+    /// name of a module of the package is [`check_alias_clashes`]'s.
+    fn alias_problem(&mut self, alias: &str, key: Span) -> bool {
+        if matches!(alias, "pkg" | "std") {
+            self.error(
+                codes::MANIFEST_ALIAS,
+                format!("`{alias}` is not a usable alias: `pkg` and `std` name the package and the standard library in `use`; pick another name"),
+                key,
+            );
+            return false;
+        }
+        if is_snake_case(alias) {
+            return true;
+        }
+        let snake = alias.to_ascii_lowercase().replace('-', "_");
+        let mut d = Diagnostic::new(
+            codes::MANIFEST_ALIAS,
+            format!("the alias `{alias}` must be snake_case, such as `my_package`"),
+            key,
+        );
+        if is_snake_case(&snake) {
+            d = d
+                .with_fix(
+                    format!("rename the alias to `{snake}`"),
+                    vec![Edit {
+                        span: key,
+                        replacement: snake,
+                    }],
+                )
+                .applicable(Applicability::Maybe);
+        }
+        self.push(d);
+        false
+    }
+
+    /// An entry of `[approved]`: `alias = [kinds]`.
+    fn approval(&mut self, alias: &str, key: Span, value: Value, value_span: Span) {
+        let entry = Span {
+            start: key.start,
+            end: value_span.end,
+        };
+        if let Some(first) = self.approved_keys.iter().find(|k| k.alias == alias) {
+            let first = first.key;
+            self.push(
+                Diagnostic::new(
+                    codes::MANIFEST_DUPLICATE,
+                    format!("`{alias}` is written twice in `[approved]`"),
+                    key,
+                )
+                .with_related("first written here", first),
+            );
+            return;
+        }
+        self.approved_keys.push(EntryKey {
+            alias: alias.to_string(),
+            key,
+            entry,
+        });
+        let Value::Strings(items) = value else {
+            self.error(
+                codes::MANIFEST_VALUE,
+                format!(
+                    "`{alias}` must be an array of capability kinds, such as `[\"Fs\"]`, or `[]` for a package with no authority"
+                ),
+                value_span,
+            );
+            return;
+        };
+        let mut kinds = Vec::new();
+        for (kind, span) in items {
+            if is_capability_kind(&kind) {
+                kinds.push(kind);
+                continue;
+            }
+            let mut d = Diagnostic::new(
+                codes::MANIFEST_APPROVAL,
+                format!("`{kind}` is not a capability kind; write one such as `Fs`, `Net`, `Stdout`, `cap fn` or `generic T`"),
+                span,
+            );
+            let plain = self.text[span.start..span.end].len() == kind.len() + 2;
+            if plain && is_capability_kind(kind.trim()) {
+                d = d.with_fix(
+                    format!("write `{}`", kind.trim()),
+                    vec![Edit {
+                        span: Span {
+                            start: span.start + 1,
+                            end: span.end - 1,
+                        },
+                        replacement: kind.trim().to_string(),
+                    }],
+                );
+            }
+            self.push(d);
+        }
+        self.approved.push(Approval {
+            alias: alias.to_string(),
+            kinds,
+            span: key,
+        });
+    }
+
+    /// Every dependency needs an approval and every approval a dependency
+    /// (ADR 0042). A key that already had an error is not reported again.
+    fn unpaired(&mut self) {
+        let mut found = Vec::new();
+        for dep in &self.dep_keys {
+            if self.approved_keys.iter().any(|a| a.alias == dep.alias) {
+                continue;
+            }
+            // Written where `[approved]` is, or at the end of the file.
+            let (at, text) = match self.approved_table {
+                Some(table) => {
+                    let line_end = self.text[table.end..]
+                        .find('\n')
+                        .map_or(self.text.len(), |n| table.end + n + 1);
+                    let lead = if line_end > 0 && !self.text[..line_end].ends_with('\n') {
+                        "\n"
+                    } else {
+                        ""
+                    };
+                    (line_end, format!("{lead}{} = []\n", dep.alias))
+                }
+                None => {
+                    let lead = if self.text.is_empty() || self.text.ends_with('\n') {
+                        "\n"
+                    } else {
+                        "\n\n"
+                    };
+                    (
+                        self.text.len(),
+                        format!("{lead}[approved]\n{} = []\n", dep.alias),
+                    )
+                }
+            };
+            found.push(
+                Diagnostic::new(
+                    codes::MANIFEST_APPROVAL,
+                    format!(
+                        "the dependency `{0}` has no entry in `[approved]`; approve the authority it may use, such as `{0} = [\"Net\"]`, or `{0} = []` for a package with none",
+                        dep.alias
+                    ),
+                    dep.key,
+                )
+                .with_fix(
+                    format!("approve `{}` for no authority (`[]`); widen it if the package needs more", dep.alias),
+                    vec![Edit::insert(at, text)],
+                )
+                .applicable(Applicability::Maybe),
+            );
+        }
+        for approved in &self.approved_keys {
+            if self.dep_keys.iter().any(|d| d.alias == approved.alias) {
+                continue;
+            }
+            let start = self.text[..approved.entry.start]
+                .rfind('\n')
+                .map_or(0, |n| n + 1);
+            let end = self.text[approved.entry.end..]
+                .find('\n')
+                .map_or(self.text.len(), |n| approved.entry.end + n + 1);
+            found.push(
+                Diagnostic::new(
+                    codes::MANIFEST_APPROVAL,
+                    format!(
+                        "`[approved]` has `{}`, which is not in `[dependencies]`; add the dependency or remove the approval",
+                        approved.alias
+                    ),
+                    approved.key,
+                )
+                .with_fix(
+                    format!("remove the approval of `{}`", approved.alias),
+                    vec![Edit::delete(Span { start, end })],
+                )
+                .applicable(Applicability::Maybe),
+            );
+        }
+        self.errors.extend(found);
     }
 
     // ---- Values -------------------------------------------------------
@@ -795,6 +1156,7 @@ impl Parser<'_> {
     fn array(&mut self) -> Option<Value> {
         self.bump();
         let mut ok = true;
+        let mut items = Vec::new();
         loop {
             while matches!(self.peek(), Some(' ' | '\t' | '\n' | '\r')) {
                 self.bump();
@@ -803,7 +1165,7 @@ impl Parser<'_> {
                 Some('#') => self.skip_comment(),
                 Some(']') => {
                     self.bump();
-                    return ok.then_some(Value::Strings);
+                    return ok.then_some(Value::Strings(items));
                 }
                 Some(',') => self.bump(),
                 None => {
@@ -816,7 +1178,16 @@ impl Parser<'_> {
                     return None;
                 }
                 Some(_) => {
-                    if self.value(true).is_none() {
+                    let start = self.pos;
+                    if let Some(Value::Str(item)) = self.value(true) {
+                        items.push((
+                            item,
+                            Span {
+                                start,
+                                end: self.pos,
+                            },
+                        ));
+                    } else {
                         ok = false;
                         // Skip the rest of the element to find the next.
                         let span = self.token_span();
@@ -848,6 +1219,7 @@ impl Parser<'_> {
                 start,
             ),
             Some(at) => {
+                self.unpaired();
                 for key in ["name", "version"] {
                     if !self.keys_seen.iter().any(|(k, _)| k == key) {
                         self.error(
@@ -866,6 +1238,8 @@ impl Parser<'_> {
                 name,
                 version,
                 oska: self.oska,
+                dependencies: self.dependencies,
+                approved: self.approved,
             }),
             _ => Err(self
                 .errors
@@ -899,4 +1273,170 @@ fn classify(token: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// What is wrong with the value of a dependency: the message, and a fix as
+/// the byte range of the value's text to replace, its replacement and what
+/// the fix does.
+struct DependencyProblem {
+    message: String,
+    fix: Option<((usize, usize), String, String)>,
+}
+
+/// Why `text` is not `<url>@<minimum version>` (ADR 0042), when it is not.
+fn dependency_problem(text: &str) -> Option<DependencyProblem> {
+    let problem = |message: &str| DependencyProblem {
+        message: message.to_string(),
+        fix: None,
+    };
+    let Some((url, version)) = text.split_once('@') else {
+        return Some(problem(
+            "a dependency is `\"<url>@<minimum version>\"`, such as `\"github.com/acme/json@1.2.0\"`; this has no `@`",
+        ));
+    };
+    if version.contains('@') {
+        return Some(problem(
+            "the URL has no `@` and a dependency has one `@`, before the minimum version",
+        ));
+    }
+    if let Some(at) = url.find("://") {
+        return Some(DependencyProblem {
+            message: "the URL has no scheme: write a host and a path, such as `github.com/acme/json`; the fetch decides which scheme to use".to_string(),
+            fix: Some(((0, at + 3), String::new(), "remove the scheme".to_string())),
+        });
+    }
+    let segments: Vec<&str> = url.split('/').collect();
+    let url_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '~');
+    if segments.len() < 2
+        || segments
+            .iter()
+            .any(|s| s.is_empty() || matches!(*s, "." | "..") || !s.chars().all(url_char))
+    {
+        return Some(problem(
+            "the URL is a host and a path, such as `github.com/acme/json`: letters, digits, `.`, `_`, `-` and `~` in segments joined by `/`",
+        ));
+    }
+    if !is_semver(version) {
+        let bare = version.strip_prefix('v').filter(|v| is_semver(v));
+        return Some(DependencyProblem {
+            message: format!(
+                "the minimum version must be bare semver, such as `1.2.0`, not `{version}`"
+            ),
+            fix: bare.map(|_| {
+                (
+                    (url.len() + 1, url.len() + 2),
+                    String::new(),
+                    "remove the `v`".to_string(),
+                )
+            }),
+        });
+    }
+    let major: u64 = version
+        .split(['.', '-', '+'])
+        .next()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(0);
+    let last = segments[segments.len() - 1];
+    let suffix: Option<u64> = last
+        .strip_prefix('v')
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|n| n.parse().ok());
+    match (major >= 2, suffix) {
+        (true, Some(n)) if n == major => None,
+        (true, Some(n)) => Some(DependencyProblem {
+            message: format!(
+                "the version {version} is major {major}, but the URL ends `/v{n}`: a package at major version {major} ends its URL with `/v{major}`"
+            ),
+            fix: Some((
+                (url.len() - last.len(), url.len()),
+                format!("v{major}"),
+                format!("end the URL with `/v{major}`"),
+            )),
+        }),
+        (true, None) => Some(DependencyProblem {
+            message: format!(
+                "the version {version} is major {major}, so the URL must end with `/v{major}`: a new major version is a new package path"
+            ),
+            fix: Some((
+                (url.len(), url.len()),
+                format!("/v{major}"),
+                format!("end the URL with `/v{major}`"),
+            )),
+        }),
+        (false, Some(n)) => Some(DependencyProblem {
+            message: format!(
+                "the URL ends `/v{n}`, but the version {version} is below major 2: only a package at major version 2 or higher has a `/vN` suffix"
+            ),
+            fix: Some((
+                (url.len() - last.len() - 1, url.len()),
+                String::new(),
+                format!("remove `/v{n}`"),
+            )),
+        }),
+        (false, None) => None,
+    }
+}
+
+/// Whether `kind` is a capability kind of an approval: a capability name
+/// such as `Fs`, `cap fn`, or `generic T` (ADR 0042).
+fn is_capability_kind(kind: &str) -> bool {
+    let name = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_uppercase())
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    kind == "cap fn" || kind.strip_prefix("generic ").is_some_and(name) || name(kind)
+}
+
+/// The aliases of `manifest` that are also the first segment of a module
+/// of the package, as `E0408` diagnostics located in the manifest `text`
+/// at `path`. `modules` are the module paths of the package, such as
+/// `util.text`: `use util.text` names the package's module, so an alias
+/// `util` would be a second meaning for the same first word. The fix
+/// renames the alias, in `[dependencies]` and `[approved]`; the `use`
+/// lines that name it are for the author.
+pub fn check_alias_clashes(
+    path: &str,
+    text: &str,
+    manifest: &Manifest,
+    modules: &[&str],
+) -> Vec<Diagnostic> {
+    let lines = LineIndex::new(text);
+    manifest
+        .dependencies
+        .iter()
+        .filter_map(|dep| {
+            let module = modules
+                .iter()
+                .find(|m| m.split('.').next() == Some(dep.alias.as_str()))?;
+            let renamed = format!("{}_dep", dep.alias);
+            let mut edits = vec![Edit {
+                span: dep.span,
+                replacement: renamed.clone(),
+            }];
+            edits.extend(
+                manifest
+                    .approved
+                    .iter()
+                    .filter(|a| a.alias == dep.alias)
+                    .map(|a| Edit {
+                        span: a.span,
+                        replacement: renamed.clone(),
+                    }),
+            );
+            edits.sort_by_key(|e| e.span.start);
+            Some(
+                Diagnostic::new(
+                    codes::MANIFEST_ALIAS,
+                    format!(
+                        "the alias `{0}` is also the name of the module `{module}` of this package, so `use {0}.x` would be ambiguous; pick another alias",
+                        dep.alias
+                    ),
+                    dep.span,
+                )
+                .with_fix(format!("rename the alias to `{renamed}`"), edits)
+                .applicable(Applicability::Maybe)
+                .locate_in(&lines, path),
+            )
+        })
+        .collect()
 }

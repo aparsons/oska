@@ -9,6 +9,7 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -19,6 +20,7 @@ USAGE:
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>]
               [-- args...]
@@ -38,6 +40,7 @@ USAGE:
                                            and with P0040 once its values
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+               [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
@@ -49,6 +52,7 @@ USAGE:
                                            --update, write new and changed
                                            snapshots
     oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
+                [--locked] [--package-cache=<dir>]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -58,10 +62,14 @@ USAGE:
                                            the -o directory
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
+                  [--locked] [--package-cache=<dir>]
                                            Build a source file or package for
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac audit [path] [--format=json]     List each dependency of a package
+                                           with its version, its authority and
+                                           the approval that covers it
     oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]
                                            Apply the machine fixes to a source
                                            file or package, checking again
@@ -158,6 +166,8 @@ USAGE:
 | `--max-memory=<bytes>` | `run` | Stop the program with `P0040` (exit code 101) before its values (texts, lists, structs, enum values, closures) take more than `<bytes>` bytes, net of those it let go of. The backends may stop at different points. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
 | `--lib` | `new` | Lay out a library: `src/lib.osk` and no `main`. Any other command given it is a usage error (exit code 2). |
 | `--no-agent-files` | `new` | Leave out `AGENTS.md` and `CLAUDE.md`. Any other command given it is a usage error (exit code 2). |
+| `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. Any other command refuses the flag as a usage error (exit code 2). |
+| `--package-cache=<dir>` | `check`, `run`, `test`, `build`, `release`, `audit` | Read dependencies from the package cache in `<dir>`. It beats `OSKA_PACKAGE_CACHE`, which beats `packages` in the Oska home (`$OSKA_HOME/packages`, else `~/.oska/packages`). Reading never writes the cache, so a read-only directory works, such as one mounted into CI. An empty value, a repeated flag, or the flag on any other command is a usage error (exit code 2). |
 | `--no-cache` | `check`, `run`, `test`, `build`, `release` | Neither read nor write the [build cache](#oskac-cache). Any other command refuses it as a usage error (exit code 2). |
 
 ## `oskac lex`
@@ -338,6 +348,21 @@ The first line puts the name and the version under the signature, so a signed re
 | `1` | The checker refused the program, the directory could not be written or already exists (`E0391`), the key is missing, is not an SSH signing key, or could not sign (`E0396`), or the program's name cannot name a release (`E0397`). |
 | `2` | The version is missing or is not `X.Y.Z` (`E0395`), or the program uses something the native backend cannot compile yet (`E0371`, `E0390`), or the backend's code would depend on a secret (`E0398`, a bug in `oskac`). |
 
+## `oskac audit`
+
+`oskac audit [path] [--format=json]` lists every package the package in `path` (the current directory with none) depends on, directly or not, with its version, its own authority (counted over its `pub` items, as the lockfile records it) and each approval that reaches it: the `[approved]` array of every direct dependency whose subgraph holds the package, and whether that array covers its authority. It checks the package first, as `oskac check` does, and refuses with the diagnostics, such as a widening below an approved dependency (`E0430`), when there are any. The cached packages are verified against `oska.lock` (`E0428`), and `audit` never writes the lockfile or the cache. A package with no dependencies prints `no dependencies`.
+
+```text
+github.com/acme/netio@1.0.0
+  authority: Net
+  approved by `wire`: Net (covers)
+github.com/acme/wire@1.0.0
+  authority: pure
+  approved by `wire`: Net (covers)
+```
+
+With `--format=json` it prints one JSON object on one line, `{"dependencies": [...]}`, each entry with `package` (the URL), `version`, `authority` (sorted kinds, `[]` for a pure package) and `approvals`, a list of `{"alias", "approved", "covers"}`. Exit code 0 when it lists them, 1 when the package is refused, 2 for a usage error, such as a file instead of a directory.
+
 ## `oskac fix`
 
 `oskac fix [path] [--dry-run] [--placeholders] [--release] [--format=json]` applies the fixes that are safe to apply automatically to a file or package, as `check` takes them. With `--release` each check is the release check, so the release check's `machine` fixes are applied too, such as removing `dbg` (`E0216`) and an unused parameter of `main` (`E0296`). It checks the program, applies the fix of the first diagnostic, in the order `check` reports them, whose applicability is `machine`, checks again, and repeats until no such fix is left. With `--placeholders` it applies `placeholders` fixes too, such as `match` arms whose body is `todo()`, which compile but are left to fill in. It never applies a `maybe` fix or a suggestion. It stops early when a fix leaves its own diagnostic in place, which it then undoes, or after 100 rounds.
@@ -451,7 +476,7 @@ Then it removes `bin` and the Oska home if they are left empty, and it never tou
 
 ## `oskac --version` and `oskac --help`
 
-`oskac --version` prints `oskac` and the version on one line, such as `oskac 0.5.0`, and `oskac --help` prints the text at the top of this page. Both also answer to the short forms `-V` and `-h`. With `--format=json`, `--version` prints a JSON object instead: `{"name":"oskac","version":"0.5.0"}`.
+`oskac --version` prints `oskac` and the version on one line, such as `oskac 0.5.0`, then the release of the time zone data that `std.time` uses on a second line, such as `zone data 2026e` (the text `time.zone_data_version()` returns), and `oskac --help` prints the text at the top of this page. Both also answer to the short forms `-V` and `-h`. With `--format=json`, `--version` prints a JSON object instead: `{"name":"oskac","version":"0.5.0","zone_data":"2026e"}`.
 
 ## Output formats
 
@@ -493,11 +518,14 @@ One object on standard output, produced even when there are diagnostics:
   "attenuations": [
     {"function":"main","method":"restrict_to","span":{"start":88,"end":112},"source":"FsRead","result":"DirRead","root":"docs"}
   ],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
   "verdict": "ok"
 }
 ```
 
 - `diagnostics`, in source order.
+- `contracts`: each `requires` and `ensures` clause, with its function, `kind`, `span` and `status`; `contract_counts` counts them by status. The statuses are `runtime-checked`, `proved` and `counterexample`. Only `runtime-checked` is produced today; the other two are reserved for a prover that does not exist yet. A trait's contracts are listed once, on the trait method. See the [checker report](../checker.md).
 - `functions`: one entry per function and method, in source order. `name` is the function's name, `Type.method` for a method of an inherent `impl`, or `<Type as Trait>.method` for one of `impl Trait for Type`, with a generic trait's arguments, as in `<AppError as From<IoError>>.from`, and a generic type's arguments, as in `<Pair<Int> as Show>.show`; in a package `pkg.` and the module path come first, as in `pkg.util.text.shout` or `pkg.main.main`, and a method is named by its type's module. No two entries share a name. `"pub":true` marks a function declared `pub`. `authority` lists the built-in capabilities it can reach, in order of first appearance. `via` lists each capability-bearing parameter and what it supplies, with a method's receiver as `self`; a parameter whose type is or holds a bounded type parameter is listed too, naming it in `generics`. `pure` is `true` when `via` is empty.
 - `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion or `expose` for a secret exposure, and `span` covers the whole call.
 - `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `read_only` or `write_only`, `source` and `result` are the capability kinds before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.

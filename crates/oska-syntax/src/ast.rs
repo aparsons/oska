@@ -335,7 +335,7 @@ pub struct Item {
 }
 
 /// Who may use an item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Visibility {
     /// No marker: only its own module.
     Private,
