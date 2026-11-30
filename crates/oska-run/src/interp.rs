@@ -328,7 +328,11 @@ impl<'p, 'h> Interpreter<'p, 'h> {
 
     /// Count the steps of this run by the frame that takes them
     /// (`oskac profile`, `profile.rs`).
+    ///
+    /// A profile counts the steps and values of one thread, so a profiled
+    /// run starts no worker: its tasks run in spawn order, as under a limit.
     pub(crate) fn with_profile(mut self) -> Self {
+        self.tasks = Tasks::default();
         self.profile = Some(Box::new(crate::profile::Counters::new(self.root.as_str())));
         self
     }
