@@ -1091,6 +1091,19 @@ impl<'d, 'a> Lower<'d, 'a> {
                         _ => Ty::Error,
                     };
                 }
+                if ty::carries_ceiling(name) {
+                    // A ceiling is written as `HostConnect<Confidential>`
+                    // (ADR 0029): the level is a flag of the capability,
+                    // not a type argument.
+                    return match args.as_slice() {
+                        [] => Ty::named(name),
+                        [level] => match ty::class_written(level) {
+                            Some(class) => Ty::named(name).with_ceiling(class),
+                            None => Ty::Error,
+                        },
+                        _ => Ty::Error,
+                    };
+                }
                 match self.decls.get(name) {
                     Some(decl) if decl.kind != DeclKind::Trait => {
                         // A wrong number of arguments is a declaration error;

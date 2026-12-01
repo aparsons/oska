@@ -69,7 +69,7 @@ mod flags;
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ty::{Cap, Class, Label, Trust, Ty};
+use crate::ty::{self, Cap, Class, Label, Trust, Ty};
 use flags::{Flag, Flags};
 
 /// Why a value cannot flow where a type is expected.
@@ -321,8 +321,10 @@ impl Infer {
         // rules out.
         match self.shallow(ty) {
             Ty::Named(name, args, label) => {
-                self.trust_flow(label.trust, into.trust);
-                self.class_flow(label.class, into.class);
+                if ty::carries_trust_flag(&name) {
+                    self.trust_flow(label.trust, into.trust);
+                    self.class_flow(label.class, into.class);
+                }
                 if holders.untrusted.contains(name.as_str()) {
                     self.trust_flow(Trust::Untrusted, into.trust);
                 }
@@ -614,6 +616,17 @@ impl Infer {
                     return false;
                 }
                 let (from, into) = polarity.order(*l1, *l2);
+                if ty::carries_ceiling(n1) {
+                    // A ceiling runs the other way (ADR 0029): a capability
+                    // flows into a slot of the same or a lower ceiling, so
+                    // no value has a higher one than it was given. Both are
+                    // fixed: no flag variable is made for a capability.
+                    return into.class.level() <= from.class.level()
+                        && a1
+                            .iter()
+                            .zip(a2)
+                            .all(|(x, y)| self.unify_inner(x, y, polarity, rules));
+                }
                 let trust_kept = !rules.trust || self.trust_flow(from.trust, into.trust);
                 let class_kept = !rules.class || self.class_flow(from.class, into.class);
                 trust_kept

@@ -227,6 +227,8 @@ pub(crate) mod codes {
     pub const SINK_CEILING: &str = "E0323";
     pub const LOWER_LEVEL_NOT_WRITTEN: &str = "E0325";
     pub const LOWER_NOTHING: &str = "E0326";
+    pub const HOST_CEILING: &str = "E0328";
+    pub const CEILING_ATTENUATION: &str = "E0329";
     pub const QUALIFIED_ONLY: &str = "E0340";
     pub const TEXT_AS_SINK_LITERAL: &str = "E0341";
     pub const SECRET_INTERPOLATED: &str = "E0350";

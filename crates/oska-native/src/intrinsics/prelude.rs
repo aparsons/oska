@@ -290,6 +290,7 @@ pub const PRELUDE: &[(&str, Prelude)] = &[
     ),
     ("HostConnect.name", Prelude::Runtime("host_name")),
     ("HostConnect.port", Prelude::Runtime("host_port")),
+    ("HostConnect.restrict_classification", Prelude::Identity),
     ("LoopbackListen.accept", Prelude::Runtime("loopback_accept")),
     ("LoopbackListen.port", Prelude::Runtime("loopback_port")),
     ("Connection.send", Prelude::Runtime("connection_send")),

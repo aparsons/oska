@@ -338,6 +338,15 @@ impl HostConnect {
     pub fn name(self) -> String
     // The port this capability is confined to.
     pub fn port(self) -> Int
+    // This capability with a lower ceiling (ADR 0029). Every capability
+    // that reaches a host has a ceiling, `Public` unless `main`'s
+    // authority says otherwise: a send of text or bytes above it is
+    // refused (`E0328`). `level` is written out, as in
+    // `host.restrict_classification(Internal)`, and is never above the
+    // ceiling this capability has (`E0329`): no call raises a ceiling.
+    // It gives back a `HostConnect` that reaches the same host; its
+    // connections have the same ceiling.
+    pub fn restrict_classification(self, level: ClassLevel) -> HostConnect
     // Send `message` as one UDP datagram to the host and port this
     // capability is confined to, and wait for one datagram back, at most
     // 5 seconds: for `std.dns`. The host must be an IPv4 or IPv6 literal:
