@@ -650,3 +650,14 @@ fn a_test_does_not_make_the_moved_names_bare() {
 fn use_std_test_and_std_approval_resolve() {
     assert_ok("use std.test.{TestContext}\nuse std.approval\nfn f(t: TestContext, a: approval.Approver) { }");
 }
+
+// ADR 0052: the limit functions of `std.map` and `std.deque` are named
+// only by std modules. A user program that names one gets the unknown-name
+// error, and the panic codes do not change.
+#[test]
+fn the_limit_names_are_unknown_in_a_user_program() {
+    for name in ["map_entry_limit", "map_probe_limit", "deque_item_limit"] {
+        let src = format!("fn f() {{\n    {name}()\n}}");
+        assert_errors(&src, &[("E0221", name)]);
+    }
+}

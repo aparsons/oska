@@ -789,6 +789,13 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// `name` is declared by an imported module that the user module
     /// reaches only qualified: report it, with a fix that qualifies it.
     fn require_unqualified(&mut self, ident: &Ident) -> bool {
+        // ADR 0052: the limit functions are named only by std modules.
+        if crate::prelude::STD_ONLY.contains(&ident.name.as_str())
+            && !crate::link::is_std_path(&self.out.module)
+        {
+            self.unknown_value(ident);
+            return false;
+        }
         match self.decls().qualified_only(&ident.name) {
             Some(module) => {
                 let diagnostic = self
