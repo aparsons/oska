@@ -11,10 +11,10 @@ Oska has no **ambient authority**. Reading a file, opening a connection, reading
 | `Env` | Environment variables, which can hold secrets | Yes |
 | `Clock` | The time: `now_millis()` | Yes |
 | `Random` | Pseudo-random numbers: `next_int()`, and secure bytes for keys: `secure_bytes(n)` | Yes |
-| `Budget` | Spending model tokens and calls. Unlimited in `main`; attenuates to a smaller `Budget` with `limit(tokens, calls)`. See [Budgets](#budgets). | Yes |
+| `Budget` (`use std.budget`) | Spending model tokens and calls. Unlimited in `main`; attenuates to a smaller `Budget` with `limit(tokens, calls)`. See [Budgets](#budgets). | Yes |
 | `Net` | The network, but only to attenuate: it connects to nothing itself. Attenuates to `NetConnect`, `NetListen`, or a host capability (`HostConnect`). | Every host; native on Linux, macOS and Windows |
-| `Sched` | Channels and `select` | No: `E0370` |
-| `Spawn` | Starting OS processes | No: `E0370` |
+| `Sched` (`use std.sched`) | Channels and `select` | No: `E0370` |
+| `Spawn` (`use std.proc`) | Starting OS processes | No: `E0370` |
 
 `Args`, the program's command-line arguments, is not a capability. It is a **program input**: plain data that grants no authority.
 
@@ -222,6 +222,8 @@ A `Budget` is the authority to spend model tokens and calls. `std.llm` takes one
 A budget's counters live in the runtime, not in its value, so every copy of a budget draws from the same counters. Before a request, `reserve(tokens)` holds that many tokens and one call. It returns `OverBudget` when the budget, or any budget it was limited from, has less left or no tokens left at all, and then nothing is spent. The `Reservation` it returns is settled once: `debit(input, output, cache_creation, cache_read)` spends the call and every token the reply used, cache tokens included, and returns the rest, and `release()` returns everything for a request that was never sent. `remaining()` gives the tokens and calls left (`None` where there is no limit), and `spent()` what was spent.
 
 ```oska tests
+use std.budget.{Budget, OverBudget}
+
 fn ask(budget: Budget, tokens: Int) -> Result<(), OverBudget> {
     let reservation = budget.reserve(tokens)?
     reservation.debit(tokens, 0, 0, 0)
@@ -368,16 +370,18 @@ fn main() {
 
 ## What the runtime refuses
 
-A program that declares `Spawn` or `Sched` in `main` passes `oskac check` but is refused by `oskac run` with `E0370` and exit code 2, before anything runs.
+`Spawn` and `Sched` are not in the bare prelude: a program names them with `use std.proc.{Spawn}` and `use std.sched.{Sched}`. A program that declares `Spawn` or `Sched` in `main` passes `oskac check` but is refused by `oskac run` with `E0370` and exit code 2, before anything runs.
 
 ```oska
+use std.proc.{Spawn}
+
 fn main(spawn: Spawn) -> Result<(), IoError> {
     Ok(())
 }
 ```
 
 ```console cmd=run stream=stderr
-main.osk:1:46: error[E0370]: `oskac run` cannot grant `Spawn` yet: the capability has no runtime (bytes 45..59)
+main.osk:3:46: error[E0370]: `oskac run` cannot grant `Spawn` yet: the capability has no runtime (bytes 67..81)
 ```
 
 `Net` has a runtime, on both backends. A program that connects goes through a host capability. The host is an IP address or a DNS name, which both backends resolve with `std.dns`:

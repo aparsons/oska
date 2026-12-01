@@ -247,6 +247,7 @@ fn a_test_context_built_by_hand_in_a_program_has_no_script() {
     let outcome = run_on(
         FakeHost::new().with_stdin("n\n"),
         "use std.approval.{Approver}
+use std.budget.{Budget}
 use std.test.{TestContext}
 fn main(io: Stdout, stdin: Stdin, stderr: Stderr, fs: Fs, clock: Clock, random: Random, budget: Budget, net: Net) -> Result<(), IoError> {
     let t = TestContext(fs: fs, clock: clock, random: random, stdout: io, budget: budget, approver: Approver.terminal(stdin, stderr), net: net)

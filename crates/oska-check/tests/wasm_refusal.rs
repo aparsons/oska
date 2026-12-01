@@ -168,7 +168,8 @@ fn a_capability_in_a_struct_field_is_held_by_a_parameter_of_that_struct() {
 #[test]
 fn a_capability_in_a_function_field_is_held_by_a_parameter_of_that_struct() {
     let found = messages(
-        "struct Hook { f: fn(Spawn) -> Int }\n\
+        "use std.proc.{Spawn}\n\n\
+         struct Hook { f: fn(Spawn) -> Int }\n\
          fn take(_: Spawn) -> Int {\n    1\n}\n\
          fn use_hook(k: Hook) -> Int {\n    2\n}\n\
          fn main(io: Stdout) {\n    let _ = use_hook(Hook(f: take))\n}\n",

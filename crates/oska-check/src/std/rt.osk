@@ -17,6 +17,7 @@
 
 use std.approval.{ApprovalError}
 use std.dns
+use std.budget.{Allowance, OverBudget, Spending}
 use std.test.{TestContext}
 
 // ---- System calls ----------------------------------------------------------

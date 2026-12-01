@@ -62,6 +62,18 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: false,
     },
     StdModule {
+        path: "std.budget",
+        source: include_str!("std/budget.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
+        path: "std.sched",
+        source: include_str!("std/sched.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
         path: "std.approval",
         source: include_str!("std/approval.osk"),
         sink_literal: None,
@@ -563,6 +575,15 @@ pub const STD_ONLY: &[&str] = &["map_entry_limit", "map_probe_limit", "deque_ite
 /// Prelude functions that `--release` rejects.
 pub const DBG: &str = "dbg";
 pub const TODO: &str = "todo";
+
+/// The items of the prelude and of every `std.*` module, for what the
+/// toolchain knows about a type whichever module declares it.
+pub fn all_items() -> impl Iterator<Item = &'static Item> {
+    module()
+        .items
+        .iter()
+        .chain(STD_MODULES.iter().flat_map(|m| m.module().items.iter()))
+}
 
 /// The parsed prelude.
 pub fn module() -> &'static Module {

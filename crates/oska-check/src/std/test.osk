@@ -4,14 +4,15 @@
 // `use std.test.{TestContext}`. `TestContext` left the bare prelude in
 // ADR 0052.
 //
-// It uses `Approver` and `ApprovalRequest` from `std.approval`, and the
-// prelude's `Budget` and capabilities.
+// It uses `Approver` and `ApprovalRequest` from `std.approval`, `Budget`
+// from `std.budget`, and the prelude's capabilities.
 
 // For maintainers: like the prelude, this file is parsed in prelude mode
 // and is signature-only. The comment block directly above a `pub` item is
 // its description in the API reference.
 
 use std.approval
+use std.budget
 
 // The type of `t`, the built-in value in every `test` body. Its fields are
 // stand-in capabilities: an in-memory `fs`, a fixed `clock`, a seeded
