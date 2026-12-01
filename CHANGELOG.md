@@ -4,6 +4,7 @@ Every release's notes, newest first. A change users can see adds its line under 
 
 ## Unreleased
 
+- **`oskac fmt`: one canonical style.** `oskac fmt [path]` rewrites a file, or every `.osk` file under `src/` and `tests/` of a package, in place and lists the files it changed; `--check` changes nothing and exits 1 when a file differs; `oskac fmt -` formats standard input to standard output; `--format=json` gives a report. A file with a syntax error, a symlink or a file with a comment is refused (exit 2) and left untouched. Run it before you commit.
 - **`oskac profile`: where a program's steps and values go.** `oskac profile` runs the tests of a file or package (a fixed clock, a seeded random source, fake hosts) and reports, for each function and call site, the steps it takes (exclusive and inclusive) and the values it makes by kind, as a table or with `--format=json`. The numbers are counts, so a profile is the same on every run and platform. `--filter <substring>` profiles some tests, `--main` profiles `main` with its real capabilities under the same `--grant` and run limits as `oskac run`, and `oskac profile --compare <before> <after>` lists the biggest changes between two saved profiles. A profile never fails a build. New guide: [profiling](docs/guide/profiling.md). Nothing to change in a program.
 
 v0.7.0 ships two Linux builds of `oskac`, so it runs on any Linux, and publishes a container image ([ADR 0022](docs/adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md)). These are the changes you can see:
