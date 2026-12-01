@@ -13,6 +13,7 @@
 //!   bearing type cannot implement a trait whose contracts use `self`.
 //! - A closure decided unscoped before its captures' types were known is
 //!   rejected if one of them turns out to hold a `Scope` (`E0292`).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

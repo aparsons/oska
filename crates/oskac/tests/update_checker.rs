@@ -3,6 +3,10 @@
 //! executable `oskac build --target <platform>` makes of the same source,
 //! byte for byte, for the platform this `oskac` was built for. CI builds
 //! and runs this on every runner, so every supported platform is covered.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::Path;
 use std::process::Command;

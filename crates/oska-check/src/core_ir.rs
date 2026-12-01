@@ -436,6 +436,10 @@ impl Scope {
                 "Var",
                 vec![("var", Json::Int((self.vars - 1 - level) as i128))],
             ),
+            #[expect(
+                clippy::unreachable,
+                reason = "`Core::binding` refuses a var of an enclosing function, so a binding it gave is never `Outer`"
+            )]
             Binding::Outer => unreachable!("Core::binding refuses a var of an enclosing function"),
         }
     }
@@ -1082,6 +1086,10 @@ impl Core<'_> {
                 }
                 Binding::Slot(n) => Ok(Json::Int(n as i128)),
                 Binding::Var(_) => refuse("a closure that captures a `var`", span),
+                #[expect(
+                    clippy::unreachable,
+                    reason = "`Core::binding?` just refused a var of an enclosing function, so the binding is never `Outer`"
+                )]
                 Binding::Outer => {
                     unreachable!("Core::binding refuses a var of an enclosing function")
                 }

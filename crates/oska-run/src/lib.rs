@@ -136,6 +136,10 @@ pub const STACK_SIZE: usize = 256 * 1024 * 1024;
 /// in `f` is passed on to the caller.
 pub(crate) fn on_interpreter_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     let f = std::sync::Mutex::new(Some(f));
+    #[expect(
+        clippy::expect_used,
+        reason = "`on_interpreter_stack` runs `f` once, and the lock is held only to take it"
+    )]
     let take = |f: &std::sync::Mutex<Option<_>>| {
         f.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -6,6 +6,11 @@
 //! Each test runs the real binary with Claude Code's input on standard
 //! input, as the published settings do, and asserts what the agent and the
 //! user see: the exit status, standard output and standard error.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

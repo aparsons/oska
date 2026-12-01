@@ -337,6 +337,10 @@ impl Capability {
     }
 
     /// The name of its type, such as `FsRead` for a read-only filesystem.
+    #[expect(
+        clippy::expect_used,
+        reason = "`IMPLEMENTED` lists every kind of value"
+    )]
     pub fn type_name(&self) -> &'static str {
         let kind = self.kind();
         IMPLEMENTED
@@ -416,6 +420,10 @@ impl Value {
     pub fn field(&self, index: usize) -> Value {
         match self {
             Value::Struct { fields, .. } => fields[index].clone(),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a struct here"
+            )]
             other => unreachable!("the checker guarantees a struct, found {other:?}"),
         }
     }
@@ -437,6 +445,10 @@ impl Value {
     pub fn fields(&self) -> &[Value] {
         match self {
             Value::Struct { fields, .. } | Value::Variant { fields, .. } => fields,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a struct or enum here"
+            )]
             other => unreachable!("the checker guarantees a struct or enum, found {other:?}"),
         }
     }
@@ -458,6 +470,10 @@ impl Value {
     pub fn as_bool(&self) -> bool {
         match self {
             Value::Bool(b) => *b,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a `Bool` here"
+            )]
             other => unreachable!("the checker guarantees a `Bool`, found {other:?}"),
         }
     }
@@ -466,6 +482,10 @@ impl Value {
     pub fn as_int(&self) -> i128 {
         match self {
             Value::Int(n, _) => *n,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee an integer here"
+            )]
             other => unreachable!("the checker guarantees an integer, found {other:?}"),
         }
     }
@@ -474,6 +494,10 @@ impl Value {
     pub fn as_float(&self) -> f64 {
         match self {
             Value::Float(bits) => f64::from_bits(*bits),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a `Float` here"
+            )]
             other => unreachable!("the checker guarantees a `Float`, found {other:?}"),
         }
     }
@@ -482,6 +506,10 @@ impl Value {
     pub fn as_list(&self) -> &Arc<Vec<Value>> {
         match self {
             Value::List(items) => items,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a list here"
+            )]
             other => unreachable!("the checker guarantees a list, found {other:?}"),
         }
     }
@@ -490,6 +518,10 @@ impl Value {
     pub fn as_bytes(&self) -> &Arc<Vec<u8>> {
         match self {
             Value::Bytes(bytes) => bytes,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee bytes here"
+            )]
             other => unreachable!("the checker guarantees bytes, found {other:?}"),
         }
     }
@@ -498,6 +530,10 @@ impl Value {
     pub fn as_str(&self) -> &str {
         match self {
             Value::Str(s) => s,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a string here"
+            )]
             other => unreachable!("the checker guarantees a string, found {other:?}"),
         }
     }
@@ -516,6 +552,10 @@ const _: () = {
 };
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use std::sync::Arc;
 

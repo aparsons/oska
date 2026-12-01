@@ -408,6 +408,10 @@ fn read(root: &Path, path: &str) -> io::Result<Option<String>> {
 /// following it, so nothing is written outside the root.
 fn write(root: &Path, path: &str, value: &str) -> io::Result<()> {
     let names: Vec<&str> = path.split('/').collect();
+    #[expect(
+        clippy::expect_used,
+        reason = "`split` yields at least one piece, so a path has a last name"
+    )]
     let (file, dirs) = names.split_last().expect("a path has a file name");
     let mut at = root.to_path_buf();
     for name in dirs {
@@ -435,6 +439,10 @@ fn write(root: &Path, path: &str, value: &str) -> io::Result<()> {
 
 /// A new, empty file in `dir`, made with `create_new` so that it never
 /// opens a file or symlink already there: its path and the file.
+#[expect(
+    clippy::unreachable,
+    reason = "the loop returns on every path: the `attempt < 1000` guard sends the last `AlreadyExists` to the final arm, which returns"
+)]
 fn fresh_file(dir: &Path) -> io::Result<(std::path::PathBuf, std::fs::File)> {
     let pid = std::process::id();
     for attempt in 0u32.. {

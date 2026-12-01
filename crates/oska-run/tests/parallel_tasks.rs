@@ -2,6 +2,10 @@
 //! Pure tasks run in parallel (ADR 0046, #967): a task that captures no
 //! capability may run on a worker thread, and every program gives the
 //! result that running its tasks in spawn order gives.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

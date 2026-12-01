@@ -3,6 +3,10 @@
 //! chooses the order of the tasks of a `scope(t.sched)`, the same seed
 //! gives the same order, and the report names the seed of a test that used
 //! it.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_run::{FakeHost, TestOptions, TestReport, TestStatus, DEFAULT_SEED};
 

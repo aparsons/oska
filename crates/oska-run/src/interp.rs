@@ -636,6 +636,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         match self.eval(body, &mut frame) {
             Ok(_) | Err(Unwind::Return(..)) => Ok(()),
             Err(Unwind::Panic(panic)) => Err(self.stamped(panic)),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker keeps `break` and `continue` inside loops, so neither unwinds out of a function body"
+            )]
             Err(Unwind::Break | Unwind::Continue) => {
                 unreachable!("the checker keeps `break` and `continue` inside loops")
             }
@@ -671,6 +675,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             Ok(value) => (value, body_end(&function.body)),
             Err(Unwind::Return(value, at)) => (value, at),
             Err(Unwind::Panic(panic)) => return Err(panic),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker keeps `break` and `continue` inside loops, so neither unwinds out of a function body"
+            )]
             Err(Unwind::Break | Unwind::Continue) => {
                 unreachable!("the checker keeps `break` and `continue` inside loops")
             }
@@ -765,6 +773,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         match self.eval(&clause.cond, frame) {
             Ok(value) => Ok(value.as_bool()),
             Err(Unwind::Panic(panic)) => Err(panic),
+            #[expect(
+                clippy::unreachable,
+                reason = "lowering refuses a `return` or `?` that would leave a contract, and the checker keeps `break` and `continue` inside loops"
+            )]
             Err(Unwind::Return(..) | Unwind::Break | Unwind::Continue) => {
                 unreachable!(
                     "lowering refuses a `return` or `?` that would leave a contract, and the \
@@ -806,6 +818,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         match &expr.kind {
             ExprKind::Str(text) => Ok(self.literals.text(text, expr.span)?),
             ExprKind::Interpolated(parts) => self.interpolated(parts, expr.span, frame),
+            #[expect(
+                clippy::expect_used,
+                reason = "the checker allows `self` only in a method, which always has a receiver"
+            )]
             ExprKind::SelfValue => Ok(frame
                 .receiver
                 .clone()
@@ -822,6 +838,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             ExprKind::FloatNeg(operand) => Ok(float::neg(&self.eval(operand, frame)?)),
             ExprKind::Not(operand) => Ok(Value::Bool(!self.eval(operand, frame)?.as_bool())),
             ExprKind::BitNot { operand, int } => Ok(ops::bit_not(self.eval(operand, frame)?, *int)),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker never makes a `Select`: only `secrets::expand` does, for the native backend, and the interpreter runs `Secret.ct_select` as an intrinsic"
+            )]
             ExprKind::Select { .. } => unreachable!(
                 "the checker never makes a `Select`: only `secrets::expand` does, for the \
                  native backend, and the interpreter runs `Secret.ct_select` as an intrinsic"
@@ -871,6 +891,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 };
                 self.scope_seeded(body, frame, seed)
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "`eval` handles these kinds itself before it calls this function"
+            )]
             ExprKind::Unit
             | ExprKind::Int(..)
             | ExprKind::Float(_)
@@ -880,6 +904,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             | ExprKind::If { .. }
             | ExprKind::Call { .. }
             | ExprKind::Block { .. } => unreachable!("`eval` handles these itself"),
+            #[expect(
+                clippy::unreachable,
+                reason = "`crate::run` refuses a program with an unsupported node"
+            )]
             ExprKind::Unsupported(_) => {
                 unreachable!("`crate::run` refuses a program with an unsupported node")
             }
@@ -909,7 +937,12 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// operand only when the left does not decide.
     #[inline(never)]
     fn binary(&mut self, expr: &Expr, frame: &mut Frame) -> Result<Value, Unwind> {
-        let ExprKind::Binary { op, lhs, rhs, int } = &expr.kind else {
+        #[expect(
+            clippy::unreachable,
+            reason = "`eval` calls `binary` only for an `ExprKind::Binary`"
+        )]
+        let ExprKind::Binary { op, lhs, rhs, int } = &expr.kind
+        else {
             unreachable!("`eval` passes a binary operator");
         };
         let lhs = self.eval(lhs, frame)?;
@@ -1008,6 +1041,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         frame: &mut Frame,
     ) -> Result<Value, Unwind> {
         if let Callee::Intrinsic(name) = callee {
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker calls only a `var self` method on a place, and every prelude `var self` method is a mutating intrinsic"
+            )]
             let Intrinsic::Mutating(run) = intrinsics::resolved(name) else {
                 unreachable!(
                     "the checker calls only a `var self` method on a place, and every \
@@ -1054,6 +1091,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         span: Span,
         frame: &mut Frame,
     ) -> Result<Value, Unwind> {
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker allows `?` only on a `Result` or an `Option`"
+        )]
         let Value::Variant {
             ty,
             variant,
@@ -1109,6 +1150,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
 
     /// The value of the first arm that matches `scrutinee`. Each arm's
     /// bindings are popped once it is done with, matched or not.
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's exhaustiveness check guarantees that one arm of every `match` matches"
+    )]
     fn match_arms(
         &mut self,
         scrutinee: &Value,
@@ -1157,6 +1202,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                     Value::Variant {
                         variant, fields, ..
                     } => (Some(&**variant), fields),
+                    #[expect(
+                        clippy::unreachable,
+                        reason = "the checker allows a struct or enum pattern only on a struct or enum"
+                    )]
                     other => {
                         unreachable!("the checker guarantees a struct or enum, found {other:?}")
                     }
@@ -1209,6 +1258,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         span: Span,
         frame: &mut Frame,
     ) -> Result<Value, Unwind> {
+        #[expect(
+            clippy::expect_used,
+            reason = "the checker rejects a trait method without a receiver, so `exprs` is never empty"
+        )]
         let (first, rest) = exprs.split_first().expect("a trait method has a receiver");
         let receiver = self.eval(first, frame)?;
         match self.dispatch(callee, &receiver) {
@@ -1430,6 +1483,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         };
         let items: Box<dyn Iterator<Item = Value>> = match iterated {
             Value::Struct { ty, fields } if &*ty == builtins::RANGE => {
+                #[expect(
+                    clippy::unreachable,
+                    reason = "the checker allows `for` only over a range of integers or a list"
+                )]
                 let (Value::Int(start, int), Value::Int(end, _)) = (&fields[0], &fields[1]) else {
                     unreachable!("the checker allows `for` only over a range of integers")
                 };
@@ -1437,6 +1494,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 Box::new((*start..*end).map(move |n| Value::Int(n, int)))
             }
             Value::List(items) => Box::new(ListIter { items, next: 0 }),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker allows `for` only over a range or a list"
+            )]
             other => {
                 unreachable!("the checker allows `for` over a range or a list, found {other:?}")
             }
@@ -1478,6 +1539,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         if let Some(&found) = self.calls_seen.functions.get(name) {
             return found;
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "`crate::run` refuses a program that calls a function it lacks, before the interpreter starts"
+        )]
         let (name, function) = self
             .program
             .functions
@@ -1543,7 +1608,12 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// What it finds is kept by trait, method and tag, so a call looks it
     /// up, and makes its names, only the first time.
     fn dispatch(&mut self, callee: &Callee, receiver: &Value) -> Target<'p> {
-        let Callee::Trait { trait_name, method } = callee else {
+        #[expect(
+            clippy::unreachable,
+            reason = "the only callers of `dispatch` pass a `Callee::Trait`"
+        )]
+        let Callee::Trait { trait_name, method } = callee
+        else {
             unreachable!("only a trait method is dispatched")
         };
         let tag = receiver.type_tag();
@@ -1563,6 +1633,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         } else {
             // A struct or enum without an `impl Hash` derives it.
             let derived = (trait_name == builtins::HASH).then_some(traits::DERIVED_HASH);
+            #[expect(
+                clippy::expect_used,
+                reason = "`crate::run` refuses a program that calls a missing intrinsic, before the interpreter starts"
+            )]
             let intrinsic = intrinsics::lookup(&format!("{tag}.{method}"))
                 .or_else(|| derived.and_then(intrinsics::lookup))
                 .expect("`crate::run` refuses a call to a missing intrinsic");
@@ -1580,6 +1654,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
 
     /// The index of the variant named `variant` among the declared variants
     /// of the enum `ty`, which a derived `Hash` hashes.
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker guarantees that the type is an enum of the program and that the variant is one of its variants"
+    )]
     pub(crate) fn variant_index(&self, ty: &str, variant: &str) -> usize {
         match self.program.types.get(ty).map(|decl| &decl.kind) {
             Some(program::TypeDeclKind::Enum(variants)) => variants
@@ -1632,6 +1710,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         let closure = match callee {
             Value::Closure(closure) => closure,
             Value::Function(function) => return self.call_callee(function, args, span),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker calls only a function or a closure"
+            )]
             other => unreachable!("the checker calls only functions, found {other:?}"),
         };
         // The slots the body never reads stay `()`: the numbering is the
@@ -1660,6 +1742,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         match result {
             Ok(value) | Err(Unwind::Return(value, _)) => Ok(value),
             Err(Unwind::Panic(panic)) => Err(panic),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker keeps `break` and `continue` inside loops, so neither unwinds out of a function body"
+            )]
             Err(Unwind::Break | Unwind::Continue) => {
                 unreachable!("the checker keeps `break` and `continue` inside loops")
             }
@@ -1681,6 +1767,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             }
             Callee::Intrinsic(name) => match intrinsics::resolved(name) {
                 Intrinsic::Mutating(run) => run(receiver, &mut Args(args), span),
+                #[expect(
+                    clippy::unreachable,
+                    reason = "the checker calls only a `var self` method on a place, and every prelude `var self` method is a mutating intrinsic"
+                )]
                 Intrinsic::Plain(_) | Intrinsic::HigherOrder(_) => unreachable!(
                     "the checker calls only a `var self` method on a place, and every \
                      prelude `var self` method is a mutating intrinsic"
@@ -1691,6 +1781,10 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                     self.call_mutating_function(function, room, receiver, args, span)
                 }
                 Target::Intrinsic(Intrinsic::Mutating(run)) => run(receiver, &mut Args(args), span),
+                #[expect(
+                    clippy::unreachable,
+                    reason = "the checker calls only a `var self` method on a place, and every prelude `var self` method is a mutating intrinsic"
+                )]
                 Target::Intrinsic(_) => unreachable!(
                     "the checker calls only a `var self` method on a place, and every \
                      prelude `var self` method is a mutating intrinsic"
@@ -1717,7 +1811,12 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         let result = result.map_err(|panic| self.stamped(panic));
         self.leave();
         let (value, after) = result?;
-        *receiver = after.expect("a method keeps its receiver");
+        #[expect(
+            clippy::expect_used,
+            reason = "`call_with` returns the receiver it was given for a method"
+        )]
+        let kept = after.expect("a method keeps its receiver");
+        *receiver = kept;
         Ok(value)
     }
 
@@ -1842,12 +1941,20 @@ fn shown_in_place(text: &mut String, display: &Callee, value: &Value) -> bool {
 fn place_mut<'f>(place: &Place, frame: &'f mut Frame) -> &'f mut Value {
     match place {
         Place::Local(slot) => &mut frame.slots[*slot],
+        #[expect(
+            clippy::expect_used,
+            reason = "the checker allows `self` only in a method, which always has a receiver"
+        )]
         Place::SelfValue => frame
             .receiver
             .as_mut()
             .expect("the checker allows `self` only in a method"),
         Place::Field { base, index } => match place_mut(base, frame) {
             Value::Struct { fields, .. } => &mut Arc::make_mut(fields)[*index],
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a struct here"
+            )]
             other => unreachable!("the checker guarantees a struct, found {other:?}"),
         },
     }
@@ -1910,12 +2017,20 @@ fn field_lists<'f>(place: &Place, frame: &'f Frame, out: &mut Vec<&'f Arc<Vec<Va
 fn place_ref<'f>(place: &Place, frame: &'f Frame) -> &'f Value {
     match place {
         Place::Local(slot) => &frame.slots[*slot],
+        #[expect(
+            clippy::expect_used,
+            reason = "the checker allows `self` only in a method, which always has a receiver"
+        )]
         Place::SelfValue => frame
             .receiver
             .as_ref()
             .expect("the checker allows `self` only in a method"),
         Place::Field { base, index } => match place_ref(base, frame) {
             Value::Struct { fields, .. } => &fields[*index],
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a struct here"
+            )]
             other => unreachable!("the checker guarantees a struct, found {other:?}"),
         },
     }
@@ -2000,6 +2115,10 @@ impl Iterator for ListIter {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::room;
 

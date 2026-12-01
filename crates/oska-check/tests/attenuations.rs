@@ -4,6 +4,10 @@
 //! `read_only`, `write_only`) is listed with the function it is in, the
 //! kind it narrows from and to, and its root when that root is a string
 //! literal or a module constant.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -457,10 +457,18 @@ impl StdModule {
                 .iter()
                 .map(|m| match oska_syntax::parse_prelude(m.source) {
                     Ok(module) => module,
+                    #[expect(
+                        clippy::panic,
+                        reason = "the embedded std source is compiled in, so it is never untrusted input, and a test parses every module"
+                    )]
                     Err(err) => panic!("the embedded `{}` should parse: {err}", m.path),
                 })
                 .collect()
         });
+        #[expect(
+            clippy::expect_used,
+            reason = "`STD_MODULES` lists every `StdModule`, and `self` is one of them"
+        )]
         let index = STD_MODULES
             .iter()
             .position(|m| m.path == self.path)
@@ -517,11 +525,19 @@ pub fn module() -> &'static Module {
     static MODULE: OnceLock<Module> = OnceLock::new();
     MODULE.get_or_init(|| match oska_syntax::parse_prelude(SOURCE) {
         Ok(module) => module,
+        #[expect(
+            clippy::panic,
+            reason = "the embedded prelude source is compiled in, so it is never untrusted input, and a test parses it"
+        )]
         Err(err) => panic!("the embedded prelude should parse: {err}"),
     })
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use crate::{collect::Decls, resolve};
 

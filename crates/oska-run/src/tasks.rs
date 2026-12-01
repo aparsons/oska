@@ -559,6 +559,10 @@ impl Interpreter<'_, '_> {
     /// Run the tasks of `scope` that are still queued, and wait for those
     /// on other threads, before its block exits. A panic of a task is
     /// returned, the first in spawn order.
+    #[expect(
+        clippy::panic,
+        reason = "a Rust panic on a worker is a bug in the runtime, raised again on the thread that waits"
+    )]
     pub(crate) fn finish_scope(&mut self, scope: usize) -> Result<(), Panic> {
         loop {
             let shared = Arc::clone(&self.tasks.shared);
@@ -615,6 +619,11 @@ impl Interpreter<'_, '_> {
     }
 
     /// The result of `task`, running the tasks queued before it first.
+    #[expect(
+        clippy::panic,
+        clippy::unreachable,
+        reason = "a Rust panic on a worker is a bug in the runtime, raised again on the thread that waits; a task that is done has an outcome"
+    )]
     fn join(&mut self, task: usize) -> Result<Value, Panic> {
         loop {
             let shared = Arc::clone(&self.tasks.shared);
@@ -650,6 +659,10 @@ fn scope_spawn(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker guarantees that a spawn's first argument is the scope handle"
+    )]
     let Value::Scope(scope) = args[0] else {
         unreachable!("the checker guarantees a scope handle, found {:?}", args[0]);
     };
@@ -670,6 +683,10 @@ fn scope_spawn(
 
 /// `Task.join(self)`: the task's result.
 fn task_join(interp: &mut Interpreter<'_, '_>, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker guarantees that `join`'s receiver is a task handle"
+    )]
     let Value::Task(task) = args[0] else {
         unreachable!("the checker guarantees a task, found {:?}", args[0]);
     };
@@ -677,6 +694,10 @@ fn task_join(interp: &mut Interpreter<'_, '_>, args: &mut Args, _: Span) -> Resu
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     //! The checker (`E0292`) keeps a handle inside its block, so no
     //! source program can spawn on a finished scope. The runtime guard is

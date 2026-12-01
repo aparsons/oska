@@ -604,6 +604,10 @@ fn source() -> String {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::EXECUTABLE;
     use crate::places::Places;
