@@ -239,6 +239,7 @@ fn every_public_item_of_the_prelude_and_std_is_listed() {
         ("std.mcp", "crates/oska-check/src/std/mcp.osk"),
         ("std.sql", "crates/oska-check/src/std/sql.osk"),
         ("std.proc", "crates/oska-check/src/std/proc.osk"),
+        ("std.llm", "crates/oska-check/src/std/llm.osk"),
         ("std.map", "crates/oska-check/src/std/map.osk"),
         ("std.set", "crates/oska-check/src/std/set.osk"),
         ("std.deque", "crates/oska-check/src/std/deque.osk"),
@@ -274,6 +275,7 @@ fn the_modules_are_listed_in_order_and_std_rt_is_left_out() {
             "std.mcp",
             "std.sql",
             "std.proc",
+            "std.llm",
             "std.sha2",
             "std.dns",
             "std.hmac",
@@ -679,7 +681,7 @@ fn the_checks_only_marks_agree_with_what_works_today() {
         compared > 20,
         "the table should name modules and capabilities the reference lists"
     );
-    for module in ["std.sql", "std.proc"] {
+    for module in ["std.sql", "std.proc", "std.llm"] {
         assert!(items
             .iter()
             .filter(|i| field(i, "module") == module)

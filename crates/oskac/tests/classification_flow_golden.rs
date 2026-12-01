@@ -83,3 +83,13 @@ fn internal_text_sent_to_a_default_host_is_e0328() {
     }
     assert_golden(&output, "check_classification_net.txt");
 }
+
+#[test]
+fn confidential_text_in_a_model_prompt_is_e0323() {
+    let (output, ok) = check("classification_llm.osk", None);
+    assert!(!ok, "the fixture should fail to check: {output}");
+    assert!(output.contains("E0323"), "{output}");
+    for fragment in ["`note`", "`Confidential`", "`Model.ask`", "`Public`"] {
+        assert!(output.contains(fragment), "{fragment} in {output}");
+    }
+}

@@ -36,6 +36,7 @@ pub const MODULES: &[&str] = &[
     "std.mcp",
     "std.sql",
     "std.proc",
+    "std.llm",
     "std.sha2",
     "std.dns",
     "std.hmac",
