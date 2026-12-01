@@ -12,14 +12,14 @@
   ],
   "audit": [],
   "attenuations": [
-    {"function":"main","method":"read_only","path":"examples/notes_server.osk","span":{"start":3321,"end":3335},"source":"Fs","result":"FsRead","root":null},
-    {"function":"main","method":"restrict_to","path":"examples/notes_server.osk","span":{"start":3321,"end":3356},"source":"FsRead","result":"DirRead","root":"notes"},
-    {"function":"main","method":"write_only","path":"examples/notes_server.osk","span":{"start":3374,"end":3389},"source":"Fs","result":"FsWrite","root":null},
-    {"function":"main","method":"restrict_to","path":"examples/notes_server.osk","span":{"start":3374,"end":3411},"source":"FsWrite","result":"DirWrite","root":"drafts"},
-    {"function":"server","method":"read_only","path":"examples/notes_server.osk","span":{"start":3902,"end":3916},"source":"Fs","result":"FsRead","root":null},
-    {"function":"server","method":"restrict_to","path":"examples/notes_server.osk","span":{"start":3902,"end":3937},"source":"FsRead","result":"DirRead","root":"notes"},
-    {"function":"server","method":"write_only","path":"examples/notes_server.osk","span":{"start":3947,"end":3962},"source":"Fs","result":"FsWrite","root":null},
-    {"function":"server","method":"restrict_to","path":"examples/notes_server.osk","span":{"start":3947,"end":3984},"source":"FsWrite","result":"DirWrite","root":"drafts"}
+    {"function":"main","method":"read_only","path":"examples/notes_server.osk","span":{"start":3446,"end":3460},"source":"Fs","result":"FsRead","root":null},
+    {"function":"main","method":"restrict_to","path":"examples/notes_server.osk","span":{"start":3446,"end":3481},"source":"FsRead","result":"DirRead","root":"notes"},
+    {"function":"main","method":"write_only","path":"examples/notes_server.osk","span":{"start":3499,"end":3514},"source":"Fs","result":"FsWrite","root":null},
+    {"function":"main","method":"restrict_to","path":"examples/notes_server.osk","span":{"start":3499,"end":3536},"source":"FsWrite","result":"DirWrite","root":"drafts"},
+    {"function":"server","method":"read_only","path":"examples/notes_server.osk","span":{"start":4042,"end":4056},"source":"Fs","result":"FsRead","root":null},
+    {"function":"server","method":"restrict_to","path":"examples/notes_server.osk","span":{"start":4042,"end":4077},"source":"FsRead","result":"DirRead","root":"notes"},
+    {"function":"server","method":"write_only","path":"examples/notes_server.osk","span":{"start":4087,"end":4102},"source":"Fs","result":"FsWrite","root":null},
+    {"function":"server","method":"restrict_to","path":"examples/notes_server.osk","span":{"start":4087,"end":4124},"source":"FsWrite","result":"DirWrite","root":"drafts"}
   ],
   "contracts": [],
   "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
