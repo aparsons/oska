@@ -238,11 +238,7 @@ fn items_of(path: &str, src: &str, module: &Module, decls: &Decls, items: &Items
     let mut methods: Vec<(usize, String)> = Vec::new();
     for it in &module.items {
         match &it.kind {
-            // A name only std modules can write is not part of the API.
-            ItemKind::Fn(f)
-                if it.is_public()
-                    && !(path == PRELUDE && prelude::STD_ONLY.contains(&f.name.name.as_str())) =>
-            {
+            ItemKind::Fn(f) if it.is_public() => {
                 let name = f.name.name.clone();
                 let reach = authority_of(&name);
                 out.push(item(name, Kind::Fn, fn_signature(src, it, f), it, reach));
