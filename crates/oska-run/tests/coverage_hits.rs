@@ -9,9 +9,15 @@ use oska_run::{FakeHost, Hits, TestOptions};
 
 const SRC: &str = "fn a() -> Int {\n    1\n}\n\nfn b() -> Int {\n    2\n}\n\ntest \"first\" {\n    t.assert_eq(a(), 1)\n}\n\n#[integration]\ntest \"second\" {\n    t.assert_eq(b(), 2)\n}\n";
 
+/// What a run of `SRC` left out and counted.
+struct Run {
+    left_out: Option<usize>,
+    lines: Vec<(usize, u64)>,
+}
+
 /// The report's `filtered` count and each coverable line's hits for the
 /// run of `SRC` with `options`, as `(line, hits)` in the order of lines.
-fn run(options: TestOptions) -> Result<(Option<usize>, Vec<(usize, u64)>), String> {
+fn run(options: TestOptions) -> Result<Run, String> {
     let package = Package::single_file("t.osk", SRC);
     let checked = check_package(&package, CheckOptions::default());
     let program = checked.program.ok_or("the program checks")?;
@@ -26,7 +32,10 @@ fn run(options: TestOptions) -> Result<(Option<usize>, Vec<(usize, u64)>), Strin
         .filter(|f| !f.std)
         .flat_map(|f| f.lines.iter().map(|(l, c)| (*l, *c)))
         .collect();
-    Ok((report.filtered.map(|f| f.left_out), lines))
+    Ok(Run {
+        left_out: report.filtered.map(|f| f.left_out),
+        lines,
+    })
 }
 
 fn hits_of(lines: &[(usize, u64)], line: usize) -> Option<u64> {
@@ -35,11 +44,12 @@ fn hits_of(lines: &[(usize, u64)], line: usize) -> Option<u64> {
 
 #[test]
 fn an_integration_test_counts_only_with_the_option() -> Result<(), String> {
-    let (_, without) = run(TestOptions::default())?;
-    let (_, with) = run(TestOptions {
+    let without = run(TestOptions::default())?.lines;
+    let with = run(TestOptions {
         integration: true,
         filter: None,
-    })?;
+    })?
+    .lines;
     assert_eq!(hits_of(&without, 6), Some(0), "{without:?}");
     assert_eq!(hits_of(&with, 6), Some(1), "{with:?}");
     assert_eq!(hits_of(&without, 2), Some(1), "{without:?}");
@@ -48,7 +58,7 @@ fn an_integration_test_counts_only_with_the_option() -> Result<(), String> {
 
 #[test]
 fn a_filter_counts_only_the_tests_it_kept_and_says_how_many_it_left_out() -> Result<(), String> {
-    let (left_out, lines) = run(TestOptions {
+    let Run { left_out, lines } = run(TestOptions {
         integration: true,
         filter: Some("second"),
     })?;
