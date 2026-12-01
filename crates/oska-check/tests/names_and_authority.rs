@@ -589,3 +589,14 @@ fn a_runtime_function_not_listed_as_free_of_io_is_found() {
         ["prelude::todo"]
     );
 }
+
+// ADR 0052: the limit functions of `std.map` and `std.deque` are named
+// only by std modules. A user program that names one gets the unknown-name
+// error, and the panic codes do not change.
+#[test]
+fn the_limit_names_are_unknown_in_a_user_program() {
+    for name in ["map_entry_limit", "map_probe_limit", "deque_item_limit"] {
+        let src = format!("fn f() {{\n    {name}()\n}}");
+        assert_errors(&src, &[("E0221", name)]);
+    }
+}

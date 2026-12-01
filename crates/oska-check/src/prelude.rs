@@ -544,6 +544,10 @@ pub fn item_name(item: &Item) -> Option<&str> {
     }
 }
 
+/// Prelude functions that only a `std` module written in Oska can name
+/// (ADR 0052): a user program that names one gets the unknown-name error.
+pub const STD_ONLY: &[&str] = &["map_entry_limit", "map_probe_limit", "deque_item_limit"];
+
 /// Prelude functions that `--release` rejects.
 pub const DBG: &str = "dbg";
 pub const TODO: &str = "todo";
