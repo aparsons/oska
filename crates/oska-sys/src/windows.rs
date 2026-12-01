@@ -701,7 +701,7 @@ impl Dir {
             let handle = open_dir_name(
                 at.as_ref().unwrap_or(self),
                 name.as_ref(),
-                &names[..=walked],
+                names.get(..=walked).unwrap_or(names),
             )?;
             at = Some(Dir { handle });
         }
@@ -979,8 +979,12 @@ fn checked(status: nt::NtStatus) -> io::Result<()> {
 /// UTF-16.
 fn entry_names(filled: &[u8]) -> io::Result<Vec<OsString>> {
     let word = |at: usize| -> io::Result<usize> {
-        let bytes = filled.get(at..at + 4).ok_or_else(malformed)?;
-        Ok(u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
+        let bytes: [u8; 4] = filled
+            .get(at..at + 4)
+            .ok_or_else(malformed)?
+            .try_into()
+            .map_err(|_| malformed())?;
+        Ok(u32::from_ne_bytes(bytes) as usize)
     };
     let mut names = Vec::new();
     let mut at = 0;
@@ -991,7 +995,7 @@ fn entry_names(filled: &[u8]) -> io::Result<Vec<OsString>> {
             .get(at + 12..at + 12 + length)
             .ok_or_else(malformed)?
             .chunks_exact(2)
-            .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+            .filter_map(|unit| unit.try_into().ok().map(u16::from_ne_bytes))
             .collect::<Vec<u16>>();
         names.push(OsString::from_wide(&name));
         if next == 0 {
@@ -1057,19 +1061,22 @@ fn rename_to(handle: &OwnedHandle, to_dir: &Dir, name: &[u16]) -> io::Result<()>
     // `FILE_RENAME_INFORMATION` on 64-bit Windows: `ReplaceIfExists` (a
     // `BOOLEAN`) at 0, `RootDirectory` at 8, `FileNameLength` in bytes at
     // 16, and `FileName` from 20.
-    let mut bytes = vec![0u8; 20 + name.len() * 2];
-    bytes[0] = 1;
-    bytes[8..16].copy_from_slice(&(to_dir.handle.as_raw_handle() as usize).to_ne_bytes());
-    bytes[16..20].copy_from_slice(&name_bytes.to_ne_bytes());
-    for (at, unit) in name.iter().enumerate() {
-        bytes[20 + at * 2..22 + at * 2].copy_from_slice(&unit.to_ne_bytes());
+    let mut bytes = Vec::with_capacity(20 + name.len() * 2);
+    bytes.push(1);
+    bytes.extend_from_slice(&[0u8; 7]);
+    bytes.extend_from_slice(&(to_dir.handle.as_raw_handle() as usize).to_ne_bytes());
+    bytes.extend_from_slice(&name_bytes.to_ne_bytes());
+    for unit in name {
+        bytes.extend_from_slice(&unit.to_ne_bytes());
     }
     // `u64`s, so the structure is aligned as the system expects.
     let words: Vec<u64> = bytes
         .chunks(8)
         .map(|chunk| {
             let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
+            for (slot, byte) in word.iter_mut().zip(chunk) {
+                *slot = *byte;
+            }
             u64::from_ne_bytes(word)
         })
         .collect();

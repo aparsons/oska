@@ -8,6 +8,10 @@
 //! (`tests/mem_symbols.rs`).
 
 #![cfg(target_arch = "x86_64")]
+#![expect(
+    clippy::indexing_slicing,
+    reason = "test code: a wrong index fails the test"
+)]
 
 use oska_sys::{copy_slice, move_within, MemPath, ERMS_MIN};
 use std::hint::black_box;
