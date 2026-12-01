@@ -12,6 +12,10 @@
 //! (`Replay-Nonce`, `Location`, `Retry-After`, `Link`) are read by name in
 //! any case; an oversized request body, too many request headers and a
 //! response head past its limit are each refused with an error.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
