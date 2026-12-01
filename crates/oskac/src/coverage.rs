@@ -20,10 +20,9 @@ use std::fmt::Write;
 use std::process::ExitCode;
 
 /// The refusal of `--coverage`, a usage error (exit code 2), where the
-/// run cannot give it: the native backend counts lines on x86_64 and
-/// aarch64 Linux only so far (#785, #786; the other platforms are #787
-/// and #788), so another
-/// host that runs tests natively needs `--interpret`.
+/// run cannot give it: the native backend counts lines on Linux (x86_64
+/// and aarch64) and macOS so far (#785 to #787; Windows is #788), so
+/// another host that runs tests natively needs `--interpret`.
 pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
     if !native::native_target(flags).is_some_and(|target| !counts_lines(target)) {
         return None;
@@ -36,7 +35,10 @@ pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
 pub(crate) fn counts_lines(target: oska_native::Target) -> bool {
     matches!(
         target,
-        oska_native::Target::LinuxX86_64 | oska_native::Target::LinuxAarch64
+        oska_native::Target::LinuxX86_64
+            | oska_native::Target::LinuxAarch64
+            | oska_native::Target::MacosAarch64
+            | oska_native::Target::MacosX86_64
     )
 }
 
@@ -303,5 +305,21 @@ mod tests {
             Err(error) if error.contains("no coverage") && !path.exists() => Ok(()),
             other => Err(format!("{other:?}")),
         }
+    }
+
+    /// Which targets count lines natively: Linux (#785, #786) and both
+    /// macOS ones (#787); Windows needs `--interpret` until #788.
+    #[test]
+    fn macos_counts_lines_natively_and_windows_does_not_yet() {
+        use oska_native::Target;
+        for target in [
+            Target::LinuxX86_64,
+            Target::LinuxAarch64,
+            Target::MacosAarch64,
+            Target::MacosX86_64,
+        ] {
+            assert!(counts_lines(target), "{target:?}");
+        }
+        assert!(!counts_lines(Target::WindowsX86_64));
     }
 }
