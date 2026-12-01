@@ -21,9 +21,8 @@ use std::process::ExitCode;
 
 /// The refusal of `--coverage`, a usage error (exit code 2), where the
 /// run cannot give it: the native backend counts lines on x86_64 and
-/// aarch64 Linux only so far (#785, #786; the other platforms are #787
-/// and #788), so another
-/// host that runs tests natively needs `--interpret`.
+/// aarch64 Linux and Windows only so far (#785, #786, #788; macOS is #787),
+/// so another host that runs tests natively needs `--interpret`.
 pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
     if !native::native_target(flags).is_some_and(|target| !counts_lines(target)) {
         return None;
@@ -36,7 +35,9 @@ pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
 pub(crate) fn counts_lines(target: oska_native::Target) -> bool {
     matches!(
         target,
-        oska_native::Target::LinuxX86_64 | oska_native::Target::LinuxAarch64
+        oska_native::Target::LinuxX86_64
+            | oska_native::Target::LinuxAarch64
+            | oska_native::Target::WindowsX86_64
     )
 }
 

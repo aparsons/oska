@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `oskac test --coverage` on the native backend (spec #780, ticket #785,
-//! x86_64 Linux; #786, aarch64 Linux): the report ends with the summary the interpreter gives
-//! for the same tests, a panic keeps the counts, and the build cache
+//! x86_64 Linux; #786, aarch64 Linux; #788, Windows): the report ends with
+//! the summary the interpreter gives for the same tests, a panic keeps the counts, and the build cache
 //! never gives a build without the flag for one with it.
 //!
 //! The hit counts themselves are compared by the unit tests of
 //! `native_test.rs`, where the two backends' `Hits` are in hand; here the
 //! report is what the user sees.
 
-#![cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+#![cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(windows, target_arch = "x86_64")
 ))]
 
 mod common;

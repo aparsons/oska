@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `oskac test` on Linux and macOS: a program's `test` blocks
+//! `oskac test` on Linux, macOS and Windows: a program's `test` blocks
 //! run as native code for the host (`--interpret` selects the
 //! interpreter; see `native.rs`).
 //!
@@ -151,13 +151,12 @@ fn test_program_counting(
 }
 
 /// A nonce for one test process: 32 hex digits from the operating
-/// system's random source (`/dev/urandom`), which the test cannot predict.
-/// An error when it cannot be read: a count is never taken on a guess.
+/// system's random source (`oska_sys::fill_random`: `getentropy` on Unix,
+/// `ProcessPrng` on Windows), which the test cannot predict. An error when
+/// it cannot be read: a count is never taken on a guess.
 fn nonce() -> Result<String, String> {
-    use std::io::Read;
     let mut bytes = [0u8; oska_native::COVERAGE_NONCE_LEN / 2];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut random| random.read_exact(&mut bytes))
+    oska_sys::fill_random(&mut bytes)
         .map_err(|err| format!("could not read a random nonce: {err}"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
@@ -197,8 +196,15 @@ fn run_counting(
         None => (Vec::new(), &output.stdout[..]),
         Some((nonce, units)) => match oska_native::coverage_counts(&output.stdout, nonce, *units) {
             Some((counts, rest)) => (counts, rest),
-            // Killed by a signal: `failure` names that.
-            None if output.status.code().is_none() => (Vec::new(), &output.stdout[..]),
+            // Killed by a signal, or ended by a Windows exception its
+            // handler could not report: `failure` names that.
+            None if output
+                .status
+                .code()
+                .is_none_or(|code| native::windows_exception(code).is_some()) =>
+            {
+                (Vec::new(), &output.stdout[..])
+            }
             None => {
                 return (
                     Some(abnormal(
