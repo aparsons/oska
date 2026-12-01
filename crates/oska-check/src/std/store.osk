@@ -106,6 +106,8 @@ pub enum StoreError {
     // A scan was refused because the store holds more live records than
     // the row budget: the text names both numbers.
     Budget(String),
+    // An indexed scan named an index that was not declared: the name.
+    NoIndex(String),
 }
 
 impl StoreError {
@@ -119,6 +121,7 @@ impl StoreError {
             }
             StoreError.Corrupt(why) => "store: corrupt log: {why}"
             StoreError.Budget(why) => "store: scan over budget: {why}"
+            StoreError.NoIndex(name) => "store: no index named {name}"
         }
     }
 }
@@ -267,6 +270,7 @@ impl<T> Codec<T> {
 struct State<T> {
     index: Map<Untrusted<String>, T>,
     labels: Map<Untrusted<String>, Label>,
+    indexes: List<Idx<T>>,
     floor: Label,
     seq: Int,
     head: Untrusted<String>,
@@ -295,7 +299,122 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log")
+    State(index: Map.new(), labels: Map.new(), indexes: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log")
+}
+
+// A declared in-memory hash index (ticket #1092): the field's value, as
+// text, to the set of keys of the live records that have it. It is built
+// when it is declared, that is on every open that declares it, kept up to
+// date by `put` and `delete`, and never written to a file, so a damaged
+// file cannot make it lie: it is always a function of the records the log
+// replayed to.
+struct Idx<T> {
+    name: String,
+    of: fn(T) -> Untrusted<String>,
+    buckets: Map<Untrusted<String>, Map<Untrusted<String>, Bool>>,
+}
+
+fn idx_add<T>(idx: Idx<T>, key: Untrusted<String>, value: T) -> Idx<T> {
+    let of = idx.of
+    let field = of(value)
+    var buckets = idx.buckets
+    var bucket = match buckets.get(field) {
+        Some(b) => b
+        None => Map.new()
+    }
+    bucket.put(key, true)
+    buckets.put(field, bucket)
+    Idx(name: idx.name, of: idx.of, buckets: buckets)
+}
+
+fn idx_drop<T>(idx: Idx<T>, key: Untrusted<String>, value: T) -> Idx<T> {
+    let of = idx.of
+    let field = of(value)
+    var buckets = idx.buckets
+    match buckets.get(field) {
+        Some(b) => {
+            var bucket = b
+            let _ = bucket.remove(key)
+            if bucket.len() == 0 {
+                let _ = buckets.remove(field)
+            } else {
+                buckets.put(field, bucket)
+            }
+        }
+        None => {}
+    }
+    Idx(name: idx.name, of: idx.of, buckets: buckets)
+}
+
+// The indexes after the record under `key` changed from `old` to `new`.
+fn idx_change<T>(idxs: List<Idx<T>>, key: Untrusted<String>, old: Option<T>, new: Option<T>) -> List<Idx<T>> {
+    var out = []
+    for idx in idxs {
+        var cur = idx
+        match old {
+            Some(v) => { cur = idx_drop(cur, key, v) }
+            None => {}
+        }
+        match new {
+            Some(v) => { cur = idx_add(cur, key, v) }
+            None => {}
+        }
+        out.push(cur)
+    }
+    out
+}
+
+// The rows of `state` whose index `name` holds `field` and that `query`
+// matches. The budget counts the candidates the index gives, so a scan
+// through an index examines only those.
+fn scan_index<T>(state: State<T>, name: String, field: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+    for idx in state.indexes {
+        if idx.name == name {
+            let bucket = match idx.buckets.get(field) {
+                Some(b) => b
+                None => Map.new()
+            }
+            let live = bucket.len()
+            if live > budget {
+                return Err(StoreError.Budget("{live} candidate records, budget {budget}"))
+            }
+            var rows = []
+            for entry in bucket.entries() {
+                match state.index.get(entry.key) {
+                    Some(value) => {
+                        if query.matches(value) {
+                            let label = match state.labels.get(entry.key) {
+                                Some(l) => l
+                                None => state.floor
+                            }
+                            rows.push(Row(key: entry.key, value: value, label: label))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return Ok(rows)
+        }
+    }
+    Err(StoreError.NoIndex(name))
+}
+
+// `state` with the index `name` declared over `of`, built from its records.
+fn declare_index<T>(state: State<T>, name: String, of: fn(T) -> Untrusted<String>) -> State<T> {
+    var idx = Idx(name: name, of: of, buckets: Map.new())
+    for entry in state.index.entries() {
+        idx = idx_add(idx, entry.key, entry.value)
+    }
+    var indexes = []
+    for other in state.indexes {
+        if other.name != name {
+            indexes.push(other)
+        }
+    }
+    indexes.push(idx)
+    var next = state
+    next.indexes = indexes
+    next
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -965,6 +1084,17 @@ impl<T> Reader<T> {
     pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
         scan_state(self.state, query, budget)
     }
+
+    // As `Store.scan_text`, over the indexes the writer had declared when
+    // it was narrowed.
+    pub fn scan_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_index(self.state, name, value, query, budget)
+    }
+
+    // The same through an `Int` index.
+    pub fn scan_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_index(self.state, name, "{value}", query, budget)
+    }
 }
 
 impl<T> Store<T> {
@@ -988,6 +1118,38 @@ impl<T> Store<T> {
         scan_state(self.state, query, budget)
     }
 
+    // Declare an in-memory hash index named `name` on a text field, and
+    // build it from the records now. Declare it again in each `open`: it is
+    // never written to a file, so it cannot disagree with the log. A second
+    // declaration of a name replaces the first. `put` and `delete` keep it
+    // up to date.
+    pub fn index_text(var self, name: String, field: fn(T) -> Untrusted<String>) {
+        self.state = declare_index(self.state, name, field)
+    }
+
+    // The same on an `Int` field.
+    pub fn index_int(var self, name: String, field: fn(T) -> Int) {
+        self.state = declare_index(self.state, name, |r: T| {
+            let n = field(r)
+            "{n}"
+        })
+    }
+
+    // The live records whose indexed text field equals `value` and that
+    // `query` matches, each with its label, through the index `name`. It
+    // gives the rows a scan with the same `text_eq` condition gives, but in
+    // the order they entered the index, not the order of their first write.
+    // `NoIndex` when `name` was not declared. The budget counts the
+    // candidates the index gives.
+    pub fn scan_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_index(self.state, name, value, query, budget)
+    }
+
+    // The same through an `Int` index.
+    pub fn scan_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_index(self.state, name, "{value}", query, budget)
+    }
+
     // The store narrowed to what a reader can do: it reads, scans and
     // labels, and has no `put`, `delete` or `snapshot`, so a caller that is
     // handed it cannot write (ADR 0008, narrowing). It holds no directory
@@ -1009,6 +1171,7 @@ impl<T> Store<T> {
         let label = self.new_label()
         let body = body_of(self.key, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)))?
         self.commit(body)?
+        self.state.indexes = idx_change(self.state.indexes, key, self.state.index.get(key), Some(value))
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
         Ok(())
@@ -1020,6 +1183,7 @@ impl<T> Store<T> {
         let label = self.new_label()
         let body = body_of(self.key, self.state.seq + 1, self.state.head, label, "delete", key, None)?
         self.commit(body)?
+        self.state.indexes = idx_change(self.state.indexes, key, self.state.index.get(key), None)
         let _ = self.state.index.remove(key)
         let _ = self.state.labels.remove(key)
         Ok(())
