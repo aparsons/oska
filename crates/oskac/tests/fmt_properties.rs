@@ -147,7 +147,8 @@ fn every_repo_osk_file_keeps_the_three_properties() {
             .strip_prefix(&root)
             .expect("under root")
             .display()
-            .to_string();
+            .to_string()
+            .replace('\\', "/");
         if check_properties(&label, &src) {
             formatted += 1;
         } else {
