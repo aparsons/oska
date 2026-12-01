@@ -599,6 +599,16 @@ impl Host for TestHost<'_> {
         self.world().write_file_beneath(root, names, contents)
     }
 
+    fn write_private_file_beneath(
+        &mut self,
+        root: &RootHandle,
+        names: &[String],
+        contents: &[u8],
+    ) -> io::Result<()> {
+        self.world()
+            .write_private_file_beneath(root, names, contents)
+    }
+
     fn create_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
         self.world().create_dir_beneath(root, names)
     }
@@ -816,4 +826,28 @@ fn shown(value: &Value) -> String {
     let mut out = String::new();
     debug(value, &mut out);
     out
+}
+
+/// Run the plain test `test` on a fresh [`FakeHost`], as [`test_program`]
+/// does, counting its steps by frame (`oskac profile`, [`crate::profile`]).
+/// The test runs under `limits`, as `oskac run` would.
+pub(crate) fn run_profiled(
+    program: &Program,
+    test: &Test,
+    limits: oska_check::limits::Limits,
+) -> (Result<(), Panic>, crate::profile::Data) {
+    on_interpreter_stack(|| {
+        // The values the test makes are counted, with the meter that
+        // `--max-memory` uses, under its limit if there is one.
+        let _profiling = crate::memory::Profiling::start(limits.max_memory);
+        let mut outer = FakeHost::new();
+        let mut host = TestHost::new(Some(FakeHost::new()), &mut outer, test);
+        let mut interpreter = Interpreter::new(program, &mut host)
+            .with_root(&oska_syntax::Frame::test(&test.name))
+            .with_limits(limits)
+            .with_profile();
+        let outcome = interpreter.run_test(&test.body, test_context());
+        let counters = interpreter.take_profile().unwrap_or_default();
+        (outcome, counters)
+    })
 }

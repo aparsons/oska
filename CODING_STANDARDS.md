@@ -11,6 +11,10 @@ Reviewers apply these rules to every diff. The mechanical rules are enforced by 
 
 Everything below needs judgement.
 
+## Rust source
+
+- **A Rust panic is a bug in the compiler, never a stop of an Oska program** ([ADR 0059](docs/adr/0059-rust-panics-in-the-compiler-are-linted-and-each-allowed-site-states-its-reason.md)). Do not add `expect`, `panic!`, `unreachable!`, `todo!` or `unimplemented!`. Return a `Result`, or, for a real invariant, annotate the site with `#[expect(clippy::..., reason = "...")]` that names the invariant. The reason is the part a reviewer judges. Never use `#[allow]` for these lints.
+
 ## Language and runtime
 
 - **Grow Oska rather than route around it.** When an Oska program in this repo, such as the site generator, needs something the language lacks, add it to the prelude and the runtime with checker and runtime tests. Follow the existing `DirRead.list_dir` and `DirWrite.create_dir` additions: the prelude, `Host`, `RealHost`, `FakeHost`, intrinsics, and the coverage test. A shell step that does the job instead is a violation.
