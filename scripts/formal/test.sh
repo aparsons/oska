@@ -218,7 +218,8 @@ ChannelsRacySelect Channels LockArms SelectChoosesReady
 ChannelsLossyClose Channels CloseKeepsBuffer NoLostMessage
 StoreLogAckEarly StoreLog AckAfterSync AckedSurvive
 StoreLogRenameFirst StoreLog SyncSnapshotFirst TruncateOnlyAfterDurableSnapshot
-StoreLogNoChecksum StoreLog VerifyChecksum ChainValid'
+StoreLogNoChecksum StoreLog VerifyChecksum ChainValid
+StoreLogSyncEarly StoreLog SyncAfterLines TruncateOnlyAfterWholeSnapshot'
 tla=$repo_root/formal/tla
 # constants CFG [FLAG]: the CONSTANTS assignments of CFG, trimmed and sorted,
 # without FLAG's.
