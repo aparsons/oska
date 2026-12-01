@@ -148,8 +148,8 @@ if [ "$(printf '%s\n' "$log" | grep -cx pass-stamp/stamp.sh)" -eq 2 ] &&
 else
   bad "a passing run writes the pass stamp last" "log: $log"
 fi
-if [ "$(printf '%s\n' "$out" | grep -c '^\[stamp write')" -eq 1 ] &&
-  printf '%s\n' "$out" | grep -qx '\[stamp write full tree\]'; then
+if [ "$(grep -c '^\[stamp write' <<<"$out")" -eq 1 ] &&
+  grep -qx '\[stamp write full tree\]' <<<"$out"; then
   ok "a full run stamps the full tier and the tree it checked"
 else
   bad "a full run stamps the full tier and the tree it checked" "out: $out"
@@ -163,8 +163,8 @@ fi
 
 # Timing: each step prints its elapsed seconds, and a run ends with the
 # slowest steps, longest first. The cases check the shape, never the values.
-n_headers=$(printf '%s\n' "$out" | grep -c '^== ')
-n_timers=$(printf '%s\n' "$out" | grep -cE '^\([0-9]+s\)$')
+n_headers=$(grep -c '^== ' <<<"$out")
+n_timers=$(grep -cE '^\([0-9]+s\)$' <<<"$out")
 if [ "$n_headers" -gt 0 ] && [ "$n_headers" -eq "$n_timers" ]; then
   ok "each step prints its duration"
 else
@@ -189,15 +189,15 @@ fi
 for flag in "--group scripts" --fast; do
   # shellcheck disable=SC2086 # the flag is one or two words
   check $flag
-  if [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q '^Slowest steps:$' &&
-    ! printf '%s\n' "$out" | grep -q '^\[stamp write'; then
+  if [ "$status" -eq 0 ] && grep -q '^Slowest steps:$' <<<"$out" &&
+    ! grep -q '^\[stamp write' <<<"$out"; then
     ok "$flag prints the slowest steps and writes no stamp"
   else
     bad "$flag prints the slowest steps and writes no stamp" "exit $status: $out"
   fi
 done
 check --list
-if ! printf '%s\n' "$out" | grep -qE '^\([0-9]+s\)$|Slowest'; then
+if ! grep -qE '^\([0-9]+s\)$|Slowest' <<<"$out"; then
   ok "--list prints no timing"
 else
   bad "--list prints no timing" "got: $out"
@@ -293,7 +293,7 @@ if [ "$status" -eq 0 ] && ! ran_cargo; then
 else
   bad "a docs, workflow and script change skips the cargo steps" "exit $status, log: $log"
 fi
-skips=$(printf '%s\n' "$out" | grep -c 'no cargo input differs from origin/main' || true)
+skips=$(grep -c 'no cargo input differs from origin/main' <<<"$out" || true)
 if [ "$skips" -eq 5 ]; then
   ok "each skipped cargo step says why"
 else
@@ -307,8 +307,8 @@ else
 fi
 # The skip is decided from the tree the stamp names, so the stamp vouches
 # for it (#360).
-if printf '%s\n' "$out" | grep -qx '\[stamp write full tree\]' &&
-  ! printf '%s\n' "$out" | grep -q 'pass stamp: not written'; then
+if grep -qx '\[stamp write full tree\]' <<<"$out" &&
+  ! grep -q 'pass stamp: not written' <<<"$out"; then
   ok "a run that skipped the cargo steps because no cargo input changed writes the full stamp"
 else
   bad "a run that skipped the cargo steps because no cargo input changed writes the full stamp" "out: $out"
@@ -316,7 +316,7 @@ fi
 # The first step after the cargo steps takes the slot in `step`, before its
 # block runs, so this holds whether or not that step's tool (jq) is here.
 after_slot=$(printf '%s\n' "$out" | grep -x -A2 '\[build slot\]' | sed '/^$/d' | sed -n 2p)
-if [ "$(printf '%s\n' "$out" | grep -cx '\[build slot\]')" -eq 1 ] && [ "$after_slot" = "== eval batch driver tests" ]; then
+if [ "$(grep -cx '\[build slot\]' <<<"$out")" -eq 1 ] && [ "$after_slot" = "== eval batch driver tests" ]; then
   ok "skipped cargo steps wait for no build slot; the next step takes it"
 else
   bad "skipped cargo steps wait for no build slot; the next step takes it" "out: $out"
@@ -340,15 +340,15 @@ for change in 'echo two >docs/index.md' 'echo new >docs/new.md' \
     bad "$name: runs just the tests that read docs/" "exit $status, cargo: $cargo_log; out: $out"
   fi
 done
-if printf '%s\n' "$out" | grep -qx '  pkg-a reads_docs' &&
-  [ "$(printf '%s\n' "$out" | grep -cE '^(skipped|narrowed): only docs/ differs from origin/main')" -eq 5 ] &&
+if grep -qx '  pkg-a reads_docs' <<<"$out" &&
+  [ "$(grep -cE '^(skipped|narrowed): only docs/ differs from origin/main' <<<"$out")" -eq 5 ] &&
   printf '%s\n' "$out" | grep -x -A1 '== oskac type-checks for Windows' | grep -q '^skipped: only docs/ differs'; then
   ok "each cargo step of a docs-only run says why it skipped or narrowed, and which tests run"
 else
   bad "each cargo step of a docs-only run says why it skipped or narrowed, and which tests run" "out: $out"
 fi
 if [ "$(printf '%s\n' "$log" | grep -cx pass-stamp/stamp.sh)" -eq 1 ] &&
-  printf '%s\n' "$out" | grep -q 'pass stamp: not written'; then
+  grep -q 'pass stamp: not written' <<<"$out"; then
   ok "a docs-only run writes no pass stamp"
 else
   bad "a docs-only run writes no pass stamp" "log: $log; out: $out"
@@ -393,7 +393,7 @@ cargo_case "a docs/ change with an unclassified docs/ reader" \
   'echo "fn f() { std::fs::read_to_string(format!(\"{}/docs/x\", other::root())); }" >crates/a/tests/hidden.rs &&
    git add -A && git -c user.name=t -c user.email=t@e -c commit.gpgsign=false commit -qm hidden &&
    git update-ref refs/remotes/origin/main HEAD && echo two >docs/index.md'
-if printf '%s\n' "$out" | grep -q 'crates/a/tests/hidden.rs'; then
+if grep -q 'crates/a/tests/hidden.rs' <<<"$out"; then
   ok "an unclassified docs/ reader is named"
 else
   bad "an unclassified docs/ reader is named" "out: $out"
@@ -469,7 +469,7 @@ fast_case() {
 # no_stamp NAME: the run never called stamp.sh write, and said it is not the
 # full check, last.
 no_stamp() {
-  if printf '%s\n' "$out" | grep -q '^\[stamp write'; then
+  if grep -q '^\[stamp write' <<<"$out"; then
     bad "$1 writes no pass stamp" "out: $out"
   else
     ok "$1 writes no pass stamp"
@@ -601,8 +601,8 @@ else
 fi
 
 fast_case "no change" ':'
-if [ "$status" -eq 0 ] && [ -z "$headers" ] && printf '%s\n' "$out" | grep -q 'no steps ran' &&
-  ! printf '%s\n' "$out" | grep -q 'passed'; then
+if [ "$status" -eq 0 ] && [ -z "$headers" ] && grep -q 'no steps ran' <<<"$out" &&
+  ! grep -q 'passed' <<<"$out"; then
   ok "--fast with nothing changed runs no step, and says so"
 else
   bad "--fast with nothing changed runs no step, and says so" "exit $status, out: $out"
@@ -610,7 +610,7 @@ fi
 no_stamp "--fast with nothing changed"
 
 STUB_FAIL=kill-guard/test.sh fast_case "a failing script test" 'echo "# two" >>scripts/kill-guard/test.sh'
-if [ "$status" -eq 1 ] && ! printf '%s\n' "$out" | grep -q 'NOT the full check'; then
+if [ "$status" -eq 1 ] && ! grep -q 'NOT the full check' <<<"$out"; then
   ok "a failing --fast step exits 1"
 else
   bad "a failing --fast step exits 1" "exit $status, out: $out"
@@ -634,7 +634,7 @@ fi
 fast_case "no origin/main" 'echo two >CLAUDE.md && git update-ref -d refs/remotes/origin/main'
 headers=$(printf '%s\n' "$out" | sed -n 's/^== //p')
 if [ "$status" -eq 0 ] && [ "$headers" = "$list" ] && [ "$cargo_test" = "cargo test --all --no-fail-fast" ] &&
-  printf '%s\n' "$out" | grep -q 'cannot tell what changed'; then
+  grep -q 'cannot tell what changed' <<<"$out"; then
   ok "--fast that cannot tell what changed runs the full check, and says why"
 else
   bad "--fast that cannot tell what changed runs the full check, and says why" "exit $status, out: $out"
@@ -811,7 +811,7 @@ fi
 # A group run is not the full check: it writes no pass stamp.
 for group in formal lint scripts checks; do
   check --group "$group"
-  if [ "$status" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^\[stamp write' &&
+  if [ "$status" -eq 0 ] && ! grep -q '^\[stamp write' <<<"$out" &&
     printf '%s\n' "$out" | grep -q "Group $group passed. This was NOT the full check"; then
     ok "--group $group writes no pass stamp"
   else
@@ -836,7 +836,7 @@ set +e
 out=$(cd "$tree" && env -u CI -u GITHUB_ACTIONS GITHUB_ACTIONS=true PATH="$tree/bin:$PATH" STUB_LOG="$work/log" scripts/check.sh --group formal 2>&1)
 status=$?
 set -e
-if [ "$status" -ne 0 ] && printf '%s\n' "$out" | grep -q 'CI must run the formal step'; then
+if [ "$status" -ne 0 ] && grep -q 'CI must run the formal step' <<<"$out"; then
   ok "--group formal fails, never skips, a missing Lean or TLC in CI"
 else
   bad "--group formal fails, never skips, a missing Lean or TLC in CI" "exit $status: $out"
