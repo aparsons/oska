@@ -50,6 +50,25 @@ impl<'p> Lowering<'p> {
     /// function value's drop by `free`, counts. Without the limit nothing
     /// changes.
     pub(super) fn counted(&self, instance: Instance) -> Instance {
+        if self.kind == Entry::CoveredTests && !self.uncounted {
+            // Every end of a covered test process hands over its counts
+            // (`std.rt`'s `exit_covered`); other executables keep `exit`,
+            // so their bytes are what they were.
+            if let Instance::Function {
+                source: Source::Runtime,
+                name,
+                type_args,
+            } = &instance
+            {
+                if name == "exit" {
+                    return Instance::Function {
+                        source: Source::Runtime,
+                        name: "exit_covered".to_string(),
+                        type_args: type_args.clone(),
+                    };
+                }
+            }
+        }
         if self.limits.max_memory.is_none() || self.uncounted {
             return instance;
         }
@@ -114,6 +133,10 @@ impl<'p> Lowering<'p> {
                 }
             }
             Entry::Tests => body.call_test()?,
+            Entry::CoveredTests => {
+                body.start_coverage()?;
+                body.call_test()?;
+            }
         }
         let zero = body.constant(0);
         body.call_runtime("exit", vec![zero], NOWHERE)?;

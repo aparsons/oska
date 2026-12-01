@@ -37,7 +37,7 @@ pub(crate) fn test_file(
     };
     let places = Places::File { path, src: &src };
     if flags.coverage {
-        return covered_file(path, &src, flags, options, &places);
+        return covered_file(path, &src, flags, options, &places, &cached);
     }
     if let Some(target) = native::native_target(flags) {
         let checked = oska_check::check_module(&src);
@@ -81,6 +81,7 @@ fn covered_file(
     flags: Flags,
     options: oska_run::TestOptions,
     places: &Places,
+    cached: &cache::Cached,
 ) -> ExitCode {
     let package = oska_check::Package::single_file(path, src);
     let checked = oska_check::check_package(&package, oska_check::CheckOptions::default());
@@ -91,7 +92,7 @@ fn covered_file(
     {
         Some(program) => {
             let locator = oska_check::Locator::new(&package);
-            covered(program, &locator, path, flags, options, places)
+            covered(program, &locator, path, flags, options, places, cached)
         }
         None => {
             let refused = oska_run::TestReport {
@@ -105,8 +106,9 @@ fn covered_file(
     }
 }
 
-/// Run the tests of the checked `program` on the interpreter, counting
-/// lines, settle snapshots under `target` and print the report, ending
+/// Run the tests of the checked `program`, counting lines, on the native
+/// backend when the host has one that counts (`coverage::counts_lines`)
+/// and `--interpret` is not given, else on the interpreter; settle snapshots under `target` and print the report, ending
 /// with the coverage summary of `locator`'s table.
 pub(crate) fn covered(
     program: &oska_check::program::Program,
@@ -115,14 +117,41 @@ pub(crate) fn covered(
     flags: Flags,
     options: oska_run::TestOptions,
     places: &Places,
+    cached: &cache::Cached,
 ) -> ExitCode {
-    let mut host = oska_run::RealHost::new().with_dns_test_hooks(DNS_TEST_HOOKS);
-    let (mut report, hits) = oska_run::test_program_covered(program, &mut host, options);
+    let native =
+        native::native_target(flags).filter(|target| crate::coverage::counts_lines(*target));
+    let (mut report, hits) = match native {
+        Some(target) => {
+            match native_test::test_program_covered(program, target, options, flags.json, cached) {
+                (native_test::Tested::Report(report), hits) => (report, hits),
+                (native_test::Tested::Ended(code), _) => return code,
+                (native_test::Tested::Refused(refusal), _) => {
+                    match native::gate(refusal, oska_run::test_refusal(program), places) {
+                        Some(refusal) => {
+                            return refuse_unsupported(Gated::Test, refusal, flags.json)
+                        }
+                        None => interpreted(program, options),
+                    }
+                }
+            }
+        }
+        None => interpreted(program, options),
+    };
     settle_snapshots(&mut report, target, places, flags);
     let coverage = crate::coverage::report(locator, program, &hits);
     let written = crate::coverage::write_lcov(flags, locator, program, &hits);
     let code = finish_test_with(report, flags.json, places, coverage);
     written.unwrap_or(code)
+}
+
+/// Run the tests of `program` on the interpreter, counting lines.
+fn interpreted(
+    program: &oska_check::program::Program,
+    options: oska_run::TestOptions,
+) -> (oska_run::TestReport, oska_run::Hits) {
+    let mut host = oska_run::RealHost::new().with_dns_test_hooks(DNS_TEST_HOOKS);
+    oska_run::test_program_covered(program, &mut host, options)
 }
 
 /// Compare the snapshots the tests of `report` recorded with their files,

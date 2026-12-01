@@ -12119,3 +12119,50 @@ fn parse_float_text(text: String, lenient: Bool) -> Option<Float> {
     }
     Some(Float.from_bits(sign | bits.to_u64()))
 }
+
+// ---- Coverage in a test executable -----------------------------------------
+//
+// Under `oskac test --coverage` a test executable counts how often each
+// coverable unit ran, in the words of the runtime's writable data from 61
+// on, as many as word 56 says; words 57 to 60 hold the run's nonce. The
+// lowering starts it with `coverage_begin` and calls `exit_covered` for
+// every `exit`, and only then, so no other executable holds this code. It
+// sits at the end of the file so that no span of the runtime moves.
+
+// The nonce `oskac` gave this process in `OSKA_COVERAGE_NONCE` (32 bytes):
+// kept in words 57 to 60 and blanked where the environment holds it, so
+// that the test cannot read it back and forge the hand-over. Nothing is
+// allocated.
+pub fn coverage_begin() {
+    let at = env_lookup("OSKA_COVERAGE_NONCE")
+    if at != 0 {
+        let room = global(57)
+        var i = 0
+        while i < 32 && rt_mem_load8(rt_mem_add(at, i)) != 0 {
+            rt_mem_store8(rt_mem_add(room, i), rt_mem_load8(rt_mem_add(at, i)))
+            rt_mem_store8(rt_mem_add(at, i), 48)
+            i = i + 1
+        }
+    }
+}
+
+// `exit` for a covered test executable: first what stdout still holds, as
+// `exit` writes it (a write that fails is reported, and a pass ends with 1,
+// just as there), then its last word on stdout, the mark, the 32 bytes of
+// the nonce and the counters as they are in memory, 8 bytes each, least
+// significant first, and `exit`. The trailer's writes allocate nothing,
+// and one that fails is dropped, so the exit code is the program's.
+pub fn exit_covered(status: Int) {
+    var code = status
+    let flushed = flush_stdout()
+    if flushed < 0 {
+        let _ = print_error_line(os_error(-flushed))
+        if status == 0 {
+            code = 1
+        }
+    }
+    let _ = write_text(1, "oska-coverage-counts ")
+    let _ = write_all(1, global(57), 32)
+    let _ = write_all(1, global(61), rt_mem_shl(rt_mem_load64(global(56)), 3))
+    exit(code)
+}

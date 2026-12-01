@@ -20,12 +20,20 @@ use std::fmt::Write;
 use std::process::ExitCode;
 
 /// The refusal of `--coverage`, a usage error (exit code 2), where the
-/// run cannot give it: the native backend does not count lines yet (#785
-/// to #788), so a host that runs tests natively needs `--interpret`.
+/// run cannot give it: the native backend counts lines on x86_64 Linux
+/// only so far (#785; the other platforms are #786 to #788), so another
+/// host that runs tests natively needs `--interpret`.
 pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
-    native::native_target(flags)?;
+    if !native::native_target(flags).is_some_and(|target| !counts_lines(target)) {
+        return None;
+    }
     eprintln!("error: --coverage counts lines on the interpreter only for now; add --interpret");
     Some(ExitCode::from(2))
+}
+
+/// Whether the native backend counts lines for `target`.
+pub(crate) fn counts_lines(target: oska_native::Target) -> bool {
+    target == oska_native::Target::LinuxX86_64
 }
 
 /// Write the LCOV tracefile of what `hits` ran in `program` to the path of

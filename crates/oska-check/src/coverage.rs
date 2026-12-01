@@ -72,7 +72,7 @@ pub(crate) struct Coverable {
 
 /// The byte offsets where a coverable unit of `function` starts, in the
 /// text the program's spans are offsets into.
-pub(crate) fn starts(function: &Function) -> Vec<usize> {
+pub fn starts(function: &Function) -> Vec<usize> {
     let mut found = Vec::new();
     let mut add = |span: Span| found.push(span.start);
     let _ = walk(&function.body, &mut |visit| {
