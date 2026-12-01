@@ -4,6 +4,7 @@ Every release's notes, newest first. A change users can see adds its line under 
 
 ## Unreleased
 
+- **`std.block`: an LZ4-style block codec.** `use std.block`, then `block.compress(data)` and `block.decompress(block, bound)`. A block that would decompress past `bound`, ends in the middle of a sequence, or points outside its output gives a typed `block.Error`, never a read out of bounds. Nothing to do for existing programs.
 - **`oskac profile`: where a program's steps and values go.** `oskac profile` runs the tests of a file or package (a fixed clock, a seeded random source, fake hosts) and reports, for each function and call site, the steps it takes (exclusive and inclusive) and the values it makes by kind, as a table or with `--format=json`. The numbers are counts, so a profile is the same on every run and platform. `--filter <substring>` profiles some tests, `--main` profiles `main` with its real capabilities under the same `--grant` and run limits as `oskac run`, and `oskac profile --compare <before> <after>` lists the biggest changes between two saved profiles. A profile never fails a build. New guide: [profiling](docs/guide/profiling.md). Nothing to change in a program.
 
 v0.7.0 ships two Linux builds of `oskac`, so it runs on any Linux, and publishes a container image ([ADR 0022](docs/adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md)). These are the changes you can see:
