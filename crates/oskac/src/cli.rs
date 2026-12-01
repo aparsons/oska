@@ -178,6 +178,8 @@ pub(crate) struct Flags {
     /// `--coverage`: `oskac test` counts the lines the tests run and ends
     /// its report with a per-function summary (`coverage.rs`).
     pub(crate) coverage: bool,
+    /// `--coverage-lcov=<path>`: also write an LCOV tracefile there.
+    pub(crate) coverage_lcov: Option<&'static str>,
     /// `--dry-run`: `oskac fix` prints the diff it would write, and
     /// writes nothing.
     pub(crate) dry_run: bool,
@@ -329,9 +331,12 @@ impl CommandLine {
                 "--interpret" => line.flags.interpret = true,
                 "--coverage" => line.flags.coverage = true,
                 lcov if lcov.starts_with("--coverage-lcov=") => {
-                    // The path goes to `coverage.rs`: `Flags` is `Copy`.
                     line.flags.coverage = true;
-                    crate::coverage::set_lcov_path(lcov["--coverage-lcov=".len()..].to_string());
+                    if let Some(path) = lcov.strip_prefix("--coverage-lcov=") {
+                        // `Flags` is `Copy`: the path lives as long as the
+                        // process, and the last flag wins.
+                        line.flags.coverage_lcov = Some(Box::leak(path.into()));
+                    }
                 }
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
@@ -435,6 +440,7 @@ mod tests {
                 integration: true,
                 interpret: false,
                 coverage: false,
+                coverage_lcov: None,
                 dry_run: false,
                 placeholders: false,
                 no_cache: true,

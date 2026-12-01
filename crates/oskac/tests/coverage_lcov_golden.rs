@@ -5,7 +5,7 @@
 //! is `tests/golden/coverage_lcov/<case>.info`. To regenerate it, run
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test coverage_lcov_golden` and
 //! review the diff. A name with a newline cannot inject a record: the unit
-//! test `a_name_with_a_newline_cannot_inject_a_record` in `coverage.rs`.
+//! test `a_name_with_a_line_break_cannot_inject_a_record` in `coverage.rs`.
 
 mod common;
 
@@ -30,12 +30,16 @@ fn tracefile(target: &str, name: &str) -> Result<String, String> {
     let out = dir.path().join("out.info");
     let mut flag = std::ffi::OsString::from("--coverage-lcov=");
     flag.push(&out);
-    output_of(
+    let output = output_of(
         Command::new(env!("CARGO_BIN_EXE_oskac"))
             .args(["test", target, "--interpret"])
             .arg(flag)
             .current_dir(repo_root()),
     );
+    // The fixture has a test that fails (exit 1); only a usage error is wrong.
+    if output.status.code() == Some(2) || output.status.code().is_none() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
     std::fs::read_to_string(&out).map_err(|e| e.to_string())
 }
 
@@ -69,9 +73,10 @@ fn an_unwritable_path_is_a_usage_error() -> Outcome {
             .arg(flag)
             .current_dir(repo_root()),
     );
-    if output.status.code() == Some(2) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() == Some(2) && stderr.contains("error: cannot write ") {
         Ok(())
     } else {
-        Err(format!("exit {:?}", output.status.code()))
+        Err(format!("exit {:?}: {stderr}", output.status.code()))
     }
 }
