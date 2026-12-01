@@ -49,7 +49,7 @@ USAGE:
                                            substring; with --update, write
                                            new and changed snapshots;
                                            with --coverage (natively on
-                                           x86_64 Linux, else with
+                                           x86_64 Linux and macOS, else with
                                            --interpret), end the text
                                            report with each function's share
                                            of lines run and the lines that

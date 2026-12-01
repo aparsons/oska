@@ -21,8 +21,8 @@ use std::process::ExitCode;
 
 /// The refusal of `--coverage`, a usage error (exit code 2), where the
 /// run cannot give it: the native backend counts lines on x86_64 Linux
-/// only so far (#785; the other platforms are #786 to #788), so another
-/// host that runs tests natively needs `--interpret`.
+/// and on macOS so far (#785, #787; the others are #786 and #788), so
+/// another host that runs tests natively needs `--interpret`.
 pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
     if !native::native_target(flags).is_some_and(|target| !counts_lines(target)) {
         return None;
@@ -33,7 +33,11 @@ pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
 
 /// Whether the native backend counts lines for `target`.
 pub(crate) fn counts_lines(target: oska_native::Target) -> bool {
-    target == oska_native::Target::LinuxX86_64
+    use oska_native::Target;
+    matches!(
+        target,
+        Target::LinuxX86_64 | Target::MacosAarch64 | Target::MacosX86_64
+    )
 }
 
 /// Write the LCOV tracefile of what `hits` ran in `program` to the path of
@@ -299,5 +303,21 @@ mod tests {
             Err(error) if error.contains("no coverage") && !path.exists() => Ok(()),
             other => Err(format!("{other:?}")),
         }
+    }
+
+    /// Which targets count lines natively: x86_64 Linux (#785) and both
+    /// macOS ones (#787); the rest need `--interpret` until their tickets.
+    #[test]
+    fn macos_counts_lines_natively_and_the_unfinished_targets_do_not() {
+        use oska_native::Target;
+        for target in [
+            Target::LinuxX86_64,
+            Target::MacosAarch64,
+            Target::MacosX86_64,
+        ] {
+            assert!(counts_lines(target), "{target:?}");
+        }
+        assert!(!counts_lines(Target::LinuxAarch64));
+        assert!(!counts_lines(Target::WindowsX86_64));
     }
 }

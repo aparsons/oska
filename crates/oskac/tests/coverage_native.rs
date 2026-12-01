@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `oskac test --coverage` on the native backend (spec #780, ticket #785,
-//! x86_64 Linux): the report ends with the summary the interpreter gives
+//! `oskac test --coverage` on the native backend (spec #780, tickets #785 and
+//! #787, x86_64 Linux and macOS): the report ends with the summary the interpreter gives
 //! for the same tests, a panic keeps the counts, and the build cache
 //! never gives a build without the flag for one with it.
 //!
@@ -8,7 +8,7 @@
 //! `native_test.rs`, where the two backends' `Hits` are in hand; here the
 //! report is what the user sees.
 
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 
 mod common;
 
