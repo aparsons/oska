@@ -59,10 +59,7 @@ pub fn unknown_written(
 /// `module`, which a plain `use` imports only as a module. The fix
 /// qualifies it, as `sql.Db`. A name the module does not export is
 /// private to it (`E0360`), with no fix.
-pub fn qualify(module: &StdModule, span: Span, name: &str, imported: bool) -> Diagnostic {
-    if !imported {
-        return not_imported(module, span, name);
-    }
+pub fn qualify(module: &StdModule, span: Span, name: &str) -> Diagnostic {
     let (path, prefix) = (module.path, module.name());
     if !module.exports_name(name) {
         return Diagnostic::new(
@@ -94,25 +91,24 @@ pub fn qualify(module: &StdModule, span: Span, name: &str, imported: bool) -> Di
     .applicable(Applicability::Maybe)
 }
 
-/// `name`, written at `span`, is declared by `module`, which the module
-/// does not import at all (`Budget` without `use std.budget`). The fix
-/// imports it. The export may be a capability, so the fix is never
-/// `machine`.
-pub fn not_imported(module: &StdModule, span: Span, name: &str) -> Diagnostic {
-    let path = module.path;
-    Diagnostic::new(
-        codes::UNKNOWN_NAME,
-        format!("unknown name `{name}`: it is in `{path}`; add `use {path}.{{{name}}}`"),
+/// The refusal of `name`, which no module in scope declares but exactly
+/// one `std.*` module exports: the program has not written the `use` that
+/// brings it in (ADR 0052 moved `Approver` and `TestContext` out of the
+/// prelude). The message names the module. `None` when no one module
+/// exports `name`.
+pub fn needs_import(code: &'static str, noun: &str, name: &str, span: Span) -> Option<Diagnostic> {
+    let mut owners = crate::prelude::STD_MODULES
+        .iter()
+        .filter(|m| !m.written_in_oska && m.exports_name(name));
+    let module = owners.next().filter(|_| owners.next().is_none())?;
+    Some(Diagnostic::new(
+        code,
+        format!(
+            "unknown {noun} `{name}`: it is in `{path}`; add `use {path}.{{{name}}}`",
+            path = module.path
+        ),
         span,
-    )
-    .with_fix(
-        format!("add `use {path}.{{{name}}}`"),
-        vec![Edit {
-            span: Span { start: 0, end: 0 },
-            replacement: format!("use {path}.{{{name}}}\n"),
-        }],
-    )
-    .applicable(Applicability::Maybe)
+    ))
 }
 
 /// `module.name`, where `module` does not export `name`, at `span`. The
@@ -194,10 +190,10 @@ mod tests {
     fn a_private_name_has_its_own_code_and_no_fix() {
         let sql = prelude::std_module("std.sql").expect("std.sql exists");
         let span = Span { start: 0, end: 4 };
-        let private = super::qualify(sql, span, "Conn", true);
+        let private = super::qualify(sql, span, "Conn");
         assert_eq!(private.code, codes::PRIVATE_TO_MODULE);
         assert!(private.fix.is_none());
-        let export = super::qualify(sql, span, "Db", true);
+        let export = super::qualify(sql, span, "Db");
         assert_eq!(export.code, codes::QUALIFIED_ONLY);
         assert!(export.fix.is_some());
     }

@@ -654,7 +654,7 @@ impl Linker {
         for name in names.iter().filter(|_| !plain) {
             self.not_a_prelude_name(ast, name);
         }
-        self.prelude_std_names(index, ast, &mut scope);
+        self.prelude_std_names(index, &mut scope);
         for (name, declared) in &self.declared[index] {
             scope.names.insert(name.clone(), declared.key.clone());
         }
@@ -672,9 +672,9 @@ impl Linker {
     /// The names of the `std` modules written in Oska that the prelude
     /// brings into every module (`prelude::PRELUDE_STD`, `Map` and
     /// `Entry`), when the program has the module: they are in `scope`
-    /// with no `use`. A module that declares one of them is reported, as
-    /// for any prelude name, in a single file too.
-    fn prelude_std_names(&mut self, index: usize, ast: &Module, scope: &mut Scope) {
+    /// with no `use`. A module that declares one of them wins: its own
+    /// items are put in `scope` after these (ADR 0052).
+    fn prelude_std_names(&mut self, index: usize, scope: &mut Scope) {
         for (target, path) in self.paths.clone().iter().enumerate() {
             if target == index {
                 continue;
@@ -686,18 +686,6 @@ impl Linker {
                 scope
                     .names
                     .insert((*name).to_string(), declared.key.clone());
-                if let Some(ident) = ast
-                    .items
-                    .iter()
-                    .filter_map(item_name)
-                    .find(|i| i.name == *name)
-                {
-                    self.diagnostics.push(Diagnostic::new(
-                        codes::DUPLICATE_NAME,
-                        format!("`{name}` is already declared in the prelude"),
-                        ident.span,
-                    ));
-                }
             }
         }
     }
@@ -1330,7 +1318,7 @@ impl Rewriter<'_> {
             return None;
         }
         if let Some(std) = self.oska_std_declaring(name) {
-            self.report(suggest::qualify(std, span, name, true), span);
+            self.report(suggest::qualify(std, span, name), span);
             return None;
         }
         let leaked_std = self.package_std.names.contains(name);
@@ -1342,7 +1330,7 @@ impl Rewriter<'_> {
                 .find(|m| m.declared().contains(&name))
                 .copied();
             if let Some(module) = qualify {
-                self.report(suggest::qualify(module, span, name, true), span);
+                self.report(suggest::qualify(module, span, name), span);
                 return None;
             }
         }

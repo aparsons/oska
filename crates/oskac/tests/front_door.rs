@@ -171,7 +171,8 @@ const PROBES: &[(&str, Probe)] = &[
     (
         "`Approval` and `Approver`",
         Probe::Tests(
-            "fn send(approval: Approval) -> Bool {\n    \
+            "use std.approval.{Approval}\n\
+             fn send(approval: Approval) -> Bool {\n    \
              approval.consume(\"send\", [\"to: a\"]).is_ok()\n}\n\n\
              test \"one yes, one use\" {\n    \
              t.answer_approval(true)\n    \

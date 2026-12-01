@@ -53,6 +53,8 @@ pub const MODULES: &[&str] = &[
     "std.aes128gcm",
     "std.tls",
     "std.http",
+    "std.approval",
+    "std.test",
     "std.map",
     "std.set",
     "std.deque",

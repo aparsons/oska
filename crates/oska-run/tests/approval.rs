@@ -15,7 +15,7 @@ use oska_run::{FakeHost, TestStatus};
 /// A program whose `main` makes a terminal approver and runs `body`.
 fn program(body: &str) -> String {
     format!(
-        "fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {{\n    \
+        "use std.approval.{{Approver}}\nfn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {{\n    \
          let approver = Approver.terminal(stdin, stderr)\n{body}\n    Ok(())\n}}\n{SHOWN}"
     )
 }
@@ -118,6 +118,7 @@ fn an_approval_records_what_it_approved_and_checks_a_match() {
 
 /// Helpers that consume an approval as a tool would, and print the result.
 const TOOL: &str = "
+use std.approval.{Approval, Approver}
 fn delete(approval: Approval, path: Untrusted<String>) -> String {
     match approval.consume(\"delete a file\", [path]) {
         Ok(_) => \"deleted\"
@@ -245,8 +246,9 @@ test \"each test starts with an empty script\" {{
 fn a_test_context_built_by_hand_in_a_program_has_no_script() {
     let outcome = run_on(
         FakeHost::new().with_stdin("n\n"),
-        "use std.budget.{Budget}
-
+        "use std.approval.{Approver}
+use std.budget.{Budget}
+use std.test.{TestContext}
 fn main(io: Stdout, stdin: Stdin, stderr: Stderr, fs: Fs, clock: Clock, random: Random, budget: Budget, net: Net) -> Result<(), IoError> {
     let t = TestContext(fs: fs, clock: clock, random: random, stdout: io, budget: budget, approver: Approver.terminal(stdin, stderr), net: net)
     t.answer_approval(true)
