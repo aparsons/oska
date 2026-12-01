@@ -4,6 +4,10 @@
 //! refuse anything above it with `E0323`, before the program starts, so
 //! the interpreter and the native backend agree. Interpolating classified
 //! text into a printed string is refused too.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

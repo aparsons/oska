@@ -8,7 +8,10 @@
 //! refused by `oskac build` and `oskac run --interpret` with the same
 //! code, and `oskac build` writes no executable: there is no fallback.
 //! The refused fixtures are also listed in `scripts/cross-build/refused.txt`.
-
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 #![cfg(any(
     all(
         any(target_os = "linux", target_os = "macos"),

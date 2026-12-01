@@ -5,6 +5,10 @@
 //! native backend agree. `restrict_classification` lowers the ceiling; no
 //! call raises it (`E0329`), and a capability flows only into a slot of
 //! the same or a lower ceiling.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

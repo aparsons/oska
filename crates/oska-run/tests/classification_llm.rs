@@ -9,6 +9,10 @@
 //! `std.llm` has no runtime yet, as `std.sql` and `std.proc` have none: a
 //! program that passes the checker is refused at run time with `E0371`, so
 //! "accepted" below means "no checker error".
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
