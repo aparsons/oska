@@ -1013,7 +1013,11 @@ pub(crate) fn uninstall(json: bool) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_escape_outside_ascii, Kind, KINDS};
+    use super::{
+        clean, has_escape_outside_ascii, identity, linux_build, platform, read_receipt, Kind, KINDS,
+    };
+    use crate::json::Json;
+    use std::path::{Path, PathBuf};
 
     /// The kinds the receipt doc's "Entry kinds" table defines.
     fn documented_kinds() -> Vec<String> {
@@ -1029,6 +1033,66 @@ mod tests {
             .filter_map(|rest| rest.split('`').next())
             .map(str::to_string)
             .collect()
+    }
+
+    fn receipt_with(version: &str, binary: &str) -> Json {
+        Json::parse(&format!(
+            "{{\"schema\": 1, \"version\": \"{version}\", \"files\": [{{\"path\": {}, \"kind\": \"binary\", \"sha256\": \"x\"}}]}}",
+            crate::json::quote(binary)
+        ))
+        .expect("a receipt")
+    }
+
+    #[test]
+    fn a_receipt_names_this_install_only_for_its_version_and_binary() {
+        let exe = Path::new("/opt/oska/bin/oskac");
+        let receipt = receipt_with("1.2.3", "/opt/oska/bin/oskac");
+        assert_eq!(identity(&receipt, Some(exe), "1.2.3"), Ok(()));
+        let why = identity(&receipt, Some(exe), "1.2.4").expect_err("another version");
+        assert!(why.contains("records version 1.2.3"), "{why}");
+        let other = receipt_with("1.2.3", "/elsewhere/oskac");
+        let why = identity(&other, Some(exe), "1.2.3").expect_err("another binary");
+        assert!(why.contains("does not list"), "{why}");
+        let why = identity(&receipt, None, "1.2.3").expect_err("no own path");
+        assert!(why.contains("cannot be found"), "{why}");
+        let future =
+            Json::parse("{\"schema\": 2, \"version\": \"1.2.3\", \"files\": []}").expect("json");
+        let why = identity(&future, Some(exe), "1.2.3").expect_err("an unknown schema");
+        assert!(why.contains("schema"), "{why}");
+        let none = Json::parse("{}").expect("json");
+        let why = identity(&none, Some(exe), "1.2.3").expect_err("no version");
+        assert!(why.contains("version none"), "{why}");
+    }
+
+    #[test]
+    fn a_receipt_that_is_missing_or_not_json_is_an_error_not_an_empty_receipt() {
+        let dir = std::env::temp_dir().join(format!("oskac-self-cmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        assert!(read_receipt(&dir.join("absent.json")).is_err());
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "{not json").expect("a file");
+        assert!(read_receipt(&bad).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_platform_and_linux_build_name_the_release_asset_suffix() {
+        assert!(platform().ends_with(std::env::consts::ARCH));
+        assert_eq!(
+            linux_build().is_some(),
+            cfg!(all(
+                target_os = "linux",
+                any(target_env = "gnu", target_env = "musl")
+            ))
+        );
+    }
+
+    #[test]
+    fn a_relative_path_is_made_absolute_and_a_trailing_separator_dropped() {
+        let cleaned = clean(PathBuf::from("some/dir/"));
+        assert!(cleaned.is_absolute());
+        assert!(cleaned.ends_with("some/dir"));
+        assert_eq!(clean(PathBuf::from("/a/b/")), PathBuf::from("/a/b"));
     }
 
     #[test]

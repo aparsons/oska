@@ -370,7 +370,48 @@ impl Done {
 
 #[cfg(test)]
 mod tests {
-    use super::with_serial;
+    use super::{assets, next_step, raise_serial, remembered, with_serial, Receipt};
+    use crate::json::Json;
+    use std::path::PathBuf;
+
+    /// A receipt file in a scratch directory, read back as `receipt()` would.
+    fn receipt_at(name: &str, text: &str) -> (Receipt, Scratch) {
+        let dir =
+            std::env::temp_dir().join(format!("oskac-self-check-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let guard = Scratch(dir.clone());
+        let path = dir.join("receipt.json");
+        std::fs::write(&path, text).expect("the receipt");
+        let receipt = Receipt {
+            path,
+            text: text.to_string(),
+            json: Json::parse(text).expect("a receipt"),
+            managed: false,
+        };
+        (receipt, guard)
+    }
+
+    /// A scratch directory, removed when dropped, even on a panic.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn on_disk(receipt: &Receipt) -> String {
+        std::fs::read_to_string(&receipt.path).expect("the receipt")
+    }
+
+    fn leftovers(receipt: &Receipt) -> Vec<PathBuf> {
+        let dir = receipt.path.parent().expect("a directory");
+        std::fs::read_dir(dir)
+            .expect("the directory")
+            .map(|e| e.expect("an entry").path())
+            .filter(|p| p != &receipt.path)
+            .collect()
+    }
 
     #[test]
     fn the_serial_is_changed_in_place_and_nothing_else() {
@@ -392,6 +433,141 @@ mod tests {
             with_serial("{\"version\": \"1\"}", 4).as_deref(),
             Some("{\n  \"index_serial\": 4,\"version\": \"1\"}")
         );
+    }
+
+    #[test]
+    fn a_serial_key_with_odd_spacing_is_still_changed_in_place() {
+        assert_eq!(
+            with_serial("{\"index_serial\" :   3 ,\"a\":1}", 8).as_deref(),
+            Some("{\"index_serial\" :   8 ,\"a\":1}")
+        );
+    }
+
+    #[test]
+    fn text_that_is_not_an_object_or_has_a_stray_key_is_not_rewritten() {
+        assert_eq!(with_serial("[]", 4), None);
+        assert_eq!(with_serial("{\"index_serial\" x: 3}", 4), None);
+        assert_eq!(with_serial("{\"index_serial\"", 4), None);
+    }
+
+    #[test]
+    fn the_remembered_serial_is_zero_unless_the_receipt_holds_a_number() {
+        assert_eq!(
+            {
+                let (r, _dir) = receipt_at("rem-none", "{\"a\": 1}");
+                remembered(&r)
+            },
+            0
+        );
+        assert_eq!(
+            {
+                let (r, _dir) = receipt_at("rem-str", "{\"index_serial\": \"7\"}");
+                remembered(&r)
+            },
+            0
+        );
+        assert_eq!(
+            {
+                let (r, _dir) = receipt_at("rem-num", "{\"index_serial\": 7}");
+                remembered(&r)
+            },
+            7
+        );
+    }
+
+    #[test]
+    fn a_higher_serial_is_written_atomically_and_nothing_else_changes() {
+        let (r, _dir) = receipt_at(
+            "raise",
+            "{\n  \"version\": \"1\",\n  \"index_serial\": 3\n}\n",
+        );
+        raise_serial(&r, 10).expect("raised");
+        assert_eq!(
+            on_disk(&r),
+            "{\n  \"version\": \"1\",\n  \"index_serial\": 10\n}\n"
+        );
+        assert!(leftovers(&r).is_empty(), "{:?}", leftovers(&r));
+    }
+
+    #[test]
+    fn a_serial_is_never_lowered_and_an_equal_one_writes_nothing() {
+        let text = "{\"index_serial\": 5}";
+        let (r, _dir) = receipt_at("lower", text);
+        raise_serial(&r, 2).expect("no change is not an error");
+        raise_serial(&r, 5).expect("no change is not an error");
+        assert_eq!(on_disk(&r), text);
+        assert!(leftovers(&r).is_empty());
+    }
+
+    #[test]
+    fn a_receipt_with_no_serial_gains_one_and_still_reads_as_the_same_receipt() {
+        let (r, _dir) = receipt_at("gain", "{\"version\": \"1\"}");
+        raise_serial(&r, 2).expect("raised");
+        let after = Json::parse(&on_disk(&r)).expect("still JSON");
+        assert_eq!(after.get("index_serial"), Some(&Json::Num("2".to_string())));
+        assert_eq!(after.get("version").and_then(Json::as_str), Some("1"));
+    }
+
+    #[test]
+    fn a_receipt_whose_rewrite_would_change_more_than_the_serial_is_left_alone() {
+        // The first `"index_serial"` in the text is a nested one, not the
+        // top-level field the receipt remembers: rewriting it would change
+        // another part of the receipt, so nothing is written.
+        let text = "{\"note\": {\"index_serial\": 1}, \"index_serial\": 2}";
+        let (r, _dir) = receipt_at("nested", text);
+        let why = raise_serial(&r, 9).expect_err("refused");
+        assert!(why.contains("more than its serial"), "{why}");
+        assert_eq!(on_disk(&r), text);
+        assert!(leftovers(&r).is_empty());
+    }
+
+    #[test]
+    fn a_receipt_whose_serial_is_not_a_number_is_left_alone() {
+        let text = "{\"index_serial\": \"x\"}";
+        let (r, _dir) = receipt_at("string-serial", text);
+        assert!(raise_serial(&r, 9).is_err());
+        assert_eq!(on_disk(&r), text);
+        assert!(leftovers(&r).is_empty());
+    }
+
+    #[test]
+    fn an_unwritable_receipt_directory_is_reported_not_ignored() {
+        let (mut r, _dir) = receipt_at("gone", "{\"index_serial\": 1}");
+        r.path = r
+            .path
+            .parent()
+            .expect("dir")
+            .join("missing")
+            .join("receipt.json");
+        assert!(raise_serial(&r, 4).is_err());
+    }
+
+    #[test]
+    fn the_next_step_names_oskac_self_update_only_for_a_managed_install() {
+        assert_eq!(next_step(true), "oskac self update");
+        let other = next_step(false);
+        assert_ne!(other, "oskac self update");
+        assert!(other.contains("oskalang.dev/install"), "{other}");
+        assert_eq!(other.contains("install.ps1"), cfg!(windows));
+    }
+
+    #[test]
+    fn the_release_assets_are_this_platforms_files_best_first() {
+        let names = assets();
+        assert!(!names.is_empty());
+        let platform = crate::self_cmd::platform();
+        assert!(
+            names
+                .iter()
+                .all(|n| n.starts_with(&format!("oskac-{platform}"))),
+            "{names:?}"
+        );
+        if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            assert_eq!(
+                names,
+                vec![format!("oskac-{platform}-gnu"), format!("oskac-{platform}")]
+            );
+        }
     }
 
     /// "The network is used only when the user asks" is enforced, not just
