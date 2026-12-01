@@ -448,7 +448,8 @@ impl Lowering<'_> {
             self.uncounted = matches!(
                 &instance,
                 Instance::Function { source: Source::Runtime, name, .. }
-                    if COUNTED_MEMORY.iter().any(|(_, counted)| counted == name)
+                    if name == "exit_covered"
+                        || COUNTED_MEMORY.iter().any(|(_, counted)| counted == name)
             );
             self.functions[id] = self.function(&instance, origin)?;
             if matches!(
