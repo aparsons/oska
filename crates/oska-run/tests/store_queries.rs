@@ -183,6 +183,216 @@ fn a_query_filters_by_the_records_fields() {
     );
 }
 
+/// The keys that `query` scans, then `--`, then the keys of the oracle:
+/// the same scan with a `List` filter over every row.
+fn differential(query: &str, pred: &str) -> String {
+    format!(
+        r#"    match store.read(read, key, codec) {{
+        Ok(rd) => {{
+            let q: store.Query<Item> = {query}
+            match rd.scan(store.Query.all(), 10) {{
+                Ok(all) => {{
+                    match rd.scan(q, 10) {{
+                        Ok(got) => {{
+                            for row in got {{
+                                io.println("{{row.key}}")?
+                            }}
+                            io.println("--")?
+                            let want = all.filter(|row: store.Row<Item>| {pred})
+                            for row in want {{
+                                io.println("{{row.key}}")?
+                            }}
+                        }}
+                        Err(_) => io.println("scan failed")?
+                    }}
+                }}
+                Err(_) => io.println("scan failed")?
+            }}
+        }}
+        Err(e) => io.println(e.message())?
+    }}"#
+    )
+}
+
+#[test]
+fn each_new_operator_matches_a_list_filter() {
+    // Records: a pen 3, c pad 9, e pin 1, d cap 7.
+    let mut host = written();
+    let cases = [
+        (
+            "store.Query.all().int_lt(|i: Item| i.qty, 7)",
+            "row.value.qty < 7",
+        ),
+        (
+            "store.Query.all().int_gt(|i: Item| i.qty, 3)",
+            "row.value.qty > 3",
+        ),
+        (
+            "store.Query.all().int_ne(|i: Item| i.qty, 3)",
+            "row.value.qty != 3",
+        ),
+        (
+            "store.Query.all().text_contains(|i: Item| i.name, \"a\")",
+            "row.value.name.contains(\"a\")",
+        ),
+        (
+            "store.Query.all().text_contains(|i: Item| i.name, \"\")",
+            "true",
+        ),
+        (
+            "store.Query.all().text_contains(|i: Item| i.name, \"zzz\")",
+            "false",
+        ),
+        (
+            "store.Query.all().int_ge(|i: Item| i.qty, 9).or(store.Query.all().text_eq(|i: Item| i.name, \"pen\"))",
+            "row.value.qty >= 9 || row.value.name == \"pen\"",
+        ),
+        (
+            "store.Query.all().or(store.Query.all().int_ge(|i: Item| i.qty, 100))",
+            "true",
+        ),
+        (
+            "store.Query.all().int_ge(|i: Item| i.qty, 100).or(store.Query.all().int_ge(|i: Item| i.qty, 200))",
+            "false",
+        ),
+        (
+            "store.Query.all().int_ge(|i: Item| i.qty, 5).not()",
+            "!(row.value.qty >= 5)",
+        ),
+        (
+            "store.Query.all().not()",
+            "false",
+        ),
+        (
+            "store.Query.all().int_ge(|i: Item| i.qty, 3).text_contains(|i: Item| i.name, \"p\").not()",
+            "!(row.value.qty >= 3 && row.value.name.contains(\"p\"))",
+        ),
+        (
+            "store.Query.all().int_lt(|i: Item| i.qty, 2).or(store.Query.all().int_gt(|i: Item| i.qty, 8)).not()",
+            "!(row.value.qty < 2 || row.value.qty > 8)",
+        ),
+        (
+            "store.Query.all().int_ge(|i: Item| i.qty, 3).or(store.Query.all().int_le(|i: Item| i.qty, 1)).text_contains(|i: Item| i.name, \"p\")",
+            "(row.value.qty >= 3 || row.value.qty <= 1) && row.value.name.contains(\"p\")",
+        ),
+    ];
+    for (query, pred) in cases {
+        let out = run_with(&mut host, &differential(query, pred));
+        let (got, want) = out.split_once("--\n").expect("both lists");
+        assert_eq!(got, want, "{query} vs {pred}: {out}");
+        assert!(!out.contains("scan failed"), "{query}");
+    }
+    // Spot checks, so an oracle and a query that are both empty cannot pass.
+    let out = run_with(
+        &mut host,
+        &differential(
+            "store.Query.all().text_contains(|i: Item| i.name, \"a\")",
+            "true",
+        ),
+    );
+    assert!(out.starts_with("c\nd\n--\n"), "{out}");
+    let out = run_with(
+        &mut host,
+        &scan("store.Query.all().int_ge(|i: Item| i.qty, 9).or(store.Query.all().int_le(|i: Item| i.qty, 1))", "10"),
+    );
+    assert!(out.starts_with("2 rows\nc pad 9 "), "{out}");
+}
+
+#[test]
+fn a_query_with_the_new_operators_keeps_each_rows_label() {
+    // `d` is trusted and the others untrusted (see `written`); `or`, `not`
+    // and `text_contains` choose rows but never change a label (ADR 0029,
+    // ADR 0040), and the text of a row stays untrusted.
+    let mut host = written();
+    let out = run_with(
+        &mut host,
+        &scan(
+            "store.Query.all().text_contains(|i: Item| i.name, \"c\").or(store.Query.all().int_eq(|i: Item| i.qty, 1))",
+            "10",
+        ),
+    );
+    assert_eq!(
+        out,
+        "2 rows\ne pin 1 public untrusted\nd cap 7 public trusted\n"
+    );
+    let out = run_with(
+        &mut host,
+        &scan(
+            "store.Query.all().text_contains(|i: Item| i.name, \"c\").not()",
+            "10",
+        ),
+    );
+    assert_eq!(
+        out,
+        "3 rows\na pen 3 public untrusted\nc pad 9 public untrusted\ne pin 1 public untrusted\n"
+    );
+}
+
+#[test]
+fn every_row_of_the_new_operators_has_exactly_the_label_the_store_holds() {
+    // `store.Classification` has only `Public` until ADR 0029 is built, so a
+    // `Confidential` or `Restricted` record cannot be written yet. What can
+    // be pinned now: a row's label is the store's own label of that key
+    // (`Reader.label`, the higher of the record's and the capability's), for
+    // every query shape, so a classification added later survives `or`,
+    // `not` and `text_contains`, which only choose rows.
+    let mut host = written();
+    let queries = [
+        "store.Query.all().text_contains(|i: Item| i.name, \"p\")",
+        "store.Query.all().int_ge(|i: Item| i.qty, 9).or(store.Query.all().int_le(|i: Item| i.qty, 1))",
+        "store.Query.all().text_contains(|i: Item| i.name, \"a\").not()",
+        "store.Query.all().int_lt(|i: Item| i.qty, 5).not().or(store.Query.all().text_eq(|i: Item| i.name, \"pen\")).not()",
+    ];
+    for query in queries {
+        let body = format!(
+            r#"    match store.read(read, key, codec) {{
+        Ok(rd) => {{
+            let q: store.Query<Item> = {query}
+            match rd.scan(q, 10) {{
+                Ok(rows) => {{
+                    for row in rows {{
+                        let rc = row.label.classification_name()
+                        let rt = if row.label.is_trusted() {{ "t" }} else {{ "u" }}
+                        let got = "{{rc}} {{rt}}"
+                        let held = match rd.label(row.key) {{
+                            Some(l) => {{
+                                let hc = l.classification_name()
+                                let ht = if l.is_trusted() {{ "t" }} else {{ "u" }}
+                                "{{hc}} {{ht}}"
+                            }}
+                            None => "none"
+                        }}
+                        let same = if held == got {{ "same" }} else {{ "differs" }}
+                        io.println("{{row.key}} {{same}}")?
+                    }}
+                }}
+                Err(_) => io.println("scan failed")?
+            }}
+        }}
+        Err(e) => io.println(e.message())?
+    }}"#
+        );
+        let out = run_with(&mut host, &body);
+        assert!(!out.is_empty(), "{query} matched nothing");
+        for line in out.lines() {
+            assert!(line.ends_with(" same"), "{query}: {out}");
+        }
+    }
+}
+
+#[test]
+fn text_from_a_row_of_an_or_query_stays_untrusted() {
+    let src = program(
+        "    match store.read(read, key, codec) {\n        Ok(rd) => {\n            \
+         let q: store.Query<Item> = store.Query.all().or(store.Query.all().text_contains(|i: Item| i.name, \"a\"))\n            \
+         match rd.scan(q, 10) {\n                Ok(rows) => {\n                    \
+         for row in rows {\n                        let n: String = row.value.name\n                        \
+         io.println(n)?\n                    }\n                }\n                Err(_) => {}\n            }\n        }\n        \
+         Err(_) => {}\n    }",
+    );
+    assert_refused(&src, "E0300");
+}
+
 #[test]
 fn a_scan_over_the_budget_stops_with_a_clear_error() {
     let mut host = written();

@@ -352,6 +352,39 @@ impl<T> Query<T> {
         self.with(|r: T| field(r).starts_with(prefix))
     }
 
+    // Records whose `Int` field is below `n`.
+    pub fn int_lt(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) < n)
+    }
+
+    // Records whose `Int` field is above `n`.
+    pub fn int_gt(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) > n)
+    }
+
+    // Records whose `Int` field is not `n`.
+    pub fn int_ne(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) != n)
+    }
+
+    // Records whose text field holds `part` anywhere (every record, for an
+    // empty `part`).
+    pub fn text_contains(self, field: fn(T) -> Untrusted<String>, part: Untrusted<String>) -> Query<T> {
+        self.with(|r: T| field(r).contains(part))
+    }
+
+    // Records that this query matches or `other` matches. Each side keeps
+    // its own conditions joined with "and", so `a.or(b)` is "a, or b", and
+    // a condition added after it applies to the whole.
+    pub fn or(self, other: Query<T>) -> Query<T> {
+        Query(tests: []).with(|r: T| self.matches(r) || other.matches(r))
+    }
+
+    // Records that this query does not match. `all().not()` matches none.
+    pub fn not(self) -> Query<T> {
+        Query(tests: []).with(|r: T| !self.matches(r))
+    }
+
     fn matches(self, record: T) -> Bool {
         for cond in self.tests {
             if !cond(record) {

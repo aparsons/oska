@@ -151,7 +151,7 @@ fn show_blue(io: Stdout, items: store.Reader<Item>) -> Result<(), IoError> {
 }
 ```
 
-The conditions are `int_eq`, `int_ge`, `int_le`, `text_eq` and `text_starts_with`. Conditions join with "and". A field that the record does not have is a check error (`E0227`) that names the nearest field. A value of the wrong type is `E0220`.
+The conditions are `int_eq`, `int_ne`, `int_lt`, `int_le`, `int_gt`, `int_ge`, `text_eq`, `text_starts_with` and `text_contains`. Conditions join with "and". `a.or(b)` matches a record that `a` or `b` matches, and `q.not()` matches a record that `q` does not (`Query.all().not()` matches none). Each side of `or` and `not` keeps its own "and" conditions, and a condition added after them applies to the whole. A query only chooses rows: each row keeps its label, and its text stays `Untrusted`. A field that the record does not have is a check error (`E0227`) that names the nearest field. A value of the wrong type is `E0220`.
 
 `scan(query, budget)` gives `Row` values in the order that their keys were first written. A `put` of a key that has a record keeps its place, and a `delete` followed by a `put` moves the key to the end. A `Row` has `key`, `value` and `label`.
 
