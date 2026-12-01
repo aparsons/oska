@@ -15,38 +15,45 @@ use oska_check::Locator;
 use oska_run::Hits;
 use std::process::ExitCode;
 
-/// The refusal of `--coverage` on a run that would use the native
-/// backend, which does not count lines yet: say to use `--interpret`.
-pub(crate) fn refuse_native(flags: Flags) -> Option<ExitCode> {
-    native::native_target(flags)?;
-    eprintln!("error: --coverage counts lines on the interpreter only for now; add --interpret");
-    Some(ExitCode::FAILURE)
+/// The refusal of `--coverage`, a usage error (exit code 2), where the
+/// run cannot give it: `--format=json` has no coverage in it yet (#783),
+/// and the native backend does not count lines yet (#785 to #788), so a
+/// host that runs tests natively needs `--interpret`.
+pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
+    let message = if flags.json {
+        "--coverage has no JSON report yet; drop --format=json"
+    } else if native::native_target(flags).is_some() {
+        "--coverage counts lines on the interpreter only for now; add --interpret"
+    } else {
+        return None;
+    };
+    eprintln!("error: {message}");
+    Some(ExitCode::from(2))
 }
 
 /// The summary of what `hits` ran in `program`, as text ending in a
 /// newline. `None` for a package with no modules.
 pub(crate) fn summary(locator: &Locator, program: &Program, hits: &Hits) -> Option<String> {
-    let table = locator.coverage_table(program)?;
-    let counted = locator.line_hits(program, hits)?;
     let mut out = String::from("coverage:\n");
     let (mut run, mut all) = (0usize, 0usize);
-    for (function, (_, lines)) in table.functions.iter().zip(&counted) {
+    for function in locator.line_hits(program, hits)? {
         if function.std {
             continue;
         }
-        let never: Vec<usize> = lines
+        let never: Vec<usize> = function
+            .lines
             .iter()
             .filter(|(_, count)| **count == 0)
             .map(|(line, _)| *line)
             .collect();
-        let ran = lines.len() - never.len();
+        let ran = function.lines.len() - never.len();
         run += ran;
-        all += lines.len();
+        all += function.lines.len();
         out.push_str(&oska_run::escape_control(&format!(
             "  {} ({}): {}",
             function.name,
             function.file,
-            share(ran, lines.len())
+            share(ran, function.lines.len())
         )));
         if !never.is_empty() {
             out.push_str(&format!("; never ran: {}", ranges(&never)));

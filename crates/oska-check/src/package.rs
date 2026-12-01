@@ -9,10 +9,13 @@
 //! them into one module, resolving `use pkg.…` imports, and the checker
 //! checks that module, so every rule holds across the whole package.
 
+use std::collections::BTreeMap;
+
 use oska_syntax::ast::ItemKind;
 use oska_syntax::{Diagnostic, Frame, LineIndex, Location, Span};
 
 use crate::contracts::Contract;
+use crate::coverage::{Coverable, FunctionHits, Unit};
 use crate::dependencies::Dependencies;
 use crate::manifest::is_snake_case;
 use crate::{
@@ -606,9 +609,6 @@ impl<'p> Locator<'p> {
     }
 }
 
-/// The offset and line of each coverable unit of a function.
-type Units = Vec<(usize, usize)>;
-
 impl Locator<'_> {
     /// The table of coverable lines of `program`, the checked program of
     /// this package (ADR 0030): for each function, its file and the lines
@@ -620,7 +620,7 @@ impl Locator<'_> {
         let functions = self
             .coverable(program)?
             .into_iter()
-            .map(|(function, _)| function)
+            .map(|coverable| coverable.function)
             .collect();
         Some(CoverageTable { functions })
     }
@@ -635,20 +635,25 @@ impl Locator<'_> {
     pub fn line_hits(
         &self,
         program: &crate::program::Program,
-        hits: &std::collections::BTreeMap<usize, u64>,
-    ) -> Option<Vec<(String, std::collections::BTreeMap<usize, u64>)>> {
+        hits: &BTreeMap<usize, u64>,
+    ) -> Option<Vec<FunctionHits>> {
         Some(
             self.coverable(program)?
                 .into_iter()
-                .map(|(function, units)| {
-                    let mut lines: std::collections::BTreeMap<usize, u64> =
+                .map(|Coverable { function, units }| {
+                    let mut lines: BTreeMap<usize, u64> =
                         function.lines.iter().map(|line| (*line, 0)).collect();
-                    for (offset, line) in units {
+                    for Unit { offset, line } in units {
                         let ran = hits.get(&offset).copied().unwrap_or(0);
                         let count = lines.entry(line).or_default();
                         *count = (*count).max(ran);
                     }
-                    (function.name, lines)
+                    FunctionHits {
+                        name: function.name,
+                        file: function.file,
+                        std: function.std,
+                        lines,
+                    }
                 })
                 .collect(),
         )
@@ -656,10 +661,7 @@ impl Locator<'_> {
 
     /// Each function of `program` as the table lists it, with the offset
     /// and line of each of its coverable units.
-    fn coverable(
-        &self,
-        program: &crate::program::Program,
-    ) -> Option<Vec<(CoverableFunction, Units)>> {
+    fn coverable(&self, program: &crate::program::Program) -> Option<Vec<Coverable>> {
         let joined = self.joined.as_ref()?;
         Some(
             program
@@ -667,20 +669,25 @@ impl Locator<'_> {
                 .iter()
                 .map(|(name, function)| {
                     let (module, _, index) = joined.local(function.span);
-                    let units: Vec<(usize, usize)> = crate::coverage::starts(function)
+                    let units: Vec<Unit> = crate::coverage::starts(function)
                         .into_iter()
-                        .map(|offset| (offset, joined.line_in(index, offset)))
+                        .map(|offset| Unit {
+                            offset,
+                            line: joined.line_in(index, offset),
+                        })
                         .collect();
-                    let mut lines: Vec<usize> = units.iter().map(|(_, line)| *line).collect();
+                    let mut lines: Vec<usize> = units.iter().map(|unit| unit.line).collect();
                     lines.sort_unstable();
                     lines.dedup();
-                    let function = CoverableFunction {
-                        name: name.clone(),
-                        file: module.path.clone(),
-                        std: link::is_std_path(&module.module),
-                        lines,
-                    };
-                    (function, units)
+                    Coverable {
+                        function: CoverableFunction {
+                            name: name.clone(),
+                            file: module.path.clone(),
+                            std: link::is_std_path(&module.module),
+                            lines,
+                        },
+                        units,
+                    }
                 })
                 .collect(),
         )

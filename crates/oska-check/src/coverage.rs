@@ -10,6 +10,7 @@
 //! contains it. A function with no such line, such as an empty one, is
 //! still in the table, with no lines.
 
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use oska_syntax::Span;
@@ -38,6 +39,35 @@ pub struct CoverableFunction {
     /// The lines of `file` that can run, counted from 1, in order, each
     /// once.
     pub lines: Vec<usize>,
+}
+
+/// One function and how often each of its lines ran, as
+/// [`crate::Locator::line_hits`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionHits {
+    /// The qualified name, as in [`CoverableFunction::name`].
+    pub name: String,
+    /// The file, as in [`CoverableFunction::file`].
+    pub file: String,
+    /// Whether the function is the toolchain's own, as in
+    /// [`CoverableFunction::std`].
+    pub std: bool,
+    /// Each coverable line of the function and the most times a unit on
+    /// it ran: 0 for a line that never ran.
+    pub lines: BTreeMap<usize, u64>,
+}
+
+/// A coverable unit: where it starts in the program's text, and its line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unit {
+    pub(crate) offset: usize,
+    pub(crate) line: usize,
+}
+
+/// A function of the table and its units.
+pub(crate) struct Coverable {
+    pub(crate) function: CoverableFunction,
+    pub(crate) units: Vec<Unit>,
 }
 
 /// The byte offsets where a coverable unit of `function` starts, in the

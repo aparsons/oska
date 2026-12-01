@@ -55,6 +55,11 @@ pub(crate) fn on_target(
     flags: Flags,
     args: &[String],
 ) -> ExitCode {
+    if let (true, Command::Test(_)) = (flags.coverage, command) {
+        if let Some(code) = crate::coverage::refuse(flags) {
+            return code;
+        }
+    }
     let store = cache::for_command(flags.no_cache);
     let store = store.as_ref();
     match package::target(path.copied()) {
@@ -220,9 +225,6 @@ pub(crate) fn on_package(
             filter,
         };
         if flags.coverage {
-            if let Some(code) = crate::coverage::refuse_native(flags) {
-                return code;
-            }
             return crate::test::covered(
                 program,
                 &oska_check::Locator::new(&package),

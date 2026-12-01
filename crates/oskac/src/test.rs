@@ -37,12 +37,7 @@ pub(crate) fn test_file(
     };
     let places = Places::File { path, src: &src };
     if flags.coverage {
-        if let Some(code) = crate::coverage::refuse_native(flags) {
-            return code;
-        }
-        if let Some(code) = covered_file(path, &src, flags, options, &places) {
-            return code;
-        }
+        return covered_file(path, &src, flags, options, &places);
     }
     if let Some(target) = native::native_target(flags) {
         let checked = oska_check::check_module(&src);
@@ -78,23 +73,36 @@ pub(crate) fn test_file(
 
 /// `oskac test --coverage` on the file `path`, whose text is `src`: run
 /// its tests on the interpreter, counting lines, and print the report with
-/// the coverage summary. `None` when the file is refused, which the
-/// ordinary run then reports.
+/// the coverage summary. A refused file gets its diagnostics and no
+/// coverage, as a plain run reports them.
 fn covered_file(
     path: &str,
     src: &str,
     flags: Flags,
     options: oska_run::TestOptions,
     places: &Places,
-) -> Option<ExitCode> {
+) -> ExitCode {
     let package = oska_check::Package::single_file(path, src);
     let checked = oska_check::check_package(&package, oska_check::CheckOptions::default());
-    let program = checked
+    match checked
         .program
         .as_ref()
-        .filter(|_| checked.diagnostics.is_empty())?;
-    let locator = oska_check::Locator::new(&package);
-    Some(covered(program, &locator, path, flags, options, places))
+        .filter(|_| checked.diagnostics.is_empty())
+    {
+        Some(program) => {
+            let locator = oska_check::Locator::new(&package);
+            covered(program, &locator, path, flags, options, places)
+        }
+        None => {
+            let refused = oska_run::TestReport {
+                tests: Vec::new(),
+                diagnostics: checked.diagnostics,
+                filtered: None,
+                snapshots: None,
+            };
+            finish_test(refused, flags.json, places)
+        }
+    }
 }
 
 /// Run the tests of the checked `program` on the interpreter, counting

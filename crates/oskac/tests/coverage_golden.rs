@@ -16,7 +16,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::portable::{literal_path, output_of};
+use common::portable::{literal_path, output_of, Scratch};
 
 type Outcome = Result<(), String>;
 
@@ -93,26 +93,81 @@ fn the_summary_is_the_plain_report_with_lines_added_at_its_end() -> Outcome {
 }
 
 #[test]
-fn the_native_backend_does_not_count_lines_yet_so_the_flag_alone_is_refused() -> Outcome {
+fn the_native_backend_does_not_count_lines_yet_so_the_flag_alone_is_refused() {
+    assert_golden("native_refused", &["test", FILE, "--coverage"]);
+}
+
+#[test]
+fn the_json_report_has_no_coverage_yet_so_the_combination_is_refused() {
+    assert_golden(
+        "json_refused",
+        &["test", FILE, "--interpret", "--coverage", "--format=json"],
+    );
+    assert_golden(
+        "package_json_refused",
+        &[
+            "test",
+            PACKAGE,
+            "--interpret",
+            "--coverage",
+            "--format=json",
+        ],
+    );
+}
+
+/// A program the checker refuses, in a scratch directory.
+fn refused_program(name: &str) -> Result<Scratch, String> {
+    let dir = Scratch::new("coverage-golden", name);
+    let src = "fn f() -> Int {\n    \"x\"\n}\n\ntest \"t\" {\n    t.assert_eq(f(), 1)\n}\n";
+    std::fs::write(dir.path().join("bad.osk"), src).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+#[test]
+fn a_program_the_checker_refuses_is_an_error_and_has_no_coverage() -> Outcome {
+    let dir = refused_program("file")?;
+    let file = dir.path().join("bad.osk");
     let output = output_of(
         Command::new(env!("CARGO_BIN_EXE_oskac"))
-            .args(["test", FILE, "--coverage"])
-            .current_dir(repo_root()),
+            .args(["test", "--interpret", "--coverage"])
+            .arg(&file),
     );
-    let native = oska_native_hosted();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    match (native, output.status.code()) {
-        (true, Some(1)) if stderr.contains("add --interpret") => Ok(()),
-        (false, _) => Ok(()),
-        (native, code) => Err(format!("native {native}, exit {code:?}: {stderr}")),
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.status.code() == Some(1) && text.contains("E0220") && !text.contains("coverage:") {
+        Ok(())
+    } else {
+        Err(format!("exit {:?}: {text}", output.status.code()))
     }
 }
 
-/// Whether this host runs tests natively when `--interpret` is not given.
-fn oska_native_hosted() -> bool {
-    cfg!(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "windows"
-    )) && cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+#[test]
+fn a_package_the_checker_refuses_is_an_error_and_has_no_coverage() -> Outcome {
+    let dir = refused_program("package")?;
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
+    std::fs::copy(dir.path().join("bad.osk"), src.join("main.osk")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        dir.path().join("oska.toml"),
+        "[package]\nname = \"bad\"\nversion = \"0.1.0\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let output = output_of(
+        Command::new(env!("CARGO_BIN_EXE_oskac"))
+            .args(["test", "--interpret", "--coverage"])
+            .arg(dir.path()),
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.status.code() == Some(1) && text.contains("E0220") && !text.contains("coverage:") {
+        Ok(())
+    } else {
+        Err(format!("exit {:?}: {text}", output.status.code()))
+    }
 }
