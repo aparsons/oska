@@ -1,6 +1,6 @@
 # Style guide
 
-`oskac fmt` writes one style, with no options and no config file. This page states it. The formatter is `oska_syntax::format_source`, and the golden files in `crates/oskac/tests/golden/` and the property tests in `crates/oskac/tests/fmt_properties.rs` prove it. Run `oskac fmt` before you commit, and `oskac fmt --check` to see what is not formatted (`scripts/check.sh` runs it over the repo's own files). The commands are in the [CLI reference](cli-reference.md#oskac-fmt).
+`oskac fmt` writes one style, with no options and no config file. This page states it. The formatter is `oska_syntax::format_source`, and the golden files in `crates/oska-syntax/tests/format_golden/` and `crates/oska-syntax/tests/format_comments_golden/` and the property tests in `crates/oskac/tests/fmt_properties.rs` prove it. Run `oskac fmt` before you commit, and `oskac fmt --check` to see what is not formatted (`scripts/check.sh` runs it over the repo's own files). The commands are in the [CLI reference](cli-reference.md#oskac-fmt).
 
 ## The rules
 

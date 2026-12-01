@@ -165,6 +165,7 @@ fn json_report_is_golden() {
     assert_golden_file(&golden, &text(&out.stdout));
 }
 
+// Unix only: creating a symlink on Windows needs a privilege CI does not grant.
 #[cfg(unix)]
 #[test]
 fn a_symlink_is_refused_and_never_written_through() {
@@ -182,6 +183,7 @@ fn a_symlink_is_refused_and_never_written_through() {
     assert_eq!(read(&dir, "real.osk"), UNFORMATTED);
 }
 
+// Unix only: creating a symlink on Windows needs a privilege CI does not grant.
 #[cfg(unix)]
 #[test]
 fn symlinks_out_of_a_package_are_refused() {
@@ -216,16 +218,37 @@ fn symlinks_out_of_a_package_are_refused() {
 }
 
 #[test]
-fn a_file_with_a_comment_is_refused_not_guessed_at() {
+fn a_placeable_comment_is_kept_and_the_file_formatted() {
     let dir = Scratch::new("fmt_cli", "comment");
-    let source = "fn main() {\n  // note\n  let x = 1\n}\n";
-    write(&dir, "app.osk", source);
+    write(&dir, "app.osk", "fn main() {\n  // note\n  let x = 1\n}\n");
     let out = oskac(&dir, &["fmt", "app.osk"]);
-    // Until comments are placed this is a refusal; once they are, a file
-    // that is already formatted must stay as it is.
-    if out.status.code() == Some(2) {
-        assert_eq!(read(&dir, "app.osk"), source);
-    } else {
-        assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        read(&dir, "app.osk"),
+        "fn main() {\n    // note\n    let x = 1\n}\n"
+    );
+    let again = oskac(&dir, &["fmt", "--check", "app.osk"]);
+    assert_eq!(again.status.code(), Some(0));
+}
+
+#[test]
+fn a_comment_it_cannot_place_is_refused_and_the_file_untouched() {
+    for (name, source) in [
+        (
+            "before_else",
+            "fn main() {\n  if true { 1 }\n  // c\n  else { 2 }\n}\n",
+        ),
+        ("in_expression", "fn main() {\n  let x = 1 + // c\n 2\n}\n"),
+    ] {
+        let dir = Scratch::new("fmt_cli", name);
+        write(&dir, "app.osk", source);
+        let out = oskac(&dir, &["fmt", "app.osk"]);
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        assert!(
+            text(&out.stderr).contains("cannot place this comment"),
+            "{name}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(read(&dir, "app.osk"), source, "{name}");
     }
 }

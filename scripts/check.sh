@@ -1126,6 +1126,10 @@ if step "workflow validation tests" --no-slot --fast-when 'scripts/actionlint/*'
   bash scripts/actionlint/test.sh
 fi
 
+if step "fmt check script tests" --no-slot --fast-when 'scripts/fmt-check/*' --concurrent --group scripts; then
+  bash scripts/fmt-check/test.sh
+fi
+
 if step "x509 roots generator tests" --no-slot --fast-when 'scripts/x509-roots/*' --fast-when 'crates/oska-check/src/std/x509_roots.osk' --concurrent --group scripts; then
   bash scripts/x509-roots/test.sh
 fi

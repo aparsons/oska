@@ -10,13 +10,15 @@
 //! bidirectional control characters in comments and strings, come out byte
 //! for byte, and no comment text becomes code or the reverse.
 
+mod common;
+
+use common::portable::literal_path;
 use oska_syntax::{format_source, lex_with_comments, module_to_json, parse_module, FormatError};
 use std::path::{Path, PathBuf};
 
 /// The repo root.
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+    literal_path(Path::new(env!("CARGO_MANIFEST_DIR")), &["..", ".."])
         .canonicalize()
         .expect("repo root")
 }
