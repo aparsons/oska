@@ -6,6 +6,7 @@
 //! stay private, it adds no audit site, and every function in it is pure.
 //! A cycle of imports between `std` modules is refused (`link.rs`'s own
 //! tests, as no real `std` modules form one).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

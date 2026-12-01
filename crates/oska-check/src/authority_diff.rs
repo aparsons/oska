@@ -971,6 +971,10 @@ fn attenuation_counts(items: &[(AttenuationKey, u64)]) -> Vec<String> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::{covers, diff, AuthorityRecord};
     use crate::{AuditKind, AuditSite, CheckReport, FunctionAuthority};

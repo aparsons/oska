@@ -382,6 +382,10 @@ impl Reader<'_> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::{parse_json, parse_json_at};
 

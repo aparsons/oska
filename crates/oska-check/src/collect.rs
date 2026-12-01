@@ -57,7 +57,10 @@ pub struct Decls<'a> {
 
 /// The `std.*` modules `module` imports, the ones it binds by name, and the
 /// names it imports unqualified.
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "a one-off return of three lists, used at one call site; a named type adds nothing"
+)]
 fn imports(module: &Module) -> (Vec<&'static StdModule>, Vec<&'static StdModule>, Vec<&str>) {
     let mut imported: Vec<&'static StdModule> = Vec::new();
     let mut bound: Vec<&'static StdModule> = Vec::new();

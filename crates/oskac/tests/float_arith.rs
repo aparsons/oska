@@ -7,6 +7,10 @@
 //! (ADR 0014, ADR 0027). To regenerate it after an intended change, run
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test float_arith` and review the
 //! diff.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -6,6 +6,7 @@
 //! a message may be untrusted, the module adds no audit site, and every
 //! function in it is pure. Its verdicts are held by signatures that run
 //! as Oska on both backends (`crates/oskac/tests/native_sshsig.rs`).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

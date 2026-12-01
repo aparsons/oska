@@ -285,6 +285,10 @@ fn main_cannot_declare_a_file_capability() {
 /// to stdout, which a recording host captures; a hook runs after a file
 /// capability is made, to swap the filesystem under it.
 #[cfg(unix)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod real {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};

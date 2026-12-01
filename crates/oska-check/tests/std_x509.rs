@@ -9,6 +9,11 @@
 //! tests (`crates/oskac/tests/fixtures/x509_cases.osk` on both backends and
 //! `crates/oskac/tests/vectors/x509_chains.osk` natively) and by every root
 //! of Mozilla's store (`crates/oskac/tests/vectors/x509_mozilla_roots.osk`).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

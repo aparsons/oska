@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the hook tests share: scratch directories, Claude Code's hook
 //! input, and running `oskac hook claude` the way Claude Code runs it.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -176,6 +176,10 @@ impl FnSig {
                 generics.push(name.clone());
                 continue;
             }
+            #[expect(
+                clippy::expect_used,
+                reason = "`(2..)` never ends and `taken` is finite, so a free name is always found"
+            )]
             let fresh = (2..)
                 .map(|n| format!("{name}{n}"))
                 .find(|candidate| !taken.contains(candidate))

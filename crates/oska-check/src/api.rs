@@ -184,6 +184,10 @@ pub fn toolchain_items() -> Vec<ApiItem> {
                 &items,
             ));
         } else {
+            #[expect(
+                clippy::expect_used,
+                reason = "the path comes from the list of std modules compiled into the binary, so each one names a std module"
+            )]
             let std = prelude::std_module(path).expect("every listed module is a std module");
             out.extend(std_items(path, std.source, std.module()));
         }

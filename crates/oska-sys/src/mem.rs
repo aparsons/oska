@@ -119,6 +119,10 @@ unsafe fn st<T>(p: *mut u8, at: usize, v: T) {
 /// `size_of::<T>() <= n <= 2 * size_of::<T>()`, `n` bytes readable from `s`
 /// and writable from `d`.
 #[inline(always)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the caller's contract is `size_of::<T>() <= n`, so `n - w` cannot underflow; the memcpy hot path takes no check"
+)]
 unsafe fn pair<T>(d: *mut u8, s: *const u8, n: usize) {
     let w = size_of::<T>();
     // SAFETY: `w <= n`, so the first `w` bytes are inside the range.
@@ -137,6 +141,10 @@ unsafe fn pair<T>(d: *mut u8, s: *const u8, n: usize) {
 /// # Safety
 /// `n <= 64`, `n` bytes readable from `s` and writable from `d`.
 #[inline(always)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "each `n - 32` and `n - 16` sits under `n >= 33`; the memcpy hot path takes no check"
+)]
 unsafe fn small(d: *mut u8, s: *const u8, n: usize) {
     if n >= 33 {
         // SAFETY: `n >= 33`, so offsets 0, 16, `n - 32` and `n - 16` each
@@ -186,6 +194,10 @@ struct Block(__m128i, __m128i, __m128i, __m128i);
 /// # Safety
 /// 64 bytes from `s + at` must be readable.
 #[inline(always)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the caller promises 64 readable bytes from `s + at`, so `at + 16`, `at + 32` and `at + 48` stay inside the range and cannot overflow; the memcpy hot path takes no check"
+)]
 unsafe fn load_block(s: *const u8, at: usize) -> Block {
     // SAFETY: the caller promises the 64 bytes are readable; each load takes
     // 16 of them.
@@ -204,6 +216,10 @@ unsafe fn load_block(s: *const u8, at: usize) -> Block {
 /// # Safety
 /// 64 bytes from `d + at` must be writable.
 #[inline(always)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the caller promises 64 writable bytes from `d + at`, so `at + 16`, `at + 32` and `at + 48` stay inside the range and cannot overflow; the memcpy hot path takes no check"
+)]
 unsafe fn store_block(d: *mut u8, at: usize, b: Block) {
     // SAFETY: the caller promises the 64 bytes are writable; each store
     // takes 16 of them.
@@ -243,6 +259,10 @@ unsafe fn rep_movsb(d: *mut u8, s: *const u8, n: usize) {
 /// # Safety
 /// `n > 64`, `n` bytes readable from `s` and writable from `d`.
 #[inline(always)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`n > 64` makes `n - 64` safe, and `i + 64 <= n` is the loop condition, so `i + 64` and `i += 64` cannot overflow; the memcpy hot path takes no check"
+)]
 unsafe fn forward(d: *mut u8, s: *const u8, n: usize, erms: bool) {
     if erms && n >= ERMS_MIN {
         // SAFETY: the caller's range; a forward copy is the caller's case.
@@ -273,6 +293,10 @@ unsafe fn forward(d: *mut u8, s: *const u8, n: usize, erms: bool) {
 /// # Safety
 /// `n > 64`, `n` bytes readable from `s` and writable from `d`, `d > s`.
 #[inline(always)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`i >= 64` is the loop condition, so `i -= 64` cannot underflow; the memcpy hot path takes no check"
+)]
 unsafe fn backward(d: *mut u8, s: *const u8, n: usize) {
     // SAFETY: `n > 64`, so the first 64 bytes are inside the range.
     let head = unsafe { load_block(s, 0) };
@@ -387,7 +411,9 @@ pub fn copy_slice(dst: &mut [u8], src: &[u8], path: MemPath) {
 #[doc(hidden)]
 pub fn move_within(buf: &mut [u8], at_dst: usize, at_src: usize, n: usize, path: MemPath) {
     assert!(
-        at_dst <= buf.len() && at_src <= buf.len() && n <= buf.len() - at_dst.max(at_src),
+        at_dst <= buf.len()
+            && at_src <= buf.len()
+            && n <= buf.len().saturating_sub(at_dst.max(at_src)),
         "move_within: range outside the buffer"
     );
     let base = buf.as_mut_ptr();

@@ -3,6 +3,10 @@
 //! frame takes, computed by hand from ADR 0021 (a call of a function
 //! written in Oska, or a loop back-edge). A test fails if the counting
 //! rule changes.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_run::profile::{profile_tests, ProfileReport};
 use oska_run::{Limits, TestOptions};

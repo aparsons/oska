@@ -2,6 +2,10 @@
 //! The refused set of `--target wasm32` (ADR 0047, ticket #981): one table,
 //! `oska_check::wasm_refusal::REFUSED`, that the docs page and the checker
 //! share, and the reachability rule of the refusal.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

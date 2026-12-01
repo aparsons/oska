@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Review fixes for the type checker (spec #32): capability-safety holes
 //! found after the tickets merged, and the rules that close them.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

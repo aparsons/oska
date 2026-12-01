@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `parse_module` tests for modules of plain functions, asserted through
 //! the JSON export.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

@@ -3,6 +3,10 @@
 //! each uses a module boundary to try to hide authority, trust, a secret,
 //! or a closure's capabilities, or to reach what another module keeps
 //! private. Every one is rejected.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

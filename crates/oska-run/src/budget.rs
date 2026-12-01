@@ -117,6 +117,10 @@ impl Budgets {
     fn chain(&mut self, budget: usize) -> Vec<usize> {
         self.ensure_root();
         let mut chain = vec![budget];
+        #[expect(
+            clippy::expect_used,
+            reason = "`chain` starts with one budget and only grows"
+        )]
         while let Some(parent) = self.nodes[*chain.last().expect("not empty")].parent {
             chain.push(parent);
         }
@@ -213,6 +217,10 @@ impl Budgets {
 fn budget(value: &Value) -> usize {
     match value {
         Value::Capability(Capability::Budget(n)) => *n,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a `Budget` here"
+        )]
         other => unreachable!("the checker guarantees a `Budget`, found {other:?}"),
     }
 }
