@@ -523,4 +523,375 @@ mod tests {
         assert_eq!(first.applicability, Applicability::Machine);
         assert_eq!(second.applicability, Applicability::Maybe);
     }
+
+    /// What the fix of the hole holding `hole_text` in `program` does: its
+    /// applicability and the program after its edits, or `None` when the
+    /// hole has no fix.
+    fn fixed(program: &str, hole_text: &str) -> Option<(Applicability, String)> {
+        let start = program.find(hole_text).expect("hole");
+        let span = Span {
+            start,
+            end: start + hole_text.len(),
+        };
+        let package = Package::single_file("app.osk", program);
+        let mut diagnostics = vec![Diagnostic::new("E0102", "hole", span)];
+        add_fixes(&package, &mut diagnostics);
+        let fix = diagnostics.remove(0).fix?;
+        let after = oska_syntax::edits::apply(program, &fix.edits).expect("edits apply");
+        Some((fix.applicability, after))
+    }
+
+    #[test]
+    fn a_diagnostic_of_another_code_or_with_a_fix_is_left_alone() {
+        let package = Package::single_file("app.osk", PROGRAM);
+        let span = Span { start: 0, end: 2 };
+        let mut other = vec![Diagnostic::new("E0001", "other", span)];
+        add_fixes(&package, &mut other);
+        assert!(other[0].fix.is_none());
+        let start = PROGRAM.find("{n + 1}").expect("hole");
+        let hole = Span {
+            start,
+            end: start + 7,
+        };
+        let mut twice = vec![Diagnostic::new("E0102", "hole", hole)];
+        add_fixes(&package, &mut twice);
+        let first = twice[0].fix.clone().expect("a fix");
+        // A fix already there is kept, not made again.
+        add_fixes(&package, &mut twice);
+        assert_eq!(twice[0].fix, Some(first));
+    }
+
+    #[test]
+    fn a_hole_in_a_method_of_an_impl_or_a_trait_is_hoisted_in_that_method() {
+        let imp = "struct S { n: Int }\n\nimpl S {\n    fn show(self) -> String {\n        \"{self.n + 1}\"\n    }\n}\n";
+        let (applicability, after) = fixed(imp, "{self.n + 1}").expect("a fix in an impl");
+        assert_eq!(applicability, Applicability::Machine);
+        assert!(
+            after.contains("        let value = self.n + 1\n        \"{value}\"\n"),
+            "{after}"
+        );
+        let tr = "trait T {\n    fn show(self) -> String {\n        \"{1 + 1}\"\n    }\n}\n";
+        let (_, after) = fixed(tr, "{1 + 1}").expect("a fix in a trait");
+        assert!(
+            after.contains("        let value = 1 + 1\n        \"{value}\"\n"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_hole_in_a_test_block_is_hoisted_in_the_test() {
+        let program = "test \"a sum\" {\n    let n = 1\n    let s = \"{n + 1}\"\n}\n";
+        let (_, after) = fixed(program, "{n + 1}").expect("a fix in a test");
+        assert!(
+            after.contains("    let value = n + 1\n    let s = \"{value}\"\n"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_hole_outside_any_function_body_has_no_fix() {
+        // A constant is not code a `let` can go before.
+        assert!(fixed("const GREETING = \"{1 + 1}\"\n", "{1 + 1}").is_none());
+        // A method with no body beside code that has a hole does not get
+        // in the way of that code's fix.
+        let bodiless = "trait T {\n    fn show(self, label: String) -> String\n}\n\nfn main() {\n    let s = \"{1 + 1}\"\n}\n";
+        assert!(fixed(bodiless, "{1 + 1}").is_some());
+    }
+
+    #[test]
+    fn a_hole_with_an_escape_a_newline_or_nothing_in_it_has_no_fix() {
+        let escaped = "fn main() {\n    let s = \"{\\\"a\\\" + \"b\"}\"\n}\n";
+        assert!(fixed(escaped, "{\\\"a\\\" + \"b\"}").is_none());
+        assert!(fixed("fn main() {\n    let s = \"{ }\"\n}\n", "{ }").is_none());
+        assert!(fixed("fn main() {\n    let s = \"{1 +\n 2}\"\n}\n", "{1 +\n 2}").is_none());
+        // Not a hole at all: no braces around the span.
+        assert!(fixed(PROGRAM, "n + 1").is_none());
+    }
+
+    #[test]
+    fn an_expression_that_does_not_parse_has_no_fix() {
+        assert!(fixed("fn main() {\n    let s = \"{1 +}\"\n}\n", "{1 +}").is_none());
+    }
+
+    #[test]
+    fn a_hole_in_a_guard_or_an_arm_that_is_not_a_block_has_no_fix() {
+        let arm = "fn f(o: Option<Int>) -> String {\n    match o {\n        Some(n) => \"{n + 1}\"\n        None => \"\"\n    }\n}\n";
+        assert!(fixed(arm, "{n + 1}").is_none());
+        let in_block = "fn f(o: Option<Int>) -> String {\n    match o {\n        Some(n) => {\n            \"{n + 1}\"\n        }\n        None => \"\"\n    }\n}\n";
+        let (_, after) = fixed(in_block, "{n + 1}").expect("a block arm is hoisted in");
+        assert!(
+            after.contains("            let value = n + 1\n            \"{value}\"\n"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_hole_in_the_scrutinee_of_a_match_is_hoisted_before_the_match() {
+        let program =
+            "fn f(o: Option<Int>) -> Int {\n    match \"{1 + 1}\" {\n        _ => 0\n    }\n}\n";
+        let (applicability, after) = fixed(program, "{1 + 1}").expect("a fix");
+        assert_eq!(applicability, Applicability::Machine);
+        assert!(
+            after.contains("    let value = 1 + 1\n    match \"{value}\" {"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_hole_in_an_else_if_condition_is_maybe_and_in_the_first_condition_is_not() {
+        let first = "fn main() {\n    let n = 1\n    if \"{n + 1}\" == \"2\" {\n        let a = 1\n    }\n}\n";
+        assert_eq!(
+            fixed(first, "{n + 1}").expect("fix").0,
+            Applicability::Machine
+        );
+        let chained = "fn main() {\n    let n = 1\n    if n > 5 {\n        let a = 1\n    } else if \"{n + 1}\" == \"2\" {\n        let b = 1\n    }\n}\n";
+        assert_eq!(
+            fixed(chained, "{n + 1}").expect("fix").0,
+            Applicability::Maybe
+        );
+    }
+
+    #[test]
+    fn a_hole_in_a_branch_of_an_if_is_hoisted_inside_that_branch() {
+        let program = "fn main() {\n    let n = 1\n    if n > 0 {\n        let a = 1\n    } else {\n        let b = \"{n + 1}\"\n    }\n}\n";
+        let (_, after) = fixed(program, "{n + 1}").expect("a fix");
+        assert!(
+            after.contains("        let value = n + 1\n        let b = \"{value}\"\n"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_hole_whose_expression_can_leave_early_is_maybe() {
+        let program = "fn f(r: Result<Int, String>) -> Result<String, String> {\n    let s = \"{r?}\"\n    Ok(s)\n}\n";
+        assert_eq!(fixed(program, "{r?}").expect("fix").0, Applicability::Maybe);
+    }
+
+    #[test]
+    fn a_hole_whose_expression_calls_something_unknown_is_maybe() {
+        // The probe program does not check, so the call is not known pure.
+        let program = "fn main() {\n    let s = \"{mystery(1)}\"\n}\n";
+        assert_eq!(
+            fixed(program, "{mystery(1)}").expect("fix").0,
+            Applicability::Maybe
+        );
+    }
+
+    #[test]
+    fn holes_in_the_statements_of_a_loop_assignment_or_return_are_hoisted() {
+        let cases = [
+            (
+                "fn main() {\n    for c in [\"{1 + 1}\"] {\n        let a = c\n    }\n}\n",
+                "{1 + 1}",
+                "    let value = 1 + 1\n    for c in [\"{value}\"] {",
+            ),
+            (
+                "fn main() {\n    for c in [\"a\"] {\n        let a = \"{1 + 1}\"\n    }\n}\n",
+                "{1 + 1}",
+                "        let value = 1 + 1\n        let a = \"{value}\"",
+            ),
+            (
+                "fn main() {\n    var s = \"\"\n    s = \"{1 + 1}\"\n}\n",
+                "{1 + 1}",
+                "    let value = 1 + 1\n    s = \"{value}\"",
+            ),
+            (
+                "fn f() -> String {\n    return \"{1 + 1}\"\n}\n",
+                "{1 + 1}",
+                "    let value = 1 + 1\n    return \"{value}\"",
+            ),
+            (
+                "fn main() {\n    var n = 0\n    while n < 1 {\n        let a = \"{1 + 1}\"\n        n = n + 1\n    }\n}\n",
+                "{1 + 1}",
+                "        let value = 1 + 1\n        let a = \"{value}\"",
+            ),
+            (
+                "fn main() {\n    let r = 0..\"{1 + 1}\".len()\n}\n",
+                "{1 + 1}",
+                "    let value = 1 + 1\n    let r = 0..\"{value}\".len()",
+            ),
+            (
+                "fn main() {\n    let xs = [1, \"{1 + 1}\"]\n}\n",
+                "{1 + 1}",
+                "    let value = 1 + 1\n    let xs = [1, \"{value}\"]",
+            ),
+            (
+                "fn main() {\n    let s = !(\"{1 + 1}\" == \"2\")\n}\n",
+                "{1 + 1}",
+                "    let value = 1 + 1\n    let s = !(\"{value}\" == \"2\")",
+            ),
+        ];
+        for (program, hole, expected) in cases {
+            let (_, after) = fixed(program, hole).unwrap_or_else(|| panic!("no fix: {program}"));
+            assert!(after.contains(expected), "{expected:?} not in\n{after}");
+        }
+    }
+
+    #[test]
+    fn a_second_hole_in_an_assignment_is_maybe() {
+        let after_call = "fn pick(n: Int) -> Int {\n    n\n}\n\nfn main() {\n    var s = \"\"\n    s = \"{1 + 1}\" + \"{pick(2)}\"\n}\n";
+        let (applicability, _) = fixed(after_call, "{pick(2)}").expect("fix");
+        assert_eq!(applicability, Applicability::Maybe);
+    }
+
+    #[test]
+    fn a_hole_in_a_scope_block_is_hoisted_inside_the_scope() {
+        let program = "fn f(n: Int) -> String {\n    scope |s| {\n        let a = \"{n + 1}\"\n        a\n    }\n}\n";
+        let (_, after) = fixed(program, "{n + 1}").expect("a fix");
+        assert!(
+            after.contains("        let value = n + 1\n        let a = \"{value}\""),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_name_the_module_already_uses_is_not_taken_for_the_hoisted_let() {
+        let program = "fn main() {\n    let value = 1\n    let s = \"{value + 1}\"\n}\n";
+        let (_, after) = fixed(program, "{value + 1}").expect("a fix");
+        assert!(
+            after.contains("    let value2 = value + 1\n    let s = \"{value2}\""),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn the_indent_of_a_tab_indented_statement_is_kept() {
+        let program = "fn main() {\n\tlet n = 1\n\tlet s = \"{n + 1}\"\n}\n";
+        let (_, after) = fixed(program, "{n + 1}").expect("a fix");
+        assert!(
+            after.contains("\tlet value = n + 1\n\tlet s = \"{value}\""),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_package_diagnostic_is_matched_to_its_module_by_path() {
+        use crate::dependencies::Dependencies;
+        use crate::package::ModuleSource;
+        let util = "pub fn label(n: Int) -> String {\n    \"{n + 1}\"\n}\n";
+        let package = Package {
+            manifest: None,
+            modules: vec![
+                ModuleSource::in_package("main", "fn main() {\n}\n"),
+                ModuleSource::in_package("util", util),
+            ],
+            dependencies: Dependencies::default(),
+        };
+        let start = util.find("{n + 1}").expect("hole");
+        let span = Span {
+            start,
+            end: start + 7,
+        };
+        let mut diagnostics =
+            vec![Diagnostic::new("E0102", "hole", span).locate("src/util.osk", "")];
+        add_fixes(&package, &mut diagnostics);
+        assert!(diagnostics[0].fix.is_some());
+        // With no location in a package of two modules there is no telling
+        // which module the span is in, and a location of no module is a miss.
+        let mut unplaced = vec![Diagnostic::new("E0102", "hole", span)];
+        add_fixes(&package, &mut unplaced);
+        assert!(unplaced[0].fix.is_none());
+        let mut elsewhere = vec![Diagnostic::new("E0102", "hole", span).locate("src/gone.osk", "")];
+        add_fixes(&package, &mut elsewhere);
+        assert!(elsewhere[0].fix.is_none());
+    }
+
+    /// A function whose hole is `expr`, where `c`, `n` and `p.x` are in
+    /// scope and `pair` is a plain function.
+    fn with_hole(expr: &str) -> String {
+        format!(
+            "struct P {{ x: Int }}\n\nfn f(c: Bool, n: Int, p: P) -> String {{\n    let s = \"{{{expr}}}\"\n    s\n}}\n"
+        )
+    }
+
+    #[test]
+    fn a_return_anywhere_in_the_expression_makes_the_fix_maybe() {
+        // Each pair is an expression that checks and has the same shape
+        // with a `return` in the position the walk looks in: the plain one
+        // is hoisted by `oskac fix`, the other is only offered.
+        let pairs = [
+            (
+                "-(if c { n } else { 0 })",
+                "-(if c { return 0 } else { n })",
+            ),
+            (
+                "(if c { n } else { 0 }) + 1",
+                "(if c { return 0 } else { n }) + 1",
+            ),
+            (
+                "[if c { n } else { 0 }].len()",
+                "[if c { return 0 } else { n }].len()",
+            ),
+            (
+                "if (if c { c } else { false }) { n } else { 0 }",
+                "if (if c { return 0 } else { c }) { n } else { 0 }",
+            ),
+            (
+                "if c { n } else { if c { 0 } else { 1 } }",
+                "if c { n } else { return 0 }",
+            ),
+        ];
+        for (plain, leaving) in pairs {
+            let program = with_hole(plain);
+            let (applicability, _) = fixed(&program, &format!("{{{plain}}}"))
+                .unwrap_or_else(|| panic!("no fix: {plain}"));
+            assert_eq!(applicability, Applicability::Machine, "{plain}");
+            let program = with_hole(leaving);
+            let Some((applicability, _)) = fixed(&program, &format!("{{{leaving}}}")) else {
+                panic!("no fix: {leaving}");
+            };
+            assert_eq!(applicability, Applicability::Maybe, "{leaving}");
+        }
+    }
+
+    #[test]
+    fn only_plain_values_before_the_hole_leave_the_fix_machine() {
+        // Fields, `!`, `&&`, ranges and lists run nothing, so the hole's
+        // expression moves ahead of them safely.
+        let program = "struct P { x: Int }\n\nfn pair(a: Int, b: Bool, d: Bool, e: List<Int>, s: String) -> String {\n    s\n}\n\nfn f(c: Bool, n: Int, p: P) -> String {\n    let s = pair(p.x, !c, c && c, [1, 2], \"{n + 1}\")\n    s\n}\n";
+        let (applicability, after) = fixed(program, "{n + 1}").expect("a fix");
+        assert_eq!(applicability, Applicability::Machine);
+        assert!(
+            after.contains("    let value = n + 1\n    let s = pair("),
+            "{after}"
+        );
+        // A call before it is not plain.
+        let call = program.replace("p.x", "n.abs()");
+        assert_eq!(
+            fixed(&call, "{n + 1}").expect("fix").0,
+            Applicability::Maybe
+        );
+    }
+
+    #[test]
+    fn a_hole_after_a_comparison_in_its_statement_is_maybe() {
+        // A comparison may call an `Eq` implementation, so it is not plain.
+        let program = "fn pair(a: Bool, s: String) -> String {\n    s\n}\n\nfn f(n: Int) -> String {\n    let s = pair(n == 1, \"{n + 1}\")\n    s\n}\n";
+        assert_eq!(
+            fixed(program, "{n + 1}").expect("fix").0,
+            Applicability::Maybe
+        );
+    }
+
+    #[test]
+    fn a_hole_in_a_closure_body_that_is_a_block_is_hoisted_in_the_closure() {
+        let program = "fn f(n: Int) -> String {\n    let show = |k: Int| {\n        \"{k + n}\"\n    }\n    show(1)\n}\n";
+        let (_, after) = fixed(program, "{k + n}").expect("a fix");
+        assert!(
+            after.contains("        let value = k + n\n        \"{value}\"\n"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_hole_in_a_function_other_than_the_first_is_found_by_its_span() {
+        let program = "fn a() -> Int {\n    1\n}\n\nfn b(n: Int) -> String {\n    \"{n + 1}\"\n}\n";
+        let (_, after) = fixed(program, "{n + 1}").expect("a fix");
+        assert!(
+            after.contains("fn b(n: Int) -> String {\n    let value = n + 1\n"),
+            "{after}"
+        );
+        // A span that is in no item has no statement to go before.
+        assert!(fixed("fn a() {\n}\n\n\"{1 + 1}\"\n", "{1 + 1}").is_none());
+    }
 }
