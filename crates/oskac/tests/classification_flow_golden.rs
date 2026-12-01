@@ -61,3 +61,14 @@ fn confidential_text_in_a_public_slot_is_e0321_as_json() {
     assert!(!ok, "the fixture should fail to check: {output}");
     assert_golden(&output, "check_classification_flow.json");
 }
+
+#[test]
+fn internal_text_printed_is_e0323() {
+    let (output, ok) = check("classification_sink.osk", None);
+    assert!(!ok, "the fixture should fail to check: {output}");
+    assert!(output.contains("E0323"), "{output}");
+    for fragment in ["`Internal`", "`Stdout.println`", "`Public`", "user {email}"] {
+        assert!(output.contains(fragment), "{fragment} in {output}");
+    }
+    assert_golden(&output, "check_classification_sink.txt");
+}

@@ -535,6 +535,13 @@ impl Body<'_, '_, '_> {
         self.record(span, resolution);
         let mut callable = self.instantiate(&sig, None, name.span);
         self.typed_args(span, callable.instance.clone());
+        if sig.intrinsic && sig.trait_name.is_none() {
+            // A sink is known by its qualified name (`sink_argument`).
+            let qualified = format!("{type_name}.{}", name.name);
+            if is_sink(&qualified) {
+                callable.intrinsic = Some(qualified);
+            }
+        }
         if let Some(declared) = &callable.receiver {
             // The receiver flows into `self` like an argument, so untrusted
             // text is no receiver of a method that wants trusted text.
@@ -837,7 +844,10 @@ impl Body<'_, '_, '_> {
                         (0, Some(first)) => self.expect(first, ty, arg.value.span),
                         _ => {
                             let position = Position::of(callable.intrinsic.as_deref(), param);
-                            self.argument(&arg.value, ty, position)
+                            match callable.intrinsic.as_deref().filter(|n| is_sink(n)) {
+                                Some(sink) => self.sink_argument(&arg.value, ty, sink),
+                                None => self.argument(&arg.value, ty, position),
+                            }
                         }
                     }
                 }
@@ -957,6 +967,44 @@ pub(super) fn target(sig: &FnSig, name: String) -> Callee {
         Callee::intrinsic(name)
     } else {
         Callee::Function(name)
+    }
+}
+
+/// The intrinsics that write text where a person or a log can read it, and
+/// so have a classification ceiling (ADR 0029): `Public` by default.
+fn is_sink(intrinsic: &str) -> bool {
+    matches!(intrinsic, "Stdout.println" | "Stderr.println" | "dbg")
+}
+
+impl Body<'_, '_, '_> {
+    /// An argument of the sink `sink`: it is refused, with `E0323`, when
+    /// it holds text or bytes above the sink's ceiling, `Public`.
+    fn sink_argument(&mut self, value: &Expr, param: &Ty, sink: &str) -> Ty {
+        let ty = self.expr(value, Some(param));
+        let settled = self.infer.settled(&ty);
+        let highest = settled
+            .classes()
+            .into_iter()
+            .max_by_key(|class| class.level().unwrap_or(0));
+        if let Some(held) = highest.filter(|class| class.level().unwrap_or(0) > 0) {
+            let name = held.name();
+            let text = self
+                .src
+                .get(value.span.start..value.span.end)
+                .unwrap_or("this value");
+            self.error(
+                codes::SINK_CEILING,
+                format!(
+                    "`{text}` is `{name}`, above `Public`, the ceiling of `{sink}`: `{sink}` \
+                     accepts only `Public` text and bytes, and code cannot raise its own \
+                     ceiling; print a `Public` value, such as a count or a fixed message, or \
+                     leave this value out"
+                ),
+                value.span,
+            );
+            return Ty::Error;
+        }
+        self.expect(&ty, param, value.span)
     }
 }
 
