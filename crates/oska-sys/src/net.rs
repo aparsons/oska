@@ -200,7 +200,11 @@ pub fn exchange_datagram(host: &str, port: i128, message: &[u8]) -> io::Result<V
         let read = socket
             .recv(&mut buffer)
             .map_err(|err| failed(describe(&err)))?;
-        if read >= 2 && message.len() >= 2 && buffer[..2] == message[..2] {
+        if read >= 2
+            && buffer
+                .get(..2)
+                .is_some_and(|head| message.get(..2) == Some(head))
+        {
             buffer.truncate(read);
             return Ok(buffer);
         }
@@ -324,7 +328,11 @@ impl NetListener {
 
     /// The port it listens on.
     pub fn port(&self) -> io::Result<u16> {
-        Ok(self.sockets[0].local_addr()?.port())
+        let socket = self
+            .sockets
+            .first()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        Ok(socket.local_addr()?.port())
     }
 
     /// The next connection, on either address, waiting at most
@@ -454,8 +462,8 @@ fn server_literal(
     size: usize,
 ) -> Option<(u16, String)> {
     let node = buffer.get(at..at + size)?;
-    let sockaddr = offset(usize::from_le_bytes(node[16..24].try_into().ok()?))?;
-    let length = i32::from_le_bytes(node[24..28].try_into().ok()?);
+    let sockaddr = offset(usize::from_le_bytes(node.get(16..24)?.try_into().ok()?))?;
+    let length = i32::from_le_bytes(node.get(24..28)?.try_into().ok()?);
     let family = u16::from_le_bytes(buffer.get(sockaddr..sockaddr + 2)?.try_into().ok()?);
     match family {
         2 if length >= 16 => {
@@ -564,6 +572,10 @@ const NETWORK_UNREACHABLE: &[i32] = &[101, 113, 51, 65, 10051, 10065];
 #[expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
+)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "test code: the buffers are built here with fixed sizes, and a wrong index fails the test"
 )]
 mod tests {
     use super::*;

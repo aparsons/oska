@@ -28,6 +28,10 @@
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
 )]
+#![expect(
+    clippy::indexing_slicing,
+    reason = "test code: a wrong index fails the test"
+)]
 
 use oska_sys::SizeClassAlloc;
 
