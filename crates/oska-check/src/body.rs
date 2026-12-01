@@ -70,6 +70,7 @@ use crate::{Attenuation, AuditSite, FnOrTest, TestName};
 pub(crate) mod attenuation;
 mod audit;
 mod calls;
+mod ceiling;
 mod derived;
 mod patterns;
 mod privacy;

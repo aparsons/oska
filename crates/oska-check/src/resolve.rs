@@ -82,6 +82,26 @@ fn classified_misuse(ty: &Type) -> Option<Diagnostic> {
     }
 }
 
+/// `E0322` for `ty` when it is a capability with a ceiling, as
+/// `HostConnect<L>`, and `L` is not one of the four levels. The ceiling is
+/// written as a level and nothing else (ADR 0029).
+fn ceiling_misuse(ty: &Type) -> Option<Diagnostic> {
+    let TypeKind::Path { args, .. } = &ty.kind else {
+        return None;
+    };
+    match args.as_slice() {
+        [] => None,
+        [level] if ty::class_written(level).is_some() => None,
+        _ => Some(Diagnostic::new(
+            codes::CLASSIFIED_MISUSE,
+            "a ceiling is written as one of the four levels, as in \
+             `HostConnect<Internal>`: `Public`, `Internal`, `Confidential` or \
+             `Restricted`; leave it out for `Public`",
+            ty.span,
+        )),
+    }
+}
+
 /// The message of `E0357`, wherever a `Secret<Float>` is written or made.
 pub(crate) const SECRET_FLOAT: &str = "`Secret<Float>` is refused: float arithmetic is not \
      constant-time on common hardware (a subnormal operand is slower), so a secret \
@@ -280,6 +300,14 @@ impl Resolver<'_, '_> {
                 // The level in `Classified<String, Confidential>` is a name
                 // of the flag, not of a type.
                 let classified = matches!(segments.as_slice(), [i] if i.name == ty::CLASSIFIED);
+                // So is the ceiling in `HostConnect<Confidential>`.
+                let ceiling = matches!(segments.as_slice(), [i] if ty::carries_ceiling(&i.name));
+                if ceiling {
+                    if let Some(diagnostic) = ceiling_misuse(ty) {
+                        self.diagnostics.push(diagnostic);
+                    }
+                    return;
+                }
                 for arg in args.iter().take(if classified { 1 } else { usize::MAX }) {
                     self.ty(arg);
                 }

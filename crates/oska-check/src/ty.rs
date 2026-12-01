@@ -255,6 +255,19 @@ const TRUST_FLAGGED: &[&str] = &[STRING, crate::builtins::BYTES];
 pub fn carries_trust_flag(name: &str) -> bool {
     TRUST_FLAGGED.contains(&name)
 }
+
+/// The capability types that carry a **ceiling** (ADR 0029): the highest
+/// classification a send through them accepts, written
+/// `HostConnect<Confidential>`. The ceiling is the type's `Label::class`,
+/// `Public` when it is not written. It runs the other way from the flag on
+/// text: a capability flows into a slot of the same or a *lower* ceiling,
+/// never a higher one, so no code raises a ceiling (see `infer.rs`).
+const CEILING_TYPES: &[&str] = &["HostConnect", "Connection"];
+
+/// Whether the type named `name` carries a ceiling.
+pub fn carries_ceiling(name: &str) -> bool {
+    CEILING_TYPES.contains(&name)
+}
 pub const OPTION: &str = "Option";
 pub const RESULT: &str = "Result";
 pub const LIST: &str = "List";
@@ -341,6 +354,32 @@ impl Ty {
                 Ty::Named(name, args, Label { class, ..label })
             }
             other => other,
+        }
+    }
+
+    /// The ceiling of this capability type, `None` for any other type.
+    pub fn ceiling(&self) -> Option<Class> {
+        match self {
+            Ty::Named(name, _, label) if carries_ceiling(name) => Some(label.class),
+            _ => None,
+        }
+    }
+
+    /// This type with the ceiling `class` on every capability type in it
+    /// that carries one, at any depth: what a call on a capability with
+    /// that ceiling gives back, as `connect` gives a `Connection`.
+    pub fn with_ceiling(&self, class: Class) -> Ty {
+        match self {
+            Ty::Named(name, args, label) => Ty::Named(
+                name.clone(),
+                args.iter().map(|a| a.with_ceiling(class)).collect(),
+                if carries_ceiling(name) {
+                    Label { class, ..*label }
+                } else {
+                    *label
+                },
+            ),
+            other => other.clone(),
         }
     }
 
@@ -639,6 +678,13 @@ impl fmt::Display for Ty {
             Ty::Named(name, args, label) => {
                 let untrusted = label.trust == Trust::Untrusted;
                 let level = label.class.level().filter(|l| *l > 0);
+                if carries_ceiling(name) {
+                    write!(f, "{name}")?;
+                    return match level {
+                        Some(_) => write!(f, "<{}>", label.class.name()),
+                        None => Ok(()),
+                    };
+                }
                 if untrusted {
                     write!(f, "{UNTRUSTED}<")?;
                 }

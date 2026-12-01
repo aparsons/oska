@@ -1,0 +1,7 @@
+$ oskac check . --release
+exit: 0
+--- stdout
+fn pkg.main.release: Declassify (declass)
+fn pkg.main.main: Stdout (out), Declassify (declass)
+src/main.osk:2:5: audit: lower (bytes 89..117)
+--- stderr

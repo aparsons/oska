@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// A `HostConnect` has the ceiling `Public`. Sending `Internal` text through
+// its connection is `E0328`.
+
+fn main(io: Stdout, net: Net) -> Result<(), IoError> {
+    let email: Classified<String, Internal> = "ada@example.com"
+    match net.restrict_to("host.example", 443).connect() {
+        Ok(c) => c.send(email)
+        Err(e) => io.println(e.message)
+    }
+}
