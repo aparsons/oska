@@ -32,6 +32,7 @@ A comment in any other position is **refused**: the formatter prints its line nu
 `scripts/check.sh` runs `oskac fmt --check` over every tracked `.osk` file except:
 
 - `crates/oska-check/src/`: the prelude and the `std` signature files are prelude mode, not user code.
+- `scripts/x509-roots/fixture/`: the golden output of a generator (`scripts/x509-roots/generate.py`), compared byte for byte.
 - `crates/*/tests/`: inputs of the test suites. Many are broken on purpose, are cryptographic test vectors, or are read by tests that name their line numbers, so they are not rewritten. The property tests still run the formatter over every one of them, and require that it keeps the three properties (same text twice, same tree, same comments).
 
 Three files in the repo are refused by `oskac fmt`; the property test names the first two (it skips symlinks). None holds a comment it cannot place; each is a test input that is meant not to be formatted:
