@@ -124,6 +124,57 @@ mod tests {
         }
     }
 
+    /// macOS counts as Linux does (#787): the same words and counters in
+    /// the writable data of a Mach-O executable of either architecture,
+    /// which a program written for the Linux lowering cannot tell apart.
+    #[test]
+    fn a_macos_covered_test_executable_counts_as_linux_does() {
+        let source = oska_check::check_module(SOURCE)
+            .program
+            .expect("the program should check");
+        let units = crate::coverage_offsets(&source).len();
+        let linux = lower_for(Entry::CoveredTests, Target::LinuxX86_64);
+        for target in [Target::MacosAarch64, Target::MacosX86_64] {
+            let covered = lower_for(Entry::CoveredTests, target);
+            let plain = lower_for(Entry::Tests, target);
+            assert_eq!(counter_uses(&covered), units, "{target:?}");
+            assert_eq!(counter_uses(&plain), 0, "{target:?}: no flag, no counting");
+            assert_eq!(covered.data_size, linux.data_size, "{target:?}");
+            assert_eq!(plain.data_size, lower_for(Entry::Main, target).data_size);
+            for name in ["std.rt.exit_covered", "std.rt.coverage_begin"] {
+                let has = |m: &Module| m.functions.iter().any(|f| f.name == name);
+                assert!(has(&covered) && !has(&plain), "{target:?}: {name}");
+            }
+        }
+    }
+
+    /// The Mach-O executables are written for both architectures, with a
+    /// writable segment that holds the counters, and a plain test
+    /// executable is the one `build_tests_hooked` writes.
+    #[test]
+    fn a_macos_covered_test_executable_is_written_and_a_plain_one_is_unchanged() {
+        let program = oska_check::check_module(SOURCE)
+            .program
+            .expect("the program should check");
+        for target in [Target::MacosAarch64, Target::MacosX86_64] {
+            let covered = crate::build_tests_covered(&program, target, false)
+                .expect("a covered test executable is built");
+            let plain = crate::build_tests_hooked(&program, target, false)
+                .expect("a plain test executable is built");
+            assert_eq!(
+                &covered[..4],
+                &[0xcf, 0xfa, 0xed, 0xfe],
+                "{target:?}: Mach-O"
+            );
+            assert_ne!(covered, plain, "{target:?}");
+            assert_eq!(
+                plain,
+                crate::build_tests_hooked(&program, target, false).expect("again"),
+                "{target:?}: building is deterministic"
+            );
+        }
+    }
+
     /// The lowering is the same for every target (plain loads and stores
     /// before register allocation), so aarch64 Linux counts as x86_64 does
     /// (#786): the same counters, and the same words of data.

@@ -403,9 +403,12 @@ mod tests {
 
     /// The lines and hit counts of `fixture`'s tests, from the native
     /// backend and from the interpreter, as `Locator::line_hits` gives them.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     fn line_hits_of(
         fixture: &str,
@@ -424,11 +427,7 @@ mod tests {
         let cached = Cached::new(None, crate::cache::file_sources(&name, &src));
         let (tested, native) = test_program_covered(
             &program,
-            if cfg!(target_arch = "aarch64") {
-                oska_native::Target::LinuxAarch64
-            } else {
-                oska_native::Target::LinuxX86_64
-            },
+            oska_native::Target::host().ok_or("the host runs native tests")?,
             options,
             false,
             &cached,
@@ -446,9 +445,12 @@ mod tests {
         Ok((lines(&native)?, lines(&interpreted)?))
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
     ))]
     #[test]
     fn native_hit_counts_are_the_interpreters() -> Result<(), String> {

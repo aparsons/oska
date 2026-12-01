@@ -92,21 +92,6 @@ fn the_summary_is_the_plain_report_with_lines_added_at_its_end() -> Outcome {
     }
 }
 
-/// x86_64 and aarch64 Linux and x86_64 Windows count lines natively
-/// (`coverage_native.rs`, #785, #786, #788); the other hosts refuse the flag
-/// alone until their ticket lands (#787).
-#[cfg(not(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    all(windows, target_arch = "x86_64")
-)))]
-#[test]
-fn the_native_backend_does_not_count_lines_yet_so_the_flag_alone_is_refused() {
-    assert_golden("native_refused", &["test", FILE, "--coverage"]);
-}
-
 /// A program the checker refuses, in a scratch directory.
 fn refused_program(name: &str) -> Result<Scratch, String> {
     let dir = Scratch::new("coverage-golden", name);

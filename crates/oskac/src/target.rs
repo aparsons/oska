@@ -55,11 +55,6 @@ pub(crate) fn on_target(
     flags: Flags,
     args: &[String],
 ) -> ExitCode {
-    if let (true, Command::Test(_)) = (flags.coverage, command) {
-        if let Some(code) = crate::coverage::refuse(flags) {
-            return code;
-        }
-    }
     let store = cache::for_command(flags.no_cache);
     let store = store.as_ref();
     match package::target(path.copied()) {
