@@ -1,0 +1,6 @@
+$ oskac check main.osk
+exit: 0
+--- stdout
+fn send: HostConnect<Internal> (host)
+fn main: Stdout (out)
+--- stderr

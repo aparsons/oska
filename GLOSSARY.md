@@ -205,7 +205,7 @@ A flag on text and bytes that says how far the data may travel: `Public`, `Inter
 _Avoid_: sensitivity level, label, tainted, sensitive
 
 **Ceiling**:
-The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening. Decided in ADR 0029 and not built yet.
+The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening, shown in the authority report as `HostConnect<Internal>`. Decided in ADR 0029.
 _Avoid_: clearance, limit
 
 **Declassification**:

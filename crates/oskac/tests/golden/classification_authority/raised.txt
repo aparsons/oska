@@ -1,0 +1,10 @@
+$ oskac check main.osk --baseline=baseline.json
+exit: 3
+--- stdout
+fn send: HostConnect<Internal> (host)
+fn main: Stdout (out)
+baseline: baseline.json
+  widened fn send: +HostConnect<Internal>
+  narrowed fn send: -HostConnect
+--- stderr
+error: authority widened against the baseline baseline.json: a function gained authority or became impure, an audit site was added, or the program reaches a new kind; approving this means updating the baseline, a change for the user to review
