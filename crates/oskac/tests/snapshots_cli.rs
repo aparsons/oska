@@ -539,7 +539,7 @@ test \"in a helper\" {
     assert_eq!(text(failure.get("code")), "P0014");
     assert_eq!(
         frames_of(&failure),
-        ["helper@2:5", "test \"in a helper\"@6:5"],
+        ["helper@3:5", "test \"in a helper\"@7:5"],
         "{report}"
     );
 }

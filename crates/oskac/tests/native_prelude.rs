@@ -32,6 +32,9 @@ const PRELUDE: &str = include_str!("../../oska-check/src/prelude.osk");
 
 /// `std.html`'s source.
 const STD_HTML: &str = include_str!("../../oska-check/src/std/html.osk");
+/// `std.test`'s and `std.approval`'s sources.
+const STD_TEST: &str = include_str!("../../oska-check/src/std/test.osk");
+const STD_APPROVAL: &str = include_str!("../../oska-check/src/std/approval.osk");
 
 /// Why the native test host does not record network attempts yet.
 const NATIVE_NET_ATTEMPTS: &str =
@@ -170,11 +173,12 @@ fn bodiless_functions(module: &Module) -> Vec<String> {
     names
 }
 
-/// Every body-less function of the prelude and `std.html` that a backend
+/// Every body-less function of the prelude, `std.html`, `std.test` and
+/// `std.approval` that a backend
 /// must implement.
 fn required() -> Vec<String> {
     let mut names = Vec::new();
-    for src in [PRELUDE, STD_HTML] {
+    for src in [PRELUDE, STD_HTML, STD_TEST, STD_APPROVAL] {
         let module = oska_syntax::parse_prelude(src).expect("the source should parse");
         names.extend(bodiless_functions(&module));
     }

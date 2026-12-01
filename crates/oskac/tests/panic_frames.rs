@@ -242,8 +242,8 @@ fn a_failed_assertion_inside_a_helper_reports_frames_back_to_the_test() {
         failed_test_frames("helper_test", HELPER_TEST),
         (
             vec![
-                "check_positive@2:5".to_string(),
-                "test \"negative numbers are positive\"@6:5".to_string()
+                "check_positive@3:5".to_string(),
+                "test \"negative numbers are positive\"@7:5".to_string()
             ],
             0
         )
@@ -259,8 +259,8 @@ fn a_test_named_with_the_bytes_a_native_report_separates_frames_by_keeps_its_fra
         failed_test_frames("separator_name", &src),
         (
             vec![
-                "check_positive@2:5".to_string(),
-                "test \"a\u{1f}b\u{1e}c\u{1d}d\"@6:5".to_string()
+                "check_positive@3:5".to_string(),
+                "test \"a\u{1f}b\u{1e}c\u{1d}d\"@7:5".to_string()
             ],
             0
         )
