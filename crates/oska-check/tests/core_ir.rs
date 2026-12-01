@@ -6,6 +6,7 @@
 //! The goldens under `tests/core_ir/` pin the form. Refresh them with
 //! `UPDATE_GOLDEN=1`, and only for an intentional change, which is a new
 //! core IR version.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use std::ops::ControlFlow;
 use std::path::PathBuf;

@@ -112,6 +112,10 @@ fn items_hash(
             hashing::word(interp.variant_index(ty, variant) as u64),
             Rc::clone(fields),
         ),
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker guarantees that a derived `Hash` is called on a list, struct or enum"
+        )]
         other => unreachable!("the checker guarantees a list, struct or enum, found {other:?}"),
     };
     for item in items.iter() {
@@ -190,6 +194,10 @@ fn items_cmp(
             }
             (lhs, rhs)
         }
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker guarantees that a derived `Ord` compares two lists or two variants"
+        )]
         other => unreachable!("the checker guarantees two lists or two variants, found {other:?}"),
     };
     for (l, r) in lhs.iter().zip(rhs.iter()) {
@@ -229,6 +237,10 @@ fn items_eq(interp: &mut Interpreter<'_, '_>, args: &mut Args, span: Span) -> Re
             }
             (lhs, rhs)
         }
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker guarantees that a derived `Eq` compares two lists or two variants"
+        )]
         other => unreachable!("the checker guarantees two lists or two variants, found {other:?}"),
     };
     if lhs.len() != rhs.len() {

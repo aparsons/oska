@@ -468,6 +468,10 @@ fn json_lines(items: &[String]) -> String {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::{write, Changed};
     use crate::package::Files;

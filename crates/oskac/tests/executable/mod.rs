@@ -8,6 +8,10 @@
 //! that file (`ETXTBSY`, "Text file busy"). So a test that writes an
 //! executable in its own process and runs it straight away fails now and
 //! then, whenever another thread forks in between.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::Path;
 use std::process::Command;

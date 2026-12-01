@@ -75,10 +75,20 @@ fn wrapping_mul(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Pan
 /// operations wrap modulo 2 to 128, a multiple of every width here, so
 /// the low bits are the result.
 fn wrapping(args: &[Value], op: fn(u128, u128) -> u128) -> Value {
-    let [a, b] = args else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker passes a receiver and one argument to a wrapping operation"
+    )]
+    let [a, b] = args
+    else {
         unreachable!("a receiver and an argument");
     };
-    let Value::Int(a, int) = *a else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker allows wrapping arithmetic on integers only"
+    )]
+    let Value::Int(a, int) = *a
+    else {
         unreachable!("the checker allows wrapping arithmetic on integers only");
     };
     // Both are unsigned, so non-negative.

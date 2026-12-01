@@ -3,6 +3,10 @@
 //! module is well formed, and the version it names is the one the
 //! toolchain reports. That the module equals the generator's output on the
 //! pinned input is `scripts/zone-data/test.sh`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::HashSet;
 

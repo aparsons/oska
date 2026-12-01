@@ -397,6 +397,10 @@ impl<'p> Lowering<'p> {
                 let params = body.thunk_function(*intrinsic, name, type_args, ty, origin)?;
                 body.finish(&qualified(instance), params, NOWHERE)
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "`lower` sends a function of the program to `function`, and only the other instances reach this match"
+            )]
             Instance::Function { .. } | Instance::Requires { .. } => {
                 unreachable!("a function of the program is lowered by `function`")
             }

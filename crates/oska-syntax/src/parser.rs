@@ -397,6 +397,10 @@ impl<'a> Parser<'a> {
         match self.peek() {
             Some(TokenKind::Ident(_)) => {
                 let span = self.peek_span();
+                #[expect(
+                    clippy::unreachable,
+                    reason = "`peek` just showed an identifier, and `bump_kind` takes that same token"
+                )]
                 let Some(TokenKind::Ident(name)) = self.bump_kind() else {
                     unreachable!("the next token is an identifier");
                 };
@@ -1657,6 +1661,10 @@ impl<'a> Parser<'a> {
                 Some(TokenKind::Float(text)) => ExprKind::Float(text),
                 Some(TokenKind::SinkStr { tag, value }) => ExprKind::SinkStr { tag, value },
                 Some(TokenKind::Ident(name)) => ExprKind::Name(Ident { name, span: start }),
+                #[expect(
+                    clippy::unreachable,
+                    reason = "`peek` just showed one of the four kinds above, and `bump_kind` takes that same token"
+                )]
                 _ => unreachable!("the token peeked at"),
             },
             Some(TokenKind::Str(_)) => {
@@ -2175,6 +2183,11 @@ fn hole_path(inner: &str, offset: usize) -> Option<Vec<Ident>> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
     use super::*;
 

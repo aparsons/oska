@@ -7,6 +7,7 @@
 //! does at run time is held by `crates/oskac/tests/native_http.rs` (a
 //! loopback server) and `crates/oskac/tests/fixtures/http_reader.osk` (the
 //! response parser, on both backends).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

@@ -28,7 +28,7 @@ fn no_wording_holds_an_error_number() {
 fn every_kind_has_one_wording() {
     for (index, (kind, _)) in IO_KINDS.iter().enumerate() {
         assert!(
-            IO_KINDS[..index].iter().all(|(other, _)| other != kind),
+            IO_KINDS.iter().take(index).all(|(other, _)| other != kind),
             "{kind:?} is listed twice"
         );
     }

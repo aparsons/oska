@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The human-readable tree printed by `oskac parse` without `--format=json`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_syntax::{module_to_tree, parse_module};
 

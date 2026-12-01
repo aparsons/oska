@@ -2,6 +2,10 @@
 //! Scrubbed files: no fixture of the harness or the driver, and no
 //! committed result, holds a real home path. Recorded transcripts and
 //! results are scrubbed before they are committed. No test calls a model.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 /// Every file beneath `dir`.
 fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

@@ -207,6 +207,10 @@ fn write_string(s: &str, out: &mut String) {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::read;
 

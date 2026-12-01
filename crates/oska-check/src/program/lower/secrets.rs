@@ -27,6 +27,10 @@ impl Lowering<'_> {
                             BinaryOp::Sub => "wrapping_sub",
                             _ => "wrapping_mul",
                         };
+                        #[expect(
+                            clippy::unreachable,
+                            reason = "the checker refuses arithmetic on a secret that is not a secret integer (`E0223`)"
+                        )]
                         let name = int_name(&inner).unwrap_or_else(|| {
                             unreachable!(
                                 "the checker refuses arithmetic on a secret that is not a \

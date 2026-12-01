@@ -661,7 +661,10 @@ impl Body<'_, '_> {
 
     /// `receiver.ok_or(error)`: `Ok` of its field when it is `Some`, else
     /// `Err(error)`, which takes over `error`'s reference.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct piece of lowering state; a struct would only rename them"
+    )]
     fn ok_or(
         &mut self,
         receiver: Temp,

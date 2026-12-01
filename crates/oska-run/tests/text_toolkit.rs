@@ -6,6 +6,10 @@
 //! The string tests run on non-ASCII text, where a byte offset and a
 //! character index differ. The `list_dir` confinement tests run on
 //! [`RealHost`] against a real temporary directory, with real symlinks.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -17,7 +17,10 @@
 use std::fs;
 
 // The declarations use `u8` pointers, as the definitions do.
-#[allow(suspicious_runtime_symbol_definitions)]
+#[allow(
+    suspicious_runtime_symbol_definitions,
+    reason = "the test declares the C symbols with byte pointers as the crate does"
+)]
 extern "C" {
     fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
     fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;

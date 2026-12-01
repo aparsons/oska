@@ -83,6 +83,10 @@ pub(crate) fn write_stdout(text: &str) {
     {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        #[expect(
+            clippy::panic,
+            reason = "a stdout that cannot be written, as when it is full, is meant to reach the crash handler (`crash.rs`), which reports it and exits 101; `tests/crash_handler.rs` pins that"
+        )]
         Err(err) => panic!("failed printing to stdout: {err}"),
     }
 }
