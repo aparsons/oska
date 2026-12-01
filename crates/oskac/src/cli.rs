@@ -41,6 +41,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--update] [--coverage]
+               [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -51,7 +52,9 @@ USAGE:
                                            with --interpret), end the text
                                            report with each function's share
                                            of lines run and the lines that
-                                           never ran
+                                           never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -175,6 +178,8 @@ pub(crate) struct Flags {
     /// `--coverage`: `oskac test` counts the lines the tests run and ends
     /// its report with a per-function summary (`coverage.rs`).
     pub(crate) coverage: bool,
+    /// `--coverage-lcov=<path>`: also write an LCOV tracefile there.
+    pub(crate) coverage_lcov: Option<&'static str>,
     /// `--dry-run`: `oskac fix` prints the diff it would write, and
     /// writes nothing.
     pub(crate) dry_run: bool,
@@ -325,6 +330,14 @@ impl CommandLine {
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
                 "--coverage" => line.flags.coverage = true,
+                lcov if lcov.starts_with("--coverage-lcov=") => {
+                    line.flags.coverage = true;
+                    if let Some(path) = lcov.strip_prefix("--coverage-lcov=") {
+                        // `Flags` is `Copy`: the path lives as long as the
+                        // process, and the last flag wins.
+                        line.flags.coverage_lcov = Some(Box::leak(path.into()));
+                    }
+                }
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
                 "--no-cache" => line.flags.no_cache = true,
@@ -427,6 +440,7 @@ mod tests {
                 integration: true,
                 interpret: false,
                 coverage: false,
+                coverage_lcov: None,
                 dry_run: false,
                 placeholders: false,
                 no_cache: true,
