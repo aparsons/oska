@@ -17,7 +17,7 @@ use crate::dependencies::Dependencies;
 use crate::manifest::is_snake_case;
 use crate::{
     check_alias_clashes, check_module_with, check_parsed, codes, hoist, link, parse_manifest,
-    Attenuation, AuditSite, CheckOptions, CheckReport,
+    Attenuation, AuditSite, CheckOptions, CheckReport, CoverableFunction, CoverageTable,
 };
 
 /// The manifest's path in a package, and in the reports.
@@ -333,6 +333,16 @@ impl<'p> Joined<'p> {
         };
         (module, local, index)
     }
+
+    /// The line, counted from 1, of `offset` of the joined text, in the
+    /// file of the module at `index` in package order.
+    fn line_in(&self, index: usize, offset: usize) -> usize {
+        let local = self
+            .modules
+            .get(index)
+            .map_or(offset, |(_, start)| offset.saturating_sub(*start));
+        self.location(index, local).line
+    }
 }
 
 /// What [`Joined::local`] names in a join of no modules, which a package
@@ -593,6 +603,38 @@ impl<'p> Locator<'p> {
         }
         let (module, _, _) = self.joined.as_ref()?.local(span);
         Some(module.module.as_str())
+    }
+}
+
+impl Locator<'_> {
+    /// The table of coverable lines of `program`, the checked program of
+    /// this package (ADR 0030): for each function, its file and the lines
+    /// that can run. A function no test calls is in it, and the lines of
+    /// a `std` module are marked. It depends on the program alone, so
+    /// every backend reads the same table. `None` for a package with no
+    /// modules, which has no file to name.
+    pub fn coverage_table(&self, program: &crate::program::Program) -> Option<CoverageTable> {
+        let joined = self.joined.as_ref()?;
+        let functions = program
+            .functions
+            .iter()
+            .map(|(name, function)| {
+                let (module, _, index) = joined.local(function.span);
+                let mut lines: Vec<usize> = crate::coverage::starts(function)
+                    .into_iter()
+                    .map(|offset| joined.line_in(index, offset))
+                    .collect();
+                lines.sort_unstable();
+                lines.dedup();
+                CoverableFunction {
+                    name: name.clone(),
+                    file: module.path.clone(),
+                    std: link::is_std_path(&module.module),
+                    lines,
+                }
+            })
+            .collect();
+        Some(CoverageTable { functions })
     }
 }
 
