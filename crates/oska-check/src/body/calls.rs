@@ -15,7 +15,7 @@ use crate::items::{Bound, FieldsInfo, FnSig, Receiver, Shape};
 use crate::program::lower::Resolution;
 use crate::program::{Callee, Construct};
 
-use crate::ty::{self, Cap, Ty};
+use crate::ty::{self, Cap, Class, Ty};
 
 /// `Map`, as the checker names it once the program has `std.map`.
 const MAP: &str = "pkg.std.map.Map";
@@ -554,6 +554,13 @@ impl Body<'_, '_, '_> {
                 self.expect(declared, &receiver, base.span);
             }
         }
+        if sig.trait_name.is_none() && sig.intrinsic {
+            if let Some(ty) =
+                self.ceiling_call(&receiver, &type_name, &name.name, &callable, args, span)
+            {
+                return ty;
+            }
+        }
         self.follow_held_trust(&mut callable, &type_name, &receiver);
         if let Ty::Param(_) = receiver {
             // A bound's method on a generic parameter: the parameter may
@@ -567,6 +574,13 @@ impl Body<'_, '_, '_> {
             }
             _ => {
                 let ret = self.apply(callable, args, expected, span);
+                // What a capability with a ceiling gives back, such as a
+                // `Connection`, has the same ceiling.
+                let ret = match self.ceiling_of(&receiver) {
+                    Class::Public => ret,
+                    ceiling if type_name == "HostConnect" => ret.with_ceiling(ceiling),
+                    _ => ret,
+                };
                 let prelude = sig.trait_name.is_none() && sig.intrinsic;
                 if prelude && type_name == ty::SECRET && name.name == "ct_select" {
                     self.ct_select_type(&ret, span);
