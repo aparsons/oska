@@ -28,6 +28,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Networking with host capabilities](networking.md): `HostConnect`, `Connection`, loopback listening, and how a test sees the network.
 - [TLS 1.3](tls.md): `std.tls`, a TLS client written in Oska, and what it checks.
 - [HTTPS GET](http.md): `std.http`, which fetches a file over TLS and returns an untrusted body.
+- [Data classification](classification.md): `Classified<String, Confidential>`, sink ceilings, `Declassify`, and the known holes.
 - [Secrets and constant-time code](secrets.md): secret integers, `Secret<Bytes>`, `ct_eq` and `ct_select`, and what the checker refuses.
 - [Threat model](threat-model.md): what Oska guarantees, where each guarantee stops, the supply chain, and what the site trusts.
 
