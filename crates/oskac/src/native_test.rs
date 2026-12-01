@@ -397,7 +397,13 @@ mod tests {
 
     /// The lines and hit counts of `fixture`'s tests, from the native
     /// backend and from the interpreter, as `Locator::line_hits` gives them.
-    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))]
     fn line_hits_of(
         fixture: &str,
     ) -> Result<(Vec<oska_check::FunctionHits>, Vec<oska_check::FunctionHits>), String> {
@@ -433,7 +439,13 @@ mod tests {
         Ok((lines(&native)?, lines(&interpreted)?))
     }
 
-    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))]
     #[test]
     fn native_hit_counts_are_the_interpreters() -> Result<(), String> {
         for fixture in [

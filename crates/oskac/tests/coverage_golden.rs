@@ -92,10 +92,16 @@ fn the_summary_is_the_plain_report_with_lines_added_at_its_end() -> Outcome {
     }
 }
 
-/// x86_64 Linux and macOS count lines natively (`coverage_native.rs`,
-/// #785, #787); the other hosts refuse the flag alone until their tickets
-/// land (#786, #788).
-#[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")))]
+/// Linux (x86_64, aarch64) and macOS count lines natively
+/// (`coverage_native.rs`, #785 to #787); Windows refuses the flag alone
+/// until its ticket lands (#788).
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
+)))]
 #[test]
 fn the_native_backend_does_not_count_lines_yet_so_the_flag_alone_is_refused() {
     assert_golden("native_refused", &["test", FILE, "--coverage"]);

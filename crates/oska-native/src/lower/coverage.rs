@@ -175,6 +175,52 @@ mod tests {
         }
     }
 
+    /// The lowering is the same for every target (plain loads and stores
+    /// before register allocation), so aarch64 Linux counts as x86_64 does
+    /// (#786): the same counters, and the same words of data.
+    #[test]
+    fn aarch64_linux_lowers_the_same_counters_as_x86_64() {
+        for kind in [Entry::Tests, Entry::CoveredTests, Entry::Main] {
+            let (x86, arm) = (
+                lower_for(kind, Target::LinuxX86_64),
+                lower_for(kind, Target::LinuxAarch64),
+            );
+            assert_eq!(counter_uses(&x86), counter_uses(&arm));
+            assert_eq!(x86.data_size, arm.data_size);
+        }
+        let counted = lower_for(Entry::CoveredTests, Target::LinuxAarch64);
+        assert_eq!(counter_uses(&counted), 2);
+        for name in ["std.rt.exit_covered", "std.rt.coverage_begin"] {
+            assert!(counted.functions.iter().any(|f| f.name == name), "{name}");
+        }
+    }
+
+    /// A covered test executable for aarch64 Linux assembles to an aarch64
+    /// ELF that differs from the plain one, and the plain one is the same
+    /// with or without this code existing (it builds twice alike).
+    #[test]
+    fn a_covered_aarch64_executable_builds_and_a_plain_one_is_unchanged() {
+        let program = oska_check::check_module(SOURCE)
+            .program
+            .expect("the program should check");
+        let build = |covered: bool| {
+            if covered {
+                crate::build_tests_covered(&program, Target::LinuxAarch64, false)
+            } else {
+                crate::build_tests(&program, Target::LinuxAarch64)
+            }
+            .expect("the tests should build")
+        };
+        let (plain, covered) = (build(false), build(true));
+        for elf in [&plain, &covered] {
+            assert_eq!(&elf[..4], b"\x7fELF");
+            assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 183, "EM_AARCH64");
+        }
+        assert_eq!(plain, build(false), "a build is reproducible");
+        assert_ne!(plain, covered);
+        assert!(covered.len() > plain.len());
+    }
+
     /// Nothing changes without the flag: a plain test executable's
     /// writable data is a program's, with no word for coverage.
     #[test]
