@@ -134,7 +134,7 @@ impl<'p> Lowering<'p> {
             }
             Entry::Tests => body.call_test()?,
             Entry::CoveredTests => {
-                body.start_coverage();
+                body.start_coverage()?;
                 body.call_test()?;
             }
         }

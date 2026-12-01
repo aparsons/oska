@@ -165,3 +165,16 @@ fn a_program_without_the_flag_has_no_counters() -> Outcome {
     assert!(!text.contains(oska_native::COVERAGE_MARK), "{text}");
     Ok(())
 }
+
+#[test]
+fn a_program_with_no_coverable_unit_still_hands_over_and_passes() -> Outcome {
+    let scratch = Scratch::new("coverage_native", "zero");
+    let file = scratch.path().join("zero.osk");
+    std::fs::write(&file, "test \"empty\" {\n    t.assert(true)\n}\n")
+        .map_err(|e| e.to_string())?;
+    let path = file.to_string_lossy().into_owned();
+    let output = oskac(&["test", &path, "--coverage"], None);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout_of(&output));
+    assert_eq!(summary(&output)?, "  total: 0/0 lines run\n");
+    Ok(())
+}

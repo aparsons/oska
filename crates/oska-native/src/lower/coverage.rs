@@ -9,16 +9,17 @@
 //! [`crate::coverage_offsets`]. The unit adds 1 to its counter as it
 //! starts, with the backend's plain loads and stores before register
 //! allocation, so every target counts alike and a panic loses nothing:
-//! the counts are in memory when `std.rt`'s `exit` hands them to `oskac`
-//! (`crate::coverage_counts`). Without the flag no counter exists and no
+//! the counts are in memory when `std.rt`'s `exit_covered` hands them to
+//! `oskac` (`crate::coverage_counts`). Without the flag no counter exists and no
 //! code counts.
 
 use super::*;
 
 impl Body<'_, '_> {
-    /// Before `main` and the tests run: tell `std.rt` how many counters
-    /// there are, in the word its `exit` reads.
-    pub(super) fn start_coverage(&mut self) {
+    /// Before the tests run: tell `std.rt` how many counters there are,
+    /// in the word its `exit_covered` reads, and have it take this run's
+    /// nonce from the environment.
+    pub(super) fn start_coverage(&mut self) -> Result<(), Diagnostic> {
         let count = self.lowering.counters.len() as i64;
         let globals = self.temp();
         self.push(Inst::Addr {
@@ -27,6 +28,8 @@ impl Body<'_, '_> {
         });
         let count = self.constant(count);
         self.store(globals, COVERAGE_COUNT_WORD * layout::WORD, count);
+        self.call_runtime("coverage_begin", Vec::new(), NOWHERE)?;
+        Ok(())
     }
 
     /// Count one run of the coverable unit that starts at the byte offset
@@ -102,9 +105,84 @@ mod tests {
         assert_eq!(counter_uses(&counted), units);
         assert_eq!(
             counted.data_size - plain.data_size,
-            units as u32 * layout::WORD,
-            "one word for each counter, and none without the flag"
+            (COVERAGE_COUNTERS - GLOBALS + units as u32) * layout::WORD,
+            "the header words and one for each counter, and none without the flag"
         );
         assert_eq!(counter_uses(&lower(Entry::Main)), 0);
+    }
+
+    /// Nothing changes without the flag: a plain test executable's
+    /// writable data is a program's, with no word for coverage.
+    #[test]
+    fn a_plain_test_executable_has_the_data_of_a_program() {
+        let (plain, main) = (lower(Entry::Tests), lower(Entry::Main));
+        assert_eq!(plain.data_size, main.data_size);
+        assert_eq!(plain.extra_args, GLOBALS * layout::WORD);
+        assert_eq!(main.extra_args, GLOBALS * layout::WORD);
+    }
+
+    /// `std.rt` names the coverage words as numbers, which must be the
+    /// lowering's.
+    #[test]
+    fn std_rt_names_the_words_the_lowering_lays_out() {
+        let rt = include_str!("../../../oska-check/src/std/rt.osk");
+        let tail = rt
+            .split("// ---- Coverage in a test executable")
+            .nth(1)
+            .expect("the coverage section of std.rt");
+        for word in [COVERAGE_COUNT_WORD, COVERAGE_NONCE_WORD, COVERAGE_COUNTERS] {
+            assert!(tail.contains(&format!("global({word})")), "global({word})");
+        }
+        assert_eq!(COVERAGE_COUNTERS - COVERAGE_NONCE_WORD, 4, "32 bytes");
+        assert_eq!(crate::COVERAGE_NONCE_LEN, 32);
+    }
+
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A process's stdout: `head`, the mark, `nonce` and each of `counts`.
+    fn stdout_of(head: &str, nonce: &str, counts: &[u64]) -> Vec<u8> {
+        let mut bytes = head.as_bytes().to_vec();
+        bytes.extend_from_slice(crate::COVERAGE_MARK.as_bytes());
+        bytes.extend_from_slice(nonce.as_bytes());
+        for count in counts {
+            bytes.extend_from_slice(&count.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_trailer_is_read_when_it_is_exactly_the_process_s() {
+        let out = stdout_of("report\n", NONCE, &[3, 0, 70_000]);
+        assert_eq!(
+            crate::coverage_counts(&out, NONCE, 3),
+            Some((vec![3, 0, 70_000], &b"report\n"[..]))
+        );
+        let none = stdout_of("", NONCE, &[]);
+        assert_eq!(
+            crate::coverage_counts(&none, NONCE, 0),
+            Some((vec![], &b""[..])),
+            "a program with no unit still hands over its header"
+        );
+    }
+
+    #[test]
+    fn a_forged_short_or_missing_trailer_is_not_read() {
+        let forged = stdout_of("", "ffffffffffffffffffffffffffffffff", &[9, 9, 9]);
+        assert_eq!(
+            crate::coverage_counts(&forged, NONCE, 3),
+            None,
+            "wrong nonce"
+        );
+        let out = stdout_of("", NONCE, &[1, 2]);
+        assert_eq!(crate::coverage_counts(&out, NONCE, 3), None, "short");
+        assert_eq!(crate::coverage_counts(&out, NONCE, 1), None, "long");
+        assert_eq!(
+            crate::coverage_counts(b"report\n", NONCE, 0),
+            None,
+            "missing"
+        );
+        assert_eq!(crate::coverage_counts(&out, "short", 2), None, "bad nonce");
+        let cut = &out[..out.len() - 3];
+        assert_eq!(crate::coverage_counts(cut, NONCE, 2), None, "cut off");
     }
 }

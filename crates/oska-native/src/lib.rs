@@ -442,22 +442,42 @@ pub fn coverage_offsets(program: &Program) -> Vec<usize> {
 /// What starts the counts a covered test executable ends its stdout with.
 pub const COVERAGE_MARK: &str = "oska-coverage-counts ";
 
+/// The length of the nonce a covered test executable echoes: the 32
+/// bytes of `OSKA_COVERAGE_NONCE`, which `oskac` sets for the process.
+pub const COVERAGE_NONCE_LEN: usize = 32;
+
 /// The counts at the end of a covered test executable's `stdout`
-/// ([`build_tests_covered`]), one for each of [`coverage_offsets`], and the
-/// rest of `stdout`: the counts are [`COVERAGE_MARK`], each count in
-/// decimal and a space, and a newline. `None` when `stdout` does not end
-/// with them, as when the process was cut short.
-pub fn coverage_counts(stdout: &[u8]) -> Option<(Vec<u64>, &[u8])> {
-    let mark = COVERAGE_MARK.as_bytes();
-    let start = stdout.windows(mark.len()).rposition(|w| w == mark)?;
-    let text = std::str::from_utf8(&stdout[start + mark.len()..])
-        .ok()?
-        .strip_suffix(" \n")?;
-    let counts = text
-        .split(' ')
-        .map(|n| n.parse().ok())
-        .collect::<Option<_>>()?;
-    Some((counts, &stdout[..start]))
+/// ([`build_tests_covered`]), and the rest of `stdout`. Its last
+/// `COVERAGE_MARK.len() + COVERAGE_NONCE_LEN + 8 * units` bytes are the
+/// mark, the `nonce` the process was given and one count for each of
+/// [`coverage_offsets`], 8 bytes each, least significant first. `None`
+/// unless they are exactly that: a program that prints a trailer of its
+/// own does not know the nonce, and a process cut short, or one whose
+/// units are not these, has none.
+pub fn coverage_counts<'a>(
+    stdout: &'a [u8],
+    nonce: &str,
+    units: usize,
+) -> Option<(Vec<u64>, &'a [u8])> {
+    if nonce.len() != COVERAGE_NONCE_LEN {
+        return None;
+    }
+    let size = COVERAGE_MARK.len() + COVERAGE_NONCE_LEN + 8 * units;
+    let (rest, trailer) = stdout.split_at(stdout.len().checked_sub(size)?);
+    let (head, counts) = trailer.split_at(COVERAGE_MARK.len() + COVERAGE_NONCE_LEN);
+    let (mark, echoed) = head.split_at(COVERAGE_MARK.len());
+    if mark != COVERAGE_MARK.as_bytes() || echoed != nonce.as_bytes() {
+        return None;
+    }
+    let counts = counts
+        .chunks_exact(8)
+        .map(|word| {
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(word);
+            u64::from_le_bytes(bytes)
+        })
+        .collect();
+    Some((counts, rest))
 }
 
 /// What starts each snapshot record a test executable writes to stdout.

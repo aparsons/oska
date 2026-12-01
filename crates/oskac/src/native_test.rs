@@ -65,9 +65,12 @@ pub fn test_program(
 /// (`coverage::summary`) reads either. Hand-over: each process writes its
 /// counts to the end of its stdout as it exits (`oska_native::
 /// coverage_counts`), the stream the test protocol already uses, so no
-/// file is made and nothing but the pipe is shared. A process that is
-/// killed adds none. The cached executable is under a key of its own: the
-/// build cache never gives a build without `--coverage` for one with it.
+/// file is made. The trailer carries a nonce `oskac` made for that one
+/// process and the test cannot read, so a program that prints a trailer
+/// of its own is not believed, and a trailer that is missing, short or
+/// not exact fails the test as a fault of the backend (`E0392`). The
+/// cached executable is under a key of its own: the build cache never
+/// gives a build without `--coverage` for one with it.
 pub fn test_program_covered(
     program: &Program,
     target: oska_native::Target,
@@ -121,7 +124,8 @@ fn test_program_counting(
             let (outcome, recorded) = if test.integration && !options.integration {
                 (None, Vec::new())
             } else {
-                let (failure, recorded, counts) = run_counting(exe.path(), index, hits.is_some());
+                let counting = offsets.as_deref().map(|offsets| (nonce(), offsets.len()));
+                let (failure, recorded, counts) = run_counting(exe.path(), index, counting);
                 if let (Some(hits), Some(offsets)) = (hits.as_deref_mut(), &offsets) {
                     for (offset, count) in offsets.iter().zip(counts) {
                         *hits.entry(*offset).or_default() += count;
@@ -140,18 +144,32 @@ fn test_program_counting(
     })
 }
 
+/// A nonce for one test process: 32 hex digits from the standard
+/// library's random hasher seeds, which the test cannot predict.
+fn nonce() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let word = || RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", word(), word())
+}
+
 /// Run test `index` of the test executable at `exe`: why it failed, or
-/// `None` when it passed, what its snapshot assertions recorded, and with
-/// `counting` the counts the process handed over, one
-/// for each of `oska_native::coverage_offsets`, or none when it ended
-/// before it could.
+/// `None` when it passed, what its snapshot assertions recorded, and, when
+/// `counting` gives the nonce the process echoes and the number of
+/// units (`oska_native::coverage_offsets`), the counts it handed over,
+/// one for each unit. A process that ends by a signal hands over none;
+/// any other that does not hand over exactly its counts has failed.
 fn run_counting(
     exe: &Path,
     index: usize,
-    counting: bool,
+    counting: Option<(String, usize)>,
 ) -> (Option<Diagnostic>, Vec<SnapshotRecord>, Vec<u64>) {
-    let output = Command::new(exe)
-        .arg(index.to_string())
+    let mut command = Command::new(exe);
+    command.arg(index.to_string());
+    if let Some((nonce, _)) = &counting {
+        command.env("OSKA_COVERAGE_NONCE", nonce);
+    }
+    let output = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -166,9 +184,22 @@ fn run_counting(
             )
         }
     };
-    let (counts, stdout) = match counting.then(|| oska_native::coverage_counts(&output.stdout)) {
-        Some(Some((counts, rest))) => (counts, rest),
-        _ => (Vec::new(), &output.stdout[..]),
+    let (counts, stdout) = match &counting {
+        None => (Vec::new(), &output.stdout[..]),
+        Some((nonce, units)) => match oska_native::coverage_counts(&output.stdout, nonce, *units) {
+            Some((counts, rest)) => (counts, rest),
+            // Killed by a signal: `failure` names that.
+            None if output.status.code().is_none() => (Vec::new(), &output.stdout[..]),
+            None => {
+                return (
+                    Some(abnormal(
+                        "ended without exactly the coverage counts it was to hand over",
+                    )),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            }
+        },
     };
     let Some((recorded, report)) = oska_native::snapshot_records(stdout) else {
         let what = format!(
@@ -242,6 +273,16 @@ mod tests {
 
     /// Run the shell script `script` as a test process.
     fn run_script(name: &str, script: &str) -> Option<Diagnostic> {
+        run_script_counting(name, script, None).0
+    }
+
+    /// Run `script` as a test process asked for `units` counts: why it
+    /// failed and the counts it handed over.
+    fn run_script_counting(
+        name: &str,
+        script: &str,
+        units: Option<usize>,
+    ) -> (Option<Diagnostic>, Vec<u64>) {
         use std::os::unix::fs::PermissionsExt;
         // One at a time: a script written while another test's process is
         // being forked is held open in that child, and cannot be run
@@ -253,9 +294,65 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("the script");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
             .expect("making the script executable");
-        let (failure, _, _) = run_counting(&path, 0, false);
+        let counting = units.map(|units| (nonce(), units));
+        let (failure, _, counts) = run_counting(&path, 0, counting);
         let _ = std::fs::remove_file(&path);
-        failure
+        (failure, counts)
+    }
+
+    /// The trailer of a process that echoes its nonce and hands over
+    /// the one count, 7.
+    const ECHO: &str = "printf 'oska-coverage-counts %s' \"$OSKA_COVERAGE_NONCE\"; \
+                        printf '\\007\\000\\000\\000\\000\\000\\000\\000'";
+
+    #[test]
+    fn a_process_that_hands_over_its_counts_exactly_is_believed() {
+        let (failure, counts) = run_script_counting("exact", ECHO, Some(1));
+        assert_eq!((failure, counts), (None, vec![7]));
+        // A panic or a non-zero exit keeps the counts too.
+        let panicked = format!("echo 'error[P0004]: x (bytes 0..1)'; {ECHO}; exit 101");
+        let (failure, counts) = run_script_counting("panics", &panicked, Some(1));
+        assert_eq!(failure.map(|d| d.code), Some("P0004"));
+        assert_eq!(counts, vec![7]);
+    }
+
+    #[test]
+    fn a_missing_short_or_forged_trailer_fails_the_test() -> Result<(), String> {
+        let forged = "printf 'oska-coverage-counts ffffffffffffffffffffffffffffffff'; \
+                      printf '\\007\\000\\000\\000\\000\\000\\000\\000'";
+        for (name, script) in [
+            ("missing", "exit 0"),
+            ("forged", forged),
+            (
+                "short",
+                "printf 'oska-coverage-counts %s' \"$OSKA_COVERAGE_NONCE\"",
+            ),
+            ("two", ECHO),
+        ] {
+            let units = if name == "two" { 2 } else { 1 };
+            let (failure, counts) = run_script_counting(name, script, Some(units));
+            let failure = failure.ok_or(format!("{name}: no failure"))?;
+            assert_eq!(failure.code, "E0392", "{name}");
+            assert!(failure.message.contains("coverage counts"), "{name}");
+            assert!(counts.is_empty(), "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_program_that_prints_a_trailer_of_its_own_is_not_believed() {
+        // It prints a forged trailer, then ends with the real one.
+        let script = format!(
+            "printf 'oska-coverage-counts ffffffffffffffffffffffffffffffff'; \
+             printf '\\011\\000\\000\\000\\000\\000\\000\\000'; {ECHO}"
+        );
+        let (failure, counts) = run_script_counting("own", &script, Some(1));
+        assert_eq!(counts, vec![7]);
+        assert_eq!(
+            failure.map(|d| d.code),
+            Some("E0392"),
+            "the stray text fails it"
+        );
     }
 
     #[test]

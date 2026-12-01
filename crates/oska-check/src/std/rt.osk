@@ -12120,25 +12120,39 @@ fn parse_float_text(text: String, lenient: Bool) -> Option<Float> {
     Some(Float.from_bits(sign | bits.to_u64()))
 }
 
-// `exit` in a covered test executable (`oskac test --coverage`): the
-// lowering calls it for every `exit`, and only there, so that no other
-// executable holds its code. It sits at the end of the file so that no
-// span of the runtime moves. Under `oskac test --coverage`, a test
-// executable's last word on stdout, before it ends by a pass or a panic:
-// the mark `oska-coverage-counts `, how many times each coverable unit
-// ran, in decimal, each followed by a space, and a line break. The
-// counters are the words from 57 on, as many as word 56 says.
-pub fn exit_covered(status: Int) {
-    let count = rt_mem_load64(global(56))
-    if count > 0 {
-        var text = "oska-coverage-counts "
-        var at = 0
-        while at < count {
-            let ran = int_text(rt_mem_load64(global(57 + at)), false)
-            text = "{text}{ran} "
-            at = at + 1
+// ---- Coverage in a test executable -----------------------------------------
+//
+// Under `oskac test --coverage` a test executable counts how often each
+// coverable unit ran, in the words of the runtime's writable data from 61
+// on, as many as word 56 says; words 57 to 60 hold the run's nonce. The
+// lowering starts it with `coverage_begin` and calls `exit_covered` for
+// every `exit`, and only then, so no other executable holds this code. It
+// sits at the end of the file so that no span of the runtime moves.
+
+// The nonce `oskac` gave this process in `OSKA_COVERAGE_NONCE` (32 bytes):
+// kept in words 57 to 60 and blanked where the environment holds it, so
+// that the test cannot read it back and forge the hand-over. Nothing is
+// allocated.
+pub fn coverage_begin() {
+    let at = env_lookup("OSKA_COVERAGE_NONCE")
+    if at != 0 {
+        let room = global(57)
+        var i = 0
+        while i < 32 && rt_mem_load8(rt_mem_add(at, i)) != 0 {
+            rt_mem_store8(rt_mem_add(room, i), rt_mem_load8(rt_mem_add(at, i)))
+            rt_mem_store8(rt_mem_add(at, i), 48)
+            i = i + 1
         }
-        let _ = write_text(1, "{text}\n")
     }
+}
+
+// `exit` for a covered test executable: first its last word on stdout, the
+// mark, the 32 bytes of the nonce and the counters as they are in memory,
+// 8 bytes each, least significant first. The writes allocate nothing, and
+// one that fails is dropped, so the exit code is the program's.
+pub fn exit_covered(status: Int) {
+    let _ = write_text(1, "oska-coverage-counts ")
+    let _ = write_all(1, global(57), 32)
+    let _ = write_all(1, global(61), rt_mem_shl(rt_mem_load64(global(56)), 3))
     exit(status)
 }
