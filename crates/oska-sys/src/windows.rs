@@ -647,7 +647,7 @@ impl Dir {
         let mut names = Vec::new();
         // The bytes of the words a call filled, reused from call to call.
         let mut filled = Vec::new();
-        let length = byte_length(buffer.len() * 8)?;
+        let length = byte_length(buffer.len().saturating_mul(8))?;
         let mut restart = 1;
         loop {
             let mut status = nt::IoStatusBlock::default();
@@ -880,8 +880,11 @@ fn refused<N: AsRef<OsStr>>(
 /// follows a reparse point, and opens for synchronous I/O. The empty
 /// name opens `parent` itself again.
 fn open_at(parent: &Dir, name: &[u16], how: Open) -> io::Result<OwnedHandle> {
-    let length = u16::try_from(name.len() * 2)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a file name is too long"))?;
+    let length = name
+        .len()
+        .checked_mul(2)
+        .and_then(|bytes| u16::try_from(bytes).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a file name is too long"))?;
     let object_name = nt::UnicodeString {
         length,
         maximum_length: length,
@@ -980,7 +983,7 @@ fn checked(status: nt::NtStatus) -> io::Result<()> {
 fn entry_names(filled: &[u8]) -> io::Result<Vec<OsString>> {
     let word = |at: usize| -> io::Result<usize> {
         let bytes: [u8; 4] = filled
-            .get(at..at + 4)
+            .get(at..at.checked_add(4).ok_or_else(malformed)?)
             .ok_or_else(malformed)?
             .try_into()
             .map_err(|_| malformed())?;
@@ -990,9 +993,11 @@ fn entry_names(filled: &[u8]) -> io::Result<Vec<OsString>> {
     let mut at = 0;
     while at < filled.len() {
         let next = word(at)?;
-        let length = word(at + 8)?;
+        let length = word(at.checked_add(8).ok_or_else(malformed)?)?;
+        let start = at.checked_add(12).ok_or_else(malformed)?;
+        let end = start.checked_add(length).ok_or_else(malformed)?;
         let name = filled
-            .get(at + 12..at + 12 + length)
+            .get(start..end)
             .ok_or_else(malformed)?
             .chunks_exact(2)
             .filter_map(|unit| unit.try_into().ok().map(u16::from_ne_bytes))
@@ -1001,7 +1006,7 @@ fn entry_names(filled: &[u8]) -> io::Result<Vec<OsString>> {
         if next == 0 {
             break;
         }
-        at += next;
+        at = at.checked_add(next).ok_or_else(malformed)?;
     }
     Ok(names)
 }
@@ -1056,12 +1061,15 @@ fn mark_for_deletion(handle: &OwnedHandle) -> io::Result<()> {
 /// UTF-16, in the directory `to_dir`, replacing a file already there:
 /// `FileRenameInformation` with `to_dir` as its root directory.
 fn rename_to(handle: &OwnedHandle, to_dir: &Dir, name: &[u16]) -> io::Result<()> {
-    let name_bytes = u32::try_from(name.len() * 2)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a file name is too long"))?;
+    let name_bytes = name
+        .len()
+        .checked_mul(2)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a file name is too long"))?;
     // `FILE_RENAME_INFORMATION` on 64-bit Windows: `ReplaceIfExists` (a
     // `BOOLEAN`) at 0, `RootDirectory` at 8, `FileNameLength` in bytes at
     // 16, and `FileName` from 20.
-    let mut bytes = Vec::with_capacity(20 + name.len() * 2);
+    let mut bytes = Vec::with_capacity(20usize.saturating_add(name_bytes as usize));
     bytes.push(1);
     bytes.extend_from_slice(&[0u8; 7]);
     bytes.extend_from_slice(&(to_dir.handle.as_raw_handle() as usize).to_ne_bytes());

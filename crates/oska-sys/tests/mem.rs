@@ -12,6 +12,10 @@
     clippy::indexing_slicing,
     reason = "test code: a wrong index fails the test"
 )]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the sizes and counts are small constants and loop bounds, and an overflow fails the test"
+)]
 
 use oska_sys::{copy_slice, move_within, MemPath, ERMS_MIN};
 use std::hint::black_box;
