@@ -13,28 +13,80 @@ use crate::native;
 use oska_check::program::Program;
 use oska_check::Locator;
 use oska_run::Hits;
+use oska_syntax::json_escape;
 use std::process::ExitCode;
 
 /// The refusal of `--coverage`, a usage error (exit code 2), where the
-/// run cannot give it: `--format=json` has no coverage in it yet (#783),
-/// and the native backend counts lines on x86_64 Linux only so far (#785;
-/// the other platforms are #786 to #788), so another host that runs tests
-/// natively needs `--interpret`.
+/// run cannot give it: the native backend counts lines on x86_64 Linux
+/// only so far (#785; the other platforms are #786 to #788), so another
+/// host that runs tests natively needs `--interpret`.
 pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
-    let message = if flags.json {
-        "--coverage has no JSON report yet; drop --format=json"
-    } else if native::native_target(flags).is_some_and(|target| !counts_lines(target)) {
-        "--coverage counts lines on the interpreter only for now; add --interpret"
-    } else {
+    if !native::native_target(flags).is_some_and(|target| !counts_lines(target)) {
         return None;
-    };
-    eprintln!("error: {message}");
+    }
+    eprintln!("error: --coverage counts lines on the interpreter only for now; add --interpret");
     Some(ExitCode::from(2))
 }
 
 /// Whether the native backend counts lines for `target`.
 pub(crate) fn counts_lines(target: oska_native::Target) -> bool {
     target == oska_native::Target::LinuxX86_64
+}
+
+/// The coverage of a run, as the text summary that ends the human report
+/// and as the JSON object of the `"coverage"` key of the JSON report.
+pub(crate) struct Coverage {
+    pub(crate) text: String,
+    pub(crate) json: String,
+}
+
+/// The coverage of what `hits` ran in `program`. `None` for a package
+/// with no modules.
+pub(crate) fn report(locator: &Locator, program: &Program, hits: &Hits) -> Option<Coverage> {
+    Some(Coverage {
+        text: summary(locator, program, hits)?,
+        json: json(locator, program, hits)?,
+    })
+}
+
+/// The JSON object of the coverage: `{"functions":[{"name":...,"file":...,
+/// "lines_run":n,"lines_total":n,"never_ran":[line,...],"lines":[{"line":n,
+/// "hits":n}]}],"total":{"lines_run":n,"lines_total":n}}`. The functions
+/// are those of `summary`, in its order, with the lines of `std` left out.
+fn json(locator: &Locator, program: &Program, hits: &Hits) -> Option<String> {
+    let (mut run, mut all) = (0usize, 0usize);
+    let mut functions = Vec::new();
+    for function in locator.line_hits(program, hits)? {
+        if function.std {
+            continue;
+        }
+        let never: Vec<String> = function
+            .lines
+            .iter()
+            .filter(|(_, count)| **count == 0)
+            .map(|(line, _)| line.to_string())
+            .collect();
+        let ran = function.lines.len() - never.len();
+        run += ran;
+        all += function.lines.len();
+        let lines: Vec<String> = function
+            .lines
+            .iter()
+            .map(|(line, count)| format!("{{\"line\":{line},\"hits\":{count}}}"))
+            .collect();
+        functions.push(format!(
+            "{{\"name\":\"{}\",\"file\":\"{}\",\"lines_run\":{ran},\"lines_total\":{},\"never_ran\":[{}],\"lines\":[{}]}}",
+            json_escape(&function.name),
+            json_escape(&function.file),
+            function.lines.len(),
+            never.join(","),
+            lines.join(",")
+        ));
+    }
+    Some(format!(
+        "{{\"functions\":[{}],\"total\":{{\"lines_run\":{run},\"lines_total\":{all}}}}}",
+        functions.join(",")
+    ))
 }
 
 /// The summary of what `hits` ran in `program`, as text ending in a

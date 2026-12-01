@@ -47,8 +47,9 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots;
-                                           with --coverage (for now only
-                                           with --interpret), end the text
+                                           with --coverage (natively on
+                                           x86_64 Linux, else with
+                                           --interpret), end the text
                                            report with each function's share
                                            of lines run and the lines that
                                            never ran

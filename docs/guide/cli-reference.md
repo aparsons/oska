@@ -48,8 +48,9 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots;
-                                           with --coverage (for now only
-                                           with --interpret), end the text
+                                           with --coverage (natively on
+                                           x86_64 Linux, else with
+                                           --interpret), end the text
                                            report with each function's share
                                            of lines run and the lines that
                                            never ran
@@ -188,7 +189,7 @@ USAGE:
 | `--no-identify` | `self check` | Skip the comparison of the running `oskac`'s SHA-256 with the release's signed `SHA256SUMS`, and the two extra downloads it needs; `identity.state` is `skipped`. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--event=post-edit`, `--event=stop` | `hook` | The event the hook handles. It is required. |
 | `--interpret` | `run`, `test` | Run on the interpreter, on Linux and macOS too, where the program is otherwise compiled and run natively. See [platform support](#platform-support). The other commands accept the flag and ignore it. |
-| `--coverage` | `test` | Count the lines the tests run and end the text report with a `coverage:` summary: for each function, `ran/total lines run (percent%)` and the lines that never ran, then a total. A function no test calls shows 0 lines run, a test that panics keeps the lines it ran before it stopped, and `std` functions are left out. For now it needs `--interpret` on a host that otherwise runs tests natively, and `--format=json` has no coverage yet: either combination is a usage error (exit code 2) that says what to change. A program the checker refuses gives its diagnostics and no summary. Without the flag the output is unchanged and no counter is added. |
+| `--coverage` | `test` | Count the lines the tests run and end the text report with a `coverage:` summary: for each function, `ran/total lines run (percent%)` and the lines that never ran, then a total. A function no test calls shows 0 lines run, a test that panics keeps the lines it ran before it stopped, and `std` functions are left out. With `--format=json` the report gains a `"coverage"` object after `"snapshots"`: `{"functions":[{"name","file","lines_run","lines_total","never_ran":[line,...],"lines":[{"line","hits"}]}],"total":{"lines_run","lines_total"}}`. `--filter` counts only the tests that ran (the report's `filtered` says how many it left out), and `#[integration]` tests count only with `--integration`. Natively it counts on x86_64 Linux only for now: on another host that otherwise runs tests natively it needs `--interpret`, and without it the flag is a usage error (exit code 2) that says what to change. A program the checker refuses gives its diagnostics and no summary. Without the flag the output is unchanged and no counter is added. |
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release` | The SSH private key that signs the release's `SHA256SUMS`. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |

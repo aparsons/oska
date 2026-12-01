@@ -73,6 +73,33 @@ fn the_native_summary_is_the_interpreters() -> Outcome {
     Ok(())
 }
 
+/// The `"coverage"` object of the JSON report of `oskac test <target>
+/// --coverage --format=json`, which holds each line's hit count.
+fn json_coverage(target: &str, extra: &[&str]) -> Result<String, String> {
+    let mut args = vec!["test", target, "--coverage", "--format=json"];
+    args.extend_from_slice(extra);
+    let text = stdout_of(&oskac(&args, None));
+    let (_, coverage) = text
+        .split_once("\"coverage\":")
+        .ok_or_else(|| format!("no coverage in {text:?}"))?;
+    Ok(coverage.trim_end().to_string())
+}
+
+#[test]
+fn the_native_hit_counts_are_the_interpreters() -> Outcome {
+    for target in [FILE, COUNTS, PACKAGE] {
+        let native = json_coverage(target, &[])?;
+        assert!(native.contains("\"hits\":"), "{target}: {native}");
+        assert_eq!(native, json_coverage(target, &["--interpret"])?, "{target}");
+    }
+    let counts = json_coverage(COUNTS, &[])?;
+    assert!(
+        counts.contains("{\"line\":27,\"hits\":2}"),
+        "a closure that runs twice counts twice: {counts}"
+    );
+    Ok(())
+}
+
 #[test]
 fn the_native_summary_is_the_golden_file() -> Outcome {
     let golden = repo_root().join("crates/oskac/tests/golden/coverage/file.txt");

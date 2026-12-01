@@ -139,8 +139,8 @@ pub(crate) fn covered(
         None => interpreted(program, options),
     };
     settle_snapshots(&mut report, target, places, flags);
-    let summary = crate::coverage::summary(locator, program, &hits);
-    finish_test_with(report, flags.json, places, summary)
+    let coverage = crate::coverage::report(locator, program, &hits);
+    finish_test_with(report, flags.json, places, coverage)
 }
 
 /// Run the tests of `program` on the interpreter, counting lines.
@@ -225,13 +225,13 @@ pub(crate) fn finish_test(report: oska_run::TestReport, json: bool, places: &Pla
     finish_test_with(report, json, places, None)
 }
 
-/// [`finish_test`], ending the human report with `summary`, the coverage
-/// summary, if any.
+/// [`finish_test`], ending the human report with the coverage summary, and
+/// adding the coverage to the JSON report, if any.
 pub(crate) fn finish_test_with(
     mut report: oska_run::TestReport,
     json: bool,
     places: &Places,
-    summary: Option<String>,
+    coverage: Option<crate::coverage::Coverage>,
 ) -> ExitCode {
     if let (Some(filtered), true) = (&report.filtered, report.tests.is_empty()) {
         return no_test_matches(filtered, json);
@@ -246,13 +246,16 @@ pub(crate) fn finish_test_with(
         .map(|d| places.locate(d))
         .collect();
     if json {
-        outln!("{}", report.to_json());
+        outln!(
+            "{}",
+            report.to_json_with_coverage(coverage.as_ref().map(|c| c.json.as_str()))
+        );
     } else if !report.diagnostics.is_empty() {
         print_diagnostics(&report.diagnostics);
     } else {
         out!("{}", report.to_human(""));
-        if let Some(summary) = summary {
-            out!("\n{summary}");
+        if let Some(coverage) = coverage {
+            out!("\n{}", coverage.text);
         }
     }
     ExitCode::from(u8::try_from(report.exit_code()).unwrap_or(u8::MAX))
