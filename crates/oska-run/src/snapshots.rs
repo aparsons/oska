@@ -439,6 +439,10 @@ fn write(root: &Path, path: &str, value: &str) -> io::Result<()> {
 
 /// A new, empty file in `dir`, made with `create_new` so that it never
 /// opens a file or symlink already there: its path and the file.
+#[expect(
+    clippy::unreachable,
+    reason = "the loop returns on every path: the `attempt < 1000` guard sends the last `AlreadyExists` to the final arm, which returns"
+)]
 fn fresh_file(dir: &Path) -> io::Result<(std::path::PathBuf, std::fs::File)> {
     let pid = std::process::id();
     for attempt in 0u32.. {

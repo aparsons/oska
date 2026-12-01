@@ -772,6 +772,10 @@ fn emit(
                 // A function value's code pointer is its slot in the
                 // module's table: its id, past the empty slot 0.
                 Symbol::Function(id) => *id as i64 + 1,
+                #[expect(
+                    clippy::unreachable,
+                    reason = "the match guard of this arm excludes `Symbol::Import`"
+                )]
                 Symbol::Import(_) => unreachable!("guarded above"),
             };
             constant(&mut code, at);

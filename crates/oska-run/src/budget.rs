@@ -217,6 +217,10 @@ impl Budgets {
 fn budget(value: &Value) -> usize {
     match value {
         Value::Capability(Capability::Budget(n)) => *n,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a `Budget` here"
+        )]
         other => unreachable!("the checker guarantees a `Budget`, found {other:?}"),
     }
 }

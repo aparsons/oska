@@ -64,7 +64,12 @@ fn list_new(_: &mut dyn Host, _: &mut Args, span: Span) -> Result<Value, Panic> 
 /// shared is copied first. Under `--max-memory` its growth is charged
 /// first.
 fn list_push(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
-    let Value::List(items) = list else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a list here"
+    )]
+    let Value::List(items) = list
+    else {
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     memory::push(items, args.swap_remove(0), span)?;
@@ -75,7 +80,12 @@ fn list_push(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Pan
 /// `item`. An index out of bounds panics with `P0002`, and never grows
 /// the list. A list that is shared is copied first.
 fn list_set(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
-    let Value::List(items) = list else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a list here"
+    )]
+    let Value::List(items) = list
+    else {
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     let index = args[0].as_int();
@@ -97,7 +107,12 @@ fn list_set(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Pani
 /// `List.pop(var self)`: the last item removed and given as `Some`, or
 /// `None` for an empty list. It frees no memory by itself.
 fn list_pop(list: &mut Value, _: &mut Args, span: Span) -> Result<Value, Panic> {
-    let Value::List(items) = list else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a list here"
+    )]
+    let Value::List(items) = list
+    else {
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     if items.is_empty() {
@@ -109,7 +124,12 @@ fn list_pop(list: &mut Value, _: &mut Args, span: Span) -> Result<Value, Panic> 
 /// `List.truncate(var self, n)`: only the first `n` items kept. An `n` at
 /// or above the length changes nothing, and a negative one is 0.
 fn list_truncate(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
-    let Value::List(items) = list else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a list here"
+    )]
+    let Value::List(items) = list
+    else {
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     let keep = usize::try_from(args[0].as_int().max(0)).unwrap_or(usize::MAX);
