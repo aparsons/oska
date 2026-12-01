@@ -34,6 +34,11 @@ pub const BYTES: &str = "Bytes";
 /// `t.approver` is one, which each backend builds for a test.
 pub const APPROVER: &str = "Approver";
 
+/// The prelude's `Declassify`, the capability that lowers a classification
+/// (ADR 0029), and `ClassLevel`, the enum of the level it lowers to.
+pub const DECLASSIFY: &str = "Declassify";
+pub const CLASS_LEVEL: &str = "ClassLevel";
+
 /// The prelude's `Approval`: each backend keeps whether it was used in
 /// its runtime, and `dbg` shows `<approval>`.
 pub const APPROVAL: &str = "Approval";

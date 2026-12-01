@@ -1,0 +1,5 @@
+$ oskac run --interpret .
+exit: 0
+--- stdout
+ada@example.com
+--- stderr

@@ -13,7 +13,7 @@ fn runtime_function(implementation: Prelude) -> Option<&'static str> {
         Prelude::ByteRead { secret: false, .. } => Some("bytes_read"),
         Prelude::ByteRead { secret: true, .. } => Some("bytes_read_secret"),
         Prelude::Confirm => Some("approver_confirm"),
-        Prelude::Identity | Prelude::Field(_) => None,
+        Prelude::Identity | Prelude::Argument(_) | Prelude::Field(_) => None,
     }
 }
 
