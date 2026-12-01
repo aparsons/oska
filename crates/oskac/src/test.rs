@@ -140,7 +140,9 @@ pub(crate) fn covered(
     };
     settle_snapshots(&mut report, target, places, flags);
     let coverage = crate::coverage::report(locator, program, &hits);
-    finish_test_with(report, flags.json, places, coverage)
+    let written = crate::coverage::write_lcov(flags, locator, program, &hits);
+    let code = finish_test_with(report, flags.json, places, coverage);
+    written.unwrap_or(code)
 }
 
 /// Run the tests of `program` on the interpreter, counting lines.

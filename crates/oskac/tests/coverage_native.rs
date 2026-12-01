@@ -237,3 +237,25 @@ fn a_test_that_prints_and_snapshots_still_hands_over_its_counts() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn the_native_lcov_tracefile_is_the_interpreters() -> Outcome {
+    let scratch = Scratch::new("coverage_native", "lcov");
+    let mut written = Vec::new();
+    for (name, extra) in [("native", None), ("interpreted", Some("--interpret"))] {
+        let path = scratch.path().join(format!("{name}.info"));
+        let flag = format!("--coverage-lcov={}", path.to_string_lossy());
+        let mut args = vec!["test", COUNTS, &flag];
+        args.extend(extra);
+        let output = oskac(&args, None);
+        assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+        written.push(std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?);
+    }
+    assert!(
+        written[0].contains("DA:27,2"),
+        "hit counts are in it: {}",
+        written[0]
+    );
+    assert_eq!(written[0], written[1]);
+    Ok(())
+}
