@@ -188,6 +188,10 @@ fn compile(
                 .output
                 .map_or_else(|| format!("{name}{}", target.suffix()), str::to_string),
         )],
+        #[expect(
+            clippy::unreachable,
+            reason = "the `Wasm32` target returned at the top of this function"
+        )]
         TargetChoice::Wasm32 => unreachable!("built above"),
         TargetChoice::All => Target::ALL
             .iter()
@@ -229,6 +233,10 @@ fn compile(
         match options.target {
             TargetChoice::One(_) => outln!("{{\"output\":{},\"diagnostics\":[]}}", paths.concat()),
             TargetChoice::All => outln!("{{\"outputs\":[{}],\"diagnostics\":[]}}", paths.join(",")),
+            #[expect(
+                clippy::unreachable,
+                reason = "the `Wasm32` target returned at the top of this function"
+            )]
             TargetChoice::Wasm32 => unreachable!("built above"),
         }
     }
