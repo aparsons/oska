@@ -178,6 +178,10 @@ fn distance(a: &str, b: &str) -> usize {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use oska_syntax::Span;
 

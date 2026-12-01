@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! End-to-end tests of `oskac run`: the example programs print what they
 //! should, and a program with checker diagnostics is refused.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

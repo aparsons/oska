@@ -184,6 +184,10 @@ fn record(
     function: &str,
     span: Span,
 ) {
+    #[expect(
+        clippy::expect_used,
+        reason = "`capability` came from the `REFUSED` table, so its entry is in it"
+    )]
     let index = REFUSED
         .iter()
         .position(|r| r.capability == capability.capability)

@@ -4,6 +4,10 @@
 //! program it runs does (#86), rather than panicking.
 
 #![cfg(unix)]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

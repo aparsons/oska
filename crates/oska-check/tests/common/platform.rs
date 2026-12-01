@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reading `std.rt`'s platform tables (#158, #168): each is a function
 //! that gives one `Platform(...)` of constants.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_check::program::{ExprKind, Program, TypeDeclKind};
 

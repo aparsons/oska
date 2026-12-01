@@ -11,9 +11,21 @@ pub fn checker_source(checker: &str, test_site: &str, with_test_site: bool) -> S
     }
     let begin = "// BEGIN pinned\n";
     let end = "// END pinned\n";
+    #[expect(
+        clippy::expect_used,
+        reason = "`checker.osk` is a file of this repo that carries the mark, and a build or test fails when it does not"
+    )]
     let from = checker.find(begin).expect("a BEGIN pinned mark");
+    #[expect(
+        clippy::expect_used,
+        reason = "`checker.osk` is a file of this repo that carries the mark, and a build or test fails when it does not"
+    )]
     let to = checker.find(end).expect("an END pinned mark");
     // The test block starts after its own header comment.
+    #[expect(
+        clippy::expect_used,
+        reason = "`test_site.osk` is a file of this repo that holds `site_host`, and a build or test fails when it does not"
+    )]
     let body = test_site
         .split_once("\nfn site_host")
         .map(|(_, rest)| format!("fn site_host{rest}"))

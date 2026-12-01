@@ -12,6 +12,11 @@
 //! fake host that holds the same names. The attack tests also
 //! read the real directory afterwards: what the program must not reach
 //! stays as it was, and what it must not print is not printed.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -22,7 +27,10 @@ use oska_run::FakeHost;
 /// The portable helpers of `oskac`'s tests, which this crate cannot depend
 /// on (`oskac` depends on `oska-native`), included by path.
 #[path = "../../oskac/tests/common/portable.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 mod portable;
 use portable::{json_str, Scratch};
 

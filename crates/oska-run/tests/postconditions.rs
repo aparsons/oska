@@ -4,6 +4,10 @@
 //! build, with `r` bound to the value being returned, and a false one stops
 //! the program with `P0007`, "postcondition violated", spanning the clause
 //! and naming the return that broke it.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

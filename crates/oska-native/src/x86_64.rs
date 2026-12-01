@@ -1017,6 +1017,10 @@ fn condition(cond: Cond) -> u8 {
 /// jumps and its memory operands, by whether `rsp` or `rbp` addresses
 /// them, decoded from the bytes (`decode.rs`).
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 pub(crate) fn trace(module: &Module, windows: bool) -> Vec<Vec<crate::target::Selected>> {
     let mut emitter = Emitter {
         extra_args: module.extra_args,

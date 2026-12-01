@@ -4,6 +4,10 @@
 //! `windows-latest`. Elsewhere each program is only built, for
 //! `windows-x86_64`. The differential suite (`native_*.rs`) checks the
 //! rest against the interpreter there.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

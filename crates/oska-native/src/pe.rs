@@ -378,6 +378,10 @@ fn put64(out: &mut Vec<u8>, value: u64) {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::*;
 

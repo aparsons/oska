@@ -4,6 +4,10 @@
 //! (`oska_run::profile::size_of`: 16 bytes a value, one more for each byte
 //! of a text or `Bytes`, 16 more for each item, field or capture). A test
 //! fails if the formula or the counting changes.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_run::profile::{profile_tests, AllocKind, ProfileReport};
 use oska_run::{Limits, TestOptions};

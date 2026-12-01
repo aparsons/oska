@@ -1030,6 +1030,10 @@ fn fits(offset: i64, bits: u32) -> bool {
 /// branches (`b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`) and its loads and
 /// stores, by whether `sp` or the frame pointer addresses them.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 pub(crate) fn trace(module: &Module) -> Vec<Vec<crate::target::Selected>> {
     let mut emitter = Emitter {
         extra_args: module.extra_args,

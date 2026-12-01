@@ -8,6 +8,7 @@
 //! `expose()` sites are the short, reviewed list below, held by the report's
 //! audit list for the module's own file. What the module does at run time is
 //! held by `crates/oskac/tests/native_tls.rs`.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

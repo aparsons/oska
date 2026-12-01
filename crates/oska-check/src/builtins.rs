@@ -133,6 +133,10 @@ pub fn std_module_of(path: &str) -> Option<&'static str> {
 pub fn test_context_fields() -> &'static [&'static str] {
     static FIELDS: OnceLock<Vec<&'static str>> = OnceLock::new();
     FIELDS.get_or_init(|| {
+        #[expect(
+            clippy::expect_used,
+            reason = "the prelude is compiled in and declares `TestContext`, so it is never untrusted input"
+        )]
         let decl = prelude::std_module("std.test")
             .expect("`std.test` exists")
             .module()
@@ -146,10 +150,18 @@ pub fn test_context_fields() -> &'static [&'static str] {
         field_types(&decl.fields)
             .into_iter()
             .map(|ty| match &ty.kind {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "a path type has at least one segment, and the prelude is compiled in"
+                )]
                 TypeKind::Path { segments, .. } => segments
                     .last()
                     .map(|s| s.name.as_str())
                     .expect("a path has a segment"),
+                #[expect(
+                    clippy::panic,
+                    reason = "the prelude is compiled in, and a test pins that every `TestContext` field is a path type"
+                )]
                 other => panic!("`TestContext` holds a field of type {other:?}"),
             })
             .collect()

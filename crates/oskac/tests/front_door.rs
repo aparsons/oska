@@ -9,6 +9,11 @@
 //! exactly as the row says, for aarch64 and for x86_64 Linux, and a refusal
 //! must carry the code the row names. A feature that starts or stops running fails this test until the
 //! page says so.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

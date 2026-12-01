@@ -3,6 +3,10 @@
 //! a loose `\u` escape, a byte-order mark and text that is not UTF-8 are
 //! each one clear error with a location, and locating errors stays linear
 //! in the manifest's length.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::time::{Duration, Instant};
 

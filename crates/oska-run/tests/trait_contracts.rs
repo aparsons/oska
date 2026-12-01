@@ -3,6 +3,10 @@
 //! method declares binds every implementation, however the call reaches
 //! it: through the trait (a generic function), by a qualified call such as
 //! `Shape.area(x)`, or straight to the type with `x.area()`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

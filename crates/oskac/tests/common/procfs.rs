@@ -2,6 +2,10 @@
 //! A running native program, seen through Linux's `/proc`: the
 //! descriptors it holds and the flags they were opened with, and the
 //! processes another one started.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;

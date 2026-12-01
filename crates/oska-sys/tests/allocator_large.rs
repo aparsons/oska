@@ -29,6 +29,18 @@
 //! The held total is process-wide, so every test holds [`SERIAL`], and
 //! the ones that measure it first [`drain`] the pool, so a test that ran
 //! before cannot leave it near the cap.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+#![expect(
+    clippy::indexing_slicing,
+    reason = "test code: a wrong index fails the test"
+)]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the sizes and counts are small constants and loop bounds, and an overflow fails the test"
+)]
 
 use oska_sys::{SizeClassAlloc, HOLD_CAP, HOLD_MAX};
 use std::sync::Mutex;
@@ -172,7 +184,7 @@ fn a_block_goes_back_to_the_allocator_it_came_from_large_and_small() {
 
 /// 32-aligned, 32 bytes.
 #[repr(align(32))]
-#[allow(dead_code)] // only its size and alignment matter
+#[allow(dead_code, reason = "only its size and alignment matter")]
 struct Wide([u8; 32]);
 
 #[test]

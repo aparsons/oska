@@ -853,6 +853,10 @@ fn unshared_metered<R>(
         // Changed before the meter holds it weakly: `Rc::get_mut` refuses
         // a value that is held weakly.
         let mut own = Rc::new(copy);
+        #[expect(
+            clippy::expect_used,
+            reason = "`own` was created on the line above, so no other handle holds it"
+        )]
         let result = change(Rc::get_mut(&mut own).expect("a new list is held once"));
         *items = own;
         record(Held::Items(Rc::downgrade(items)), bytes);

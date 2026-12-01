@@ -28,7 +28,7 @@ fn every_system_code_is_listed_once_with_a_kind_that_has_a_wording() {
                 "{os} {code}: {kind:?} has no wording"
             );
             assert!(
-                table[..index].iter().all(|(other, _)| other != code),
+                table.iter().take(index).all(|(other, _)| other != code),
                 "{os} {code} is listed twice"
             );
         }
