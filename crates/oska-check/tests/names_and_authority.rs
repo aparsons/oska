@@ -426,6 +426,170 @@ fn a_trait_default_method_is_in_the_authority_report() {
     );
 }
 
+// ---- The bare prelude (ADR 0052) -------------------------------------------
+
+use oska_check::api::{module_items, toolchain_items, ApiItem, Kind, PRELUDE};
+use oska_check::builtins::prelude_std_names;
+
+/// The bare prelude names, read from the checker at run time: every `pub`
+/// function, type and trait of `prelude.osk`, and the names of the `std`
+/// modules that the prelude brings in (`Map`, `Set`, ...). A name that
+/// leaves the bare prelude leaves this list with no edit here.
+fn bare_names() -> Vec<ApiItem> {
+    let all = toolchain_items();
+    let top_level = |item: &ApiItem| {
+        matches!(
+            item.kind,
+            Kind::Fn | Kind::Struct | Kind::Enum | Kind::Trait | Kind::Capability
+        )
+    };
+    let mut bare: Vec<ApiItem> = all
+        .iter()
+        .filter(|i| i.module == PRELUDE && top_level(i))
+        .cloned()
+        .collect();
+    for (module, names) in prelude_std_names() {
+        for name in *names {
+            let found = all
+                .iter()
+                .find(|i| i.module == *module && i.name == *name && top_level(i));
+            bare.push(
+                found
+                    .unwrap_or_else(|| panic!("the prelude name {name} is not in {module}"))
+                    .clone(),
+            );
+        }
+    }
+    bare
+}
+
+/// The bare names with no doc comment: the reference's description of an
+/// item is the comment block directly above it.
+fn undocumented(items: &[ApiItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|i| i.description.trim().is_empty())
+        .map(|i| format!("{}::{}", i.module, i.name))
+        .collect()
+}
+
+/// Bare free functions that do I/O. A function that reaches a capability
+/// does I/O through it. A function the runtime implements (no body in
+/// `prelude.osk`) can do I/O with no capability, so it must be listed in
+/// `runtime_no_io` after its implementation is read.
+fn io_functions(items: &[ApiItem], runtime_no_io: &[&str]) -> Vec<String> {
+    let body_less = body_less_prelude_functions();
+    items
+        .iter()
+        .filter(|i| i.kind == Kind::Fn)
+        .filter(|i| {
+            !i.capabilities.is_empty()
+                || (i.module == PRELUDE
+                    && body_less.contains(&i.name)
+                    && !runtime_no_io.contains(&i.name.as_str()))
+        })
+        .map(|i| format!("{}::{}", i.module, i.name))
+        .collect()
+}
+
+/// The names of the prelude's free functions that have no body: the
+/// runtime implements them.
+fn body_less_prelude_functions() -> Vec<String> {
+    use oska_syntax::ast::ItemKind;
+    let module =
+        oska_syntax::parse_prelude(include_str!("../src/prelude.osk")).expect("the prelude parses");
+    module
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Fn(f) if f.body.is_none() => Some(f.name.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runtime-implemented bare functions that touch no system call and
+/// reach no capability. `dbg` is the one exception to ADR 0052's "no I/O"
+/// rule: it writes a debug line to stderr through the host (ADR 0002 makes
+/// it an error under `--release`). Shrink this list, never grow it
+/// without reading the function's implementation in `oska-run`.
+const RUNTIME_NO_IO: &[&str] = &[
+    "todo",
+    "dbg",
+    "map_entry_limit",
+    "map_probe_limit",
+    "deque_item_limit",
+];
+
+#[test]
+fn the_bare_prelude_names_are_found() {
+    let names: Vec<String> = bare_names().into_iter().map(|i| i.name).collect();
+    for expected in ["Option", "List", "Stdout", "Eq", "Map", "SortedSet"] {
+        assert!(names.iter().any(|n| n == expected), "{expected}: {names:?}");
+    }
+}
+
+#[test]
+fn every_bare_prelude_name_has_a_doc_comment() {
+    let missing = undocumented(&bare_names());
+    assert!(
+        missing.is_empty(),
+        "bare prelude names with no comment block directly above them: {missing:#?}"
+    );
+}
+
+#[test]
+fn a_bare_name_with_no_doc_comment_is_found() {
+    let items = module_items(
+        "fixture",
+        "// Has one.\npub struct A { x: Int }\n\npub struct B { x: Int }\n\
+         // Has a comment, but a blank line splits it off.\n\n\
+         pub fn c() -> Int\n",
+    )
+    .expect("the fixture parses");
+    let tops: Vec<ApiItem> = items
+        .into_iter()
+        .filter(|i| i.kind != Kind::Module)
+        .collect();
+    assert_eq!(undocumented(&tops), ["fixture::B", "fixture::c"]);
+}
+
+#[test]
+fn no_bare_prelude_name_is_a_function_that_does_io() {
+    let found = io_functions(&bare_names(), RUNTIME_NO_IO);
+    assert!(found.is_empty(), "bare functions that do I/O: {found:#?}");
+}
+
+#[test]
+fn a_bare_function_that_reaches_a_system_call_is_found() {
+    let items = module_items(
+        "fixture",
+        "// Reads through a capability.\npub fn slurp(fs: FsRead) -> Int\n\
+         // Pure.\npub fn add(a: Int, b: Int) -> Int { a + b }\n",
+    )
+    .expect("the fixture parses");
+    assert_eq!(io_functions(&items, &[]), ["fixture::slurp"]);
+}
+
+#[test]
+fn a_runtime_function_not_listed_as_free_of_io_is_found() {
+    // `todo` has no body: the runtime implements it, so only the list
+    // says that it does no I/O.
+    let all = bare_names();
+    assert_eq!(
+        io_functions(
+            &all,
+            &[
+                "dbg",
+                "map_entry_limit",
+                "map_probe_limit",
+                "deque_item_limit"
+            ]
+        ),
+        ["prelude::todo"]
+    );
+}
+
 // ADR 0052: `TestContext` and the approval types leave the bare prelude.
 
 #[test]
