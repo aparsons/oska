@@ -97,24 +97,6 @@ fn the_native_backend_does_not_count_lines_yet_so_the_flag_alone_is_refused() {
     assert_golden("native_refused", &["test", FILE, "--coverage"]);
 }
 
-#[test]
-fn the_json_report_has_no_coverage_yet_so_the_combination_is_refused() {
-    assert_golden(
-        "json_refused",
-        &["test", FILE, "--interpret", "--coverage", "--format=json"],
-    );
-    assert_golden(
-        "package_json_refused",
-        &[
-            "test",
-            PACKAGE,
-            "--interpret",
-            "--coverage",
-            "--format=json",
-        ],
-    );
-}
-
 /// A program the checker refuses, in a scratch directory.
 fn refused_program(name: &str) -> Result<Scratch, String> {
     let dir = Scratch::new("coverage-golden", name);

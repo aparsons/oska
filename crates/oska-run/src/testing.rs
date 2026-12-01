@@ -273,6 +273,14 @@ impl TestReport {
     /// `--update`, `"snapshots":[{"path":...,"status":...}]` after those
     /// lists the snapshots it wrote, each `new` or `changed`.
     pub fn to_json(&self) -> String {
+        self.to_json_with_coverage(None)
+    }
+
+    /// [`TestReport::to_json`] with `"coverage":<coverage>` after the
+    /// snapshots, when `coverage` is the JSON of a coverage report
+    /// (`oskac test --coverage`).
+    pub fn to_json_with_coverage(&self, coverage: Option<&str>) -> String {
+        let coverage = coverage.map_or_else(String::new, |c| format!(",\"coverage\":{c}"));
         let tests: Vec<String> = self
             .tests
             .iter()
@@ -310,7 +318,7 @@ impl TestReport {
             format!(",\"snapshots\":[{}]", written.join(","))
         });
         format!(
-            "{{\"tests\":[{}],\"passed\":{},\"failed\":{},\"skipped\":{}{filtered}{snapshots},\"diagnostics\":[{}]}}",
+            "{{\"tests\":[{}],\"passed\":{},\"failed\":{},\"skipped\":{}{filtered}{snapshots}{coverage},\"diagnostics\":[{}]}}",
             tests.join(","),
             self.count(TestStatus::Passed),
             self.count(TestStatus::Failed),

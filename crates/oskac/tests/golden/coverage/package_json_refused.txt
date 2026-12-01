@@ -1,5 +1,0 @@
-$ oskac test crates/oskac/tests/fixtures/packages/multi --interpret --coverage --format=json
-exit: 2
---- stdout
---- stderr
-error: --coverage has no JSON report yet; drop --format=json
