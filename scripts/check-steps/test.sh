@@ -117,12 +117,12 @@ else
 fi
 repeated=$(printf '%s\n' "$list" | sort | uniq -d)
 if [ -z "$repeated" ]; then ok "--list names each step once"; else bad "--list names each step once" "repeated: $repeated"; fi
-if printf '%s\n' "$list" | grep -qE '^== |All checks passed'; then
+if grep -qE '^== |All checks passed' <<<"$list"; then
   bad "--list prints only step names" "got: $list"
 else
   ok "--list prints only step names"
 fi
-if printf '%s\n' "$log" | grep -qx build-slots/acquire.sh; then
+if grep -qx build-slots/acquire.sh <<<"$log"; then
   bad "--list takes no build slot" "log: $log"
 else
   ok "--list takes no build slot"
@@ -209,10 +209,10 @@ check
 missing=
 for suite in "$repo_root"/scripts/*/test.sh; do
   name=$(basename "$(dirname "$suite")")/test.sh
-  printf '%s\n' "$log" | grep -qxF "$name" || missing="$missing $name"
+  grep -qxF "$name" <<<"$log" || missing="$missing $name"
 done
 for name in "cargo fmt" "cargo clippy" "cargo test"; do
-  printf '%s\n' "$log" | grep -qxF "$name" || missing="$missing '$name'"
+  grep -qxF "$name" <<<"$log" || missing="$missing '$name'"
 done
 if [ -z "$missing" ]; then
   ok "a run runs every scripts/*/test.sh and cargo fmt, clippy and test"
@@ -280,7 +280,7 @@ check_repo() {
   cargo_log=$(cat "$work/log.cargo")
 }
 
-ran_cargo() { printf '%s\n' "$log" | grep -q '^cargo '; }
+ran_cargo() { grep -q '^cargo ' <<<"$log"; }
 
 fresh_clone
 echo two >"$repo/CLAUDE.md"
@@ -342,7 +342,7 @@ for change in 'echo two >docs/index.md' 'echo new >docs/new.md' \
 done
 if grep -qx '  pkg-a reads_docs' <<<"$out" &&
   [ "$(grep -cE '^(skipped|narrowed): only docs/ differs from origin/main' <<<"$out")" -eq 5 ] &&
-  printf '%s\n' "$out" | grep -x -A1 '== oskac type-checks for Windows' | grep -q '^skipped: only docs/ differs'; then
+  grep -x -A1 '== oskac type-checks for Windows' <<<"$out" | grep -q '^skipped: only docs/ differs'; then
   ok "each cargo step of a docs-only run says why it skipped or narrowed, and which tests run"
 else
   bad "each cargo step of a docs-only run says why it skipped or narrowed, and which tests run" "out: $out"
@@ -354,9 +354,9 @@ else
   bad "a docs-only run writes no pass stamp" "log: $log; out: $out"
 fi
 why=$(printf '%s\n' "$out" | sed -n '/^pass stamp: not written/,/^$/p')
-if printf '%s\n' "$why" | grep -qx '  cargo fmt: skipped: only docs/ differs.*' &&
-  printf '%s\n' "$why" | grep -qx '  oskac type-checks for Windows: skipped: only docs/ differs.*' &&
-  printf '%s\n' "$why" | grep -qx '  cargo test (private temporary directory): narrowed to the tests that read docs/'; then
+if grep -qx '  cargo fmt: skipped: only docs/ differs.*' <<<"$why" &&
+  grep -qx '  oskac type-checks for Windows: skipped: only docs/ differs.*' <<<"$why" &&
+  grep -qx '  cargo test (private temporary directory): narrowed to the tests that read docs/' <<<"$why"; then
   ok "a docs-only run names each step the stamp cannot vouch for, and why"
 else
   bad "a docs-only run names each step the stamp cannot vouch for, and why" "out: $out"
@@ -493,7 +493,7 @@ else
   bad "--fast tests only the changed crate" "got: $cargo_test"
 fi
 no_stamp "--fast"
-if printf '%s\n' "$log" | grep -qx pass-stamp/stamp.sh; then
+if grep -qx pass-stamp/stamp.sh <<<"$log"; then
   bad "--fast never calls stamp.sh" "log: $log"
 else
   ok "--fast never calls stamp.sh"
@@ -587,7 +587,7 @@ fi
 no_stamp "--fast on a script change"
 
 fast_case "a check.sh change" 'echo "# two" >>scripts/check.sh'
-if printf '%s\n' "$headers" | grep -q 'check step registry tests'; then
+if grep -q 'check step registry tests' <<<"$headers"; then
   ok "--fast on a check.sh change runs the step registry tests"
 else
   bad "--fast on a check.sh change runs the step registry tests" "headers: $headers"
@@ -622,7 +622,7 @@ missing=
 for suite in "$repo_root"/scripts/*/test.sh; do
   dir=$(basename "$(dirname "$suite")")
   fast_case "a $dir change" "echo '# two' >>scripts/$dir/test.sh"
-  printf '%s\n' "$log" | grep -qxF "$dir/test.sh" || missing="$missing $dir"
+  grep -qxF "$dir/test.sh" <<<"$log" || missing="$missing $dir"
 done
 if [ -z "$missing" ]; then
   ok "--fast runs each scripts/*/test.sh when its directory changes"
@@ -789,14 +789,14 @@ else
   bad "--group formal is the formal step and its tests" "got: $formal_steps"
 fi
 for step_name in "cargo fmt" "cargo clippy" "oskac type-checks for Windows" "shellcheck" "claude plugin validate" "workflow validation"; do
-  if printf '%s\n' "$lint_steps" | grep -qxF "$step_name"; then
+  if grep -qxF "$step_name" <<<"$lint_steps"; then
     ok "--group lint has the $step_name step"
   else
     bad "--group lint has the $step_name step" "got: $lint_steps"
   fi
 done
 for step_name in "installer tests" "release script tests" "test shard tests" "eval task set"; do
-  if printf '%s\n' "$scripts_steps" | grep -qxF "$step_name"; then
+  if grep -qxF "$step_name" <<<"$scripts_steps"; then
     ok "--group scripts has the $step_name step"
   else
     bad "--group scripts has the $step_name step" "got: $scripts_steps"
@@ -812,7 +812,7 @@ fi
 for group in formal lint scripts checks; do
   check --group "$group"
   if [ "$status" -eq 0 ] && ! grep -q '^\[stamp write' <<<"$out" &&
-    printf '%s\n' "$out" | grep -q "Group $group passed. This was NOT the full check"; then
+    grep -q "Group $group passed. This was NOT the full check" <<<"$out"; then
     ok "--group $group writes no pass stamp"
   else
     bad "--group $group writes no pass stamp" "exit $status: $out"
@@ -1190,7 +1190,7 @@ rows=$(sed -n 's/^| `\([^`]*\)` |.*/\1/p' "$audit" 2>/dev/null || true)
 missing_rows=
 while IFS= read -r step_name; do
   [ -n "$step_name" ] || continue
-  printf '%s\n' "$rows" | grep -qxF -- "$step_name" || missing_rows="$missing_rows '$step_name'"
+  grep -qxF -- "$step_name" <<<"$rows" || missing_rows="$missing_rows '$step_name'"
 done <<<"$group_steps"
 if [ -n "$group_steps" ] && [ -z "$missing_rows" ]; then
   ok "every scripts group step has a row in the concurrency audit"
@@ -1200,7 +1200,7 @@ fi
 stale_rows=
 while IFS= read -r row_name; do
   [ -n "$row_name" ] || continue
-  printf '%s\n' "$group_steps" | grep -qxF -- "$row_name" || stale_rows="$stale_rows '$row_name'"
+  grep -qxF -- "$row_name" <<<"$group_steps" || stale_rows="$stale_rows '$row_name'"
 done <<<"$rows"
 if [ -z "$stale_rows" ]; then
   ok "every row of the concurrency audit names a scripts group step"
