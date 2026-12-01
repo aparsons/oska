@@ -205,3 +205,35 @@ fn a_program_with_no_coverable_unit_still_hands_over_and_passes() -> Outcome {
     assert_eq!(summary(&output)?, "  total: 0/0 lines run\n");
     Ok(())
 }
+
+#[test]
+fn a_test_that_prints_and_snapshots_still_hands_over_its_counts() -> Outcome {
+    let scratch = Scratch::new("coverage_native", "prints");
+    let file = scratch.path().join("prints.osk");
+    let source = "fn shout() -> String {\n    let word = \"hello\"\n    word\n}\n\n\
+                  #[integration]\ntest \"prints\" {\n    let _ = t.stdout.println(shout())\n    \
+                  t.assert_snapshot(shout())\n}\n";
+    std::fs::write(&file, source).map_err(|e| e.to_string())?;
+    let path = file.to_string_lossy().into_owned();
+    let written = oskac(&["test", &path, "--integration", "--update"], None);
+    assert_eq!(written.status.code(), Some(0), "{}", stdout_of(&written));
+    let plain = oskac(&["test", &path, "--integration"], None);
+    let counted = oskac(&["test", &path, "--integration", "--coverage"], None);
+    assert_eq!(plain.status.code(), Some(0), "{}", stdout_of(&plain));
+    assert_eq!(counted.status.code(), Some(0), "{}", stdout_of(&counted));
+    let text = stdout_of(&counted);
+    let (head, _) = text
+        .split_once("\ncoverage:\n")
+        .ok_or("a summary ends the report")?;
+    let mask = common::golden::mask_durations;
+    assert_eq!(
+        mask(head),
+        mask(&stdout_of(&plain)),
+        "the output is unchanged"
+    );
+    assert!(
+        summary(&counted)?.contains("shout") && summary(&counted)?.contains("2/2 lines run"),
+        "{text}"
+    );
+    Ok(())
+}

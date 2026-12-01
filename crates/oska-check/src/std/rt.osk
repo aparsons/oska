@@ -12146,13 +12146,23 @@ pub fn coverage_begin() {
     }
 }
 
-// `exit` for a covered test executable: first its last word on stdout, the
-// mark, the 32 bytes of the nonce and the counters as they are in memory,
-// 8 bytes each, least significant first. The writes allocate nothing, and
-// one that fails is dropped, so the exit code is the program's.
+// `exit` for a covered test executable: first what stdout still holds, as
+// `exit` writes it (a write that fails is reported, and a pass ends with 1,
+// just as there), then its last word on stdout, the mark, the 32 bytes of
+// the nonce and the counters as they are in memory, 8 bytes each, least
+// significant first, and `exit`. The trailer's writes allocate nothing,
+// and one that fails is dropped, so the exit code is the program's.
 pub fn exit_covered(status: Int) {
+    var code = status
+    let flushed = flush_stdout()
+    if flushed < 0 {
+        let _ = print_error_line(os_error(-flushed))
+        if status == 0 {
+            code = 1
+        }
+    }
     let _ = write_text(1, "oska-coverage-counts ")
     let _ = write_all(1, global(57), 32)
     let _ = write_all(1, global(61), rt_mem_shl(rt_mem_load64(global(56)), 3))
-    exit(status)
+    exit(code)
 }

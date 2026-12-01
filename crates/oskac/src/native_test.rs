@@ -125,7 +125,13 @@ fn test_program_counting(
                 (None, Vec::new())
             } else {
                 let counting = offsets.as_deref().map(|offsets| (nonce(), offsets.len()));
-                let (failure, recorded, counts) = run_counting(exe.path(), index, counting);
+                let (failure, recorded, counts) = match counting {
+                    Some((Err(why), _)) => (Some(abnormal(&why)), Vec::new(), Vec::new()),
+                    Some((Ok(nonce), units)) => {
+                        run_counting(exe.path(), index, Some((nonce, units)))
+                    }
+                    None => run_counting(exe.path(), index, None),
+                };
                 if let (Some(hits), Some(offsets)) = (hits.as_deref_mut(), &offsets) {
                     for (offset, count) in offsets.iter().zip(counts) {
                         *hits.entry(*offset).or_default() += count;
@@ -144,13 +150,16 @@ fn test_program_counting(
     })
 }
 
-/// A nonce for one test process: 32 hex digits from the standard
-/// library's random hasher seeds, which the test cannot predict.
-fn nonce() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    let word = || RandomState::new().build_hasher().finish();
-    format!("{:016x}{:016x}", word(), word())
+/// A nonce for one test process: 32 hex digits from the operating
+/// system's random source (`/dev/urandom`), which the test cannot predict.
+/// An error when it cannot be read: a count is never taken on a guess.
+fn nonce() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = [0u8; oska_native::COVERAGE_NONCE_LEN / 2];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut random| random.read_exact(&mut bytes))
+        .map_err(|err| format!("could not read a random nonce: {err}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// Run test `index` of the test executable at `exe`: why it failed, or
@@ -294,7 +303,8 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("the script");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
             .expect("making the script executable");
-        let counting = units.map(|units| (nonce(), units));
+        // No nonce makes every count fail closed, which a test then sees.
+        let counting = units.map(|units| (nonce().unwrap_or_default(), units));
         let (failure, _, counts) = run_counting(&path, 0, counting);
         let _ = std::fs::remove_file(&path);
         (failure, counts)

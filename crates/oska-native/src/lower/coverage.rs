@@ -109,6 +109,15 @@ mod tests {
             "the header words and one for each counter, and none without the flag"
         );
         assert_eq!(counter_uses(&lower(Entry::Main)), 0);
+        let has = |module: &Module, name: &str| module.functions.iter().any(|f| f.name == name);
+        for name in ["std.rt.exit_covered", "std.rt.coverage_begin"] {
+            assert!(has(&counted, name), "{name} is in a covered executable");
+            assert!(!has(&plain, name), "{name} is not in a plain one");
+            assert!(
+                !has(&lower(Entry::Main), name),
+                "{name} is not in a program"
+            );
+        }
     }
 
     /// Nothing changes without the flag: a plain test executable's
