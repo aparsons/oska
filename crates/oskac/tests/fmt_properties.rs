@@ -141,7 +141,11 @@ fn every_repo_osk_file_keeps_the_three_properties() {
     let mut refused = Vec::new();
     for path in &files {
         let src = std::fs::read_to_string(path).expect("UTF-8 source");
-        let label = path.strip_prefix(&root).unwrap().display().to_string();
+        let label = path
+            .strip_prefix(&root)
+            .expect("under root")
+            .display()
+            .to_string();
         if check_properties(&label, &src) {
             formatted += 1;
         } else {
