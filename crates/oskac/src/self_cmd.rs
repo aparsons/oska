@@ -1110,7 +1110,16 @@ mod tests {
         let cleaned = clean(PathBuf::from("some/dir/"));
         assert!(cleaned.is_absolute());
         assert!(cleaned.ends_with("some/dir"));
-        assert_eq!(clean(PathBuf::from("/a/b/")), PathBuf::from("/a/b"));
+        // An absolute path needs a drive on Windows, so build it per platform.
+        let (root, sep) = if cfg!(windows) {
+            ("C:\\", "\\")
+        } else {
+            ("/", "/")
+        };
+        assert_eq!(
+            clean(PathBuf::from(format!("{root}a{sep}b{sep}"))),
+            PathBuf::from(format!("{root}a{sep}b"))
+        );
     }
 
     #[test]
