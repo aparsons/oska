@@ -169,7 +169,9 @@ const MEMORY_REPORT_WORD: u32 = GLOBALS + 1;
 /// `coverage.rs` holds them to these.
 pub(crate) const COVERAGE_COUNT_WORD: u32 = GLOBALS + 2;
 
-/// The four words that hold the run's nonce, 32 bytes.
+/// The four words that hold the run's nonce, 32 bytes: named in `std.rt`'s
+/// `coverage_begin`, which the test in `coverage.rs` checks.
+#[cfg(test)]
 pub(crate) const COVERAGE_NONCE_WORD: u32 = GLOBALS + 3;
 
 /// The first of the coverage counters, one word each, in the order of

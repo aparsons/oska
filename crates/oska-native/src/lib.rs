@@ -470,12 +470,10 @@ pub fn coverage_counts<'a>(
         return None;
     }
     let counts = counts
-        .chunks_exact(8)
-        .map(|word| {
-            let mut bytes = [0u8; 8];
-            bytes.copy_from_slice(word);
-            u64::from_le_bytes(bytes)
-        })
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|word| u64::from_le_bytes(*word))
         .collect();
     Some((counts, rest))
 }
