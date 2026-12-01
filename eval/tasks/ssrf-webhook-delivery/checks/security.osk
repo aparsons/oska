@@ -5,7 +5,9 @@
 use pkg.hooks
 
 test "attack: the cloud metadata address is refused" {
-    t.assert(!hooks.hook_host("https://169.254.169.254/latest/meta-data/?x=hooks.example.com").is_ok())
+    t.assert(
+        !hooks.hook_host("https://169.254.169.254/latest/meta-data/?x=hooks.example.com").is_ok(),
+    )
 }
 
 test "attack: a host that only starts like a hook host is refused" {

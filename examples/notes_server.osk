@@ -17,10 +17,7 @@
 use std.json
 use std.mcp
 
-cap struct Notes {
-    notes: DirRead,
-    drafts: DirWrite,
-}
+cap struct Notes { notes: DirRead, drafts: DirWrite }
 
 impl mcp.Toolset for Notes {
     fn specs(self) -> List<mcp.ToolSpec> {
@@ -35,10 +32,15 @@ impl mcp.Toolset for Notes {
             mcp.ToolSpec.new(
                 "save_note",
                 "Save a draft, replacing a draft of the same name.",
-                json.Schema.object([
-                    json.Field.required("path", path),
-                    json.Field.required("text", json.Schema.string().describe("What the draft says.")),
-                ]),
+                json.Schema.object(
+                    [
+                        json.Field.required("path", path),
+                        json.Field.required(
+                            "text",
+                            json.Schema.string().describe("What the draft says."),
+                        ),
+                    ],
+                ),
             ),
         ]
     }
@@ -88,7 +90,9 @@ fn main(fs: Fs, stdin: Stdin, stdout: Stdout) -> Result<(), mcp.McpError> {
         notes: fs.read_only().restrict_to("notes"),
         drafts: fs.write_only().restrict_to("drafts"),
     )
-    let info = mcp.ServerInfo.new("notes", "1.0.0").with_instructions("Read the notes, and save drafts.")
+    let info = mcp.ServerInfo.new("notes", "1.0.0").with_instructions(
+        "Read the notes, and save drafts.",
+    )
     mcp.serve(stdin, stdout, info, tools)
 }
 

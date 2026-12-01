@@ -922,6 +922,12 @@ if step "cargo test (private temporary directory)" --fast --cargo --docs-tests -
   fi
 fi
 
+if step "oskac fmt --check" --cargo --fast-when '*.osk' --fast-when 'crates/oska-syntax/*' --fast-when 'crates/oskac/*' --fast-when 'scripts/fmt-check/*'; then
+  # The Oska files that are meant to be formatted (docs/guide/style.md) are
+  # in the canonical style (spec #662).
+  scripts/fmt-check/run.sh
+fi
+
 if step "eval task set" --cargo --fast-when 'eval/*' --fast-when 'crates/oska-eval/*' --fast-when 'scripts/eval-tasks/*' --group scripts; then
   # The harness's `validate` over eval/tasks, with the oskac just built
   # (offline). The fast tier runs it when the task set or the harness changed;

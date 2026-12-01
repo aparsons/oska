@@ -5,5 +5,4 @@
 
 use pkg.delivery
 
-fn main() {
-}
+fn main() {}

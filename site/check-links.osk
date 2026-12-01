@@ -26,10 +26,7 @@
 // `site/tracked.txt` before it reads anything.
 
 // What the checker may read: the built site and the list of tracked files.
-cap struct Inputs {
-    site: DirRead,
-    tracked: FileRead,
-}
+cap struct Inputs { site: DirRead, tracked: FileRead }
 
 fn main(read: FsRead) -> Result<(), IoError> {
     let inputs = Inputs(
@@ -40,10 +37,7 @@ fn main(read: FsRead) -> Result<(), IoError> {
 }
 
 // One file the checker reads links from.
-struct Source {
-    path: Untrusted<String>,
-    text: Untrusted<String>,
-}
+struct Source { path: Untrusted<String>, text: Untrusted<String> }
 
 // What a link is checked against. Each is a set: its items, one per line,
 // between line breaks, so `has` is one search.
@@ -74,14 +68,10 @@ fn check(inputs: Inputs) -> Result<(), IoError> {
         for url in urls_of(source, files) {
             checked = checked + 1
             let problem = problem_of(known, source.path, url)
-            if problem != "" {
-                found.push("{source.path}: {url}: {problem}")
-            }
+            if problem != "" { found.push("{source.path}: {url}: {problem}") }
         }
     }
-    if found.len() == 0 {
-        return Ok(())
-    }
+    if found.len() == 0 { return Ok(()) }
     let count = found.len()
     let listed = "\n".join(found)
     Err(IoError(message: "{count} of {checked} links go nowhere:\n{listed}"))
@@ -111,7 +101,11 @@ fn walk(site: DirRead, dir: Untrusted<String>) -> Result<List<Untrusted<String>>
 // `.md` file that is not a copy, such as a template, is published as it
 // is, and its links are its readers' own.
 fn read_for_links(files: Untrusted<String>, path: Untrusted<String>) -> Bool {
-    if path.ends_with(".html") || path == "llms.txt" || path == "llms-full.txt" || path == "llms-research.txt" || path == "sitemap.xml" {
+    if path.ends_with(".html") ||
+        path == "llms.txt" ||
+        path == "llms-full.txt" ||
+        path == "llms-research.txt" ||
+        path == "sitemap.xml" {
         return true
     }
     path.ends_with(".md") && has(files, page_of(path))
@@ -188,7 +182,10 @@ fn attribute_values(page: Untrusted<String>, name: String) -> List<Untrusted<Str
 // `text` with the character references `std.html` writes made the
 // characters they stand for.
 fn decoded(text: Untrusted<String>) -> Untrusted<String> {
-    text.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    text.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace(
+        "&gt;",
+        ">",
+    ).replace("&amp;", "&")
 }
 
 // The destination of every link and image in `text`, Markdown, outside
@@ -199,25 +196,19 @@ fn markdown_destinations(text: Untrusted<String>) -> List<Untrusted<String>> {
     for line in text.lines() {
         let trimmed = line.trim()
         if fence != "" {
-            if trimmed.starts_with(fence) {
-                fence = ""
-            }
+            if trimmed.starts_with(fence) { fence = "" }
             continue
         }
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             fence = trimmed.slice(0, 3)
             continue
         }
-        if !line.contains("](") {
-            continue
-        }
+        if !line.contains("](") { continue }
         let parts = without_code(line).split("](")
         var i = 1
         while i < parts.len() {
             let destination = up_to_close(parts.at(i)).trim().split(" ").at(0)
-            if destination != "" {
-                out.push(destination)
-            }
+            if destination != "" { out.push(destination) }
             i = i + 1
         }
     }
@@ -263,9 +254,7 @@ fn find_run(cs: List<Untrusted<String>>, start: Int, c: String, width: Int) -> I
     while i < cs.len() {
         if cs.at(i) == c {
             let length = run_length(cs, i, c)
-            if length == width {
-                return i
-            }
+            if length == width { return i }
             i = i + length
         } else {
             i = i + 1
@@ -280,9 +269,7 @@ fn up_to_close(text: Untrusted<String>) -> Untrusted<String> {
     var out: List<Untrusted<String>> = List.new()
     for c in text.chars() {
         if c == ")" {
-            if depth == 0 {
-                return "".join(out)
-            }
+            if depth == 0 { return "".join(out) }
             depth = depth - 1
         } else if c == "(" {
             depth = depth + 1
@@ -310,43 +297,31 @@ fn problem_of(known: Known, from: Untrusted<String>, url: Untrusted<String>) -> 
     var rest = url
     if rest == base || rest.starts_with("{base}/") || rest.starts_with("{base}#") {
         rest = rest.slice(base.len(), rest.len())
-        if rest == "" || rest.starts_with("#") {
-            rest = "/{rest}"
-        }
+        if rest == "" || rest.starts_with("#") { rest = "/{rest}" }
     }
     if rest.starts_with(repository()) {
         return repository_problem(known, rest.slice(repository().len(), rest.len()))
     }
-    if has_scheme(rest) || rest.starts_with("//") {
-        return ""
-    }
+    if has_scheme(rest) || rest.starts_with("//") { return "" }
     let parts = rest.split("#")
     let fragment = if parts.len() > 1 { "#".join(sub(parts, 1, parts.len())) } else { "" }
     let path = parts.at(0).split("?").at(0)
     var page = from
     if path != "" {
         let found = site_path(from, path)
-        if !found.is_some() {
-            return "it leaves the site"
-        }
+        if !found.is_some() { return "it leaves the site" }
         page = found.unwrap_or("")
         if !has(known.files, page) {
-            if pdf_skipped(known, page) {
-                return ""
-            }
+            if pdf_skipped(known, page) { return "" }
             return "the site has no {page}"
         }
     } else if from == "llms.txt" || from == "llms-full.txt" || from == "llms-research.txt" {
         // A fragment alone, in a file of many pages, names no one page.
         return ""
     }
-    if fragment == "" {
-        return ""
-    }
+    if fragment == "" { return "" }
     let anchored = if page.ends_with(".md") { page_of(page) } else { page }
-    if !anchored.ends_with(".html") || !has(known.files, anchored) {
-        return ""
-    }
+    if !anchored.ends_with(".html") || !has(known.files, anchored) { return "" }
     if has(known.anchors, "{anchored}#{fragment}") {
         ""
     } else {
@@ -359,9 +334,7 @@ fn problem_of(known: Known, from: Untrusted<String>, url: Untrusted<String>) -> 
 // PDF would print, the same path with `.html`. A local build, with no
 // Chrome, sets it; without it a missing PDF is a broken link.
 fn pdf_skipped(known: Known, page: Untrusted<String>) -> Bool {
-    if !page.ends_with(".pdf") || !has(known.files, "pdf-skipped") {
-        return false
-    }
+    if !page.ends_with(".pdf") || !has(known.files, "pdf-skipped") { return false }
     let stem = page.slice(0, page.len() - 4)
     has(known.files, "{stem}.html")
 }
@@ -372,11 +345,11 @@ fn pdf_skipped(known: Known, page: Untrusted<String>) -> Bool {
 // as its issues, are out of scope.
 fn repository_problem(known: Known, rest: Untrusted<String>) -> Untrusted<String> {
     let segments = rest.split("#").at(0).split("?").at(0).split("/")
-    if segments.len() < 3 || (segments.at(0) != "blob" && segments.at(0) != "tree") {
-        return ""
-    }
+    if segments.len() < 3 || (segments.at(0) != "blob" && segments.at(0) != "tree") { return "" }
     let path = "/".join(sub(segments, 2, segments.len()))
-    if path == "" || has(known.tracked, path) || (!path.contains("\n") && known.tracked.contains("\n{path}/")) {
+    if path == "" ||
+        has(known.tracked, path) ||
+        (!path.contains("\n") && known.tracked.contains("\n{path}/")) {
         return ""
     }
     "the repository tracks no {path}"
@@ -392,9 +365,7 @@ fn site_path(from: Untrusted<String>, path: Untrusted<String>) -> Option<Untrust
     }
     for segment in path.split("/") {
         if segment == ".." {
-            if parts.len() == 0 {
-                return None
-            }
+            if parts.len() == 0 { return None }
             parts = sub(parts, 0, parts.len() - 1)
         } else if segment != "" && segment != "." {
             parts.push(segment)
@@ -402,9 +373,7 @@ fn site_path(from: Untrusted<String>, path: Untrusted<String>) -> Option<Untrust
     }
     let joined = "/".join(parts)
     if path.ends_with("/") || parts.len() == 0 {
-        if joined == "" {
-            return Some("index.html")
-        }
+        if joined == "" { return Some("index.html") }
         return Some("{joined}/index.html")
     }
     Some(joined)
@@ -413,12 +382,8 @@ fn site_path(from: Untrusted<String>, path: Untrusted<String>) -> Option<Untrust
 // Whether `url` starts with a scheme: a `:` before any `/`, `?`, or `#`.
 fn has_scheme(url: Untrusted<String>) -> Bool {
     for c in url.chars() {
-        if c == ":" {
-            return true
-        }
-        if c == "/" || c == "?" || c == "#" {
-            return false
-        }
+        if c == ":" { return true }
+        if c == "/" || c == "?" || c == "#" { return false }
     }
     false
 }

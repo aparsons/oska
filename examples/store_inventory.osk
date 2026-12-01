@@ -18,10 +18,12 @@ use std.store
 struct Item { name: Untrusted<String>, qty: Int }
 
 fn to_value(item: Item) -> json.Value {
-    json.Value.Object([
-        json.Member(key: "name", value: json.Value.Text(item.name)),
-        json.Member(key: "qty", value: json.Value.Number(json.Number.from_int(item.qty))),
-    ])
+    json.Value.Object(
+        [
+            json.Member(key: "name", value: json.Value.Text(item.name)),
+            json.Member(key: "qty", value: json.Value.Number(json.Number.from_int(item.qty))),
+        ],
+    )
 }
 
 fn from_value(value: json.Value) -> Option<Item> {
@@ -30,7 +32,10 @@ fn from_value(value: json.Value) -> Option<Item> {
     Some(Item(name: name, qty: qty))
 }
 
-fn show(io: Stdout, result: Result<List<store.Row<Item>>, store.StoreError>) -> Result<(), IoError> {
+fn show(
+    io: Stdout,
+    result: Result<List<store.Row<Item>>, store.StoreError>,
+) -> Result<(), IoError> {
     match result {
         Ok(rows) => {
             for row in rows {
