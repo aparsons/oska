@@ -367,10 +367,12 @@ fn a_crash_describes_its_step_and_what_it_kept_and_tore() {
     let count = recording.for_each_crash(Tears::Half, |crash| lines.push(crash.describe()));
     assert_eq!(count, lines.len());
     assert!(lines[0].starts_with("crash after step 0 (none): kept 0 of 0 unsynced writes"));
+    // A path joined from names uses the platform separator, so compare with `/`.
     assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("write /d/f (4 bytes)") && l.contains("the next torn to 2 bytes")),
+        lines.iter().any(|l| {
+            let l = l.replace('\\', "/");
+            l.contains("write /d/f (4 bytes)") && l.contains("the next torn to 2 bytes")
+        }),
         "{lines:#?}"
     );
     assert!(lines.iter().all(|l| l.contains("unsynced name changes")));
