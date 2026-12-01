@@ -30,7 +30,7 @@ def plan(shard):
 jobs = [{"name": "site", "lines": "\n".join(plan("site"))}]
 for line in plan("native-1") + plan("native-2"):
     jobs.append({"name": line.split()[-1].replace("/", "-"), "lines": line})
-rest = plan("rest-1") + plan("rest-2")
+rest = plan("acme") + plan("rest-1") + plan("rest-2")
 for k in range(REST_JOBS):
     jobs.append({"name": f"rest-{k + 1}", "lines": "\n".join(rest[k::REST_JOBS])})
 print(json.dumps(jobs))
