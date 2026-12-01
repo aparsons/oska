@@ -102,6 +102,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -256,6 +264,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -410,6 +426,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -564,6 +588,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
