@@ -124,6 +124,12 @@ pub enum Capability {
     Host(HostCap),
     /// A loopback listener, `LoopbackListen`. Only attenuation makes one.
     Loopback(LoopbackCap),
+    /// `Acme`: it only attenuates, so a certificate is ordered only for a
+    /// name an [`Capability::AcmeDomain`] permits (`std.acme`).
+    Acme,
+    /// An `AcmeDomain`: the one domain, as the program gave it, whose
+    /// names `std.acme` may order. Only attenuation makes one.
+    AcmeDomain(Arc<str>),
 }
 
 /// Which of the network capabilities that only attenuate a value is.
@@ -239,6 +245,8 @@ enum Kind {
     Host,
     Loopback,
     Sched,
+    Acme,
+    AcmeDomain,
 }
 
 /// Each capability the runtime implements, by the name of its type: the
@@ -267,6 +275,8 @@ const IMPLEMENTED: &[(&str, Kind)] = &[
     ("NetListen", Kind::Net(NetCap::Listen)),
     ("HostConnect", Kind::Host),
     ("LoopbackListen", Kind::Loopback),
+    ("Acme", Kind::Acme),
+    ("AcmeDomain", Kind::AcmeDomain),
 ];
 
 impl Capability {
@@ -295,9 +305,13 @@ impl Capability {
                 access,
             }),
             Kind::Net(net) => Capability::Net(net),
-            Kind::Dir(_) | Kind::File(_) | Kind::Host | Kind::Loopback | Kind::Sched => {
-                return None
-            }
+            Kind::Acme => Capability::Acme,
+            Kind::Dir(_)
+            | Kind::File(_)
+            | Kind::Host
+            | Kind::Loopback
+            | Kind::Sched
+            | Kind::AcmeDomain => return None,
         })
     }
 
@@ -317,6 +331,8 @@ impl Capability {
             Capability::Net(net) => Kind::Net(*net),
             Capability::Host(_) => Kind::Host,
             Capability::Loopback(_) => Kind::Loopback,
+            Capability::Acme => Kind::Acme,
+            Capability::AcmeDomain(_) => Kind::AcmeDomain,
         }
     }
 
@@ -559,6 +575,7 @@ mod tests {
                     Capability::Loopback(super::LoopbackCap(Err(Arc::from("no listener"))))
                 }
                 Kind::Sched => Capability::Sched(0),
+                Kind::AcmeDomain => Capability::AcmeDomain(Arc::from("example.com")),
                 _ => Capability::granted(name).expect("granted"),
             };
             assert_eq!(capability.type_name(), *name);
@@ -567,11 +584,11 @@ mod tests {
 
     #[test]
     fn a_host_or_loopback_capability_is_never_granted_but_net_is() {
-        for name in ["HostConnect", "LoopbackListen"] {
+        for name in ["HostConnect", "LoopbackListen", "AcmeDomain"] {
             assert!(Capability::implemented(name));
             assert_eq!(Capability::granted(name), None);
         }
-        for name in ["Net", "NetConnect", "NetListen"] {
+        for name in ["Net", "NetConnect", "NetListen", "Acme"] {
             assert!(Capability::granted(name).is_some(), "{name}");
         }
     }

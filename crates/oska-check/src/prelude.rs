@@ -85,6 +85,24 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.base64url",
+        source: include_str!("std/base64url.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.jws",
+        source: include_str!("std/jws.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.acme",
+        source: include_str!("std/acme.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.hmac",
         source: include_str!("std/hmac.osk"),
         sink_literal: None,
@@ -109,6 +127,12 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.p256_ops",
+        source: include_str!("std/p256_ops.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.p256",
         source: include_str!("std/p256.osk"),
         sink_literal: None,
@@ -123,6 +147,12 @@ pub static STD_MODULES: &[StdModule] = &[
     StdModule {
         path: "std.x509",
         source: include_str!("std/x509.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.x509_csr",
+        source: include_str!("std/x509_csr.osk"),
         sink_literal: None,
         written_in_oska: true,
     },
