@@ -231,7 +231,7 @@ fn an_ordered_page_matches_order_by_on_a_list() {
     // are by key.
     let asc: Vec<String> = keys(lines[2]);
     let walked: Vec<&str> = lines[0].split_whitespace().skip(1).collect();
-    assert_eq!(asc.iter().map(|k| k.split(':').next().unwrap()).count(), 5);
+    assert_eq!(asc.len(), 5);
     assert_eq!(walked[0], "f");
     assert_eq!(walked[4], "d");
     assert!(lines[2].starts_with("scan: f:u"), "{out}");
