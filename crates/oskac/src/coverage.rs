@@ -108,36 +108,6 @@ fn lcov(functions: &[FunctionHits]) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn function(name: &str, file: &str, lines: &[(usize, u64)]) -> FunctionHits {
-        FunctionHits {
-            name: name.to_string(),
-            file: file.to_string(),
-            std: false,
-            lines: lines.iter().copied().collect(),
-        }
-    }
-
-    #[test]
-    fn a_name_with_a_newline_cannot_inject_a_record() -> Result<(), String> {
-        let text = lcov(&[function(
-            "f\nend_of_record\nSF:evil.osk",
-            "a.osk\nSF:evil.osk",
-            &[(1, 1)],
-        )]);
-        let records = text.lines().filter(|l| *l == "end_of_record").count();
-        let sections = text.lines().filter(|l| l.starts_with("SF:")).count();
-        if records == 1 && sections == 1 && text.contains("a.osk\\nSF:evil.osk") {
-            Ok(())
-        } else {
-            Err(text)
-        }
-    }
-}
-
 /// The coverage of a run, as the text summary that ends the human report
 /// and as the JSON object of the `"coverage"` key of the JSON report.
 pub(crate) struct Coverage {
@@ -257,4 +227,34 @@ fn ranges(lines: &[usize]) -> String {
         })
         .collect();
     shown.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn function(name: &str, file: &str, lines: &[(usize, u64)]) -> FunctionHits {
+        FunctionHits {
+            name: name.to_string(),
+            file: file.to_string(),
+            std: false,
+            lines: lines.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn a_name_with_a_newline_cannot_inject_a_record() -> Result<(), String> {
+        let text = lcov(&[function(
+            "f\nend_of_record\nSF:evil.osk",
+            "a.osk\nSF:evil.osk",
+            &[(1, 1)],
+        )]);
+        let records = text.lines().filter(|l| *l == "end_of_record").count();
+        let sections = text.lines().filter(|l| l.starts_with("SF:")).count();
+        if records == 1 && sections == 1 && text.contains("a.osk\\nSF:evil.osk") {
+            Ok(())
+        } else {
+            Err(text)
+        }
+    }
 }
