@@ -172,7 +172,11 @@ fn a_page_never_has_more_rows_than_the_limit_and_pages_join_to_the_whole() {
         let mut joined = Vec::new();
         for line in out.lines() {
             let (head, keys) = line.split_once(':').expect(line);
-            let n: i64 = head.strip_prefix("page ").unwrap().parse().unwrap();
+            let n: i64 = head
+                .strip_prefix("page ")
+                .expect("page head")
+                .parse()
+                .expect("count");
             let ks: Vec<&str> = keys.split_whitespace().collect();
             assert_eq!(ks.len() as i64, n, "{out}");
             assert!(n >= 1 && n <= limit, "limit {limit}: {out}");
@@ -264,8 +268,8 @@ fn a_paged_walk_matches_its_golden_file() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden/store_query_paging.txt");
     if std::env::var_os("OSKA_BLESS").is_some() {
-        std::fs::write(&path, &out).unwrap();
+        std::fs::write(&path, &out).expect("write golden");
     }
-    let want = std::fs::read_to_string(&path).unwrap();
+    let want = std::fs::read_to_string(&path).expect("golden file");
     assert_eq!(out, want);
 }
