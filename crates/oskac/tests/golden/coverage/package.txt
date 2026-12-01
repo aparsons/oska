@@ -1,0 +1,15 @@
+$ oskac test crates/oskac/tests/fixtures/packages/multi --interpret --coverage
+exit: 0
+--- stdout
+test main: main adds up ... ok
+test math: double ... ok
+test util.text: shout ... ok
+
+3 tests: 3 passed, 0 failed, 0 skipped
+
+coverage:
+  main (src/main.osk): 0/3 lines run (0%); never ran: 6-8
+  pkg.math.double (src/math.osk): 1/1 lines run (100%)
+  pkg.util.text.shout (src/util/text.osk): 1/1 lines run (100%)
+  total: 2/5 lines run (40%)
+--- stderr

@@ -41,13 +41,18 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--update]
+               [--filter <substring>] [--update] [--coverage]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
                                            those whose names contain the
                                            substring; with --update, write
-                                           new and changed snapshots
+                                           new and changed snapshots;
+                                           with --coverage (for now only
+                                           with --interpret), end the text
+                                           report with each function's share
+                                           of lines run and the lines that
+                                           never ran
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -183,6 +188,7 @@ USAGE:
 | `--no-identify` | `self check` | Skip the comparison of the running `oskac`'s SHA-256 with the release's signed `SHA256SUMS`, and the two extra downloads it needs; `identity.state` is `skipped`. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--event=post-edit`, `--event=stop` | `hook` | The event the hook handles. It is required. |
 | `--interpret` | `run`, `test` | Run on the interpreter, on Linux and macOS too, where the program is otherwise compiled and run natively. See [platform support](#platform-support). The other commands accept the flag and ignore it. |
+| `--coverage` | `test` | Count the lines the tests run and end the text report with a `coverage:` summary: for each function, `ran/total lines run (percent%)` and the lines that never ran, then a total. A function no test calls shows 0 lines run, a test that panics keeps the lines it ran before it stopped, and `std` functions are left out. For now it needs `--interpret` on a host that otherwise runs tests natively, and `--format=json` has no coverage yet: either combination is a usage error (exit code 2) that says what to change. A program the checker refuses gives its diagnostics and no summary. Without the flag the output is unchanged and no counter is added. |
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release` | The SSH private key that signs the release's `SHA256SUMS`. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
@@ -328,7 +334,7 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 
 ## `oskac test`
 
-`oskac test <file.osk> [--format=json] [--integration] [--interpret] [--filter <substring>] [--update]` checks the file and runs its `test` blocks in source order: natively on Linux and macOS, one process per test, or on the interpreter, as `run` chooses. The report is the same either way. The report goes to standard output: one line per test, the failures, and a summary, or one JSON object with `--format=json`. A refused file's diagnostics go to standard error, or into the JSON report's `diagnostics`. See [testing](testing.md).
+`oskac test <file.osk> [--format=json] [--integration] [--interpret] [--filter <substring>] [--update] [--coverage]` checks the file and runs its `test` blocks in source order: natively on Linux and macOS, one process per test, or on the interpreter, as `run` chooses. The report is the same either way. The report goes to standard output: one line per test, the failures, and a summary, or one JSON object with `--format=json`. A refused file's diagnostics go to standard error, or into the JSON report's `diagnostics`. See [testing](testing.md).
 
 `--filter <substring>` (or `--filter=<substring>`) runs only the tests whose names contain the substring, case-sensitive, on either backend. Only the name is matched, not a package test's module. The tests it leaves out are not run and not listed; the summary ends with `, N filtered out`, and the JSON report has `"filtered":N` after `skipped`. A filter that matches no test runs nothing and exits with 1, so a typo is never a passing run: it prints ``error: no test name contains `<substring>`; N tests filtered out`` to standard error, or with `--format=json` one object on standard output, in the shape of the other commands' JSON errors: `{"ok":false,"error":"no_test_matches","message":"no test name contains `<substring>`; N tests filtered out","filter":"<substring>","filtered":N}`. A program with no tests at all says so instead: ``error: the program has no tests, so the filter `<substring>` matches none``, or `{"ok":false,"error":"no_tests","message":"the program has no tests, so the filter `<substring>` matches none","filter":"<substring>","filtered":0}`. A missing or empty substring or a repeated `--filter` is a usage error, exit code 2: `error: --filter ...` on standard error, or with `--format=json` `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output.
 

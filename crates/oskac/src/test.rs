@@ -36,6 +36,9 @@ pub(crate) fn test_file(
         filter,
     };
     let places = Places::File { path, src: &src };
+    if flags.coverage {
+        return covered_file(path, &src, flags, options, &places);
+    }
     if let Some(target) = native::native_target(flags) {
         let checked = oska_check::check_module(&src);
         if let Some(program) = checked
@@ -66,6 +69,58 @@ pub(crate) fn test_file(
     );
     settle_snapshots(&mut report, path, &places, flags);
     finish_test(report, json, &places)
+}
+
+/// `oskac test --coverage` on the file `path`, whose text is `src`: run
+/// its tests on the interpreter, counting lines, and print the report with
+/// the coverage summary. A refused file gets its diagnostics and no
+/// coverage, as a plain run reports them.
+fn covered_file(
+    path: &str,
+    src: &str,
+    flags: Flags,
+    options: oska_run::TestOptions,
+    places: &Places,
+) -> ExitCode {
+    let package = oska_check::Package::single_file(path, src);
+    let checked = oska_check::check_package(&package, oska_check::CheckOptions::default());
+    match checked
+        .program
+        .as_ref()
+        .filter(|_| checked.diagnostics.is_empty())
+    {
+        Some(program) => {
+            let locator = oska_check::Locator::new(&package);
+            covered(program, &locator, path, flags, options, places)
+        }
+        None => {
+            let refused = oska_run::TestReport {
+                tests: Vec::new(),
+                diagnostics: checked.diagnostics,
+                filtered: None,
+                snapshots: None,
+            };
+            finish_test(refused, flags.json, places)
+        }
+    }
+}
+
+/// Run the tests of the checked `program` on the interpreter, counting
+/// lines, settle snapshots under `target` and print the report, ending
+/// with the coverage summary of `locator`'s table.
+pub(crate) fn covered(
+    program: &oska_check::program::Program,
+    locator: &oska_check::Locator,
+    target: &str,
+    flags: Flags,
+    options: oska_run::TestOptions,
+    places: &Places,
+) -> ExitCode {
+    let mut host = oska_run::RealHost::new().with_dns_test_hooks(DNS_TEST_HOOKS);
+    let (mut report, hits) = oska_run::test_program_covered(program, &mut host, options);
+    settle_snapshots(&mut report, target, places, flags);
+    let summary = crate::coverage::summary(locator, program, &hits);
+    finish_test_with(report, flags.json, places, summary)
 }
 
 /// Compare the snapshots the tests of `report` recorded with their files,
@@ -137,10 +192,17 @@ pub(crate) fn package_test_file(locator: &oska_check::Locator, span: Span) -> Op
 /// of each failure and refusal, as for [`finish_run`], and each test's
 /// module in a package. A `--filter` that left out every test is an
 /// error, so a typo is never a passing run.
-pub(crate) fn finish_test(
+pub(crate) fn finish_test(report: oska_run::TestReport, json: bool, places: &Places) -> ExitCode {
+    finish_test_with(report, json, places, None)
+}
+
+/// [`finish_test`], ending the human report with `summary`, the coverage
+/// summary, if any.
+pub(crate) fn finish_test_with(
     mut report: oska_run::TestReport,
     json: bool,
     places: &Places,
+    summary: Option<String>,
 ) -> ExitCode {
     if let (Some(filtered), true) = (&report.filtered, report.tests.is_empty()) {
         return no_test_matches(filtered, json);
@@ -160,6 +222,9 @@ pub(crate) fn finish_test(
         print_diagnostics(&report.diagnostics);
     } else {
         out!("{}", report.to_human(""));
+        if let Some(summary) = summary {
+            out!("\n{summary}");
+        }
     }
     ExitCode::from(u8::try_from(report.exit_code()).unwrap_or(u8::MAX))
 }

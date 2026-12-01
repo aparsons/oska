@@ -1,0 +1,5 @@
+$ oskac test crates/oskac/tests/fixtures/coverage.osk --coverage
+exit: 2
+--- stdout
+--- stderr
+error: --coverage counts lines on the interpreter only for now; add --interpret

@@ -118,6 +118,12 @@ fn stack_exhausted() -> bool {
     })
 }
 
+/// How many times each coverable unit has run, by the offset where it
+/// starts (`oskac test --coverage`). Its own type keeps the interpreter
+/// as small as it was: a boxed map is one the lint calls needless.
+#[derive(Default)]
+struct Counts(HashMap<usize, u64>);
+
 pub struct Interpreter<'p, 'h> {
     program: &'p Program,
     host: &'h mut dyn Host,
@@ -153,6 +159,11 @@ pub struct Interpreter<'p, 'h> {
     /// check of this field per call and per loop back-edge, and nothing
     /// else.
     profile: Option<Box<crate::profile::Counters>>,
+    /// Under `oskac test --coverage`, how many times each coverable unit
+    /// has run, by the offset where it starts (ADR 0030). `None`
+    /// otherwise, so an ordinary run pays one check of this field per
+    /// statement, block value and `match` arm, and adds no counter.
+    coverage: Option<Box<Counts>>,
     /// What calls have looked up so far, and the buffers intrinsic calls
     /// pass their arguments in. Boxed, so that the interpreter stays as
     /// small as it was: unboxed, it made the musl build's `lists`
@@ -261,6 +272,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             fuel: u64::MAX,
             deadline: None,
             profile: None,
+            coverage: None,
             calls_seen: Box::default(),
             ascii_texts: crate::data::AsciiTexts::default(),
             literals: memory::Literals::default(),
@@ -302,6 +314,30 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             counters.finish();
             counters.into_data()
         })
+    }
+
+    /// Count the coverable units this run executes (`oskac test
+    /// --coverage`, `testing::Hits`).
+    pub(crate) fn with_coverage(mut self) -> Self {
+        self.coverage = Some(Box::default());
+        self
+    }
+
+    /// The counts [`Interpreter::with_coverage`] asked for: how many times
+    /// the unit that starts at each offset ran. They are kept when the run
+    /// ends in a panic.
+    pub(crate) fn take_coverage(&mut self) -> std::collections::BTreeMap<usize, u64> {
+        self.coverage
+            .take()
+            .map_or_else(Default::default, |hits| hits.0.into_iter().collect())
+    }
+
+    /// Count one run of the coverable unit that starts at `at`.
+    #[inline(always)]
+    fn cover(&mut self, at: usize) {
+        if let Some(hits) = &mut self.coverage {
+            *hits.0.entry(at).or_default() += 1;
+        }
     }
 
     /// Count the step just taken, a back-edge, for the frame running.
@@ -1052,6 +1088,9 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 }
             }
             let result = if chosen {
+                if !matches!(arm.body.kind, ExprKind::Block { .. }) {
+                    self.cover(arm.body.span.start);
+                }
                 Some(self.eval(&arm.body, frame))
             } else {
                 None
@@ -1272,12 +1311,18 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             self.stmt(stmt, frame)?;
         }
         match value {
-            Some(value) => self.eval(value, frame),
+            Some(value) => {
+                self.cover(value.span.start);
+                self.eval(value, frame)
+            }
             None => Ok(Value::Unit),
         }
     }
 
     fn stmt(&mut self, stmt: &Stmt, frame: &mut Frame) -> Result<(), Unwind> {
+        if self.coverage.is_some() {
+            self.cover(oska_check::coverage::stmt_span(stmt).start);
+        }
         match stmt {
             Stmt::Expr(e) => {
                 self.eval(e, frame)?;

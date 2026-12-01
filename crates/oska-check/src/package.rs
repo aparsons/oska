@@ -9,10 +9,13 @@
 //! them into one module, resolving `use pkg.…` imports, and the checker
 //! checks that module, so every rule holds across the whole package.
 
+use std::collections::BTreeMap;
+
 use oska_syntax::ast::ItemKind;
 use oska_syntax::{Diagnostic, Frame, LineIndex, Location, Span};
 
 use crate::contracts::Contract;
+use crate::coverage::{Coverable, FunctionHits, Unit};
 use crate::dependencies::Dependencies;
 use crate::manifest::is_snake_case;
 use crate::{
@@ -614,27 +617,80 @@ impl Locator<'_> {
     /// every backend reads the same table. `None` for a package with no
     /// modules, which has no file to name.
     pub fn coverage_table(&self, program: &crate::program::Program) -> Option<CoverageTable> {
-        let joined = self.joined.as_ref()?;
-        let functions = program
-            .functions
-            .iter()
-            .map(|(name, function)| {
-                let (module, _, index) = joined.local(function.span);
-                let mut lines: Vec<usize> = crate::coverage::starts(function)
-                    .into_iter()
-                    .map(|offset| joined.line_in(index, offset))
-                    .collect();
-                lines.sort_unstable();
-                lines.dedup();
-                CoverableFunction {
-                    name: name.clone(),
-                    file: module.path.clone(),
-                    std: link::is_std_path(&module.module),
-                    lines,
-                }
-            })
+        let functions = self
+            .coverable(program)?
+            .into_iter()
+            .map(|coverable| coverable.function)
             .collect();
         Some(CoverageTable { functions })
+    }
+
+    /// How often each line of each function ran, given `hits`: how many
+    /// times the coverable unit that starts at each offset of the text
+    /// the program's spans are offsets into ran. The result has an entry
+    /// for every function of [`Locator::coverage_table`], in its order,
+    /// with each of its lines and the most times a unit on that line ran
+    /// (0 for a line that never ran). `None` for a package with no
+    /// modules.
+    pub fn line_hits(
+        &self,
+        program: &crate::program::Program,
+        hits: &BTreeMap<usize, u64>,
+    ) -> Option<Vec<FunctionHits>> {
+        Some(
+            self.coverable(program)?
+                .into_iter()
+                .map(|Coverable { function, units }| {
+                    let mut lines: BTreeMap<usize, u64> =
+                        function.lines.iter().map(|line| (*line, 0)).collect();
+                    for Unit { offset, line } in units {
+                        let ran = hits.get(&offset).copied().unwrap_or(0);
+                        let count = lines.entry(line).or_default();
+                        *count = (*count).max(ran);
+                    }
+                    FunctionHits {
+                        name: function.name,
+                        file: function.file,
+                        std: function.std,
+                        lines,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// Each function of `program` as the table lists it, with the offset
+    /// and line of each of its coverable units.
+    fn coverable(&self, program: &crate::program::Program) -> Option<Vec<Coverable>> {
+        let joined = self.joined.as_ref()?;
+        Some(
+            program
+                .functions
+                .iter()
+                .map(|(name, function)| {
+                    let (module, _, index) = joined.local(function.span);
+                    let units: Vec<Unit> = crate::coverage::starts(function)
+                        .into_iter()
+                        .map(|offset| Unit {
+                            offset,
+                            line: joined.line_in(index, offset),
+                        })
+                        .collect();
+                    let mut lines: Vec<usize> = units.iter().map(|unit| unit.line).collect();
+                    lines.sort_unstable();
+                    lines.dedup();
+                    Coverable {
+                        function: CoverableFunction {
+                            name: name.clone(),
+                            file: module.path.clone(),
+                            std: link::is_std_path(&module.module),
+                            lines,
+                        },
+                        units,
+                    }
+                })
+                .collect(),
+        )
     }
 }
 

@@ -84,7 +84,7 @@ mod unused_authority;
 mod usefulness;
 pub mod wasm_refusal;
 
-pub use coverage::{CoverableFunction, CoverageTable};
+pub use coverage::{CoverableFunction, CoverageTable, FunctionHits};
 pub use dependencies::{is_dependency_path, Dependencies, DependencyPackage};
 pub use dependency_authority::{
     audit_dependencies, check_approvals, lock_entries, package_authorities, AuditApproval,

@@ -207,3 +207,50 @@ fn a_package_with_no_modules_has_no_table() {
     let table = Locator::new(&package).coverage_table(&oska_check::program::Program::default());
     assert_eq!(table, None);
 }
+
+/// The lines of function `name` with how often each ran, given `hits` at
+/// the offsets of the text `src` names by what starts there.
+fn hits_of(
+    src: &str,
+    name: &str,
+    ran: &[(&str, u64)],
+) -> Result<std::collections::BTreeMap<usize, u64>, String> {
+    let package = Package::single_file("prog.osk", src);
+    let report = check_package(&package, CheckOptions::default());
+    let program = report
+        .program
+        .ok_or_else(|| format!("should check: {:#?}", report.diagnostics))?;
+    let mut hits = std::collections::BTreeMap::new();
+    for (text, count) in ran {
+        let at = src
+            .find(text)
+            .ok_or_else(|| format!("{text} is not in the source"))?;
+        hits.insert(at, *count);
+    }
+    let found = Locator::new(&package)
+        .line_hits(&program, &hits)
+        .ok_or("the package has modules")?;
+    found
+        .into_iter()
+        .find(|f| f.name == name)
+        .map(|f| f.lines)
+        .ok_or_else(|| format!("{name} is not in the hits"))
+}
+
+#[test]
+fn a_line_with_two_units_ran_as_often_as_the_unit_that_ran_most() -> Result<(), String> {
+    // `1` and `2` are block values on line 2; `if` is the function's own
+    // value, on the same line.
+    let src = "fn pick(b: Bool) -> Int {\n    if b { 1 } else { 2 }\n}\n";
+    let lines = hits_of(src, "pick", &[("1 }", 3), ("2 }", 5)])?;
+    assert_eq!(lines.get(&2), Some(&5));
+    Ok(())
+}
+
+#[test]
+fn a_line_whose_units_never_ran_is_there_with_zero() -> Result<(), String> {
+    let lines = hits_of(PROGRAM, "never_called", &[])?;
+    assert_eq!(lines.values().copied().collect::<Vec<_>>(), [0, 0, 0]);
+    assert_eq!(lines.keys().copied().collect::<Vec<_>>(), [11, 12, 13]);
+    Ok(())
+}

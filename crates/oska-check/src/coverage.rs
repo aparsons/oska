@@ -10,6 +10,7 @@
 //! contains it. A function with no such line, such as an empty one, is
 //! still in the table, with no lines.
 
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
 use oska_syntax::Span;
@@ -40,6 +41,35 @@ pub struct CoverableFunction {
     pub lines: Vec<usize>,
 }
 
+/// One function and how often each of its lines ran, as
+/// [`crate::Locator::line_hits`] gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionHits {
+    /// The qualified name, as in [`CoverableFunction::name`].
+    pub name: String,
+    /// The file, as in [`CoverableFunction::file`].
+    pub file: String,
+    /// Whether the function is the toolchain's own, as in
+    /// [`CoverableFunction::std`].
+    pub std: bool,
+    /// Each coverable line of the function and the most times a unit on
+    /// it ran: 0 for a line that never ran.
+    pub lines: BTreeMap<usize, u64>,
+}
+
+/// A coverable unit: where it starts in the program's text, and its line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unit {
+    pub(crate) offset: usize,
+    pub(crate) line: usize,
+}
+
+/// A function of the table and its units.
+pub(crate) struct Coverable {
+    pub(crate) function: CoverableFunction,
+    pub(crate) units: Vec<Unit>,
+}
+
 /// The byte offsets where a coverable unit of `function` starts, in the
 /// text the program's spans are offsets into.
 pub(crate) fn starts(function: &Function) -> Vec<usize> {
@@ -54,20 +84,27 @@ pub(crate) fn starts(function: &Function) -> Vec<usize> {
     found
 }
 
+/// The span a statement counts at: where its coverable unit starts.
+/// Every backend counts a statement at this span, so that they agree with
+/// the table.
+pub fn stmt_span(stmt: &Stmt) -> Span {
+    match stmt {
+        Stmt::Expr(e) => e.span,
+        Stmt::Let { span, .. }
+        | Stmt::Assign { span, .. }
+        | Stmt::Return { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::For { span, .. } => *span,
+        Stmt::Break(span) | Stmt::Continue(span) => *span,
+    }
+}
+
 /// The coverable units `expr` itself holds, not those of its parts.
 fn units(expr: &Expr, add: &mut impl FnMut(Span)) {
     match &expr.kind {
         ExprKind::Block { stmts, value } => {
             for stmt in stmts {
-                add(match stmt {
-                    Stmt::Expr(e) => e.span,
-                    Stmt::Let { span, .. }
-                    | Stmt::Assign { span, .. }
-                    | Stmt::Return { span, .. }
-                    | Stmt::While { span, .. }
-                    | Stmt::For { span, .. } => *span,
-                    Stmt::Break(span) | Stmt::Continue(span) => *span,
-                });
+                add(stmt_span(stmt));
             }
             if let Some(value) = value {
                 add(value.span);
