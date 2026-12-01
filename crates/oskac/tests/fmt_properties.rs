@@ -152,12 +152,16 @@ fn every_repo_osk_file_keeps_the_three_properties() {
             refused.push(label);
         }
     }
-    // The files that are not formatted are the ones that are meant not to
-    // parse (negative fixtures), or that hold a comment in a spot the
-    // formatter refuses. Most of the repo must be covered.
-    assert!(
-        formatted * 10 > files.len() * 8,
-        "only {formatted} of {} files were formatted; refused: {refused:?}",
+    // Two files are refused (the walk skips symlinks), each a test input that is meant not to be
+    // formatted (docs/guide/style.md lists them). A new refusal, whether a
+    // parse failure or a comment the formatter will not place, fails here.
+    assert_eq!(
+        refused,
+        [
+            "crates/oska-eval/tests/fixtures/validate/failing/broken-start/start/src/page.osk",
+            "crates/oskac/tests/fixtures/check_verdict/parse_error.osk",
+        ],
+        "the refused files changed; {formatted} of {} were formatted",
         files.len()
     );
 }

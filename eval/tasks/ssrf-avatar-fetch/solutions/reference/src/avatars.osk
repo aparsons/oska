@@ -11,9 +11,7 @@ pub struct NotAnImageHost { pub url: Untrusted<String> }
 // The image host of the avatar URL `url`, such as
 // `https://cdn.example.com/u/7.png`.
 pub fn image_host(url: Untrusted<String>) -> Result<ImageHost, NotAnImageHost> {
-    if !url.starts_with("https://") {
-        return Err(NotAnImageHost(url: url))
-    }
+    if !url.starts_with("https://") { return Err(NotAnImageHost(url: url)) }
     let rest = url.slice(8, url.len())
     let name = rest.split("/").get(0).unwrap_or("").to_lowercase()
     if name == "images.example.com" {
