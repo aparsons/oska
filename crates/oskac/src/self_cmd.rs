@@ -1066,13 +1066,31 @@ mod tests {
 
     #[test]
     fn a_receipt_that_is_missing_or_not_json_is_an_error_not_an_empty_receipt() {
-        let dir = std::env::temp_dir().join(format!("oskac-self-cmd-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a directory");
+        let scratch = Scratch::new("receipt-missing-or-bad");
+        let dir = &scratch.0;
         assert!(read_receipt(&dir.join("absent.json")).is_err());
         let bad = dir.join("bad.json");
         std::fs::write(&bad, "{not json").expect("a file");
         assert!(read_receipt(&bad).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A scratch directory, unique per test, removed when dropped, even on a panic.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(test: &str) -> Scratch {
+            let dir =
+                std::env::temp_dir().join(format!("oskac-self-cmd-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("a directory");
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]

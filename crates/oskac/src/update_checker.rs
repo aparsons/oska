@@ -1009,9 +1009,19 @@ mod tests {
         let mode = |p: &std::path::Path| {
             std::fs::metadata(p).expect("metadata").permissions().mode() & 0o777
         };
-        let root = std::env::temp_dir().join(format!("oskac-launch-test-{}", std::process::id()));
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "oskac-launch-private-fallback-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("a root");
+        let _cleanup = Scratch(root.clone());
         // A file where the first base's directory should be: it cannot be made.
         let blocked = root.join("blocked");
         std::fs::write(&blocked, b"x").expect("a file");
@@ -1032,6 +1042,5 @@ mod tests {
         drop(exe);
         assert!(!dir.exists(), "the directory is removed");
         assert!(super::launch(&[blocked.join("a")], &args, &root).is_err());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
