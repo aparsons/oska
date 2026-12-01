@@ -520,6 +520,7 @@ impl Body<'_, '_, '_> {
         }
         self.audit_call(&type_name, &name.name, span);
         self.attenuation_call(&type_name, &sig, args, span);
+        self.ceiling_attenuation(&type_name, &sig, args);
         let callee = self.method_callee(&receiver, &sig, &type_name, &name.name);
         let resolution = match (callee, &sig.trait_name) {
             (Some(callee), _) if sig.receiver == Receiver::VarSelf => {
@@ -973,7 +974,10 @@ pub(super) fn target(sig: &FnSig, name: String) -> Callee {
 /// The intrinsics that write text where a person or a log can read it, and
 /// so have a classification ceiling (ADR 0029): `Public` by default.
 fn is_sink(intrinsic: &str) -> bool {
-    matches!(intrinsic, "Stdout.println" | "Stderr.println" | "dbg")
+    matches!(
+        intrinsic,
+        "Stdout.println" | "Stderr.println" | "dbg" | "Model.ask"
+    )
 }
 
 impl Body<'_, '_, '_> {
@@ -1002,9 +1006,44 @@ impl Body<'_, '_, '_> {
                 ),
                 value.span,
             );
+            // The trust rule still applies to what is left of the type.
+            let lowered = ty.map_class(&mut |_| crate::ty::Class::Public);
+            self.expect(&lowered, param, value.span);
             return Ty::Error;
         }
         self.expect(&ty, param, value.span)
+    }
+
+    /// `model.restrict_classification(level)` (ADR 0029): the client's
+    /// ceiling is `Public`, since code cannot raise it, so a `level` above
+    /// `Public` would raise it and is `E0330`.
+    fn ceiling_attenuation(&mut self, type_name: &str, sig: &FnSig, args: &[Arg]) {
+        if type_name != "Model" || sig.name != "restrict_classification" {
+            return;
+        }
+        let Some(arg) = args.first() else { return };
+        let level = match &arg.value.kind {
+            ExprKind::Name(name) => crate::ty::Class::named(&name.name),
+            ExprKind::Field { base, name } => match &base.kind {
+                ExprKind::Name(ty) if ty.name == crate::builtins::CLASS_LEVEL => {
+                    crate::ty::Class::named(&name.name)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(level) = level.filter(|level| level.level().unwrap_or(0) > 0) {
+            self.error(
+                codes::CEILING_RAISED,
+                format!(
+                    "`restrict_classification({})` would raise the ceiling of `Model` above \
+                     `Public`: attenuation only lowers a ceiling, and code cannot raise its \
+                     own; keep `Public`, or ask for a wider ceiling in the authority baseline",
+                    level.name()
+                ),
+                arg.value.span,
+            );
+        }
     }
 }
 

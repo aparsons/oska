@@ -583,7 +583,7 @@ fn a_program_given_spawn_or_sched_is_refused_before_it_starts() {
 
 #[test]
 fn a_program_importing_proc_or_sql_is_refused_before_it_starts() {
-    for module in ["std.proc", "std.sql"] {
+    for module in ["std.proc", "std.sql", "std.llm"] {
         assert_refused(
             &format!("use {module}\nfn main(io: Stdout) {{\n    let _ = io.println(\"hi\")\n}}\n"),
             "E0371",

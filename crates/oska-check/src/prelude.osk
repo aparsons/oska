@@ -668,6 +668,19 @@ pub struct Sched { handle: Int }
 #[capability]
 pub struct Spawn { handle: Int }
 
+// ---- Declassification -----------------------------------------------------
+
+// The four classifications as a value, written where `Declassify.lower`
+// names the level to lower to: `Public`, `Internal`, `Confidential` or
+// `Restricted` (ADR 0029). They are the names of the levels of
+// `Classified<String, ...>`. Only `lower` takes one.
+pub enum ClassLevel {
+    Public,
+    Internal,
+    Confidential,
+    Restricted,
+}
+
 // ---- Approval ------------------------------------------------------------
 
 // Someone who can say yes to a consequential action, such as a tool that

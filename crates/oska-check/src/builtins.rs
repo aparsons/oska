@@ -34,6 +34,10 @@ pub const BYTES: &str = "Bytes";
 /// `t.approver` is one, which each backend builds for a test.
 pub const APPROVER: &str = "Approver";
 
+/// The prelude's `ClassLevel`, the enum of a classification written as a
+/// value (ADR 0029).
+pub const CLASS_LEVEL: &str = "ClassLevel";
+
 /// The prelude's `Approval`: each backend keeps whether it was used in
 /// its runtime, and `dbg` shows `<approval>`.
 pub const APPROVAL: &str = "Approval";
