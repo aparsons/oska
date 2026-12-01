@@ -164,8 +164,8 @@ fn an_indexed_text_query_returns_the_same_records_as_a_scan() {
     let inner = r#"        out.push(line("pen", st.scan_text("name", "pen", store.Query.all(), 10)))
         out.push(line("ink", st.scan_text("name", "ink", store.Query.all(), 10)))"#;
     let out = run_with(&mut host, &collect(inner));
-    assert_eq!(sorted(out.lines().next().unwrap()), "pen: a:u e:t");
-    assert_eq!(out.lines().nth(1).unwrap(), "ink: b:u");
+    assert_eq!(sorted(out.lines().next().expect("a line")), "pen: a:u e:t");
+    assert_eq!(out.lines().nth(1).expect("a line"), "ink: b:u");
 }
 
 #[test]
@@ -326,5 +326,5 @@ fn a_damaged_file_cannot_make_an_index_lie() {
         .with_dir("data")
         .with_file("data/log", &torn_log);
     let out = run_with(&mut torn, &collect(inner));
-    assert_eq!(sorted(out.lines().next().unwrap()), "pen: a:u");
+    assert_eq!(sorted(out.lines().next().expect("a line")), "pen: a:u");
 }
