@@ -1254,6 +1254,10 @@ impl FakeHost {
         let bytes = self.file_bytes(path)?;
         match std::str::from_utf8(bytes) {
             Ok(text) => Some(text),
+            #[expect(
+                clippy::panic,
+                reason = "`FakeHost` is a test double: a test that reads non-UTF-8 bytes as text fails, as documented under `# Panics`"
+            )]
             Err(_) => panic!("the file at {path} is not UTF-8: read it with `file_bytes`"),
         }
     }

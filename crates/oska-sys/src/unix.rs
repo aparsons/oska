@@ -216,7 +216,10 @@ pub fn fill_random(buf: &mut [u8]) -> io::Result<()> {
 
 /// The name servers the operating system lists: none here. Unix keeps
 /// them in `resolv.conf`, which `std.dns` reads itself.
-#[allow(clippy::unnecessary_wraps)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the signature matches the Windows twin of this function, which can fail"
+)]
 pub fn system_name_servers() -> io::Result<Vec<String>> {
     Ok(Vec::new())
 }
@@ -602,7 +605,13 @@ impl Dir {
         let mut at: Option<Dir> = None;
         for (walked, name) in names.iter().enumerate() {
             let fd = open_name(at.as_ref().unwrap_or(self), name.as_ref(), c::DIRECTORY).map_err(
-                |error| refused(error, &refusal::joined(&names[..=walked]), "directory"),
+                |error| {
+                    refused(
+                        error,
+                        &refusal::joined(names.get(..=walked).unwrap_or(names)),
+                        "directory",
+                    )
+                },
             )?;
             at = Some(Dir { fd });
         }

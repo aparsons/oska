@@ -94,6 +94,10 @@ fn compare_pre(a: &[String], b: &[String]) -> Ordering {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::parse;
 

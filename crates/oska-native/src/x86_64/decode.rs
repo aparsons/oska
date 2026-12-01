@@ -5,6 +5,7 @@
 //! operand that reads or writes memory. Decoding the bytes, not trusting
 //! the encoder's own account, sees whatever the code generator emitted.
 //! An opcode the encoder never writes fails the test.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 use super::encode::{RBP, RSP};
 use crate::target::Selected;

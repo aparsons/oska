@@ -183,6 +183,10 @@ pub fn resolved(name: &IntrinsicName) -> Intrinsic {
 
 /// Where the intrinsic the call site `name` names is in the [`Index`],
 /// looked up on the first call and kept in `name`.
+#[expect(
+    clippy::expect_used,
+    reason = "`crate::run` refuses a program that calls a missing intrinsic, before the interpreter starts"
+)]
 fn resolved_at(name: &IntrinsicName) -> u32 {
     name.resolve_with(|name| {
         *index()
@@ -262,6 +266,10 @@ fn index() -> &'static Index {
         for (module, table) in TABLES {
             let module = module.map(|path| path.rsplit('.').next().unwrap_or(path));
             for &(name, intrinsic) in table {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the tables hold a few hundred intrinsics, far fewer than 2^32"
+                )]
                 let at = u32::try_from(index.all.len()).expect("fewer than 2^32 intrinsics");
                 index.all.push(intrinsic);
                 index.by_name.entry(name.to_string()).or_insert(at);
@@ -286,6 +294,10 @@ pub fn implemented(name: &str) -> bool {
 fn text(args: &[Value], index: usize) -> &str {
     match args.get(index) {
         Some(Value::Str(s)) => s,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a string argument here"
+        )]
         other => unreachable!("the checker guarantees a string argument, found {other:?}"),
     }
 }
@@ -505,6 +517,10 @@ fn debug_text(text: &str, out: &mut String) {
 /// `Args.get(self, index)`: the argument at `index`, the program path at
 /// 0, or `None` past the end.
 fn args_get(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee `Args` here"
+    )]
     let Value::Args(all) = &args[0] else {
         unreachable!("the checker guarantees `Args`, found {:?}", args[0]);
     };
@@ -629,6 +645,10 @@ fn random_secure_bytes(host: &mut dyn Host, args: &mut Args, span: Span) -> Resu
 fn fs_cap(value: &Value) -> &FsCap {
     match value {
         Value::Capability(Capability::Fs(fs) | Capability::Dir(fs)) => fs,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a filesystem capability here"
+        )]
         other => unreachable!("the checker guarantees a filesystem capability, found {other:?}"),
     }
 }
@@ -789,6 +809,10 @@ fn root_for(fs: &FsCap, intent: Intent) -> io::Result<&RootHandle> {
     match &fs.root {
         Root::Dir(root) => Ok(root),
         Root::Nowhere(why) => Err(broken(why)),
+        #[expect(
+            clippy::unreachable,
+            reason = "a directory capability is made only with a root of its own, never `Anywhere`"
+        )]
         Root::Anywhere => unreachable!("a directory capability is never rooted anywhere"),
     }
 }
@@ -1100,6 +1124,10 @@ fn file_root(value: &Value) -> io::Result<&RootHandle> {
             root: Root::Nowhere(why),
             ..
         })) => Err(broken(why)),
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a file capability here"
+        )]
         other => unreachable!("the checker guarantees a file capability, found {other:?}"),
     }
 }
@@ -1205,6 +1233,10 @@ fn rotr(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
 
 /// A rotation's receiver and amount, `args`, rotated left or not.
 fn rotate(args: &mut Args, left: bool, span: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker passes a receiver and an amount to a rotation"
+    )]
     let (Some(n), Some(x)) = (args.pop(), args.pop()) else {
         unreachable!("a rotation's receiver and amount");
     };
@@ -1229,6 +1261,10 @@ fn string_to_string(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value,
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use oska_check::builtins;
     use oska_syntax::ast::{Fields, Item, ItemKind, Type, TypeKind};
@@ -1495,6 +1531,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod access_tests {
     //! The checker gives `DirRead` no `write` and `DirWrite` no
     //! `read_to_string`, so no source program reaches the runtime's own

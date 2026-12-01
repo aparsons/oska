@@ -1108,6 +1108,10 @@ fn fill_reached(program: &mut program::Program) {
         .find(|key| program.functions.contains_key(key)) else {
             continue;
         };
+        #[expect(
+            clippy::expect_used,
+            reason = "`key` was found in `program.functions` by the `find` just above"
+        )]
         let reached = program.functions.get_mut(&key).expect("found above");
         let span = reached.body.span;
         let list = program::Type::Named {

@@ -3,6 +3,10 @@
 //! `intersection` and `difference`. Each helper that runs a program also
 //! runs it natively on Linux and compares (`common/mod.rs`), so each
 //! expected output holds on the interpreter and the native backend alike.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

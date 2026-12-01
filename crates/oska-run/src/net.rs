@@ -89,9 +89,17 @@ fn listen_only(_: &mut dyn Host, _: &mut Args, _: Span) -> Result<Value, Panic> 
 /// capability for the one host and port. Attenuation never fails: a host
 /// or port that cannot be connected to fails at `connect`, with the reason.
 fn restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a string host here"
+    )]
     let Value::Str(host) = &args[1] else {
         unreachable!("the checker guarantees a string host, found {:?}", args[1]);
     };
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee an integer port here"
+    )]
     let Value::Int(port, _) = &args[2] else {
         unreachable!(
             "the checker guarantees an integer port, found {:?}",
@@ -109,6 +117,10 @@ fn restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Pani
 /// the host opens now. A port that cannot be listened on leaves a listener
 /// whose `accept` fails with the reason.
 fn restrict_to_loopback(host: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee an integer port here"
+    )]
     let Value::Int(port, _) = &args[1] else {
         unreachable!(
             "the checker guarantees an integer port, found {:?}",
@@ -127,6 +139,10 @@ fn restrict_to_loopback(host: &mut dyn Host, args: &mut Args, _: Span) -> Result
 fn host_cap(value: &Value) -> &HostCap {
     match value {
         Value::Capability(Capability::Host(host)) => host,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a host capability here"
+        )]
         other => unreachable!("the checker guarantees a host capability, found {other:?}"),
     }
 }
@@ -191,6 +207,10 @@ fn held(value: &Value) -> (&HostCap, &oska_sys::NetStream) {
     let host = host_cap(&value.fields()[0]);
     match &host.stream {
         Some(stream) => (host, &stream.0),
+        #[expect(
+            clippy::unreachable,
+            reason = "a `Connection` is made only with its stream"
+        )]
         None => unreachable!("a `Connection` always holds its stream"),
     }
 }
@@ -208,6 +228,10 @@ fn connection_close(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value,
 
 /// `Connection.send(self, body)`.
 fn connection_send(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee text here"
+    )]
     let Value::Str(body) = &args[1] else {
         unreachable!("the checker guarantees text, found {:?}", args[1]);
     };
@@ -232,6 +256,10 @@ fn connection_receive_bytes(_: &mut dyn Host, args: &mut Args, span: Span) -> Re
 fn loopback(value: &Value) -> &LoopbackCap {
     match value {
         Value::Capability(Capability::Loopback(listener)) => listener,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a loopback listener here"
+        )]
         other => unreachable!("the checker guarantees a loopback listener, found {other:?}"),
     }
 }

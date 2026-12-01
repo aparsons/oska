@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! End-to-end test of `oskac test` on a fixture file: the per-test lines,
 //! the summary, the JSON report, and the exit code.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

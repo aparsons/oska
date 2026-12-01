@@ -137,6 +137,10 @@ impl Interpreter<'_, '_> {
     }
 
     /// The result of `task`, running the tasks queued before it first.
+    #[expect(
+        clippy::expect_used,
+        reason = "a task can only join tasks spawned before it, which are queued or already have a result, so the loop always finds one to run"
+    )]
     fn join(&mut self, task: usize) -> Result<Value, Panic> {
         let scope = self.tasks.tasks[task].scope;
         while self.tasks.tasks[task].result.is_none() {
@@ -160,6 +164,10 @@ fn scope_spawn(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker guarantees that a spawn's first argument is the scope handle"
+    )]
     let Value::Scope(scope) = args[0] else {
         unreachable!("the checker guarantees a scope handle, found {:?}", args[0]);
     };
@@ -176,6 +184,10 @@ fn scope_spawn(
 
 /// `Task.join(self)`: the task's result.
 fn task_join(interp: &mut Interpreter<'_, '_>, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker guarantees that `join`'s receiver is a task handle"
+    )]
     let Value::Task(task) = args[0] else {
         unreachable!("the checker guarantees a task, found {:?}", args[0]);
     };
@@ -183,6 +195,10 @@ fn task_join(interp: &mut Interpreter<'_, '_>, args: &mut Args, _: Span) -> Resu
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     //! The checker (`E0292`) keeps a handle inside its block, so no
     //! source program can spawn on a finished scope. The runtime guard is

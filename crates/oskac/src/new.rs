@@ -269,6 +269,10 @@ pub fn usage(json: bool) -> ExitCode {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::{fill, undo};
     use std::path::PathBuf;

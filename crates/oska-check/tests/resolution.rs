@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Dependency resolution by minimal version selection (spec #926, ticket
 //! #931), over manifests held in memory.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeMap;
 

@@ -2,6 +2,11 @@
 //! Prelude mode: `parse_prelude` accepts body-less `fn` items and the
 //! `#[capability]` attribute, which only the embedded prelude may use.
 //! `parse_module` keeps rejecting both with its existing errors.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -126,7 +126,10 @@ fn refuse_executable(file: &std::fs::File, path: &str) -> Result<(), String> {
 
 /// Windows shows no execute bit, so there is nothing to refuse.
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the signature matches the Unix variant, which can fail"
+)]
 fn refuse_executable(_file: &std::fs::File, _path: &str) -> Result<(), String> {
     Ok(())
 }

@@ -7,6 +7,10 @@
 //! to a reader that cannot write. Each program runs on the interpreter and
 //! natively (`common/mod.rs`); the check-time half (unknown field, wrong
 //! type, no write methods) is `oska-check`'s `store_queries`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

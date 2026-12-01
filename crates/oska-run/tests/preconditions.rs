@@ -3,6 +3,10 @@
 //! `requires` clauses are evaluated on every call, in every build, and a
 //! false one stops the program with `P0006`, "precondition violated",
 //! spanning the call that broke it.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
