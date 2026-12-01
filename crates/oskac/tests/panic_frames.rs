@@ -194,7 +194,8 @@ fn a_deep_recursion_panic_reports_a_bounded_list_and_the_count_left_out() {
 }
 
 /// A test whose assertion fails inside a helper.
-const HELPER_TEST: &str = "fn check_positive(t: TestContext, n: Int) {
+const HELPER_TEST: &str = "use std.test.{TestContext}
+fn check_positive(t: TestContext, n: Int) {
     t.assert(n > 0)
 }
 

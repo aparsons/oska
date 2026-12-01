@@ -425,3 +425,64 @@ fn a_trait_default_method_is_in_the_authority_report() {
         false,
     );
 }
+
+// ADR 0052: `TestContext` and the approval types leave the bare prelude.
+
+#[test]
+fn a_test_body_uses_t_and_its_approver_with_no_import() {
+    assert_ok(
+        "test \"t needs no use\" {\n    t.assert(true)\n    t.answer_approval(true)\n    \
+         let asked = t.approvals_asked()\n    t.assert_eq(asked.len(), 0)\n    \
+         let _ = t.approver.confirm(\"go\", [])\n}",
+    );
+}
+
+#[test]
+fn a_helper_that_takes_t_needs_the_import() {
+    assert_ok(
+        "use std.test.{TestContext}\nfn check(t: TestContext) {\n    t.assert(true)\n}\n\
+         test \"helper\" {\n    check(t)\n}",
+    );
+    assert_errors(
+        "fn check(t: TestContext) {\n    t.assert(true)\n}\ntest \"helper\" {\n    check(t)\n}",
+        &[("E0340", "TestContext")],
+    );
+}
+
+#[test]
+fn an_approval_type_without_use_says_which_module_to_import() {
+    for name in ["Approver", "Approval", "ApprovalRequest", "ApprovalError"] {
+        let report = common::check(&format!("fn f(x: {name}) {{ }}"));
+        let message = report
+            .diagnostics
+            .iter()
+            .map(|d| d.message.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            message.contains("use std.approval"),
+            "{name}: expected the module to import in {message:?}"
+        );
+    }
+}
+
+#[test]
+fn an_approver_constructor_call_without_use_says_which_module_to_import() {
+    assert_errors(
+        "fn main(stdin: Stdin, stderr: Stderr) {\n    let _ = Approver.terminal(stdin, stderr)\n}",
+        &[("E0221", "Approver")],
+    );
+}
+
+#[test]
+fn a_test_does_not_make_the_moved_names_bare() {
+    assert_errors(
+        "test \"bare\" {\n    let r: ApprovalRequest = t.approvals_asked().at(0)\n}",
+        &[("E0340", "ApprovalRequest")],
+    );
+}
+
+#[test]
+fn use_std_test_and_std_approval_resolve() {
+    assert_ok("use std.test.{TestContext}\nuse std.approval\nfn f(t: TestContext, a: approval.Approver) { }");
+}

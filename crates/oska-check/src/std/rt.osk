@@ -15,7 +15,9 @@
 // Every argument and result is an `Int` (a 64-bit word). A system call
 // returns the operating system's raw result: a negative value is `-errno`.
 
+use std.approval.{ApprovalError}
 use std.dns
+use std.test.{TestContext}
 
 // ---- System calls ----------------------------------------------------------
 //

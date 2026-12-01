@@ -162,7 +162,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approver.terminal",
         Run::WithInput("n\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     let approver = Approver.terminal(stdin, stderr)
     io.println(shown(approver.confirm("send", []).is_some()))
 }"#,
@@ -170,7 +171,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approver.confirm",
         Run::WithInput("yes\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     let approver = Approver.terminal(stdin, stderr)
     io.println(shown(approver.confirm("send", ["to: a"]).is_some()))
 }"#,
@@ -178,7 +180,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approval.summary",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", []) {
         Some(a) => io.println(a.summary())
         None => io.println("refused")
@@ -188,7 +191,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approval.details",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", ["a", "b"]) {
         Some(a) => io.println(",".join(a.details()))
         None => io.println("refused")
@@ -198,7 +202,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approval.matches",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", ["a"]) {
         Some(a) => io.println(shown(a.matches("send", ["a"]) && !a.matches("send", ["b"])))
         None => io.println("refused")
@@ -208,7 +213,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approval.consume",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", ["a"]) {
         Some(a) => {
             io.println(shown(a.consume("send", ["a"]).is_ok()))?
@@ -221,7 +227,8 @@ pub const ROWS: &[Row] = &[
     (
         "ApprovalError.to_string",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", ["a"]) {
         Some(a) => match a.consume("send", ["b"]) {
             Ok(_) => io.println("consumed")

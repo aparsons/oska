@@ -61,6 +61,18 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: false,
     },
     StdModule {
+        path: "std.approval",
+        source: include_str!("std/approval.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
+        path: "std.test",
+        source: include_str!("std/test.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
         path: "std.html",
         source: include_str!("std/html.osk"),
         sink_literal: None,

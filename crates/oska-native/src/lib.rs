@@ -153,7 +153,7 @@ const NOWHERE: Span = Span { start: 0, end: 0 };
 /// imports any other, such as `std.sql`, is refused, as the interpreter
 /// refuses it (`oska-run`'s `IMPLEMENTED_MODULES`); a call into one the
 /// native backend has no runtime for yet is refused where it is made.
-const MODULES_WITH_A_RUNTIME: &[&str] = &["std.html"];
+const MODULES_WITH_A_RUNTIME: &[&str] = &["std.html", "std.approval", "std.test"];
 
 /// How the caller places a panic in its source, as `oskac` reports it. A
 /// native panic report names the place its span is, and its frames', as

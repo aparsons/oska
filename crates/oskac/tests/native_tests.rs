@@ -383,6 +383,7 @@ test "printed starts empty in every test" {
 /// What every filesystem case shows: each operation's result, printed as
 /// a line to `t.stdout`, which a test then shows by failing on purpose.
 const SHOWN: &str = r#"
+use std.test.{TestContext}
 fn done(r: Result<(), IoError>) -> String {
     match r {
         Ok(()) => "ok"

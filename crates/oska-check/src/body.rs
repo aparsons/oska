@@ -791,7 +791,9 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     fn require_unqualified(&mut self, ident: &Ident) -> bool {
         match self.decls().qualified_only(&ident.name) {
             Some(module) => {
-                let diagnostic = suggest::qualify(module, ident.span, &ident.name);
+                let diagnostic = self
+                    .decls()
+                    .refuse_unqualified(module, ident.span, &ident.name);
                 self.out.diagnostics.push(diagnostic);
                 false
             }
@@ -1284,6 +1286,12 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         candidates.extend(self.items.const_types.keys().map(String::as_str));
         candidates.extend(self.items.bare_variants.keys().map(String::as_str));
         let name = &ident.name;
+        if let Some(diagnostic) =
+            suggest::needs_import(codes::UNKNOWN_VALUE, "name", name, ident.span)
+        {
+            self.out.diagnostics.push(diagnostic);
+            return;
+        }
         let diagnostic = suggest::unknown(
             codes::UNKNOWN_VALUE,
             format!("unknown name `{name}`"),

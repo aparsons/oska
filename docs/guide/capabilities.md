@@ -270,7 +270,7 @@ A method's receiver counts towards its authority, so a method on a `cap struct` 
 
 ## Approvals
 
-A tool that deletes a file or sends a message can require a person's yes. An `Approval` is that yes, for one action, and only an `Approver` makes one: its fields are private and it has no other constructor, so a function that takes an `Approval` cannot be called until a person has said yes. `Approval` and `Approver` live in the prelude, not in `std.llm`: approval is not specific to models, and any program that acts on someone's behalf can use it.
+A tool that deletes a file or sends a message can require a person's yes. An `Approval` is that yes, for one action, and only an `Approver` makes one: its fields are private and it has no other constructor, so a function that takes an `Approval` cannot be called until a person has said yes. `Approval`, `Approver`, `ApprovalRequest` and `ApprovalError` live in `std.approval`, not in `std.llm`: approval is not specific to models, and any program that acts on someone's behalf can use it. Write `use std.approval.{Approval, Approver, ApprovalError}` to name them; a test needs no import to use `t.approver`.
 
 `Approver.terminal(stdin, stderr)` asks the person at the terminal. It writes the question to standard error, never to standard output, which a pipeline or an MCP server may own, so a function that takes an `Approver` has `Stdin` and `Stderr` in its authority. `approver.confirm(summary, details)` shows the trusted summary and then each untrusted detail, such as an argument a model chose, as `dbg` shows text: in double quotes, with control, bidirectional and other invisible characters as escapes such as `\n` and `\u{202e}`, so neither can disguise itself. It returns `Some(Approval)` only when the answer is `y` or `yes`.
 
@@ -279,6 +279,8 @@ A terminal approver trusts whoever writes to its standard input. When that is a 
 An approval is single use. The tool it is given to calls `approval.consume(summary, details)`, which succeeds once. A second use, of the approval or of any copy of it, is refused with `ApprovalError.Used`, and an approval given for a different summary or different details with `ApprovalError.Mismatch`, which leaves it unused. `matches(summary, details)` says whether `consume` would succeed, without using it, so it is false once the approval is used; a tool that acts calls `consume`. `summary()` and `details()` say what was approved.
 
 ```oska tests
+use std.approval.{Approval, ApprovalError}
+
 fn delete(approval: Approval, path: Untrusted<String>) -> Result<(), ApprovalError> {
     approval.consume("delete a file", [path])?
     Ok(())

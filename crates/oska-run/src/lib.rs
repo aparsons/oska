@@ -239,7 +239,7 @@ fn run_checked(
 }
 
 /// The `std` modules the runtime implements.
-const IMPLEMENTED_MODULES: &[&str] = &[html::MODULE];
+const IMPLEMENTED_MODULES: &[&str] = &[html::MODULE, "std.approval", "std.test"];
 
 /// Whether the runtime runs the `std` module at `path`, such as
 /// `std.html`: a program that imports one that it does not is refused
