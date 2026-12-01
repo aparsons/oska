@@ -1,0 +1,32 @@
+fn main() {
+    call(
+        a, // after a
+        b,
+        // above c
+        c,
+    )
+    let xs = [
+        1, // one
+        2,
+        3, // three
+    ]
+    call(
+        1,
+        2,
+        // dangling before the closer
+    )
+    short(
+        // alone above
+        x,
+    )
+}
+
+fn params(
+    a: Int, // the first
+    b: Int,
+) {}
+
+use std.{
+    io, // input and output
+    fs,
+}
