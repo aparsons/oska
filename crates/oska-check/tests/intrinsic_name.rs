@@ -17,7 +17,8 @@ fn a_name_is_resolved_on_its_first_use_only_and_keeps_the_result() {
         7
     };
     assert_eq!(name.resolve_with(resolve), 7);
-    assert_eq!(name.resolve_with(|_| unreachable!("resolved already")), 7);
+    // Resolved already: the closure is not called, so a call would return 0 and fail this.
+    assert_eq!(name.resolve_with(|_| 0), 7);
     assert_eq!(name.resolved(), Some(7));
     assert_eq!(calls.get(), 1);
 }

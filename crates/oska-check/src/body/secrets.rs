@@ -462,6 +462,10 @@ impl Body<'_, '_, '_> {
                 self.expect(&first_ty, inner, first.span);
                 inner.clone()
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "the early return above handles two public operands, so one of the two operands is a `Secret`"
+            )]
             (None, None) => unreachable!("one operand is a secret"),
         };
         let resolved = self.infer.resolve(&inner);
