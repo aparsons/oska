@@ -191,3 +191,21 @@ fn a_reader_cannot_write_either() {
         report.diagnostics
     );
 }
+
+#[test]
+fn ordering_and_paging_check_on_the_records_fields() {
+    assert_ok(&with(
+        "fn page(r: store.Reader<Item>, after: Option<store.Cursor>) -> Result<Option<store.Cursor>, store.StoreError> {\n    \
+         let q = store.Query.all().order_by_int(|i: Item| i.qty, true).order_by_text(|i: Item| i.name, false)\n    \
+         let p = r.scan_page(q, 100, 10, after)?\n    \
+         Ok(p.next)\n}\n",
+    ));
+    assert_errors(
+        &with("fn q() -> store.Query<Item> {\n    store.Query.all().order_by_int(|i: Item| i.name, false)\n}\n"),
+        &[("E0220", "i.name")],
+    );
+    assert_errors(
+        &with("fn q() -> store.Query<Item> {\n    store.Query.all().order_by_int(|i: Item| i.qyt, false)\n}\n"),
+        &[("E0227", "qyt")],
+    );
+}
