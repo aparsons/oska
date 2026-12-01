@@ -1330,7 +1330,7 @@ impl Rewriter<'_> {
             return None;
         }
         if let Some(std) = self.oska_std_declaring(name) {
-            self.report(suggest::qualify(std, span, name), span);
+            self.report(suggest::qualify(std, span, name, true), span);
             return None;
         }
         let leaked_std = self.package_std.names.contains(name);
@@ -1342,7 +1342,7 @@ impl Rewriter<'_> {
                 .find(|m| m.declared().contains(&name))
                 .copied();
             if let Some(module) = qualify {
-                self.report(suggest::qualify(module, span, name), span);
+                self.report(suggest::qualify(module, span, name, true), span);
                 return None;
             }
         }

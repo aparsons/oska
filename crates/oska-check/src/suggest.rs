@@ -59,7 +59,10 @@ pub fn unknown_written(
 /// `module`, which a plain `use` imports only as a module. The fix
 /// qualifies it, as `sql.Db`. A name the module does not export is
 /// private to it (`E0360`), with no fix.
-pub fn qualify(module: &StdModule, span: Span, name: &str) -> Diagnostic {
+pub fn qualify(module: &StdModule, span: Span, name: &str, imported: bool) -> Diagnostic {
+    if !imported {
+        return not_imported(module, span, name);
+    }
     let (path, prefix) = (module.path, module.name());
     if !module.exports_name(name) {
         return Diagnostic::new(
@@ -88,6 +91,27 @@ pub fn qualify(module: &StdModule, span: Span, name: &str) -> Diagnostic {
     )
     // The export may be a capability, such as `sql.Db`: naming it gives
     // the function its authority, so the fix is never `machine`.
+    .applicable(Applicability::Maybe)
+}
+
+/// `name`, written at `span`, is declared by `module`, which the module
+/// does not import at all (`Budget` without `use std.budget`). The fix
+/// imports it. The export may be a capability, so the fix is never
+/// `machine`.
+pub fn not_imported(module: &StdModule, span: Span, name: &str) -> Diagnostic {
+    let path = module.path;
+    Diagnostic::new(
+        codes::UNKNOWN_NAME,
+        format!("unknown name `{name}`: it is in `{path}`; add `use {path}.{{{name}}}`"),
+        span,
+    )
+    .with_fix(
+        format!("add `use {path}.{{{name}}}`"),
+        vec![Edit {
+            span: Span { start: 0, end: 0 },
+            replacement: format!("use {path}.{{{name}}}\n"),
+        }],
+    )
     .applicable(Applicability::Maybe)
 }
 
@@ -170,10 +194,10 @@ mod tests {
     fn a_private_name_has_its_own_code_and_no_fix() {
         let sql = prelude::std_module("std.sql").expect("std.sql exists");
         let span = Span { start: 0, end: 4 };
-        let private = super::qualify(sql, span, "Conn");
+        let private = super::qualify(sql, span, "Conn", true);
         assert_eq!(private.code, codes::PRIVATE_TO_MODULE);
         assert!(private.fix.is_none());
-        let export = super::qualify(sql, span, "Db");
+        let export = super::qualify(sql, span, "Db", true);
         assert_eq!(export.code, codes::QUALIFIED_ONLY);
         assert!(export.fix.is_some());
     }

@@ -86,14 +86,12 @@ pub const DISPLAY_TO_STRING: TraitMethod = TraitMethod {
     method: "to_string",
 };
 
-/// The name of every built-in capability, the prelude's structs marked
-/// `#[capability]`, in declaration order.
+/// The name of every built-in capability, the structs of the prelude and
+/// the `std` modules marked `#[capability]`, in declaration order.
 pub fn capabilities() -> &'static [&'static str] {
     static CAPABILITIES: OnceLock<Vec<&'static str>> = OnceLock::new();
     CAPABILITIES.get_or_init(|| {
-        prelude::module()
-            .items
-            .iter()
+        prelude::all_items()
             .filter(|item| item.attributes.iter().any(|a| a.name.name == "capability"))
             .filter_map(prelude::item_name)
             .collect()

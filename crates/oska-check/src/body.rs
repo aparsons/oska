@@ -791,7 +791,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     fn require_unqualified(&mut self, ident: &Ident) -> bool {
         match self.decls().qualified_only(&ident.name) {
             Some(module) => {
-                let diagnostic = suggest::qualify(module, ident.span, &ident.name);
+                let imported = self.decls().imports(module);
+                let diagnostic = suggest::qualify(module, ident.span, &ident.name, imported);
                 self.out.diagnostics.push(diagnostic);
                 false
             }

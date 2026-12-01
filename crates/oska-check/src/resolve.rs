@@ -299,8 +299,12 @@ impl Resolver<'_, '_> {
         let name = ident.name.as_str();
         if segments.len() == 1 && !self.see_all && !self.is_type_variable(name) {
             if let Some(module) = self.decls.qualified_only(name) {
-                self.diagnostics
-                    .push(suggest::qualify(module, ident.span, name));
+                self.diagnostics.push(suggest::qualify(
+                    module,
+                    ident.span,
+                    name,
+                    self.decls.imports(module),
+                ));
                 return;
             }
         }
@@ -341,6 +345,11 @@ impl Resolver<'_, '_> {
             }
         }
         let name = &ident.name;
+        if let Some(module) = prelude::moved_to(name) {
+            self.diagnostics
+                .push(suggest::not_imported(module, ident.span, name));
+            return;
+        }
         let message = format!("unknown {} `{name}`", expect.noun());
         self.diagnostics.push(suggest::unknown(
             codes::UNKNOWN_NAME,

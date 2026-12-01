@@ -43,6 +43,10 @@ pub struct Decls<'a> {
     names: HashMap<String, Decl<'a>>,
     /// The `std.*` modules the user module imports, in `use` order.
     imported: Vec<&'static StdModule>,
+    /// The `std.*` modules the prelude's own declarations name
+    /// ([`prelude::PRELUDE_NEEDS`]) that the user module does not import:
+    /// their declarations are loaded, and reached only qualified.
+    implicit: Vec<&'static StdModule>,
     /// The modules a plain `use std.x` binds to the name `x`.
     bound: Vec<&'static StdModule>,
     /// Names declared by an imported module that no brace group imports:
@@ -91,6 +95,15 @@ fn imports(module: &Module) -> (Vec<&'static StdModule>, Vec<&'static StdModule>
     (imported, bound, unqualified)
 }
 
+/// The modules of [`prelude::PRELUDE_NEEDS`] that `imported` lacks.
+fn implicit_modules(imported: &[&'static StdModule]) -> Vec<&'static StdModule> {
+    prelude::PRELUDE_NEEDS
+        .iter()
+        .filter(|path| !imported.iter().any(|m| m.path == **path))
+        .filter_map(|path| prelude::std_module(path))
+        .collect()
+}
+
 impl<'a> Decls<'a> {
     /// Collect the prelude's declarations, then those of every `std.*`
     /// module `module` imports, then `module`'s, reporting any name
@@ -100,7 +113,8 @@ impl<'a> Decls<'a> {
         let own: Vec<&str> = module.items.iter().filter_map(prelude::item_name).collect();
         let mut qualified_only = HashMap::new();
         let mut renamed = HashMap::new();
-        for std in &imported {
+        let implicit = implicit_modules(&imported);
+        for std in imported.iter().chain(&implicit) {
             for name in std.declared() {
                 if unqualified.contains(&name) {
                     continue;
@@ -115,6 +129,7 @@ impl<'a> Decls<'a> {
         let mut decls = Decls {
             names: HashMap::new(),
             imported,
+            implicit,
             bound,
             qualified_only,
             renamed,
@@ -192,6 +207,7 @@ impl<'a> Decls<'a> {
             .items
             .iter()
             .chain(self.imported.iter().flat_map(|m| &m.module().items))
+            .chain(self.implicit.iter().flat_map(|m| &m.module().items))
     }
 
     /// Whether the user module imports the `std.*` module `module`.

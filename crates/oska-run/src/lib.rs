@@ -239,7 +239,11 @@ fn run_checked(
 }
 
 /// The `std` modules the runtime implements.
-const IMPLEMENTED_MODULES: &[&str] = &[html::MODULE];
+///
+/// `std.budget` is one: its `Budget` runs. `std.sched` holds only the
+/// `Sched` capability, which has no runtime, so a program that is given one
+/// is refused for the capability (`E0370`), not for the import.
+const IMPLEMENTED_MODULES: &[&str] = &[html::MODULE, "std.budget", "std.sched"];
 
 /// Whether the runtime runs the `std` module at `path`, such as
 /// `std.html`: a program that imports one that it does not is refused

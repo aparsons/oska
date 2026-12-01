@@ -15,7 +15,9 @@ pub const ROWS: &[Row] = &[
     (
         "Budget.limit",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     let small = budget.limit(100, 2)
     io.println(shown(small.remaining().calls == Some(2)))
 }"#,
@@ -23,14 +25,18 @@ pub const ROWS: &[Row] = &[
     (
         "Budget.remaining",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     io.println(shown(budget.remaining().tokens.is_some()))
 }"#,
     ),
     (
         "Budget.spent",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     let spent = budget.spent()
     let tokens = spent.tokens
     let calls = spent.calls
@@ -40,14 +46,18 @@ pub const ROWS: &[Row] = &[
     (
         "Budget.reserve",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     io.println(shown(budget.limit(10, 1).reserve(20).is_ok()))
 }"#,
     ),
     (
         "Reservation.debit",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     match budget.reserve(20) {
         Ok(r) => r.debit(30, 0, 0, 0)
         Err(_) => {}
@@ -58,7 +68,9 @@ pub const ROWS: &[Row] = &[
     (
         "Reservation.release",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     let small = budget.limit(10, 1)
     match small.reserve(10) {
         Ok(r) => r.release()
@@ -70,7 +82,9 @@ pub const ROWS: &[Row] = &[
     (
         "OverBudget.to_string",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     match budget.limit(10, 1).reserve(20) {
         Ok(_) => io.println("reserved")
         Err(e) => io.println(e.to_string())

@@ -1,6 +1,6 @@
 $ oskac build app.osk --target wasm32 --allow-variable-time
-exit: 2
+exit: 1
 --- stdout
 --- stderr
-app.osk:5:4: error[E0437]: `--target wasm32` cannot honour the capability `Spawn`: `main` needs it through its parameter `spawn`. Starts a process (`std.proc`), and WASI 0.1 has no call that starts a process. Fix: Run the other program from a native build, or do its work in Oska. (bytes 60..64)
+app.osk:7:16: error[E0211]: `main` can only take built-in capabilities and `Args`, not `proc.Spawn` (bytes 86..96)
 --- written

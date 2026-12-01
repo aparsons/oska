@@ -61,6 +61,18 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: false,
     },
     StdModule {
+        path: "std.budget",
+        source: include_str!("std/budget.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
+        path: "std.sched",
+        source: include_str!("std/sched.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
         path: "std.html",
         source: include_str!("std/html.osk"),
         sink_literal: None,
@@ -260,6 +272,34 @@ pub const PRELUDE_STD: &[(&str, &[&str])] = &[
     ("std.deque", &["Deque"]),
     ("std.sorted", &["SortedMap", "SortedSet", "SortedEntry"]),
 ];
+
+/// The `std.*` modules that the prelude's own declarations name, though a
+/// program sees their names only after `use`: `TestContext` holds a
+/// `Budget` (`t.budget`) until it moves to `std.test`, which imports
+/// `std.budget` (ADR 0052, #1064). Their declarations are always loaded;
+/// a program reaches them qualified only.
+pub const PRELUDE_NEEDS: &[&str] = &["std.budget"];
+
+/// The types that left the bare prelude for a `std.*` module (ADR 0052,
+/// ticket #1063), with the module. A program that writes one with no `use`
+/// is told which `use` to add.
+pub const MOVED_FROM_PRELUDE: &[(&str, &str)] = &[
+    ("Budget", "std.budget"),
+    ("Reservation", "std.budget"),
+    ("Allowance", "std.budget"),
+    ("Spending", "std.budget"),
+    ("OverBudget", "std.budget"),
+    ("Sched", "std.sched"),
+    ("Spawn", "std.proc"),
+];
+
+/// The `std.*` module that `name` moved to out of the prelude.
+pub fn moved_to(name: &str) -> Option<&'static StdModule> {
+    MOVED_FROM_PRELUDE
+        .iter()
+        .find(|(moved, _)| *moved == name)
+        .and_then(|(_, path)| std_module(path))
+}
 
 /// The methods whose bodies are Oska functions of `std.core` (ADR 0034),
 /// by type: `List` (functions `list_<name>`), `Option` (`option_<name>`)
@@ -480,6 +520,15 @@ pub fn item_name(item: &Item) -> Option<&str> {
 /// Prelude functions that `--release` rejects.
 pub const DBG: &str = "dbg";
 pub const TODO: &str = "todo";
+
+/// The items of the prelude and of every `std.*` module, for what the
+/// toolchain knows about a type whichever module declares it.
+pub fn all_items() -> impl Iterator<Item = &'static Item> {
+    module()
+        .items
+        .iter()
+        .chain(STD_MODULES.iter().flat_map(|m| m.module().items.iter()))
+}
 
 /// The parsed prelude.
 pub fn module() -> &'static Module {

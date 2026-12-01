@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{assert_authority, assert_errors, assert_fix, assert_ok, assert_report_json};
+use common::{assert_authority, assert_errors, assert_fix, assert_ok, assert_report_json, check};
 
 #[test]
 fn a_capability_parameter_is_the_functions_authority() {
@@ -163,10 +163,49 @@ fn prelude_names_resolve_without_imports() {
     assert_ok(
         "fn f(a: Stdin, b: Stdout, c: Stderr, d: Fs, e: FsRead, f: FsWrite,\n\
          \x20     g: Net, h: NetConnect, i: NetListen, j: Env, k: Clock,\n\
-         \x20     l: Random, m: Sched, n: Spawn, o: Args, p: Path) { }\n\
+         \x20     l: Random, m: Args, p: Path) { }\n\
          fn g(a: Int, b: I8, c: I16, d: I32, e: I64, f: U8, g: U16, h: U32,\n\
          \x20     i: U64, j: Bool, k: String, l: ()) -> Result<Option<List<Int>>, IoError> { Ok(None) }",
     );
+}
+
+/// The types of ADR 0052 that left the bare prelude, with their module.
+const MOVED: &[(&str, &str)] = &[
+    ("Budget", "std.budget"),
+    ("Reservation", "std.budget"),
+    ("Allowance", "std.budget"),
+    ("Spending", "std.budget"),
+    ("OverBudget", "std.budget"),
+    ("Sched", "std.sched"),
+    ("Spawn", "std.proc"),
+];
+
+#[test]
+fn a_moved_type_is_unknown_without_a_use_and_the_fix_imports_it() {
+    for (name, module) in MOVED {
+        let src = format!("fn f(x: {name}) {{ }}\n");
+        assert_errors(&src, &[("E0200", name)]);
+        let message = &check(&src).diagnostics[0].message;
+        assert!(
+            message.contains(&format!("use {module}.{{{name}}}")),
+            "{name}: {message}"
+        );
+        assert_fix(&src, "E0200", &format!("use {module}.{{{name}}}\n{src}"));
+    }
+}
+
+#[test]
+fn a_moved_type_resolves_after_a_use() {
+    for (name, module) in MOVED {
+        assert_ok(&format!("use {module}.{{{name}}}\nfn f(x: {name}) {{ }}\n"));
+    }
+    assert_ok("use std.proc\nuse std.sched\nfn f(a: proc.Spawn, b: sched.Sched) { }\n");
+    assert_ok("use std.budget\nfn f(a: budget.Budget, b: budget.OverBudget) { }\n");
+}
+
+#[test]
+fn a_program_may_declare_a_moved_name_it_does_not_import() {
+    assert_ok("struct Budget { tokens: Int }\nfn f(b: Budget) -> Int { b.tokens }\n");
 }
 
 #[test]

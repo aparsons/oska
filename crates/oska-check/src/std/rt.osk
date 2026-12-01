@@ -16,6 +16,7 @@
 // returns the operating system's raw result: a negative value is `-errno`.
 
 use std.dns
+use std.budget.{Allowance, OverBudget, Spending}
 
 // ---- System calls ----------------------------------------------------------
 //

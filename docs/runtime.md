@@ -28,6 +28,8 @@ Each refusal has a program that is refused with exactly that code and the same p
 #### `E0370`
 
 ```oska error=E0370
+use std.proc.{Spawn}
+
 fn main(spawn: Spawn) -> Result<(), IoError> {
     Ok(())
 }
