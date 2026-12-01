@@ -606,6 +606,9 @@ impl<'p> Locator<'p> {
     }
 }
 
+/// The offset and line of each coverable unit of a function.
+type Units = Vec<(usize, usize)>;
+
 impl Locator<'_> {
     /// The table of coverable lines of `program`, the checked program of
     /// this package (ADR 0030): for each function, its file and the lines
@@ -614,27 +617,73 @@ impl Locator<'_> {
     /// every backend reads the same table. `None` for a package with no
     /// modules, which has no file to name.
     pub fn coverage_table(&self, program: &crate::program::Program) -> Option<CoverageTable> {
-        let joined = self.joined.as_ref()?;
-        let functions = program
-            .functions
-            .iter()
-            .map(|(name, function)| {
-                let (module, _, index) = joined.local(function.span);
-                let mut lines: Vec<usize> = crate::coverage::starts(function)
-                    .into_iter()
-                    .map(|offset| joined.line_in(index, offset))
-                    .collect();
-                lines.sort_unstable();
-                lines.dedup();
-                CoverableFunction {
-                    name: name.clone(),
-                    file: module.path.clone(),
-                    std: link::is_std_path(&module.module),
-                    lines,
-                }
-            })
+        let functions = self
+            .coverable(program)?
+            .into_iter()
+            .map(|(function, _)| function)
             .collect();
         Some(CoverageTable { functions })
+    }
+
+    /// How often each line of each function ran, given `hits`: how many
+    /// times the coverable unit that starts at each offset of the text
+    /// the program's spans are offsets into ran. The result has an entry
+    /// for every function of [`Locator::coverage_table`], in its order,
+    /// with each of its lines and the most times a unit on that line ran
+    /// (0 for a line that never ran). `None` for a package with no
+    /// modules.
+    pub fn line_hits(
+        &self,
+        program: &crate::program::Program,
+        hits: &std::collections::BTreeMap<usize, u64>,
+    ) -> Option<Vec<(String, std::collections::BTreeMap<usize, u64>)>> {
+        Some(
+            self.coverable(program)?
+                .into_iter()
+                .map(|(function, units)| {
+                    let mut lines: std::collections::BTreeMap<usize, u64> =
+                        function.lines.iter().map(|line| (*line, 0)).collect();
+                    for (offset, line) in units {
+                        let ran = hits.get(&offset).copied().unwrap_or(0);
+                        let count = lines.entry(line).or_default();
+                        *count = (*count).max(ran);
+                    }
+                    (function.name, lines)
+                })
+                .collect(),
+        )
+    }
+
+    /// Each function of `program` as the table lists it, with the offset
+    /// and line of each of its coverable units.
+    fn coverable(
+        &self,
+        program: &crate::program::Program,
+    ) -> Option<Vec<(CoverableFunction, Units)>> {
+        let joined = self.joined.as_ref()?;
+        Some(
+            program
+                .functions
+                .iter()
+                .map(|(name, function)| {
+                    let (module, _, index) = joined.local(function.span);
+                    let units: Vec<(usize, usize)> = crate::coverage::starts(function)
+                        .into_iter()
+                        .map(|offset| (offset, joined.line_in(index, offset)))
+                        .collect();
+                    let mut lines: Vec<usize> = units.iter().map(|(_, line)| *line).collect();
+                    lines.sort_unstable();
+                    lines.dedup();
+                    let function = CoverableFunction {
+                        name: name.clone(),
+                        file: module.path.clone(),
+                        std: link::is_std_path(&module.module),
+                        lines,
+                    };
+                    (function, units)
+                })
+                .collect(),
+        )
     }
 }
 

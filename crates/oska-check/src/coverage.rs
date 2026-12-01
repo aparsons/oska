@@ -54,20 +54,27 @@ pub(crate) fn starts(function: &Function) -> Vec<usize> {
     found
 }
 
+/// The span a statement counts at: where its coverable unit starts.
+/// Every backend counts a statement at this span, so that they agree with
+/// the table.
+pub fn stmt_span(stmt: &Stmt) -> Span {
+    match stmt {
+        Stmt::Expr(e) => e.span,
+        Stmt::Let { span, .. }
+        | Stmt::Assign { span, .. }
+        | Stmt::Return { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::For { span, .. } => *span,
+        Stmt::Break(span) | Stmt::Continue(span) => *span,
+    }
+}
+
 /// The coverable units `expr` itself holds, not those of its parts.
 fn units(expr: &Expr, add: &mut impl FnMut(Span)) {
     match &expr.kind {
         ExprKind::Block { stmts, value } => {
             for stmt in stmts {
-                add(match stmt {
-                    Stmt::Expr(e) => e.span,
-                    Stmt::Let { span, .. }
-                    | Stmt::Assign { span, .. }
-                    | Stmt::Return { span, .. }
-                    | Stmt::While { span, .. }
-                    | Stmt::For { span, .. } => *span,
-                    Stmt::Break(span) | Stmt::Continue(span) => *span,
-                });
+                add(stmt_span(stmt));
             }
             if let Some(value) = value {
                 add(value.span);

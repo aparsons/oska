@@ -40,13 +40,18 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--update]
+               [--filter <substring>] [--update] [--coverage]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
                                            those whose names contain the
                                            substring; with --update, write
-                                           new and changed snapshots
+                                           new and changed snapshots;
+                                           with --coverage (for now only
+                                           with --interpret), end the text
+                                           report with each function's share
+                                           of lines run and the lines that
+                                           never ran
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -167,6 +172,9 @@ pub(crate) struct Flags {
     /// `--interpret`: `oskac run` and `oskac test` use the interpreter
     /// on a host with a native backend too (`native.rs`).
     pub(crate) interpret: bool,
+    /// `--coverage`: `oskac test` counts the lines the tests run and ends
+    /// its report with a per-function summary (`coverage.rs`).
+    pub(crate) coverage: bool,
     /// `--dry-run`: `oskac fix` prints the diff it would write, and
     /// writes nothing.
     pub(crate) dry_run: bool,
@@ -316,6 +324,7 @@ impl CommandLine {
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
+                "--coverage" => line.flags.coverage = true,
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
                 "--no-cache" => line.flags.no_cache = true,
@@ -417,6 +426,7 @@ mod tests {
                 release: false,
                 integration: true,
                 interpret: false,
+                coverage: false,
                 dry_run: false,
                 placeholders: false,
                 no_cache: true,
