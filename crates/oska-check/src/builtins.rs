@@ -30,11 +30,11 @@ pub const TASK: &str = "Task";
 /// The prelude's `Bytes`, a packed buffer laid out by each backend.
 pub const BYTES: &str = "Bytes";
 
-/// The prelude's `Approver`, a `cap struct` of `Stdin` and `Stderr`:
+/// `std.approval`'s `Approver`, a `cap struct` of `Stdin` and `Stderr`:
 /// `t.approver` is one, which each backend builds for a test.
 pub const APPROVER: &str = "Approver";
 
-/// The prelude's `Approval`: each backend keeps whether it was used in
+/// `std.approval`'s `Approval`: each backend keeps whether it was used in
 /// its runtime, and `dbg` shows `<approval>`.
 pub const APPROVAL: &str = "Approval";
 
@@ -129,20 +129,22 @@ pub fn std_module_of(path: &str) -> Option<&'static str> {
     })
 }
 
-/// The type of each field of the prelude's `TestContext`, `t` in a test,
+/// The type of each field of `std.test`'s `TestContext`, `t` in a test,
 /// in declaration order: its built-in capabilities, such as `Fs`, and
 /// the [`APPROVER`] `t.approver`.
 pub fn test_context_fields() -> &'static [&'static str] {
     static FIELDS: OnceLock<Vec<&'static str>> = OnceLock::new();
     FIELDS.get_or_init(|| {
-        let decl = prelude::module()
+        let decl = prelude::std_module("std.test")
+            .expect("`std.test` exists")
+            .module()
             .items
             .iter()
             .find_map(|item| match &item.kind {
                 ItemKind::Struct(s) if s.name.name == TEST_CONTEXT => Some(s),
                 _ => None,
             })
-            .expect("the prelude declares `TestContext`");
+            .expect("`std.test` declares `TestContext`");
         field_types(&decl.fields)
             .into_iter()
             .map(|ty| match &ty.kind {

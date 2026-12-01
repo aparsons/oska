@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.approval`: a person's yes to one consequential action (#252). `use
+// std.approval.{Approver, Approval}` names the types. `Approver`,
+// `Approval`, `ApprovalRequest` and `ApprovalError` left the bare prelude
+// in ADR 0052; `std.approval` imports nothing from `std`, because its
+// parts, `Stdin` and `Stderr`, stay bare.
+
+// For maintainers: like the prelude, this file is parsed in prelude mode
+// and is signature-only. The comment block directly above a `pub` item is
+// its description in the API reference.
+
+// Someone who can say yes to a consequential action, such as a tool that
+// deletes a file or sends a message: a person at the terminal
+// (`Approver.terminal`), or a test's `t.approver`. Only an approver makes
+// an `Approval`, so a tool that takes one has proof that a person said
+// yes. Its fields are private, and it has no other constructor.
+pub cap struct Approver { stdin: Stdin, stderr: Stderr }
+
+impl Approver {
+    // An approver that asks the person at the terminal: it writes each
+    // question to `stderr`, never to standard output, which a pipeline or
+    // an MCP server may own, and reads the answer from `stdin`. It is only
+    // as strong as whoever writes to `stdin`: never build one over the
+    // standard input of an MCP server, or of anything a script feeds.
+    pub fn terminal(stdin: Stdin, stderr: Stderr) -> Approver
+    // Ask for a yes to the action `summary` describes, with `details`,
+    // such as the arguments a model chose for a tool. It shows
+    // `approval needed: ` and the summary, then each detail on a line of
+    // its own, indented. Each is in double quotes, as `dbg` shows text:
+    // `"` and `\` escaped, and control, bidirectional and other invisible
+    // characters written as escapes such as `\n` and `\u{202e}`, so
+    // neither can disguise itself. Then `approve? [y/N]`. Only `y` or
+    // `yes`, in any case and with any spaces around it, approves; any
+    // other answer, the end of input or a failed read or write is `None`.
+    pub fn confirm(self, summary: String, details: List<Untrusted<String>>) -> Option<Approval>
+}
+
+// A person's yes to one action: the summary and details they approved.
+// Only an `Approver` makes one. It is single use: the tool it is given to
+// calls `consume`, and every later `consume`, of it or of any copy of it,
+// is refused with `ApprovalError.Used`.
+pub struct Approval {
+    summary: String,
+    details: List<Untrusted<String>>,
+    handle: Int,
+}
+
+impl Approval {
+    // The summary that was approved.
+    pub fn summary(self) -> String
+    // The details that were approved.
+    pub fn details(self) -> List<Untrusted<String>>
+    // Whether it approved exactly this summary and these details and is
+    // still unused: whether `consume` would succeed. It does not use the
+    // approval, so a tool that acts on one calls `consume`, not this.
+    pub fn matches(self, summary: String, details: List<Untrusted<String>>) -> Bool
+    // Use the approval for the action `summary` and `details` describe:
+    // `Ok` once, when it matches and has not been used. A used one is
+    // refused with `ApprovalError.Used`, and one given for a different
+    // action with `ApprovalError.Mismatch`, which leaves it unused.
+    pub fn consume(self, summary: String, details: List<Untrusted<String>>) -> Result<(), ApprovalError>
+}
+
+// A question an approver was asked: what `t.approvals_asked` records.
+pub struct ApprovalRequest {
+    pub summary: String,
+    pub details: List<Untrusted<String>>,
+}
+
+// Why `Approval.consume` refused an approval.
+pub enum ApprovalError {
+    // It was used already: one yes covers one action.
+    Used,
+    // It approved a different summary or different details.
+    Mismatch,
+}
+
+impl Display for ApprovalError {
+    // `approval already used: one approval covers one action`, or
+    // `approval does not match: it was given for a different action`.
+    fn to_string(self) -> String
+}

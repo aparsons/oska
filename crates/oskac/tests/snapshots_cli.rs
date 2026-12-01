@@ -332,7 +332,8 @@ fn snapshot_assertions_in_a_helper_or_a_loop_are_numbered_as_they_run() {
     let scratch = Scratch::new("snapshots", "run_order");
     package(
         &scratch,
-        "fn helper(t: TestContext, n: Int) {
+        "use std.test.{TestContext}
+fn helper(t: TestContext, n: Int) {
     t.assert_snapshot(n)
 }
 
@@ -522,7 +523,8 @@ fn a_snapshot_failure_in_a_helper_lists_the_call_stack() {
     let scratch = Scratch::new("snapshots", "helper_frames");
     package(
         &scratch,
-        "fn helper(t: TestContext, n: Int) {
+        "use std.test.{TestContext}
+fn helper(t: TestContext, n: Int) {
     t.assert_snapshot(n)
 }
 
@@ -537,7 +539,7 @@ test \"in a helper\" {
     assert_eq!(text(failure.get("code")), "P0014");
     assert_eq!(
         frames_of(&failure),
-        ["helper@2:5", "test \"in a helper\"@6:5"],
+        ["helper@3:5", "test \"in a helper\"@7:5"],
         "{report}"
     );
 }
