@@ -830,8 +830,8 @@ fn a_real_host_round_trips_files_and_lists_them_sorted() {
     );
     host.write_file_beneath(&dir, &names(&["b"]), b"")
         .expect("the operation succeeds");
-    // Windows file names are not case sensitive: `B` and `b` are one file there.
-    let expected = if cfg!(windows) {
+    // File names are not case sensitive on Windows and macOS: `B` and `b` are one file there.
+    let expected = if cfg!(any(windows, target_os = "macos")) {
         names(&["b", "sub"])
     } else {
         host.write_file_beneath(&dir, &names(&["B"]), b"")
