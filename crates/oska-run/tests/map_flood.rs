@@ -9,6 +9,11 @@
 //! run of each goes through `run_on`, which also runs native code and
 //! compares (ADR 0014). `map_limits.rs` holds the flood over `String`
 //! keys and the entry limit.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

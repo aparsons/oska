@@ -57,10 +57,16 @@ pub const INTRINSICS: Table = &[
 /// `std.acme` decides.
 fn acme_restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
     let Value::Str(domain) = &args[1] else {
-        unreachable!(
-            "the checker guarantees a string domain, found {:?}",
-            args[1]
-        );
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker types the argument of `restrict_to` as a string, so no other value reaches here"
+        )]
+        {
+            unreachable!(
+                "the checker guarantees a string domain, found {:?}",
+                args[1]
+            );
+        }
     };
     Ok(Value::Capability(Capability::AcmeDomain(Rc::from(
         &**domain,
@@ -71,6 +77,10 @@ fn acme_restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value,
 fn acme_domain(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
     match &args[0] {
         Value::Capability(Capability::AcmeDomain(domain)) => memory::text(domain, span),
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker types the receiver of `domain` as an `AcmeDomain`, so no other value reaches here"
+        )]
         other => unreachable!("the checker guarantees an ACME domain, found {other:?}"),
     }
 }

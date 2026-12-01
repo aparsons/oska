@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The checker tracer (#34): type names resolve against the prelude, and
 //! every function gets an authority report.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

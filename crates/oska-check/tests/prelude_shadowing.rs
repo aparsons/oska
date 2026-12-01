@@ -5,6 +5,10 @@
 //! declares one uses its own. `E0202` stays for two declarations in one
 //! program. The prelude's own type stays reachable by its module path, and
 //! a comment that says `Map` does not bring the map module into a program.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
