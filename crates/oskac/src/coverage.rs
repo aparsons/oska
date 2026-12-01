@@ -11,10 +11,13 @@
 use crate::cli::Flags;
 use crate::native;
 use oska_check::program::Program;
+use oska_check::FunctionHits;
 use oska_check::Locator;
 use oska_run::Hits;
 use oska_syntax::json_escape;
+use std::collections::BTreeMap;
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 /// The refusal of `--coverage`, a usage error (exit code 2), where the
 /// run cannot give it: the native backend does not count lines yet (#785
@@ -23,6 +26,116 @@ pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
     native::native_target(flags)?;
     eprintln!("error: --coverage counts lines on the interpreter only for now; add --interpret");
     Some(ExitCode::from(2))
+}
+
+/// The path `--coverage-lcov=<path>` gave, set once by the dispatcher.
+static LCOV_PATH: OnceLock<String> = OnceLock::new();
+
+/// Remember the path of `--coverage-lcov=<path>`.
+pub(crate) fn set_lcov_path(path: String) {
+    let _ = LCOV_PATH.set(path);
+}
+
+/// Write the LCOV tracefile of what `hits` ran in `program`, if
+/// `--coverage-lcov` was given. `oskac` writes it, never the program under
+/// test. A failure to write is a usage error (exit code 2).
+pub(crate) fn write_lcov(locator: &Locator, program: &Program, hits: &Hits) -> Option<ExitCode> {
+    let path = LCOV_PATH.get()?;
+    let functions: Vec<FunctionHits> = locator
+        .line_hits(program, hits)?
+        .into_iter()
+        .filter(|function| !function.std)
+        .collect();
+    match std::fs::write(path, lcov(&functions)) {
+        Ok(()) => None,
+        Err(error) => {
+            eprintln!(
+                "error: cannot write {}: {error}",
+                oska_run::escape_control(path)
+            );
+            Some(ExitCode::from(2))
+        }
+    }
+}
+
+/// The LCOV tracefile of `functions`, one section per file in path order,
+/// in the layout of the geninfo man page (section "TRACEFILE FORMAT",
+/// lcov v2.0): `TN:`, `SF:`, an `FN:<line>,<name>` and an
+/// `FNDA:<count>,<name>` for each function, `FNF:`, `FNH:`, a `DA:<line>,
+/// <count>` for each line, `LH:`, `LF:`, `end_of_record`. A function
+/// starts at its first coverable line and its count is the hits of that
+/// line. A function with no coverable line is left out. Names and paths
+/// have their control characters escaped, so that none can start a line.
+fn lcov(functions: &[FunctionHits]) -> String {
+    let mut files: BTreeMap<&str, Vec<&FunctionHits>> = BTreeMap::new();
+    for function in functions {
+        if !function.lines.is_empty() {
+            files.entry(&function.file).or_default().push(function);
+        }
+    }
+    let mut out = String::new();
+    for (file, mut in_file) in files {
+        in_file.sort_by(|a, b| a.name.cmp(&b.name));
+        out.push_str(&format!("TN:\nSF:{}\n", oska_run::escape_control(file)));
+        let mut lines: BTreeMap<usize, u64> = BTreeMap::new();
+        let mut found = Vec::new();
+        let mut hit = Vec::new();
+        for function in &in_file {
+            let name = oska_run::escape_control(&function.name);
+            let first = function.lines.iter().next();
+            let (start, count) = first.map_or((0, 0), |(line, count)| (*line, *count));
+            found.push(format!("FN:{start},{name}\n"));
+            hit.push(format!("FNDA:{count},{name}\n"));
+            for (line, count) in &function.lines {
+                let seen = lines.entry(*line).or_default();
+                *seen = (*seen).max(*count);
+            }
+        }
+        for line in found.iter().chain(&hit) {
+            out.push_str(line);
+        }
+        let ran = in_file
+            .iter()
+            .filter(|f| f.lines.values().next().is_some_and(|c| *c > 0))
+            .count();
+        out.push_str(&format!("FNF:{}\nFNH:{ran}\n", in_file.len()));
+        for (line, count) in &lines {
+            out.push_str(&format!("DA:{line},{count}\n"));
+        }
+        let run = lines.values().filter(|c| **c > 0).count();
+        out.push_str(&format!("LH:{run}\nLF:{}\nend_of_record\n", lines.len()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn function(name: &str, file: &str, lines: &[(usize, u64)]) -> FunctionHits {
+        FunctionHits {
+            name: name.to_string(),
+            file: file.to_string(),
+            std: false,
+            lines: lines.iter().copied().collect(),
+        }
+    }
+
+    #[test]
+    fn a_name_with_a_newline_cannot_inject_a_record() -> Result<(), String> {
+        let text = lcov(&[function(
+            "f\nend_of_record\nSF:evil.osk",
+            "a.osk\nSF:evil.osk",
+            &[(1, 1)],
+        )]);
+        let records = text.lines().filter(|l| *l == "end_of_record").count();
+        let sections = text.lines().filter(|l| l.starts_with("SF:")).count();
+        if records == 1 && sections == 1 && text.contains("a.osk\\nSF:evil.osk") {
+            Ok(())
+        } else {
+            Err(text)
+        }
+    }
 }
 
 /// The coverage of a run, as the text summary that ends the human report

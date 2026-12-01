@@ -41,6 +41,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--update] [--coverage]
+               [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -51,7 +52,9 @@ USAGE:
                                            with --interpret), end the text
                                            report with each function's share
                                            of lines run and the lines that
-                                           never ran
+                                           never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -325,6 +328,11 @@ impl CommandLine {
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
                 "--coverage" => line.flags.coverage = true,
+                lcov if lcov.starts_with("--coverage-lcov=") => {
+                    // The path goes to `coverage.rs`: `Flags` is `Copy`.
+                    line.flags.coverage = true;
+                    crate::coverage::set_lcov_path(lcov["--coverage-lcov=".len()..].to_string());
+                }
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
                 "--no-cache" => line.flags.no_cache = true,
