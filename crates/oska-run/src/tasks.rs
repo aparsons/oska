@@ -164,6 +164,10 @@ fn scope_spawn(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker guarantees that a spawn's first argument is the scope handle"
+    )]
     let Value::Scope(scope) = args[0] else {
         unreachable!("the checker guarantees a scope handle, found {:?}", args[0]);
     };
@@ -180,6 +184,10 @@ fn scope_spawn(
 
 /// `Task.join(self)`: the task's result.
 fn task_join(interp: &mut Interpreter<'_, '_>, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker guarantees that `join`'s receiver is a task handle"
+    )]
     let Value::Task(task) = args[0] else {
         unreachable!("the checker guarantees a task, found {:?}", args[0]);
     };

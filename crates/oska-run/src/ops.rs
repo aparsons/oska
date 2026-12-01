@@ -91,7 +91,12 @@ pub fn bit_not(operand: Value, int: IntType) -> Value {
 
 /// `x.rotl(n)` (`left`) or `x.rotr(n)` on an integer of type `int`.
 pub fn rotate(x: Value, n: Value, left: bool, span: Span) -> Result<Value, Panic> {
-    let Value::Int(x, int) = x else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker allows a rotation on integers only"
+    )]
+    let Value::Int(x, int) = x
+    else {
         unreachable!("the checker allows a rotation on integers only");
     };
     let name = if left { "rotl" } else { "rotr" };
@@ -146,6 +151,10 @@ fn arithmetic(op: BinaryOp, a: i128, b: i128, int: IntType, span: Span) -> Resul
         BinaryOp::Mul => a.checked_mul(b),
         BinaryOp::Div => a.checked_div(b),
         BinaryOp::Rem => a.checked_rem(b),
+        #[expect(
+            clippy::unreachable,
+            reason = "`binary` calls `arithmetic` only for `+ - * / %`, and sends the other operators to their own arms"
+        )]
         _ => unreachable!("not arithmetic: {op:?}"),
     };
     let overflow = || {

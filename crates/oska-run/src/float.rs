@@ -196,6 +196,10 @@ pub fn binary(op: BinaryOp, lhs: &Value, rhs: &Value) -> Value {
         BinaryOp::Le => Value::Bool(a <= b),
         BinaryOp::Gt => Value::Bool(a > b),
         BinaryOp::Ge => Value::Bool(a >= b),
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's lowering builds a `FloatBinary` only for `+ - * /` and the comparisons, and refuses any other operator on a `Float`"
+        )]
         other => unreachable!("the checker allows no `{}` on a `Float`", other.text()),
     }
 }
