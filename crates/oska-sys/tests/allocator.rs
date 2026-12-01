@@ -32,6 +32,10 @@
     clippy::indexing_slicing,
     reason = "test code: a wrong index fails the test"
 )]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the sizes and counts are small constants and loop bounds, and an overflow fails the test"
+)]
 
 use oska_sys::SizeClassAlloc;
 

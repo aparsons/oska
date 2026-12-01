@@ -187,7 +187,9 @@ pub fn exchange_datagram(host: &str, port: i128, message: &[u8]) -> io::Result<V
     // The first datagram whose first two bytes, a DNS transaction id, are
     // the message's own; others (a late answer to an earlier query, a
     // forged one) are skipped until the deadline.
-    let deadline = Instant::now() + DATAGRAM_TIMEOUT;
+    let deadline = Instant::now()
+        .checked_add(DATAGRAM_TIMEOUT)
+        .ok_or_else(|| failed("timed out"))?;
     let mut buffer = vec![0u8; MAX_DATAGRAM];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -229,7 +231,7 @@ fn bind_random_port(address: IpAddr) -> io::Result<UdpSocket> {
     for _ in 0..BIND_TRIES {
         let mut word = [0u8; 4];
         crate::fill_random(&mut word)?;
-        let port = DYNAMIC_FIRST + u32::from_le_bytes(word) % DYNAMIC_PORTS;
+        let port = DYNAMIC_FIRST.saturating_add(u32::from_le_bytes(word) % DYNAMIC_PORTS);
         let port = u16::try_from(port).unwrap_or(u16::MAX);
         match UdpSocket::bind(SocketAddr::new(address, port)) {
             Ok(socket) => return Ok(socket),
@@ -395,6 +397,10 @@ fn port_taken(err: &io::Error) -> bool {
     not(windows),
     allow(dead_code, reason = "only the Windows build calls this function")
 )]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "every offset is `buffer.len()` or less (`offset` filters it, and the walk starts at 0), and a slice is at most isize::MAX bytes, so adding a constant under 256 cannot overflow a usize; the counters stop at 128 and 16"
+)]
 pub(crate) fn servers_from_adapter_addresses(buffer: &[u8], base: usize) -> Vec<String> {
     const ADAPTER: usize = 224;
     const NODE: usize = 32;
@@ -455,6 +461,10 @@ pub(crate) fn servers_from_adapter_addresses(buffer: &[u8], base: usize) -> Vec<
 
 /// The family and literal of the server in the `IP_ADAPTER_DNS_SERVER_ADDRESS`
 /// at `at`, or `None` when its address cannot be read or is left out.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`at` and `sockaddr` are `buffer.len()` or less (`offset` filters them), `size` is the constant NODE, and a slice is at most isize::MAX bytes, so adding a constant under 256 cannot overflow a usize"
+)]
 fn server_literal(
     buffer: &[u8],
     offset: impl Fn(usize) -> Option<usize>,
@@ -576,6 +586,10 @@ const NETWORK_UNREACHABLE: &[i32] = &[101, 113, 51, 65, 10051, 10065];
 #[expect(
     clippy::indexing_slicing,
     reason = "test code: the buffers are built here with fixed sizes, and a wrong index fails the test"
+)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the offsets and sizes are small constants in buffers built here, and an overflow fails the test"
 )]
 mod tests {
     use super::*;
