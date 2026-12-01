@@ -114,6 +114,10 @@ impl<'p> Lowering<'p> {
                 }
             }
             Entry::Tests => body.call_test()?,
+            Entry::CoveredTests => {
+                body.start_coverage();
+                body.call_test()?;
+            }
         }
         let zero = body.constant(0);
         body.call_runtime("exit", vec![zero], NOWHERE)?;

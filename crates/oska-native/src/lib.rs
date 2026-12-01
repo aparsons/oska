@@ -404,6 +404,62 @@ pub fn build_tests_hooked(
     )
 }
 
+/// [`build_tests_hooked`], with each coverable unit of the program counted
+/// (`oskac test --coverage`, ADR 0030). The executable runs as one built
+/// by [`build_tests_hooked`] does; when it ends, by a pass or by a panic,
+/// it adds the counts to its stdout, after everything else
+/// ([`coverage_counts`]). The counts are in the order of
+/// [`coverage_offsets`].
+pub fn build_tests_covered(
+    program: &Program,
+    target: Target,
+    dns_test_hooks: bool,
+) -> Result<Vec<u8>, Diagnostic> {
+    compile(
+        program,
+        target,
+        &Unplaced,
+        lower::Entry::CoveredTests,
+        Limits::NONE,
+        dns_test_hooks,
+    )
+}
+
+/// The byte offsets of the coverable units of `program` (the checker's
+/// table of coverable lines, ADR 0030), sorted, each once: what
+/// [`build_tests_covered`] counts, one counter for each.
+pub fn coverage_offsets(program: &Program) -> Vec<usize> {
+    let mut offsets: Vec<usize> = program
+        .functions
+        .values()
+        .flat_map(oska_check::coverage::starts)
+        .collect();
+    offsets.sort_unstable();
+    offsets.dedup();
+    offsets
+}
+
+/// What starts the counts a covered test executable ends its stdout with.
+pub const COVERAGE_MARK: &str = "oska-coverage-counts ";
+
+/// The counts at the end of a covered test executable's `stdout`
+/// ([`build_tests_covered`]), one for each of [`coverage_offsets`], and the
+/// rest of `stdout`: the counts are [`COVERAGE_MARK`], each count in
+/// decimal and a space, and a newline. `None` when `stdout` does not end
+/// with them, as when the process was cut short.
+pub fn coverage_counts(stdout: &[u8]) -> Option<(Vec<u64>, &[u8])> {
+    let mark = COVERAGE_MARK.as_bytes();
+    let start = stdout.windows(mark.len()).rposition(|w| w == mark)?;
+    let text = std::str::from_utf8(&stdout[start + mark.len()..])
+        .ok()?
+        .strip_suffix(" \n")?;
+    let counts = text
+        .split(' ')
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    Some((counts, &stdout[..start]))
+}
+
 /// What starts each snapshot record a test executable writes to stdout.
 pub const SNAPSHOT_MARK: char = '\x0e';
 

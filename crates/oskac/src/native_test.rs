@@ -25,7 +25,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
 use oska_check::program::Program;
-use oska_run::{test_result, TestOptions, TestReport};
+use oska_run::{test_result, Hits, TestOptions, TestReport};
 use oska_syntax::{Diagnostic, SnapshotRecord, Span};
 
 use crate::cache::Cached;
@@ -55,9 +55,54 @@ pub fn test_program(
     json: bool,
     cached: &Cached,
 ) -> Tested {
+    test_program_counting(program, target, options, json, cached, None)
+}
+
+/// [`test_program`] for `oskac test --coverage`: the test executable
+/// counts each coverable unit (`oska_native::build_tests_covered`), and
+/// the counts of every test process, a test that panicked included, are
+/// added to the `Hits` of the interpreter's runner, so that one summary
+/// (`coverage::summary`) reads either. Hand-over: each process writes its
+/// counts to the end of its stdout as it exits (`oska_native::
+/// coverage_counts`), the stream the test protocol already uses, so no
+/// file is made and nothing but the pipe is shared. A process that is
+/// killed adds none. The cached executable is under a key of its own: the
+/// build cache never gives a build without `--coverage` for one with it.
+pub fn test_program_covered(
+    program: &Program,
+    target: oska_native::Target,
+    options: TestOptions,
+    json: bool,
+    cached: &Cached,
+) -> (Tested, Hits) {
+    let mut hits = Hits::new();
+    let tested = test_program_counting(program, target, options, json, cached, Some(&mut hits));
+    (tested, hits)
+}
+
+fn test_program_counting(
+    program: &Program,
+    target: oska_native::Target,
+    options: TestOptions,
+    json: bool,
+    cached: &Cached,
+    mut hits: Option<&mut Hits>,
+) -> Tested {
+    let offsets = hits
+        .as_ref()
+        .map(|_| oska_native::coverage_offsets(program));
     // The test executable reports unplaced, whatever the format.
-    let bytes = match cached.native("test", target, false, &[], || {
-        oska_native::build_tests_hooked(program, target, crate::DNS_TEST_HOOKS)
+    let command = if hits.is_some() {
+        "test --coverage"
+    } else {
+        "test"
+    };
+    let bytes = match cached.native(command, target, false, &[], || {
+        if hits.is_some() {
+            oska_native::build_tests_covered(program, target, crate::DNS_TEST_HOOKS)
+        } else {
+            oska_native::build_tests_hooked(program, target, crate::DNS_TEST_HOOKS)
+        }
     }) {
         Ok(bytes) => bytes,
         Err(refusal) => return Tested::Refused(refusal),
@@ -76,7 +121,12 @@ pub fn test_program(
             let (outcome, recorded) = if test.integration && !options.integration {
                 (None, Vec::new())
             } else {
-                let (failure, recorded) = run_one(exe.path(), index);
+                let (failure, recorded, counts) = run_counting(exe.path(), index, hits.is_some());
+                if let (Some(hits), Some(offsets)) = (hits.as_deref_mut(), &offsets) {
+                    for (offset, count) in offsets.iter().zip(counts) {
+                        *hits.entry(*offset).or_default() += count;
+                    }
+                }
                 (Some(failure.map_or(Ok(()), Err)), recorded)
             };
             test_result(test, outcome, recorded, started)
@@ -91,8 +141,15 @@ pub fn test_program(
 }
 
 /// Run test `index` of the test executable at `exe`: why it failed, or
-/// `None` when it passed, and what its snapshot assertions recorded.
-fn run_one(exe: &Path, index: usize) -> (Option<Diagnostic>, Vec<SnapshotRecord>) {
+/// `None` when it passed, what its snapshot assertions recorded, and with
+/// `counting` the counts the process handed over, one
+/// for each of `oska_native::coverage_offsets`, or none when it ended
+/// before it could.
+fn run_counting(
+    exe: &Path,
+    index: usize,
+    counting: bool,
+) -> (Option<Diagnostic>, Vec<SnapshotRecord>, Vec<u64>) {
     let output = Command::new(exe)
         .arg(index.to_string())
         .stdin(Stdio::null())
@@ -105,17 +162,22 @@ fn run_one(exe: &Path, index: usize) -> (Option<Diagnostic>, Vec<SnapshotRecord>
             return (
                 Some(abnormal(&format!("could not start: {err}"))),
                 Vec::new(),
+                Vec::new(),
             )
         }
     };
-    let Some((recorded, report)) = oska_native::snapshot_records(&output.stdout) else {
+    let (counts, stdout) = match counting.then(|| oska_native::coverage_counts(&output.stdout)) {
+        Some(Some((counts, rest))) => (counts, rest),
+        _ => (Vec::new(), &output.stdout[..]),
+    };
+    let Some((recorded, report)) = oska_native::snapshot_records(stdout) else {
         let what = format!(
             "wrote a snapshot record that is not one: {:?}",
-            String::from_utf8_lossy(&output.stdout)
+            String::from_utf8_lossy(stdout)
         );
-        return (Some(abnormal(&what)), Vec::new());
+        return (Some(abnormal(&what)), Vec::new(), counts);
     };
-    (failure(output.status, report), recorded)
+    (failure(output.status, report), recorded, counts)
 }
 
 /// Why a test process that ended with `status` failed, from `report`, what
@@ -191,7 +253,7 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("the script");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
             .expect("making the script executable");
-        let (failure, _) = run_one(&path, 0);
+        let (failure, _, _) = run_counting(&path, 0, false);
         let _ = std::fs::remove_file(&path);
         failure
     }
@@ -224,5 +286,59 @@ mod tests {
             failure.message
         );
         assert_eq!(run_script("pass", "exit 0"), None);
+    }
+
+    /// The lines and hit counts of `fixture`'s tests, from the native
+    /// backend and from the interpreter, as `Locator::line_hits` gives them.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn line_hits_of(
+        fixture: &str,
+    ) -> Result<(Vec<oska_check::FunctionHits>, Vec<oska_check::FunctionHits>), String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
+        let src = std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?;
+        let name = path.to_string_lossy();
+        let package = oska_check::Package::single_file(&name, &src);
+        let checked = oska_check::check_package(&package, oska_check::CheckOptions::default());
+        let program = checked.program.ok_or("the fixture should check")?;
+        let locator = oska_check::Locator::new(&package);
+        let options = TestOptions {
+            integration: false,
+            filter: None,
+        };
+        let cached = Cached::new(None, crate::cache::file_sources(&name, &src));
+        let (tested, native) = test_program_covered(
+            &program,
+            oska_native::Target::LinuxX86_64,
+            options,
+            false,
+            &cached,
+        );
+        if !matches!(tested, Tested::Report(_)) {
+            return Err("the native tests should run".to_string());
+        }
+        let mut host = oska_run::RealHost::new();
+        let (_, interpreted) = oska_run::test_program_covered(&program, &mut host, options);
+        let lines = |hits: &Hits| {
+            locator
+                .line_hits(&program, hits)
+                .ok_or("the package has modules")
+        };
+        Ok((lines(&native)?, lines(&interpreted)?))
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn native_hit_counts_are_the_interpreters() -> Result<(), String> {
+        for fixture in [
+            "tests/fixtures/coverage_counts.osk",
+            "tests/fixtures/coverage.osk",
+        ] {
+            let (native, interpreted) = line_hits_of(fixture)?;
+            assert_eq!(native, interpreted, "{fixture}");
+        }
+        let (native, _) = line_hits_of("tests/fixtures/coverage_counts.osk")?;
+        let most = native.iter().flat_map(|f| f.lines.values()).max().copied();
+        assert!(most > Some(1), "a line runs more than once: {most:?}");
+        Ok(())
     }
 }

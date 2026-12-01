@@ -77,6 +77,7 @@ mod bytes;
 mod calls;
 mod closures;
 mod contracts;
+mod coverage;
 mod data;
 mod debug;
 mod expr;
@@ -161,6 +162,16 @@ const STEPS_WORD: u32 = GLOBALS;
 /// is there too.
 const MEMORY_REPORT_WORD: u32 = GLOBALS + 1;
 
+/// In a test executable, the word after the memory limit's holds how many
+/// coverage counters the executable has: 0 for a plain one. `std.rt`'s
+/// `exit` reads it to hand the counts to `oskac` (`coverage.rs`). Test
+/// executables always have this word, and the counters after it.
+pub(crate) const COVERAGE_COUNT_WORD: u32 = GLOBALS + 2;
+
+/// The first of the coverage counters, one word each, in the order of
+/// [`crate::coverage_offsets`].
+pub(crate) const COVERAGE_COUNTERS: u32 = GLOBALS + 3;
+
 /// What an executable runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
@@ -169,6 +180,16 @@ pub enum Entry {
     /// One of the program's `test` blocks, chosen by its argument
     /// (`tests.rs`).
     Tests,
+    /// [`Entry::Tests`], counting how often each coverable unit runs
+    /// (`oskac test --coverage`, `coverage.rs`).
+    CoveredTests,
+}
+
+impl Entry {
+    /// Whether the executable runs `test` blocks.
+    pub(crate) fn is_tests(self) -> bool {
+        matches!(self, Entry::Tests | Entry::CoveredTests)
+    }
 }
 
 /// The `P`-codes the native code panics with, as the interpreter's
@@ -355,7 +376,16 @@ fn program_for(
     dns_test_hooks: bool,
     wasm: bool,
 ) -> Result<ir::Module, Diagnostic> {
+    let counters = if kind == Entry::CoveredTests {
+        crate::coverage_offsets(user)
+            .into_iter()
+            .zip(0u32..)
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let mut lowering = Lowering {
+        counters,
         wasm,
         user,
         rt,
@@ -388,7 +418,9 @@ fn program_for(
     // The globals, then the step counter under `--max-steps`, then the
     // memory limit's report under `--max-memory` (which keeps the counter's
     // word, unused without `--max-steps`, so that its own word is fixed).
-    let globals = if limits.max_memory.is_some() {
+    let globals = if kind.is_tests() {
+        COVERAGE_COUNTERS + lowering.counters.len() as u32
+    } else if limits.max_memory.is_some() {
         MEMORY_REPORT_WORD + 1
     } else {
         GLOBALS + u32::from(limits.max_steps.is_some())
@@ -466,6 +498,10 @@ impl Lowering<'_> {
 }
 
 struct Lowering<'p> {
+    /// Under `oskac test --coverage`, the counter of each coverable unit
+    /// of the program, by the byte offset where the unit starts; empty
+    /// otherwise, and then no code counts.
+    counters: BTreeMap<usize, u32>,
     /// Whether the module is for `wasm32` ([`wasm_program`]).
     wasm: bool,
     /// [`ir::Module::callback`].

@@ -232,6 +232,7 @@ pub(crate) fn on_package(
                 flags,
                 options,
                 &places,
+                &cached,
             );
         }
         if let Some(target) = native::native_target(flags) {

@@ -3657,6 +3657,9 @@ fn cstr_valid(at: Int) -> Bool {
 // unbuffered write would have been: the `IoError`'s message on stderr,
 // and the process ends with 1 rather than 0.
 pub fn exit(status: Int) {
+    if testing() {
+        coverage_report()
+    }
     var code = status
     let flushed = flush_stdout()
     if flushed < 0 {
@@ -3669,6 +3672,26 @@ pub fn exit(status: Int) {
         let _ = rt_sys_exit_process(code)
     }
     let _ = rt_sys_exit(code)
+}
+
+// Under `oskac test --coverage`, a test executable's last word on stdout,
+// before it ends by a pass or a panic: the mark `oska-coverage-counts `, how many times
+// each coverable unit ran, in decimal, each followed by a space, and a
+// line break. The counters are the words from 57 on, as many as word 56
+// says; a test executable that does not count has none, and writes
+// nothing.
+fn coverage_report() {
+    let count = rt_mem_load64(global(56))
+    if count > 0 {
+        var text = "oska-coverage-counts "
+        var at = 0
+        while at < count {
+            let ran = int_text(rt_mem_load64(global(57 + at)), false)
+            text = "{text}{ran} "
+            at = at + 1
+        }
+        let _ = write_text(1, "{text}\n")
+    }
 }
 
 // `main` returned an error whose text is `message`: it goes to stderr on a

@@ -17,18 +17,24 @@ use std::process::ExitCode;
 
 /// The refusal of `--coverage`, a usage error (exit code 2), where the
 /// run cannot give it: `--format=json` has no coverage in it yet (#783),
-/// and the native backend does not count lines yet (#785 to #788), so a
-/// host that runs tests natively needs `--interpret`.
+/// and the native backend counts lines on x86_64 Linux only so far (#785;
+/// the other platforms are #786 to #788), so another host that runs tests
+/// natively needs `--interpret`.
 pub(crate) fn refuse(flags: Flags) -> Option<ExitCode> {
     let message = if flags.json {
         "--coverage has no JSON report yet; drop --format=json"
-    } else if native::native_target(flags).is_some() {
+    } else if native::native_target(flags).is_some_and(|target| !counts_lines(target)) {
         "--coverage counts lines on the interpreter only for now; add --interpret"
     } else {
         return None;
     };
     eprintln!("error: {message}");
     Some(ExitCode::from(2))
+}
+
+/// Whether the native backend counts lines for `target`.
+pub(crate) fn counts_lines(target: oska_native::Target) -> bool {
+    target == oska_native::Target::LinuxX86_64
 }
 
 /// The summary of what `hits` ran in `program`, as text ending in a
