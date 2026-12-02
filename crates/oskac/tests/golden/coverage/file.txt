@@ -15,5 +15,7 @@ coverage:
   covered (crates/oskac/tests/fixtures/coverage.osk): 3/4 lines run (75%); never ran: 5
   divides (crates/oskac/tests/fixtures/coverage.osk): 1/3 lines run (33%); never ran: 19-20
   never_called (crates/oskac/tests/fixtures/coverage.osk): 0/3 lines run (0%); never ran: 12-14
+  files:
+    crates/oskac/tests/fixtures/coverage.osk: 4/10 lines run (40%)
   total: 4/10 lines run (40%)
 --- stderr

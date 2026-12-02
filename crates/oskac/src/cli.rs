@@ -249,9 +249,10 @@ pub(crate) struct CommandLine {
     /// `--filter <substring>`: `oskac test` runs only the tests whose
     /// names contain it.
     pub(crate) filter: Option<String>,
-    /// Why `--filter` is missing its substring, empty or repeated: a
+    /// Why `--filter` is missing its substring, empty or repeated, or
+    /// `--coverage-lcov=` has no path: a
     /// usage error.
-    pub(crate) filter_error: Option<&'static str>,
+    pub(crate) usage_error: Option<&'static str>,
     /// The run limits (`--max-steps=<n>`, `--timeout=<ms>`,
     /// `--max-output=<bytes>`, `--max-memory=<bytes>`), which only `oskac
     /// run` takes.
@@ -317,7 +318,7 @@ impl CommandLine {
                 // A flag after `--filter` is not its substring.
                 "--filter" => match args.next_if(|next| !next.starts_with("--")) {
                     Some(filter) => line.take_filter(filter),
-                    None => line.refuse_filter("--filter needs a substring after it"),
+                    None => line.refuse_usage("--filter needs a substring after it"),
                 },
                 filter if filter.starts_with("--filter=") => {
                     line.take_filter(filter["--filter=".len()..].to_string());
@@ -332,6 +333,9 @@ impl CommandLine {
                 lcov if lcov.starts_with("--coverage-lcov=") => {
                     line.flags.coverage = true;
                     if let Some(path) = lcov.strip_prefix("--coverage-lcov=") {
+                        if path.is_empty() {
+                            line.refuse_usage("--coverage-lcov needs a path after the `=`");
+                        }
                         // `Flags` is `Copy`: the path lives as long as the
                         // process, and the last flag wins.
                         line.flags.coverage_lcov = Some(Box::leak(path.into()));
@@ -390,17 +394,17 @@ impl CommandLine {
     /// empty or a filter was given before.
     fn take_filter(&mut self, filter: String) {
         if self.filter.is_some() {
-            self.refuse_filter("--filter is given more than once");
+            self.refuse_usage("--filter is given more than once");
         } else if filter.is_empty() {
-            self.refuse_filter("--filter takes a substring that is not empty");
+            self.refuse_usage("--filter takes a substring that is not empty");
         } else {
             self.filter = Some(filter);
         }
     }
 
-    /// Record why `--filter` is a usage error, if it is not one already.
-    fn refuse_filter(&mut self, error: &'static str) {
-        self.filter_error.get_or_insert(error);
+    /// Record why a flag is a usage error, if it is not one already.
+    fn refuse_usage(&mut self, error: &'static str) {
+        self.usage_error.get_or_insert(error);
     }
 }
 

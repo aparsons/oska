@@ -72,7 +72,8 @@ pub(crate) fn test_file(
 }
 
 /// `oskac test --coverage` on the file `path`, whose text is `src`: run
-/// its tests on the interpreter, counting lines, and print the report with
+/// its tests, natively where the host can and else on the interpreter,
+/// counting lines, and print the report with
 /// the coverage summary. A refused file gets its diagnostics and no
 /// coverage, as a plain run reports them.
 fn covered_file(
@@ -138,8 +139,15 @@ pub(crate) fn covered(
         None => interpreted(program, options),
     };
     settle_snapshots(&mut report, target, places, flags);
-    let coverage = crate::coverage::report(locator, program, &hits);
-    let written = crate::coverage::write_lcov(flags, locator, program, &hits);
+    let coverage = crate::coverage::report(locator, program, &hits, flags.json);
+    // A filter that matched no test ran nothing: that is an error and
+    // writes no tracefile, as a package with no modules does not.
+    let ran_nothing = report.filtered.is_some() && report.tests.is_empty();
+    let written = if ran_nothing {
+        None
+    } else {
+        crate::coverage::write_lcov(flags, locator, program, &hits)
+    };
     let code = finish_test_with(report, flags.json, places, coverage);
     written.unwrap_or(code)
 }

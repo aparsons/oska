@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `oskac test --coverage`: the per-function summary that ends the text
-//! report (ADR 0030, spec #780).
+//! `oskac test --coverage`: the summary that ends the text report, the
+//! JSON `"coverage"` object and the LCOV tracefile (ADR 0030).
 //!
 //! The checker's table of coverable lines says which lines each function
-//! has; the interpreter says how often each unit ran. The summary gives
-//! each function's share of lines run, and the lines that never ran. A
-//! function no test calls shows 0 lines run, and the lines of a `std`
-//! module are left out.
+//! has; the run (native or interpreted) says how often each unit ran. The
+//! summary gives each function's and each file's share of lines run, and
+//! the lines that never ran. A function no test calls shows 0 lines run,
+//! and the lines of a `std` module are left out. Each function's row is
+//! worked out once, and the file rows and the total are sums of them.
 
 use crate::cli::Flags;
 use oska_check::program::Program;
@@ -51,7 +52,7 @@ fn write(path: &str, functions: Option<&[FunctionHits]>) -> Result<(), String> {
         ));
     };
     let own: Vec<&FunctionHits> = functions.iter().filter(|f| !f.std).collect();
-    let temporary = format!("{path}.tmp");
+    let temporary = format!("{path}.{}.tmp", std::process::id());
     std::fs::write(&temporary, lcov(&own)).map_err(|e| format!("cannot write {shown}: {e}"))?;
     std::fs::rename(&temporary, path).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
@@ -122,86 +123,159 @@ pub(crate) struct Coverage {
     pub(crate) json: String,
 }
 
-/// The coverage of what `hits` ran in `program`. `None` for a package
-/// with no modules.
-pub(crate) fn report(locator: &Locator, program: &Program, hits: &Hits) -> Option<Coverage> {
-    Some(Coverage {
-        text: summary(locator, program, hits)?,
-        json: json(locator, program, hits)?,
+/// What one function ran: the lines that count, how many ran, which never.
+struct Row<'a> {
+    function: &'a FunctionHits,
+    ran: usize,
+    never: Vec<usize>,
+}
+
+/// The lines run and the lines that count, of a file or of everything.
+#[derive(Default, Clone, Copy)]
+struct Tally {
+    run: usize,
+    all: usize,
+}
+
+/// The coverage of what `hits` ran in `program`, in the requested format
+/// only. `None` for a package with no modules.
+pub(crate) fn report(
+    locator: &Locator,
+    program: &Program,
+    hits: &Hits,
+    json: bool,
+) -> Option<Coverage> {
+    let functions = locator.line_hits(program, hits)?;
+    let rows = rows(&functions);
+    let files = files(&rows);
+    let total = total(&rows);
+    Some(if json {
+        Coverage {
+            text: String::new(),
+            json: json_of(&rows, &files, total),
+        }
+    } else {
+        Coverage {
+            text: text_of(&rows, &files, total),
+            json: String::new(),
+        }
+    })
+}
+
+/// A row for each function of the program, in the order of `functions`,
+/// with the lines of `std` left out.
+fn rows(functions: &[FunctionHits]) -> Vec<Row<'_>> {
+    functions
+        .iter()
+        .filter(|function| !function.std)
+        .map(|function| {
+            let never: Vec<usize> = function
+                .lines
+                .iter()
+                .filter(|(_, count)| **count == 0)
+                .map(|(line, _)| *line)
+                .collect();
+            Row {
+                function,
+                ran: function.lines.len() - never.len(),
+                never,
+            }
+        })
+        .collect()
+}
+
+/// The tally of each file, in path order, summed from the rows.
+fn files<'a>(rows: &[Row<'a>]) -> BTreeMap<&'a str, Tally> {
+    let mut files: BTreeMap<&str, Tally> = BTreeMap::new();
+    for row in rows {
+        let tally = files.entry(&row.function.file).or_default();
+        tally.run += row.ran;
+        tally.all += row.function.lines.len();
+    }
+    files
+}
+
+fn total(rows: &[Row]) -> Tally {
+    rows.iter().fold(Tally::default(), |sum, row| Tally {
+        run: sum.run + row.ran,
+        all: sum.all + row.function.lines.len(),
     })
 }
 
 /// The JSON object of the coverage: `{"functions":[{"name":...,"file":...,
 /// "lines_run":n,"lines_total":n,"never_ran":[line,...],"lines":[{"line":n,
-/// "hits":n}]}],"total":{"lines_run":n,"lines_total":n}}`. The functions
-/// are those of `summary`, in its order, with the lines of `std` left out.
-fn json(locator: &Locator, program: &Program, hits: &Hits) -> Option<String> {
-    let (mut run, mut all) = (0usize, 0usize);
-    let mut functions = Vec::new();
-    for function in locator.line_hits(program, hits)? {
-        if function.std {
-            continue;
-        }
-        let never: Vec<String> = function
-            .lines
-            .iter()
-            .filter(|(_, count)| **count == 0)
-            .map(|(line, _)| line.to_string())
-            .collect();
-        let ran = function.lines.len() - never.len();
-        run += ran;
-        all += function.lines.len();
-        let lines: Vec<String> = function
-            .lines
-            .iter()
-            .map(|(line, count)| format!("{{\"line\":{line},\"hits\":{count}}}"))
-            .collect();
-        functions.push(format!(
-            "{{\"name\":\"{}\",\"file\":\"{}\",\"lines_run\":{ran},\"lines_total\":{},\"never_ran\":[{}],\"lines\":[{}]}}",
-            json_escape(&function.name),
-            json_escape(&function.file),
-            function.lines.len(),
-            never.join(","),
-            lines.join(",")
-        ));
-    }
-    Some(format!(
-        "{{\"functions\":[{}],\"total\":{{\"lines_run\":{run},\"lines_total\":{all}}}}}",
-        functions.join(",")
-    ))
+/// "hits":n}]}],"files":[{"file":...,"lines_run":n,"lines_total":n}],
+/// "total":{"lines_run":n,"lines_total":n}}`.
+fn json_of(rows: &[Row], files: &BTreeMap<&str, Tally>, total: Tally) -> String {
+    let functions: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let never: Vec<String> = row.never.iter().map(usize::to_string).collect();
+            let lines: Vec<String> = row
+                .function
+                .lines
+                .iter()
+                .map(|(line, count)| format!("{{\"line\":{line},\"hits\":{count}}}"))
+                .collect();
+            format!(
+                "{{\"name\":\"{}\",\"file\":\"{}\",\"lines_run\":{},\"lines_total\":{},\"never_ran\":[{}],\"lines\":[{}]}}",
+                json_escape(&row.function.name),
+                json_escape(&row.function.file),
+                row.ran,
+                row.function.lines.len(),
+                never.join(","),
+                lines.join(",")
+            )
+        })
+        .collect();
+    let files: Vec<String> = files
+        .iter()
+        .map(|(file, tally)| {
+            format!(
+                "{{\"file\":\"{}\",\"lines_run\":{},\"lines_total\":{}}}",
+                json_escape(file),
+                tally.run,
+                tally.all
+            )
+        })
+        .collect();
+    format!(
+        "{{\"functions\":[{}],\"files\":[{}],\"total\":{{\"lines_run\":{},\"lines_total\":{}}}}}",
+        functions.join(","),
+        files.join(","),
+        total.run,
+        total.all
+    )
 }
 
-/// The summary of what `hits` ran in `program`, as text ending in a
-/// newline. `None` for a package with no modules.
-pub(crate) fn summary(locator: &Locator, program: &Program, hits: &Hits) -> Option<String> {
+/// The summary as text ending in a newline: a line for each function, then
+/// one for each file, then the total.
+fn text_of(rows: &[Row], files: &BTreeMap<&str, Tally>, total: Tally) -> String {
     let mut out = String::from("coverage:\n");
-    let (mut run, mut all) = (0usize, 0usize);
-    for function in locator.line_hits(program, hits)? {
-        if function.std {
-            continue;
-        }
-        let never: Vec<usize> = function
-            .lines
-            .iter()
-            .filter(|(_, count)| **count == 0)
-            .map(|(line, _)| *line)
-            .collect();
-        let ran = function.lines.len() - never.len();
-        run += ran;
-        all += function.lines.len();
+    for row in rows {
         out.push_str(&oska_run::escape_control(&format!(
             "  {} ({}): {}",
-            function.name,
-            function.file,
-            share(ran, function.lines.len())
+            row.function.name,
+            row.function.file,
+            share(row.ran, row.function.lines.len())
         )));
-        if !never.is_empty() {
-            out.push_str(&format!("; never ran: {}", ranges(&never)));
+        if !row.never.is_empty() {
+            out.push_str(&format!("; never ran: {}", ranges(&row.never)));
         }
         out.push('\n');
     }
-    out.push_str(&format!("  total: {}\n", share(run, all)));
-    Some(out)
+    if !files.is_empty() {
+        out.push_str("  files:\n");
+    }
+    for (file, tally) in files {
+        out.push_str(&oska_run::escape_control(&format!(
+            "    {file}: {}",
+            share(tally.run, tally.all)
+        )));
+        out.push('\n');
+    }
+    out.push_str(&format!("  total: {}\n", share(total.run, total.all)));
+    out
 }
 
 /// `ran` of `all` lines as `3/4 lines run (75%)`, the percentage rounded

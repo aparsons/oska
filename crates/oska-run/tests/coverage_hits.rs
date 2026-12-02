@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `test_program_covered` counts only the tests that ran (spec #780,
-//! ticket #783): a `--filter` leaves out the units of the tests it
+//! `test_program_covered` counts only the tests that ran
+//! (ADR 0030): a `--filter` leaves out the units of the tests it
 //! filters out, and an `#[integration]` test adds counts only with
 //! `integration` set.
 

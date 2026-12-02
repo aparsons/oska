@@ -140,7 +140,7 @@ fn run_and_test_are_native_and_leave_no_executable_behind() {
     assert_eq!(faulted.status.code(), Some(0xC000_00FD_u32 as i32));
 }
 
-/// `oskac test --coverage` is native on Windows (#788), and a test that
+/// `oskac test --coverage` is native on Windows, and a test that
 /// ends in an exception keeps its counts: the vectored handler hands them
 /// over before the process ends with the exception's code. `before` runs
 /// both of its lines ahead of the overflow, so the summary shows them.

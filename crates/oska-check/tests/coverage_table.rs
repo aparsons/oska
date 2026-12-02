@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The checker builds the table of coverable lines (ADR 0030, #781): for
+//! The checker builds the table of coverable lines (ADR 0030): for
 //! each function of the checked program, its file and the lines that can
 //! run. A function no test calls is in it, and the lines of `std` are
 //! marked, so a report can leave them out.

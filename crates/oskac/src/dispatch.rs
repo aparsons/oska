@@ -101,7 +101,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
-    if let Some(error) = line.filter_error {
+    if let Some(error) = line.usage_error {
         if flags.json {
             outln!(
                 "{{\"ok\":false,\"error\":\"usage\",\"message\":\"{}\"}}",

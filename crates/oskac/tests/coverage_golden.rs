@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `oskac test --interpret --coverage` (spec #780, ticket #782): the text
-//! report ends with each function's share of lines run and the lines that
-//! never ran. A function no test calls shows 0 lines run, a test that
+//! `oskac test --interpret --coverage`: the text report ends with each
+//! function's and each file's share of lines run and the lines that never
+//! ran, and says how many tests a `--filter` left out. A function no test calls shows 0 lines run, a test that
 //! panics keeps the lines it ran before it stopped, and without the flag
 //! the output is what it was.
 //!
@@ -23,6 +23,8 @@ type Outcome = Result<(), String>;
 /// A covered function, an uncovered one, and a test that panics halfway
 /// through a function.
 const FILE: &str = "crates/oskac/tests/fixtures/coverage.osk";
+/// Three tests, one of them `#[integration]`, for `--filter`.
+const MODES: &str = "crates/oskac/tests/fixtures/coverage_modes.osk";
 /// A package whose tests are in three modules.
 const PACKAGE: &str = "crates/oskac/tests/fixtures/packages/multi";
 
@@ -65,6 +67,21 @@ fn the_report_ends_with_the_share_of_lines_run_and_the_lines_that_never_ran() {
 #[test]
 fn a_package_names_the_file_of_each_function() {
     assert_golden("package", &["test", PACKAGE, "--interpret", "--coverage"]);
+}
+
+#[test]
+fn a_filter_says_how_many_tests_it_left_out() {
+    assert_golden(
+        "filter",
+        &[
+            "test",
+            MODES,
+            "--interpret",
+            "--coverage",
+            "--filter",
+            "plain",
+        ],
+    );
 }
 
 #[test]

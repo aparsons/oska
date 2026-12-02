@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `oskac test --coverage` (ADR 0030, spec #780): counting how often each
+//! `oskac test --coverage` (ADR 0030): counting how often each
 //! coverable unit of the program runs.
 //!
 //! Only a test executable built for it ([`Entry::CoveredTests`]) counts.
@@ -124,7 +124,7 @@ mod tests {
         }
     }
 
-    /// macOS counts as Linux does (#787): the same words and counters in
+    /// macOS counts as Linux does: the same words and counters in
     /// the writable data of a Mach-O executable of either architecture,
     /// which a program written for the Linux lowering cannot tell apart.
     #[test]
@@ -176,8 +176,7 @@ mod tests {
     }
 
     /// The lowering is the same for every target (plain loads and stores
-    /// before register allocation), so aarch64 Linux counts as x86_64 does
-    /// (#786): the same counters, and the same words of data.
+    /// before register allocation), so aarch64 Linux counts as x86_64 does: the same counters, and the same words of data.
     #[test]
     fn aarch64_linux_lowers_the_same_counters_as_x86_64() {
         for kind in [Entry::Tests, Entry::CoveredTests, Entry::Main] {
@@ -221,7 +220,7 @@ mod tests {
         assert!(covered.len() > plain.len());
     }
 
-    /// Windows counts as Linux does (#788): the same counters and words of
+    /// Windows counts as Linux does: the same counters and words of
     /// data, and a fault handler that hands over the counts, which no other
     /// executable holds.
     #[test]

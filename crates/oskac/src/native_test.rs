@@ -62,7 +62,7 @@ pub fn test_program(
 /// counts each coverable unit (`oska_native::build_tests_covered`), and
 /// the counts of every test process, a test that panicked included, are
 /// added to the `Hits` of the interpreter's runner, so that one summary
-/// (`coverage::summary`) reads either. Hand-over: each process writes its
+/// (`coverage::report`) reads either. Hand-over: each process writes its
 /// counts to the end of its stdout as it exits (`oska_native::
 /// coverage_counts`), the stream the test protocol already uses, so no
 /// file is made. The trailer carries a nonce `oskac` made for that one

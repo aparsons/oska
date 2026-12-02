@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `oskac test --interpret --coverage --format=json` (spec #780, ticket
-//! #783): the JSON report carries the coverage of the text summary. A
+//! `oskac test --interpret --coverage --format=json`: the JSON report carries the coverage of the text summary. A
 //! `--filter` run counts only the tests that ran and says how many it left
 //! out, `#[integration]` tests count only with `--integration`, and a
 //! program the checker refuses gives its error and no coverage.
