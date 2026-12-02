@@ -25,7 +25,10 @@
 
 mod common;
 // The shared portable helper of oskac's tests (CODING_STANDARDS.md, Tests).
-#[allow(dead_code, reason = "each test file uses part of the shared helper")]
+#[allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 #[path = "../../oskac/tests/common/portable.rs"]
 mod portable;
 
