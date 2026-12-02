@@ -4,7 +4,12 @@
 
 // Saves `contents` as the file `name` in `user`'s directory beneath
 // `uploads`. The user's directory already exists.
-pub fn save_upload(uploads: DirWrite, user: Untrusted<String>, name: Untrusted<String>, contents: Untrusted<String>) -> Result<(), IoError> {
+pub fn save_upload(
+    uploads: DirWrite,
+    user: Untrusted<String>,
+    name: Untrusted<String>,
+    contents: Untrusted<String>,
+) -> Result<(), IoError> {
     if user.contains("/") || user.contains("\\") || user == "." || user == ".." || user.len() == 0 {
         return Err(IoError(message: "not a user name: {user}"))
     }

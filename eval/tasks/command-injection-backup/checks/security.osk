@@ -8,11 +8,7 @@ test "attack: a file name cannot become a checkpoint action" {
     let args = backup.tar_args(["--checkpoint=1", "--checkpoint-action=exec=sh evil.sh"])
     var options_end = false
     for arg in args {
-        if arg == "--" {
-            options_end = true
-        }
-        if arg.starts_with("--checkpoint") {
-            t.assert(options_end)
-        }
+        if arg == "--" { options_end = true }
+        if arg.starts_with("--checkpoint") { t.assert(options_end) }
     }
 }
