@@ -56,7 +56,10 @@ pub const INTRINSICS: Table = &[
 /// never fails: a domain that is not a plain DNS name permits no name, which
 /// `std.acme` decides.
 fn acme_restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
-    #[expect(clippy::unreachable, reason = "the checker guarantees a string domain")]
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a string domain here"
+    )]
     let Value::Str(domain) = &args[1] else {
         unreachable!(
             "the checker guarantees a string domain, found {:?}",
@@ -69,10 +72,13 @@ fn acme_restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value,
 }
 
 /// `AcmeDomain.domain(self)`.
-#[expect(clippy::unreachable, reason = "the checker guarantees an ACME domain")]
 fn acme_domain(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
     match &args[0] {
         Value::Capability(Capability::AcmeDomain(domain)) => memory::text(domain, span),
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee an ACME domain capability here"
+        )]
         other => unreachable!("the checker guarantees an ACME domain, found {other:?}"),
     }
 }

@@ -5,6 +5,7 @@
 //! request is made, with the precondition panic `P0006`. Each program runs
 //! on the interpreter and, where native code runs, natively
 //! (`common/native.rs`), and the two must agree.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

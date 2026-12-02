@@ -18,10 +18,17 @@
 //! On a real directory (Unix) the file's real mode is checked, and on
 //! Windows, where there is no mode, that a private write works and replaces
 //! what is there, as `docs/runtime.md` says.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 // The shared portable helper of oskac's tests (CODING_STANDARDS.md, Tests).
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 #[path = "../../oskac/tests/common/portable.rs"]
 mod portable;
 
