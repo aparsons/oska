@@ -12126,7 +12126,8 @@ fn parse_float_text(text: String, lenient: Bool) -> Option<Float> {
 // coverable unit ran, in the words of the runtime's writable data from 61
 // on, as many as word 56 says; words 57 to 60 hold the run's nonce. The
 // lowering starts it with `coverage_begin` and calls `exit_covered` for
-// every `exit`, and only then, so no other executable holds this code. It
+// every `exit`, and on Windows `on_exception_covered` for every fault, and
+// only then, so no other executable holds this code. It
 // sits at the end of the file so that no span of the runtime moves.
 
 // The nonce `oskac` gave this process in `OSKA_COVERAGE_NONCE` (32 bytes):
@@ -12161,8 +12162,33 @@ pub fn exit_covered(status: Int) {
             code = 1
         }
     }
+    coverage_trailer()
+    exit(code)
+}
+
+// The trailer: the mark, the 32 bytes of the nonce and the counters.
+fn coverage_trailer() {
     let _ = write_text(1, "oska-coverage-counts ")
     let _ = write_all(1, global(57), 32)
     let _ = write_all(1, global(61), rt_mem_shl(rt_mem_load64(global(56)), 3))
-    exit(code)
+}
+
+// `on_exception` for a covered test executable on Windows: a fault ends
+// the process there, so the trailer goes out first, after what stdout
+// still holds, and a test that ends in an exception keeps its counts. The
+// rest, the report on stderr and the end with the exception's code, is
+// `on_exception`'s, which it calls once stdout is empty. The handler
+// allocates nothing, and a write that fails is dropped, as in `exit_covered`.
+pub fn on_exception_covered(pointers: Int) -> Int {
+    let code = rt_mem_load32(rt_mem_load64(pointers))
+    if code < 3221225472 && code != 2147483651 && code != 2147483652 {
+        return 0
+    }
+    let used = rt_mem_load64(global(14))
+    if used > 0 {
+        rt_mem_store64(global(14), 0)
+        let _ = write_all(1, rt_mem_load64(global(13)), used)
+    }
+    coverage_trailer()
+    on_exception(pointers)
 }

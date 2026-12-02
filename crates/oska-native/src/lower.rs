@@ -448,6 +448,7 @@ impl Lowering<'_> {
                 &instance,
                 Instance::Function { source: Source::Runtime, name, .. }
                     if name == "exit_covered"
+                        || name == "on_exception_covered"
                         || COUNTED_MEMORY.iter().any(|(_, counted)| counted == name)
             );
             self.functions[id] = self.function(&instance, origin)?;

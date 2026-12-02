@@ -107,9 +107,9 @@ fn covered_file(
 }
 
 /// Run the tests of the checked `program`, counting lines, on the native
-/// backend when the host has one that counts (`coverage::counts_lines`)
-/// and `--interpret` is not given, else on the interpreter; settle snapshots under `target` and print the report, ending
-/// with the coverage summary of `locator`'s table.
+/// backend when the host has one and `--interpret` is not given, else on
+/// the interpreter; settle snapshots under `target` and print the report,
+/// ending with the coverage summary of `locator`'s table.
 pub(crate) fn covered(
     program: &oska_check::program::Program,
     locator: &oska_check::Locator,
@@ -119,8 +119,7 @@ pub(crate) fn covered(
     places: &Places,
     cached: &cache::Cached,
 ) -> ExitCode {
-    let native =
-        native::native_target(flags).filter(|target| crate::coverage::counts_lines(*target));
+    let native = native::native_target(flags);
     let (mut report, hits) = match native {
         Some(target) => {
             match native_test::test_program_covered(program, target, options, flags.json, cached) {

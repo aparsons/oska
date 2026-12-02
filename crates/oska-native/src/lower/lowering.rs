@@ -155,7 +155,13 @@ impl<'p> Lowering<'p> {
         let callback = self.reserve("_on_exception".to_string());
         let mut body = Body::new(self, Source::User, None);
         let pointers = body.temp();
-        let result = body.call_runtime("on_exception", vec![pointers], NOWHERE)?;
+        // A covered test executable hands over its counts before it ends.
+        let handler = if body.lowering.kind == Entry::CoveredTests {
+            "on_exception_covered"
+        } else {
+            "on_exception"
+        };
+        let result = body.call_runtime(handler, vec![pointers], NOWHERE)?;
         body.push(Inst::Return(result));
         self.functions[callback] = body.finish("_on_exception", 1, NOWHERE)?;
         Ok(Some(callback))

@@ -221,6 +221,64 @@ mod tests {
         assert!(covered.len() > plain.len());
     }
 
+    /// Windows counts as Linux does (#788): the same counters and words of
+    /// data, and a fault handler that hands over the counts, which no other
+    /// executable holds.
+    #[test]
+    fn windows_lowers_the_same_counters_and_hands_over_on_a_fault() {
+        let has = |module: &Module, name: &str| module.functions.iter().any(|f| f.name == name);
+        for kind in [Entry::Tests, Entry::CoveredTests, Entry::Main] {
+            let (linux, windows) = (
+                lower_for(kind, Target::LinuxX86_64),
+                lower_for(kind, Target::WindowsX86_64),
+            );
+            assert_eq!(counter_uses(&linux), counter_uses(&windows));
+            assert_eq!(linux.data_size, windows.data_size);
+        }
+        let counted = lower_for(Entry::CoveredTests, Target::WindowsX86_64);
+        assert_eq!(counter_uses(&counted), 2);
+        for name in [
+            "std.rt.exit_covered",
+            "std.rt.coverage_begin",
+            "std.rt.on_exception_covered",
+        ] {
+            assert!(has(&counted, name), "{name}");
+        }
+        for kind in [Entry::Tests, Entry::Main] {
+            let plain = lower_for(kind, Target::WindowsX86_64);
+            for name in ["std.rt.on_exception_covered", "std.rt.coverage_trailer"] {
+                assert!(!has(&plain, name), "{name} is only in a covered one");
+            }
+            assert!(has(&plain, "std.rt.on_exception"));
+        }
+        let linux = lower_for(Entry::CoveredTests, Target::LinuxX86_64);
+        assert!(!has(&linux, "std.rt.on_exception_covered"));
+    }
+
+    /// A covered test executable for Windows assembles to a PE that differs
+    /// from the plain one, which a build repeats byte for byte.
+    #[test]
+    fn a_covered_windows_executable_builds_and_a_plain_one_is_unchanged() {
+        let program = oska_check::check_module(SOURCE)
+            .program
+            .expect("the program should check");
+        let build = |covered: bool| {
+            if covered {
+                crate::build_tests_covered(&program, Target::WindowsX86_64, false)
+            } else {
+                crate::build_tests(&program, Target::WindowsX86_64)
+            }
+            .expect("the tests should build")
+        };
+        let (plain, covered) = (build(false), build(true));
+        for pe in [&plain, &covered] {
+            assert_eq!(&pe[..2], b"MZ");
+        }
+        assert_eq!(plain, build(false), "a build is reproducible");
+        assert_ne!(plain, covered);
+        assert!(covered.len() > plain.len());
+    }
+
     /// Nothing changes without the flag: a plain test executable's
     /// writable data is a program's, with no word for coverage.
     #[test]
