@@ -33,7 +33,7 @@ use std::process::Command;
 use differential::{in_parallel, is_coverage_profile};
 
 /// What one `oskac test` run showed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Outcome {
     stdout: String,
     stderr: String,
@@ -65,6 +65,7 @@ fn assert_same_tests(name: &str, files: &[(&str, &str)], target: &str) -> Outcom
         }
     }
     let mut first = None;
+    let mut plain_json = None;
     for (run, flags) in RUNS.iter().enumerate() {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("native_tests")
@@ -81,8 +82,96 @@ fn assert_same_tests(name: &str, files: &[(&str, &str)], target: &str) -> Outcom
             "case `{name}` {flags:?}: the backends differ\n--- interpreter\n{interpreted:#?}\n--- native\n{native:#?}"
         );
         first.get_or_insert(interpreted);
+        if *flags == COVERED_AGAINST {
+            plain_json = Some(native.clone());
+        }
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("native_tests")
+        .join(format!("{name}-coverage"));
+    let _ = std::fs::remove_dir_all(&root);
+    let covered = ["--format=json", "--coverage"];
+    let interpreted = oskac_test(
+        &fresh(&root.join("interpreted"), files),
+        target,
+        &[&covered[..], &["--interpret"][..]].concat(),
+    );
+    let native = oskac_test(&fresh(&root.join("native"), files), target, &covered);
+    if let Err(difference) = same_coverage(&interpreted, &native) {
+        panic!("case `{name}` --coverage: {difference}");
+    }
+    if let Some(plain) = plain_json {
+        for covered in [&interpreted, &native] {
+            if let Err(difference) = same_but_for_coverage(&plain, covered) {
+                panic!("case `{name}` --coverage: {difference}");
+            }
+        }
     }
     first.expect("at least one run")
+}
+
+/// The flag set of [`RUNS`] whose report a coverage build is compared with.
+const COVERED_AGAINST: &[&str] = &["--format=json"];
+
+/// A JSON report split at its `"coverage"` object: what comes before it
+/// and after it, joined, and the object itself (`None` without one).
+fn split_coverage(report: &str) -> (String, Option<String>) {
+    const KEY: &str = ",\"coverage\":";
+    const NEXT: &str = ",\"diagnostics\":";
+    let Some(end) = report.rfind(NEXT) else {
+        return (report.to_string(), None);
+    };
+    match report[..end].rfind(KEY) {
+        Some(start) => (
+            format!("{}{}", &report[..start], &report[end..]),
+            Some(report[start + KEY.len()..end].to_string()),
+        ),
+        None => (report.to_string(), None),
+    }
+}
+
+/// Whether two `--coverage` runs, the interpreter's and the native
+/// backend's, counted the same lines the same number of times, and
+/// otherwise did the same.
+fn same_coverage(interpreted: &Outcome, native: &Outcome) -> Result<(), String> {
+    let (_, interpreted_lines) = split_coverage(&interpreted.stdout);
+    let (_, native_lines) = split_coverage(&native.stdout);
+    if interpreted_lines.is_none() || native_lines.is_none() {
+        return Err(format!(
+            "no coverage in the report\n--- interpreter\n{}\n--- native\n{}",
+            interpreted.stdout, native.stdout
+        ));
+    }
+    if interpreted_lines != native_lines {
+        return Err(format!(
+            "the backends count differently\n--- interpreter\n{interpreted_lines:?}\n--- native\n{native_lines:?}"
+        ));
+    }
+    if interpreted != native {
+        return Err(format!(
+            "the backends differ\n--- interpreter\n{interpreted:#?}\n--- native\n{native:#?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a run with `--coverage` gave `plain`'s output (its stdout but
+/// for the coverage object, its stderr, its exit code and its tree).
+fn same_but_for_coverage(plain: &Outcome, covered: &Outcome) -> Result<(), String> {
+    let (stdout, lines) = split_coverage(&covered.stdout);
+    if lines.is_none() {
+        return Err(format!("no coverage in the report: {}", covered.stdout));
+    }
+    let without = Outcome {
+        stdout,
+        ..covered.clone()
+    };
+    if *plain != without {
+        return Err(format!(
+            "coverage changed the program's output\n--- without\n{plain:#?}\n--- with\n{without:#?}"
+        ));
+    }
+    Ok(())
 }
 
 /// A single-file program, `main.osk`, on both backends.
@@ -592,6 +681,54 @@ test "random is not the fixed seed's" {
 "#,
     );
     assert!(outcome.stdout.contains("skipped (#[integration]"));
+}
+
+#[test]
+fn a_coverage_run_is_the_same_on_both_backends_and_changes_no_output() {
+    let src = "fn bump(n: Int) -> Int {\n    n + 1\n}\n\ntest \"a\" {\n    t.assert_eq(bump(1), 2)\n    t.assert_eq(bump(2), 3)\n}\n";
+    let files = [("main.osk", src)];
+    let covered = ["--format=json", "--coverage"];
+    let run = |dir: &str, extra: &[&str]| {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("native_tests")
+            .join(dir);
+        let _ = std::fs::remove_dir_all(&root);
+        oskac_test(&fresh(&root, &files), "main.osk", extra)
+    };
+    let interpreted = run(
+        "coverage-proof-i",
+        &[&covered[..], &["--interpret"]].concat(),
+    );
+    let native = run("coverage-proof-n", &covered);
+    let plain = run("coverage-proof-p", &["--format=json"]);
+    assert_eq!(same_coverage(&interpreted, &native), Ok(()));
+    assert_eq!(same_but_for_coverage(&plain, &native), Ok(()));
+    assert!(native.stdout.contains("\"hits\":2"), "{}", native.stdout);
+
+    // A deliberate difference in a count, a line or the output fails.
+    let mut count = native.clone();
+    count.stdout = count.stdout.replacen("\"hits\":2", "\"hits\":3", 1);
+    let difference = same_coverage(&interpreted, &count).expect_err("a count differs");
+    assert!(difference.contains("count differently"), "{difference}");
+    let mut line = native.clone();
+    line.stdout = line.stdout.replacen("{\"line\":2,\"hits\":2}", "", 1);
+    assert!(same_coverage(&interpreted, &line).is_err());
+    let mut exit = native.clone();
+    exit.exit_code = Some(7);
+    assert!(same_coverage(&interpreted, &exit).is_err());
+    let mut nothing = native.clone();
+    nothing.stdout = plain.stdout.clone();
+    assert!(same_coverage(&interpreted, &nothing).is_err());
+    let mut output = native.clone();
+    output.stderr.push_str("extra\n");
+    let difference = same_but_for_coverage(&plain, &output).expect_err("stderr differs");
+    assert!(
+        difference.contains("changed the program's output"),
+        "{difference}"
+    );
+    let mut code = native;
+    code.exit_code = Some(1);
+    assert!(same_but_for_coverage(&plain, &code).is_err());
 }
 
 // ---- The corpus ----------------------------------------------------------------
