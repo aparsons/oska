@@ -4,6 +4,12 @@
 //! in the repository: formatting twice gives the same text, the tree does
 //! not change, and the comments come out in order, each once.
 
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+
 use oska_syntax::{format_source, lex_with_comments, module_to_tree, parse_module, FormatError};
 use std::fs;
 use std::path::{Path, PathBuf};
