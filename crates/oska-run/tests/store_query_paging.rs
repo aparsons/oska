@@ -6,6 +6,10 @@
 //! with no rows. Each program runs on the interpreter and natively
 //! (`common/mod.rs`). `golden/store_query_paging.txt` holds the output of a
 //! whole paged walk.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
