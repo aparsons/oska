@@ -12,6 +12,10 @@
 //! `[sp, #8 * n]`), runs one `Inst` through it, and compares the words.
 //! A branch's offset is left zero by `inst` and patched by `function`; the
 //! tests that follow cover the patching.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use super::*;
 use crate::regalloc::Loc::{Reg, Slot};

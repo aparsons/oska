@@ -12,6 +12,10 @@
     ),
     all(windows, target_arch = "x86_64")
 ))]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 mod differential;

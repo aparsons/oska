@@ -8,6 +8,10 @@
 //! it, on x86_64 every `syscall` and the `mov eax, n` (or, for 0, `xor
 //! eax, eax`) just before it. The numbers expected are the kernel's own
 //! tables', not the backend's.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

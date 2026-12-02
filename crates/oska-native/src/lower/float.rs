@@ -39,6 +39,10 @@ impl Body<'_, '_> {
             // included.
             BinaryOp::Gt => self.float_compare(FloatCond::Lt, b, a),
             BinaryOp::Ge => self.float_compare(FloatCond::Le, b, a),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's lowering (`program::lower`) builds a `FloatBinary` only for `+ - * /` and the comparisons, and refuses any other operator on a `Float`"
+            )]
             other => unreachable!("the checker allows no `{}` on a `Float`", other.text()),
         })
     }

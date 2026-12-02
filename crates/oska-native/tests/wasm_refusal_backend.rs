@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A program that needs a capability `--target wasm32` refuses (ADR 0047,
 //! ticket #981) is refused with `E0437` before the backend looks at it.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 /// A program whose `main` takes a refused capability is refused with
 /// `E0437`: without the check the tracer would answer `E0390` (it cannot

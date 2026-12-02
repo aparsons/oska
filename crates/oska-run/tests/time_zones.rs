@@ -5,6 +5,10 @@
 //! zone data version. Every program also runs natively and must print the
 //! same, which is the cross-backend check of ADR 0014; the platforms share
 //! one generated data module, so they share every answer.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

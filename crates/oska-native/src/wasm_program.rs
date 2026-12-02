@@ -86,6 +86,10 @@ fn lowering_error(d: Diagnostic, refuse: &dyn Fn(&str) -> Diagnostic) -> Diagnos
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::*;
 

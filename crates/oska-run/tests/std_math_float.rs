@@ -17,6 +17,10 @@
 //!
 //! To write the golden bits after an intended change, run
 //! `OSKA_BLESS_FLOAT=1 cargo test -p oska-run --test std_math_float`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

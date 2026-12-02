@@ -15,6 +15,14 @@
 //! lists back, on Linux").
 
 #![cfg(target_os = "linux")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the sizes and counts are small constants and loop bounds, and an overflow fails the test"
+)]
 
 use oska_sys::SizeClassAlloc;
 

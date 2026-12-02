@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `oska_run::test`: running a file's `test` blocks, each against fresh
 //! deterministic stand-ins, and reporting each one (ticket #66).
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

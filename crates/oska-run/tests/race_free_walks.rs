@@ -20,6 +20,10 @@
 //!   The Windows CI jobs run them.
 
 #![cfg(any(unix, windows))]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

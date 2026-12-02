@@ -2,6 +2,10 @@
 //! Rules that reject forms the grammar would otherwise accept: holes in
 //! string patterns and test names, misplaced `pub`, and `#[integration]`
 //! on anything but a test. Each test asserts the code and exact span.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

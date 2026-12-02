@@ -327,6 +327,10 @@ pub(crate) fn command(code: &str, Flags { json, .. }: Flags) -> std::process::Ex
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::{catalog, closest, distance, find, row_of, to_human};
 

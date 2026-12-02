@@ -6,6 +6,7 @@
 //! private, the module adds no audit site, and every function in it is
 //! pure. Its verdicts are held by test vectors that run as Oska tests
 //! (`crates/oskac/tests/fixtures/ed25519_rfc8032.osk`).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

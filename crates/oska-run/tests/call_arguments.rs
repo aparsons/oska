@@ -6,6 +6,7 @@
 //! a function's contracts see the arguments the body sees. Nor may what
 //! `--max-memory` charges: a frame is not a value the program holds, and
 //! a list or struct literal is still charged for exactly its items.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

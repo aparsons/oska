@@ -13,6 +13,7 @@ Each note answers one question, with its sources and the date it was written. A 
 - [Data classification for Oska](2026-11-data-classification.md) (2026-11-26): yes. A classification flag on text and bytes like the trust flag, a ceiling label on log, network and `std.llm` sinks, and a `Declassify` capability. Open: implicit flows and declassification policy.
 - [Knowledge graphs and ontologies in Oska](2026-11-knowledge-graphs-and-ontology.md) (2026-11-27): which W3C and ISO standards own the facts, and how capabilities, untrusted text and `std.llm` fit building, running and maintaining a graph. Build a strict RDF codec, diff, SHACL-core and canonical hashing first. Not an OWL reasoner or a SPARQL engine. Open: GQL and SPARQL Update were not read.
 - [What should be in the Oska prelude](2026-11-prelude-contents.md) (2026-11-27): keep `Map`, rename or free `Entry` before 1.0, move the authority helper types (`Budget`, `Spawn`, approvals) out, and ship `Ord` and the `Option` and `List` methods. Prelude types hold no ambient authority; the cost is names.
+- [gpui and an AI-first, secure-by-default GPU UI for Oska](2026-11-ai-first-gpu-ui-framework.md) (2026-11-30): what gpui (Apache-2.0, pre-1.0, AccessKit roles and ids) and gpui-component offer, and how Oska could expose a typed semantic UI tree behind a swappable trusted host, not as a runtime dependency (inference). Open: licenses of the other gpui crates, default renderer per OS, security audits, webview and HTML handling.
 
 ## Agents and code mode
 

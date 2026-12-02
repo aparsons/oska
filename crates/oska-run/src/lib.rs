@@ -135,6 +135,10 @@ pub const STACK_SIZE: usize = 256 * 1024 * 1024;
 /// in `f` is passed on to the caller.
 pub(crate) fn on_interpreter_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     let f = std::sync::Mutex::new(Some(f));
+    #[expect(
+        clippy::expect_used,
+        reason = "`on_interpreter_stack` runs `f` once, and the lock is held only to take it"
+    )]
     let take = |f: &std::sync::Mutex<Option<_>>| {
         f.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -300,6 +304,7 @@ fn ungranted(program: &Program) -> Option<Diagnostic> {
         let (kind, how) = match param.as_str() {
             "HostConnect" => ("host", "`restrict_to` on `Net` or `NetConnect`"),
             "LoopbackListen" => ("loopback listener", "`restrict_to_loopback` on `NetListen`"),
+            "AcmeDomain" => ("domain", "`restrict_to` on `Acme`"),
             _ if param.starts_with("File") => (
                 "file",
                 "`restrict_to_file` on `FsRead`, `FsWrite` or a directory capability",

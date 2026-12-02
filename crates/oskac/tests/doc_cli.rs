@@ -11,6 +11,11 @@
 //! Golden files are in `tests/golden/`. To regenerate them after an
 //! intended change, run `UPDATE_GOLDEN=1 cargo test -p oskac --test
 //! doc_cli` and review the diff.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
@@ -276,6 +281,9 @@ fn the_modules_are_listed_in_order_and_std_rt_is_left_out() {
             "std.proc",
             "std.sha2",
             "std.dns",
+            "std.base64url",
+            "std.jws",
+            "std.acme",
             "std.hmac",
             "std.ed25519",
             "std.sshsig",
@@ -283,6 +291,7 @@ fn the_modules_are_listed_in_order_and_std_rt_is_left_out() {
             "std.rsa",
             "std.p256",
             "std.x509",
+            "std.x509_csr",
             "std.hkdf",
             "std.x25519",
             "std.chacha20poly1305",

@@ -136,11 +136,7 @@ fn safe(text: Untrusted<String>) -> Untrusted<String> {
     var out = Bytes.new()
     for i in 0..bytes.len() {
         let byte = bytes.at(i)
-        if byte >= 32 && byte <= 126 {
-            out.push(byte)
-        } else {
-            out.push(63)
-        }
+        if byte >= 32 && byte <= 126 { out.push(byte) } else { out.push(63) }
     }
     out.to_text().unwrap_or("?")
 }
@@ -176,7 +172,12 @@ fn is_hex(byte: U8) -> Bool {
 
 // A file name SHA256SUMS may list: letters, digits, `.`, `_` and `-`.
 fn is_name_byte(byte: U8) -> Bool {
-    is_digit(byte) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 46 || byte == 95 || byte == 45
+    is_digit(byte) ||
+        (byte >= 65 && byte <= 90) ||
+        (byte >= 97 && byte <= 122) ||
+        byte == 46 ||
+        byte == 95 ||
+        byte == 45
 }
 
 // Whether `text` is a version this program will put in a path: letters,
@@ -184,15 +185,11 @@ fn is_name_byte(byte: U8) -> Bool {
 // part to climb out with.
 fn is_version(text: Untrusted<String>) -> Bool {
     let bytes = text.to_bytes()
-    if bytes.len() == 0 || bytes.len() > 64 || !is_digit(bytes.at(0)) {
-        return false
-    }
+    if bytes.len() == 0 || bytes.len() > 64 || !is_digit(bytes.at(0)) { return false }
     for i in 0..bytes.len() {
         let byte = bytes.at(i)
         let plain = is_name_byte(byte) || byte == 43
-        if !plain {
-            return false
-        }
+        if !plain { return false }
     }
     !text.contains("..")
 }
@@ -220,18 +217,12 @@ struct SumLine { digest: Untrusted<String>, name: Untrusted<String> }
 
 fn parse_entry(line: Untrusted<String>) -> Option<SumLine> {
     let bytes = line.to_bytes()
-    if bytes.len() < 67 || bytes.at(64) != 32 || bytes.at(65) != 32 {
-        return None
-    }
+    if bytes.len() < 67 || bytes.at(64) != 32 || bytes.at(65) != 32 { return None }
     for i in 0..64 {
-        if !is_hex(bytes.at(i)) {
-            return None
-        }
+        if !is_hex(bytes.at(i)) { return None }
     }
     for i in 66..bytes.len() {
-        if !is_name_byte(bytes.at(i)) {
-            return None
-        }
+        if !is_name_byte(bytes.at(i)) { return None }
     }
     Some(SumLine(digest: line.slice(0, 64), name: line.slice(66, line.len())))
 }
@@ -260,9 +251,7 @@ fn digits_at(bytes: Untrusted<Bytes>, at: Int, count: Int) -> Int {
 // Whether `text` is `YYYY-MM-DDTHH:MM:SSZ`.
 fn is_time(text: Untrusted<String>) -> Bool {
     let bytes = text.to_bytes()
-    if bytes.len() != 20 {
-        return false
-    }
+    if bytes.len() != 20 { return false }
     for i in 0..20 {
         let byte = bytes.at(i)
         if i == 4 || i == 7 {
@@ -279,14 +268,27 @@ fn is_time(text: Untrusted<String>) -> Bool {
     }
     let month = digits_at(bytes, 5, 2)
     let day = digits_at(bytes, 8, 2)
-    month >= 1 && month <= 12 && day >= 1 && day <= 31 && digits_at(bytes, 11, 2) <= 23 && digits_at(bytes, 14, 2) <= 59 && digits_at(bytes, 17, 2) <= 60
+    month >= 1 &&
+        month <= 12 &&
+        day >= 1 &&
+        day <= 31 &&
+        digits_at(bytes, 11, 2) <= 23 &&
+        digits_at(bytes, 14, 2) <= 59 &&
+        digits_at(bytes, 17, 2) <= 60
 }
 
 // Seconds since 1970 of an `is_time` text.
 fn epoch_of(text: Untrusted<String>) -> Int {
     let bytes = text.to_bytes()
-    let days = days_from_civil(digits_at(bytes, 0, 4), digits_at(bytes, 5, 2), digits_at(bytes, 8, 2))
-    days * 86400 + digits_at(bytes, 11, 2) * 3600 + digits_at(bytes, 14, 2) * 60 + digits_at(bytes, 17, 2)
+    let days = days_from_civil(
+        digits_at(bytes, 0, 4),
+        digits_at(bytes, 5, 2),
+        digits_at(bytes, 8, 2),
+    )
+    days * 86400 +
+        digits_at(bytes, 11, 2) * 3600 +
+        digits_at(bytes, 14, 2) * 60 +
+        digits_at(bytes, 17, 2)
 }
 
 // ---- The release index ----------------------------------------------------------
@@ -302,7 +304,8 @@ struct Index {
 
 fn skip_space(bytes: Untrusted<Bytes>, start: Int) -> Int {
     var at = start
-    while at < bytes.len() && (bytes.at(at) == 32 || bytes.at(at) == 10 || bytes.at(at) == 13 || bytes.at(at) == 9) {
+    while at < bytes.len() &&
+        (bytes.at(at) == 32 || bytes.at(at) == 10 || bytes.at(at) == 13 || bytes.at(at) == 9) {
         at = at + 1
     }
     at
@@ -311,11 +314,7 @@ fn skip_space(bytes: Untrusted<Bytes>, start: Int) -> Int {
 // The position after `mark` (skipping space before it), or `None`.
 fn mark_at(bytes: Untrusted<Bytes>, start: Int, mark: U8) -> Option<Int> {
     let at = skip_space(bytes, start)
-    if at < bytes.len() && bytes.at(at) == mark {
-        Some(at + 1)
-    } else {
-        None
-    }
+    if at < bytes.len() && bytes.at(at) == mark { Some(at + 1) } else { None }
 }
 
 struct Text { value: Untrusted<String>, next: Int }
@@ -327,14 +326,10 @@ fn string_at(bytes: Untrusted<Bytes>, start: Int) -> Option<Text> {
     var at = open
     while at < bytes.len() && bytes.at(at) != 34 {
         let byte = bytes.at(at)
-        if byte < 32 || byte > 126 || byte == 92 {
-            return None
-        }
+        if byte < 32 || byte > 126 || byte == 92 { return None }
         at = at + 1
     }
-    if at >= bytes.len() {
-        return None
-    }
+    if at >= bytes.len() { return None }
     let inner = bytes.slice(open, at).to_text()?
     Some(Text(value: inner, next: at + 1))
 }
@@ -350,9 +345,7 @@ fn number_at(bytes: Untrusted<Bytes>, start: Int) -> Option<Number> {
         at = at + 1
     }
     let width = at - from
-    if width < 1 || width > 15 || (width > 1 && bytes.at(from) == 48) {
-        return None
-    }
+    if width < 1 || width > 15 || (width > 1 && bytes.at(from) == 48) { return None }
     let value = bytes.slice(from, at).to_text()?.parse_int()?
     Some(Number(value: value, next: at))
 }
@@ -361,9 +354,7 @@ fn number_at(bytes: Untrusted<Bytes>, start: Int) -> Option<Number> {
 // is the same without the `v`.
 fn is_tag_and_version(tag: Untrusted<String>, version: Untrusted<String>) -> Bool {
     let bytes = tag.to_bytes()
-    if bytes.len() < 6 || bytes.at(0) != 118 {
-        return false
-    }
+    if bytes.len() < 6 || bytes.at(0) != 118 { return false }
     var dots = 0
     var digits = 0
     for i in 1..bytes.len() {
@@ -389,9 +380,7 @@ fn latest_at(bytes: Untrusted<Bytes>, start: Int) -> Option<Latest> {
     var tag: Option<Untrusted<String>> = None
     var version: Option<Untrusted<String>> = None
     for round in 0..2 {
-        if round == 1 {
-            at = mark_at(bytes, at, 44)?
-        }
+        if round == 1 { at = mark_at(bytes, at, 44)? }
         let key = string_at(bytes, at)?
         at = mark_at(bytes, key.next, 58)?
         let value = string_at(bytes, at)?
@@ -422,9 +411,7 @@ fn parse_index(bytes: Untrusted<Bytes>) -> Option<Index> {
     var expires: Option<Untrusted<String>> = None
     var latest: Option<Latest> = None
     for round in 0..5 {
-        if round > 0 {
-            at = mark_at(bytes, at, 44)?
-        }
+        if round > 0 { at = mark_at(bytes, at, 44)? }
         let key = string_at(bytes, at)?
         at = mark_at(bytes, key.next, 58)?
         if key.value == "schema" && !schema.is_some() {
@@ -452,19 +439,27 @@ fn parse_index(bytes: Untrusted<Bytes>) -> Option<Index> {
         }
     }
     at = mark_at(bytes, at, 125)?
-    if skip_space(bytes, at) != bytes.len() {
-        return None
-    }
+    if skip_space(bytes, at) != bytes.len() { return None }
     let found = latest?
     let from = issued?
     let until = expires?
-    if schema? != 1 || serial? < 1 || !is_time(from) || !is_time(until) || epoch_of(from) >= epoch_of(until) {
+    if schema? != 1 ||
+        serial? < 1 ||
+        !is_time(from) ||
+        !is_time(until) ||
+        epoch_of(from) >= epoch_of(until) {
         return None
     }
-    if !is_tag_and_version(found.tag, found.version) {
-        return None
-    }
-    Some(Index(serial: serial?, issued: from, expires: until, tag: found.tag, version: found.version))
+    if !is_tag_and_version(found.tag, found.version) { return None }
+    Some(
+        Index(
+            serial: serial?,
+            issued: from,
+            expires: until,
+            tag: found.tag,
+            version: found.version,
+        ),
+    )
 }
 
 // ---- The network ------------------------------------------------------------------
@@ -477,9 +472,18 @@ fn failed(what: Untrusted<String>, error: http.HttpError) -> Refusal {
     let why = error.to_string()
     match error {
         http.HttpError.Tls(inner) => match inner {
-            tls.TlsError.Io(_) => refuse("network_error", "cannot fetch {what}: {why}; check the network connection")
-            tls.TlsError.Truncated => refuse("network_error", "cannot fetch {what}: {why}; check the network connection")
-            tls.TlsError.Certificate(_) => refuse("tls_error", "cannot fetch {what}: {why}; the site's certificate was refused, which a wrong system clock can cause, as can an intercepted connection")
+            tls.TlsError.Io(_) => refuse(
+                "network_error",
+                "cannot fetch {what}: {why}; check the network connection",
+            )
+            tls.TlsError.Truncated => refuse(
+                "network_error",
+                "cannot fetch {what}: {why}; check the network connection",
+            )
+            tls.TlsError.Certificate(_) => refuse(
+                "tls_error",
+                "cannot fetch {what}: {why}; the site's certificate was refused, which a wrong system clock can cause, as can an intercepted connection",
+            )
             _ => refuse("tls_error", "cannot fetch {what}: {why}")
         }
         http.HttpError.Malformed(_) => refuse("network_error", "cannot fetch {what}: {why}")
@@ -491,14 +495,29 @@ fn failed(what: Untrusted<String>, error: http.HttpError) -> Refusal {
 // What the program needs to reach the site: its capabilities and the user
 // agent. A capability is not a field of a plain struct, so the program
 // passes them as parameters.
-fn get(net: NetConnect, args: Args, random: Random, clock: Clock, agent: Untrusted<String>, path: Untrusted<String>, max: Int, what: Untrusted<String>) -> Result<http.Response, Refusal> {
+fn get(
+    net: NetConnect,
+    args: Args,
+    random: Random,
+    clock: Clock,
+    agent: Untrusted<String>,
+    path: Untrusted<String>,
+    max: Int,
+    what: Untrusted<String>,
+) -> Result<http.Response, Refusal> {
     let trust = match trust_config(args) {
         Ok(trust) => trust
         Err(why) => { return Err(refuse("internal", why)) }
     }
     let config = tls.TlsConfig.default().with_trust(trust)
     let request = http.Request.get(path).with_header("User-Agent", agent).with_max_body(max)
-    match http.get(net.restrict_to(site_host(args), site_port(args)), request, config, random, clock) {
+    match http.get(
+        net.restrict_to(site_host(args), site_port(args)),
+        request,
+        config,
+        random,
+        clock,
+    ) {
         Ok(response) => Ok(response)
         Err(error) => Err(failed(what, error))
     }
@@ -507,12 +526,15 @@ fn get(net: NetConnect, args: Args, random: Random, clock: Clock, agent: Untrust
 // The status must be 200: a redirect is refused and never followed, so the
 // program never talks to a host it holds no capability for.
 fn body_of(response: http.Response, what: Untrusted<String>) -> Result<Untrusted<Bytes>, Refusal> {
-    if response.status == 200 {
-        return Ok(response.body)
-    }
+    if response.status == 200 { return Ok(response.body) }
     let status = response.status
     if status >= 300 && status < 400 {
-        return Err(refuse("network_error", "the site answered {what} with the redirect {status}, and redirects are refused"))
+        return Err(
+            refuse(
+                "network_error",
+                "the site answered {what} with the redirect {status}, and redirects are refused",
+            ),
+        )
     }
     Err(refuse("network_error", "the site answered {what} with the status {status}"))
 }
@@ -530,7 +552,14 @@ fn pinned_key(args: Args) -> Result<sshsig.PublicKey, Refusal> {
 }
 
 // Verifies `signature` over `message` in `namespace` by the pinned key.
-fn check_signature(args: Args, message: Untrusted<Bytes>, signature: Untrusted<Bytes>, namespace: String, code: String, what: String) -> Result<(), Refusal> {
+fn check_signature(
+    args: Args,
+    message: Untrusted<Bytes>,
+    signature: Untrusted<Bytes>,
+    namespace: String,
+    code: String,
+    what: String,
+) -> Result<(), Refusal> {
     let key = pinned_key(args)?
     let text = match signature.to_text() {
         Some(text) => text
@@ -540,7 +569,12 @@ fn check_signature(args: Args, message: Untrusted<Bytes>, signature: Untrusted<B
         Ok(_) => Ok(())
         Err(error) => {
             let why = error.to_string()
-            Err(refuse(code, "{what} is not signed by the Oska release key in the namespace {namespace}: {why}"))
+            Err(
+                refuse(
+                    code,
+                    "{what} is not signed by the Oska release key in the namespace {namespace}: {why}",
+                ),
+            )
         }
     }
 }
@@ -570,23 +604,62 @@ fn skipped() -> Identity {
 // The index: fetched, signed by the release key in the namespace
 // `oska-index` before it is parsed, parsed, not expired, and not older
 // than the serial remembered. Also a warning when under 30 days remain.
-fn verified_index(net: NetConnect, args: Args, random: Random, clock: Clock, agent: Untrusted<String>, now: Int, remembered: Int, warnings: List<String>) -> Result<Index, Refusal> {
-    let index_response = get(net, args, random, clock, agent, "/release-index.json", MAX_INDEX, "the release index")?
+fn verified_index(
+    net: NetConnect,
+    args: Args,
+    random: Random,
+    clock: Clock,
+    agent: Untrusted<String>,
+    now: Int,
+    remembered: Int,
+    warnings: List<String>,
+) -> Result<Index, Refusal> {
+    let index_response = get(
+        net,
+        args,
+        random,
+        clock,
+        agent,
+        "/release-index.json",
+        MAX_INDEX,
+        "the release index",
+    )?
     let index_bytes = body_of(index_response, "the release index")?
-    let sig_response = get(net, args, random, clock, agent, "/release-index.json.sig", MAX_SIGNATURE, "the release index signature")?
+    let sig_response = get(
+        net,
+        args,
+        random,
+        clock,
+        agent,
+        "/release-index.json.sig",
+        MAX_SIGNATURE,
+        "the release index signature",
+    )?
     let sig_bytes = body_of(sig_response, "the release index signature")?
     check_signature(args, index_bytes, sig_bytes, "oska-index", "bad_index", "the release index")?
     match parse_index(index_bytes) {
-        None => Err(refuse("bad_index", "the release index is signed but is not a schema-1 release index"))
+        None => Err(
+            refuse("bad_index", "the release index is signed but is not a schema-1 release index"),
+        )
         Some(index) => {
             let expires = epoch_of(index.expires)
             if now >= expires {
                 let when = safe(index.expires)
-                return Err(refuse("stale_index", "the release index expired at {when}; if that is not long ago, check the system clock, else the site has stopped publishing a fresh one"))
+                return Err(
+                    refuse(
+                        "stale_index",
+                        "the release index expired at {when}; if that is not long ago, check the system clock, else the site has stopped publishing a fresh one",
+                    ),
+                )
             }
             if index.serial < remembered {
                 let serial = index.serial
-                return Err(refuse("rollback_refused", "the release index has serial {serial}, below {remembered}, which this install has already accepted; an older index is refused"))
+                return Err(
+                    refuse(
+                        "rollback_refused",
+                        "the release index has serial {serial}, below {remembered}, which this install has already accepted; an older index is refused",
+                    ),
+                )
             }
             Ok(index)
         }
@@ -598,14 +671,37 @@ fn verified_index(net: NetConnect, args: Args, random: Random, clock: Clock, age
 // parsed. `None` when the site has no such release (its SHA256SUMS is a 404).
 // The signed first line must name `tag`, so a genuine older release served
 // under a newer tag is refused.
-fn signed_sums(net: NetConnect, args: Args, random: Random, clock: Clock, agent: Untrusted<String>, tag: Untrusted<String>) -> Result<Option<List<SumLine>>, Refusal> {
+fn signed_sums(
+    net: NetConnect,
+    args: Args,
+    random: Random,
+    clock: Clock,
+    agent: Untrusted<String>,
+    tag: Untrusted<String>,
+) -> Result<Option<List<SumLine>>, Refusal> {
     let base = "/releases/{tag}"
-    let sums_response = get(net, args, random, clock, agent, "{base}/SHA256SUMS", MAX_SUMS, "SHA256SUMS")?
-    if sums_response.status == 404 {
-        return Ok(None)
-    }
+    let sums_response = get(
+        net,
+        args,
+        random,
+        clock,
+        agent,
+        "{base}/SHA256SUMS",
+        MAX_SUMS,
+        "SHA256SUMS",
+    )?
+    if sums_response.status == 404 { return Ok(None) }
     let sums = body_of(sums_response, "SHA256SUMS")?
-    let sig_response = get(net, args, random, clock, agent, "{base}/SHA256SUMS.sig", MAX_SIGNATURE, "the SHA256SUMS signature")?
+    let sig_response = get(
+        net,
+        args,
+        random,
+        clock,
+        agent,
+        "{base}/SHA256SUMS.sig",
+        MAX_SIGNATURE,
+        "the SHA256SUMS signature",
+    )?
     let sig = body_of(sig_response, "the SHA256SUMS signature")?
     check_signature(args, sums, sig, "oska-release", "bad_checksums", "SHA256SUMS")?
     let text = match sums.to_text() {
@@ -622,7 +718,14 @@ fn signed_sums(net: NetConnect, args: Args, random: Random, clock: Clock, agent:
     for i in 1..lines.len() {
         match parse_entry(lines.at(i)) {
             Some(entry) => entries.push(entry)
-            None => { return Err(refuse("bad_checksums", "SHA256SUMS has a line that is not a SHA-256 digest and a file name")) }
+            None => {
+                return Err(
+                    refuse(
+                        "bad_checksums",
+                        "SHA256SUMS has a line that is not a SHA-256 digest and a file name",
+                    ),
+                )
+            }
         }
     }
     Ok(Some(entries))
@@ -633,7 +736,10 @@ struct Chosen { name: Untrusted<String>, digest: Untrusted<String> }
 
 // The first of this build's names (`assets`, split by commas) that the
 // release lists, exactly once; `None` when it lists none.
-fn choose_asset(entries: List<SumLine>, assets: Untrusted<String>) -> Result<Option<Chosen>, Refusal> {
+fn choose_asset(
+    entries: List<SumLine>,
+    assets: Untrusted<String>,
+) -> Result<Option<Chosen>, Refusal> {
     var found: Option<Chosen> = None
     for candidate in assets.split(",") {
         if !found.is_some() {
@@ -649,9 +755,7 @@ fn choose_asset(entries: List<SumLine>, assets: Untrusted<String>) -> Result<Opt
                 let shown = safe(candidate)
                 return Err(refuse("bad_checksums", "SHA256SUMS lists {shown} more than once"))
             }
-            if count == 1 {
-                found = Some(Chosen(name: candidate, digest: digest))
-            }
+            if count == 1 { found = Some(Chosen(name: candidate, digest: digest)) }
         }
     }
     Ok(found)
@@ -660,16 +764,39 @@ fn choose_asset(entries: List<SumLine>, assets: Untrusted<String>) -> Result<Opt
 // The identity of the running binary, from the signed SHA256SUMS of the
 // release it says it is. No published release by that version is
 // `unknown_release`, which is no error.
-fn identify(net: NetConnect, args: Args, random: Random, clock: Clock, read: FsRead, agent: Untrusted<String>, version: Untrusted<String>, file: Untrusted<String>, assets: Untrusted<String>) -> Result<Identity, Refusal> {
+fn identify(
+    net: NetConnect,
+    args: Args,
+    random: Random,
+    clock: Clock,
+    read: FsRead,
+    agent: Untrusted<String>,
+    version: Untrusted<String>,
+    file: Untrusted<String>,
+    assets: Untrusted<String>,
+) -> Result<Identity, Refusal> {
     let tag = "v{version}"
     let entries = match signed_sums(net, args, random, clock, agent, tag)? {
         Some(entries) => entries
-        None => { return Ok(Identity(state: "unknown_release", sha256: None, expected: None, source: None)) }
+        None => {
+            return Ok(
+                Identity(state: "unknown_release", sha256: None, expected: None, source: None),
+            )
+        }
     }
     let source = "the signed SHA256SUMS of {tag}"
     let want = match choose_asset(entries, assets)? {
         Some(chosen) => chosen.digest
-        None => { return Ok(Identity(state: "unknown_release", sha256: None, expected: None, source: Some(source))) }
+        None => {
+            return Ok(
+                Identity(
+                    state: "unknown_release",
+                    sha256: None,
+                    expected: None,
+                    source: Some(source),
+                ),
+            )
+        }
     }
     let bytes = match read.restrict_to(".").restrict_to_file(Path.from(file)).read_bytes() {
         Ok(bytes) => bytes
@@ -694,15 +821,26 @@ fn warnings_json(warnings: List<String>) -> Untrusted<String> {
     "{out}]"
 }
 
-fn check(net: NetConnect, args: Args, random: Random, clock: Clock, read: FsRead) -> Result<Untrusted<String>, Refusal> {
+fn check(
+    net: NetConnect,
+    args: Args,
+    random: Random,
+    clock: Clock,
+    read: FsRead,
+) -> Result<Untrusted<String>, Refusal> {
     let version = args.get(2).unwrap_or("")
     let now = args.get(3).unwrap_or("").parse_int().unwrap_or(-1)
     let remembered = args.get(4).unwrap_or("").parse_int().unwrap_or(-1)
     let identifying = args.get(5).unwrap_or("")
     let file = args.get(6).unwrap_or("")
     let assets = args.get(7).unwrap_or("")
-    if !is_version(version) || now < 0 || remembered < 0 || (identifying != "0" && identifying != "1") {
-        return Err(refuse("internal", "the update checker was started with arguments it does not accept"))
+    if !is_version(version) ||
+        now < 0 ||
+        remembered < 0 ||
+        (identifying != "0" && identifying != "1") {
+        return Err(
+            refuse("internal", "the update checker was started with arguments it does not accept"),
+        )
     }
     let agent = "oskac {version}"
     var warnings: List<String> = List.new()
@@ -710,7 +848,9 @@ fn check(net: NetConnect, args: Args, random: Random, clock: Clock, read: FsRead
     let left = epoch_of(index.expires) - now
     if left < WARN_SECONDS {
         let days = left / 86400
-        warnings.push("the release index expires in {days} days; the monthly re-signing may be failing")
+        warnings.push(
+            "the release index expires in {days} days; the monthly re-signing may be failing",
+        )
     }
     let identity = if identifying == "1" {
         identify(net, args, random, clock, read, agent, version, file, assets)?
@@ -724,7 +864,9 @@ fn check(net: NetConnect, args: Args, random: Random, clock: Clock, read: FsRead
     let expires = quoted(index.expires)
     let notes = warnings_json(warnings)
     let who = identity_json(identity)
-    Ok("\{\"ok\":true,\"latest\":{latest},\"tag\":{tag},\"index_serial\":{serial},\"index_issued\":{issued},\"index_expires\":{expires},\"warnings\":{notes},\"identity\":{who}\}")
+    Ok(
+        "\{\"ok\":true,\"latest\":{latest},\"tag\":{tag},\"index_serial\":{serial},\"index_issued\":{issued},\"index_expires\":{expires},\"warnings\":{notes},\"identity\":{who}\}",
+    )
 }
 
 // ---- The update -----------------------------------------------------------------------
@@ -776,18 +918,24 @@ fn newer(installed: Untrusted<String>, target: Untrusted<String>) -> Int {
 // characters SHA256SUMS allows, not starting with a dot-dot.
 fn is_staging_name(name: Untrusted<String>) -> Bool {
     let bytes = name.to_bytes()
-    if bytes.len() == 0 || bytes.len() > 128 {
-        return false
-    }
+    if bytes.len() == 0 || bytes.len() > 128 { return false }
     for i in 0..bytes.len() {
-        if !is_name_byte(bytes.at(i)) {
-            return false
-        }
+        if !is_name_byte(bytes.at(i)) { return false }
     }
     !name.contains("..")
 }
 
-fn update_json(action: String, from: Untrusted<String>, to: Untrusted<String>, index: Index, warnings: List<String>, digest: Option<Untrusted<String>>, asset: Option<Untrusted<String>>, source: Option<String>, previous: Identity) -> Untrusted<String> {
+fn update_json(
+    action: String,
+    from: Untrusted<String>,
+    to: Untrusted<String>,
+    index: Index,
+    warnings: List<String>,
+    digest: Option<Untrusted<String>>,
+    asset: Option<Untrusted<String>>,
+    source: Option<String>,
+    previous: Identity,
+) -> Untrusted<String> {
     let from_text = quoted(from)
     let to_text = quoted(to)
     let tag = quoted("v{to}")
@@ -811,13 +959,9 @@ struct Fetched { bytes: Untrusted<Bytes>, digest: Untrusted<String>, name: Untru
 // Whether `text` is a SHA-256 digest: 64 lower-case hex digits.
 fn is_digest(text: Untrusted<String>) -> Bool {
     let bytes = text.to_bytes()
-    if bytes.len() != 64 {
-        return false
-    }
+    if bytes.len() != 64 { return false }
     for i in 0..64 {
-        if !is_hex(bytes.at(i)) {
-            return false
-        }
+        if !is_hex(bytes.at(i)) { return false }
     }
     true
 }
@@ -825,14 +969,22 @@ fn is_digest(text: Untrusted<String>) -> Bool {
 // The kept copy, `name:sha256`, whose bytes are taken only if they hash to
 // the digest recorded for them. `None` says why not, in words of this
 // program's own.
-fn kept_copy(read: FsRead, name: Untrusted<String>, want: Untrusted<String>) -> Result<Fetched, String> {
+fn kept_copy(
+    read: FsRead,
+    name: Untrusted<String>,
+    want: Untrusted<String>,
+) -> Result<Fetched, String> {
     let bytes = match read.restrict_to(".").restrict_to_file(Path.from(name)).read_bytes() {
         Ok(bytes) => bytes
-        Err(_) => { return Err("the kept copy cannot be read, so the release is downloaded instead") }
+        Err(_) => {
+            return Err("the kept copy cannot be read, so the release is downloaded instead")
+        }
     }
     let actual = sha2.sha256(bytes).to_hex()
     if actual != want {
-        return Err("the kept copy does not match the SHA-256 recorded for it, so it is ignored and the release is downloaded instead")
+        return Err(
+            "the kept copy does not match the SHA-256 recorded for it, so it is ignored and the release is downloaded instead",
+        )
     }
     Ok(Fetched(bytes: bytes, digest: actual, name: name))
 }
@@ -840,21 +992,58 @@ fn kept_copy(read: FsRead, name: Untrusted<String>, want: Untrusted<String>) -> 
 // The release's binary, downloaded: its signed SHA256SUMS, the file for
 // this platform, and the download, hashed and compared with its signed
 // digest, all in memory.
-fn downloaded(net: NetConnect, args: Args, random: Random, clock: Clock, agent: Untrusted<String>, tag: Untrusted<String>, target: Untrusted<String>, assets: Untrusted<String>) -> Result<Fetched, Refusal> {
+fn downloaded(
+    net: NetConnect,
+    args: Args,
+    random: Random,
+    clock: Clock,
+    agent: Untrusted<String>,
+    tag: Untrusted<String>,
+    target: Untrusted<String>,
+    assets: Untrusted<String>,
+) -> Result<Fetched, Refusal> {
     let entries = match signed_sums(net, args, random, clock, agent, tag)? {
         Some(entries) => entries
-        None => { return Err(refuse("network_error", "no release {target} is published: the site has no SHA256SUMS for {tag}")) }
+        None => {
+            return Err(
+                refuse(
+                    "network_error",
+                    "no release {target} is published: the site has no SHA256SUMS for {tag}",
+                ),
+            )
+        }
     }
     let chosen = match choose_asset(entries, assets)? {
         Some(chosen) => chosen
-        None => { return Err(refuse("bad_checksums", "SHA256SUMS for {tag} lists no file for this platform; nothing was changed")) }
+        None => {
+            return Err(
+                refuse(
+                    "bad_checksums",
+                    "SHA256SUMS for {tag} lists no file for this platform; nothing was changed",
+                ),
+            )
+        }
     }
     let name = chosen.name
-    let download = get(net, args, random, clock, agent, "/releases/{tag}/{name}", MAX_BINARY, "the {tag} binary")?
+    let download = get(
+        net,
+        args,
+        random,
+        clock,
+        agent,
+        "/releases/{tag}/{name}",
+        MAX_BINARY,
+        "the {tag} binary",
+    )?
     let binary = body_of(download, "the {tag} binary")?
     let actual = sha2.sha256(binary).to_hex()
     if actual != chosen.digest {
-        return Err(refuse("checksum_mismatch", "the downloaded {name} does not match its SHA-256 in the signed SHA256SUMS of {tag}; nothing was changed"))
+        return Err(
+            refuse(
+                "checksum_mismatch",
+                "the downloaded {name} does not match its SHA-256 in the signed SHA256SUMS of {tag}; nothing was changed",
+            ),
+        )
     }
     Ok(Fetched(bytes: binary, digest: actual, name: name))
 }
@@ -868,7 +1057,14 @@ fn downloaded(net: NetConnect, args: Args, random: Random, clock: Clock, agent: 
 // version and replaces itself. When asked to identify, the running binary is
 // compared with the signed SHA256SUMS of its own release first, so that
 // `oskac` keeps a copy only of a binary that is the published one.
-fn update(net: NetConnect, args: Args, random: Random, clock: Clock, read: FsRead, write: FsWrite) -> Result<Untrusted<String>, Refusal> {
+fn update(
+    net: NetConnect,
+    args: Args,
+    random: Random,
+    clock: Clock,
+    read: FsRead,
+    write: FsWrite,
+) -> Result<Untrusted<String>, Refusal> {
     let version = args.get(2).unwrap_or("")
     let now = args.get(3).unwrap_or("").parse_int().unwrap_or(-1)
     let remembered = args.get(4).unwrap_or("").parse_int().unwrap_or(-1)
@@ -880,26 +1076,50 @@ fn update(net: NetConnect, args: Args, random: Random, clock: Clock, read: FsRea
     let staging = args.get(10).unwrap_or("")
     let kept = args.get(11).unwrap_or("")
     let named = requested != "-"
-    if !is_version(version) || now < 0 || remembered < 0 || (allow != "0" && allow != "1") || (identifying != "0" && identifying != "1") || !is_staging_name(staging) {
-        return Err(refuse("internal", "the update checker was started with arguments it does not accept"))
+    if !is_version(version) ||
+        now < 0 ||
+        remembered < 0 ||
+        (allow != "0" && allow != "1") ||
+        (identifying != "0" && identifying != "1") ||
+        !is_staging_name(staging) {
+        return Err(
+            refuse("internal", "the update checker was started with arguments it does not accept"),
+        )
     }
     if named && !is_tag_and_version("v{requested}", requested) {
-        return Err(refuse("internal", "the update checker was started with a release that is not X.Y.Z"))
+        return Err(
+            refuse("internal", "the update checker was started with a release that is not X.Y.Z"),
+        )
     }
     if allow == "1" && !named {
-        return Err(refuse("internal", "the update checker was started with a downgrade permission and no release"))
+        return Err(
+            refuse(
+                "internal",
+                "the update checker was started with a downgrade permission and no release",
+            ),
+        )
     }
     var kept_name = ""
     var kept_digest = ""
     if kept != "-" {
         let parts = kept.split(":")
         if parts.len() != 2 || !named {
-            return Err(refuse("internal", "the update checker was started with a kept copy it does not accept"))
+            return Err(
+                refuse(
+                    "internal",
+                    "the update checker was started with a kept copy it does not accept",
+                ),
+            )
         }
         kept_name = parts.at(0)
         kept_digest = parts.at(1)
         if !is_staging_name(kept_name) || !is_digest(kept_digest) || kept_name == staging {
-            return Err(refuse("internal", "the update checker was started with a kept copy it does not accept"))
+            return Err(
+                refuse(
+                    "internal",
+                    "the update checker was started with a kept copy it does not accept",
+                ),
+            )
         }
     }
     let agent = "oskac {version}"
@@ -908,19 +1128,33 @@ fn update(net: NetConnect, args: Args, random: Random, clock: Clock, read: FsRea
     let left = epoch_of(index.expires) - now
     if left < WARN_SECONDS {
         let days = left / 86400
-        warnings.push("the release index expires in {days} days; the monthly re-signing may be failing")
+        warnings.push(
+            "the release index expires in {days} days; the monthly re-signing may be failing",
+        )
     }
     let target = if named { requested } else { index.version }
     let tag = "v{target}"
     let order = newer(version, target)
     if order == 0 {
-        return Ok(update_json("current", version, target, index, warnings, None, None, None, skipped()))
+        return Ok(
+            update_json("current", version, target, index, warnings, None, None, None, skipped()),
+        )
     }
     if order < 0 && !(named && allow == "1") {
         if named {
-            return Err(refuse("downgrade_refused", "oskac {version} is installed, which is newer than {target}; nothing was changed (to downgrade, add --allow-downgrade)"))
+            return Err(
+                refuse(
+                    "downgrade_refused",
+                    "oskac {version} is installed, which is newer than {target}; nothing was changed (to downgrade, add --allow-downgrade)",
+                ),
+            )
         }
-        return Err(refuse("downgrade_refused", "oskac {version} is installed, which is newer than the latest release, {target}; nothing was changed (to go back, pass --version {target} --allow-downgrade)"))
+        return Err(
+            refuse(
+                "downgrade_refused",
+                "oskac {version} is installed, which is newer than the latest release, {target}; nothing was changed (to go back, pass --version {target} --allow-downgrade)",
+            ),
+        )
     }
     let previous = if identifying == "1" {
         identify(net, args, random, clock, read, agent, version, file, assets)?
@@ -950,10 +1184,30 @@ fn update(net: NetConnect, args: Args, random: Random, clock: Clock, read: FsRea
         }
     }
     let action = if order < 0 { "downgraded" } else { "updated" }
-    Ok(update_json(action, version, target, index, warnings, Some(got.digest), Some(got.name), Some(source), previous))
+    Ok(
+        update_json(
+            action,
+            version,
+            target,
+            index,
+            warnings,
+            Some(got.digest),
+            Some(got.name),
+            Some(source),
+            previous,
+        ),
+    )
 }
 
-fn main(args: Args, out: Stdout, net: NetConnect, read: FsRead, write: FsWrite, random: Random, clock: Clock) -> Result<(), IoError> {
+fn main(
+    args: Args,
+    out: Stdout,
+    net: NetConnect,
+    read: FsRead,
+    write: FsWrite,
+    random: Random,
+    clock: Clock,
+) -> Result<(), IoError> {
     let command = args.get(1).unwrap_or("")
     let result = if command == "check" {
         check(net, args, random, clock, read)

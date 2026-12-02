@@ -26,6 +26,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Certificates and the root store](x509.md): `std.x509`, which parses certificates, validates a server's chain against Mozilla's pinned roots and checks the host name.
 - [Typed records on disk: std.store](store.md): `std.store`, an embedded store of sealed, typed records with labels, typed queries, scan budgets and snapshots, and what it does not do.
 - [Networking with host capabilities](networking.md): `HostConnect`, `Connection`, loopback listening, and how a test sees the network.
+- [Certificates from an ACME CA](acme.md): `std.acme`, which issues and renews a certificate with HTTP-01 or DNS-01, keeps keys and certificates in one directory, supports External Account Binding, and what waits on the web services spec.
 - [TLS 1.3](tls.md): `std.tls`, a TLS client written in Oska, and what it checks.
 - [HTTPS GET](http.md): `std.http`, which fetches a file over TLS and returns an untrusted body.
 - [Secrets and constant-time code](secrets.md): secret integers, `Secret<Bytes>`, `ct_eq` and `ct_select`, and what the checker refuses.
@@ -38,6 +39,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Profiling: where a program's steps go](profiling.md): `oskac profile`, steps and values per function, `--main`, the JSON report, and `--compare`.
 - [Troubleshooting](troubleshooting.md): by symptom and by diagnostic code.
 - [CLI reference](cli-reference.md)
+- [Style guide](style.md): the one canonical style `oskac fmt` writes, the 100-column width, and the comment rules.
 - [Building for WebAssembly](wasm32.md): `oskac build --target wasm32`, what runs, the refused set, `E0437` and `E0438`, `--allow-variable-time`, and what is a later spec.
 - [Releasing an application](releasing.md): `oskac release`, how your users verify a release, and Authenticode and Apple notarization as your own steps.
 - [Signing and notarizing for macOS](macos-signing.md): what `oskac`'s ad-hoc signature does, and how to sign with a Developer ID and notarize.

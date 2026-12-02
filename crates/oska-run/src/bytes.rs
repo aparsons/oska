@@ -78,6 +78,10 @@ fn grown(len: usize, extra: usize, span: Span) -> Result<(), Panic> {
 fn receiver(bytes: &mut Value) -> &mut std::rc::Rc<Vec<u8>> {
     match bytes {
         Value::Bytes(data) => data,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee bytes here"
+        )]
         other => unreachable!("the checker guarantees bytes, found {other:?}"),
     }
 }
