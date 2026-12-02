@@ -121,6 +121,23 @@ fn a_ceiling_written_in_the_type_accepts_up_to_it() {
 }
 
 #[test]
+fn a_datagram_is_a_send_checked_against_the_ceiling() {
+    let datagram = |ceiling: &str, level: &str| {
+        with_host(
+            ceiling,
+            &format!(
+                "    let message: Classified<Bytes, {level}> = \"q\".to_bytes()\n    \
+                 let _ = host.exchange_datagram(message)"
+            ),
+        )
+    };
+    let outcome = run_fake(&datagram("HostConnect<Internal>", "Internal"), &[]);
+    assert_eq!(outcome.exit_code, 0, "{outcome:#?}");
+    assert_refused(&datagram("HostConnect", "Internal"), "E0328");
+    assert_refused(&datagram("HostConnect<Internal>", "Confidential"), "E0328");
+}
+
+#[test]
 fn attenuation_lowers_a_ceiling() {
     let lowered = |send: &str| {
         with_host(

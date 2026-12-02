@@ -12,9 +12,14 @@ use super::{Body, Callable};
 use crate::codes;
 use crate::ty::{Class, Ty};
 
-/// The methods of a `Connection` that send what the program gives them.
+/// The methods that send what the program gives them: the sends of a
+/// `Connection`, and the datagram a `HostConnect` exchanges.
 fn is_send(type_name: &str, method: &str) -> bool {
-    type_name == "Connection" && matches!(method, "send" | "send_bytes")
+    match type_name {
+        "Connection" => matches!(method, "send" | "send_bytes"),
+        "HostConnect" => method == "exchange_datagram",
+        _ => false,
+    }
 }
 
 impl Body<'_, '_, '_> {

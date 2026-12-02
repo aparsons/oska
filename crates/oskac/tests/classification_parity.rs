@@ -237,6 +237,14 @@ fn a_program_the_checker_refuses_is_refused_by_the_build_too() {
     };
     refused_by_both("send", &connect("            c.send(email)"), "E0328");
     refused_by_both(
+        "datagram",
+        "fn main(io: Stdout, net: Net) -> Result<(), IoError> {\n    \
+         let message: Classified<Bytes, Internal> = \"q\".to_bytes()\n    \
+         let _ = net.restrict_to(\"127.0.0.1\", 53).exchange_datagram(message)\n    \
+         io.println(\"no\")\n}\n",
+        "E0328",
+    );
+    refused_by_both(
         "raise_ceiling",
         "fn main(io: Stdout, net: Net) -> Result<(), IoError> {\n    \
          let up = net.restrict_to(\"host.example\", 443).restrict_classification(Restricted)\n    \

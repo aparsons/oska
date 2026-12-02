@@ -359,7 +359,8 @@ impl HostConnect {
     // a name is not resolved here. A datagram from anywhere else is
     // ignored, and so is one whose first two bytes (a DNS transaction id)
     // are not the message's own. What comes back is from outside the program, so it is
-    // untrusted.
+    // untrusted. The message is a send: bytes above this capability's ceiling
+    // are refused (`E0328`).
     pub fn exchange_datagram(self, message: Bytes) -> Result<Untrusted<Bytes>, IoError>
 }
 

@@ -2,7 +2,7 @@
 
 Some data must not reach a log, the network or a model prompt: a customer's email, a record from a medical system, a key that is not a `Secret`. Oska lets a program mark text and bytes with a **classification**, and gives each place that data can leave a **ceiling**. The checker refuses a value above a ceiling, so the mistake is a compile error with a stable code and not a review comment ([ADR 0029](../adr/0029-classification-is-a-flag-on-text-and-bytes-with-sink-ceilings.md)). This page covers marking, flow, ceilings, `Declassify` and what the feature does not stop. Every program on this page is checked by `oskac` when the documentation is tested, and the output shown is what `oskac run` prints.
 
-Read [the limits](#what-classification-does-not-do) before you rely on a label. A classification is a way to find mistakes. It is not a proof that data cannot leak.
+Read [the limits](#what-classification-does-not-do) before you rely on a classification. A classification is a way to find mistakes. It is not a proof that data cannot leak.
 
 ## The four classifications
 
@@ -13,7 +13,7 @@ There are four, in this order, lowest first:
 | `Public` | Data anyone may see. Plain `String` and `Bytes` are `Public`. |
 | `Internal` | Data for your own organization. |
 | `Confidential` | Data for named people, such as a customer's email. |
-| `Restricted` | The most sensitive data you handle. |
+| `Restricted` | The data you handle that needs the most care. |
 
 The names and the order are fixed by the language. Oska does not map them to any standard's scheme.
 
@@ -43,7 +43,7 @@ fn show(email: Classified<String, Confidential>) {
 }
 ```
 
-The error is `E0321`. It names the value and both classifications. Every text or byte operation in the prelude gives its result the highest classification of its inputs, so slicing, trimming, joining and interpolation cannot launder a label. A list, map, struct or option keeps the flag of what it holds, and so does a generic's result.
+The error is `E0321`. It names the value and both classifications. Every text or byte operation in the prelude gives its result the highest classification of its inputs, so slicing, trimming, joining and interpolation cannot launder a classification. A list, map, struct or option keeps the flag of what it holds, and so does a generic's result.
 
 Inspecting classified text gives an `Int` or a `Bool`, and those are unclassified: `len`, `contains` and `parse_int` results can be used freely. That is what lets the program in the next section print how long an email is, and it is also the first known hole, described [below](#what-classification-does-not-do).
 
@@ -52,7 +52,7 @@ Inspecting classified text gives an `Int` or a `Bool`, and those are unclassifie
 A **sink** is a capability through which data leaves the program. Each has a **ceiling**, the highest classification it accepts, and the default ceiling is `Public`:
 
 - `Stdout.println`, `Stderr.println` and `dbg` refuse text and bytes above `Public` (`E0323`).
-- `Connection.send` and `send_bytes` refuse a value above the ceiling of the `HostConnect` that opened the connection (`E0328`).
+- `Connection.send` and `send_bytes` refuse a value above the ceiling of the `HostConnect` that opened the connection, and so does `HostConnect.exchange_datagram` for its message (`E0328`).
 - The `std.llm` `Model` refuses a prompt, its instructions or its data, above its ceiling (`E0323`). `std.llm` checks but has no runtime yet (`E0371`).
 
 File sinks (`DirWrite`, `FileWrite`) have no ceiling yet. The error names the value, its classification, the sink and the ceiling:
@@ -136,7 +136,7 @@ An agent clearing errors can pass `Declassify` to every function. The report and
 
 ## What classification does not do
 
-Say this to anyone who reads a label as a guarantee.
+Say this to anyone who reads a classification as a guarantee.
 
 - **Implicit flows are not tracked.** The `Bool` from inspecting classified text is unclassified, so this program is accepted and leaks one bit of the email:
 
@@ -160,8 +160,8 @@ the email contains ada
 
 Also out of scope for the first release:
 
-- Labels on `Int`, `Float`, structs or lists as such. Only text and bytes carry one.
-- Labelling the results of inspecting classified text, such as `len`.
+- A classification on `Int`, `Float`, structs or lists as such. Only text and bytes carry one.
+- Classifying the results of inspecting classified text, such as `len`.
 - A per-package order of classifications, owners and readers, and principals.
 - Ceilings on file sinks (`DirWrite`, `FileWrite`), and carrying the flag through `std.json` and `std.sql`, which are follow-ups.
 - A full noninterference proof in the Lean model. The model covers the flow rule and the ceiling check.
@@ -176,7 +176,7 @@ Also out of scope for the first release:
 | `E0323` | Text or bytes above `Public` passed to `Stdout.println`, `Stderr.println`, `dbg` or a `std.llm` prompt. |
 | `E0325` | `declass.lower` with a level that is not written out. |
 | `E0326` | `declass.lower` on a value that holds no text or bytes. |
-| `E0328` | Text or bytes above a connection's ceiling passed to `send` or `send_bytes`. |
+| `E0328` | Text or bytes above a connection's ceiling passed to `send`, `send_bytes` or `exchange_datagram`. |
 | `E0329` | `restrict_classification` with a level above the ceiling, or not written out. |
 | `E0330` | `restrict_classification` on a `std.llm` `Model` with a level above `Public`. |
 
