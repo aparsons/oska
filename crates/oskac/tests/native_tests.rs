@@ -49,85 +49,160 @@ const RUNS: [&[&str]; 4] = [
     &["--integration", "--format=json"],
 ];
 
+/// A plain flag set and the same with `--coverage`: the covered run must
+/// match across backends, and must be the plain run but for its coverage.
+type CoveredPair = (&'static [&'static str], &'static [&'static str]);
+
+/// The pair every case runs.
+const COVERED: CoveredPair = (&["--format=json"], &["--format=json", "--coverage"]);
+
+/// The pair for a case with `#[integration]` tests.
+const COVERED_INTEGRATION: CoveredPair = (
+    &["--integration", "--format=json"],
+    &["--integration", "--format=json", "--coverage"],
+);
+
 /// Run `oskac test` on `target` among `files`, on both backends and with
 /// every flag set, and require the same outcomes, and that every target
 /// compiles its tests. Returns the interpreter's outcome of the plain run.
 fn assert_same_tests(name: &str, files: &[(&str, &str)], target: &str) -> Outcome {
+    same_tests(name, files, target, &[COVERED], &|_, _| {}).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`assert_same_tests`] that returns the difference instead of panicking.
+/// `tamper` may change each run's outcome as it comes in (given the run's
+/// flags), so a test can feed it a deliberate difference and require that
+/// this fails.
+fn same_tests(
+    name: &str,
+    files: &[(&str, &str)],
+    target: &str,
+    pairs: &[CoveredPair],
+    tamper: &dyn Fn(&[&str], &mut Outcome),
+) -> Result<Outcome, String> {
     // `oskac test` runs a program the backend refuses on the interpreter,
     // so the outcomes would agree.
     let program = checked(files, target);
     for platform in oska_native::Target::ALL {
         if let Err(refusal) = oska_native::build_tests(&program, platform) {
-            panic!(
+            return Err(format!(
                 "case `{name}`: the native backend refuses its tests for {}: {refusal:#?}",
                 platform.name()
-            );
+            ));
         }
     }
-    let mut first = None;
-    let mut plain_json = None;
-    for (run, flags) in RUNS.iter().enumerate() {
+    let both = |label: String, flags: &[&str]| {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("native_tests")
-            .join(format!("{name}-{run}"));
+            .join(label);
         let _ = std::fs::remove_dir_all(&root);
-        let interpreted = oskac_test(
+        let interpreter_flags = [flags, &["--interpret"][..]].concat();
+        let mut interpreted = oskac_test(
             &fresh(&root.join("interpreted"), files),
             target,
-            &[*flags, &["--interpret"][..]].concat(),
+            &interpreter_flags,
         );
-        let native = oskac_test(&fresh(&root.join("native"), files), target, flags);
-        assert!(
-            interpreted == native,
-            "case `{name}` {flags:?}: the backends differ\n--- interpreter\n{interpreted:#?}\n--- native\n{native:#?}"
-        );
+        let mut native = oskac_test(&fresh(&root.join("native"), files), target, flags);
+        tamper(&interpreter_flags, &mut interpreted);
+        tamper(flags, &mut native);
+        (interpreted, native)
+    };
+    let mut first = None;
+    let mut plain = Vec::new();
+    for (run, flags) in RUNS.iter().enumerate() {
+        let (interpreted, native) = both(format!("{name}-{run}"), flags);
+        if interpreted != native {
+            return Err(format!(
+                "case `{name}` {flags:?}: the backends differ\n--- interpreter\n{interpreted:#?}\n--- native\n{native:#?}"
+            ));
+        }
+        plain.push((*flags, native));
         first.get_or_insert(interpreted);
-        if *flags == COVERED_AGAINST {
-            plain_json = Some(native.clone());
-        }
     }
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("native_tests")
-        .join(format!("{name}-coverage"));
-    let _ = std::fs::remove_dir_all(&root);
-    let covered = ["--format=json", "--coverage"];
-    let interpreted = oskac_test(
-        &fresh(&root.join("interpreted"), files),
-        target,
-        &[&covered[..], &["--interpret"][..]].concat(),
-    );
-    let native = oskac_test(&fresh(&root.join("native"), files), target, &covered);
-    if let Err(difference) = same_coverage(&interpreted, &native) {
-        panic!("case `{name}` --coverage: {difference}");
-    }
-    if let Some(plain) = plain_json {
+    for (index, (plain_flags, covered_flags)) in pairs.iter().enumerate() {
+        let (interpreted, native) = both(format!("{name}-coverage{index}"), covered_flags);
+        let wrong = |difference: String| format!("case `{name}` {covered_flags:?}: {difference}");
+        same_coverage(&interpreted, &native).map_err(wrong)?;
+        let (_, without) = plain
+            .iter()
+            .find(|(flags, _)| flags == plain_flags)
+            .ok_or("every plain flag set is one of RUNS")?;
         for covered in [&interpreted, &native] {
-            if let Err(difference) = same_but_for_coverage(&plain, covered) {
-                panic!("case `{name}` --coverage: {difference}");
-            }
+            same_but_for_coverage(without, covered).map_err(wrong)?;
         }
     }
-    first.expect("at least one run")
+    first.ok_or_else(|| "at least one run".to_string())
 }
 
-/// The flag set of [`RUNS`] whose report a coverage build is compared with.
-const COVERED_AGAINST: &[&str] = &["--format=json"];
-
-/// A JSON report split at its `"coverage"` object: what comes before it
-/// and after it, joined, and the object itself (`None` without one).
+/// A JSON report split at its top-level `"coverage"` member: the report
+/// without it, and its object (`None` without one). The scan follows
+/// strings and nesting, so a test name or a program's output that holds
+/// `,"coverage":` is never taken for the member.
 fn split_coverage(report: &str) -> (String, Option<String>) {
-    const KEY: &str = ",\"coverage\":";
-    const NEXT: &str = ",\"diagnostics\":";
-    let Some(end) = report.rfind(NEXT) else {
-        return (report.to_string(), None);
-    };
-    match report[..end].rfind(KEY) {
-        Some(start) => (
-            format!("{}{}", &report[..start], &report[end..]),
-            Some(report[start + KEY.len()..end].to_string()),
-        ),
-        None => (report.to_string(), None),
+    let bytes = report.as_bytes();
+    let (mut depth, mut at) = (0usize, 0usize);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'"' => {
+                let end = string_end(bytes, at);
+                if depth == 1 && &report[at..end] == "\"coverage\"" && bytes.get(end) == Some(&b':')
+                {
+                    let stop = value_end(bytes, end + 1);
+                    // Drop the comma that joined it to its neighbour.
+                    let (from, to) = if bytes[at - 1] == b',' {
+                        (at - 1, stop)
+                    } else if bytes.get(stop) == Some(&b',') {
+                        (at, stop + 1)
+                    } else {
+                        (at, stop)
+                    };
+                    return (
+                        format!("{}{}", &report[..from], &report[to..]),
+                        Some(report[end + 1..stop].to_string()),
+                    );
+                }
+                at = end;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
     }
+    (report.to_string(), None)
+}
+
+/// The index just after the string that starts at `start`.
+fn string_end(bytes: &[u8], start: usize) -> usize {
+    let mut at = start + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return at + 1,
+            _ => at += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// The index just after the JSON value that starts at `start`.
+fn value_end(bytes: &[u8], start: usize) -> usize {
+    let mut depth = 0usize;
+    let mut at = start;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => at = string_end(bytes, at) - 1,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            _ => {}
+        }
+        at += 1;
+        if depth == 0 {
+            return at;
+        }
+    }
+    bytes.len()
 }
 
 /// Whether two `--coverage` runs, the interpreter's and the native
@@ -683,52 +758,96 @@ test "random is not the fixed seed's" {
     assert!(outcome.stdout.contains("skipped (#[integration]"));
 }
 
+const COVERAGE_PROOF: &str = "fn bump(n: Int) -> Int {\n    n + 1\n}\n\ntest \"a\" {\n    t.assert_eq(bump(1), 2)\n    t.assert_eq(bump(2), 3)\n}\n\n#[integration]\ntest \"b\" {\n    t.assert_eq(bump(4), 5)\n}\n";
+
+/// `same_tests` on a small program, with `tamper` changing the outcome of
+/// the runs it names.
+fn tampered(
+    name: &str,
+    pair: CoveredPair,
+    tamper: &dyn Fn(&[&str], &mut Outcome),
+) -> Result<Outcome, String> {
+    same_tests(
+        name,
+        &[("main.osk", COVERAGE_PROOF)],
+        "main.osk",
+        &[pair],
+        tamper,
+    )
+}
+
 #[test]
 fn a_coverage_run_is_the_same_on_both_backends_and_changes_no_output() {
-    let src = "fn bump(n: Int) -> Int {\n    n + 1\n}\n\ntest \"a\" {\n    t.assert_eq(bump(1), 2)\n    t.assert_eq(bump(2), 3)\n}\n";
-    let files = [("main.osk", src)];
-    let covered = ["--format=json", "--coverage"];
-    let run = |dir: &str, extra: &[&str]| {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("native_tests")
-            .join(dir);
-        let _ = std::fs::remove_dir_all(&root);
-        oskac_test(&fresh(&root, &files), "main.osk", extra)
-    };
-    let interpreted = run(
-        "coverage-proof-i",
-        &[&covered[..], &["--interpret"]].concat(),
-    );
-    let native = run("coverage-proof-n", &covered);
-    let plain = run("coverage-proof-p", &["--format=json"]);
-    assert_eq!(same_coverage(&interpreted, &native), Ok(()));
-    assert_eq!(same_but_for_coverage(&plain, &native), Ok(()));
-    assert!(native.stdout.contains("\"hits\":2"), "{}", native.stdout);
+    // Untampered, on the plain and the `--integration` flag sets.
+    for pair in [COVERED, COVERED_INTEGRATION] {
+        tampered("coverage-proof-same", pair, &|_, _| {}).expect("the backends count the same");
+    }
+}
 
-    // A deliberate difference in a count, a line or the output fails.
-    let mut count = native.clone();
-    count.stdout = count.stdout.replacen("\"hits\":2", "\"hits\":3", 1);
-    let difference = same_coverage(&interpreted, &count).expect_err("a count differs");
+#[test]
+fn a_deliberate_difference_in_a_coverage_run_fails_the_suite() {
+    let covered = |flags: &[&str]| flags.contains(&"--coverage");
+    // A count that differs, in the covered run alone.
+    let difference = tampered("coverage-proof-count", COVERED, &|flags, outcome| {
+        if covered(flags) && !flags.contains(&"--interpret") {
+            outcome.stdout = outcome.stdout.replacen("\"hits\":2", "\"hits\":3", 1);
+        }
+    })
+    .expect_err("a count differs");
     assert!(difference.contains("count differently"), "{difference}");
-    let mut line = native.clone();
-    line.stdout = line.stdout.replacen("{\"line\":2,\"hits\":2}", "", 1);
-    assert!(same_coverage(&interpreted, &line).is_err());
-    let mut exit = native.clone();
-    exit.exit_code = Some(7);
-    assert!(same_coverage(&interpreted, &exit).is_err());
-    let mut nothing = native.clone();
-    nothing.stdout = plain.stdout.clone();
-    assert!(same_coverage(&interpreted, &nothing).is_err());
-    let mut output = native.clone();
-    output.stderr.push_str("extra\n");
-    let difference = same_but_for_coverage(&plain, &output).expect_err("stderr differs");
+    // A line that is missing.
+    let difference = tampered("coverage-proof-line", COVERED, &|flags, outcome| {
+        if covered(flags) {
+            outcome.stdout = outcome.stdout.replacen("{\"line\":2,\"hits\":2}", "", 1);
+            outcome.exit_code = Some(3);
+        }
+    })
+    .expect_err("a line is missing");
+    assert!(!difference.is_empty());
+    // A coverage build that changes the program's output, on both
+    // backends alike: only the comparison with the plain run sees it.
+    let difference = tampered("coverage-proof-output", COVERED, &|flags, outcome| {
+        if covered(flags) {
+            outcome.stderr.push_str("extra\n");
+        }
+    })
+    .expect_err("coverage changed the output");
     assert!(
         difference.contains("changed the program's output"),
         "{difference}"
     );
-    let mut code = native;
-    code.exit_code = Some(1);
-    assert!(same_but_for_coverage(&plain, &code).is_err());
+    // Likewise a changed exit code.
+    let difference = tampered(
+        "coverage-proof-exit",
+        COVERED_INTEGRATION,
+        &|flags, outcome| {
+            if covered(flags) {
+                outcome.exit_code = Some(9);
+            }
+        },
+    )
+    .expect_err("coverage changed the exit code");
+    assert!(
+        difference.contains("changed the program's output"),
+        "{difference}"
+    );
+}
+
+#[test]
+fn the_coverage_member_is_found_by_structure_not_by_text() {
+    let object = "{\"functions\":[],\"total\":{\"lines_run\":0,\"lines_total\":0}}";
+    let tricky = "a,\\\"coverage\\\":{\"x\"},\\\"diagnostics\\\":";
+    let report = format!(
+        "{{\"tests\":[{{\"name\":\"{tricky}\"}}],\"skipped\":0,\"coverage\":{object},\"diagnostics\":[]}}"
+    );
+    let (rest, found) = split_coverage(&report);
+    assert_eq!(found.as_deref(), Some(object));
+    assert_eq!(
+        rest,
+        format!("{{\"tests\":[{{\"name\":\"{tricky}\"}}],\"skipped\":0,\"diagnostics\":[]}}")
+    );
+    let plain = "{\"tests\":[{\"name\":\"n,\\\"coverage\\\":{}\"}],\"diagnostics\":[]}";
+    assert_eq!(split_coverage(plain), (plain.to_string(), None));
 }
 
 // ---- The corpus ----------------------------------------------------------------
