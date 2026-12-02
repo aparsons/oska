@@ -37,6 +37,7 @@ mod doc;
 mod explain;
 mod fence;
 mod fix;
+mod fmt;
 mod heap;
 mod hook;
 mod json;

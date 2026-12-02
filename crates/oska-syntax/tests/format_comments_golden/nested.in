@@ -1,0 +1,22 @@
+fn main() {
+    let f = |x| {
+        // inside a closure
+        x + 1 // sum
+    }
+    run(1, |y| { // closure arg
+        y // result
+    })
+    let v = if ready { // then
+        1
+    } else {
+        2 // else value
+    }
+    scope |s| {
+        // in a scope
+        s.go() // go
+    }
+    for i in 0..3 {
+        // loop body
+        step(i) // step
+    }
+}

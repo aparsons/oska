@@ -496,4 +496,4 @@ These are gaps in this release, so do not write programs that depend on them:
 
 - `std.sql` and `std.proc` check but do not run (`E0371`). `Net` runs on both backends; a host is an IP address or a DNS name, which both backends resolve with `std.dns`.
 - Packages have no dependencies yet, no re-exports and no renaming of imports. See [packages and modules](packages.md).
-- No formatter or package manager.
+- No package manager. `oskac fmt` is the formatter: see the [style guide](style.md).

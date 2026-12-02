@@ -1,0 +1,28 @@
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+pub fn long_signature(
+    first_argument: String,
+    second_argument: Int,
+    third_argument: List<Int>,
+    fourth: Bool,
+) -> Result<String, Error> {
+    return Ok(first_argument)
+}
+pub(pkg) fn halve(n: Int) -> Int
+    requires n >= 0
+    ensures |r| r <= n
+{
+    n / 2
+}
+fn generic<T: Eq + Hash, U>(x: T, f: cap fn(T) -> U) -> () {
+    let y: Int = 1
+    var z = y
+    z = z + 1
+    return
+}
+const LIMIT: Int = 10
+use std.fs
+use std.io.{Stdout, Stdin}
+test "adds" {}

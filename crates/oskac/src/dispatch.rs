@@ -6,7 +6,7 @@ use crate::cli::{CommandLine, USAGE};
 use crate::run::RunOptions;
 use crate::target::{on_target, Command};
 use crate::{
-    build, cache, doc, explain, fix, hook, lex, new, parse, release, self_check, self_cmd,
+    build, cache, doc, explain, fix, fmt, hook, lex, new, parse, release, self_check, self_cmd,
     self_update, stdin,
 };
 use std::process::ExitCode;
@@ -238,6 +238,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             eprint!("{USAGE}");
             ExitCode::from(2)
         }
+        ["fmt", stdin::DASH] if !flags.json => fmt::stdin(flags),
+        ["fmt", stdin::DASH] => {
+            eprint!("{USAGE}");
+            ExitCode::from(2)
+        }
         ["check", stdin::DASH] => stdin::check(flags, gate),
         ["run", stdin::DASH] => stdin::run(flags, run, &line.program_args),
         ["lex", path] => lex::command(path, flags),
@@ -308,6 +313,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         ["fix", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             fix::command(rest.first().copied(), flags)
+        }
+        ["fmt", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            fmt::command(rest.first().copied(), flags)
         }
         ["explain", code] => explain::command(code, flags),
         ["doc", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {

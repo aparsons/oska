@@ -106,6 +106,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -180,6 +188,9 @@ pub(crate) struct Flags {
     pub(crate) dry_run: bool,
     /// `--placeholders`: `oskac fix` applies `placeholders` fixes too.
     pub(crate) placeholders: bool,
+    /// `--check`: `oskac fmt` changes nothing and exits 1 when a file is
+    /// not formatted.
+    pub(crate) check: bool,
     /// `--no-cache`: `oskac check`, `run`, `test` and `build` neither
     /// read nor write the build cache (`cache.rs`).
     pub(crate) no_cache: bool,
@@ -348,6 +359,7 @@ impl CommandLine {
                 "--interpret" => line.flags.interpret = true,
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
+                "--check" => line.flags.check = true,
                 "--no-cache" => line.flags.no_cache = true,
                 "--locked" => line.flags.locked = true,
                 "--lib" => line.flags.lib = true,
@@ -451,6 +463,7 @@ mod tests {
                 interpret: false,
                 dry_run: false,
                 placeholders: false,
+                check: false,
                 no_cache: true,
                 locked: false,
                 lib: false,

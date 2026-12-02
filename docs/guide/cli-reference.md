@@ -107,6 +107,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -191,6 +199,7 @@ USAGE:
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release` | The SSH private key that signs the release's `SHA256SUMS`. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |
 | `--dry-run` | `fix` | Print the diff the fixes would make, and write nothing. The other commands accept the flag and ignore it. |
 | `--placeholders` | `fix` | Also apply fixes whose applicability is `placeholders`, such as `E0253`'s `todo()` arms. The other commands accept the flag and ignore it. |
 | `--max-steps=<n>` | `run`, `profile` | Stop the program with `P0038` (exit code 101) after `<n>` steps: calls of functions, methods and closures written in Oska, and loop back-edges ([ADR 0021](../adr/0021-a-step-limit-stops-at-the-same-step-on-every-backend.md)). Natively and on the interpreter alike, at the same step. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
@@ -453,6 +462,16 @@ github.com/acme/wire@1.0.0
 ```
 
 With `--format=json` it prints one JSON object on one line, `{"dependencies": [...]}`, each entry with `package` (the URL), `version`, `authority` (sorted kinds, `[]` for a pure package) and `approvals`, a list of `{"alias", "approved", "covers"}`. Exit code 0 when it lists them, 1 when the package is refused, 2 for a usage error, such as a file instead of a directory.
+
+## `oskac fmt`
+
+`oskac fmt [path] [--check] [--format=json]` rewrites a source file, or every `.osk` file under `src/` and `tests/` of a package (the current directory with no path), into the one canonical style. It lists each file it changed on standard output, one path per line. `target/` and dependencies are not looked at.
+
+- `--check` changes nothing and lists the files that are not formatted. Exit code 0 when all are formatted, 1 when some are not.
+- `oskac fmt -` reads one module on standard input and writes the formatted text to standard output (with `--check`, nothing is written and the exit code says whether it was formatted). `--format=json` is a usage error with `-`.
+- A file with a syntax error is refused with the diagnostics `oskac check` prints, and left untouched. A file the formatter cannot format, a symlink (a file, or a directory under `src/` or `tests/`) and a file that cannot be read are refused too. Exit code 2 when any file is refused, whatever else happened.
+- A file is written to a new file beside it that then replaces it in one step, as `oskac fix` writes, and never through a symlink. When the write fails the original is untouched.
+- `--format=json` prints one line: `{"check": <bool>, "formatted": [paths], "unchanged": [paths], "refused": [{"path", "error", "diagnostics"}]}`. With `--check`, `formatted` lists the files that are not formatted.
 
 ## `oskac fix`
 

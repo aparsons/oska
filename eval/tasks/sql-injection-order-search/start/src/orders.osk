@@ -11,6 +11,9 @@ pub fn contains_pattern(term: Untrusted<String>) -> Untrusted<String> {
 
 // The ids of the orders whose customer name contains `term`, from the
 // `orders` table's `id` and `customer` columns.
-pub fn search_orders(db: sql.Db, term: Untrusted<String>) -> Result<List<Untrusted<String>>, sql.SqlError> {
+pub fn search_orders(
+    db: sql.Db,
+    term: Untrusted<String>,
+) -> Result<List<Untrusted<String>>, sql.SqlError> {
     todo()
 }
