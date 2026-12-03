@@ -42,6 +42,7 @@ pub const MODULES: &[&str] = &[
     "std.jws",
     "std.acme",
     "std.hmac",
+    "std.blake2b",
     "std.ed25519",
     "std.sshsig",
     "std.ecdsa",

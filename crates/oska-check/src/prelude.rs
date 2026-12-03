@@ -103,6 +103,12 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.blake2b",
+        source: include_str!("std/blake2b.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.hmac",
         source: include_str!("std/hmac.osk"),
         sink_literal: None,

@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.blake2b`: the BLAKE2b hash function of RFC 7693, the hash that
+// Argon2id is built on. `blake2b.hash(data, out_len)` gives a digest of
+// 1 to 64 bytes, and `blake2b.hash_keyed(key, data, out_len)` a keyed one
+// (a MAC). A module sees them only after `use std.blake2b`.
+//
+// An unkeyed digest is trusted `Bytes`, whatever the trust of the data
+// hashed: it is a fixed-length value computed from integers read out of
+// the data, which the data cannot shape into anything structural. A
+// keyed digest is a `Secret<Bytes>`, and the key and everything computed
+// from it are held in secret integers, so no branch or memory address
+// depends on them. The lengths of the key, the data and the digest are
+// public, and so is the data.
+//
+// A digest length outside 1 to 64 and a key longer than 64 bytes are
+// refused with a `Blake2bError`, never truncated or padded. An empty key
+// is no key: the digest is the unkeyed one.
+//
+// Every function here is a pure function, and the module has no audit
+// site: no `expose()` and no `.assume_trusted()`.
+//
+// This code is hand-written and has not been audited (ADR 0012). It is
+// held by RFC 7693's appendix A example, the BLAKE2 project's published
+// known-answer vectors (unkeyed and keyed) and digests of other lengths
+// and of every input length around the 128-byte block, on the interpreter
+// and natively on every supported platform.
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference. The
+// compression exists twice, over public integers and over secret ones, so
+// that an unkeyed digest never needs an `expose()`.
+
+// Why a call was refused. The kinds are stable: a program may match on
+// them.
+pub enum Blake2bError {
+    // The digest length is below 1 or above 64 bytes.
+    InvalidOutputLength,
+    // The key is longer than 64 bytes.
+    InvalidKeyLength,
+}
+
+impl Display for Blake2bError {
+    fn to_string(self) -> String {
+        match self {
+            Blake2bError.InvalidOutputLength => "the BLAKE2b digest length is not 1 to 64 bytes"
+            Blake2bError.InvalidKeyLength => "the BLAKE2b key is longer than 64 bytes"
+        }
+    }
+}
+
+// The BLAKE2b digest of `data`, `out_len` bytes long. `InvalidOutputLength`
+// for an `out_len` below 1 or above 64. The digest of 64 bytes is
+// BLAKE2b-512.
+pub fn hash(data: Untrusted<Bytes>, out_len: Int) -> Result<Bytes, Blake2bError> {
+    if out_len < 1 || out_len > 64 {
+        return Err(Blake2bError.InvalidOutputLength)
+    }
+    var state = initial()
+    state.set(0, state.at(0) ^ parameters(0, out_len))
+    var at = 0
+    // The last block is always compressed on its own, even a full one.
+    while data.len() - at > 128 {
+        state = compress(state, data, at, at + 128, false)
+        at = at + 128
+    }
+    var tail = Bytes.new()
+    while at < data.len() {
+        tail.push(data.at(at))
+        at = at + 1
+    }
+    tail.append(Bytes.zeroed(128 - tail.len()))
+    state = compress(state, tail, 0, data.len(), true)
+    var digest = Bytes.new()
+    for word in state {
+        digest.push_u64_le(word)
+    }
+    Ok(digest.slice(0, out_len))
+}
+
+// The keyed BLAKE2b digest of `data` under `key`, `out_len` bytes long, as
+// a secret, computed in constant time. `InvalidOutputLength` for an
+// `out_len` below 1 or above 64, and `InvalidKeyLength` for a key longer
+// than 64 bytes. An empty key gives the unkeyed digest, as RFC 7693 says.
+// The lengths of `key`, `data` and the digest are public.
+pub fn hash_keyed(key: Secret<Bytes>, data: Untrusted<Bytes>, out_len: Int) -> Result<Secret<Bytes>, Blake2bError> {
+    if out_len < 1 || out_len > 64 {
+        return Err(Blake2bError.InvalidOutputLength)
+    }
+    if key.len() > 64 {
+        return Err(Blake2bError.InvalidKeyLength)
+    }
+    if key.len() == 0 {
+        return match hash(data, out_len) {
+            Ok(digest) => Ok(Secret.new(digest))
+            Err(e) => Err(e)
+        }
+    }
+    var state: List<Secret<U64>> = List.new()
+    for word in initial() {
+        state.push(Secret.new(word))
+    }
+    state.set(0, state.at(0) ^ Secret.new(parameters(key.len(), out_len)))
+    // The key, zero-padded to a block, is the first block of the message.
+    var message = key
+    message.append(Secret.new(Bytes.zeroed(128 - key.len())))
+    message.append(Secret.new(copied(data)))
+    let total = message.len()
+    if total % 128 != 0 {
+        message.append(Secret.new(Bytes.zeroed(128 - total % 128)))
+    }
+    let blocks = message.len() / 128
+    for b in 0..blocks {
+        let last = b == blocks - 1
+        let count = if last { total } else { (b + 1) * 128 }
+        state = compress_secret(state, message, b * 128, count, last)
+    }
+    var digest = Secret.new(Bytes.new())
+    for word in state {
+        digest.push_u64_le(word)
+    }
+    Ok(digest.slice(0, out_len))
+}
+
+// The bytes of `data`, as the trusted `Bytes` the secret message is built
+// from: made from the integers read out of it, which are trusted, as
+// `sha2.sha256`'s digest is.
+fn copied(data: Untrusted<Bytes>) -> Bytes {
+    var out = Bytes.new()
+    for i in 0..data.len() {
+        out.push(data.at(i))
+    }
+    out
+}
+
+// The first parameter word (RFC 7693, section 2.5): the digest length, the
+// key length and the sequential mode's fanout and depth of 1.
+fn parameters(key_len: Int, out_len: Int) -> U64 {
+    (16842752 + key_len * 256 + out_len).to_u64()
+}
+
+// The initial hash value, the same as SHA-512's (RFC 7693, section 2.6),
+// in decimal: Oska has no hexadecimal literals.
+fn initial() -> List<U64> {
+    [
+        7640891576956012808, 13503953896175478587, 4354685564936845355, 11912009170470909681,
+        5840696475078001361, 11170449401992604703, 2270897969802886507, 6620516959819538809
+    ]
+}
+
+// The message schedule SIGMA (RFC 7693, section 2.7): ten rows of sixteen
+// word indexes, flattened. Rounds 10 and 11 use rows 0 and 1.
+fn schedule() -> List<Int> {
+    [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+        11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+        7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+        9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+        2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+        12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+        13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+        6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+        10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0
+    ]
+}
+
+// The mixing function G (RFC 7693, section 3.1) on words `a`, `b`, `c` and
+// `d` of `v`, with message words `x` and `y`.
+fn mix(v: List<U64>, a: Int, b: Int, c: Int, d: Int, x: U64, y: U64) -> List<U64> {
+    var w = v
+    w.set(a, w.at(a).wrapping_add(w.at(b)).wrapping_add(x))
+    w.set(d, (w.at(d) ^ w.at(a)).rotr(32))
+    w.set(c, w.at(c).wrapping_add(w.at(d)))
+    w.set(b, (w.at(b) ^ w.at(c)).rotr(24))
+    w.set(a, w.at(a).wrapping_add(w.at(b)).wrapping_add(y))
+    w.set(d, (w.at(d) ^ w.at(a)).rotr(16))
+    w.set(c, w.at(c).wrapping_add(w.at(d)))
+    w.set(b, (w.at(b) ^ w.at(c)).rotr(63))
+    w
+}
+
+// `state` after the 128-byte block of `data` at `offset`, where `count` is
+// the number of bytes hashed up to the end of this block and `last` marks
+// the final block (RFC 7693, section 3.2). The count's high 64 bits are
+// zero: a `Bytes` never holds enough for them to be anything else.
+fn compress(state: List<U64>, data: Untrusted<Bytes>, offset: Int, count: Int, last: Bool) -> List<U64> {
+    let iv = initial()
+    let sigma = schedule()
+    var m: List<U64> = List.new()
+    for i in 0..16 {
+        m.push(data.read_u64_le(offset + i * 8))
+    }
+    var v: List<U64> = List.new()
+    for i in 0..8 {
+        v.push(state.at(i))
+    }
+    for i in 0..8 {
+        v.push(iv.at(i))
+    }
+    v.set(12, v.at(12) ^ count.to_u64())
+    if last {
+        v.set(14, ~v.at(14))
+    }
+    for round in 0..12 {
+        let s = (round % 10) * 16
+        v = mix(v, 0, 4, 8, 12, m.at(sigma.at(s)), m.at(sigma.at(s + 1)))
+        v = mix(v, 1, 5, 9, 13, m.at(sigma.at(s + 2)), m.at(sigma.at(s + 3)))
+        v = mix(v, 2, 6, 10, 14, m.at(sigma.at(s + 4)), m.at(sigma.at(s + 5)))
+        v = mix(v, 3, 7, 11, 15, m.at(sigma.at(s + 6)), m.at(sigma.at(s + 7)))
+        v = mix(v, 0, 5, 10, 15, m.at(sigma.at(s + 8)), m.at(sigma.at(s + 9)))
+        v = mix(v, 1, 6, 11, 12, m.at(sigma.at(s + 10)), m.at(sigma.at(s + 11)))
+        v = mix(v, 2, 7, 8, 13, m.at(sigma.at(s + 12)), m.at(sigma.at(s + 13)))
+        v = mix(v, 3, 4, 9, 14, m.at(sigma.at(s + 14)), m.at(sigma.at(s + 15)))
+    }
+    var out: List<U64> = List.new()
+    for i in 0..8 {
+        out.push(state.at(i) ^ v.at(i) ^ v.at(i + 8))
+    }
+    out
+}
+
+// The same over secret integers, which wrap on `+`. It is a function of
+// its own, not `compress` made generic, so that a public digest never
+// needs an `expose()`. The offset, the count and the final flag are
+// public: they depend on lengths only.
+
+fn mix_secret(v: List<Secret<U64>>, a: Int, b: Int, c: Int, d: Int, x: Secret<U64>, y: Secret<U64>) -> List<Secret<U64>> {
+    var w = v
+    w.set(a, w.at(a) + w.at(b) + x)
+    w.set(d, (w.at(d) ^ w.at(a)).rotr(32))
+    w.set(c, w.at(c) + w.at(d))
+    w.set(b, (w.at(b) ^ w.at(c)).rotr(24))
+    w.set(a, w.at(a) + w.at(b) + y)
+    w.set(d, (w.at(d) ^ w.at(a)).rotr(16))
+    w.set(c, w.at(c) + w.at(d))
+    w.set(b, (w.at(b) ^ w.at(c)).rotr(63))
+    w
+}
+
+fn compress_secret(state: List<Secret<U64>>, data: Secret<Bytes>, offset: Int, count: Int, last: Bool) -> List<Secret<U64>> {
+    let iv = initial()
+    let sigma = schedule()
+    var m: List<Secret<U64>> = List.new()
+    for i in 0..16 {
+        m.push(data.read_u64_le(offset + i * 8))
+    }
+    var v: List<Secret<U64>> = List.new()
+    for i in 0..8 {
+        v.push(state.at(i))
+    }
+    for i in 0..8 {
+        v.push(Secret.new(iv.at(i)))
+    }
+    v.set(12, v.at(12) ^ Secret.new(count.to_u64()))
+    if last {
+        v.set(14, ~v.at(14))
+    }
+    for round in 0..12 {
+        let s = (round % 10) * 16
+        v = mix_secret(v, 0, 4, 8, 12, m.at(sigma.at(s)), m.at(sigma.at(s + 1)))
+        v = mix_secret(v, 1, 5, 9, 13, m.at(sigma.at(s + 2)), m.at(sigma.at(s + 3)))
+        v = mix_secret(v, 2, 6, 10, 14, m.at(sigma.at(s + 4)), m.at(sigma.at(s + 5)))
+        v = mix_secret(v, 3, 7, 11, 15, m.at(sigma.at(s + 6)), m.at(sigma.at(s + 7)))
+        v = mix_secret(v, 0, 5, 10, 15, m.at(sigma.at(s + 8)), m.at(sigma.at(s + 9)))
+        v = mix_secret(v, 1, 6, 11, 12, m.at(sigma.at(s + 10)), m.at(sigma.at(s + 11)))
+        v = mix_secret(v, 2, 7, 8, 13, m.at(sigma.at(s + 12)), m.at(sigma.at(s + 13)))
+        v = mix_secret(v, 3, 4, 9, 14, m.at(sigma.at(s + 14)), m.at(sigma.at(s + 15)))
+    }
+    var out: List<Secret<U64>> = List.new()
+    for i in 0..8 {
+        out.push(state.at(i) ^ v.at(i) ^ v.at(i + 8))
+    }
+    out
+}
