@@ -347,9 +347,9 @@ impl CommandLine {
                 seed if seed.starts_with("--seed=") => {
                     match seed["--seed=".len()..].parse::<u64>() {
                         Ok(seed) if line.flags.seed.is_none() => line.flags.seed = Some(seed),
-                        Ok(_) => line.refuse_filter("--seed is given more than once"),
+                        Ok(_) => line.refuse_usage("--seed is given more than once"),
                         Err(_) => {
-                            line.refuse_filter("--seed takes a whole number, such as --seed=7")
+                            line.refuse_usage("--seed takes a whole number, such as --seed=7")
                         }
                     }
                 }
@@ -359,11 +359,11 @@ impl CommandLine {
                             line.flags.workers = Some(count);
                         }
                         Ok(0) | Err(_) => {
-                            line.refuse_filter(
+                            line.refuse_usage(
                                 "--workers takes a positive whole number, such as --workers=4",
                             );
                         }
-                        Ok(_) => line.refuse_filter("--workers is given more than once"),
+                        Ok(_) => line.refuse_usage("--workers is given more than once"),
                     }
                 }
                 "--release" => line.flags.release = true,

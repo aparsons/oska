@@ -48,6 +48,7 @@ fn an_integration_test_counts_only_with_the_option() -> Result<(), String> {
     let with = run(TestOptions {
         integration: true,
         filter: None,
+        seed: None,
     })?
     .lines;
     assert_eq!(hits_of(&without, 6), Some(0), "{without:?}");
@@ -61,6 +62,7 @@ fn a_filter_counts_only_the_tests_it_kept_and_says_how_many_it_left_out() -> Res
     let Run { left_out, lines } = run(TestOptions {
         integration: true,
         filter: Some("second"),
+        seed: None,
     })?;
     assert_eq!(left_out, Some(1));
     assert_eq!(hits_of(&lines, 2), Some(0), "{lines:?}");

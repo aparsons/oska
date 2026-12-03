@@ -427,6 +427,7 @@ mod tests {
         let options = TestOptions {
             integration: false,
             filter: None,
+            seed: None,
         };
         let cached = Cached::new(None, crate::cache::file_sources(&name, &src));
         let (tested, native) = test_program_covered(
