@@ -9,6 +9,10 @@
 //! tag costs at most twice four one-block secret hashes, so an avoidable
 //! copy per block would fail it. The timings print with `--nocapture`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 #![cfg(any(
     all(
         any(target_os = "linux", target_os = "macos"),
