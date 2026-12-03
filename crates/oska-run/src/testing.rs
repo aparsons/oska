@@ -441,12 +441,22 @@ fn run_tests(
                     let world = Some(FakeHost::new());
                     let mut host = TestHost::new(world, &mut *host, test);
                     let (outcome, counted) = run_one(program, test, &mut host, covered, seed);
-                    (outcome, host.snapshots, counted, crate::tasks::take_seeded())
+                    (
+                        outcome,
+                        host.snapshots,
+                        counted,
+                        crate::tasks::take_seeded(),
+                    )
                 })),
                 (true, true) => Some(on_interpreter_stack(|| {
                     let mut host = TestHost::new(None, &mut *host, test);
                     let (outcome, counted) = run_one(program, test, &mut host, covered, seed);
-                    (outcome, host.snapshots, counted, crate::tasks::take_seeded())
+                    (
+                        outcome,
+                        host.snapshots,
+                        counted,
+                        crate::tasks::take_seeded(),
+                    )
                 })),
                 (true, false) => None,
             };
