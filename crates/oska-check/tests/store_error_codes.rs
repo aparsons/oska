@@ -137,3 +137,15 @@ fn the_guide_documents_exactly_the_store_error_codes() {
         "docs/guide/store.md, 'Error codes', must list each code with its variant"
     );
 }
+
+// ---- the key schedule's cache lives only as long as the open store (#1049) ----------------
+
+/// A `Reader` holds the state and nothing else: no key, no cache.
+#[test]
+fn a_reader_holds_no_key_material() {
+    let source = read("src/std/store.osk");
+    let fields = block(&source, "pub struct Reader<T> {");
+    assert_eq!(fields.trim(), "state: State<T>,", "{fields}");
+    let state = block(&source, "struct State<T> {");
+    assert!(!state.contains("Secret"), "{state}");
+}

@@ -644,3 +644,62 @@ fn a_record_over_the_read_limit_is_refused_before_it_is_written() {
     let shown = printed(&mut host, SHOW);
     assert_eq!(shown, "small=1\nlen 1\n");
 }
+
+/// The known gap, recorded so it is never taken for a protection: a log cut
+/// exactly at a line break opens without an error and `verify` calls it ok,
+/// as a shorter history. Only a signed checkpoint (spec #1044) detects it
+/// (docs/guide/store.md, "Crashes and damage"). If this test starts to
+/// fail, the gap has closed: update the guide and the fuzzer's comment.
+#[test]
+fn a_log_cut_at_a_record_boundary_is_not_detected_a_known_gap() {
+    let ops = [Op::Put(1, 1), Op::Put(2, 2), Op::Put(3, 3)];
+    let history = prefixes(&ops);
+    let mut built = world();
+    printed(&mut built, &writer(&ops));
+    let log = built.file("data/log").expect("log").to_string();
+    let lines: Vec<&str> = log.lines().collect();
+    for keep in 1..lines.len() {
+        let cut = format!("{}\n", lines[..keep].join("\n"));
+        let mut host = FakeHost::from_world(built.world()).with_file("data/log", &cut);
+        let out = printed(&mut host, VERIFY_AND_SHOW);
+        let (verify, read) = out.split_once('\n').expect("two parts");
+        assert_eq!(
+            verify, "verify ok",
+            "a cut at a boundary verifies ok: {out}"
+        );
+        assert_eq!(
+            read,
+            history[keep].shown(),
+            "the shorter history reads: {out}"
+        );
+    }
+}
+
+// ---- files written before the key schedule was cached (#1049) ---------------------------
+
+/// Stores written by the build before spec #1043 (`dfe643f5`, which derived
+/// every key from a fresh HKDF extract) open under this one, verify, and take
+/// a write. The files are `fixtures/store_v0` (a snapshot at record 3 and the
+/// log from record 4) and `fixtures/store_v0_log` (five records, no snapshot),
+/// both under the key "hardening key". Caching the extract changes no byte.
+#[test]
+fn stores_written_before_the_cached_key_schedule_open_and_verify() {
+    let with_snapshot = FakeHost::new()
+        .with_dir("data")
+        .with_file("data/log", include_str!("fixtures/store_v0/log"))
+        .with_file("data/snapshot", include_str!("fixtures/store_v0/snapshot"));
+    let log_only = FakeHost::new()
+        .with_dir("data")
+        .with_file("data/log", include_str!("fixtures/store_v0_log/log"));
+    // k1 put 1, k2 put 2, k1 put 3, delete k2, (snapshot), k3 put 4.
+    let expected = "k1=3\nk3=4\nlen 2\n";
+    for (name, mut host) in [("snapshot", with_snapshot), ("log", log_only)] {
+        let out = printed(&mut host, VERIFY_AND_SHOW);
+        assert_eq!(out, format!("verify ok\n{expected}"), "{name}: {out}");
+        // The old store takes a write and reads it back.
+        let wrote = printed(&mut host, &writer(&[Op::Put(4, 9)]));
+        assert_eq!(wrote, "ack\ndone\n", "{name}: {wrote}");
+        let out = printed(&mut host, VERIFY_AND_SHOW);
+        assert_eq!(out, "verify ok\nk1=3\nk3=4\nk4=9\nlen 3\n", "{name}: {out}");
+    }
+}

@@ -137,7 +137,7 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0007`, one for each variant.
+    // The error's stable code: `S0001` to `S0008`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -561,9 +561,10 @@ fn copied(data: Untrusted<Bytes>) -> Bytes {
 // The pseudorandom key of a store: HKDF-Extract of the store key. It is the
 // same for every record, so a call computes it once, when the store opens
 // (spec #1043: a put and a replayed record derive one key less each), and
-// every key below comes from it. It lives as long as the call that made it
-// and is held by no value that outlasts the open store: a `Store` exists only
-// inside the body of `open`, and a `Reader` holds no key.
+// every key below comes from it. It lives as long as the call that made it,
+// and the only value that keeps it is the `Store` itself: `State`, and so a
+// `Reader` (also what `Store.read_only` gives), holds no key material. The
+// test `a_reader_holds_no_key_material` checks that.
 fn schedule(key: Secret<Bytes>) -> Secret<Bytes> {
     hkdf.extract(Secret.new("oska.store.v1".to_bytes()), key)
 }
