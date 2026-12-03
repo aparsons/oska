@@ -260,6 +260,22 @@ _Avoid_: delete permission, admin key
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
 _Avoid_: row security, policy, tag
 
+**Account**:
+A typed record in a store that stands for one identity: an identifier, a status and a list of login methods. Decided in ADR 0049; not built yet.
+_Avoid_: user, profile
+
+**Login method**:
+One way an account proves its identity, such as a password hash. An account holds a list of them, so a passkey or an OpenID Connect identity can join later (ADR 0050 and 0051) without changing the account.
+_Avoid_: credential, auth factor
+
+**Password hash**:
+The stored form of a password: one string that names its algorithm, its parameters, its salt and its digest, so it verifies after the parameters change. The algorithm is Argon2id, or PBKDF2-HMAC-SHA256 in FIPS mode. It is a `Secret` value. Decided in ADR 0049.
+_Avoid_: encrypted password, digest
+
+**Guess delay**:
+The wait that failed logins add, growing with each failure and tracked per account and per client address. It slows guessing and never locks an account, so nobody can lock a real user out on purpose.
+_Avoid_: lockout, rate limit, throttle
+
 **Approval**:
 A person's yes to one consequential action, such as a tool deleting a file, recorded with the action's summary and details. Only an approver makes one, and it is single use: the tool it is given to consumes it, and the runtime refuses a second use. It is not the approval of a widening, which is a change to an authority baseline that a reviewer makes before a build.
 _Avoid_: consent, confirmation token
