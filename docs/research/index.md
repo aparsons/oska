@@ -29,6 +29,7 @@ Each note answers one question, with its sources and the date it was written. A 
 - [An `oskac` that does not need glibc](2026-11-oskac-without-glibc.md) (2026-11-19): how the Linux `oskac` can run on any Linux, a `FROM scratch` container included, by building it for musl. See [ADR 0022](../adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md).
 - [Why the musl build of `oskac` is slower](2026-11-musl-oskac-performance.md) (2026-11-20): the time goes to musl's C library (its allocator, returning memory to the kernel, and `memcpy`), but the cheapest fix is in Oska: allocate and copy less. Measured on x86_64 only; aarch64 is pending.
 - [How to replace `memcpy` in the musl build, and what else would speed up native performance](2026-11-memcpy-replacement.md) (2026-11-22): replace only `memcpy` and `memmove`, on x86_64 musl, in `oska-sys`: measured to close about a third of the interpreter gap and over half of the compile gap, before PR #570 (after it, less). `lto = "fat"` is the cheaper, larger win (10 to 22% on the glibc interpreter, less on musl). aarch64 is not measured.
+- [Native threads for parallel tasks](2026-12-native-threads.md) (2026-12-03): the native backend runs tasks in order today and has no atomic operation or thread start. Parallel pure tasks need atomic counts, a thread-safe allocator, per-thread depth and panic state, and `clone` and `futex` intrinsics, built in seven steps behind a build flag, Linux first.
 
 ## Installing, releases and the site
 
