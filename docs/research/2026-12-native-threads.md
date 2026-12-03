@@ -13,7 +13,7 @@ Status: design for review. Nothing here is built yet. It covers spec #963, ticke
 ## What parallel pure tasks need
 
 1. **Atomic reference counts.** New IR instructions: atomic add (`lock xadd` on x86_64, `ldaddal` on aarch64, which needs ARMv8.1, or an `ldaxr`/`stlxr` loop) and compare-and-swap for the claim of an unstarted task. Every count change on an object reachable from two threads must use them. Static objects (count `-1`) stay untouched. Plain counts stay for objects that never leave one task: the check can say which, but the first version should use atomic counts for every count and measure.
-2. **A thread-safe allocator.** The allocator state is one shared structure. Either a lock around it (a futex word) or one arena per thread with a shared free path. A lock is the smallest change and the first version should use it.
+2. **Per-thread arenas (Adam's choice, 2026-12-03).** Each thread allocates from its own arena, so allocation scales with threads. A task's result and any object that crosses threads is freed by a thread other than the one that allocated it, so each arena has a shared, atomically pushed list of remote frees that its owner drains. The arena of a thread that ends is handed to the pool, not unmapped, so its live objects stay valid. Memory use is higher because each thread keeps its own free space. This is a redesign of the allocator every program uses, so it stays behind the build flag.
 3. **Per-thread state.** The call depth, the step counter under `--max-steps`, the panic site and the crash-handler stack are per-thread. ADR 0046 already runs every task in order on one thread under any limit, so the step counter stays single-threaded. Depth and the panic site need a per-thread slot, found from a thread register (`fs` base on x86_64, `tpidr_el0` on aarch64).
 4. **Thread start and park.** Linux needs `clone` with a new stack from `mmap`, and `futex` wait and wake, as new intrinsics (`rt_sys_clone`, `rt_sys_futex`). Each is one call, as ADR 0013 requires. The worker entry uses `CallOnStack`-like switching with the depth limit.
 5. **Pool and scan, in Oska.** The worker pool, claim, park on join and wake follow `oska-run`'s `tasks.rs`: a shared locked state, owner-waits rule, unstarted join runs the task itself after an atomic claim. The lock is a futex word with the usual three states.
@@ -31,14 +31,14 @@ This changes the allocator, the reference counts and the entry code that every p
 ## Plan
 
 1. Atomic add and compare-and-swap in the IR and both assemblers, with encoding tests. No behaviour change.
-2. Futex lock for the allocator, behind the flag.
+2. Per-thread arenas with a remote-free list, behind the flag, tested on one thread with a simulated remote free.
 3. Per-thread depth and panic slot, behind the flag.
 4. `rt_sys_clone` and `rt_sys_futex` on Linux x86_64, then aarch64.
 5. Worker pool and scan in `std.rt` and `tasks.rs`; the differential suite `native_parallel` against the interpreter.
 6. Stress test with many seeds in the nightly job.
 7. #971: macOS and Windows.
 
-## Questions for Adam
+## Decisions
 
-- Is a lock around the allocator acceptable for the first version, or must it be per-thread arenas from the start?
-- Is ARMv8.1 atomics (`ldaddal`) acceptable as the aarch64 floor, or must it also run on plain ARMv8.0 with `ldaxr`/`stlxr` loops?
+- Allocator: per-thread arenas from the start (Adam, 2026-12-03).
+- Open: the aarch64 floor for atomics. Recommendation: ARMv8.0 `ldaxr`/`stlxr` loops, so no new minimum for aarch64 machines.
