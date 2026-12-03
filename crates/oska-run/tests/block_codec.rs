@@ -4,6 +4,10 @@
 //! Linux and must print the same (ADR 0014). The reference decoder below is
 //! a plain Rust decoder of the LZ4 block format, with the same bound and the
 //! same refusals; the Oska decoder must agree with it on every block.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
