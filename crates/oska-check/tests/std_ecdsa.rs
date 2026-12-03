@@ -5,6 +5,7 @@
 //! the module's helpers stay private, the module adds no audit site, and
 //! every function in it is pure. Its verdicts are held by test vectors that
 //! run as Oska tests (`crates/oskac/tests/fixtures/ecdsa_vectors.osk`).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 
@@ -170,7 +171,9 @@ fn the_module_checks_cleanly_under_the_rules_for_user_code() {
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect();
-    for word in [".expose()", ".assume_trusted()", "Secret"] {
+    // `sign` takes a `Secret` key and returns a `Secret` signature (#828),
+    // so the word is allowed; the module still has no audit site.
+    for word in [".expose()", ".assume_trusted()"] {
         assert!(
             !code.iter().any(|line| line.contains(word)),
             "std.ecdsa uses `{word}`"

@@ -4,7 +4,15 @@
 //! site, and the `oskac` built with the test-only feature `test-site`.
 //! Each test file declares `mod differential;` and `mod update_site;`.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};

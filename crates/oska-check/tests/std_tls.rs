@@ -8,6 +8,7 @@
 //! `expose()` sites are the short, reviewed list below, held by the report's
 //! audit list for the module's own file. What the module does at run time is
 //! held by `crates/oskac/tests/native_tls.rs`.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 
@@ -327,6 +328,7 @@ fn the_crypto_modules_it_uses_have_no_audit_site() {
         include_str!("../src/std/hmac.osk"),
         include_str!("../src/std/x25519.osk"),
         include_str!("../src/std/p256.osk"),
+        include_str!("../src/std/p256_ops.osk"),
         include_str!("../src/std/chacha20poly1305.osk"),
         include_str!("../src/std/aes128gcm.osk"),
         include_str!("../src/std/sha2.osk"),

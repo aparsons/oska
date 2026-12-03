@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The failure message of a comparison of two long outputs (#740): it names
 //! the first differing line and both lengths, and stays short.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

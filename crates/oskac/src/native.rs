@@ -516,6 +516,10 @@ pub(crate) fn random() -> u64 {
 }
 
 #[cfg(all(test, unix))]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

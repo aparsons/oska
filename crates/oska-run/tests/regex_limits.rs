@@ -3,6 +3,7 @@
 //! a compiled program, a group count and a nesting depth have limits that
 //! nothing raises; matching costs steps in proportion to the input (the
 //! classic ReDoS patterns included), so `--max-steps` bounds it.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

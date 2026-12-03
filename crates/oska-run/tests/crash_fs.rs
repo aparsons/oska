@@ -7,6 +7,10 @@
 //! The programs are Oska programs run on the interpreter. They mirror the
 //! models: `StoreLog` syncs before it acknowledges, `StoreLogAckEarly`
 //! does not, `StoreLogRenameFirst` renames before it syncs the data.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_run::{explore, run, CrashHost, CrashRecording, FakeHost, Tears};
 

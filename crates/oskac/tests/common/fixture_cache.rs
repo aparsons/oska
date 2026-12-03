@@ -2,6 +2,10 @@
 //! Fixture package caches for tests (ADR 0042): a scratch directory laid
 //! out as `<cache>/v1/<url>/<version>/{commit,files/}`, removed on drop.
 //! Nothing here touches the network.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 

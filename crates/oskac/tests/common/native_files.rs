@@ -3,7 +3,14 @@
 //! and `native_files_swaps.rs`), included by each with `#[path]` and not
 //! declared in `mod.rs`: they need the suite's own `differential` module.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use crate::differential::{assert_same, Case, Outcome};
 use std::path::Path;

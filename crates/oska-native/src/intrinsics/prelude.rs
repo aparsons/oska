@@ -247,6 +247,10 @@ pub const PRELUDE: &[(&str, Prelude)] = &[
         "FileWrite.write_bytes",
         Prelude::Runtime("file_write_bytes"),
     ),
+    (
+        "FileWrite.write_private_bytes",
+        Prelude::Runtime("file_write_private_bytes"),
+    ),
     ("TestContext.printed", Prelude::Runtime("test_printed")),
     (
         "TestContext.answer_approval",
@@ -279,6 +283,10 @@ pub const PRELUDE: &[(&str, Prelude)] = &[
         "NetListen.restrict_to_loopback",
         Prelude::Runtime("net_restrict_to_loopback"),
     ),
+    // `Acme` holds nothing and only attenuates; its narrowing is a `Sock`
+    // that holds the domain and no socket (`std.rt`).
+    ("Acme.restrict_to", Prelude::Runtime("acme_restrict_to")),
+    ("AcmeDomain.domain", Prelude::Runtime("acme_domain")),
     ("HostConnect.connect", Prelude::Runtime("host_connect")),
     (
         "HostConnect.exchange_datagram",

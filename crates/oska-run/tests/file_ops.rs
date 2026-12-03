@@ -11,6 +11,10 @@
 //! temporary directory, with real symlinks and hard links, and each is red
 //! without the refusal it checks: a program that is not refused would
 //! change or remove the file outside the root.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

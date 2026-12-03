@@ -4,6 +4,7 @@
 //! new copy for every character. A program sees the same characters as
 //! before, and under `--max-memory` each character's text is still
 //! charged, and freed, as a text of its own.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

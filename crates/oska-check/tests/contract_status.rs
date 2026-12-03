@@ -3,6 +3,10 @@
 //! clause is listed with its function, kind, position and status, and
 //! `contract_counts` counts them by status. Only `runtime-checked` is
 //! produced; the schema also holds `proved` and `counterexample`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

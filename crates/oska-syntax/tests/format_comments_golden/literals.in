@@ -1,0 +1,6 @@
+fn main() {
+    let a = "http://x.test/ // not a comment"
+    let b = sql"SELECT '//' FROM t" // real comment with "quotes" and // slashes
+    // a comment with \u{202e} bidi: ‮ and confusable аpple
+    let c = "‮ // inside a string ‬" // ‮ trailing bidi ‬
+}

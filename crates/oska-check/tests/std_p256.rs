@@ -8,6 +8,7 @@
 //! that run as Oska tests (`crates/oskac/tests/fixtures/p256_rfc5903.osk`),
 //! and its machine code's freedom from secret-dependent branches by
 //! `oska-native`'s constant-time tests.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 
@@ -140,12 +141,19 @@ fn a_scalar_that_is_not_secret_is_refused() {
 
 #[test]
 fn a_private_helper_cannot_be_used() {
+    // The curve arithmetic is in `std.p256_ops`; `std.p256` has only its two
+    // functions, and the helpers of `std.p256_ops` are private there.
     assert_errors(
         "use std.p256\n\
          fn main() {\n    let _ = p256.invert([])\n}",
+        &[("E0312", "invert")],
+    );
+    assert_errors(
+        "use std.p256_ops\n\
+         fn main() {\n    let _ = p256_ops.invert([])\n}",
         &[("E0360", "invert")],
     );
-    assert_errors("use std.p256.{multiply}", &[("E0360", "multiply")]);
+    assert_errors("use std.p256_ops.{add_points}", &[("E0360", "add_points")]);
 }
 
 // ---- Purity and audit sites ---------------------------------------------------------
