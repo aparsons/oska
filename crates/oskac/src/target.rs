@@ -218,6 +218,7 @@ pub(crate) fn on_package(
         let options = oska_run::TestOptions {
             integration: flags.integration,
             filter,
+            seed: flags.seed,
         };
         if let Some(target) = native::native_target(flags) {
             match native_test::test_program(program, target, options, json, &cached) {

@@ -526,10 +526,11 @@ A block used as an expression. Its span is the block's span, so the statements s
 
 #### `ScopeExpr`
 
-`scope |handle| { body }`.
+`scope |handle| { body }`, or `scope(sched) |handle| { body }` for a scope that holds a `Sched` (ADR 0046).
 
 | Field | Type | Notes |
 | --- | --- | --- |
+| `sched` | expression node | optional; present only for `scope(sched)` |
 | `handle` | `Ident` |  |
 | `body` | `Block` |  |
 

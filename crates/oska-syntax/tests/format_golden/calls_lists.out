@@ -1,0 +1,24 @@
+fn main() {
+    let short = [1, 2, 3]
+    let empty = []
+    let c = frobnicate(
+        first_argument_name,
+        second_argument_name,
+        third_argument_name,
+        fourth_argument_name,
+    )
+    let l = [
+        first_element_of_list,
+        second_element_of_list,
+        third_element_of_list,
+        fourth_element_of_list,
+    ]
+    let k = copy(src: a, dst: b)
+    let nested = outer(
+        inner(first_argument_name, second_argument_name, third_argument_name),
+        x,
+        y,
+        z,
+    )
+    io.println("hello")?
+}

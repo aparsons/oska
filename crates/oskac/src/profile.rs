@@ -112,6 +112,7 @@ fn profile_checked(
     let options = oska_run::TestOptions {
         integration: false,
         filter,
+        seed: None,
     };
     let report = oska_run::profile::profile_tests(program, options, limits);
     if !report.diagnostics.is_empty() {

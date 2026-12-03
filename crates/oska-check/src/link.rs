@@ -1541,7 +1541,14 @@ impl Rewriter<'_> {
                 }
             }
             ExprKind::Block(block) => self.block(block),
-            ExprKind::Scope { handle, body } => {
+            ExprKind::Scope {
+                sched,
+                handle,
+                body,
+            } => {
+                if let Some(sched) = sched {
+                    self.expr(sched);
+                }
                 self.locals.push(handle.name.clone());
                 self.block(body);
                 self.locals.pop();

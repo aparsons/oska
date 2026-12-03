@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use oska_check::builtins;
@@ -527,7 +527,7 @@ fn args_get(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> 
     let found = usize::try_from(args[1].as_int())
         .ok()
         .and_then(|i| all.get(i));
-    Ok(Value::option(found.map(|a| Value::Str(Rc::clone(a)))))
+    Ok(Value::option(found.map(|a| Value::Str(Arc::clone(a)))))
 }
 
 /// `Env.get(self, name)`: the variable, or `None` when it is not set.
@@ -754,7 +754,7 @@ fn attenuated_root(fs: &FsCap, opened: io::Result<RootHandle>, at: &str) -> Root
     match opened {
         Ok(root) => Root::Dir(root),
         Err(_) if matches!(fs.root, Root::Nowhere(_)) => fs.root.clone(),
-        Err(error) => Root::Nowhere(Rc::from(format!(
+        Err(error) => Root::Nowhere(Arc::from(format!(
             "cannot restrict to `{at}`: {}",
             oska_sys::io_error_message(&error)
         ))),
@@ -970,7 +970,7 @@ fn metadata_value(result: io::Result<crate::host::Meta>, span: Span) -> Result<V
             };
             Ok(Value::ok(Value::Struct {
                 ty: "Metadata".into(),
-                fields: Rc::new(vec![
+                fields: Arc::new(vec![
                     Value::variant("FileKind", kind, Vec::new()),
                     Value::int(i128::from(meta.size)),
                 ]),
@@ -1480,9 +1480,7 @@ mod tests {
     fn the_exempt_types_are_the_ones_with_no_runtime_and_have_no_intrinsics() {
         let names = bodiless_prelude_functions();
         let exempt = no_runtime();
-        for expected in ["Spawn", "Sched"] {
-            assert!(exempt.iter().any(|e| e == expected), "{exempt:?}");
-        }
+        assert!(exempt.iter().any(|e| e == "Spawn"), "{exempt:?}");
         // The network has a runtime (ADR 0025).
         for run in [
             "Net",

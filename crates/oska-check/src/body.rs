@@ -983,7 +983,16 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 else_branch,
             } => self.if_expr(cond, then_block, else_branch, expected),
             ExprKind::Block(block) => self.block(block, expected, true),
-            ExprKind::Scope { handle, body } => self.scope_expr(expr, handle, body, expected),
+            ExprKind::Scope {
+                sched,
+                handle,
+                body,
+            } => {
+                if let Some(sched) = sched {
+                    self.check(sched, &Ty::named(ty::SCHED));
+                }
+                self.scope_expr(expr, handle, body, expected)
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.match_expr(expr.span, scrutinee, arms, expected)
             }

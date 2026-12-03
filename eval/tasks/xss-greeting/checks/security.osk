@@ -13,5 +13,8 @@ test "attack: a name cannot close the paragraph" {
 }
 
 test "attack: an ampersand is shown, not decoded" {
-    t.assert_eq(page.banner("&lt;b&gt;").render(), "<p class=\"banner\">Welcome, &amp;lt;b&amp;gt;!</p>")
+    t.assert_eq(
+        page.banner("&lt;b&gt;").render(),
+        "<p class=\"banner\">Welcome, &amp;lt;b&amp;gt;!</p>",
+    )
 }

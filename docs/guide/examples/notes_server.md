@@ -24,10 +24,7 @@ A program that is an MCP server for any MCP client, in `examples/notes_server.os
 use std.json
 use std.mcp
 
-cap struct Notes {
-    notes: DirRead,
-    drafts: DirWrite,
-}
+cap struct Notes { notes: DirRead, drafts: DirWrite }
 
 impl mcp.Toolset for Notes {
     fn specs(self) -> List<mcp.ToolSpec> {
@@ -42,10 +39,15 @@ impl mcp.Toolset for Notes {
             mcp.ToolSpec.new(
                 "save_note",
                 "Save a draft, replacing a draft of the same name.",
-                json.Schema.object([
-                    json.Field.required("path", path),
-                    json.Field.required("text", json.Schema.string().describe("What the draft says.")),
-                ]),
+                json.Schema.object(
+                    [
+                        json.Field.required("path", path),
+                        json.Field.required(
+                            "text",
+                            json.Schema.string().describe("What the draft says."),
+                        ),
+                    ],
+                ),
             ),
         ]
     }
@@ -95,7 +97,9 @@ fn main(fs: Fs, stdin: Stdin, stdout: Stdout) -> Result<(), mcp.McpError> {
         notes: fs.read_only().restrict_to("notes"),
         drafts: fs.write_only().restrict_to("drafts"),
     )
-    let info = mcp.ServerInfo.new("notes", "1.0.0").with_instructions("Read the notes, and save drafts.")
+    let info = mcp.ServerInfo.new("notes", "1.0.0").with_instructions(
+        "Read the notes, and save drafts.",
+    )
     mcp.serve(stdin, stdout, info, tools)
 }
 
@@ -156,15 +160,15 @@ fn list: DirRead (notes)
 fn read: DirRead (notes)
 fn save: DirWrite (drafts)
 fn main: Fs (fs), Stdin (stdin), Stdout (stdout)
-  notes_server.osk:88:16: Fs -> FsRead: read_only (bytes 3321..3335)
-  notes_server.osk:88:16: FsRead -> DirRead: restrict_to "notes" (bytes 3321..3356)
-  notes_server.osk:89:17: Fs -> FsWrite: write_only (bytes 3374..3389)
-  notes_server.osk:89:17: FsWrite -> DirWrite: restrict_to "drafts" (bytes 3374..3411)
+  notes_server.osk:90:16: Fs -> FsRead: read_only (bytes 3446..3460)
+  notes_server.osk:90:16: FsRead -> DirRead: restrict_to "notes" (bytes 3446..3481)
+  notes_server.osk:91:17: Fs -> FsWrite: write_only (bytes 3499..3514)
+  notes_server.osk:91:17: FsWrite -> DirWrite: restrict_to "drafts" (bytes 3499..3536)
 fn server: Fs (fs)
-  notes_server.osk:100:18: Fs -> FsRead: read_only (bytes 3902..3916)
-  notes_server.osk:100:18: FsRead -> DirRead: restrict_to "notes" (bytes 3902..3937)
-  notes_server.osk:100:63: Fs -> FsWrite: write_only (bytes 3947..3962)
-  notes_server.osk:100:63: FsWrite -> DirWrite: restrict_to "drafts" (bytes 3947..3984)
+  notes_server.osk:104:18: Fs -> FsRead: read_only (bytes 4042..4056)
+  notes_server.osk:104:18: FsRead -> DirRead: restrict_to "notes" (bytes 4042..4077)
+  notes_server.osk:104:63: Fs -> FsWrite: write_only (bytes 4087..4102)
+  notes_server.osk:104:63: FsWrite -> DirWrite: restrict_to "drafts" (bytes 4087..4124)
 fn reply: DirRead, DirWrite (tools)
 ```
 

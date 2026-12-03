@@ -1,0 +1,28 @@
+fn main() { // after the brace
+    let a = 1 // at the end of a statement
+    let b    =   2     // spaced   
+    use_it(a, b)//glued
+    if a == b { // after an if brace
+        use_it(1, 2) // inside
+    } else {
+        use_it(3, 4) // else
+    }
+}
+
+enum E {
+    A, // first
+    B(Int), // second
+    C // no comma
+}
+
+struct S {
+    a: Int, // field a
+    b: Int // field b
+}
+
+fn use_it(a: Int, b: Int) {} // empty body
+
+fn long() {
+    let value = compute_something_long(argument_number_one, argument_number_two, argument_three) // this trailing comment is long
+    let other = compute_something_long(argument_number_one, argument_number_two, argument_three_x, four) // c
+}

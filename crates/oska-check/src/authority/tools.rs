@@ -458,7 +458,12 @@ impl Uses<'_, '_> {
                 }
             }
             ExprKind::Block(b) => self.block(b, out),
-            ExprKind::Scope { body, .. } => self.block(body, out),
+            ExprKind::Scope { sched, body, .. } => {
+                if let Some(sched) = sched {
+                    self.expr(sched, out);
+                }
+                self.block(body, out)
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee, out);
                 for arm in arms {
