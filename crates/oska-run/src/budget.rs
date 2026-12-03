@@ -15,7 +15,7 @@
 //! `std.rt` keeps the same counters natively (its "Budgets" section), with
 //! the same rules, so both backends refuse and report alike.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::builtins;
 use oska_syntax::Span;
@@ -228,7 +228,7 @@ fn budget(value: &Value) -> usize {
 fn record(ty: &str, fields: Vec<Value>) -> Value {
     Value::Struct {
         ty: ty.into(),
-        fields: Rc::new(fields),
+        fields: Arc::new(fields),
     }
 }
 

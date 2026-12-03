@@ -1,0 +1,6 @@
+fn ordered: Stdout (io)
+fn parallel: Stdout (io), Sched (sched)
+fn pure: pure
+fn main: Stdout (io)
+main.osk:2:5: audit: scope_in_order (bytes 29..122)
+main.osk:9:5: audit: scope_sched (bytes 170..270)

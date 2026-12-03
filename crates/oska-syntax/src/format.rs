@@ -1039,10 +1039,21 @@ impl Printer<'_> {
             }
             ExprKind::If { .. } => group(self.if_chain(expr)),
             ExprKind::Block(block) => self.block(block, false),
-            ExprKind::Scope { handle, body } => cat(vec![
-                text(format!("scope |{}| ", handle.name)),
-                self.block(body, true),
-            ]),
+            ExprKind::Scope {
+                handle,
+                body,
+                sched,
+            } => {
+                let mut parts = vec![text("scope")];
+                if let Some(sched) = sched {
+                    parts.push(text("("));
+                    parts.push(self.expr(sched));
+                    parts.push(text(")"));
+                }
+                parts.push(text(format!(" |{}| ", handle.name)));
+                parts.push(self.block(body, true));
+                cat(parts)
+            }
             ExprKind::Match { scrutinee, arms } => {
                 let head = cat(vec![text("match "), self.expr(scrutinee), text(" {")]);
                 if arms.is_empty() {

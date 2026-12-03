@@ -2,10 +2,10 @@
 //! The canonical formatter: golden input and output pairs for each
 //! construct, and the three properties over every Oska file in the
 //! repository.
-#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![expect(
     clippy::expect_used,
-    reason = "test code: a failed expect fails the test"
+    clippy::panic,
+    reason = "test code: a failed expect or panic fails the test"
 )]
 
 use oska_syntax::{format_source, module_to_tree, parse_module, FormatError};

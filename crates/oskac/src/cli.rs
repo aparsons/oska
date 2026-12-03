@@ -21,7 +21,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -40,13 +40,16 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--update]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
                                            those whose names contain the
-                                           substring; with --update, write
-                                           new and changed snapshots
+                                           substring; with --seed, the seed
+                                           of `t.sched`, which orders the
+                                           tasks of a `scope(t.sched)`; with
+                                           --update, write new and changed
+                                           snapshots
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -172,6 +175,11 @@ pub(crate) struct Flags {
     pub(crate) release: bool,
     /// `--integration`: `oskac test` runs `#[integration]` tests too.
     pub(crate) integration: bool,
+    /// `--seed=<n>`: the seed of every test's `t.sched`, for `oskac test`.
+    pub(crate) seed: Option<u64>,
+    /// `--workers=<n>`: the most worker threads for tasks, for `oskac run`
+    /// and `oskac test`. It beats `OSKA_WORKERS`.
+    pub(crate) workers: Option<usize>,
     /// `--interpret`: `oskac run` and `oskac test` use the interpreter
     /// on a host with a native backend too (`native.rs`).
     pub(crate) interpret: bool,
@@ -324,6 +332,28 @@ impl CommandLine {
                 target if target.starts_with("--target=") => {
                     line.target = target.strip_prefix("--target=").map(str::to_string);
                 }
+                seed if seed.starts_with("--seed=") => {
+                    match seed["--seed=".len()..].parse::<u64>() {
+                        Ok(seed) if line.flags.seed.is_none() => line.flags.seed = Some(seed),
+                        Ok(_) => line.refuse_filter("--seed is given more than once"),
+                        Err(_) => {
+                            line.refuse_filter("--seed takes a whole number, such as --seed=7")
+                        }
+                    }
+                }
+                workers if workers.starts_with("--workers=") => {
+                    match workers["--workers=".len()..].parse::<usize>() {
+                        Ok(count) if count > 0 && line.flags.workers.is_none() => {
+                            line.flags.workers = Some(count);
+                        }
+                        Ok(0) | Err(_) => {
+                            line.refuse_filter(
+                                "--workers takes a positive whole number, such as --workers=4",
+                            );
+                        }
+                        Ok(_) => line.refuse_filter("--workers is given more than once"),
+                    }
+                }
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
@@ -428,6 +458,8 @@ mod tests {
                 json: true,
                 release: false,
                 integration: true,
+                seed: None,
+                workers: None,
                 interpret: false,
                 dry_run: false,
                 placeholders: false,

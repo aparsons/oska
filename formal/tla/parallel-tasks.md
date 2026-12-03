@@ -10,6 +10,8 @@ Design notes for the parallel-execution milestone's spec (ADR 0019, issues #432 
 | `SharedCounts` | reference counts on values that tasks share, and the `var` write rule (ADR 0001) | 3 tasks that start out sharing a value, 3 value ids, 2 references per task per value, 2 writes | about 6 s (56,784 states) |
 | `SharedCountsRacy` | `SharedCounts` with a count update that is not atomic (broken on purpose) | as `SharedCounts` | fails in about 2 s: `NoUseAfterFree` violated after 8 steps |
 | `ScopedTasksLeakyScopes` | `ScopedTasks` without the scope-capture rule below (broken on purpose) | as `ScopedTasks` | fails in about 1 s: `SpawnOnlyIntoOpenScopes` violated after 5 steps |
+| `ScopedTasksSched` | `ScopedTasks` plus the `Sched` gate of ADR 0046: a task that holds a capability, in a scope that holds no `Sched`, is ordered (see [The `Sched` gate](#the-sched-gate)) | `main` and 2 spawned tasks, 2 scopes, 2 workers, each task with or without a capability and each scope with or without `Sched` | about 5 s (117,594 states) |
+| `ScopedTasksNoGate` | `ScopedTasksSched` with the gate off (broken on purpose) | as `ScopedTasksSched` | fails in about 1 s: `NoParallelEffects` violated after 8 steps |
 | `Channels` | `Sched` channels: send, receive, close, `select`, and the deadlocks they allow | `main` and 2 spawned tasks, 2 channels (a rendezvous, and one that holds 1 message), 2 messages, 2 workers | about 40 s (172,310 states; 38 s to 46 s measured), 5 s of it on the temporal property |
 | `ChannelsBuffer2` | `Channels` with a buffer of 2, so a buffer holds two messages and their order is checked | as `Channels`, but the second channel holds 2 messages | about 36 s (168,369 states) |
 | `ChannelsRacySelect` | `Channels` with a `select` that scans its arms without locking them (broken on purpose) | as `Channels` | fails in about 1 s: `SelectChoosesReady` violated in a 6-state trace |
@@ -46,6 +48,25 @@ The models check sequentially consistent interleavings: TLC runs one atomic step
 | `DeadlockNeedsAChannel`, `DeadlockIsReal` | Channels | invariant | a reported deadlock has a task parked on a channel, and no task can take any step again (stated with `ENABLED`, apart from the runtime's test) |
 | deadlock check | Channels | TLC's own (on) | every state but the end has a next step: a program that deadlocks reaches the runtime's report, never a silent hang |
 | `EndsOrReportsDeadlock` | Channels | temporal, under fairness | the program ends, or the runtime reports its deadlock |
+
+## The `Sched` gate
+
+ADR 0046 lets a task run in parallel in any scope when it captures no capability, and only in a scope that holds `Sched` when it does. `ScopedTasksSched` adds that rule to `ScopedTasks` (it instances that model, so the scheduler is not copied). Each spawned task gets a capability bit and each scope that opens gets a `Sched` bit, both chosen freely.
+
+A task is **ordered** when it holds a capability, its scope holds no `Sched`, and it is not `main`. Ordered tasks start only in this order and never two at once:
+
+- no other ordered task is running (a parked task is not running, so it gives up its turn);
+- every earlier ordered task of the same scope has started.
+
+| Property | Kind | Says |
+| --- | --- | --- |
+| `NoParallelEffects` | invariant | at most one ordered task runs at a time, so effects of tasks without `Sched` never interleave |
+| `OrderedStartInSpawnOrder` | invariant | ordered tasks of a scope start in spawn order |
+| `ProgramEnds`, deadlock check | temporal under fairness, TLC's own | the gate neither starves nor deadlocks: an ordered task that joins a later ordered task parks, and the turn passes on |
+
+`ScopedTasksNoGate` removes the gate, and TLC finds two ordered tasks running at once. A one-off run at `main` and 3 spawned tasks in 1 scope (252,686 states, 10 s) also passed, which covers three ordered tasks in spawn order. The bound is small on purpose: one more task or scope takes the model from seconds to minutes, because the capability and `Sched` bits multiply the state space (`main` and 3 tasks in 2 scopes took 5 min).
+
+**Not modeled:** that an ordered task starts only while its owner waits at a `join` or the end of the scope, which is how the sequential v0 runs tasks. The model gates ordered tasks against each other, which is what makes their effects unable to interleave; the owner rule keeps the owner's own effects out too, and the runtime ticket for the interpreter implements it. `SharedCounts` needs no change: the gate only delays starts, and the models of counts already allow every interleaving.
 
 ## The scheduler
 
