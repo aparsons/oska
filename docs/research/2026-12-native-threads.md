@@ -41,4 +41,13 @@ This changes the allocator, the reference counts and the entry code that every p
 ## Decisions
 
 - Allocator: per-thread arenas from the start (Adam, 2026-12-03).
-- Open: the aarch64 floor for atomics. Recommendation: ARMv8.0 `ldaxr`/`stlxr` loops, so no new minimum for aarch64 machines.
+- aarch64 atomics: support both (Adam, 2026-12-03). The backend emits both forms and a program picks one at startup. Design below.
+
+## aarch64: both atomic forms
+
+- **Two encodings of each atomic IR instruction.** The v8.1 form (`ldaddal`, `casal`) and the v8.0 form (`ldaxr`/`stlxr` loop). Both get encoding tests.
+- **One flag chosen at startup.** `_start` sets a word in writable data to 1 if the core has v8.1 atomics. Each atomic site loads the flag and branches to one of the two forms. The branch is predictable, so it costs about one cycle, and one binary runs on every aarch64 core.
+- **Detection, one platform call each.** Linux reads `AT_HWCAP` bit `HWCAP_ATOMICS` from the auxiliary vector that follows envp on the entry stack, so it needs no system call. macOS asks `sysctlbyname("hw.optional.armv8_1_atomics")` through libSystem (ADR 0015). Windows calls `IsProcessorFeaturePresent(PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE)` in kernel32 (ADR 0020).
+- **Test both paths on one machine.** A hidden build option forces the flag to 0, so CI on a v8.1 runner exercises the loops. Both forms run in the differential suite and the stress test.
+- **x86_64** has one form (`lock xadd`, `lock cmpxchg`) and no flag.
+- Cost: a few more bytes per atomic site and one extra data word. A later change can drop the branch for a build that targets v8.1 only.
