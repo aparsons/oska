@@ -493,6 +493,7 @@ fn indent_before(src: &str, start: usize) -> String {
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "test code: a failed expect fails the test"
 )]
 mod tests {

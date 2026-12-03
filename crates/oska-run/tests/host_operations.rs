@@ -4,6 +4,11 @@
 //! back for each operation, and what each refuses. A refusal on a root
 //! that is a single file, a name that is a symlink, or a path that is not
 //! there is a trust-boundary check, so each is tested.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

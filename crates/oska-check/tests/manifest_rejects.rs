@@ -3,6 +3,11 @@
 //! key, a value, an escape or an array is wrong gives its own code and
 //! says what to change, and the fix of an unapproved dependency lands
 //! where `[approved]` is. Also the order of two versions.
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_check::{compare_semver, parse_manifest, Manifest};
 use oska_syntax::Diagnostic;
