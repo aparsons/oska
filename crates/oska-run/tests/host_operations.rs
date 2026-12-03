@@ -862,9 +862,6 @@ fn a_real_host_round_trips_files_and_lists_them_sorted() {
     host.sync_dir_beneath(&dir).expect("the operation succeeds");
 }
 
-// Not run on Windows: moving a file into a subdirectory of the root fails there
-// with an I/O error (seen in CI, not yet investigated; see the follow-up on #1140).
-#[cfg(unix)]
 #[test]
 fn a_real_host_renames_and_removes_beneath_a_root() {
     let scratch = Scratch::new("rename");
