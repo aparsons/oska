@@ -56,6 +56,11 @@ impl Body<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::expect_used,
+        reason = "test code: a failed expect fails the test"
+    )]
+
     use super::*;
     use crate::ir::Module;
 
