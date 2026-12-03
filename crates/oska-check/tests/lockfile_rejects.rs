@@ -3,6 +3,10 @@
 //! strict JSON reader says no (#1147): the diagnostics that name
 //! `oska.lock`, the escapes the writer and the reader agree on, and the
 //! malformed text the reader turns away with `E0426`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_check::{
     lock_unwritable, lock_would_change, lockfile_unreadable, LockEntry, Lockfile, LOCKFILE_PATH,
