@@ -214,6 +214,7 @@ verdict Words.cfg 12 safe.log 1 'one identifier' "a .cfg whose expect-violation 
 #   BROKEN GOOD FLAG INVARIANT
 broken_models='SharedCountsRacy SharedCounts Atomic NoUseAfterFree
 ScopedTasksLeakyScopes ScopedTasks ConfineScopes SpawnOnlyIntoOpenScopes
+ScopedTasksNoGate ScopedTasksSched Gate NoParallelEffects
 ChannelsRacySelect Channels LockArms SelectChoosesReady
 ChannelsLossyClose Channels CloseKeepsBuffer NoLostMessage
 StoreLogAckEarly StoreLog AckAfterSync AckedSurvive

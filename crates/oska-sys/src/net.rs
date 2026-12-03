@@ -15,11 +15,11 @@
 //! connects to the addresses. [`exchange_datagram`] is the UDP half that
 //! `std.dns` asks name servers with.
 
-use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long `connect` waits for each address to answer.
@@ -48,7 +48,7 @@ const MAX_LABEL_LEN: usize = 63;
 #[derive(Debug)]
 pub struct NetStream {
     socket: TcpStream,
-    closed: Cell<bool>,
+    closed: AtomicBool,
 }
 
 impl NetStream {
@@ -106,7 +106,7 @@ impl NetStream {
         socket.set_write_timeout(Some(READ_TIMEOUT))?;
         Ok(NetStream {
             socket,
-            closed: Cell::new(false),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -133,7 +133,7 @@ impl NetStream {
 
     /// End the connection now. Every later use fails.
     pub fn close(&self) {
-        if !self.closed.replace(true) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
             // A socket already reset by the other side has nothing left to
             // shut down, and no one to tell.
             let _ = self.socket.shutdown(Shutdown::Both);
@@ -141,7 +141,7 @@ impl NetStream {
     }
 
     fn check_open(&self) -> io::Result<()> {
-        if self.closed.get() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(io::Error::other("the connection is closed"));
         }
         Ok(())

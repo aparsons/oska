@@ -307,6 +307,7 @@ pub const CORE_METHODS: &[(&str, &[&str])] = &[
         "List",
         &[
             "filter",
+            "par_map",
             "fold",
             "any",
             "all",

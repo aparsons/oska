@@ -34,6 +34,7 @@ pub(crate) fn test_file(
     let options = oska_run::TestOptions {
         integration,
         filter,
+        seed: flags.seed,
     };
     let places = Places::File { path, src: &src };
     if let Some(target) = native::native_target(flags) {
