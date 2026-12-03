@@ -1,0 +1,7 @@
+const S: String = "a  //  b {name} \{ \""
+const Q: Query = sql"SELECT *   FROM t -- x  /* y */"
+const N: Int = 1_000_000
+const F: Float = 1.5e-3
+fn main() { let t = true
+    let u = ()
+}

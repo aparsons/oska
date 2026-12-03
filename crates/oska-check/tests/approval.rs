@@ -114,10 +114,11 @@ fn a_test_context_cannot_be_given_a_forged_approver() {
     assert_errors(
         "use std.approval.{Approver}
 use std.budget.{Budget}
+use std.sched.{Sched}
 use std.test.{TestContext}
-fn main(io: Stdout, stdin: Stdin, stderr: Stderr, fs: Fs, clock: Clock, random: Random, budget: Budget, net: Net) {
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr, fs: Fs, clock: Clock, random: Random, budget: Budget, net: Net, sched: Sched) {
     let approver = Approver(stdin: stdin, stderr: stderr)
-    let _ = TestContext(fs: fs, clock: clock, random: random, stdout: io, budget: budget, approver: approver, net: net)
+    let _ = TestContext(fs: fs, clock: clock, random: random, stdout: io, budget: budget, approver: approver, net: net, sched: sched)
 }
 ",
         &[("E0271", "Approver")],

@@ -1,0 +1,16 @@
+fn main(io: Stdout) {
+    let f = |x| x + 1
+    let g = || work()
+    let h = |a: Int, b: Int| { a + b }
+    let ys = xs.map(|x| { let y = x * 2
+        y })
+    scope |s| {
+        let t = s.spawn(|| compute(1))
+        t.join()
+    }
+    for i in 0..10 { io.println("{i}") }
+    while true { break }
+    for i in 0..n {
+        continue
+    }
+}

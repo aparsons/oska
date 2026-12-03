@@ -6,7 +6,7 @@
 //! reference-counted vector (ADR 0001): reading one shares it.
 
 use std::cell::OnceCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_syntax::Span;
 
@@ -419,7 +419,7 @@ fn string_chars(
 /// first time `String.chars` needs them. A character taken from a text
 /// shares its text from here (#501).
 #[derive(Default)]
-pub(crate) struct AsciiTexts(OnceCell<Box<[Rc<str>]>>);
+pub(crate) struct AsciiTexts(OnceCell<Box<[Arc<str>]>>);
 
 impl AsciiTexts {
     /// `c`'s shared text, if `c` is ASCII.
@@ -429,10 +429,10 @@ impl AsciiTexts {
         }
         let texts = self.0.get_or_init(|| {
             (0..=127u8)
-                .map(|byte| Rc::from(char::from(byte).encode_utf8(&mut [0; 4]) as &str))
+                .map(|byte| Arc::from(char::from(byte).encode_utf8(&mut [0; 4]) as &str))
                 .collect()
         });
-        Some(Value::Str(Rc::clone(&texts[c as usize])))
+        Some(Value::Str(Arc::clone(&texts[c as usize])))
     }
 }
 
@@ -508,12 +508,12 @@ fn string_repeat(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value,
 )]
 #[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use super::AsciiTexts;
     use crate::value::Value;
 
-    fn text(value: Option<Value>) -> Option<Rc<str>> {
+    fn text(value: Option<Value>) -> Option<Arc<str>> {
         match value {
             Some(Value::Str(text)) => Some(text),
             other => panic!("expected a text, found {other:?}"),
@@ -526,7 +526,7 @@ mod tests {
         let first = text(ascii.get('a')).expect("'a' is ASCII");
         let second = text(ascii.get('a')).expect("'a' is ASCII");
         assert_eq!(&*first, "a");
-        assert!(Rc::ptr_eq(&first, &second), "both are the one shared text");
+        assert!(Arc::ptr_eq(&first, &second), "both are the one shared text");
         assert_eq!(text(ascii.get('\u{7f}')).as_deref(), Some("\u{7f}"));
         assert_eq!(text(ascii.get('\0')).as_deref(), Some("\0"));
     }

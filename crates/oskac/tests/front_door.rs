@@ -212,6 +212,18 @@ const PROBES: &[(&str, Probe)] = &[
         ),
     ),
     (
+        "Parallel tasks that capture no capability, and `par_map`",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             let squares = [1, 2, 3, 4].par_map(|n| n * n)\n    \
+             let count = squares.len()\n    \
+             let total = scope |s| {\n        \
+             let a = s.spawn(|| 2 + 3)\n        \
+             a.join()\n    }\n    \
+             io.println(\"{count} {total}\")\n}\n",
+        ),
+    ),
+    (
         "`Untrusted` text and `assume_trusted`",
         Probe::Program(
             "fn main(io: Stdout, env: Env) -> Result<(), IoError> {\n    \

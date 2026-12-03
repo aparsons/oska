@@ -294,7 +294,7 @@ else
   bad "a docs, workflow and script change skips the cargo steps" "exit $status, log: $log"
 fi
 skips=$(printf '%s\n' "$out" | grep -c 'no cargo input differs from origin/main' || true)
-if [ "$skips" -eq 5 ]; then
+if [ "$skips" -eq 6 ]; then
   ok "each skipped cargo step says why"
 else
   bad "each skipped cargo step says why" "got: $out"
@@ -341,7 +341,7 @@ for change in 'echo two >docs/index.md' 'echo new >docs/new.md' \
   fi
 done
 if printf '%s\n' "$out" | grep -qx '  pkg-a reads_docs' &&
-  [ "$(printf '%s\n' "$out" | grep -cE '^(skipped|narrowed): only docs/ differs from origin/main')" -eq 5 ] &&
+  [ "$(printf '%s\n' "$out" | grep -cE '^(skipped|narrowed): only docs/ differs from origin/main')" -eq 6 ] &&
   printf '%s\n' "$out" | grep -x -A1 '== oskac type-checks for Windows' | grep -q '^skipped: only docs/ differs'; then
   ok "each cargo step of a docs-only run says why it skipped or narrowed, and which tests run"
 else

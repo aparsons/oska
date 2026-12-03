@@ -37,7 +37,7 @@
 //!   it was refused before it started (`E0370`, `E0371`, `E0380`).
 //! - `101`: the program panicked.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::program::Program;
 use oska_syntax::Diagnostic;
@@ -65,6 +65,7 @@ mod secrets;
 pub mod snapshots;
 mod support;
 mod tasks;
+pub use tasks::{set_workers, workers};
 mod testing;
 mod traits;
 mod value;
@@ -77,7 +78,7 @@ pub use panics::codes;
 pub use resolve::Files as NameFiles;
 pub use testing::{
     escape_control, test, test_duration_ms, test_program, test_refusal, test_result, Filtered,
-    TestOptions, TestReport, TestResult, TestStatus,
+    TestOptions, TestReport, TestResult, TestStatus, DEFAULT_SEED,
 };
 
 use interp::{Interpreter, Stream};
@@ -314,6 +315,7 @@ fn ungranted(program: &Program) -> Option<Diagnostic> {
         let (kind, how) = match param.as_str() {
             "HostConnect" => ("host", "`restrict_to` on `Net` or `NetConnect`"),
             "LoopbackListen" => ("loopback listener", "`restrict_to_loopback` on `NetListen`"),
+            "Sched" => ("scheduler", "a test's `t.sched`"),
             "AcmeDomain" => ("domain", "`restrict_to` on `Acme`"),
             _ if param.starts_with("File") => (
                 "file",
@@ -381,7 +383,7 @@ fn run_main(
             let ty = param.ty.to_string();
             if ty == builtins::ARGS {
                 Some(Value::Args(
-                    args.iter().map(|a| Rc::from(a.as_str())).collect(),
+                    args.iter().map(|a| Arc::from(a.as_str())).collect(),
                 ))
             } else {
                 Capability::granted(&ty).map(Value::Capability)

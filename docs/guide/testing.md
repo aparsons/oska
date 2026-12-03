@@ -210,6 +210,16 @@ With `--format=json` the report lists them in `"snapshots"`, after `skipped` (an
 
 The test runner, not the test, reads and writes the snapshots: a test keeps only its stand-in capabilities, so `t.fs` cannot see them. A test that panics fails with its panic, and its snapshots are neither compared nor written. The runner follows no symlink under `snapshots/`: a symlinked directory or snapshot fails the test with `P0014`. Snapshots behave the same natively and with `--interpret`.
 
+## Tasks in a test
+
+A `scope(t.sched) |s| { ... }` runs its tasks in an order that `t.sched`'s seed chooses, so a test can try an order that a real run might take. The same seed gives the same order, every time. Without `--seed` the seed is a fixed value, so a test is reproducible as it stands. A test that never uses `t.sched` is the same as before.
+
+```sh
+oskac test app.osk --seed=7
+```
+
+A test that used `t.sched` and failed prints its seed under the failure, `seed: 7 (run again with --seed 7)`, and the JSON report has `"seed":7` for it, so a failure that depends on the order of tasks can be run again. `t.sched` is for tests: `main` cannot take a `Sched`. A scope with no `Sched` runs its tasks in spawn order in a test, as it does anywhere. Today the seeded scope runs on the interpreter: `oskac test` with a `scope(t.sched)` needs `--interpret`.
+
 ## Integration tests
 
 A test marked `#[integration]` is skipped unless you pass `--integration`. It then runs on the real operating system: `t.fs` is an `Fs` over the real filesystem (attenuate it like any `Fs`), `t.clock` is the real time, and `t.random` is seeded from the clock. Its `t.stdout` is still recorded and not written to the terminal, so `t.printed()` works and the report stays the only thing on stdout.

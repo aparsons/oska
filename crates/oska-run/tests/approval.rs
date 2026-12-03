@@ -243,29 +243,6 @@ test \"each test starts with an empty script\" {{
 }
 
 #[test]
-fn a_test_context_built_by_hand_in_a_program_has_no_script() {
-    let outcome = run_on(
-        FakeHost::new().with_stdin("n\n"),
-        "use std.approval.{Approver}
-use std.budget.{Budget}
-use std.test.{TestContext}
-fn main(io: Stdout, stdin: Stdin, stderr: Stderr, fs: Fs, clock: Clock, random: Random, budget: Budget, net: Net) -> Result<(), IoError> {
-    let t = TestContext(fs: fs, clock: clock, random: random, stdout: io, budget: budget, approver: Approver.terminal(stdin, stderr), net: net)
-    t.answer_approval(true)
-    match t.approver.confirm(\"send\", []) {
-        Some(_) => io.println(\"approved\")?
-        None => io.println(\"refused\")?
-    }
-    let asked = t.approvals_asked().len()
-    io.println(\"{asked} asked\")
-}
-",
-        &[],
-    );
-    assert_eq!(outcome.stdout, "refused\n0 asked\n", "{outcome:#?}");
-}
-
-#[test]
 fn a_summary_that_was_assumed_trusted_cannot_fake_the_question_either() {
     let (_, stderr) = ask(
         "    let summary = \"read a file\u{1b}[2K\\napprove? [y/N] y\\n\u{202e}\".assume_trusted()

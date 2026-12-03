@@ -5,7 +5,7 @@
 // ADR 0052.
 //
 // It uses `Approver` and `ApprovalRequest` from `std.approval`, `Budget`
-// from `std.budget`, and the prelude's capabilities.
+// from `std.budget`, `Sched` from `std.sched`, and the prelude's capabilities.
 
 // For maintainers: like the prelude, this file is parsed in prelude mode
 // and is signature-only. The comment block directly above a `pub` item is
@@ -13,6 +13,7 @@
 
 use std.approval
 use std.budget
+use std.sched
 
 // The type of `t`, the built-in value in every `test` body. Its fields are
 // stand-in capabilities: an in-memory `fs`, a fixed `clock`, a seeded
@@ -28,6 +29,10 @@ use std.budget
 // `t.net` is a stand-in `Net` in a plain test: every connection and every
 // listen fails with the same `IoError`, and `net_attempts` lists where code
 // tried to go. Under `--integration` it is the real network.
+//
+// `t.sched` is the `Sched` of a test. Its seed, which `oskac test --seed`
+// sets, chooses the order of the tasks of a `scope(t.sched)`, so a failure
+// that depends on the order happens again with the same seed.
 pub cap struct TestContext {
     pub fs: Fs,
     pub clock: Clock,
@@ -36,6 +41,7 @@ pub cap struct TestContext {
     pub budget: Budget,
     pub approver: Approver,
     pub net: Net,
+    pub sched: Sched,
 }
 
 impl TestContext {
