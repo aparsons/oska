@@ -10,8 +10,9 @@
 //!
 //! The subset: `[table]` headers, `key = value` pairs with bare keys,
 //! basic (`"..."`) and literal (`'...'`) single-line strings, arrays of
-//! strings (which may span lines), and `#` comments. Anything else in
-//! TOML is `E0401`, naming the feature. Milestone 1 accepts only
+//! strings (which may span lines), `#` comments, and `[[embed]]` as the
+//! one array-of-tables form (below). Anything else in TOML is `E0401`,
+//! naming the feature. Milestone 1 accepts only
 //! `[package]`, with a required `name` and `version`, and an optional
 //! `oska`: the oldest `oskac` the package works with. It is manifest and
 //! tooling, never language (ADR 0014): it changes which `oskac` may check
