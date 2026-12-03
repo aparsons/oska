@@ -9,6 +9,11 @@
 //! And the attack test: `//` and `/*` inside strings and sink literals, and
 //! bidirectional control characters in comments and strings, come out byte
 //! for byte, and no comment text becomes code or the reverse.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

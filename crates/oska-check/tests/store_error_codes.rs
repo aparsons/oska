@@ -4,6 +4,11 @@
 //! `docs/guide/store.md` documents exactly those codes, the way
 //! `docs/checker.md` documents the checker's. A variant added without a
 //! code, or a code without a row, fails here.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeMap;
 use std::path::Path;

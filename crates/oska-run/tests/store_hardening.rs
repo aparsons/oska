@@ -15,6 +15,11 @@
 //! Seeds: `OSKA_STORE_SEEDS=<n>` runs `n` seeds of the model and fuzz
 //! tests (the defaults keep a test run short), and
 //! `OSKA_STORE_SEED=<s>` runs only seed `s`, to replay a failure.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_run::{run, CrashHost, FakeHost, Tears};
 
