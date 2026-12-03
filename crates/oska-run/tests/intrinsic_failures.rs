@@ -4,6 +4,11 @@
 //! line), a missing secret quotes its name no further than `--max-output`
 //! has left, and an `Args.get` index out of range is `None`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+
 mod common;
 
 use std::io;
