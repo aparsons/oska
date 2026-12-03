@@ -51,7 +51,7 @@ shards_of() {
 heavy_of() { # SET SHARD
   case "$1 $2" in
     "musl sites-1") echo "oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:store_log oska-run:store_snapshot" ;;
-    "musl sites-2") echo "oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:store_sealed oska-run:store_labels oska-run:store_queries oska-run:crash_fs" ;;
+    "musl sites-2") echo "oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:store_sealed oska-run:store_labels oska-run:store_queries oska-run:store_report oska-run:crash_fs" ;;
     "linux site") echo "oska-run:site oska-run:site_api oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:site_home oska-run:site_meta" ;;
     # Linux `rest` is some 14 minutes of test binaries, one after another, so
     # it runs as two shards. The binaries that take 14 s or more are pinned

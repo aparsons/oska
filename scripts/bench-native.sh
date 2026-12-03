@@ -31,6 +31,16 @@
 #   recursion   fib(30), about 2.7M calls
 #   site        the site generator building the documentation site
 #               (`site/build.osk`, run from the repository root)
+#   store       `std.store` (spec #1043), native only, on a real directory,
+#               at 1k, 10k and 100k records: put (N puts into a new store),
+#               open (read a store of N records), scan (one query over N
+#               live records) and snapshot (one put and one snapshot of N
+#               records). The table has the per-record cost.
+#               OSKA_BENCH_ONLY=store runs only these, and
+#               OSKA_BENCH_STORE_PHASES="put open" only those phases.
+#               OSKA_BENCH_STORE_SIZES="1000 10000" picks the sizes and
+#               OSKA_BENCH_STORE_RUNS=3 the runs (the stores are slow to
+#               build, so the default is 3, or `runs` when that is less).
 
 set -euo pipefail
 
@@ -166,6 +176,7 @@ best() {
     fi
     if ! cmp -s "$expected" "$work/run.out"; then
       echo "bench-native.sh: $label: a timed run printed different output" >&2
+      diff "$expected" "$work/run.out" | head -5 >&2 || true
       exit 1
     fi
     read -r cpu wall < <(awk '{ printf "%d %d\n", ($1 + $2) * 1000, $3 * 1000 }' "$work/run.time")
@@ -207,9 +218,143 @@ measure="CPU time"
 [ "$exe" = ".exe" ] && measure="wall-clock time"
 echo "oskac $version${OSKA_BENCH_TARGET:+ ($OSKA_BENCH_TARGET)}, best $measure of $runs runs, $(uname -m)"
 echo
-echo "| Workload   | Interpreter | Native |  Speedup | Interp. wall | Native wall |"
-echo "| ---------- | ----------: | -----: | -------: | -----------: | ----------: |"
-(cd "$work" && for name in loop text bulk-text lists recursion; do bench "$name" "$name.osk"; done)
-"$oskac" check site/build.osk >site/authority.txt || true
-"$oskac" doc --format=json >site/api.json
-bench site site/build.osk
+if [ "${OSKA_BENCH_ONLY:-}" != store ]; then
+  echo "| Workload   | Interpreter | Native |  Speedup | Interp. wall | Native wall |"
+  echo "| ---------- | ----------: | -----: | -------: | -----------: | ----------: |"
+  (cd "$work" && for name in loop text bulk-text lists recursion; do bench "$name" "$name.osk"; done)
+  "$oskac" check site/build.osk >site/authority.txt || true
+  "$oskac" doc --format=json >site/api.json
+  bench site site/build.osk
+fi
+
+# The store workloads (spec #1043). Native only: the interpreter would take
+# minutes at 100k records, and the figure that matters is what a program
+# built with `oskac build` costs. One program, one phase per build.
+cat >"$work/store.osk" <<'EOF'
+use std.json
+use std.store
+
+const PHASE: String = "@PHASE@"
+const N: Int = @N@
+
+struct Rec { id: Int, tag: Untrusted<String> }
+
+fn to_value(r: Rec) -> json.Value {
+    json.Value.Object([
+        json.Member(key: "id", value: json.Value.Number(json.Number.from_int(r.id))),
+        json.Member(key: "tag", value: json.Value.Text(r.tag)),
+    ])
+}
+
+fn from_value(v: json.Value) -> Option<Rec> {
+    let id = v.int("id")?
+    let tag = v.text("tag")?
+    Some(Rec(id: id, tag: tag))
+}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    let read = fs.read_only().restrict_to("data")
+    let dir = fs.write_only().restrict_to("data")
+    let key = Secret.new("bench key".to_bytes())
+    let codec = store.Codec.new(to_value, from_value)
+    if PHASE == "put" {
+        let r = store.open(read, dir, key, codec, |s: store.Store<Rec>| {
+            var st = s
+            for i in 0..N {
+                let _ = st.put("key {i}", Rec(id: i, tag: "record {i}"))
+            }
+            st.len()
+        })
+        match r {
+            Ok(n) => io.println("put {n}")?
+            Err(e) => io.println(e.message())?
+        }
+    } else if PHASE == "open" {
+        match store.read(read, key, codec) {
+            Ok(rd) => {
+                let n = rd.len()
+                io.println("open {n}")?
+            }
+            Err(e) => io.println(e.message())?
+        }
+    } else if PHASE == "scan" {
+        match store.read(read, key, codec) {
+            Ok(rd) => {
+                match rd.scan(store.Query.all().int_ge(|r: Rec| r.id, 0), N + 1) {
+                    Ok(rows) => {
+                        let n = rows.len()
+                        io.println("scan {n}")?
+                    }
+                    Err(e) => io.println(e.message())?
+                }
+            }
+            Err(e) => io.println(e.message())?
+        }
+    } else {
+        let r = store.open(read, dir, key, codec, |s: store.Store<Rec>| {
+            var st = s
+            let _ = st.put("bench", Rec(id: 0, tag: "bench"))
+            st.snapshot()
+        })
+        match r {
+            Ok(_) => io.println("snapshot")?
+            Err(e) => io.println(e.message())?
+        }
+    }
+    Ok(())
+}
+EOF
+
+# Build the store program for one phase and size, and print its path.
+store_exe() {
+  local phase="$1" n="$2"
+  sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" "$work/store.osk" >"$work/store-$phase-$n.osk"
+  "$oskac" build "$work/store-$phase-$n.osk" -o "$work/store-$phase-$n.exe" >&2
+  echo "$work/store-$phase-$n.exe"
+}
+
+# One timed `put` run: the program in a directory of its own, with an empty
+# `data` inside it, so every run starts from no store.
+fresh_put() {
+  local dir
+  dir=$(mktemp -d "$work/put.XXXXXX")
+  mkdir "$dir/data"
+  (cd "$dir" && "$1")
+  rm -r "$dir"
+}
+
+# Time the store phase `phase` at `n` records: print "cpu wall" in ms of the
+# best of `store_runs` runs. The store for `open`, `scan` and `snapshot` is
+# built first, untimed, in `$work/store-data/data`.
+store_phase() {
+  local phase="$1" n="$2" exe
+  exe=$(store_exe "$phase" "$n")
+  if [ "$phase" = put ]; then
+    fresh_put "$exe" >"$work/store.expected" 2>&1
+    runs="$store_runs" best "$work/store.expected" "store put $n" fresh_put "$exe"
+  else
+    local data="$work/store-data"
+    mkdir -p "$data/data"
+    (cd "$data" && "$(store_exe put "$n")" >/dev/null 2>&1)
+    cd "$data"
+    "$exe" >"$work/store.expected" 2>&1
+    runs="$store_runs" best "$work/store.expected" "store $phase $n" "$exe"
+    cd "$work"
+    rm -r "$data"
+  fi
+}
+
+store_runs="${OSKA_BENCH_STORE_RUNS:-3}"
+[ "$store_runs" -gt "$runs" ] && store_runs="$runs"
+echo
+echo "std.store, native, best CPU time of $store_runs runs (spec #1043):"
+echo
+echo "| Workload | Records | CPU time | Wall time | CPU per record |"
+echo "| -------- | ------: | -------: | --------: | -------------: |"
+for n in ${OSKA_BENCH_STORE_SIZES:-1000 10000 100000}; do
+  for phase in ${OSKA_BENCH_STORE_PHASES:-put open scan snapshot}; do
+    result=$(store_phase "$phase" "$n")
+    awk -v p="$phase" -v n="$n" -v c="${result% *}" -v w="${result#* }" \
+      'BEGIN { printf "| %-8s | %7d | %5d ms | %6d ms | %11.1f us |\n", p, n, c, w, c * 1000 / n }'
+  done
+done
