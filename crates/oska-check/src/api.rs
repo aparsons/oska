@@ -49,6 +49,7 @@ pub const MODULES: &[&str] = &[
     "std.p256",
     "std.x509",
     "std.x509_csr",
+    "std.pbkdf2",
     "std.hkdf",
     "std.x25519",
     "std.chacha20poly1305",

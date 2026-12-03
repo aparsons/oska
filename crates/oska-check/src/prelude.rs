@@ -175,6 +175,12 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.pbkdf2",
+        source: include_str!("std/pbkdf2.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.hkdf",
         source: include_str!("std/hkdf.osk"),
         sink_literal: None,

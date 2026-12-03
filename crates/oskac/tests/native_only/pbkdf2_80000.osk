@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.pbkdf2` against RFC 7914 section 11's second PBKDF2-HMAC-SHA-256
+// vector, 80,000 iterations. It runs natively only, from
+// `native_pbkdf2.rs`: the interpreter takes minutes over it. The other
+// vectors are in `fixtures/pbkdf2_vectors.osk`, on both backends.
+
+use std.pbkdf2
+
+fn derived(password: String, salt: String, iterations: Int, length: Int) -> String {
+    match pbkdf2.sha256(Secret.new(password.to_bytes()), salt.to_bytes(), iterations, length) {
+        Ok(key) => key.expose().to_hex()
+        Err(e) => e.to_string()
+    }
+}
+
+test "RFC 7914 section 11, 80000 iterations" {
+    t.assert_eq(derived("Password", "NaCl", 80000, 64), "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d")
+}
+

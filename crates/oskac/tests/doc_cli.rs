@@ -292,6 +292,7 @@ fn the_modules_are_listed_in_order_and_std_rt_is_left_out() {
             "std.p256",
             "std.x509",
             "std.x509_csr",
+            "std.pbkdf2",
             "std.hkdf",
             "std.x25519",
             "std.chacha20poly1305",

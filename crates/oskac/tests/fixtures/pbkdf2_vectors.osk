@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.pbkdf2` against the published PBKDF2-HMAC-SHA-256 vectors (RFC 7914
+// section 11's first vector, and the set of the same shape as RFC 6070's) on both
+// backends (the native test corpus runs every test-bearing fixture), then
+// outputs recorded from OpenSSL's PBKDF2 for an empty password, a password
+// over a block and a length of two blocks plus, and the arguments `sha256`
+// refuses. RFC 7914's 80,000-iteration vector is in
+// `native_only/pbkdf2_80000.osk`, natively only.
+
+use std.pbkdf2
+
+fn derived(password: Bytes, salt: Bytes, iterations: Int, length: Int) -> String {
+    match pbkdf2.sha256(Secret.new(password), salt, iterations, length) {
+        Ok(key) => key.expose().to_hex()
+        Err(e) => e.to_string()
+    }
+}
+
+fn text(value: String) -> Bytes {
+    value.to_bytes()
+}
+
+test "one iteration" {
+    t.assert_eq(derived(text("password"), text("salt"), 1, 32), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+}
+
+test "two iterations" {
+    t.assert_eq(derived(text("password"), text("salt"), 2, 32), "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43")
+}
+
+test "4096 iterations" {
+    t.assert_eq(derived(text("password"), text("salt"), 4096, 32), "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a")
+}
+
+test "a longer password and salt, and an output of more than one block" {
+    t.assert_eq(derived(text("passwordPASSWORDpassword"), text("saltSALTsaltSALTsaltSALTsaltSALTsalt"), 4096, 40), "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9")
+}
+
+test "a password and salt with a zero byte, and a short output" {
+    let password = Bytes.from_hex("7061737300776f7264").unwrap_or(Bytes.new())
+    let salt = Bytes.from_hex("7361006c74").unwrap_or(Bytes.new())
+    t.assert_eq(derived(password, salt, 4096, 16), "89b69d0516f829893c696226650a8687")
+}
+
+test "RFC 7914 section 11, one iteration" {
+    t.assert_eq(derived(text("passwd"), text("salt"), 1, 64), "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783")
+}
+
+test "an empty password" {
+    t.assert_eq(derived(Bytes.new(), text("salt"), 1, 32), "f135c27993baf98773c5cdb40a5706ce6a345cde61b000a67858650cd6a324d7")
+}
+
+test "a password over a block, an empty salt and an output of three blocks" {
+    let password = text("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    t.assert_eq(derived(password, Bytes.new(), 3, 70), "8bbb2417b3b8f12898ae6553195783b360877eef8935294d3f4000dbecfd9b22957ab2fec310757299e106dff15e875664295705d9167e80c6f5ac44027e0e1bba09f1040773")
+}
+
+test "the iteration count is bounded" {
+    t.assert_eq(derived(text("p"), text("s"), 0, 32), "pbkdf2 iteration count is outside 1 to 10000000")
+    t.assert_eq(derived(text("p"), text("s"), -1, 32), "pbkdf2 iteration count is outside 1 to 10000000")
+    t.assert_eq(derived(text("p"), text("s"), 10000001, 32), "pbkdf2 iteration count is outside 1 to 10000000")
+}
+
+test "the output length is bounded" {
+    t.assert_eq(derived(text("p"), text("s"), 1, 0), "pbkdf2 output length is outside 1 to 1024 bytes")
+    t.assert_eq(derived(text("p"), text("s"), 1, -5), "pbkdf2 output length is outside 1 to 1024 bytes")
+    t.assert_eq(derived(text("p"), text("s"), 1, 1025), "pbkdf2 output length is outside 1 to 1024 bytes")
+}
+
+test "a password or salt over the bound is refused" {
+    t.assert_eq(derived(Bytes.zeroed(4097), text("s"), 1, 32), "pbkdf2 password is longer than 4096 bytes")
+    t.assert_eq(derived(text("p"), Bytes.zeroed(4097), 1, 32), "pbkdf2 salt is longer than 4096 bytes")
+}
+
+test "the bounds themselves are accepted" {
+    t.assert_eq(pbkdf2.sha256(Secret.new(Bytes.zeroed(4096)), Bytes.zeroed(4096), 1, 1024).is_ok(), true)
+}

@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.pbkdf2`: PBKDF2 with HMAC-SHA-256 (RFC 8018, section 5.2), the
+// FIPS-approved way to turn a password into a key. A module sees it only
+// after `use std.pbkdf2`. `pbkdf2.sha256(password, salt, iterations,
+// length)` gives `length` bytes of derived key.
+//
+// The password and the derived key are secret: held in `Secret<Bytes>` and
+// secret integers, so no branch or memory address depends on them, and a
+// secret cannot be printed, interpolated or compared. The salt is public,
+// and so are the iteration count and every length. A key leaves as a
+// `Secret<Bytes>`, which the caller exposes in its own code if it needs it
+// in the clear (to store a hash, say), or checks with `constant_time_eq`.
+//
+// An iteration count, an output length or an input size outside the bounds
+// below is refused with a `Pbkdf2Error`, never run: a hostile count would
+// otherwise hold the program for as long as the caller likes.
+//
+// Every function here is a pure function, and the module has no audit
+// site: no `expose()` and no `.assume_trusted()`.
+//
+// This code is hand-written and has not been audited (ADR 0012). It is
+// held by the published PBKDF2-HMAC-SHA-256 vectors (RFC 7914, section 11,
+// and the widely used set that RFC 6070 inspired) and outputs of OpenSSL
+// for other counts and lengths, on the interpreter and natively on every
+// supported platform.
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference. The HMAC is
+// this module's own, over `std.sha2`'s secret hasher, so the padded key
+// block is absorbed once and each of the `iterations * blocks` HMACs
+// costs two compressions instead of four.
+
+use std.sha2
+
+// The fewest iterations `sha256` runs.
+pub const MIN_ITERATIONS: Int = 1
+
+// The most iterations `sha256` runs: ten million, over fifteen times the
+// 600,000 OWASP recommends for PBKDF2-HMAC-SHA-256.
+pub const MAX_ITERATIONS: Int = 10000000
+
+// The most derived-key bytes `sha256` gives: 1,024 (32 blocks).
+pub const MAX_LENGTH: Int = 1024
+
+// The most bytes `sha256` takes as a password, and as a salt.
+pub const MAX_INPUT: Int = 4096
+
+// Why `sha256` refused its arguments.
+pub enum Pbkdf2Error {
+    // The iteration count is below 1 or above `MAX_ITERATIONS`.
+    Iterations,
+    // The output length is below 1 or above `MAX_LENGTH`.
+    Length,
+    // The password is longer than `MAX_INPUT` bytes.
+    Password,
+    // The salt is longer than `MAX_INPUT` bytes.
+    Salt,
+}
+
+impl Display for Pbkdf2Error {
+    fn to_string(self) -> String {
+        match self {
+            Pbkdf2Error.Iterations => "pbkdf2 iteration count is outside 1 to 10000000"
+            Pbkdf2Error.Length => "pbkdf2 output length is outside 1 to 1024 bytes"
+            Pbkdf2Error.Password => "pbkdf2 password is longer than 4096 bytes"
+            Pbkdf2Error.Salt => "pbkdf2 salt is longer than 4096 bytes"
+        }
+    }
+}
+
+// PBKDF2-HMAC-SHA-256 (RFC 8018, section 5.2): `length` bytes derived from
+// `password` and `salt` with `iterations` rounds of HMAC-SHA-256,
+// computed in constant time. `Err` for an `iterations` below 1 or above
+// 10,000,000, a `length` below 1 or above 1,024, or a password or salt
+// over 4,096 bytes. The salt should be random and at least 16 bytes
+// (NIST SP 800-132), which this function does not enforce. The lengths of
+// the password and the salt, `iterations` and `length` are public.
+pub fn sha256(
+    password: Secret<Bytes>,
+    salt: Untrusted<Bytes>,
+    iterations: Int,
+    length: Int,
+) -> Result<Secret<Bytes>, Pbkdf2Error> {
+    if iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS {
+        return Err(Pbkdf2Error.Iterations)
+    }
+    if length < 1 || length > MAX_LENGTH {
+        return Err(Pbkdf2Error.Length)
+    }
+    if password.len() > MAX_INPUT {
+        return Err(Pbkdf2Error.Password)
+    }
+    if salt.len() > MAX_INPUT {
+        return Err(Pbkdf2Error.Salt)
+    }
+    let keyed = Keyed.new(password)
+    let public_salt = copied(salt)
+    var out = Secret.new(Bytes.new())
+    var index = 1
+    while out.len() < length {
+        out.append(block(keyed, public_salt, index, iterations))
+        index = index + 1
+    }
+    Ok(out.slice(0, length))
+}
+
+// Block `index` of the derived key (RFC 8018, section 5.2, `F`): the XOR of
+// `iterations` chained HMACs, the first over the salt and the block number.
+fn block(keyed: Keyed, salt: Bytes, index: Int, iterations: Int) -> Secret<Bytes> {
+    var first = Secret.new(salt)
+    var number = Bytes.zeroed(3)
+    number.push(index.to_u8())
+    first.append(Secret.new(number))
+    var last = keyed.mac(first)
+    var total = last
+    var round = 1
+    while round < iterations {
+        last = keyed.mac(last)
+        total = xored(total, last)
+        round = round + 1
+    }
+    total
+}
+
+// The HMAC-SHA-256 hashers with the key's inner and outer pads already
+// absorbed. A hasher is a value, so each `mac` continues from a copy.
+struct Keyed { inner: sha2.Sha256Secret, outer: sha2.Sha256Secret }
+
+impl Keyed {
+    fn new(key: Secret<Bytes>) -> Keyed {
+        let padded_key = key_block(key)
+        var inner = sha2.Sha256Secret.new()
+        inner.update(padded(padded_key, 54))
+        var outer = sha2.Sha256Secret.new()
+        outer.update(padded(padded_key, 92))
+        Keyed(inner: inner, outer: outer)
+    }
+
+    // The HMAC-SHA-256 (RFC 2104) of secret `message`: 32 bytes.
+    fn mac(self, message: Secret<Bytes>) -> Secret<Bytes> {
+        var inner = self.inner
+        inner.update(message)
+        var outer = self.outer
+        outer.update(inner.finish())
+        outer.finish()
+    }
+}
+
+// `key` as one 64-byte block (RFC 2104, section 2): hashed first when it
+// is longer than a block, then padded with zeros. Its length is public.
+fn key_block(key: Secret<Bytes>) -> Secret<Bytes> {
+    var padded_key = if key.len() > 64 { sha2.sha256_secret(key) } else { key }
+    padded_key.append(Secret.new(Bytes.zeroed(64 - padded_key.len())))
+    padded_key
+}
+
+// The 64-byte `padded_key` with every byte XORed with `pad`: 54 (`0x36`)
+// for the inner pad and 92 (`0x5c`) for the outer.
+fn padded(padded_key: Secret<Bytes>, pad: U8) -> Secret<Bytes> {
+    var out = Secret.new(Bytes.new())
+    for i in 0..padded_key.len() {
+        out.push(padded_key.at(i) ^ pad)
+    }
+    out
+}
+
+// The byte-wise XOR of two secrets of the same length.
+fn xored(a: Secret<Bytes>, b: Secret<Bytes>) -> Secret<Bytes> {
+    var out = Secret.new(Bytes.new())
+    for i in 0..a.len() {
+        out.push(a.at(i) ^ b.at(i))
+    }
+    out
+}
+
+// The bytes of `data`, as trusted `Bytes`: built from the integers read
+// out of it, which are trusted. The copy goes only into a hash, so the
+// data cannot shape anything structural.
+fn copied(data: Untrusted<Bytes>) -> Bytes {
+    var out = Bytes.new()
+    for i in 0..data.len() {
+        out.push(data.at(i))
+    }
+    out
+}

@@ -22,6 +22,7 @@ crates/oskac/tests/fixtures/hmac_rfc4231.osk E0390
 crates/oskac/tests/fixtures/hmac_wycheproof.osk E0390
 crates/oskac/tests/fixtures/http_reader.osk E0390
 crates/oskac/tests/fixtures/p256_rfc5903.osk E0390
+crates/oskac/tests/fixtures/pbkdf2_vectors.osk E0390
 crates/oskac/tests/fixtures/rsa_vectors.osk E0390
 crates/oskac/tests/fixtures/secret_crypto/chacha20_secret.osk E0438
 crates/oskac/tests/fixtures/secret_crypto/sha256_secret.osk E0438
