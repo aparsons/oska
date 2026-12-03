@@ -78,6 +78,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -90,7 +92,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -197,6 +207,10 @@ USAGE:
 | `--event=post-edit`, `--event=stop` | `hook` | The event the hook handles. It is required. |
 | `--interpret` | `run`, `test` | Run on the interpreter, on Linux and macOS too, where the program is otherwise compiled and run natively. See [platform support](#platform-support). The other commands accept the flag and ignore it. |
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
+| `--embed=<path>[=<name>]` | `build` | Add `<path>`'s bytes as an embedded asset named `<name>` (its file name with no `<name>`). Repeatable. Also written `--embed <path>[=<name>]`. Combines with `oska.toml`'s `[[embed]]` table into one list; two assets sharing a name, from the flags, the manifest, or a mix, is a build error. Any other command given it is a usage error (exit code 2). See [embedding an asset](#oskac-build). |
+| `--embed-compress` | `build` | Compress every embedded asset in the build. Any other command given it is a usage error (exit code 2). |
+| `--embed-encrypt=<key-source>` | `build` | Encrypt every embedded asset in the build, with a key read once from `<key-source>`: `env:<VAR>` (that one environment variable) or `file:<path>` (that one file). Required when the flag is given; a missing or malformed key source is a build error. Any other command given it is a usage error (exit code 2). |
+| `--embed-obscure` | `build` | Run every embedded asset in the build through the same encryption as `--embed-encrypt`, but with a key compiled into the binary; the two flags compose. Any other command given it is a usage error (exit code 2). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release` | The SSH private key that signs the release's `SHA256SUMS`. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
 | `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |

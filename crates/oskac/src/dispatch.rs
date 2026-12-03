@@ -162,6 +162,21 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         return ExitCode::from(2);
     }
+    // Only `build` takes the embedded-asset flags (ADR 0060, ticket #1172).
+    let has_embed_flags = !line.embed.is_empty()
+        || flags.embed_compress
+        || flags.embed_obscure
+        || line.embed_encrypt.is_some();
+    if has_embed_flags && positional.first() != Some(&"build") {
+        if flags.json {
+            outln!(
+                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--embed, --embed-compress, --embed-encrypt and --embed-obscure belong to `oskac build` alone\"}}"
+            );
+        } else {
+            eprint!("{USAGE}");
+        }
+        return ExitCode::from(2);
+    }
     // Only `test` and `profile` take a filter, and only `test` writes
     // snapshots or takes a seed.
     if (line.filter.is_some() && !matches!(positional.first(), Some(&("test" | "profile"))))
@@ -290,6 +305,16 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 Ok(target) => target,
                 Err(refusal) => return build::refuse(&[refusal], flags.json, ExitCode::from(2)),
             };
+            let embed_flags = crate::embed::Flags {
+                embed: &line.embed,
+                compress: flags.embed_compress,
+                encrypt: line.embed_encrypt.as_deref(),
+                obscure: flags.embed_obscure,
+            };
+            let manifest_embeds = crate::embed::manifest_embeds(rest.first().copied());
+            if let Err(message) = crate::embed::resolve(embed_flags, &manifest_embeds) {
+                return usage_error(&message, flags.json);
+            }
             let options = build::Options {
                 output: line.output.as_deref(),
                 target,
@@ -337,4 +362,19 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Print `message` as a build error (the embedded-asset flags and
+/// `[[embed]]` manifest's, ADR 0060, ticket #1172), and return exit code
+/// 2, as every other usage error before the program is read does.
+fn usage_error(message: &str, json: bool) -> ExitCode {
+    if json {
+        outln!(
+            "{{\"ok\":false,\"error\":\"usage\",\"message\":\"{}\"}}",
+            oska_syntax::json_escape(message)
+        );
+    } else {
+        eprintln!("error: {message}");
+    }
+    ExitCode::from(2)
 }

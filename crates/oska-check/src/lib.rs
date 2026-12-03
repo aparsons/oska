@@ -96,7 +96,7 @@ pub use lockfile::{
 };
 pub use manifest::{
     check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
-    Approval, Dependency, Manifest,
+    Approval, Dependency, EmbedEntry, Manifest,
 };
 pub use package::{
     check_file, check_package, not_a_package, run_of_library, symlink_refused, Locator,

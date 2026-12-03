@@ -77,6 +77,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -89,7 +91,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -225,6 +235,12 @@ pub(crate) struct Flags {
     /// `--allow-variable-time`: `oskac build --target wasm32` builds a
     /// program that computes on a secret integer, and notes it (ADR 0047).
     pub(crate) allow_variable_time: bool,
+    /// `--embed-compress`: `oskac build` compresses every embedded asset
+    /// (ADR 0060, ticket #1172).
+    pub(crate) embed_compress: bool,
+    /// `--embed-obscure`: `oskac build` runs every embedded asset through
+    /// AES-GCM with a key compiled into the binary (ADR 0060).
+    pub(crate) embed_obscure: bool,
 }
 
 /// A command line, parsed: the command and its operands, the flags, the
@@ -265,6 +281,12 @@ pub(crate) struct CommandLine {
     pub(crate) limits: oska_check::limits::Limits,
     /// Why a limit flag is malformed or repeated: a usage error.
     pub(crate) limit_error: Option<String>,
+    /// Every `--embed <path>[=<name>]`, as written, in order (ADR 0060,
+    /// ticket #1172).
+    pub(crate) embed: Vec<String>,
+    /// `--embed-encrypt`'s value: absent when the flag was not given,
+    /// empty when it was given with no `=<key-source>`.
+    pub(crate) embed_encrypt: Option<String>,
     pub(crate) program_args: Vec<String>,
 }
 
@@ -372,6 +394,21 @@ impl CommandLine {
                 "--main" => line.flags.main = true,
                 "--compare" => line.flags.compare = true,
                 "--allow-variable-time" => line.flags.allow_variable_time = true,
+                "--embed" => match args.next() {
+                    Some(value) => line.embed.push(value),
+                    None => line.positional.push(arg),
+                },
+                embed if embed.starts_with("--embed=") => {
+                    line.embed.push(embed["--embed=".len()..].to_string());
+                }
+                "--embed-compress" => line.flags.embed_compress = true,
+                "--embed-obscure" => line.flags.embed_obscure = true,
+                "--embed-encrypt" => {
+                    line.embed_encrypt.get_or_insert(String::new());
+                }
+                encrypt if encrypt.starts_with("--embed-encrypt=") => {
+                    line.embed_encrypt = Some(encrypt["--embed-encrypt=".len()..].to_string());
+                }
                 event if event.starts_with("--event=") => {
                     line.event = Some(event["--event=".len()..].to_string());
                 }
@@ -476,6 +513,8 @@ mod tests {
                 main: false,
                 compare: false,
                 allow_variable_time: false,
+                embed_compress: false,
+                embed_obscure: false,
             }
         );
         assert!(line.program_args.is_empty());
@@ -511,6 +550,32 @@ mod tests {
         let line = parse(&["build", "f.osk", "--target"]);
         assert_eq!(line.positional, ["build", "f.osk", "--target"]);
         assert_eq!(line.target, None);
+    }
+
+    #[test]
+    fn embed_is_repeatable_and_takes_a_value_or_an_equals_sign() {
+        let line = parse(&["build", "--embed", "a.txt", "--embed=b.txt=name", "f.osk"]);
+        assert_eq!(line.positional, ["build", "f.osk"]);
+        assert_eq!(line.embed, ["a.txt", "b.txt=name"]);
+        // With nothing after it, `--embed` is left positional: a usage error.
+        let line = parse(&["build", "f.osk", "--embed"]);
+        assert_eq!(line.positional, ["build", "f.osk", "--embed"]);
+        assert!(line.embed.is_empty());
+    }
+
+    #[test]
+    fn embed_compress_and_embed_obscure_are_plain_flags() {
+        let line = parse(&["build", "--embed-compress", "--embed-obscure", "f.osk"]);
+        assert!(line.flags.embed_compress);
+        assert!(line.flags.embed_obscure);
+    }
+
+    #[test]
+    fn embed_encrypt_may_be_bare_or_take_a_key_source() {
+        let line = parse(&["build", "--embed-encrypt", "f.osk"]);
+        assert_eq!(line.embed_encrypt.as_deref(), Some(""));
+        let line = parse(&["build", "--embed-encrypt=env:MY_KEY", "f.osk"]);
+        assert_eq!(line.embed_encrypt.as_deref(), Some("env:MY_KEY"));
     }
 
     #[test]
