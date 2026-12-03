@@ -5,5 +5,4 @@
 
 use pkg.log
 
-fn main() {
-}
+fn main() {}

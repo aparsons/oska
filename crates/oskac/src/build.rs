@@ -18,6 +18,11 @@
 //! target is compiled before any file is written, so a refusal writes
 //! nothing.
 //!
+//! `--target wasm32` writes a core WebAssembly module, `<name>.wasm`, and
+//! prints the WASI 0.1 functions it imports, one `import
+//! wasi_snapshot_preview1.<name>` line each (ADR 0047); `--target all`
+//! never includes it.
+//!
 //! Success prints nothing, or `{"output": path, "diagnostics": []}` with
 //! `--format=json`; for `--target all`, `{"outputs": [path, ...],
 //! "diagnostics": []}`. A refusal prints its diagnostics as `oskac check`
@@ -49,6 +54,9 @@ pub enum TargetChoice {
     /// `--target all`: every target with a backend, into the output
     /// directory.
     All,
+    /// `--target wasm32`: a core WebAssembly module (ADR 0047). It is
+    /// not a target platform and `All` does not include it.
+    Wasm32,
 }
 
 impl TargetChoice {
@@ -57,6 +65,7 @@ impl TargetChoice {
     pub fn named(platform: Option<&str>) -> Result<TargetChoice, Diagnostic> {
         match platform {
             Some("all") => Ok(TargetChoice::All),
+            Some("wasm32") => Ok(TargetChoice::Wasm32),
             Some(platform) => Target::named(platform).map(TargetChoice::One),
             None => Ok(TargetChoice::One(
                 Target::host().unwrap_or(Target::LinuxAarch64),
@@ -71,6 +80,8 @@ impl TargetChoice {
 pub struct Options<'a> {
     pub output: Option<&'a str>,
     pub target: TargetChoice,
+    /// `--allow-variable-time`, for `--target wasm32` only (ADR 0047).
+    pub allow_variable_time: bool,
 }
 
 /// What to make of a program that checked: `oskac build`'s executables,
@@ -167,6 +178,9 @@ fn compile(
     json: bool,
     cached: &Cached,
 ) -> ExitCode {
+    if options.target == TargetChoice::Wasm32 {
+        return compile_wasm32(program, places, name, options, json);
+    }
     let builds: Vec<(Target, String)> = match options.target {
         TargetChoice::One(target) => vec![(
             target,
@@ -174,6 +188,11 @@ fn compile(
                 .output
                 .map_or_else(|| format!("{name}{}", target.suffix()), str::to_string),
         )],
+        #[expect(
+            clippy::unreachable,
+            reason = "the `Wasm32` target returned at the top of this function"
+        )]
+        TargetChoice::Wasm32 => unreachable!("built above"),
         TargetChoice::All => Target::ALL
             .iter()
             .map(|target| {
@@ -214,6 +233,78 @@ fn compile(
         match options.target {
             TargetChoice::One(_) => outln!("{{\"output\":{},\"diagnostics\":[]}}", paths.concat()),
             TargetChoice::All => outln!("{{\"outputs\":[{}],\"diagnostics\":[]}}", paths.join(",")),
+            #[expect(
+                clippy::unreachable,
+                reason = "the `Wasm32` target returned at the top of this function"
+            )]
+            TargetChoice::Wasm32 => unreachable!("built above"),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `oskac build --target wasm32`: write the module, `<name>.wasm` unless
+/// `-o` names it, and list the WASI functions it imports, which are its
+/// authority (ADR 0047). Text output is one `import` line each, or
+/// `imports: none`; JSON output has an `imports` array.
+fn compile_wasm32(
+    program: &Program,
+    places: &Places,
+    name: &str,
+    options: Options,
+    json: bool,
+) -> ExitCode {
+    // A program that needs a refused capability never reaches the backend
+    // (ADR 0047): every one is named, under every flag.
+    let refusals = oska_check::wasm_refusal::refusals(program);
+    if !refusals.is_empty() {
+        let located: Vec<Diagnostic> = refusals.into_iter().map(|d| places.locate(d)).collect();
+        return refuse(&located, json, ExitCode::from(2));
+    }
+    let module = match oska_native::build_wasm32_located(
+        program,
+        oska_check::limits::Limits::NONE,
+        places,
+    ) {
+        Ok(module) => module,
+        Err(refusal) => return refuse(&[places.locate(refusal)], json, ExitCode::from(2)),
+    };
+    // A program that computes on a secret integer is refused unless the
+    // build says that the guarantee is not promised (ADR 0047).
+    if !module.variable_time.is_empty() && !options.allow_variable_time {
+        let located: Vec<Diagnostic> = oska_native::variable_time_refusals(&module.variable_time)
+            .into_iter()
+            .map(|d| places.locate(d))
+            .collect();
+        return refuse(&located, json, ExitCode::from(2));
+    }
+    // With the flag the module is the same; one note per function says so,
+    // on standard error, even with `--format=json`.
+    for note in oska_native::variable_time_notes(&module.variable_time) {
+        eprintln!("{note}");
+    }
+    let path = options
+        .output
+        .map_or_else(|| format!("{name}.wasm"), str::to_string);
+    if let Err(err) = std::fs::write(&path, &module.bytes) {
+        return refuse(&[unwritable(&path, &err)], json, ExitCode::FAILURE);
+    }
+    if json {
+        let imports: Vec<String> = module
+            .imports
+            .iter()
+            .map(|i| format!("\"{}\"", json_escape(i)))
+            .collect();
+        outln!(
+            "{{\"output\":\"{}\",\"imports\":[{}],\"diagnostics\":[]}}",
+            json_escape(&path),
+            imports.join(",")
+        );
+    } else if module.imports.is_empty() {
+        outln!("imports: none");
+    } else {
+        for import in &module.imports {
+            outln!("import {import}");
         }
     }
     ExitCode::SUCCESS

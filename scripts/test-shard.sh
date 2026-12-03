@@ -41,8 +41,8 @@ CORPUS_SPLIT=3
 # The shards of each set, then each shard's heavy targets, "PACKAGE:NAME".
 shards_of() {
   case $1 in
-    musl) echo "site-0 site-1 site-2 sites-1 sites-2 rest all" ;;
-    linux) echo "site native-1 native-2 rest-1 rest-2 all" ;;
+    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest all" ;;
+    linux) echo "site native-1 native-2 acme rest-1 rest-2 all" ;;
     macos) echo "native-1 native-2 rest all" ;;
     windows) echo "native heavy rest-1 rest-2 all" ;;
     *) return 1 ;;
@@ -50,8 +50,14 @@ shards_of() {
 }
 heavy_of() { # SET SHARD
   case "$1 $2" in
-    "musl sites-1") echo "oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:store_log oska-run:store_snapshot" ;;
-    "musl sites-2") echo "oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:store_sealed oska-run:store_labels oska-run:store_queries oska-run:store_report oska-run:crash_fs" ;;
+    "musl sites-1") echo "oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:acme_issue oska-run:store_log oska-run:store_snapshot" ;;
+    "musl sites-2") echo "oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:acme_renewal oska-run:acme_storage oska-run:store_sealed oska-run:store_labels oska-run:store_queries oska-run:store_report oska-run:crash_fs" ;;
+    # The ACME binaries are slow on musl (CI: acme_core 366 s, ecdsa_sign 383 s,
+    # acme_eab 160 s, jws 41 s), more than `rest` could finish in its 30 minutes.
+    "musl acme") echo "oska-run:acme_core oska-run:ecdsa_sign oska-run:acme_eab oska-run:jws" ;;
+    # The ACME tests (spec #824) are some 10 minutes of test binaries, more
+    # than the two `rest` shards could take on with their own 14 minutes.
+    "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
     "linux site") echo "oska-run:site oska-run:site_api oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:site_home oska-run:site_meta" ;;
     # Linux `rest` is some 14 minutes of test binaries, one after another, so
     # it runs as two shards. The binaries that take 14 s or more are pinned

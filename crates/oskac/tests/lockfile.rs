@@ -3,13 +3,20 @@
 //! cache directory is hashed with `oskac`'s own SHA-256, a CRLF file hashes
 //! as stored, and a file changed on disk after locking is refused. The pure
 //! parts are tested in `crates/oska-check/tests/lockfile.rs`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
 #[path = "../src/package_cache.rs"]
 mod package_cache;
 #[path = "../src/sha256.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "only some tests of this binary use each helper, so the rest read as dead code"
+)]
 mod sha256;
 
 use common::fixture_cache::FixtureCache;

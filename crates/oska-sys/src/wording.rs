@@ -107,6 +107,36 @@ pub const MACOS_ERRORS: &[(i32, &str)] = &[
     (102, "Unsupported"),       // EOPNOTSUPP
 ];
 
+/// WASI 0.1's error numbers (`wasi_snapshot_preview1`'s `errno`) of the
+/// same failures as [`LINUX_ERRORS`], with each kind: what `wasm32`'s calls
+/// give, negated.
+pub const WASI_ERRORS: &[(i32, &str)] = &[
+    (2, "PermissionDenied"),    // ACCES
+    (6, "WouldBlock"),          // AGAIN
+    (10, "ResourceBusy"),       // BUSY
+    (19, "QuotaExceeded"),      // DQUOT
+    (20, "AlreadyExists"),      // EXIST
+    (22, "FileTooLarge"),       // FBIG
+    (27, "Interrupted"),        // INTR
+    (28, "InvalidInput"),       // INVAL
+    (31, "IsADirectory"),       // ISDIR
+    (34, "TooManyLinks"),       // MLINK
+    (37, "InvalidFilename"),    // NAMETOOLONG
+    (44, "NotFound"),           // NOENT
+    (48, "OutOfMemory"),        // NOMEM
+    (51, "StorageFull"),        // NOSPC
+    (52, "Unsupported"),        // NOSYS
+    (54, "NotADirectory"),      // NOTDIR
+    (55, "DirectoryNotEmpty"),  // NOTEMPTY
+    (58, "Unsupported"),        // NOTSUP
+    (63, "PermissionDenied"),   // PERM
+    (64, "BrokenPipe"),         // PIPE
+    (69, "ReadOnlyFilesystem"), // ROFS
+    (70, "NotSeekable"),        // SPIPE
+    (73, "TimedOut"),           // TIMEDOUT
+    (75, "CrossesDevices"),     // XDEV
+];
+
 /// Windows's Win32 error codes (`winerror.h`) of the kinds in
 /// [`IO_KINDS`], with each kind: the code `RtlNtStatusToDosError` or
 /// `GetLastError` gives.

@@ -9,6 +9,11 @@
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test build_golden` and review
 //! the diff. What the executables do is the differential harness's
 //! business (`native_tracer.rs`); here only their headers are read.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

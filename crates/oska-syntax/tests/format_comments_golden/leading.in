@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// Second header line.
+
+   // About the use.
+use std.io
+
+// A doc comment above a pub fn.
+// It has two lines.
+pub fn main(  ) {
+        // first in the block
+    let a = 1
+
+
+    // two blank lines above collapse to one
+// misaligned
+    let b = 2
+    // last in the block
+}
+
+// Above a struct.
+pub struct Point {
+    // above a field
+    pub x: Int,
+    y: Int,
+}
+
+enum Shape {
+    // above a variant
+    Circle(Int),
+
+    // after a blank line
+    Square,
+}
+
+impl Point {
+    // above a method
+    pub fn x(self) -> Int {
+        self.x
+    }
+}
+
+fn pick(n: Int) -> Int {
+    match n {
+        // above an arm
+        0 => 1
+        _ => 2
+    }
+}

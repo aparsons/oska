@@ -78,6 +78,56 @@ pub fn rt_sys_sigaction(signal: Int, action: Int) -> Int
 // Ends the process with `status`; does not return. Linux's `exit_group`.
 pub fn rt_sys_exit(status: Int) -> Int
 
+// WASI 0.1's own calls (ADR 0047): one function of `wasi_snapshot_preview1`
+// each, with its own arguments, out-parameters included, which are 32-bit
+// addresses and 32-bit values (the words `std.rt` reads them with are
+// `rt_mem_load32`). The result is 0, or the negative WASI `errno`. No
+// other platform has them: there they make no call and fail, and `std.rt`
+// reaches them only from `process_init_wasi`.
+//
+// `args_sizes_get(count, size)`: the number of arguments and the bytes of
+// their texts, each with its NUL, at the two addresses.
+pub fn rt_sys_args_sizes_get(count: Int, size: Int) -> Int
+// `args_get(argv, buf)`: one 32-bit address for each argument at `argv`,
+// and the texts at `buf`.
+pub fn rt_sys_args_get(argv: Int, buf: Int) -> Int
+// `environ_sizes_get(count, size)` and `environ_get(environ, buf)`: the
+// same for the environment's `NAME=value` texts.
+pub fn rt_sys_environ_sizes_get(count: Int, size: Int) -> Int
+pub fn rt_sys_environ_get(environ: Int, buf: Int) -> Int
+
+// WASI 0.1's file and directory calls (ADR 0047, ticket #980), one
+// function of `wasi_snapshot_preview1` each, with its own arguments and
+// the same results as the calls above (0, or the negative `errno`). A
+// path is the address of its bytes and then their count: no NUL ends it.
+// `std.rt` makes them only from the `wasi_` functions, which
+// `Platform.wasi` selects.
+//
+// `path_open(dir, dirflags, path, length, oflags, rights, inheriting,
+// fdflags, opened)`: the new descriptor, a 32-bit word at `opened`.
+pub fn rt_sys_path_open(dir: Int, dirflags: Int, path: Int, length: Int, oflags: Int, rights: Int, inheriting: Int, fdflags: Int, opened: Int) -> Int
+pub fn rt_sys_fd_close(fd: Int) -> Int
+// `fd_readdir(fd, buf, size, cookie, used)`: the bytes of entries at
+// `buf`, as a 32-bit word at `used`.
+pub fn rt_sys_fd_readdir(fd: Int, buf: Int, size: Int, cookie: Int, used: Int) -> Int
+pub fn rt_sys_path_create_directory(dir: Int, path: Int, length: Int) -> Int
+pub fn rt_sys_path_remove_directory(dir: Int, path: Int, length: Int) -> Int
+pub fn rt_sys_path_unlink_file(dir: Int, path: Int, length: Int) -> Int
+// `fd_filestat_get(fd, buf)`: the 64 bytes of a `filestat`.
+pub fn rt_sys_fd_filestat_get(fd: Int, buf: Int) -> Int
+pub fn rt_sys_fd_filestat_set_size(fd: Int, size: Int) -> Int
+pub fn rt_sys_path_rename(old_dir: Int, old_path: Int, old_length: Int, new_dir: Int, new_path: Int, new_length: Int) -> Int
+// `fd_prestat_get(fd, buf)`: the 8 bytes of a `prestat` (the tag, 0 for
+// a directory, then the length of its name as a 32-bit word at 4), or
+// `EBADF` when `fd` is no pre-opened directory.
+pub fn rt_sys_fd_prestat_get(fd: Int, buf: Int) -> Int
+pub fn rt_sys_fd_prestat_dir_name(fd: Int, path: Int, length: Int) -> Int
+pub fn rt_sys_fd_sync(fd: Int) -> Int
+// `path_filestat_get(dir, flags, path, length, buf)`: the `filestat` of
+// the name beneath `dir`; with no flags a symlink is described, not
+// followed (Unix's `lstat`).
+pub fn rt_sys_path_filestat_get(dir: Int, flags: Int, path: Int, length: Int, buf: Int) -> Int
+
 // Windows' own calls (ADR 0020): one function of `kernel32.dll` each (or
 // `bcryptprimitives.dll`'s `ProcessPrng`), with its own arguments in its
 // order, out-parameters included. A failure is `-GetLastError()`. No
@@ -394,6 +444,17 @@ struct Platform {
     e_timed_out: Int,
     e_net_unreach: Int,
     e_host_unreach: Int,
+    // Files: the errors `std.rt` tests for (not found, already exists,
+    // access denied, is a directory, not a directory), and whether the
+    // platform is `wasm32`, whose file and directory calls are WASI's
+    // (ADR 0047) and whose `openat` flags are the ones `wasi_open_name`
+    // reads.
+    e_noent: Int,
+    e_exist: Int,
+    e_acces: Int,
+    e_isdir: Int,
+    e_notdir: Int,
+    wasi: Bool,
 }
 
 // `linux-aarch64`: arm64's open flags and `struct stat`, and what every
@@ -453,6 +514,12 @@ fn linux_aarch64() -> Platform {
         e_timed_out: 110,
         e_net_unreach: 101,
         e_host_unreach: 113,
+        e_noent: 2,
+        e_exist: 17,
+        e_acces: 13,
+        e_isdir: 21,
+        e_notdir: 20,
+        wasi: false,
     )
 }
 
@@ -514,6 +581,88 @@ fn linux_x86_64() -> Platform {
         e_timed_out: 110,
         e_net_unreach: 101,
         e_host_unreach: 113,
+        e_noent: 2,
+        e_exist: 17,
+        e_acces: 13,
+        e_isdir: 21,
+        e_notdir: 20,
+        wasi: false,
+    )
+}
+
+// `wasm32` (ADR 0047): WASI 0.1's `errno` numbers, which its calls give
+// negated, and the values `std.rt` reads for the standard streams, the
+// clock and the random source. A WebAssembly host has no terminal query
+// (`ioctl` always says it is not one: `tty_request` is read and ignored),
+// no signals and no sockets (the refused set): the fields for signals
+// and sockets are 0. Its files are WASI's (#980): the `openat` flags are
+// bits of `wasi_open_name`'s own (a directory, no following of a
+// symlink, write only, create, append; `at_removedir` is the same bit
+// of `wasi_unlink`'s flags), and `struct stat` is WASI's `filestat`,
+// whose type byte `wasi_fstat` turns into a Unix `st_mode`.
+// `f_fullfsync` is 0 since `fd_sync` is the whole flush. Where the errors are worded: after
+// Linux's 133 and macOS's 106 (`system_errors`).
+fn wasm32() -> Platform {
+    Platform(
+        o_directory: 1,
+        o_nofollow: 2,
+        o_wronly: 4,
+        o_creat: 8,
+        o_nonblock: 0,
+        o_cloexec: 0,
+        at_fdcwd: 0,
+        o_append: 16,
+        at_removedir: 1,
+        f_dupfd_cloexec: 0,
+        f_fullfsync: 0,
+        tty_request: 21505,
+        termios_bytes: 36,
+        map_private_anonymous: 34,
+        map_noreserve: 16384,
+        stat_bytes: 64,
+        stat_mode: 16,
+        stat_nlink: 24,
+        stat_size: 32,
+        stat_mode_bits: 32,
+        stat_nlink_bits: 64,
+        dirent_length: 0,
+        dirent_name: 0,
+        dirent_one_at_a_time: false,
+        sigaction_bytes: 0,
+        sigaction_flags: 0,
+        sa_fault_flags: 0,
+        ss_size_at: 16,
+        ss_flags_at: 8,
+        sigbus: 0,
+        e_loop: 32,
+        errors_at: 239,
+        errors_count: 76,
+        windows: false,
+        e_intr: 27,
+        e_pipe: 64,
+        e_pipe_alt: 0,
+        af_inet6: 0,
+        sol_socket: 0,
+        so_error: 0,
+        so_reuseaddr: 0,
+        poll_in: 0,
+        poll_out: 0,
+        poll_timespec: true,
+        sockaddr_length_byte: false,
+        e_would_block: 6,
+        e_in_progress: 26,
+        e_refused: 14,
+        e_reset: 15,
+        e_aborted: 13,
+        e_timed_out: 73,
+        e_net_unreach: 40,
+        e_host_unreach: 23,
+        e_noent: 44,
+        e_exist: 20,
+        e_acces: 2,
+        e_isdir: 31,
+        e_notdir: 54,
+        wasi: true,
     )
 }
 
@@ -580,6 +729,12 @@ fn macos() -> Platform {
         e_timed_out: 60,
         e_net_unreach: 51,
         e_host_unreach: 65,
+        e_noent: 2,
+        e_exist: 17,
+        e_acces: 13,
+        e_isdir: 21,
+        e_notdir: 20,
+        wasi: false,
     )
 }
 
@@ -644,6 +799,12 @@ fn windows_x86_64() -> Platform {
         e_timed_out: 10060,
         e_net_unreach: 10051,
         e_host_unreach: 10065,
+        e_noent: 2,
+        e_exist: 17,
+        e_acces: 13,
+        e_isdir: 21,
+        e_notdir: 20,
+        wasi: false,
     )
 }
 
@@ -3247,6 +3408,78 @@ pub fn process_init(argc: Int, argv: Int, handler: Int) {
     }
 }
 
+// `process_init`'s check of the arguments, for `process_init_wasi`: a copy,
+// so that the native executables' bytes stay as they were.
+fn args_valid(argc: Int, argv: Int) {
+    var i = 0
+    while i < argc {
+        if !cstr_valid(rt_mem_load64(rt_mem_add(argv, rt_mem_shl(i, 3)))) {
+            let _ = write_text(report_fd(), "error: a command-line argument is not valid UTF-8\n")
+            exit(101)
+        }
+        i = i + 1
+    }
+}
+
+// `process_init` on `wasm32` (ADR 0047), where the entry point calls it
+// with nothing: there is no `argv` the host started the process with, and
+// WASI gives the arguments and the environment by two calls each, the
+// sizes and then the texts. The texts go in one object, never freed, laid
+// out as a Unix process starts with them: the `argc` argument words and a
+// null, then the `envc` environment words and a null, then the texts.
+// WASI's address array has 32-bit entries, which are made words here. A
+// call that fails gives no arguments or no environment. There are no
+// signals to handle.
+pub fn process_init_wasi() {
+    let sizes = alloc(40)
+    let counts = rt_mem_add(sizes, 8)
+    var argc = 0
+    var arg_bytes = 0
+    var envc = 0
+    var env_bytes = 0
+    if rt_sys_args_sizes_get(counts, rt_mem_add(counts, 8)) == 0 {
+        argc = rt_mem_load32(counts)
+        arg_bytes = rt_mem_load32(rt_mem_add(counts, 8))
+    }
+    if rt_sys_environ_sizes_get(rt_mem_add(counts, 16), rt_mem_add(counts, 24)) == 0 {
+        envc = rt_mem_load32(rt_mem_add(counts, 16))
+        env_bytes = rt_mem_load32(rt_mem_add(counts, 24))
+    }
+    free(sizes)
+    let block = alloc(rt_mem_and(rt_mem_shl(argc + envc + 2, 3) + arg_bytes + env_bytes + 7, -8) + 8)
+    let argv = rt_mem_add(block, 8)
+    let envp = rt_mem_add(argv, rt_mem_shl(argc + 1, 3))
+    let arg_text = rt_mem_add(envp, rt_mem_shl(envc + 1, 3))
+    let env_text = rt_mem_add(arg_text, arg_bytes)
+    // The 32-bit addresses WASI writes, before they are words.
+    let narrow = alloc(rt_mem_and(rt_mem_shl(argc + envc, 2) + 7, -8) + 8)
+    let narrow_args = rt_mem_add(narrow, 8)
+    let narrow_env = rt_mem_add(narrow_args, rt_mem_shl(argc, 2))
+    if rt_sys_args_get(narrow_args, arg_text) != 0 {
+        argc = 0
+    }
+    if rt_sys_environ_get(narrow_env, env_text) != 0 {
+        envc = 0
+    }
+    var i = 0
+    while i < argc {
+        rt_mem_store64(rt_mem_add(argv, rt_mem_shl(i, 3)), rt_mem_load32(rt_mem_add(narrow_args, rt_mem_shl(i, 2))))
+        i = i + 1
+    }
+    rt_mem_store64(rt_mem_add(argv, rt_mem_shl(argc, 3)), 0)
+    i = 0
+    while i < envc {
+        rt_mem_store64(rt_mem_add(envp, rt_mem_shl(i, 3)), rt_mem_load32(rt_mem_add(narrow_env, rt_mem_shl(i, 2))))
+        i = i + 1
+    }
+    rt_mem_store64(rt_mem_add(envp, rt_mem_shl(envc, 3)), 0)
+    free(narrow)
+    rt_mem_store64(global(10), argc)
+    rt_mem_store64(global(11), argv)
+    rt_mem_store64(global(12), envp)
+    args_valid(argc, argv)
+}
+
 // ---- Faults ----------------------------------------------------------------
 //
 // A fault signal (SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGSEGV) means
@@ -3977,14 +4210,15 @@ fn errno_message(errno: Int) -> String {
 
 // The wording of the kinds of every platform's system errors, in order,
 // separated by `|`; empty for a number whose kind has no wording of its
-// own. First Linux's errors 1 to 133, then macOS's 1 to 106 (`ELAST`):
-// `oska-sys`'s tables (`LINUX_ERRORS`, `MACOS_ERRORS`) worded by their
-// kinds (`IO_KINDS`). Each platform's table says where its part is
-// (`errors_at`, `errors_count`), and a test (`oskac`'s
+// own. First Linux's errors 1 to 133, then macOS's 1 to 106 (`ELAST`),
+// then WASI's 1 to 76 (`NOTCAPABLE`): `oska-sys`'s tables
+// (`LINUX_ERRORS`, `MACOS_ERRORS`) worded by their kinds (`IO_KINDS`).
+// Each platform's table says where its part is (`errors_at`,
+// `errors_count`), and a test (`oskac`'s
 // `std_rt_errors.rs`) checks every number of every part against
 // `oska-sys`.
 fn system_errors() -> String {
-    "permission denied|not found||interrupted|||||||would block|out of memory|permission denied|||resource busy|already exists|cannot move across devices||not a directory|is a directory|invalid input|||||file too large|no space left on device|not seekable|read-only file system|too many links|broken pipe||||invalid file name||not supported|directory not empty||||||||||||||||||||||||||||||||||||||||||||||||||||||||not supported|||||||||||||||timed out||||||||||||quota exceeded||||||||||||permission denied|not found||interrupted||||||||out of memory|permission denied|||resource busy|already exists|cannot move across devices||not a directory|is a directory|invalid input|||||file too large|no space left on device|not seekable|read-only file system|too many links|broken pipe|||would block||||||||||not supported|||||||||||||||timed out|||invalid file name|||directory not empty|||quota exceeded|||||||||not supported||||||||||||||||||||||||not supported||||"
+    "permission denied|not found||interrupted|||||||would block|out of memory|permission denied|||resource busy|already exists|cannot move across devices||not a directory|is a directory|invalid input|||||file too large|no space left on device|not seekable|read-only file system|too many links|broken pipe||||invalid file name||not supported|directory not empty||||||||||||||||||||||||||||||||||||||||||||||||||||||||not supported|||||||||||||||timed out||||||||||||quota exceeded||||||||||||permission denied|not found||interrupted||||||||out of memory|permission denied|||resource busy|already exists|cannot move across devices||not a directory|is a directory|invalid input|||||file too large|no space left on device|not seekable|read-only file system|too many links|broken pipe|||would block||||||||||not supported|||||||||||||||timed out|||invalid file name|||directory not empty|||quota exceeded|||||||||not supported||||||||||||||||||||||||not supported||||||permission denied||||would block||||resource busy|||||||||quota exceeded|already exists||file too large|||||interrupted|invalid input|||is a directory|||too many links|||invalid file name|||||||not found||||out of memory|||no space left on device|not supported||not a directory|directory not empty|||not supported|||||permission denied|broken pipe|||||read-only file system|not seekable|||timed out||cannot move across devices|"
 }
 
 // Oska's wording for the kind of the Win32 error `code`, or `I/O error`.
@@ -5287,6 +5521,10 @@ fn close(fd: Int) {
         let _ = rt_sys_close_handle(fd)
         return
     }
+    if on_wasi() {
+        let _ = rt_sys_fd_close(fd)
+        return
+    }
     let _ = rt_sys_close(fd)
 }
 
@@ -5311,7 +5549,7 @@ fn enotdir() -> Int {
         // opened as a directory that is none.
         return 4098
     }
-    20
+    rt_mem_platform().e_notdir
 }
 
 fn o_nonblock() -> Int {
@@ -5392,6 +5630,12 @@ fn c_string(text: String) -> Int {
 // retried when a signal interrupts it: the new descriptor, or minus the
 // `errno` (`nul_in_name` for a name holding a NUL byte).
 fn open_name(dirfd: Int, name: String, flags: Int) -> Int {
+    open_name_mode(dirfd, name, flags, 438)
+}
+
+// `open_name` with `mode` (0o600 is 384) for a file it creates. Windows has
+// no mode: a file there keeps the access list it inherits.
+fn open_name_mode(dirfd: Int, name: String, flags: Int, mode: Int) -> Int {
     if on_windows() {
         return win_open_name(dirfd, name, flags)
     }
@@ -5399,9 +5643,14 @@ fn open_name(dirfd: Int, name: String, flags: Int) -> Int {
     if path == 0 {
         return 0 - nul_in_name()
     }
-    var fd = rt_sys_openat(dirfd, text_data(path), flags, 438)
+    if on_wasi() {
+        let opened = wasi_open_name(dirfd, path, flags)
+        free(path)
+        return opened
+    }
+    var fd = rt_sys_openat(dirfd, text_data(path), flags, mode)
     while interrupted(fd) {
-        fd = rt_sys_openat(dirfd, text_data(path), flags, 438)
+        fd = rt_sys_openat(dirfd, text_data(path), flags, mode)
     }
     free(path)
     fd
@@ -5742,6 +5991,9 @@ fn path_text(path: Path) -> String {
 // when it is not absolute, following every symlink on the way: a new
 // handle.
 fn open_following(path: String) -> Result<Int, IoError> {
+    if on_wasi() {
+        return wasi_open_following(path)
+    }
     let fd = open_name(at_cwd(), path, directory_following_flags())
     if fd < 0 {
         let why = os_error(0 - fd)
@@ -6030,6 +6282,15 @@ fn open_dir(root: Int, names: List<String>) -> Result<Int, IoError> {
         }
         return Ok(fd)
     }
+    if count == 0 && on_wasi() {
+        // WASI has no `dup`: the directory is opened again, as `.` beneath
+        // itself.
+        let fd = open_name(root, ".", directory_flags())
+        if fd < 0 {
+            return Err(io_error(0 - fd))
+        }
+        return Ok(fd)
+    }
     if count == 0 {
         // `F_DUPFD_CLOEXEC`, from 3 up, as Rust's `try_clone`.
         let fd = rt_sys_fcntl(root, rt_mem_platform().f_dupfd_cloexec, 3)
@@ -6053,9 +6314,14 @@ fn open_dir(root: Int, names: List<String>) -> Result<Int, IoError> {
 // `root`, open with `flags`: every name before the last a directory, and
 // none a symlink, the last included. The file has one link (`lone_file`).
 fn open_file(root: Int, names: List<String>, flags: Int) -> Result<Int, IoError> {
+    open_file_mode(root, names, flags, 438)
+}
+
+// `open_file` that makes a file with `mode`.
+fn open_file_mode(root: Int, names: List<String>, flags: Int, mode: Int) -> Result<Int, IoError> {
     let count = names.len()
     let parent = walk(root, names, count - 1)?
-    let fd = open_name(parent, names.at(count - 1), flags)
+    let fd = open_name_mode(parent, names.at(count - 1), flags, mode)
     if parent != root {
         close(parent)
     }
@@ -6095,7 +6361,7 @@ fn lone_file(fd: Int, names: List<String>) -> Result<(), IoError> {
     let platform = rt_mem_platform()
     let buffer = alloc(rt_mem_add(platform.stat_bytes, 8))
     let stat = rt_mem_add(buffer, 8)
-    let result = rt_sys_fstat(fd, stat)
+    let result = sys_fstat(fd, stat)
     let mode = load_bits(rt_mem_add(stat, platform.stat_mode), platform.stat_mode_bits)
     let links = load_bits(rt_mem_add(stat, platform.stat_nlink), platform.stat_nlink_bits)
     free(buffer)
@@ -6111,6 +6377,364 @@ fn lone_file(fd: Int, names: List<String>) -> Result<(), IoError> {
         return Err(io_error_text("`{path}` has more than one hard link, and confined access never opens one"))
     }
     Ok(())
+}
+
+// Whether the open `fd`, reached by `names`, has no permission for its group
+// or for others. Windows has no mode, so nothing there is refused.
+fn private_file(fd: Int, names: List<String>) -> Result<(), IoError> {
+    if on_windows() {
+        return Ok(())
+    }
+    let platform = rt_mem_platform()
+    let buffer = alloc(rt_mem_add(platform.stat_bytes, 8))
+    let stat = rt_mem_add(buffer, 8)
+    let result = rt_sys_fstat(fd, stat)
+    let mode = load_bits(rt_mem_add(stat, platform.stat_mode), platform.stat_mode_bits)
+    free(buffer)
+    if result < 0 {
+        return Err(io_error(0 - result))
+    }
+    // The group's and the others' permission bits, 0o077.
+    if rt_mem_and(mode, 63) != 0 {
+        let path = joined(names, names.len())
+        return Err(io_error_text("`{path}` is accessible to its group or to others, and a private file never is: remove it or run chmod 600 on it"))
+    }
+    Ok(())
+}
+
+// ---- WASI files (ADR 0047, ticket #980) -----------------------------------
+//
+// On `wasm32` a file or directory is reached through the directories the
+// host pre-opened before the program started (descriptors 3 and up, each
+// with a name), and through nothing else: a path that no pre-opened
+// directory holds is not reachable. The capability holds the descriptor
+// of a directory it opened and opens each path one name at a time beneath
+// it, with no `LOOKUP_SYMLINK_FOLLOW` and so never through a symlink
+// (ADR 0008); `..` and absolute paths are refused before any call, as on
+// every platform (`confine_names`). The host's own sandbox is a second
+// layer. The table's `openat` flags are bits of `wasi_open_name`: 1 a
+// directory, 2 no following of a symlink, 4 write only, 8 create, 16
+// append.
+
+fn on_wasi() -> Bool {
+    rt_mem_platform().wasi
+}
+
+// The rights a directory opened beneath a pre-opened one has: its own
+// path calls, `fd_readdir`, `fd_sync`, `fd_filestat_get` and
+// `fd_fdstat_set_flags` (bits 3, 4, 9 to 21, 25 and 26), and every right
+// for what it opens.
+fn wasi_dir_rights() -> Int {
+    104857112
+}
+
+fn wasi_all_rights() -> Int {
+    134217727
+}
+
+// The rights of a file: `fd_read`, `fd_seek`, `fd_fdstat_set_flags`,
+// `fd_sync`, `fd_tell` and `fd_filestat_get`, and for a file to write
+// `fd_datasync`, `fd_write`, `fd_allocate` and `fd_filestat_set_size`
+// instead of `fd_read` (so the host opens it write-only).
+fn wasi_file_rights(write: Bool) -> Int {
+    if write {
+        return 6291837
+    }
+    2097214
+}
+
+// `openat(dirfd, name, flags)` beneath the descriptor `dirfd`, as
+// `path_open` of the NUL-terminated text object `path` (`c_string`)
+// with the table's flags: the new descriptor, or the negative `errno`.
+fn wasi_open_name(dirfd: Int, path: Int, flags: Int) -> Int {
+    let directory = rt_mem_and(flags, 1) != 0
+    let write = rt_mem_and(flags, 4) != 0
+    var lookup = 1
+    if rt_mem_and(flags, 2) != 0 {
+        lookup = 0
+    }
+    var oflags = 0
+    if rt_mem_and(flags, 8) != 0 {
+        oflags = 1
+    }
+    if directory {
+        oflags = rt_mem_or(oflags, 2)
+    }
+    var fdflags = 0
+    if rt_mem_and(flags, 16) != 0 {
+        fdflags = 1
+    }
+    var rights = wasi_file_rights(write)
+    var inheriting = 0
+    if directory {
+        rights = wasi_dir_rights()
+        inheriting = wasi_all_rights()
+    }
+    // A host may follow a symlink though `lookup` says not to (Node's
+    // does), so the open itself cannot be trusted to refuse one: a name is
+    // looked at first, without following, and a symlink is refused as
+    // `O_NOFOLLOW` refuses it, `ELOOP`, or `ENOTDIR` when a directory is
+    // asked for. What is then opened must be what was looked at (the same
+    // device and inode), so a name swapped for a symlink between the two is
+    // refused too. Only a name created between the look and the open (no
+    // name was there) is not checked; the host's own sandbox stands behind
+    // it. A host that honours `lookup` refuses a symlink in the open itself.
+    let out = alloc(144)
+    let opened = rt_mem_add(out, 8)
+    let seen = rt_mem_add(out, 16)
+    let now = rt_mem_add(out, 80)
+    var looked = false
+    if lookup == 0 {
+        if rt_sys_path_filestat_get(dirfd, 0, text_data(path), text_length(path) - 1, seen) == 0 {
+            looked = true
+            if rt_mem_load8(rt_mem_add(seen, 16)) == 7 {
+                free(out)
+                if directory {
+                    return 0 - rt_mem_platform().e_notdir
+                }
+                return 0 - rt_mem_platform().e_loop
+            }
+        }
+    }
+    let result = rt_sys_path_open(dirfd, lookup, text_data(path), text_length(path) - 1, oflags, rights, inheriting, fdflags, opened)
+    var fd = result
+    if result == 0 {
+        fd = rt_mem_load32(opened)
+        if looked {
+            let same = rt_sys_fd_filestat_get(fd, now) == 0 && rt_mem_load64(now) == rt_mem_load64(seen) && rt_mem_load64(rt_mem_add(now, 8)) == rt_mem_load64(rt_mem_add(seen, 8))
+            if !same {
+                let _ = rt_sys_fd_close(fd)
+                fd = 0 - rt_mem_platform().e_loop
+            }
+        }
+    }
+    free(out)
+    fd
+}
+
+// `fstat(fd, buf)`: Linux's call, and on `wasm32` `fd_filestat_get`, whose
+// type byte becomes a Unix `st_mode` (`S_IFDIR`, `S_IFREG`, `S_IFLNK`,
+// or `S_IFCHR` for anything else) in place.
+fn sys_fstat(fd: Int, buf: Int) -> Int {
+    if !on_wasi() {
+        return rt_sys_fstat(fd, buf)
+    }
+    let result = rt_sys_fd_filestat_get(fd, buf)
+    if result < 0 {
+        return result
+    }
+    let kind = rt_mem_load8(rt_mem_add(buf, 16))
+    var mode = 8192
+    if kind == 3 {
+        mode = 16384
+    } else if kind == 4 {
+        mode = 32768
+    } else if kind == 7 {
+        mode = 40960
+    }
+    rt_mem_store32(rt_mem_add(buf, 16), mode)
+    result
+}
+
+// Empty the open regular file `fd`: `ftruncate(fd, 0)`.
+fn empty_file(fd: Int) -> Int {
+    if on_wasi() {
+        return rt_sys_fd_filestat_set_size(fd, 0)
+    }
+    rt_sys_ftruncate(fd, 0)
+}
+
+// `mkdirat(parent, path, 0o777)` for the NUL-terminated text object `path`.
+fn sys_mkdirat(parent: Int, path: Int) -> Int {
+    if on_wasi() {
+        return rt_sys_path_create_directory(parent, text_data(path), text_length(path) - 1)
+    }
+    rt_sys_mkdirat(parent, text_data(path), 511)
+}
+
+// `unlinkat(parent, path, flags)` for the NUL-terminated text object
+// `path`: the file, or with the table's `at_removedir` the empty directory.
+fn sys_unlinkat(parent: Int, path: Int, flags: Int) -> Int {
+    if !on_wasi() {
+        return rt_sys_unlinkat(parent, text_data(path), flags)
+    }
+    let length = text_length(path) - 1
+    if rt_mem_and(flags, rt_mem_platform().at_removedir) != 0 {
+        return rt_sys_path_remove_directory(parent, text_data(path), length)
+    }
+    rt_sys_path_unlink_file(parent, text_data(path), length)
+}
+
+// `renameat` of the NUL-terminated text objects `old` and `new`.
+fn sys_renameat(old_parent: Int, old: Int, new_parent: Int, new: Int) -> Int {
+    if on_wasi() {
+        return rt_sys_path_rename(old_parent, text_data(old), text_length(old) - 1, new_parent, text_data(new), text_length(new) - 1)
+    }
+    rt_sys_renameat(old_parent, text_data(old), new_parent, text_data(new))
+}
+
+// The names of the entries of the directory `dir`, as `entries` gives
+// them, by `fd_readdir` on a new descriptor of it: the records are a
+// 24-byte header (the next cookie, the inode, the name's length as a
+// 32-bit word at 16, the type) and the name, with no NUL.
+fn wasi_entries(dir: Int, shown: String) -> Result<List<String>, IoError> {
+    let fd = open_name(dir, ".", directory_flags())
+    if fd < 0 {
+        return Err(io_error(0 - fd))
+    }
+    let buffer = alloc(32776)
+    let data = rt_mem_add(buffer, 8)
+    let counted = alloc(16)
+    let used = rt_mem_add(counted, 8)
+    var list = list_new(8)
+    var invalid = -1
+    var failed = 0
+    var cookie = 0
+    while true {
+        let got = rt_sys_fd_readdir(fd, data, 32768, cookie, used)
+        if got < 0 {
+            failed = 0 - got
+            break
+        }
+        let count = rt_mem_load32(used)
+        var at = 0
+        var progressed = false
+        while at + 24 <= count {
+            let length = rt_mem_load32(rt_mem_add(data, at + 16))
+            if at + 24 + length > count {
+                break
+            }
+            let name = rt_mem_add(data, at + 24)
+            let dot = length == 1 && rt_mem_load8(name) == 46
+            let dot_dot = length == 2 && rt_mem_load16(name) == 11822
+            if !dot && !dot_dot {
+                if invalid < 0 && !utf8_valid(name, length) {
+                    invalid = rt_mem_load64(rt_mem_add(list, 8))
+                }
+                list = list_add(list, text_of(name, length))
+            }
+            cookie = rt_mem_load64(rt_mem_add(data, at))
+            at = at + 24 + length
+            progressed = true
+        }
+        if count < 32768 || !progressed {
+            break
+        }
+    }
+    free(buffer)
+    free(counted)
+    close(fd)
+    entries_done(list, invalid, failed, shown)
+}
+
+// The error for a path no pre-opened directory holds.
+fn not_pre_opened(path: String) -> IoError {
+    io_error_text("`{path}` is in no directory that the host pre-opened")
+}
+
+// The plain names of the trusted `path`, with `.` and `..` resolved as
+// written, or none when `..` climbs above the start of a relative path
+// (above `/` stays at `/`).
+fn wasi_names(path: String) -> Option<List<String>> {
+    var names: List<String> = []
+    for part in path.split("/") {
+        if part == "" || part == "." {
+            continue
+        }
+        if part == ".." {
+            if names.len() > 0 {
+                names = all_but_last(names)
+            } else if !path.starts_with("/") {
+                return None
+            }
+            continue
+        }
+        names.push(part)
+    }
+    Some(names)
+}
+
+// The trusted `path` as a message shows it: absolute from `/`, relative
+// as the names it walks, or `.`.
+fn wasi_shown(path: String) -> String {
+    match wasi_names(path) {
+        Some(names) => {
+            let rest = "/".join(names)
+            if path.starts_with("/") {
+                return "/{rest}"
+            }
+            if rest == "" {
+                return "."
+            }
+            rest
+        }
+        None => path
+    }
+}
+
+// The pre-opened directory that holds the path of `names` (absolute or
+// not) most closely: its descriptor and how many of `names` it covers.
+fn wasi_preopen(absolute: Bool, names: List<String>) -> Option<List<Int>> {
+    var best = -1
+    var covered = -1
+    var fd = 3
+    let buffer = alloc(16)
+    let prestat = rt_mem_add(buffer, 8)
+    while rt_sys_fd_prestat_get(fd, prestat) == 0 {
+        if rt_mem_load8(prestat) == 0 {
+            let length = rt_mem_load32(rt_mem_add(prestat, 4))
+            let text = text_new(length)
+            if rt_sys_fd_prestat_dir_name(fd, text_data(text), length) == 0 {
+                let name = rt_mem_as_text(text)
+                match wasi_names(name) {
+                    Some(held) => {
+                        if name.starts_with("/") == absolute && held.len() <= names.len() && held.len() > covered {
+                            var same = true
+                            var i = 0
+                            while i < held.len() {
+                                if held.at(i) != names.at(i) {
+                                    same = false
+                                }
+                                i = i + 1
+                            }
+                            if same {
+                                best = fd
+                                covered = held.len()
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        fd = fd + 1
+    }
+    free(buffer)
+    if best < 0 {
+        return None
+    }
+    Some([best, covered])
+}
+
+// The directory at the trusted `path` (no component a symlink, every one
+// opened beneath the pre-opened directory that holds it), as a new
+// descriptor.
+fn wasi_open_following(path: String) -> Result<Int, IoError> {
+    match wasi_names(path) {
+        Some(names) => match wasi_preopen(path.starts_with("/"), names) {
+            Some(found) => {
+                var rest: List<String> = []
+                var i = found.at(1)
+                while i < names.len() {
+                    rest.push(names.at(i))
+                    i = i + 1
+                }
+                open_dir(found.at(0), rest)
+            }
+            None => Err(not_pre_opened(path))
+        }
+        None => Err(not_pre_opened(path))
+    }
 }
 
 // ---- Reading and writing ---------------------------------------------------
@@ -6172,7 +6796,7 @@ fn read_all(fd: Int, bytes: Bool) -> Result<Int, IoError> {
     } else {
         let platform = rt_mem_platform()
         let buffer = alloc(rt_mem_add(platform.stat_bytes, 8))
-        if rt_sys_fstat(fd, rt_mem_add(buffer, 8)) >= 0 {
+        if sys_fstat(fd, rt_mem_add(buffer, 8)) >= 0 {
             let size = rt_mem_add(buffer, rt_mem_add(platform.stat_size, 8))
             capacity = rt_mem_add(capacity, rt_mem_load64(size))
         }
@@ -6219,22 +6843,40 @@ fn read_all(fd: Int, bytes: Bool) -> Result<Int, IoError> {
 // emptied only once it is known to be a regular one with one link.
 fn write_beneath(root: Int, names: List<String>, contents: String) -> Result<(), IoError> {
     let object = rt_mem_text(contents)
-    write_raw_beneath(root, names, text_data(object), text_length(object))
+    write_raw_beneath(root, names, text_data(object), text_length(object), false)
 }
 
 // `write_beneath` with bytes.
 fn write_bytes_beneath(root: Int, names: List<String>, contents: Bytes) -> Result<(), IoError> {
     let object = rt_mem_bytes(contents)
-    write_raw_beneath(root, names, bytes_data(object), bytes_length(object))
+    write_raw_beneath(root, names, bytes_data(object), bytes_length(object), false)
 }
 
-// `write_beneath` with the `count` bytes at `data`.
-fn write_raw_beneath(root: Int, names: List<String>, data: Int, count: Int) -> Result<(), IoError> {
-    let fd = open_file(root, names, file_write_flags())?
+// `write_bytes_beneath` for a file that holds a secret: made with mode 0o600,
+// and refused, with nothing written, when it is there with any permission
+// for its group or for others.
+fn write_private_bytes_beneath(root: Int, names: List<String>, contents: Bytes) -> Result<(), IoError> {
+    let object = rt_mem_bytes(contents)
+    write_raw_beneath(root, names, bytes_data(object), bytes_length(object), true)
+}
+
+// `write_beneath` with the `count` bytes at `data`, `private` for a file
+// that holds a secret.
+fn write_raw_beneath(root: Int, names: List<String>, data: Int, count: Int, private: Bool) -> Result<(), IoError> {
+    let fd = open_file_mode(root, names, file_write_flags(), if private { 384 } else { 438 })?
+    if private {
+        match private_file(fd, names) {
+            Ok(_) => {}
+            Err(e) => {
+                close(fd)
+                return Err(e)
+            }
+        }
+    }
     // On Windows the handle is at the file's start: it ends there.
-    var emptied = if on_windows() { rt_sys_set_end_of_file(fd) } else { rt_sys_ftruncate(fd, 0) }
+    var emptied = if on_windows() { rt_sys_set_end_of_file(fd) } else { empty_file(fd) }
     while interrupted(emptied) {
-        emptied = rt_sys_ftruncate(fd, 0)
+        emptied = empty_file(fd)
     }
     if emptied < 0 {
         close(fd)
@@ -6271,15 +6913,15 @@ fn make_dir(parent: Int, names: List<String>) -> Result<(), IoError> {
     if path == 0 {
         return Err(io_error_text(os_error(nul_in_name())))
     }
-    var made = rt_sys_mkdirat(parent, text_data(path), 511)
+    var made = sys_mkdirat(parent, path)
     while interrupted(made) {
-        made = rt_sys_mkdirat(parent, text_data(path), 511)
+        made = sys_mkdirat(parent, path)
     }
     free(path)
     if made >= 0 {
         return Ok(())
     }
-    if made != -17 {
+    if made != 0 - rt_mem_platform().e_exist {
         return Err(refusal(0 - made, joined(names, count), true))
     }
     // `mkdirat` never follows a symlink in the last component: one there,
@@ -6305,7 +6947,7 @@ fn make_dir(parent: Int, names: List<String>) -> Result<(), IoError> {
 // The errors that say a name is not there: `ENOENT`, and on Windows
 // `ERROR_FILE_NOT_FOUND` (2) or `ERROR_PATH_NOT_FOUND` (3).
 fn not_there(errno: Int) -> Bool {
-    errno == 2 || (on_windows() && errno == 3)
+    errno == rt_mem_platform().e_noent || (on_windows() && errno == 3)
 }
 
 // `openat`'s flags to look at a name: to read its kind and size, or to
@@ -6349,7 +6991,7 @@ fn exists_beneath(root: Int, names: List<String>) -> Result<Bool, IoError> {
                 return Ok(false)
             }
             // There, though not to be opened for reading.
-            if last && !on_windows() && errno == 13 {
+            if last && !on_windows() && errno == rt_mem_platform().e_acces {
                 return Ok(true)
             }
             return Err(refusal(errno, joined(names, i + 1), !last))
@@ -6383,7 +7025,7 @@ fn described(fd: Int, names: List<String>) -> Result<Metadata, IoError> {
     let platform = rt_mem_platform()
     let buffer = alloc(rt_mem_add(platform.stat_bytes, 8))
     let stat = rt_mem_add(buffer, 8)
-    let result = rt_sys_fstat(fd, stat)
+    let result = sys_fstat(fd, stat)
     let mode = load_bits(rt_mem_add(stat, platform.stat_mode), platform.stat_mode_bits)
     let links = load_bits(rt_mem_add(stat, platform.stat_nlink), platform.stat_nlink_bits)
     let size = rt_mem_load64(rt_mem_add(stat, platform.stat_size))
@@ -6446,7 +7088,7 @@ fn append_beneath(root: Int, names: List<String>, contents: String) -> Result<()
     if opened < 0 {
         // A directory cannot be opened for writing: said as `lone_file`
         // says it, on every platform.
-        if !on_windows() && 0 - opened == 21 {
+        if !on_windows() && 0 - opened == rt_mem_platform().e_isdir {
             let path = joined(names, count)
             return Err(io_error_text("`{path}` is not a regular file"))
         }
@@ -6484,6 +7126,9 @@ fn sync_open(fd: Int) -> Int {
 }
 
 fn flush_call(fd: Int, full: Int) -> Int {
+    if on_wasi() {
+        return rt_sys_fd_sync(fd)
+    }
     if full != 0 {
         return rt_sys_fcntl(fd, full, 0)
     }
@@ -6521,6 +7166,12 @@ fn sync_dir_beneath(root: Int) -> Result<(), IoError> {
     if on_windows() {
         close(fd)
     }
+    // Wasmtime answers `fd_sync` on a directory with `BADF`, and WASI 0.1
+    // has no other call that flushes one: a directory sync that the host
+    // cannot make is no error there (the rename it follows is the host's).
+    if done < 0 && on_wasi() && (done == -8 || done == -28 || done == -58) {
+        return Ok(())
+    }
     if done < 0 {
         return Err(io_error(0 - done))
     }
@@ -6547,9 +7198,9 @@ fn unlink_name(parent: Int, name: String, flags: Int) -> Int {
     if path == 0 {
         return 0 - nul_in_name()
     }
-    var removed = rt_sys_unlinkat(parent, text_data(path), flags)
+    var removed = sys_unlinkat(parent, path, flags)
     while interrupted(removed) {
-        removed = rt_sys_unlinkat(parent, text_data(path), flags)
+        removed = sys_unlinkat(parent, path, flags)
     }
     free(path)
     removed
@@ -6655,9 +7306,9 @@ fn rename_in(from_parent: Int, from: List<String>, to_parent: Int, to: List<Stri
     if old == 0 || new == 0 {
         return Err(io_error_text(os_error(nul_in_name())))
     }
-    var moved = rt_sys_renameat(from_parent, text_data(old), to_parent, text_data(new))
+    var moved = sys_renameat(from_parent, old, to_parent, new)
     while interrupted(moved) {
-        moved = rt_sys_renameat(from_parent, text_data(old), to_parent, text_data(new))
+        moved = sys_renameat(from_parent, old, to_parent, new)
     }
     free(old)
     free(new)
@@ -6675,6 +7326,9 @@ fn rename_in(from_parent: Int, from: List<String>, to_parent: Int, to: List<Stri
 fn entries(dir: Int, shown: String) -> Result<List<String>, IoError> {
     if on_windows() {
         return win_entries(dir, shown)
+    }
+    if on_wasi() {
+        return wasi_entries(dir, shown)
     }
     // A new open file description of the directory, so the listing starts
     // at its beginning and moves no other handle's offset.
@@ -6742,6 +7396,13 @@ fn entries(dir: Int, shown: String) -> Result<List<String>, IoError> {
     }
     free(buffer)
     let _ = rt_sys_close_dir(handle)
+    entries_done(list, invalid, failed, shown)
+}
+
+// The result of listing a directory: the `list` of the names read,
+// sorted unless the one at index `invalid` (or none, -1) is not UTF-8,
+// or the error `failed` (or none, 0) a read gave.
+fn entries_done(list: Int, invalid: Int, failed: Int, shown: String) -> Result<List<String>, IoError> {
     if invalid < 0 {
         sort_texts(list)
     }
@@ -6915,6 +7576,10 @@ pub fn fs_restrict_to(fs: Int, dir: String) -> Root {
 // The root at the trusted `dir`, a directory whose last component is not a
 // symlink; earlier ones are followed.
 fn open_root(dir: String) -> Result<Root, IoError> {
+    if on_wasi() {
+        let fd = wasi_open_following(dir)?
+        return Ok(directory_root(fd, wasi_shown(dir)))
+    }
     // Without a trailing `/` or `.`, which would follow a symlink in the
     // last component.
     let parts = root_components(dir)
@@ -7133,7 +7798,8 @@ fn lock_open(root: Int) -> Result<Int, IoError> {
             return Err(e)
         }
     }
-    if on_windows() {
+    // WASI 0.1 has no lock: another process may hold the directory too.
+    if on_windows() || on_wasi() {
         return Ok(fd)
     }
     // `LOCK_EX | LOCK_NB`.
@@ -7258,6 +7924,15 @@ pub fn file_write_bytes(root: Root, contents: Bytes) -> Result<(), IoError> {
         return fake_put_file(root.path, raw_text_of(contents))
     }
     write_bytes_beneath(root.handle, file_names(root), contents)
+}
+
+// `FileWrite.write_private_bytes(contents)`.
+pub fn file_write_private_bytes(root: Root, contents: Bytes) -> Result<(), IoError> {
+    usable(root)?
+    if faking() {
+        return fake_put_private_file(root.path, raw_text_of(contents))
+    }
+    write_private_bytes_beneath(root.handle, file_names(root), contents)
 }
 
 // `DirRead.exists(path)`: `.` is the root itself.
@@ -8089,6 +8764,17 @@ fn net_connect(host: String, port: Int) -> Result<Int, String> {
 // host capability. Attenuation never fails.
 pub fn net_restrict_to(net: Int, host: String, port: Int) -> Int {
     sock_new(-1, host, port, "")
+}
+
+// `Acme.restrict_to(domain)`: the capability for `domain`, a `Sock` that
+// holds the domain, no socket and port 0. Attenuation never fails.
+pub fn acme_restrict_to(acme: Int, domain: String) -> Int {
+    sock_new(-1, domain, 0, "")
+}
+
+// `AcmeDomain.domain`.
+pub fn acme_domain(domain: Int) -> String {
+    sock_text(domain, 16)
 }
 
 // `HostConnect.name`.
@@ -9158,6 +9844,40 @@ fn fake_put_file(path: String, contents: String) -> Result<(), IoError> {
         i = i + 1
     }
     put_word_list(37, kept)
+    Ok(())
+}
+
+// A file only its owner may use is marked by an entry of word 38 (the
+// made directories) that is this prefix and its path, which no directory's
+// path can equal.
+fn fake_private_mark(path: String) -> String {
+    "private {path}"
+}
+
+// Whether the file at `path` is private.
+fn fake_is_private(path: String) -> Bool {
+    let mark = fake_private_mark(path)
+    for entry in word_list(38) {
+        if entry == mark {
+            return true
+        }
+    }
+    false
+}
+
+// `fake_put_file` for a file that holds a secret: a file there that is not
+// private is refused, and the file is private afterwards.
+fn fake_put_private_file(path: String, contents: String) -> Result<(), IoError> {
+    if fake_file(path) >= 0 && !fake_is_private(path) {
+        let name = fake_names(path).at(fake_names(path).len() - 1)
+        return Err(io_error_text("`{name}` is accessible to its group or to others, and a private file never is: remove it or run chmod 600 on it"))
+    }
+    fake_put_file(path, contents)?
+    if !fake_is_private(path) {
+        var dirs = take_word_list(38)
+        dirs.push(fake_private_mark(path))
+        put_word_list(38, dirs)
+    }
     Ok(())
 }
 

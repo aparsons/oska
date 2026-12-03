@@ -3,6 +3,10 @@
 //! agent-setup files, that passes the release check and its tests as
 //! written. Each test runs `oskac new` in its own scratch directory, then
 //! the commands an agent runs next on what it wrote.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

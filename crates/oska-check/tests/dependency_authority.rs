@@ -4,6 +4,11 @@
 //! array of a direct dependency covers the whole subgraph below it, and a
 //! widening anywhere below fails the check, naming the package, the
 //! capability and the path from the direct dependency.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::BTreeMap;
 

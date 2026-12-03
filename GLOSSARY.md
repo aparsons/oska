@@ -26,6 +26,10 @@ _Avoid_: restricted Fs, sandboxed filesystem
 **File capability**:
 A capability confined to a single file, such as `FileRead`. Using it takes no path.
 
+**Acme capability**:
+`Acme`, which grants nothing itself and only attenuates: `restrict_to(domain)` gives an `AcmeDomain`, which permits that domain and the names beneath it. `Client.issue_within` (and `require_names`) refuses an order for any other name before a request is made; plain `issue`, `new_order` and `renew` take no `AcmeDomain` and do not enforce one, and `oskac check` lists each narrowing with its domain (ADR 0025, ADR 0036).
+_Avoid_: certificate permission
+
 **Host capability**:
 A capability confined to one host and one port, `HostConnect`. It alone can connect, and `connect()` takes no destination. `Net` and `NetConnect` only attenuate to one, with `restrict_to(host, port)` (ADR 0025). A loopback listener, `LoopbackListen`, is the listening counterpart, for a local test server.
 _Avoid_: restricted NetConnect, connect-to-any
@@ -115,8 +119,8 @@ A method that declares `var self`. It can change its receiver in place, and can 
 _Avoid_: inout, mut ref
 
 **Prelude**:
-The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities.
-_Avoid_: stdlib (for this subset), builtins
+The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities. A type that a program declares itself shadows a prelude name in that program (ADR 0052). It holds no function that does I/O, and the manifest's `edition` key versions it.
+_Avoid_: stdlib (for this subset), builtins, ambient names
 
 **Checked program**:
 A program the checker has accepted, with every name, method call, and conversion already resolved, and every expression and slot typed. Both the interpreter and the native backend run only checked programs.
@@ -217,8 +221,40 @@ A typed, embedded record database that one program opens through a directory cap
 _Avoid_: database engine, DB, datastore
 
 **Store key**:
-The secret value that seals the records of one store at rest. Holding the directory capability without the store key gives no access to the contents, and a subkey can cover one table or one classification.
+The secret value that seals the records of one store at rest in the Sealed mode. Holding the directory capability without the store key gives no access to the contents of a Sealed store, and a subkey can cover one table or one classification. An Authenticated store uses it only to tag the log, and a Plain store has none.
 _Avoid_: password, master key
+
+**Checkpoint**:
+A signed pair of a sequence number and the head hash of a store's log at that sequence. Open checks it against the log, so a log that was cut short or replaced by an older copy of the directory is refused instead of opening without an error. Decided in ADR 0053. It is not the snapshot, which is the store's own compact copy of its records.
+_Avoid_: save point, backup, anchor
+
+**Checkpoint capability**:
+The capability that holds the signing key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
+_Avoid_: signing key, anchor
+
+**Store mode**:
+How a store protects its records on disk, fixed when the store is created and shown by `describe` and in the authority report. Sealed (the default) encrypts and authenticates each record with the store key. Authenticated writes records in the clear and makes the log tamper-evident with the hash chain and a keyed tag. Plain writes records in the clear and relies on the hash chain and the checkpoint. Authenticated and Plain stores accept only `Public` records. Not built yet.
+_Avoid_: encryption setting, security level, plaintext flag
+
+**Revision**:
+The sequence number of the write that last changed one key of a store. A conditional write names the revision it expects and fails with a typed conflict if the key has changed since. Not built yet.
+_Avoid_: version number, etag
+
+**Retention policy**:
+The rule a snapshot applies to decide which old versions of a record the store keeps. The default keeps only the current version, and a policy that keeps more is chosen when the store is created. Not built yet.
+_Avoid_: expiry, TTL, history setting
+
+**Redaction**:
+Replacing the body of one stored version with its hash, so the chain and the checkpoint stay valid while the data is gone. It is not a delete, which writes a tombstone and keeps the earlier versions. Not built yet.
+_Avoid_: scrub, wipe
+
+**Subject key**:
+A random key for one subject, such as a person, an agent or a document, that seals that subject's records in a Sealed store. Destroying it makes the records unreadable in every copy, backups included. It sits in a keyring wrapped by a key that the erasure capability holds. Not built yet.
+_Avoid_: user key, per-record key
+
+**Erasure capability**:
+The capability that holds the key that wraps the subject keys, and so the right to erase a subject. It is kept apart from the checkpoint capability and appears as its own line in the authority report. Not built yet.
+_Avoid_: delete permission, admin key
 
 **Record label**:
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
@@ -439,6 +475,17 @@ _Avoid_: golden file, fixture (for this concept)
 **Snapshot update**:
 `oskac test --update`: writing each snapshot that is missing or differs from its value instead of failing the test, and listing what was written. It never deletes a snapshot, and its result is reviewed as a diff like any other change.
 _Avoid_: accepting, blessing
+
+**Profile**:
+The report of `oskac profile`: the steps and the values each function takes and makes, counted, never timed, so the same program gives the same profile on every platform. It holds names, positions and counts only. A profile never fails a build.
+_Avoid_: trace, benchmark, timing
+
+**Step profile**:
+A profile of **steps** by function and call site, in exclusive steps (its own) and inclusive steps (with its callees). A step is the unit of ADR 0021.
+
+**Value size**:
+The size of a value in a profile, by one formula over its contents: 16 bytes a value, one more per byte of a text or `Bytes`, 16 more per item, field or capture. Not the allocator's bytes.
+_Avoid_: heap size, allocation size
 
 **Coverage**:
 The share of a program's lines that a test run executed, counted per function, with the lines that never ran listed. It is line coverage only: whether each side of a branch ran is a different measure and has no term yet. It describes one run, not how good the tests are.

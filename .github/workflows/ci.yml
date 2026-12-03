@@ -70,7 +70,7 @@ jobs:
     # script suites), and three shards of the cargo tests (`--group tests`)
     # run on each processor. scripts/test-shard.sh names the shards, and its test
     # checks that every test runs in exactly one.
-    # shards linux: site native-1 native-2 rest-1 rest-2
+    # shards linux: site native-1 native-2 acme rest-1 rest-2
     strategy:
       fail-fast: false
       matrix:
@@ -81,11 +81,13 @@ jobs:
           - {os: ubuntu-latest, group: tests, shard: site}
           - {os: ubuntu-latest, group: tests, shard: native-1}
           - {os: ubuntu-latest, group: tests, shard: native-2}
+          - {os: ubuntu-latest, group: tests, shard: acme}
           - {os: ubuntu-latest, group: tests, shard: rest-1}
           - {os: ubuntu-latest, group: tests, shard: rest-2}
           - {os: ubuntu-24.04-arm, group: tests, shard: site}
           - {os: ubuntu-24.04-arm, group: tests, shard: native-1}
           - {os: ubuntu-24.04-arm, group: tests, shard: native-2}
+          - {os: ubuntu-24.04-arm, group: tests, shard: acme}
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-1}
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-2}
     name: test (${{ matrix.os }}, ${{ matrix.group }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
@@ -194,19 +196,19 @@ jobs:
     # download it), and to the pinned toolchain: a Rust upgrade that breaks
     # the musl build fails this job.
     #
-    # The tests run as six parallel shards (scripts/test-shard.sh), because
+    # The tests run as seven parallel shards (scripts/test-shard.sh), because
     # whole in one job they took some 20 minutes, the slowest job of a pull
     # request. Every test runs in exactly one shard, so nothing is dropped;
     # each shard builds `oskac` and its own test binaries, which trades
     # runner minutes for wall time. A new shard must be added to this matrix
     # and to the script (`scripts/test-shard.sh --sets` names them).
-    # shards musl: site-0 site-1 site-2 sites-1 sites-2 rest
+    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     strategy:
       fail-fast: false
       matrix:
-        shard: [site-0, site-1, site-2, sites-1, sites-2, rest]
+        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest]
     name: musl (${{ matrix.shard }})
     runs-on: ubuntu-latest
     # One shard: the build, then at most some 8 minutes of tests.
@@ -351,6 +353,27 @@ jobs:
         with:
           name: cross-build-${{ matrix.os }}
           path: manifest-*.txt
+
+  wasm:
+    # Spec #974 (ADR 0047), ticket #982: the WASM column of the differential
+    # corpus. Every corpus program is built for wasm32 and run on the pinned
+    # Wasmtime (scripts/wasmtime/pinned.env, checksum verified by
+    # install.sh), and must match the interpreter byte for byte: stdout,
+    # stderr and exit code. A program the target does not build yet is listed
+    # in scripts/wasmtime/refused.txt, and the list must be exact. Linux
+    # x86_64 only; Wasmtime is a test tool and never linked into oskac.
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
+    runs-on: ubuntu-latest
+    # A build of oskac and a few seconds per corpus program.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: test "$(uname -m)" = x86_64
+      - run: cargo build -p oskac
+      - run: scripts/wasmtime/install.sh "$RUNNER_TEMP/wasmtime"
+      - run: scripts/wasmtime/differential.sh target/debug/oskac "$RUNNER_TEMP/wasmtime/wasmtime"
 
   cross-build-compare:
     needs: cross-build

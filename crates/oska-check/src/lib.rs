@@ -81,6 +81,7 @@ mod traits;
 mod ty;
 mod unused_authority;
 mod usefulness;
+pub mod wasm_refusal;
 
 pub use dependencies::{is_dependency_path, Dependencies, DependencyPackage};
 pub use dependency_authority::{
@@ -259,6 +260,7 @@ pub(crate) mod codes {
     pub const DEPENDENCY_AUTHORITY: &str = "E0430";
     pub const LOCK_WOULD_CHANGE: &str = "E0435";
     pub const LOCK_UNWRITABLE: &str = "E0436";
+    pub const WASM_REFUSED: &str = "E0437";
 }
 
 /// Options that change what is checked.
@@ -1106,6 +1108,10 @@ fn fill_reached(program: &mut program::Program) {
         .find(|key| program.functions.contains_key(key)) else {
             continue;
         };
+        #[expect(
+            clippy::expect_used,
+            reason = "`key` was found in `program.functions` by the `find` just above"
+        )]
         let reached = program.functions.get_mut(&key).expect("found above");
         let span = reached.body.span;
         let list = program::Type::Named {

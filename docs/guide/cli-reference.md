@@ -48,15 +48,46 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac profile [path] [--format=json] [--filter <substring>]
+                  [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
+                  [--max-output=<bytes>] [--max-memory=<bytes>]
+                                           Run the tests of a source file or
+                                           package on the interpreter, with
+                                           the fake clock, random source and
+                                           hosts of `oskac test`, and report
+                                           the steps each function takes and
+                                           the values it makes, as a table or
+                                           JSON: the same on every run and
+                                           platform. Counts and names only,
+                                           never a value of the program. With
+                                           --filter, only the tests whose
+                                           names contain the substring; with
+                                           --main, profile `main` instead,
+                                           with the real capabilities and
+                                           within the --grant, as `run` does
+    oskac profile --compare <before.json> <after.json> [--format=json]
+                                           List the functions whose steps or
+                                           values made changed most between
+                                           two saved profiles, in numbers and
+                                           percent; refuses profiles of two
+                                           schema versions; never fails on a
+                                           difference
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -73,6 +104,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -141,10 +180,11 @@ USAGE:
 | `--release` | `check`, `fix` | Run the release check: reject `dbg(...)` (`E0216`), `todo()` (`E0293`) and unused authority, a capability-bearing parameter its function never uses (`E0296`) or a capability-bearing `cap struct` field no code reads (`E0297`). `oskac fix --release` checks the same way, so it applies the release check's `machine` fixes too, such as removing an unused parameter of `main`. The other commands accept the flag and ignore it. |
 | `--baseline=<file>` | `check` | Compare the program's authority with the [authority baseline](#authority-baseline) in `<file>`, and exit with 3 when it widened. Any other command refuses it as a usage error. |
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
-| `--grant=<file>` | `check`, `run` | Compare the program's authority with the [authority grant](#authority-grant) in `<file>`, and exit with 3 when it goes past it; `run` then runs nothing. Not with `--baseline` or `--update-baseline`; a repeated flag, an empty file name, or the flag on any other command is a usage error (exit code 2). |
+| `--grant=<file>` | `check`, `run`, `profile --main` | Compare the program's authority with the [authority grant](#authority-grant) in `<file>`, and exit with 3 when it goes past it; `run` then runs nothing. Not with `--baseline` or `--update-baseline`; a repeated flag, an empty file name, or the flag on any other command is a usage error (exit code 2). |
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
-| `--filter=<substring>` | `test` | Run only the tests whose names contain `<substring>`, case-sensitive. Also written `--filter <substring>`, unless the substring starts with `--`. The others are neither run nor reported as tests, and the report says how many were filtered out. A filter that matches no test is an error (exit code 1). A missing or empty substring or a repeated flag is a usage error that says which, `error: --filter ...` on standard error (with `--format=json`, `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output); the flag on any other command prints the usage text. Either exits with 2. |
+| `--filter=<substring>` | `test`, `profile` | Run only the tests whose names contain `<substring>`, case-sensitive. Also written `--filter <substring>`, unless the substring starts with `--`. The others are neither run nor reported as tests, and the report says how many were filtered out. A filter that matches no test is an error (exit code 1). A missing or empty substring or a repeated flag is a usage error that says which, `error: --filter ...` on standard error (with `--format=json`, `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output); the flag on any other command prints the usage text. Either exits with 2. |
 | `--update` | `test` | Write each snapshot that `t.assert_snapshot` finds missing or different, instead of failing the test, and list what was written. It never deletes a snapshot. Any other command given it is a usage error (exit code 2). See [snapshots](testing.md#snapshots). |
+| `--allow-variable-time` | `build --target wasm32` | Build a program that computes on a secret integer, which is otherwise refused with `E0438`. The module is the same, and `oskac` prints one note per function on standard error. The constant-time guarantee is not promised on this target; see [secret integers on `wasm32`](#secret-integers-on-wasm32). Any other command or target takes it as a usage error. |
 | `--allow-downgrade` | `self update` | With `--version X`, install release `X` even if it is older than the installed `oskac`; the action is `downgraded`. Without `--version`, or on any other command, it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--rollback` | `self update` | Go back exactly one version, to the receipt's `previous_version`, by downloading and verifying that release like an install, or from the copy `--keep-previous` kept if the update checker finds its SHA-256 is the recorded one. The action is `downgraded` and the JSON `source` is `downloaded` or `kept`. Without a recorded previous version it fails with `no_previous_version`. Not with `--version` or `--allow-downgrade`; on any other command it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--keep-previous` | `self update` | Keep a copy of the binary this update replaces, beside the live one, for this update only: the receipt records its version, path and SHA-256 from the release's signed `SHA256SUMS` (`kept_previous` in the JSON). The next update or rollback discards the copy unless it passes `--keep-previous` again; `oskac self uninstall` and the installer's `--uninstall` remove it. A binary that is not the published release is not kept. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
@@ -154,12 +194,15 @@ USAGE:
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release` | The SSH private key that signs the release's `SHA256SUMS`. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |
 | `--dry-run` | `fix` | Print the diff the fixes would make, and write nothing. The other commands accept the flag and ignore it. |
 | `--placeholders` | `fix` | Also apply fixes whose applicability is `placeholders`, such as `E0253`'s `todo()` arms. The other commands accept the flag and ignore it. |
-| `--max-steps=<n>` | `run` | Stop the program with `P0038` (exit code 101) after `<n>` steps: calls of functions, methods and closures written in Oska, and loop back-edges ([ADR 0021](../adr/0021-a-step-limit-stops-at-the-same-step-on-every-backend.md)). Natively and on the interpreter alike, at the same step. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
-| `--timeout=<ms>` | `run` | Stop the program with `P0039` (exit code 101) after `<ms>` milliseconds of wall-clock time, also while it waits for input, within a tolerance of 100 ms. Natively, `oskac` stops its own child process, only that one, and prints the report itself, with exit code 101, never `128 + n`. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
-| `--max-output=<bytes>` | `run` | Stop the program with `P0041` (exit code 101) before it writes more than `<bytes>` bytes to standard output and standard error together. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
-| `--max-memory=<bytes>` | `run` | Stop the program with `P0040` (exit code 101) before its values (texts, lists, structs, enum values, closures) take more than `<bytes>` bytes, net of those it let go of. The backends may stop at different points. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
+| `--max-steps=<n>` | `run`, `profile` | Stop the program with `P0038` (exit code 101) after `<n>` steps: calls of functions, methods and closures written in Oska, and loop back-edges ([ADR 0021](../adr/0021-a-step-limit-stops-at-the-same-step-on-every-backend.md)). Natively and on the interpreter alike, at the same step. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
+| `--timeout=<ms>` | `run`, `profile` | Stop the program with `P0039` (exit code 101) after `<ms>` milliseconds of wall-clock time, also while it waits for input, within a tolerance of 100 ms. Natively, `oskac` stops its own child process, only that one, and prints the report itself, with exit code 101, never `128 + n`. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
+| `--max-output=<bytes>` | `run`, `profile` | Stop the program with `P0041` (exit code 101) before it writes more than `<bytes>` bytes to standard output and standard error together. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
+| `--max-memory=<bytes>` | `run`, `profile` | Stop the program with `P0040` (exit code 101) before its values (texts, lists, structs, enum values, closures) take more than `<bytes>` bytes, net of those it let go of. The backends may stop at different points. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
+| `--main` | `profile` | Profile `main` with its real capabilities, within the `--grant` and run limits, instead of the tests. Not with `--filter`. Any other command given it is a usage error (exit code 2). See [`oskac profile`](#oskac-profile). |
+| `--compare` | `profile` | `oskac profile --compare <before> <after>` lists what changed between two saved profiles. See [`oskac profile`](#oskac-profile). |
 | `--lib` | `new` | Lay out a library: `src/lib.osk` and no `main`. Any other command given it is a usage error (exit code 2). |
 | `--no-agent-files` | `new` | Leave out `AGENTS.md` and `CLAUDE.md`. Any other command given it is a usage error (exit code 2). |
 | `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. Any other command refuses the flag as a usage error (exit code 2). |
@@ -262,7 +305,7 @@ The output is the baseline's, with `grant` in place of `baseline`: a `grant:` se
 
 ## `oskac run`
 
-`oskac run <file.osk | -> [--format=json] [--interpret] [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>] [--max-output=<bytes>] [--max-memory=<bytes>] [-- args...]` checks the file, or the module read from [standard input](#source-from-standard-input), and, when it has no diagnostics and stays within its [authority grant](#authority-grant) if one is given, runs `main` on the real operating system: compiled natively on Linux and macOS, on the interpreter on Windows or with `--interpret` (see [platform support](#platform-support)). `args.get(0)` in the program is the file's path, the package directory as given, or `<stdin>` for a module read from standard input, on either backend, and the arguments after `--` follow it unchanged.
+`oskac run <file.osk | -> [--format=json] [--interpret] [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>] [--max-output=<bytes>] [--max-memory=<bytes>] [-- args...]` checks the file, or the module read from [standard input](#source-from-standard-input), and, when it has no diagnostics and stays within its [authority grant](#authority-grant) if one is given, runs `main` on the real operating system: compiled natively on Linux and macOS, on the interpreter on Windows or with `--interpret` (see [platform support](#platform-support)). `args.get(0)` in the program is the file's path, the package directory as given, or `<stdin>` for a module read from standard input, on either backend, and the arguments after `--` follow it unchanged. `run` takes no `--target`: it runs on the host, and `oskac run --target wasm32` does not exist (see [Building for WebAssembly](wasm32.md)).
 
 - The program's own output goes to standard output and standard error as it runs.
 - A refused program's diagnostics, or the panic that stopped the program, go to standard error after that output: as `check` prints diagnostics, or as one JSON object per line with `--format=json`.
@@ -306,12 +349,29 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 | `1` | A test failed, the checker refused the file, or `--filter` matched no test. |
 | `2` | A usage error, such as a `--filter` with no substring, or the file uses something the interpreter cannot run yet. No test ran. |
 
+## `oskac profile`
+
+`oskac profile [path] [--format=json] [--filter <substring>] [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>] [--max-output=<bytes>] [--max-memory=<bytes>]` checks a file or package and reports where its steps and values go, from its tests on the interpreter, or with `--main` from a run of `main`. `oskac profile --compare <before.json> <after.json> [--format=json]` compares two saved profiles. The numbers are counts, the same on every run and platform; see the [profiling guide](profiling.md).
+
+- The tests run as `oskac test` runs them (fake clock, seeded random, fake hosts); `#[integration]` tests do not run. A package with no tests prints ``error: the program has no tests to profile; use `--main` to profile `main` `` and exits with 1; a `--filter` that matches none is the same error as for `test`.
+- `--main` runs `main` with real capabilities under the same `--grant` and run limits as `oskac run`, and prints the profile as the last output. A grant it goes past exits with 3 and runs nothing.
+- The human output is a table of functions sorted by steps and a table of the costliest call sites; names are escaped. `--format=json` prints the report described in the guide, `version` 1.
+- `--compare` refuses two profiles of different schema versions (exit code 1) and exits 0 for any difference. A profile never fails a build.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The profile was printed, whatever the tests or `main` did. |
+| `1` | The file was refused by the checker, the package has no tests, or `--compare` was given unreadable or mismatched profiles. |
+| `2` | A usage error. |
+| `3` | `--main` was refused: the program goes past its `--grant`. |
+
 ## `oskac build`
 
-`oskac build [path] [-o out] [--target <platform>|all] [--format=json]` checks a file or package as `check` does and, when it has no diagnostics, compiles it to a static executable for a target platform. Building works on every host and writes the same bytes on each. The executable is the file's stem, or the package directory's name, in the current directory; `-o out` names it instead.
+`oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json] [--allow-variable-time]` checks a file or package as `check` does and, when it has no diagnostics, compiles it to a static executable for a target platform. Building works on every host and writes the same bytes on each. The executable is the file's stem, or the package directory's name, in the current directory; `-o out` names it instead.
 
 - `--target` names the platform as release assets name `oskac` builds: `linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` or `windows-x86_64`. Every platform has a backend; an unknown name is refused with `E0393`, which lists the names. A Windows executable's name ends with `.exe`. Without `--target`, the build is for the host's platform when it has a backend, else for `linux-aarch64`.
-- `--target all` writes one executable for each platform with a backend, named `<name>-<platform>` (such as `hello-linux-aarch64`), into the directory `-o` names, or the current one.
+- `--target wasm32` writes a WebAssembly module, `<name>.wasm`, and prints one `import wasi_snapshot_preview1.<name>` line for each WASI 0.1 function it imports (with `--format=json`, `{"output":"<path>","imports":[...],"diagnostics":[]}`). It is a target, not a supported platform, and `oskac run --target wasm32` does not exist: `oskac` never runs a module. A program that can reach a capability of [the refused set](#the-wasm32-refused-set) is refused with `E0437`, and one that computes on a secret integer with `E0438` unless `--allow-variable-time` is given. `oskac build` takes no run-limit flags for it. See [Building for WebAssembly](wasm32.md).
+- `--target all` writes one executable for each platform with a backend (never `wasm32`), named `<name>-<platform>` (such as `hello-linux-aarch64`), into the directory `-o` names, or the current one.
 - Success prints nothing, or `{"output":"<path>","diagnostics":[]}` with `--format=json` (`{"outputs":["<path>",...],"diagnostics":[]}` with `--target all`).
 - A refused program's diagnostics go to standard error as `check` prints them, or to standard output as `{"output":null,"diagnostics":[...]}` with `--format=json`.
 - The native backend compiles only part of the language so far. Anything else is refused with `E0390` before a file is written, never compiled wrongly; `oskac run` and `oskac test` refuse it the same way, and `--interpret` runs it on the interpreter.
@@ -321,9 +381,44 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 | --- | --- |
 | `0` | The executable was written. |
 | `1` | The checker refused the program, or the executable could not be written (`E0391`). |
-| `2` | The program uses something the native backend cannot compile yet (`E0371`, `E0390`), the backend's code would depend on a secret (`E0398`, a bug in `oskac`), or `--target` names a platform it cannot build for (`E0393`, `E0394`). |
+| `2` | The program uses something the native backend cannot compile yet (`E0371`, `E0390`), the backend's code would depend on a secret (`E0398`, a bug in `oskac`), `--target wasm32` is asked for a program that needs a capability of the refused set (`E0437`) or that computes on a secret integer, without `--allow-variable-time` (`E0438`), or `--target` names a platform it cannot build for (`E0393`, `E0394`). |
 
 See the [runtime notes](../runtime.md#native-builds) for the codes.
+
+### Secret integers on `wasm32`
+
+`oskac build --target wasm32` does not promise constant time ([ADR 0012](../adr/0012-tls-git-and-crypto-are-written-in-oska.md) says what the native targets promise). The engine that runs the module compiles it, and the engine's optimizer and code generator decide how long an operation takes; `oskac` never sees that code. So a program that can reach, from `main`, an operation on a secret integer (`Secret<U8>`, `Secret<U32>`, `Secret<U64>`, `Secret<Bool>`, or a read out of a `Secret<Bytes>`) is refused with `E0438`, one error per function, and nothing is written. Only code that `main` can reach counts: a function that is never called does not.
+
+`--allow-variable-time` lifts the refusal. It exists only for `--target wasm32`, and any other use is a usage error. With it the build succeeds and `oskac` prints one note per function on standard error, in this text, with `--format=json` too:
+
+```text
+note: `mix`, which `main` reaches, computes on a secret integer; the constant-time guarantee is not promised for `--target wasm32` (--allow-variable-time)
+```
+
+What is promised, with or without the flag:
+
+- The module is the same bytes. The flag changes whether `oskac` builds, never what it writes.
+- The backend's own check (`E0398`) still runs on the code it lowers: no branch and no address in the module depends on a secret, so the module is as safe as a module can be before the engine sees it.
+- The types still keep a secret out of text, branches, indexes, division and shifts, as for every target.
+
+What is not promised:
+
+- Constant time. A WebAssembly engine may compile a secret operation into code whose time depends on its value.
+- That a secret stays hidden from the host. A WebAssembly host can read the module's linear memory, and a browser host can read all of it, so a secret held in memory is visible to it. The runtime clears memory as it does elsewhere, and that protection ends at the engine.
+
+### The `wasm32` refused set
+
+`oskac build --target wasm32` (ADR 0047) refuses a program that can reach, from `main`, a capability below, under every flag. Linking `std.http` or another module that uses one is not enough: only a call that `main` can reach counts. The error is `E0437`; it names the capability, the call that needs it and a fix. [Building for WebAssembly](wasm32.md) says what else the target does. The table is the checker's own (`oska_check::wasm_refusal::REFUSED`), and a test fails when this page and the checker differ.
+
+| Capability | Why it is refused | Fix |
+| --- | --- | --- |
+| `HostConnect` | Opens a connection to a host, and WASI 0.1 has no call to connect. The TLS client and `std.http` need it. | Do the network work in a native build, or hand the module its data on standard input or in a file. |
+| `NetConnect` | Opens connections, and WASI 0.1 has no call to connect. | Do the network work in a native build, or hand the module its data on standard input or in a file. |
+| `Net` | Grants connecting and listening, and WASI 0.1 has neither. | Do the network work in a native build, or hand the module its data on standard input or in a file. |
+| `NetListen` | Accepts connections, and WASI 0.1 has no call to listen. | Serve in a native build, or read the request from standard input. |
+| `LoopbackListen` | Listens on the loopback address, and WASI 0.1 has no call to listen; it can only accept a socket the host opened before the program started. | Serve in a native build, or read the request from standard input. |
+| `Spawn` | Starts a process (`std.proc`), and WASI 0.1 has no call that starts a process. | Run the other program from a native build, or do its work in Oska. |
+| `Sched` | Needs threads for channels and `select`, and WASI 0.1 has none. | Use a native build for channels and `select`. |
 
 ## `oskac release`
 
@@ -358,6 +453,16 @@ github.com/acme/wire@1.0.0
 ```
 
 With `--format=json` it prints one JSON object on one line, `{"dependencies": [...]}`, each entry with `package` (the URL), `version`, `authority` (sorted kinds, `[]` for a pure package) and `approvals`, a list of `{"alias", "approved", "covers"}`. Exit code 0 when it lists them, 1 when the package is refused, 2 for a usage error, such as a file instead of a directory.
+
+## `oskac fmt`
+
+`oskac fmt [path] [--check] [--format=json]` rewrites a source file, or every `.osk` file under `src/` and `tests/` of a package (the current directory with no path), into the one canonical style. It lists each file it changed on standard output, one path per line. `target/` and dependencies are not looked at.
+
+- `--check` changes nothing and lists the files that are not formatted. Exit code 0 when all are formatted, 1 when some are not.
+- `oskac fmt -` reads one module on standard input and writes the formatted text to standard output (with `--check`, nothing is written and the exit code says whether it was formatted). `--format=json` is a usage error with `-`.
+- A file with a syntax error is refused with the diagnostics `oskac check` prints, and left untouched. A file the formatter cannot format, a symlink (a file, or a directory under `src/` or `tests/`) and a file that cannot be read are refused too. Exit code 2 when any file is refused, whatever else happened.
+- A file is written to a new file beside it that then replaces it in one step, as `oskac fix` writes, and never through a symlink. When the write fails the original is untouched.
+- `--format=json` prints one line: `{"check": <bool>, "formatted": [paths], "unchanged": [paths], "refused": [{"path", "error", "diagnostics"}]}`. With `--check`, `formatted` lists the files that are not formatted.
 
 ## `oskac fix`
 

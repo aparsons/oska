@@ -5,6 +5,10 @@
 //! programs. The restart and tamper tests also run natively on Linux and
 //! must print the same (`common/mod.rs`); the crash tests run on the
 //! interpreter over `oska_run::CrashHost` (`formal/tla/store-log.md`).
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

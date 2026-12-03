@@ -30,6 +30,11 @@
 //! `test` block reaches), or a run limit such as `max-output=16`,
 //! `max-steps=1000`, `timeout=50` or `max-memory=1048576` (run as `oskac
 //! run` with that flag, for the limits' panics).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -53,13 +58,13 @@ use fence::{FenceLine, Fences};
 /// defined ahead of the first function that panics with them (ADR 0027: a
 /// function that needs a number, a statistic), and
 /// `E0417` and `E0418` a package cache, which is a directory on disk, `E0419` to `E0421`
-/// the resolution of the packages in one, `E0426` to `E0429` a lockfile and a cached package, `E0430` a widening in a cached package, `E0435` and `E0436` the lockfile that `--locked` refuses to change or that cannot be written, and
+/// the resolution of the packages in one, `E0426` to `E0429` a lockfile and a cached package, `E0430` a widening in a cached package, `E0435` and `E0436` the lockfile that `--locked` refuses to change or that cannot be written, `E0437` a `--target wasm32` build that needs a refused capability, `E0438` a `--target wasm32` build that computes on a secret integer, and
 /// `E0392` a fault in the native backend and `E0398` a bug in it, which no
 /// program is meant to reach.
-const UNREACHABLE: [&str; 25] = [
+const UNREACHABLE: [&str; 27] = [
     "E0170", "E0391", "E0392", "E0393", "E0394", "E0395", "E0396", "E0397", "E0398", "E0411",
     "E0417", "E0418", "E0419", "E0420", "E0421", "E0426", "E0427", "E0428", "E0429", "E0430",
-    "E0435", "E0436", "P0005", "P0047", "P0048",
+    "E0435", "E0436", "E0437", "E0438", "P0005", "P0047", "P0048",
 ];
 
 /// How the meaning of a code with no example ends, after the reason why.

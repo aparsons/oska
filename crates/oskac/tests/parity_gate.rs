@@ -6,6 +6,10 @@
 //! interpreter. `--interpret` still runs it. The goldens in
 //! `native_default.rs` show the exact output; this shows that the three
 //! commands agree, for a file and a package.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

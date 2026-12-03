@@ -1,0 +1,40 @@
+# The corpus programs scripts/wasmtime/differential.sh expects
+# `oskac build --target wasm32` to refuse, each with the code of the
+# diagnostic it is refused with. While the target grows (spec #974), the
+# backend refuses a program it cannot compile yet with E0390; when the
+# capability set of ADR 0047 lands, a program that needs a refused
+# capability is refused with its own code. A program that now builds, or is
+# refused with another code, fails the differential job: take it off the
+# list, or change its code, in the change that makes the difference. A
+# program that no target builds (scripts/cross-build/refused.txt) is not
+# listed here.
+
+crates/oskac/tests/fixtures/aes128gcm_sp800_38d.osk E0390
+crates/oskac/tests/fixtures/aes128gcm_wycheproof.osk E0390
+crates/oskac/tests/fixtures/chacha20poly1305_rfc8439.osk E0390
+crates/oskac/tests/fixtures/chacha20poly1305_wycheproof.osk E0390
+crates/oskac/tests/fixtures/dns_messages.osk E0390
+crates/oskac/tests/fixtures/ecdsa_vectors.osk E0390
+crates/oskac/tests/fixtures/ed25519_rfc8032.osk E0390
+crates/oskac/tests/fixtures/hkdf_rfc5869.osk E0390
+crates/oskac/tests/fixtures/hkdf_wycheproof.osk E0390
+crates/oskac/tests/fixtures/hmac_rfc4231.osk E0390
+crates/oskac/tests/fixtures/hmac_wycheproof.osk E0390
+crates/oskac/tests/fixtures/http_reader.osk E0390
+crates/oskac/tests/fixtures/p256_rfc5903.osk E0390
+crates/oskac/tests/fixtures/rsa_vectors.osk E0390
+crates/oskac/tests/fixtures/secret_crypto/chacha20_secret.osk E0438
+crates/oskac/tests/fixtures/secret_crypto/sha256_secret.osk E0438
+crates/oskac/tests/fixtures/sha2_cavp.osk E0390
+crates/oskac/tests/fixtures/sha2_fips.osk E0390
+crates/oskac/tests/fixtures/sha384_fips.osk E0390
+crates/oskac/tests/fixtures/store_notes.osk E0438
+crates/oskac/tests/fixtures/test_durations.osk E0390
+crates/oskac/tests/fixtures/test_filter.osk E0390
+crates/oskac/tests/fixtures/test_filter_none.osk E0390
+crates/oskac/tests/fixtures/tested.osk E0390
+crates/oskac/tests/fixtures/tls_engine.osk E0390
+crates/oskac/tests/fixtures/x25519_rfc7748.osk E0390
+crates/oskac/tests/fixtures/x25519_wycheproof.osk E0390
+crates/oskac/tests/fixtures/x509_cases.osk E0390
+examples/store_inventory.osk E0438

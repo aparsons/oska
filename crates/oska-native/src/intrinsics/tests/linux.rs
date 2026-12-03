@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Linux.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use super::*;
 
@@ -62,7 +67,7 @@ fn linux_makes_each_call_as_the_system_call_it_made_before() {
             continue;
         };
         for platform in [LINUX_AARCH64, LINUX_X86_64] {
-            let expected = if windows_only(*call) {
+            let expected = if not_unix(*call) {
                 OsCall::Absent
             } else if *name == "rt_sys_open_dir" {
                 OsCall::Same

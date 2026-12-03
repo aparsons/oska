@@ -43,6 +43,10 @@ fn the_whole_filesystem_is_still_confined_by_the_path_rules() {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod real {
     use oska_run::{run, RealHost};
 

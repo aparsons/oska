@@ -11,6 +11,10 @@
 //! temporary directory with real hard links, on Unix and Windows.
 
 #![cfg(any(unix, windows))]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

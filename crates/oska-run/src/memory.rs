@@ -49,7 +49,94 @@ thread_local! {
     static METER: RefCell<Option<Meter>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// While `oskac profile` runs on this thread, the values made since the
+    /// interpreter last took the log (`profile.rs`).
+    static ALLOC_LOG: RefCell<Option<Vec<Made>>> = const { RefCell::new(None) };
+}
+
+/// What kind of value was made. The kinds of the profile's allocation
+/// counts, in the order they are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AllocKind {
+    Text,
+    List,
+    Bytes,
+    Struct,
+    Enum,
+    Closure,
+}
+
+/// A value made while profiling: its kind, its size by the profile's
+/// formula, and a weak hold on it to tell later whether it was let go of.
+/// `held` is `None` for growth in place, which makes no value.
+pub(crate) struct Made {
+    pub(crate) kind: AllocKind,
+    pub(crate) size: u64,
+    held: Option<Held>,
+}
+
+impl Made {
+    /// Whether this is a value made, not growth in place.
+    pub(crate) fn is_value(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Whether the value is still held by the program.
+    pub(crate) fn alive(&self) -> bool {
+        self.held.as_ref().is_some_and(Held::alive)
+    }
+}
+
+/// Count this thread's values as `oskac profile` does, with the meter
+/// that `--max-memory` uses: under `limit` bytes, or with none. The
+/// guard ends both.
+pub(crate) struct Profiling(Metering);
+
+impl Profiling {
+    pub(crate) fn start(limit: Option<u64>) -> Profiling {
+        ALLOC_LOG.with(|log| *log.borrow_mut() = Some(Vec::new()));
+        Profiling(Metering::start(limit.unwrap_or(u64::MAX)))
+    }
+}
+
+impl Drop for Profiling {
+    fn drop(&mut self) {
+        ALLOC_LOG.with(|log| *log.borrow_mut() = None);
+    }
+}
+
+/// The values made since the last call, oldest first.
+pub(crate) fn take_made() -> Vec<Made> {
+    ALLOC_LOG.with(|log| {
+        log.borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    })
+}
+
+/// A value of `kind` was made, holding `units` (a text's or `Bytes`'
+/// bytes, else its items, fields or captures). A no-op unless profiling.
+fn made(kind: AllocKind, units: usize, held: Option<Held>) {
+    ALLOC_LOG.with(|log| {
+        if let Some(log) = log.borrow_mut().as_mut() {
+            log.push(Made {
+                kind,
+                size: if held.is_some() {
+                    crate::profile::size_of(kind, units)
+                } else {
+                    // Growth in place: only the room of its items.
+                    crate::profile::ITEM * units as u64
+                },
+                held,
+            });
+        }
+    });
+}
+
 /// A counted value, held weakly: it is gone once nothing else holds it.
+#[derive(Clone)]
 enum Held {
     Text(Weak<str>),
     Items(Weak<Vec<Value>>),
@@ -267,6 +354,11 @@ fn bytes_of_len_metered(
             meter.record(Held::Bytes(Rc::downgrade(&data)), bytes);
         }
     });
+    made(
+        AllocKind::Bytes,
+        data.len(),
+        Some(Held::Bytes(Rc::downgrade(&data))),
+    );
     Ok(Value::Bytes(data))
 }
 
@@ -314,6 +406,11 @@ fn write_bytes_metered(
         write(&mut copy);
         *buffer = Rc::new(copy);
         record(Held::Bytes(Rc::downgrade(buffer)), bytes);
+        made(
+            AllocKind::Bytes,
+            buffer.len(),
+            Some(Held::Bytes(Rc::downgrade(buffer))),
+        );
         return Ok(());
     }
     let grown = buffer_bytes(wanted) - buffer_bytes(capacity);
@@ -377,6 +474,11 @@ fn text_metered(text: &str, span: Span) -> Result<Value, Panic> {
     charge(bytes, span)?;
     let text: Rc<str> = Rc::from(text);
     record(Held::Text(Rc::downgrade(&text)), bytes);
+    made(
+        AllocKind::Text,
+        text.len(),
+        Some(Held::Text(Rc::downgrade(&text))),
+    );
     Ok(Value::Str(text))
 }
 
@@ -532,6 +634,11 @@ fn text_of_len_metered(
     let bytes = text_bytes(made.len());
     let text: Rc<str> = Rc::from(made);
     record(Held::Text(Rc::downgrade(&text)), bytes);
+    self::made(
+        AllocKind::Text,
+        text.len(),
+        Some(Held::Text(Rc::downgrade(&text))),
+    );
     Ok(Value::Str(text))
 }
 
@@ -551,6 +658,11 @@ fn list_metered(items: Vec<Value>, span: Span) -> Result<Value, Panic> {
     charge(bytes, span)?;
     let items = Rc::new(items);
     record(Held::Items(Rc::downgrade(&items)), bytes);
+    made(
+        AllocKind::List,
+        items.len(),
+        Some(Held::Items(Rc::downgrade(&items))),
+    );
     Ok(Value::List(items))
 }
 
@@ -587,6 +699,11 @@ fn list_of_len_metered(
             meter.record(Held::Items(Rc::downgrade(&items)), bytes);
         }
     });
+    made(
+        AllocKind::List,
+        items.len(),
+        Some(Held::Items(Rc::downgrade(&items))),
+    );
     Ok(Value::List(items))
 }
 
@@ -609,6 +726,11 @@ fn construct_metered(ctor: &Construct, fields: Vec<Value>, span: Span) -> Result
     let value = Value::construct(ctor, fields);
     if let Value::Struct { fields, .. } | Value::Variant { fields, .. } = &value {
         record(Held::Items(Rc::downgrade(fields)), bytes);
+        let kind = match value {
+            Value::Struct { .. } => AllocKind::Struct,
+            _ => AllocKind::Enum,
+        };
+        made(kind, fields.len(), Some(Held::Items(Rc::downgrade(fields))));
     }
     Ok(value)
 }
@@ -633,6 +755,11 @@ fn structure_metered(ty: &str, fields: Vec<Value>, span: Span) -> Result<Value, 
     charge(bytes, span)?;
     let fields = Rc::new(fields);
     record(Held::Items(Rc::downgrade(&fields)), bytes);
+    made(
+        AllocKind::Struct,
+        fields.len(),
+        Some(Held::Items(Rc::downgrade(&fields))),
+    );
     Ok(Value::Struct {
         ty: shared_name(ty),
         fields,
@@ -675,6 +802,11 @@ fn closure_metered(closure: ClosureValue, span: Span) -> Result<Value, Panic> {
     charge(bytes, span)?;
     let closure = Rc::new(closure);
     record(Held::Closure(Rc::downgrade(&closure)), bytes);
+    made(
+        AllocKind::Closure,
+        closure.captured.len() + usize::from(closure.receiver.is_some()),
+        Some(Held::Closure(Rc::downgrade(&closure))),
+    );
     Ok(Value::Closure(closure))
 }
 
@@ -721,9 +853,18 @@ fn unshared_metered<R>(
         // Changed before the meter holds it weakly: `Rc::get_mut` refuses
         // a value that is held weakly.
         let mut own = Rc::new(copy);
+        #[expect(
+            clippy::expect_used,
+            reason = "`own` was created on the line above, so no other handle holds it"
+        )]
         let result = change(Rc::get_mut(&mut own).expect("a new list is held once"));
         *items = own;
         record(Held::Items(Rc::downgrade(items)), bytes);
+        made(
+            AllocKind::List,
+            items.len(),
+            Some(Held::Items(Rc::downgrade(items))),
+        );
         return Ok(result);
     }
     // Held by the meter weakly: `make_mut` may move it to a new address.
@@ -753,6 +894,11 @@ fn push_metered(items: &mut Rc<Vec<Value>>, item: Value, span: Span) -> Result<(
         copy.push(item);
         *items = Rc::new(copy);
         record(Held::Items(Rc::downgrade(items)), bytes);
+        made(
+            AllocKind::List,
+            items.len(),
+            Some(Held::Items(Rc::downgrade(items))),
+        );
         return Ok(());
     }
     let grown = items_bytes(wanted) - items_bytes(capacity);
@@ -763,6 +909,8 @@ fn push_metered(items: &mut Rc<Vec<Value>>, item: Value, span: Span) -> Result<(
     list.push(item);
     let actual = items_bytes(list.capacity()) - items_bytes(capacity);
     moved(before, items, actual, grown);
+    // Growth in place makes no value, but it takes room: one item.
+    made(AllocKind::List, 1, None);
     Ok(())
 }
 
@@ -787,6 +935,11 @@ pub(crate) fn relocated(before: usize, shared: bool, fields: &Rc<Vec<Value>>) {
             meter.record(Held::Items(Rc::downgrade(fields)), bytes);
         }
     });
+    made(
+        AllocKind::Struct,
+        fields.len(),
+        Some(Held::Items(Rc::downgrade(fields))),
+    );
 }
 
 /// After `items`, held only by its owner (and the meter's weak

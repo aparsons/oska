@@ -3,6 +3,11 @@
 //! precedence, `E0108` where one meets a different binary operator
 //! without parentheses, `>>` still closing nested generic arguments, and
 //! `|` as a closure in prefix position and bitwise or in infix position.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

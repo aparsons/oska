@@ -5,6 +5,10 @@
 //! `resolv.conf` given as text. The interpreter only: the native backend
 //! has no networking yet (`E0390`), which the parity gate reports. Real
 //! lookups of public names run only under `--integration`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};

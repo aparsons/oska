@@ -47,15 +47,46 @@ USAGE:
                                            those whose names contain the
                                            substring; with --update, write
                                            new and changed snapshots
-    oskac build [path] [-o out] [--target <platform>|all] [--format=json] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac profile [path] [--format=json] [--filter <substring>]
+                  [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
+                  [--max-output=<bytes>] [--max-memory=<bytes>]
+                                           Run the tests of a source file or
+                                           package on the interpreter, with
+                                           the fake clock, random source and
+                                           hosts of `oskac test`, and report
+                                           the steps each function takes and
+                                           the values it makes, as a table or
+                                           JSON: the same on every run and
+                                           platform. Counts and names only,
+                                           never a value of the program. With
+                                           --filter, only the tests whose
+                                           names contain the substring; with
+                                           --main, profile `main` instead,
+                                           with the real capabilities and
+                                           within the --grant, as `run` does
+    oskac profile --compare <before.json> <after.json> [--format=json]
+                                           List the functions whose steps or
+                                           values made changed most between
+                                           two saved profiles, in numbers and
+                                           percent; refuses profiles of two
+                                           schema versions; never fails on a
+                                           difference
+    oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
+                [--no-cache] [--locked] [--package-cache=<dir>]
+                [--allow-variable-time]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
                                            (by default the host's when it has a
                                            backend, else linux-aarch64), or for
                                            every platform with a backend into
-                                           the -o directory
+                                           the -o directory; with --target
+                                           wasm32, a WebAssembly module, which
+                                           refuses a program that computes on
+                                           a secret integer unless
+                                           --allow-variable-time says the
+                                           constant-time guarantee is not
+                                           promised
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -72,6 +103,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -141,6 +180,9 @@ pub(crate) struct Flags {
     pub(crate) dry_run: bool,
     /// `--placeholders`: `oskac fix` applies `placeholders` fixes too.
     pub(crate) placeholders: bool,
+    /// `--check`: `oskac fmt` changes nothing and exits 1 when a file is
+    /// not formatted.
+    pub(crate) check: bool,
     /// `--no-cache`: `oskac check`, `run`, `test` and `build` neither
     /// read nor write the build cache (`cache.rs`).
     pub(crate) no_cache: bool,
@@ -166,6 +208,15 @@ pub(crate) struct Flags {
     pub(crate) rollback: bool,
     /// `--keep-previous`: `oskac self update` keeps the binary it replaces.
     pub(crate) keep_previous: bool,
+    /// `--main`: `oskac profile` profiles `main` with the program's real
+    /// capabilities, not its tests.
+    pub(crate) main: bool,
+    /// `--compare`: `oskac profile <before> <after>` diffs two saved
+    /// profiles.
+    pub(crate) compare: bool,
+    /// `--allow-variable-time`: `oskac build --target wasm32` builds a
+    /// program that computes on a secret integer, and notes it (ADR 0047).
+    pub(crate) allow_variable_time: bool,
 }
 
 /// A command line, parsed: the command and its operands, the flags, the
@@ -278,6 +329,7 @@ impl CommandLine {
                 "--interpret" => line.flags.interpret = true,
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
+                "--check" => line.flags.check = true,
                 "--no-cache" => line.flags.no_cache = true,
                 "--locked" => line.flags.locked = true,
                 "--lib" => line.flags.lib = true,
@@ -287,6 +339,9 @@ impl CommandLine {
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
+                "--main" => line.flags.main = true,
+                "--compare" => line.flags.compare = true,
+                "--allow-variable-time" => line.flags.allow_variable_time = true,
                 event if event.starts_with("--event=") => {
                     line.event = Some(event["--event=".len()..].to_string());
                 }
@@ -376,6 +431,7 @@ mod tests {
                 interpret: false,
                 dry_run: false,
                 placeholders: false,
+                check: false,
                 no_cache: true,
                 locked: false,
                 lib: false,
@@ -385,6 +441,9 @@ mod tests {
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,
+                main: false,
+                compare: false,
+                allow_variable_time: false,
             }
         );
         assert!(line.program_args.is_empty());

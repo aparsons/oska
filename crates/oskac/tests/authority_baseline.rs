@@ -14,6 +14,10 @@
 //! To regenerate the golden files after an intended change, run
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test authority_baseline` and
 //! review the diff.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
@@ -504,6 +508,8 @@ fn baseline_flags_are_usage_errors_out_of_place() {
     assert!(help.contains("--baseline=<file>") && help.contains("--update-baseline=<file>"));
     // `oskac self update --allow-downgrade` (#259) lets a version go back,
     // which has nothing to do with authority.
-    let help = help.replace("--allow-downgrade", "");
+    let help = help
+        .replace("--allow-downgrade", "")
+        .replace("--allow-variable-time", "");
     assert!(!help.contains("allow"), "{help}");
 }

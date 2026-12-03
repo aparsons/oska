@@ -148,6 +148,9 @@ impl<'p> Lowering<'p> {
 
         self.entry_main(run)?;
 
+        if self.wasm {
+            return self.wasm_entry(start, run);
+        }
         let start_kind = self.target.platform().start;
         let callback = self.exception_callback(start_kind)?;
         self.callback = callback;
@@ -234,6 +237,46 @@ impl<'p> Lowering<'p> {
         });
         body.push(Inst::Return(size));
         self.functions[start] = body.finish("_start", params, NOWHERE)?;
+        Ok(start)
+    }
+
+    /// The entry point of a `wasm32` module: start the call stack's
+    /// records, then run `_main`. What `_start` does natively that this
+    /// does not: the signal handlers of `process_init` (there are no
+    /// signals; `process_init_wasi` reads the arguments and the
+    /// environment by WASI's calls), and the stack, which is the engine's.
+    fn wasm_entry(&mut self, start: FnId, run: FnId) -> Result<FnId, Diagnostic> {
+        let mut body = Body::new(self, Source::User, None);
+        body.call_runtime("process_init_wasi", Vec::new(), NOWHERE)?;
+        let human = body.lowering.human;
+        let depth = body.constant(i64::from(MAX_CALL_DEPTH));
+        let (end, before, after) = if human {
+            let before = oska_syntax::OMITTED_BEFORE;
+            (
+                "",
+                before.to_string(),
+                oska_syntax::OMITTED_AFTER.to_string(),
+            )
+        } else {
+            ("\n", "\x1f+".to_string(), String::new())
+        };
+        let end = body.text(end);
+        let before = body.text(&before);
+        let after = body.text(&after);
+        let most = body.constant(MAX_FRAMES as i64 - 1);
+        body.call_runtime(
+            "frames_init",
+            vec![depth, end, before, after, most],
+            NOWHERE,
+        )?;
+        let result = body.temp();
+        body.push(Inst::Call {
+            dst: result,
+            callee: run,
+            args: Vec::new(),
+        });
+        body.push(Inst::Return(result));
+        self.functions[start] = body.finish("_start", 0, NOWHERE)?;
         Ok(start)
     }
 
@@ -354,6 +397,10 @@ impl<'p> Lowering<'p> {
                 let params = body.thunk_function(*intrinsic, name, type_args, ty, origin)?;
                 body.finish(&qualified(instance), params, NOWHERE)
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "`lower` sends a function of the program to `function`, and only the other instances reach this match"
+            )]
             Instance::Function { .. } | Instance::Requires { .. } => {
                 unreachable!("a function of the program is lowered by `function`")
             }

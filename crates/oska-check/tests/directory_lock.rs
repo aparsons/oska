@@ -5,6 +5,10 @@
 //! a `Result`, and the authority report treats it as a narrowing: a
 //! function that locks a directory it was given reaches no more than it
 //! did, so the authority diff does not call it a widening.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

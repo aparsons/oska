@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The guard, fed code that a broken lowering or optimizer could make.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
-use super::{secrets, verify, Leak};
+use super::{secret_users, secrets, verify, Leak};
+use crate::ir::Symbol;
 use crate::ir::{BinOp, Cond, Function, Inst, Width};
 
 /// A function `name` of `params` parameters with the code `insts`.
@@ -783,12 +789,53 @@ fn main(io: Stdout, env: Env, args: Args) {
         for target in Target::ALL {
             let inspected = inspect_secret_code(src, target);
             for name in [
-                "pkg.std.p256.mont_mul",
-                "pkg.std.p256.add_mod",
-                "pkg.std.p256.sub_mod",
-                "pkg.std.p256.reduce_once",
-                "pkg.std.p256.select",
-                "pkg.std.p256.multiply",
+                "pkg.std.p256_ops.mont_mul_mod",
+                "pkg.std.p256_ops.add_mod_with",
+                "pkg.std.p256_ops.sub_mod",
+                "pkg.std.p256_ops.reduce_mod",
+                "pkg.std.p256_ops.select",
+                "pkg.std.p256_ops.multiply",
+            ] {
+                assert!(
+                    inspected.get(name).is_some_and(|&n| n > 0),
+                    "{target:?}: nothing in `{name}` inspected: {inspected:?}"
+                );
+            }
+        }
+    }
+
+    /// `std.ecdsa.sign` (#828): the machine code of the signer over the
+    /// secret key and the nonce is branch-free and addresses no memory by a
+    /// secret, on every target that has a trace: the scalar multiplication
+    /// of the nonce, the arithmetic mod the group order (`mont_mul_mod`
+    /// and `add_mod_with`), the nonce's HMAC-SHA-256 generator and
+    /// the verdict on whether the nonce was usable.
+    #[test]
+    fn the_machine_code_of_ecdsa_sign_is_branch_free() {
+        let src = r#"use std.ecdsa
+
+fn main(io: Stdout, env: Env, args: Args) {
+    let key = env.secret("P256_SCALAR").to_bytes()
+    let digest = match args.get(1) {
+        Some(text) => Bytes.from_hex(text).unwrap_or(Bytes.new())
+        None => Bytes.new()
+    }
+    let line = match ecdsa.sign(key, digest) {
+        Some(signature) => signature.expose().to_hex()
+        None => "no signature"
+    }
+    let _ = io.println(line)
+}
+"#;
+        for target in Target::ALL {
+            let inspected = inspect_secret_code(src, target);
+            for name in [
+                "pkg.std.p256_ops.mont_mul_mod",
+                "pkg.std.p256_ops.add_mod_with",
+                "pkg.std.p256_ops.multiply",
+                "pkg.std.p256_ops.sign_with_nonce",
+                "pkg.std.p256_ops.in_range_bit",
+                "pkg.std.ecdsa.hmac_secret",
             ] {
                 assert!(
                     inspected.get(name).is_some_and(|&n| n > 0),
@@ -951,4 +998,48 @@ fn main(io: Stdout, env: Env, args: Args) {
             }
         }
     }
+}
+
+/// A function reaches a secret operation of another function only through
+/// a function value: `secret_users` follows an indirect call to every
+/// function whose address the program takes (ADR 0047).
+#[test]
+fn an_indirect_call_reaches_a_secret_in_a_function_whose_address_is_taken() {
+    // 0: the user's `main`, which takes 2's address and calls it.
+    let main = function(
+        "main",
+        0,
+        vec![
+            Inst::Addr {
+                dst: 0,
+                symbol: Symbol::Function(2),
+            },
+            Inst::CallIndirect {
+                dst: 1,
+                target: 0,
+                args: vec![],
+            },
+            Inst::Return(1),
+        ],
+    );
+    // 1: a function of `std.rt` with no mark and no caller.
+    let other = function("std.rt.other", 0, vec![Inst::Return(0)]);
+    // 2: a function of `std.rt` that marks a secret.
+    let marks = function(
+        "std.rt.marks",
+        1,
+        vec![Inst::Secret { dst: 1, src: 0 }, Inst::Return(1)],
+    );
+    assert_eq!(
+        secret_users(&[main, other, marks], &[0]),
+        vec!["main".to_string()]
+    );
+    // Without a call that can reach it, nothing is flagged.
+    let quiet = function("main", 0, vec![Inst::Return(0)]);
+    let marks = function(
+        "std.rt.marks",
+        1,
+        vec![Inst::Secret { dst: 1, src: 0 }, Inst::Return(1)],
+    );
+    assert!(secret_users(&[quiet, marks], &[0]).is_empty());
 }

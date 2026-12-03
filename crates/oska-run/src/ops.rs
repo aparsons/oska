@@ -34,10 +34,18 @@ pub fn binary(
         BinaryOp::Gt => Value::Bool(order(&lhs, &rhs).is_gt()),
         BinaryOp::Ge => Value::Bool(order(&lhs, &rhs).is_ge()),
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+            #[expect(
+                clippy::expect_used,
+                reason = "the checker records the integer type of every integer arithmetic operator"
+            )]
             let int = int.expect("the checker records the type of integer arithmetic");
             Value::Int(arithmetic(op, lhs.as_int(), rhs.as_int(), int, span)?, int)
         }
         BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
+            #[expect(
+                clippy::expect_used,
+                reason = "the checker records the integer type of every bitwise operator"
+            )]
             let int = int.expect("the checker records the type of a bitwise operator");
             let (a, b) = (lhs.as_int(), rhs.as_int());
             let value = match op {
@@ -83,7 +91,12 @@ pub fn bit_not(operand: Value, int: IntType) -> Value {
 
 /// `x.rotl(n)` (`left`) or `x.rotr(n)` on an integer of type `int`.
 pub fn rotate(x: Value, n: Value, left: bool, span: Span) -> Result<Value, Panic> {
-    let Value::Int(x, int) = x else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker allows a rotation on integers only"
+    )]
+    let Value::Int(x, int) = x
+    else {
         unreachable!("the checker allows a rotation on integers only");
     };
     let name = if left { "rotl" } else { "rotr" };
@@ -138,6 +151,10 @@ fn arithmetic(op: BinaryOp, a: i128, b: i128, int: IntType, span: Span) -> Resul
         BinaryOp::Mul => a.checked_mul(b),
         BinaryOp::Div => a.checked_div(b),
         BinaryOp::Rem => a.checked_rem(b),
+        #[expect(
+            clippy::unreachable,
+            reason = "`binary` calls `arithmetic` only for `+ - * / %`, and sends the other operators to their own arms"
+        )]
         _ => unreachable!("not arithmetic: {op:?}"),
     };
     let overflow = || {

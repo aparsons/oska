@@ -922,6 +922,12 @@ if step "cargo test (private temporary directory)" --fast --cargo --docs-tests -
   fi
 fi
 
+if step "oskac fmt --check" --cargo --fast-when '*.osk' --fast-when 'crates/oska-syntax/*' --fast-when 'crates/oskac/*' --fast-when 'scripts/fmt-check/*'; then
+  # The Oska files that are meant to be formatted (docs/guide/style.md) are
+  # in the canonical style (spec #662).
+  scripts/fmt-check/run.sh
+fi
+
 if step "eval task set" --cargo --fast-when 'eval/*' --fast-when 'crates/oska-eval/*' --fast-when 'scripts/eval-tasks/*' --group scripts; then
   # The harness's `validate` over eval/tasks, with the oskac just built
   # (offline). The fast tier runs it when the task set or the harness changed;
@@ -1057,6 +1063,10 @@ if step "cross-build manifest tests" --fast-when 'scripts/cross-build/*' --concu
   bash scripts/cross-build/test.sh
 fi
 
+if step "wasmtime install and differential tests" --fast-when 'scripts/wasmtime/*' --concurrent --group scripts; then
+  bash scripts/wasmtime/test.sh
+fi
+
 if step "cargo cache tests" --fast-when 'scripts/cargo-cache/*' --concurrent --group scripts; then
   bash scripts/cargo-cache/test.sh
 fi
@@ -1114,6 +1124,10 @@ fi
 
 if step "workflow validation tests" --no-slot --fast-when 'scripts/actionlint/*' --concurrent --group scripts; then
   bash scripts/actionlint/test.sh
+fi
+
+if step "fmt check script tests" --no-slot --fast-when 'scripts/fmt-check/*' --concurrent --group scripts; then
+  bash scripts/fmt-check/test.sh
 fi
 
 if step "x509 roots generator tests" --no-slot --fast-when 'scripts/x509-roots/*' --fast-when 'crates/oska-check/src/std/x509_roots.osk' --concurrent --group scripts; then

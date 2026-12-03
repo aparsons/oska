@@ -8,6 +8,10 @@
 //! To regenerate it after an intended change, run
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test store_golden` and review the
 //! diff.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

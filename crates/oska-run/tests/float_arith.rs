@@ -6,6 +6,10 @@
 //! aarch64). The vectors cover subnormals, signed zero, infinity and NaN
 //! for each operation. Every expected result is a bit pattern: a NaN is
 //! the canonical NaN, `0x7ff8000000000000`, whatever the host made.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

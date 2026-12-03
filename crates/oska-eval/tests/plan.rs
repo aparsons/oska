@@ -5,6 +5,10 @@
 //! active, `fetch` deferred, five attempts each). Refresh the golden plan
 //! with `UPDATE_GOLDEN=1 cargo test -p oska-eval --test plan` and review
 //! the diff. No test calls a model.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
