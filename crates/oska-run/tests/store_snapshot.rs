@@ -7,6 +7,11 @@
 //! interpreter over `oska_run::CrashHost` and walk every crash of the
 //! sequence in `formal/tla/store-log.md`: write the temporary snapshot, sync
 //! it, rename it, sync the directory, then drop the log's front.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

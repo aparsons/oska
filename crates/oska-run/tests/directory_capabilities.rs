@@ -234,6 +234,10 @@ fn main_cannot_declare_a_directory_capability() {
 /// report file in a directory of their own, since the real host prints to
 /// the real stdout.
 #[cfg(unix)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod real {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};

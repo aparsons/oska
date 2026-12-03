@@ -34,6 +34,9 @@ pub const BYTES: &str = "Bytes";
 /// `t.approver` is one, which each backend builds for a test.
 pub const APPROVER: &str = "Approver";
 
+/// The prelude's `Sched`, which `t.sched` is.
+pub const SCHED: &str = "Sched";
+
 /// The prelude's `Approval`: each backend keeps whether it was used in
 /// its runtime, and `dbg` shows `<approval>`.
 pub const APPROVAL: &str = "Approval";
@@ -128,6 +131,10 @@ pub fn std_module_of(path: &str) -> Option<&'static str> {
 pub fn test_context_fields() -> &'static [&'static str] {
     static FIELDS: OnceLock<Vec<&'static str>> = OnceLock::new();
     FIELDS.get_or_init(|| {
+        #[expect(
+            clippy::expect_used,
+            reason = "the prelude is compiled in and declares `TestContext`, so it is never untrusted input"
+        )]
         let decl = prelude::module()
             .items
             .iter()
@@ -139,10 +146,18 @@ pub fn test_context_fields() -> &'static [&'static str] {
         field_types(&decl.fields)
             .into_iter()
             .map(|ty| match &ty.kind {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "a path type has at least one segment, and the prelude is compiled in"
+                )]
                 TypeKind::Path { segments, .. } => segments
                     .last()
                     .map(|s| s.name.as_str())
                     .expect("a path has a segment"),
+                #[expect(
+                    clippy::panic,
+                    reason = "the prelude is compiled in, and a test pins that every `TestContext` field is a path type"
+                )]
                 other => panic!("`TestContext` holds a field of type {other:?}"),
             })
             .collect()
@@ -184,7 +199,7 @@ mod tests {
     fn a_test_context_holds_its_capabilities_in_order() {
         assert_eq!(
             test_context_fields(),
-            ["Fs", "Clock", "Random", "Stdout", "Budget", "Approver", "Net"]
+            ["Fs", "Clock", "Random", "Stdout", "Budget", "Approver", "Net", "Sched"]
         );
     }
 }

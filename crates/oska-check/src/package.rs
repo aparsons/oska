@@ -388,6 +388,10 @@ fn std_sources(modules: &[&ModuleSource], toolchain: bool) -> Vec<&'static Modul
 /// `std`, a `std` module written in Oska, as a module of a program: its
 /// module path is its `std` path, which no package module can have, and
 /// its file is named `std/<name>.osk`.
+#[expect(
+    clippy::expect_used,
+    reason = "`SOURCES` holds every std module written in Oska, and callers pass only such a module, a compiled-in one"
+)]
 fn std_source(std: &'static crate::prelude::StdModule) -> &'static ModuleSource {
     static SOURCES: std::sync::OnceLock<Vec<ModuleSource>> = std::sync::OnceLock::new();
     let sources = SOURCES.get_or_init(|| {

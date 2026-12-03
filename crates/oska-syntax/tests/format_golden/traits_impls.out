@@ -1,0 +1,32 @@
+trait Shape {
+    fn area(self) -> Int
+    fn scale(self, k: Int) -> Int
+        requires k > 0
+        ensures |r| r >= 0
+    fn name(self) -> String {
+        "shape"
+    }
+}
+trait Container<T: Eq> {
+    fn get(self, i: Int) -> Option<T>
+}
+impl Shape for Circle {
+    fn area(self) -> Int {
+        self.r * self.r
+    }
+
+    pub fn grow(var self, by: Int) {
+        self.r = self.r + by
+    }
+    fn other(self) {}
+}
+impl<T> Stack<T> {
+    pub fn new() -> Stack<T> {
+        Stack(items: [])
+    }
+}
+impl Empty {}
+#[integration]
+test "slow" {
+    run()
+}

@@ -364,7 +364,10 @@ pub fn wasm_program(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct piece of lowering state; a struct would only rename them"
+)]
 fn program_for(
     user: &Program,
     rt: &Program,
@@ -913,7 +916,7 @@ fn is_stateless_input(ty: &Type) -> bool {
     matches!(ty, Type::Named { name, args } if args.is_empty() && matches!(
         name.as_str(),
         "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Random" | "Budget" | "Args"
-            | "Fs" | "FsRead" | "FsWrite" | "Net" | "NetConnect" | "NetListen"
+            | "Fs" | "FsRead" | "FsWrite" | "Net" | "NetConnect" | "NetListen" | "Acme"
     ))
 }
 

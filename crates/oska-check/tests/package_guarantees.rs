@@ -3,6 +3,10 @@
 //! #119). Each test splits the violating code of a single-file test across
 //! modules and expects the same code, in the file where the single-file
 //! version reports it.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

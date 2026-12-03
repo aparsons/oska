@@ -1,0 +1,2419 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.acme`: the core of an ACME client (RFC 8555), for a program that
+// gets its own certificates (ADR 0036, spec #824). A module sees it only
+// after `use std.acme`. It covers the whole issuance flow: the directory,
+// a fresh nonce, an account, an order, its authorizations and challenges,
+// polling, finalizing with a CSR and downloading the certificate chain.
+//
+// Two layers. The first is pure functions over bytes, with no capability:
+// `parse_url`, `parse_directory`, `parse_account`, `parse_order`,
+// `parse_authorization`, `parse_problem`, `error_from_response`,
+// `new_account_body`, `new_order_body`, `key_authorization`, `poll_order`
+// and `poll_authorization`. They take the `http.Response` a CA sent and
+// give a typed value or a typed `AcmeError`, so a recorded transcript of a
+// CA tests them with no network. The second is a thin driver, `Client`,
+// which signs each request (`std.jws`), keeps the replay nonce, retries a
+// `badNonce` once, and sends through a `Transport`. `HttpsTransport` is the
+// `Transport` over `std.http` with the host capability of the CA; a test
+// supplies its own, which replays a transcript.
+//
+// The CA is configuration. No directory URL or root is built in: the
+// caller gives the directory URL and a `HostConnect` for the CA's host. A
+// directory URL that is not `https` is refused (`InsecureUrl`), except a
+// loopback address (`localhost`, `127.x.y.z`, `[::1]`) when the caller
+// says `allow_loopback`, for a test CA. Every other URL the CA sends is
+// held to the same rule, and `HttpsTransport` refuses one that names
+// another host or port than its capability (`ForeignHost`), so a CA
+// cannot send the client elsewhere.
+//
+// Everything a CA sends is `Untrusted`. A URL, a token, a status or an
+// identifier is validated (printable ASCII, no space, quote, backslash or
+// fragment; at most 2048 bytes for a URL) before it becomes the trusted
+// text a result holds. The text of a problem document (`detail`, the
+// `type` URI) stays `Untrusted` in `Problem`, and no `Display` prints it.
+// A response body is at most `MAX_RESPONSE` bytes (`TooLarge`).
+//
+// The account key is a `Secret`. `Client` holds it and has no `Display`;
+// it is never printed, interpolated, logged or compared, and this module
+// exposes it in one place only: `write_key` (the store), which hands the
+// key bytes to the runtime to write a private file. Every `expose` is an
+// audit site. The only other things that leave are the JWS signatures
+// `std.jws` makes, which are public.
+//
+// Challenges (RFC 8555 section 8, read for this part). The key
+// authorization of a challenge (section 8.1) is `token || "." ||
+// base64url(SHA-256 of the RFC 7638 JWK of the account key)`, with no
+// padding and no other separator: `key_authorization`. The token is
+// base64url text of at least 128 bits the CA chose; it is checked to be
+// base64url and used in a path as it is. HTTP-01 (section 8.3): the CA
+// sends `GET http://<domain>/.well-known/acme-challenge/<token>` to port
+// 80 of the name and expects the key authorization as the body (trailing
+// white space is ignored; `text/plain` or `application/octet-stream` is
+// the recommended type). `Proof.path` is that path and `Proof.key_authorization`
+// the body; the caller serves them on a listener of their own. DNS-01
+// (section 8.4): the CA looks up the TXT record of `_acme-challenge.<domain>`
+// for the value `base64url(SHA-256(key authorization))`. A wildcard order
+// name `*.example.com` has an authorization for `example.com` with
+// `wildcard: true`, and its TXT record is at `_acme-challenge.example.com`
+// (the `*.` is dropped). A wildcard cannot use HTTP-01 (section 7.1.3), so
+// `issue` refuses that before it orders. `Proof` carries these exact
+// values, for an HTTP-01 server or a DNS-01 callback (`Responder`).
+//
+// Finalizing (section 7.4): POST `{"csr": base64url(DER)}` to the order's
+// `finalize` URL, once the order is `ready`; the CSR must name exactly the
+// order's identifiers, which `check_csr` verifies before anything is sent.
+// The order then goes `processing` and `valid`; its `certificate` URL is
+// fetched by POST-as-GET (section 7.4.2) and answers a PEM chain, leaf
+// first. The chain is parsed with `std.x509` (`parse_certificate_chain`),
+// and its leaf must carry every name of the order, before it is returned.
+// The certificate's private key is generated here from `Random.secure_bytes`
+// and is returned as a `Secret` in `Issued`; only a CSR signed by it
+// leaves.
+//
+// This code is hand-written and has not been audited (ADR 0012). It is
+// held by recorded transcripts of a CA on both backends.
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference. The one
+// `assume_trusted` is in `vouch`, and runs only on text a validator above
+// it has checked.
+
+use std.base64url
+use std.http
+use std.json
+use std.jws
+use std.sha2
+use std.tls
+use std.x509
+use std.x509_csr
+
+// The most bytes of a response body this client reads.
+pub const MAX_RESPONSE: Int = 262144
+
+// The longest URL accepted, in bytes.
+pub const MAX_URL: Int = 2048
+
+// The longest identifier value (a DNS name) accepted, in bytes.
+pub const MAX_IDENTIFIER: Int = 253
+
+// The most items accepted in a list a CA sends (authorizations,
+// challenges, identifiers).
+pub const MAX_ITEMS: Int = 100
+
+// The prefix of the problem types RFC 8555 section 6.7 defines.
+// What `HttpsTransport` says when a URL is not the host it is confined to.
+const FOREIGN: String = "foreign host"
+
+const PROBLEM_PREFIX: String = "urn:ietf:params:acme:error:"
+
+// ---- Errors ---------------------------------------------------------------------
+
+// What a problem document (RFC 7807, RFC 8555 section 6.7) says went
+// wrong, by its `type`.
+pub enum ProblemKind {
+    BadNonce,
+    RateLimited,
+    Unauthorized,
+    Malformed,
+    AccountDoesNotExist,
+    ExternalAccountRequired,
+    UserActionRequired,
+    OrderNotReady,
+    RejectedIdentifier,
+    ServerInternal,
+    // A type this client does not name.
+    Other,
+}
+
+// A problem document, as the CA wrote it. The text is untrusted: show it
+// to a person, never use it as a name, a path or a command.
+pub struct Problem {
+    pub kind: ProblemKind,
+    // The `type` URI as sent.
+    pub uri: Untrusted<String>,
+    // The `detail`, or empty.
+    pub detail: Untrusted<String>,
+    // The HTTP status.
+    pub status: Int,
+    // The `Retry-After` of the response in seconds, when it is a number of
+    // seconds.
+    pub retry_after: Option<Int>,
+}
+
+// Why an ACME step failed.
+pub enum AcmeError {
+    // A URL is not `https` (or loopback when the caller allowed it).
+    InsecureUrl,
+    // A URL is malformed, too long, or has a character it may not.
+    InvalidUrl,
+    // A URL names a host or port other than the one the transport is
+    // confined to.
+    ForeignHost,
+    // The connection failed, and why (the transport's own text).
+    Transport(String),
+    // The response is not what ACME says, and what is wrong (a fixed text).
+    Malformed(String),
+    // A response is over `MAX_RESPONSE` bytes (or the transport's limit).
+    TooLarge,
+    // The CA said `badNonce` twice running: the retry with the fresh nonce
+    // failed too.
+    BadNonce(Problem),
+    // The CA said `rateLimited` (or answered 429).
+    RateLimited(Problem),
+    // The CA said `unauthorized` (or answered 401 or 403).
+    Unauthorized(Problem),
+    // Any other problem document.
+    Problem(Problem),
+    // The account key is not a valid P-256 key, or a request field is not
+    // one a JWS header may hold.
+    Key,
+    // A value the caller gave (a contact, an identifier) is not acceptable.
+    InvalidInput(String),
+    // An order or an authorization became `invalid` (or an authorization
+    // expired, was revoked or deactivated).
+    Failed,
+    // A poll was still pending after the caller's last try.
+    PollLimit,
+    // `Client` has no account yet: `new_account` first.
+    NoAccount,
+}
+
+impl Display for AcmeError {
+    // Fixed text only. No text from the CA is in it.
+    fn to_string(self) -> String {
+        match self {
+            AcmeError.InsecureUrl => "the URL is not https"
+            AcmeError.InvalidUrl => "the URL is malformed"
+            AcmeError.ForeignHost => "the URL names a host or port the connection is not confined to"
+            AcmeError.Transport(why) => "the connection failed: {why}"
+            AcmeError.Malformed(why) => "malformed response: {why}"
+            AcmeError.TooLarge => "the response is too large"
+            AcmeError.BadNonce(_) => "the CA rejected the nonce twice"
+            AcmeError.RateLimited(_) => "the CA says rate limited"
+            AcmeError.Unauthorized(_) => "the CA says unauthorized"
+            AcmeError.Problem(p) => "the CA answered a problem (status {p.status})"
+            AcmeError.Key => "the account key or a request field is not valid"
+            AcmeError.InvalidInput(why) => "invalid input: {why}"
+            AcmeError.Failed => "the order or authorization failed"
+            AcmeError.PollLimit => "still pending after the last poll"
+            AcmeError.NoAccount => "no account yet"
+        }
+    }
+}
+
+// ---- Validated text ---------------------------------------------------------------
+
+// The one trust assertion of the module: `text` has been checked by the
+// validator that calls this.
+fn vouch(text: Untrusted<String>) -> String {
+    text.assume_trusted()
+}
+
+// The bytes of a JSON body this module built from values it checked.
+fn vouch_bytes(bytes: Untrusted<Bytes>) -> Bytes {
+    bytes.assume_trusted()
+}
+
+fn same(text: Untrusted<String>, want: String) -> Bool {
+    text.to_bytes() == want.to_bytes()
+}
+
+// Whether every byte of `text` is printable ASCII (33 to 126) that is not
+// a quote or a backslash, and `text` is 1 to `max` bytes.
+fn printable(text: Untrusted<String>, max: Int) -> Bool {
+    let bytes = text.to_bytes()
+    let n = bytes.len()
+    if n == 0 || n > max {
+        return false
+    }
+    for i in 0..n {
+        let b = bytes.at(i).to_int()
+        if b <= 32 || b >= 127 || b == 34 || b == 92 {
+            return false
+        }
+    }
+    true
+}
+
+// Whether `text` is 1 to 256 bytes of the base64url alphabet, with no
+// padding: a nonce or a challenge token.
+fn is_token(text: Untrusted<String>) -> Bool {
+    let bytes = text.to_bytes()
+    let n = bytes.len()
+    if n == 0 || n > 256 {
+        return false
+    }
+    for i in 0..n {
+        let b = bytes.at(i).to_int()
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        let digit = b >= 48 && b <= 57
+        if !letter && !digit && b != 45 && b != 95 {
+            return false
+        }
+    }
+    true
+}
+
+// ---- URLs -------------------------------------------------------------------------
+
+// A URL a CA sent or a caller gave, after it was checked.
+pub struct Url {
+    // The whole URL, as checked.
+    pub text: String,
+    // Whether the scheme is `https`.
+    pub secure: Bool,
+    // The host, lower-case; an IPv6 literal keeps its brackets.
+    pub host: String,
+    // The port: the one written, or the scheme's default.
+    pub port: Int,
+    // The path and query, from the first `/`; `/` when there is none.
+    pub path: String,
+}
+
+// Whether `host` (lower-case, brackets kept) is a loopback address.
+fn is_loopback(host: String) -> Bool {
+    if host == "localhost" || host == "[::1]" {
+        return true
+    }
+    if !host.starts_with("127.") {
+        return false
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 {
+        return false
+    }
+    for part in parts {
+        match part.parse_int() {
+            Some(n) => {
+                if n < 0 || n > 255 || part.len() > 3 {
+                    return false
+                }
+            }
+            None => { return false }
+        }
+    }
+    true
+}
+
+// Whether `text` is a host: a DNS name or IPv4 literal of letters, digits,
+// dots and hyphens, or a bracketed IPv6 literal of hex digits and colons.
+fn is_host(text: Untrusted<String>) -> Bool {
+    let bytes = text.to_bytes()
+    let n = bytes.len()
+    if n == 0 || n > 255 {
+        return false
+    }
+    let first = bytes.at(0).to_int()
+    if first == 91 {
+        if n < 3 || bytes.at(n - 1).to_int() != 93 {
+            return false
+        }
+        for i in 1..(n - 1) {
+            let b = bytes.at(i).to_int()
+            let hex = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+            if !hex && b != 58 {
+                return false
+            }
+        }
+        return true
+    }
+    if first == 46 || first == 45 {
+        return false
+    }
+    for i in 0..n {
+        let b = bytes.at(i).to_int()
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        let digit = b >= 48 && b <= 57
+        if !letter && !digit && b != 46 && b != 45 {
+            return false
+        }
+    }
+    true
+}
+
+// The URL in `text`, checked: `https` (or, when `allow_loopback`, `http`
+// to a loopback address), a host, an optional port from 1 to 65535, no
+// user information, no fragment, no space, quote, backslash or control
+// character, at most `MAX_URL` bytes. A URL that is well formed but not
+// `https` is `InsecureUrl`; any other fault is `InvalidUrl`.
+pub fn parse_url(text: Untrusted<String>, allow_loopback: Bool) -> Result<Url, AcmeError> {
+    let bytes = text.to_bytes()
+    let n = bytes.len()
+    if n == 0 || n > MAX_URL {
+        return Err(AcmeError.InvalidUrl)
+    }
+    for i in 0..n {
+        let b = bytes.at(i).to_int()
+        // Control and space, DEL and beyond, `"`, `#` and `\`.
+        if b <= 32 || b >= 127 || b == 34 || b == 35 || b == 92 {
+            return Err(AcmeError.InvalidUrl)
+        }
+    }
+    let secure = text.starts_with("https://")
+    if !secure && !text.starts_with("http://") {
+        return Err(AcmeError.InvalidUrl)
+    }
+    let rest = text.slice(if secure { 8 } else { 7 }, n)
+    let rest_bytes = rest.to_bytes()
+    var end = rest_bytes.len()
+    var found = false
+    for i in 0..rest_bytes.len() {
+        let b = rest_bytes.at(i).to_int()
+        if !found && (b == 47 || b == 63) {
+            end = i
+            found = true
+        }
+    }
+    let authority = rest.slice(0, end)
+    let tail = rest.slice(end, rest_bytes.len())
+    if authority.contains("@") {
+        return Err(AcmeError.InvalidUrl)
+    }
+    if tail.len() > 0 && tail.starts_with("?") {
+        return Err(AcmeError.InvalidUrl)
+    }
+    // Host and port. An IPv6 literal's colons are inside brackets.
+    var host_text = authority
+    var port_text = ""
+    var has_port = false
+    if authority.starts_with("[") {
+        if !authority.contains("]") {
+            return Err(AcmeError.InvalidUrl)
+        }
+        let close = authority.split("]")
+        // `[::1]` or `[::1]:8443`: the part after the bracket.
+        let after = close.at(1)
+        if after.len() > 0 {
+            if !after.starts_with(":") {
+                return Err(AcmeError.InvalidUrl)
+            }
+            has_port = true
+            port_text = after.slice(1, after.len())
+            host_text = authority.slice(0, close.at(0).len() + 1)
+        }
+    } else if authority.contains(":") {
+        let parts = authority.split(":")
+        if parts.len() != 2 {
+            return Err(AcmeError.InvalidUrl)
+        }
+        has_port = true
+        host_text = parts.at(0)
+        port_text = parts.at(1)
+    }
+    let host = host_text.to_lowercase()
+    if !is_host(host) {
+        return Err(AcmeError.InvalidUrl)
+    }
+    var port = if secure { 443 } else { 80 }
+    if has_port {
+        let digits = port_text.to_bytes()
+        if digits.len() == 0 || digits.len() > 5 {
+            return Err(AcmeError.InvalidUrl)
+        }
+        for i in 0..digits.len() {
+            let b = digits.at(i).to_int()
+            if b < 48 || b > 57 {
+                return Err(AcmeError.InvalidUrl)
+            }
+        }
+        match port_text.parse_int() {
+            Some(p) => {
+                if p < 1 || p > 65535 {
+                    return Err(AcmeError.InvalidUrl)
+                }
+                port = p
+            }
+            None => { return Err(AcmeError.InvalidUrl) }
+        }
+    }
+    let host_name = vouch(host)
+    if !secure && !(allow_loopback && is_loopback(host_name)) {
+        return Err(AcmeError.InsecureUrl)
+    }
+    let path = if tail.len() == 0 { "/" } else { vouch(tail) }
+    Ok(Url(text: vouch(text), secure: secure, host: host_name, port: port, path: path))
+}
+
+// ---- Responses ---------------------------------------------------------------------
+
+// The JSON object in a response body, or `Malformed`. A body over
+// `MAX_RESPONSE` is `TooLarge`.
+fn body_object(response: http.Response) -> Result<json.Value, AcmeError> {
+    if response.body.len() > MAX_RESPONSE {
+        return Err(AcmeError.TooLarge)
+    }
+    let text = match response.body.to_text() {
+        Some(t) => t
+        None => { return Err(AcmeError.Malformed("the body is not UTF-8")) }
+    }
+    match json.parse(text) {
+        Ok(value) => {
+            if value.as_members().is_some() {
+                Ok(value)
+            } else {
+                Err(AcmeError.Malformed("the body is not a JSON object"))
+            }
+        }
+        Err(_) => Err(AcmeError.Malformed("the body is not JSON"))
+    }
+}
+
+fn required_text(object: json.Value, name: String) -> Result<Untrusted<String>, AcmeError> {
+    match object.text(name) {
+        Some(t) => Ok(t)
+        None => Err(AcmeError.Malformed("a required member is missing or is not text"))
+    }
+}
+
+fn required_url(object: json.Value, name: String, allow_loopback: Bool) -> Result<Url, AcmeError> {
+    parse_url(required_text(object, name)?, allow_loopback)
+}
+
+fn optional_url(object: json.Value, name: String, allow_loopback: Bool) -> Result<Option<Url>, AcmeError> {
+    match object.text(name) {
+        Some(t) => {
+            let url = parse_url(t, allow_loopback)?
+            Ok(Some(url))
+        }
+        None => Ok(None)
+    }
+}
+
+// The `Retry-After` of `response` in seconds, when it is a whole number
+// from 0 to 86400.
+fn retry_after_of(response: http.Response) -> Option<Int> {
+    match response.header("Retry-After") {
+        Some(text) => match text.parse_int() {
+            Some(n) => {
+                if n >= 0 && n <= 86400 {
+                    Some(n)
+                } else {
+                    None
+                }
+            }
+            None => None
+        }
+        None => None
+    }
+}
+
+// The `Replay-Nonce` of `response`, when it has one that is a base64url
+// token.
+fn nonce_of(response: http.Response) -> Option<String> {
+    match response.header("Replay-Nonce") {
+        Some(text) => {
+            if is_token(text) {
+                Some(vouch(text))
+            } else {
+                None
+            }
+        }
+        None => None
+    }
+}
+
+fn kind_of(uri: Untrusted<String>) -> ProblemKind {
+    if !uri.starts_with(PROBLEM_PREFIX) {
+        return ProblemKind.Other
+    }
+    let name = uri.slice(PROBLEM_PREFIX.len(), uri.len())
+    if same(name, "badNonce") {
+        ProblemKind.BadNonce
+    } else if same(name, "rateLimited") {
+        ProblemKind.RateLimited
+    } else if same(name, "unauthorized") {
+        ProblemKind.Unauthorized
+    } else if same(name, "malformed") {
+        ProblemKind.Malformed
+    } else if same(name, "accountDoesNotExist") {
+        ProblemKind.AccountDoesNotExist
+    } else if same(name, "externalAccountRequired") {
+        ProblemKind.ExternalAccountRequired
+    } else if same(name, "userActionRequired") {
+        ProblemKind.UserActionRequired
+    } else if same(name, "orderNotReady") {
+        ProblemKind.OrderNotReady
+    } else if same(name, "rejectedIdentifier") {
+        ProblemKind.RejectedIdentifier
+    } else if same(name, "serverInternal") {
+        ProblemKind.ServerInternal
+    } else {
+        ProblemKind.Other
+    }
+}
+
+// The problem document in `response`, if its body is one: a JSON object
+// with a `type`. `detail` is empty when the CA sent none.
+pub fn parse_problem(response: http.Response) -> Option<Problem> {
+    match body_object(response) {
+        Ok(object) => match object.text("type") {
+            Some(uri) => {
+                let detail = match object.text("detail") {
+                    Some(d) => d
+                    None => ""
+                }
+                Some(Problem(kind: kind_of(uri), uri: uri, detail: detail, status: response.status, retry_after: retry_after_of(response)))
+            }
+            None => None
+        }
+        Err(_) => None
+    }
+}
+
+// The typed error for a response that is not the success the caller
+// expected: a problem document by its type (`BadNonce`, `RateLimited`,
+// `Unauthorized`, else `Problem`); with no problem document, status 429 is
+// `RateLimited`, 401 and 403 are `Unauthorized`, and anything else is
+// `Malformed`.
+pub fn error_from_response(response: http.Response) -> AcmeError {
+    if response.body.len() > MAX_RESPONSE {
+        return AcmeError.TooLarge
+    }
+    match parse_problem(response) {
+        Some(problem) => match problem.kind {
+            ProblemKind.BadNonce => AcmeError.BadNonce(problem)
+            ProblemKind.RateLimited => AcmeError.RateLimited(problem)
+            ProblemKind.Unauthorized => AcmeError.Unauthorized(problem)
+            _ => AcmeError.Problem(problem)
+        }
+        None => {
+            let bare = Problem(kind: ProblemKind.Other, uri: "", detail: "", status: response.status, retry_after: retry_after_of(response))
+            if response.status == 429 {
+                AcmeError.RateLimited(Problem(kind: ProblemKind.RateLimited, uri: "", detail: "", status: response.status, retry_after: bare.retry_after))
+            } else if response.status == 401 || response.status == 403 {
+                AcmeError.Unauthorized(Problem(kind: ProblemKind.Unauthorized, uri: "", detail: "", status: response.status, retry_after: bare.retry_after))
+            } else {
+                AcmeError.Malformed("an error status with no problem document")
+            }
+        }
+    }
+}
+
+fn status_in(response: http.Response, ok: List<Int>) -> Result<(), AcmeError> {
+    for status in ok {
+        if response.status == status {
+            return Ok(())
+        }
+    }
+    Err(error_from_response(response))
+}
+
+fn from_http(error: http.HttpError) -> AcmeError {
+    match error {
+        http.HttpError.TooLarge => AcmeError.TooLarge
+        http.HttpError.Malformed(why) => AcmeError.Malformed(why)
+        http.HttpError.InvalidRequest(why) => {
+            if why == FOREIGN {
+                AcmeError.ForeignHost
+            } else {
+                AcmeError.Transport(why)
+            }
+        }
+        other => AcmeError.Transport(other.to_string())
+    }
+}
+
+// ---- Directory ---------------------------------------------------------------------
+
+// The directory of a CA (RFC 8555 section 7.1.1): where each request goes.
+pub struct Directory {
+    pub new_nonce: Url,
+    pub new_account: Url,
+    pub new_order: Url,
+    pub revoke_cert: Option<Url>,
+    // The ARI endpoint (RFC 9773), when the CA has one.
+    pub renewal_info: Option<Url>,
+    // The terms of service URL, for a person to read. Untrusted.
+    pub terms_of_service: Option<Untrusted<String>>,
+    // Whether `meta.externalAccountRequired` is true.
+    pub external_account_required: Bool,
+}
+
+// The directory in `response` (status 200). `new_nonce`, `new_account` and
+// `new_order` are required; each URL is checked by `parse_url` with
+// `allow_loopback`.
+pub fn parse_directory(response: http.Response, allow_loopback: Bool) -> Result<Directory, AcmeError> {
+    status_in(response, [200])?
+    let object = body_object(response)?
+    var tos: Option<Untrusted<String>> = None
+    var external = false
+    match object.object("meta") {
+        Some(meta) => {
+            tos = meta.text("termsOfService")
+            external = meta.bool("externalAccountRequired").unwrap_or(false)
+        }
+        None => {}
+    }
+    Ok(Directory(
+        new_nonce: required_url(object, "newNonce", allow_loopback)?,
+        new_account: required_url(object, "newAccount", allow_loopback)?,
+        new_order: required_url(object, "newOrder", allow_loopback)?,
+        revoke_cert: optional_url(object, "revokeCert", allow_loopback)?,
+        renewal_info: optional_url(object, "renewalInfo", allow_loopback)?,
+        terms_of_service: tos,
+        external_account_required: external
+    ))
+}
+
+// ---- Account -----------------------------------------------------------------------
+
+// An account the CA made or found: its URL, which is the `kid` of every
+// later request.
+pub struct Account {
+    pub url: Url,
+}
+
+// The JSON body of a `newAccount` request: `contact` (each a URL such as
+// `mailto:admin@example.com`, printable ASCII with no quote or backslash),
+// whether the caller agrees to the terms of service, and
+// `only_return_existing` to look an account up without making one.
+pub fn new_account_body(contact: List<String>, terms_agreed: Bool, only_return_existing: Bool) -> Result<Bytes, AcmeError> {
+    var members: List<json.Member> = []
+    if only_return_existing {
+        members.push(json.Member(key: "onlyReturnExisting", value: json.Value.Bool(true)))
+    } else {
+        if contact.len() > 0 {
+            var items: List<json.Value> = []
+            for c in contact {
+                if !printable(c, 255) {
+                    return Err(AcmeError.InvalidInput("a contact is empty, too long or has a character that is not allowed"))
+                }
+                items.push(json.Value.Text(c))
+            }
+            members.push(json.Member(key: "contact", value: json.Value.List(items)))
+        }
+        if terms_agreed {
+            members.push(json.Member(key: "termsOfServiceAgreed", value: json.Value.Bool(true)))
+        }
+    }
+    Ok(vouch_bytes(json.encode(json.Value.Object(members)).to_bytes()))
+}
+
+// The account in the response to `newAccount` (201 for a new one, 200 for
+// an existing one): its `Location` and a `valid` status.
+pub fn parse_account(response: http.Response, allow_loopback: Bool) -> Result<Account, AcmeError> {
+    status_in(response, [200, 201])?
+    let object = body_object(response)?
+    let status = required_text(object, "status")?
+    if !same(status, "valid") {
+        return Err(AcmeError.Failed)
+    }
+    match response.header("Location") {
+        Some(location) => {
+            let url = parse_url(location, allow_loopback)?
+            Ok(Account(url: url))
+        }
+        None => Err(AcmeError.Malformed("no Location header"))
+    }
+}
+
+// ---- Identifiers and orders ----------------------------------------------------------
+
+// What a certificate is for: a DNS name (`dns`, RFC 8555) or an IP address
+// (`ip`, RFC 8738).
+pub struct Identifier {
+    pub kind: String,
+    pub value: String,
+}
+
+impl Identifier {
+    // A DNS name, such as `example.com` or `*.example.com`.
+    pub fn dns(name: String) -> Identifier {
+        Identifier(kind: "dns", value: name)
+    }
+
+    // An IP address literal.
+    pub fn ip(address: String) -> Identifier {
+        Identifier(kind: "ip", value: address)
+    }
+}
+
+// ---- Names an `AcmeDomain` permits ----------------------------------------------------
+
+// Whether `root`, the domain an `Acme.restrict_to` gave, permits a
+// certificate for `name`: `name` is the domain or a name beneath it
+// (`example.com` permits `example.com` and `www.example.com`, not
+// `other.org` or `notexample.com`), compared without regard to case. A
+// wildcard `*.example.com` is permitted when `example.com` is. A root that
+// is not a plain DNS name (empty, a wildcard, a leading or trailing dot, a
+// space) permits nothing.
+fn within(root: String, name: String) -> Bool {
+    let base = root.to_lowercase()
+    if base.len() == 0 || base.starts_with(".") || base.ends_with(".") || base.contains("*") || base.contains(" ") || base.contains("..") {
+        return false
+    }
+    var host = name.to_lowercase()
+    if host.starts_with("*.") {
+        host = host.slice(2, host.len())
+    }
+    if host.len() == 0 || host.starts_with(".") || host.contains("*") || host.contains(" ") || host.contains("..") {
+        return false
+    }
+    host == base || host.ends_with(".{base}")
+}
+
+fn all_within(root: String, names: List<String>) -> Bool {
+    for name in names {
+        if !within(root, name) {
+            return false
+        }
+    }
+    true
+}
+
+// Whether `domain` permits a certificate for `name` (see `within`'s rule
+// above). It makes no network call.
+pub fn permits(domain: AcmeDomain, name: String) -> Bool {
+    within(domain.domain(), name)
+}
+
+// Whether `domain` permits every one of `names`.
+pub fn permits_all(domain: AcmeDomain, names: List<String>) -> Bool {
+    all_within(domain.domain(), names)
+}
+
+// `names` for `root`, unchanged. A name outside it is a bug of the caller,
+// and stops the program with `P0006` (a `requires` clause failed).
+fn names_within(root: String, names: List<String>) -> List<String>
+    requires all_within(root, names)
+{
+    names
+}
+
+// `names`, unchanged, when `domain` permits each. A name it does not
+// permit stops the program with `P0006` before any request is made:
+// ordering outside the capability is a bug of the caller, as a read
+// outside a directory capability is.
+pub fn require_names(domain: AcmeDomain, names: List<String>) -> List<String> {
+    names_within(domain.domain(), names)
+}
+
+impl Client {
+    // `issue` for the names `domain` permits and no others: a name outside
+    // it stops with `P0006` before the first request (`require_names`).
+    pub fn issue_within<T: Transport, R: Responder, W: Waiter>(var self, domain: AcmeDomain, transport: T, responder: R, waiter: W, random: Random, names: List<String>, kind: ChallengeKind, max_polls: Int) -> Result<Issued, AcmeError> {
+        let allowed = require_names(domain, names)
+        self.issue(transport, responder, waiter, random, allowed, kind, max_polls)
+    }
+}
+
+// The status of an order (RFC 8555 section 7.1.3).
+pub enum OrderStatus {
+    Pending,
+    Ready,
+    Processing,
+    Valid,
+    Invalid,
+}
+
+// An order: where it is, its state, what it is for, which authorizations
+// it needs, and where to finalize it.
+pub struct Order {
+    pub url: Url,
+    pub status: OrderStatus,
+    pub identifiers: List<Identifier>,
+    pub authorizations: List<Url>,
+    pub finalize: Url,
+    // Where the certificate is, once the order is `valid`.
+    pub certificate: Option<Url>,
+}
+
+// The JSON body of a `newOrder` request for `identifiers`: 1 to
+// `MAX_ITEMS` of them, each `dns` or `ip` with a printable value.
+pub fn new_order_body(identifiers: List<Identifier>) -> Result<Bytes, AcmeError> {
+    if identifiers.len() == 0 || identifiers.len() > MAX_ITEMS {
+        return Err(AcmeError.InvalidInput("an order needs 1 to 100 identifiers"))
+    }
+    var items: List<json.Value> = []
+    for id in identifiers {
+        if (id.kind != "dns" && id.kind != "ip") || !printable(id.value, MAX_IDENTIFIER) {
+            return Err(AcmeError.InvalidInput("an identifier is not a dns name or an ip address"))
+        }
+        items.push(json.Value.Object([json.Member(key: "type", value: json.Value.Text(id.kind)), json.Member(key: "value", value: json.Value.Text(id.value))]))
+    }
+    Ok(vouch_bytes(json.encode(json.Value.Object([json.Member(key: "identifiers", value: json.Value.List(items))])).to_bytes()))
+}
+
+fn order_status(text: Untrusted<String>) -> Result<OrderStatus, AcmeError> {
+    if same(text, "pending") {
+        Ok(OrderStatus.Pending)
+    } else if same(text, "ready") {
+        Ok(OrderStatus.Ready)
+    } else if same(text, "processing") {
+        Ok(OrderStatus.Processing)
+    } else if same(text, "valid") {
+        Ok(OrderStatus.Valid)
+    } else if same(text, "invalid") {
+        Ok(OrderStatus.Invalid)
+    } else {
+        Err(AcmeError.Malformed("an unknown order status"))
+    }
+}
+
+fn read_identifier(object: json.Value) -> Result<Identifier, AcmeError> {
+    let kind = required_text(object, "type")?
+    let value = required_text(object, "value")?
+    if !printable(value, MAX_IDENTIFIER) {
+        return Err(AcmeError.Malformed("an identifier value is not acceptable"))
+    }
+    if same(kind, "dns") {
+        Ok(Identifier.dns(vouch(value)))
+    } else if same(kind, "ip") {
+        Ok(Identifier.ip(vouch(value)))
+    } else {
+        Err(AcmeError.Malformed("an unknown identifier type"))
+    }
+}
+
+// The order in `response` (status 200 or 201). Its URL is the `Location`
+// header, or `known` (the URL the caller fetched) when there is none.
+pub fn parse_order(response: http.Response, known: Option<Url>, allow_loopback: Bool) -> Result<Order, AcmeError> {
+    status_in(response, [200, 201])?
+    let object = body_object(response)?
+    let status = order_status(required_text(object, "status")?)?
+    var url = known
+    match response.header("Location") {
+        Some(location) => {
+            let located = parse_url(location, allow_loopback)?
+            url = Some(located)
+        }
+        None => {}
+    }
+    let order_url = match url {
+        Some(u) => u
+        None => { return Err(AcmeError.Malformed("no Location header")) }
+    }
+    var identifiers: List<Identifier> = []
+    match object.list("identifiers") {
+        Some(items) => {
+            if items.len() > MAX_ITEMS {
+                return Err(AcmeError.Malformed("too many identifiers"))
+            }
+            for item in items {
+                identifiers.push(read_identifier(item)?)
+            }
+        }
+        None => { return Err(AcmeError.Malformed("an order with no identifiers")) }
+    }
+    var authorizations: List<Url> = []
+    match object.list("authorizations") {
+        Some(items) => {
+            if items.len() > MAX_ITEMS {
+                return Err(AcmeError.Malformed("too many authorizations"))
+            }
+            for item in items {
+                match item.as_text() {
+                    Some(text) => authorizations.push(parse_url(text, allow_loopback)?)
+                    None => { return Err(AcmeError.Malformed("an authorization is not a URL")) }
+                }
+            }
+        }
+        None => { return Err(AcmeError.Malformed("an order with no authorizations")) }
+    }
+    Ok(Order(
+        url: order_url,
+        status: status,
+        identifiers: identifiers,
+        authorizations: authorizations,
+        finalize: required_url(object, "finalize", allow_loopback)?,
+        certificate: optional_url(object, "certificate", allow_loopback)?
+    ))
+}
+
+// ---- Authorizations ------------------------------------------------------------------
+
+// The status of an authorization (RFC 8555 section 7.1.4).
+pub enum AuthzStatus {
+    Pending,
+    Valid,
+    Invalid,
+    Deactivated,
+    Expired,
+    Revoked,
+}
+
+// The kind of a challenge. `Other` is a type this client does not know.
+pub enum ChallengeKind {
+    Http01,
+    Dns01,
+    TlsAlpn01,
+    Other,
+}
+
+// One way to prove control of an identifier: its kind, where to say it is
+// ready, and its token.
+pub struct Challenge {
+    pub kind: ChallengeKind,
+    pub url: Url,
+    // The token: base64url text, safe to use in a path.
+    pub token: String,
+    // Whether the CA has validated this challenge (`valid`).
+    pub valid: Bool,
+}
+
+// An authorization: whose control it proves, its state and its challenges.
+pub struct Authorization {
+    pub status: AuthzStatus,
+    pub identifier: Identifier,
+    pub wildcard: Bool,
+    pub challenges: List<Challenge>,
+}
+
+fn authz_status(text: Untrusted<String>) -> Result<AuthzStatus, AcmeError> {
+    if same(text, "pending") {
+        Ok(AuthzStatus.Pending)
+    } else if same(text, "valid") {
+        Ok(AuthzStatus.Valid)
+    } else if same(text, "invalid") {
+        Ok(AuthzStatus.Invalid)
+    } else if same(text, "deactivated") {
+        Ok(AuthzStatus.Deactivated)
+    } else if same(text, "expired") {
+        Ok(AuthzStatus.Expired)
+    } else if same(text, "revoked") {
+        Ok(AuthzStatus.Revoked)
+    } else {
+        Err(AcmeError.Malformed("an unknown authorization status"))
+    }
+}
+
+fn challenge_kind(text: Untrusted<String>) -> ChallengeKind {
+    if same(text, "http-01") {
+        ChallengeKind.Http01
+    } else if same(text, "dns-01") {
+        ChallengeKind.Dns01
+    } else if same(text, "tls-alpn-01") {
+        ChallengeKind.TlsAlpn01
+    } else {
+        ChallengeKind.Other
+    }
+}
+
+fn read_challenge(object: json.Value, allow_loopback: Bool) -> Result<Challenge, AcmeError> {
+    let kind = challenge_kind(required_text(object, "type")?)
+    let url = required_url(object, "url", allow_loopback)?
+    let token = required_text(object, "token")?
+    if !is_token(token) {
+        return Err(AcmeError.Malformed("a challenge token is not base64url"))
+    }
+    let status = required_text(object, "status")?
+    Ok(Challenge(kind: kind, url: url, token: vouch(token), valid: same(status, "valid")))
+}
+
+// The authorization in `response` (status 200).
+pub fn parse_authorization(response: http.Response, allow_loopback: Bool) -> Result<Authorization, AcmeError> {
+    status_in(response, [200])?
+    let object = body_object(response)?
+    let status = authz_status(required_text(object, "status")?)?
+    let identifier = match object.object("identifier") {
+        Some(i) => read_identifier(i)?
+        None => { return Err(AcmeError.Malformed("an authorization with no identifier")) }
+    }
+    var challenges: List<Challenge> = []
+    match object.list("challenges") {
+        Some(items) => {
+            if items.len() > MAX_ITEMS {
+                return Err(AcmeError.Malformed("too many challenges"))
+            }
+            for item in items {
+                challenges.push(read_challenge(item, allow_loopback)?)
+            }
+        }
+        None => { return Err(AcmeError.Malformed("an authorization with no challenges")) }
+    }
+    Ok(Authorization(status: status, identifier: identifier, wildcard: object.bool("wildcard").unwrap_or(false), challenges: challenges))
+}
+
+// The challenge in `response` (status 200), as answered to the POST that
+// says it is ready.
+pub fn parse_challenge(response: http.Response, allow_loopback: Bool) -> Result<Challenge, AcmeError> {
+    status_in(response, [200])?
+    read_challenge(body_object(response)?, allow_loopback)
+}
+
+// The key authorization of a challenge (RFC 8555 section 8.1): the token,
+// a dot and the account key's thumbprint. The caller serves it for
+// HTTP-01, at `/.well-known/acme-challenge/<token>`.
+pub fn key_authorization(token: String, thumbprint: String) -> String {
+    "{token}.{thumbprint}"
+}
+
+// The TXT record value of a DNS-01 challenge (RFC 8555 section 8.4): the
+// base64url SHA-256 of the key authorization.
+pub fn dns01_value(key_authorization: String) -> String {
+    base64url.encode(sha2.sha256(key_authorization.to_bytes()))
+}
+
+// ---- Polling -------------------------------------------------------------------------
+
+// What to do after a poll: it is done, or wait this many seconds and ask
+// again.
+pub enum Poll {
+    Done,
+    Wait(Int),
+}
+
+// The seconds to wait: the CA's `Retry-After` when it sent one, else 2,
+// held to 1 to 60.
+fn wait_seconds(retry_after: Option<Int>) -> Int {
+    let wanted = retry_after.unwrap_or(2)
+    if wanted < 1 {
+        1
+    } else if wanted > 60 {
+        60
+    } else {
+        wanted
+    }
+}
+
+// What an order's state asks of a caller that waits for it to be `ready`
+// (or `valid`): `Done` for those, `Failed` for `invalid`, and for
+// `pending` and `processing` a wait, or `PollLimit` once `polls_made`
+// reaches `max_polls`. `retry_after` is the response's `Retry-After`.
+pub fn poll_order(order: Order, retry_after: Option<Int>, polls_made: Int, max_polls: Int) -> Result<Poll, AcmeError> {
+    match order.status {
+        OrderStatus.Ready => Ok(Poll.Done)
+        OrderStatus.Valid => Ok(Poll.Done)
+        OrderStatus.Invalid => Err(AcmeError.Failed)
+        _ => {
+            if polls_made >= max_polls {
+                Err(AcmeError.PollLimit)
+            } else {
+                Ok(Poll.Wait(wait_seconds(retry_after)))
+            }
+        }
+    }
+}
+
+// As `poll_order`, for an authorization: `Done` when it is `valid`,
+// `Failed` for `invalid`, `deactivated`, `expired` and `revoked`.
+pub fn poll_authorization(authorization: Authorization, retry_after: Option<Int>, polls_made: Int, max_polls: Int) -> Result<Poll, AcmeError> {
+    match authorization.status {
+        AuthzStatus.Valid => Ok(Poll.Done)
+        AuthzStatus.Pending => {
+            if polls_made >= max_polls {
+                Err(AcmeError.PollLimit)
+            } else {
+                Ok(Poll.Wait(wait_seconds(retry_after)))
+            }
+        }
+        _ => Err(AcmeError.Failed)
+    }
+}
+
+// ---- Transport ------------------------------------------------------------------------
+
+// How a request reaches the CA and its response comes back. A
+// transport that talks to a real CA sends only to the host and port its
+// capability names (`ForeignHost` otherwise). A test's transport replays a
+// recorded transcript.
+pub trait Transport {
+    // GET `url` (the directory and the nonce).
+    fn get(self, url: Url) -> Result<http.Response, http.HttpError>
+
+    // POST `body`, a JWS, to `url` with `Content-Type: application/jose+json`.
+    fn post(self, url: Url, body: Bytes) -> Result<http.Response, http.HttpError>
+}
+
+// The transport over HTTPS (`std.http`), confined to the one host and port
+// of `host`, the capability for the CA. A response body is held to
+// `MAX_RESPONSE` bytes.
+pub cap struct HttpsTransport { host: HostConnect, tls_config: tls.TlsConfig, random: Random, clock: Clock }
+
+impl HttpsTransport {
+    // A transport that connects with `host` and checks the CA's
+    // certificate against `tls_config`'s roots at `clock`'s time.
+    pub fn new(host: HostConnect, tls_config: tls.TlsConfig, random: Random, clock: Clock) -> HttpsTransport {
+        HttpsTransport(host: host, tls_config: tls_config, random: random, clock: clock)
+    }
+
+    fn confined(self, url: Url) -> Bool {
+        url.secure && url.host == self.host.name().to_lowercase() && url.port == self.host.port()
+    }
+}
+
+impl Transport for HttpsTransport {
+    fn get(self, url: Url) -> Result<http.Response, http.HttpError> {
+        if !self.confined(url) {
+            return Err(http.HttpError.InvalidRequest(FOREIGN))
+        }
+        let request = http.Request.get(url.path).with_max_body(MAX_RESPONSE)
+        http.get(self.host, request, self.tls_config, self.random, self.clock)
+    }
+
+    fn post(self, url: Url, body: Bytes) -> Result<http.Response, http.HttpError> {
+        if !self.confined(url) {
+            return Err(http.HttpError.InvalidRequest(FOREIGN))
+        }
+        let request = http.Request.post(url.path, "application/jose+json", body).with_max_body(MAX_RESPONSE)
+        http.post(self.host, request, self.tls_config, self.random, self.clock)
+    }
+}
+
+// ---- The client -----------------------------------------------------------------------
+
+// The directory at `url` (checked by `parse_url` with `allow_loopback`),
+// fetched through `transport`.
+pub fn fetch_directory<T: Transport>(transport: T, url: String, allow_loopback: Bool) -> Result<Directory, AcmeError> {
+    let target = parse_url(url, allow_loopback)?
+    match transport.get(target) {
+        Ok(response) => parse_directory(response, allow_loopback)
+        Err(error) => Err(from_http(error))
+    }
+}
+
+// The nonce in the answer to a GET of `newNonce`. (Not generic over the
+// transport: a binding out of a generic call's `Result<String, _>` reads as
+// untrusted text.)
+fn nonce_from(answer: Result<http.Response, http.HttpError>) -> Result<String, AcmeError> {
+    match answer {
+        Ok(response) => {
+            status_in(response, [200, 204])?
+            match nonce_of(response) {
+                Some(n) => Ok(n)
+                None => Err(AcmeError.Malformed("no Replay-Nonce header"))
+            }
+        }
+        Err(error) => Err(from_http(error))
+    }
+}
+
+// An ACME client: a CA's directory, the account key, the account URL once
+// there is one, and the replay nonce to use next. It has no `Display`, and
+// the key is a `Secret`.
+pub struct Client {
+    directory: Directory,
+    key: Secret<Bytes>,
+    account: Option<Url>,
+    nonce: Option<String>,
+    loopback: Bool,
+}
+
+impl Client {
+    // A client for `directory` that signs with `key`, a P-256 private key
+    // (32 bytes, 1 to n - 1; ES256, ADR 0036). `allow_loopback` is what
+    // `parse_url` takes for every URL the CA sends. A key that is not valid
+    // is `Key`.
+    pub fn new(directory: Directory, key: Secret<Bytes>, allow_loopback: Bool) -> Result<Client, AcmeError> {
+        match jws.public_key(key) {
+            Ok(_) => Ok(Client(directory: directory, key: key, account: None, nonce: None, loopback: allow_loopback))
+            Err(_) => Err(AcmeError.Key)
+        }
+    }
+
+    // The same client, told which account it has (an account URL kept from
+    // an earlier run).
+    pub fn with_account(self, account: Url) -> Client {
+        Client(directory: self.directory, key: self.key, account: Some(account), nonce: self.nonce, loopback: self.loopback)
+    }
+
+    // The account URL, once `new_account` or `with_account` set it.
+    pub fn account_url(self) -> Option<Url> {
+        self.account
+    }
+
+    // The RFC 7638 thumbprint of the account key, for a key
+    // authorization.
+    pub fn thumbprint(self) -> Result<String, AcmeError> {
+        match jws.public_key(self.key) {
+            Ok(public) => match jws.thumbprint(public) {
+                Ok(t) => Ok(t)
+                Err(_) => Err(AcmeError.Key)
+            }
+            Err(_) => Err(AcmeError.Key)
+        }
+    }
+
+    // Send `payload` to `url` signed under the account (`kid`), or under
+    // the key itself (`jwk`) when there is no account yet or `by_jwk`. The
+    // nonce is the one kept, or a fresh one; the response's `Replay-Nonce`
+    // is kept for the next request, whether it succeeded or not. A
+    // `badNonce` is retried once with the nonce of that response (or a
+    // fresh one); a second is `BadNonce`. A status not in `ok` is the typed
+    // error of `error_from_response`.
+    fn signed_post<T: Transport>(var self, transport: T, url: Url, payload: Bytes, ok: List<Int>, by_jwk: Bool) -> Result<http.Response, AcmeError> {
+        var tries = 0
+        while tries < 2 {
+            tries = tries + 1
+            var nonce = ""
+            match self.nonce {
+                Some(n) => { nonce = n }
+                None => {
+                    match nonce_from(transport.get(self.directory.new_nonce)) {
+                        Ok(fresh) => { nonce = fresh }
+                        Err(error) => { return Err(error) }
+                    }
+                }
+            }
+            self.nonce = None
+            let by_kid = match self.account {
+                Some(account) => if by_jwk { None } else { Some(account) }
+                None => None
+            }
+            let signed = match by_kid {
+                Some(account) => jws.sign_kid(self.key, account.text, nonce, url.text, payload)
+                None => jws.sign_jwk(self.key, nonce, url.text, payload)
+            }
+            let body = match signed {
+                Ok(text) => text
+                Err(_) => { return Err(AcmeError.Key) }
+            }
+            let response = match transport.post(url, body.to_bytes()) {
+                Ok(r) => r
+                Err(error) => { return Err(from_http(error)) }
+            }
+            self.nonce = nonce_of(response)
+            match status_in(response, ok) {
+                Ok(_) => { return Ok(response) }
+                Err(AcmeError.BadNonce(problem)) => {
+                    if tries >= 2 {
+                        return Err(AcmeError.BadNonce(problem))
+                    }
+                }
+                Err(error) => { return Err(error) }
+            }
+        }
+        Err(AcmeError.Malformed("unreachable"))
+    }
+
+    // Make an account (RFC 8555 section 7.3), or find the one this key
+    // already has when `only_return_existing`. The request is signed with
+    // the key itself (`jwk`). The client then holds the account URL.
+    pub fn new_account<T: Transport>(var self, transport: T, contact: List<String>, terms_agreed: Bool, only_return_existing: Bool) -> Result<Account, AcmeError> {
+        let body = new_account_body(contact, terms_agreed, only_return_existing)?
+        let response = self.signed_post(transport, self.directory.new_account, body, [200, 201], true)?
+        let account = parse_account(response, self.loopback)?
+        self.account = Some(account.url)
+        Ok(account)
+    }
+
+    // Place an order for `identifiers` (RFC 8555 section 7.4).
+    pub fn new_order<T: Transport>(var self, transport: T, identifiers: List<Identifier>) -> Result<Order, AcmeError> {
+        if !self.account.is_some() {
+            return Err(AcmeError.NoAccount)
+        }
+        let body = new_order_body(identifiers)?
+        let response = self.signed_post(transport, self.directory.new_order, body, [201], false)?
+        parse_order(response, None, self.loopback)
+    }
+
+    // Fetch the order at `url` (POST-as-GET, RFC 8555 section 6.3), with
+    // the response's `Retry-After` in seconds, for `poll_order`.
+    pub fn fetch_order<T: Transport>(var self, transport: T, url: Url) -> Result<Polled<Order>, AcmeError> {
+        if !self.account.is_some() {
+            return Err(AcmeError.NoAccount)
+        }
+        let response = self.signed_post(transport, url, Bytes.new(), [200], false)?
+        let order = parse_order(response, Some(url), self.loopback)?
+        Ok(Polled(value: order, retry_after: retry_after_of(response)))
+    }
+
+    // Fetch the authorization at `url` (POST-as-GET), with `Retry-After`,
+    // for `poll_authorization`.
+    pub fn fetch_authorization<T: Transport>(var self, transport: T, url: Url) -> Result<Polled<Authorization>, AcmeError> {
+        if !self.account.is_some() {
+            return Err(AcmeError.NoAccount)
+        }
+        let response = self.signed_post(transport, url, Bytes.new(), [200], false)?
+        let authorization = parse_authorization(response, self.loopback)?
+        Ok(Polled(value: authorization, retry_after: retry_after_of(response)))
+    }
+
+    // Tell the CA the challenge at `url` is ready to be checked (RFC 8555
+    // section 7.5.1): the caller serves the proof first.
+    pub fn respond_to_challenge<T: Transport>(var self, transport: T, url: Url) -> Result<Challenge, AcmeError> {
+        if !self.account.is_some() {
+            return Err(AcmeError.NoAccount)
+        }
+        let response = self.signed_post(transport, url, "\{\}".to_bytes(), [200], false)?
+        parse_challenge(response, self.loopback)
+    }
+}
+
+// A fetched value with the `Retry-After` of its response.
+pub struct Polled<T> {
+    pub value: T,
+    pub retry_after: Option<Int>,
+}
+
+// ---- External Account Binding ----------------------------------------------------------
+
+// The credentials a CA such as ZeroSSL or Google Trust Services issues for
+// External Account Binding (RFC 8555 section 7.3.4): a key identifier and
+// an HMAC key. The caller gives both. The key is a `Secret`: it has no
+// `Display`, and this module never exposes it; only the HS256 tag of
+// `std.jws` leaves.
+pub struct Eab {
+    pub key_id: String,
+    key: Secret<Bytes>,
+}
+
+impl Eab {
+    // The binding credentials `key_id` and `hmac_key` (the raw key bytes,
+    // such as the base64url-decoded `hmac key` a CA shows). A key id that
+    // is empty, has a character a JWS header may not hold, or an empty key
+    // is `InvalidInput`.
+    pub fn new(key_id: String, hmac_key: Secret<Bytes>) -> Result<Eab, AcmeError> {
+        if !printable(key_id, 255) || hmac_key.len() == 0 {
+            return Err(AcmeError.InvalidInput("an EAB key id or key is empty or has a character that is not allowed"))
+        }
+        Ok(Eab(key_id: key_id, key: hmac_key))
+    }
+}
+
+// The JSON body of a `newAccount` request that carries `binding`, the
+// flattened JWS of `eab_binding`, as `externalAccountBinding`. The other
+// members are those of `new_account_body`.
+pub fn new_account_body_with_eab(contact: List<String>, terms_agreed: Bool, binding: String) -> Result<Bytes, AcmeError> {
+    let plain_body = new_account_body(contact, terms_agreed, false)?
+    let parsed = match json.parse(plain_body.to_text().unwrap_or("")) {
+        Ok(v) => v
+        Err(_) => { return Err(AcmeError.Malformed("the account body is not JSON")) }
+    }
+    let object = match json.parse(binding) {
+        Ok(v) => v
+        Err(_) => { return Err(AcmeError.Key) }
+    }
+    var members: List<json.Member> = parsed.as_members().unwrap_or([])
+    members.push(json.Member(key: "externalAccountBinding", value: object))
+    Ok(vouch_bytes(json.encode(json.Value.Object(members)).to_bytes()))
+}
+
+impl Client {
+    // The External Account Binding for `eab` (RFC 8555 section 7.3.4): the
+    // account key's JWK signed with HS256 under the HMAC key, naming
+    // `eab.key_id` and the `newAccount` URL.
+    fn binding(self, eab: Eab) -> Result<String, AcmeError> {
+        let public = match jws.public_key(self.key) {
+            Ok(p) => p
+            Err(_) => { return Err(AcmeError.Key) }
+        }
+        let account_jwk = match jws.jwk(public) {
+            Ok(j) => j
+            Err(_) => { return Err(AcmeError.Key) }
+        }
+        match jws.sign_hs256(eab.key, eab.key_id, self.directory.new_account.text, account_jwk.to_bytes()) {
+            Ok(text) => Ok(text)
+            Err(_) => Err(AcmeError.InvalidInput("an EAB key id or key is not acceptable"))
+        }
+    }
+
+    // As `new_account`, with External Account Binding: the request carries
+    // `externalAccountBinding`, the account key's JWK MACed with the CA's
+    // HMAC key. A CA that wants a binding and gets none or a wrong one
+    // answers a problem (`externalAccountRequired`, `unauthorized`,
+    // `malformed`), which is the typed error as for any other request.
+    pub fn new_account_with_eab<T: Transport>(var self, transport: T, eab: Eab, contact: List<String>, terms_agreed: Bool) -> Result<Account, AcmeError> {
+        let binding = self.binding(eab)?
+        let body = new_account_body_with_eab(contact, terms_agreed, binding)?
+        let response = self.signed_post(transport, self.directory.new_account, body, [200, 201], true)?
+        let account = parse_account(response, self.loopback)?
+        self.account = Some(account.url)
+        Ok(account)
+    }
+}
+
+// ---- Challenge proofs (RFC 8555 section 8) --------------------------------------------
+
+// What the caller must make visible to the CA for one challenge: for
+// HTTP-01 the `path` to serve on port 80 of `domain` with the body
+// `key_authorization`; for DNS-01 the TXT record `txt_name` with the value
+// `txt_value`. The fields a kind does not use are empty.
+pub struct Proof {
+    pub kind: ChallengeKind,
+    // The name being proved, without a `*.`.
+    pub domain: String,
+    // Whether the order asked for `*.<domain>`.
+    pub wildcard: Bool,
+    pub token: String,
+    pub key_authorization: String,
+    // HTTP-01: `/.well-known/acme-challenge/<token>`.
+    pub path: String,
+    // DNS-01: `_acme-challenge.<domain>`.
+    pub txt_name: String,
+    // DNS-01: the base64url SHA-256 of the key authorization.
+    pub txt_value: String,
+}
+
+// The path an HTTP-01 challenge is fetched at (RFC 8555 section 8.3).
+pub fn http01_path(token: String) -> String {
+    "/.well-known/acme-challenge/{token}"
+}
+
+// The name of the TXT record of a DNS-01 challenge for `name` (RFC 8555
+// section 8.4); a leading `*.` is dropped.
+pub fn dns01_name(name: String) -> String {
+    let bare = if name.starts_with("*.") { name.slice(2, name.byte_len()) } else { name }
+    "_acme-challenge.{bare}"
+}
+
+// The proof the caller must publish for `challenge` of `authorization`,
+// with the account key's `thumbprint`. Only HTTP-01 and DNS-01 have one,
+// and a wildcard has no HTTP-01.
+pub fn proof_for(authorization: Authorization, challenge: Challenge, thumbprint: String) -> Result<Proof, AcmeError> {
+    let proof = key_authorization(challenge.token, thumbprint)
+    let domain = authorization.identifier.value
+    match challenge.kind {
+        ChallengeKind.Http01 => {
+            if authorization.wildcard {
+                return Err(AcmeError.InvalidInput("a wildcard name cannot use http-01"))
+            }
+            Ok(Proof(kind: ChallengeKind.Http01, domain: domain, wildcard: false, token: challenge.token, key_authorization: proof, path: http01_path(challenge.token), txt_name: "", txt_value: ""))
+        }
+        ChallengeKind.Dns01 => Ok(Proof(kind: ChallengeKind.Dns01, domain: domain, wildcard: authorization.wildcard, token: challenge.token, key_authorization: proof, path: "", txt_name: dns01_name(domain), txt_value: dns01_value(proof)))
+        _ => Err(AcmeError.InvalidInput("only http-01 and dns-01 have a proof"))
+    }
+}
+
+// ---- Finalize and download ---------------------------------------------------------------
+
+// The JSON body of a finalize request (RFC 8555 section 7.4): the CSR's DER
+// as unpadded base64url.
+pub fn finalize_body(csr_der: Bytes) -> Bytes {
+    vouch_bytes(json.encode(json.Value.Object([json.Member(key: "csr", value: json.Value.Text(base64url.encode(csr_der)))])).to_bytes())
+}
+
+fn has_name(names: List<String>, want: String) -> Bool {
+    for name in names {
+        if name == want {
+            return true
+        }
+    }
+    false
+}
+
+fn lowered(names: List<String>) -> List<String> {
+    var out: List<String> = []
+    for name in names {
+        out.push(name.to_lowercase())
+    }
+    out
+}
+
+// Whether the CSR `csr_der` asks for exactly the names of `order`: the
+// same DNS names (any case, any order), no IP address, and a common name
+// that is one of them or empty. Otherwise `InvalidInput`. A CSR that is
+// not valid is `InvalidInput` too. `finalize` calls this before it sends
+// anything, so a CA never sees a request for names the order did not
+// authorize. An order with an IP identifier is refused: this part issues
+// for DNS names.
+pub fn check_csr(order: Order, csr_der: Bytes) -> Result<(), AcmeError> {
+    let csr = match x509_csr.parse(csr_der) {
+        Ok(c) => c
+        Err(_) => { return Err(AcmeError.InvalidInput("the CSR is not valid")) }
+    }
+    var want: List<String> = []
+    for id in order.identifiers {
+        if id.kind != "dns" {
+            return Err(AcmeError.InvalidInput("finalize supports dns identifiers only"))
+        }
+        want.push(id.value.to_lowercase())
+    }
+    let have = lowered(csr.dns_names())
+    var ok = csr.ip_addresses().len() == 0
+    for name in have {
+        if !has_name(want, name) {
+            ok = false
+        }
+    }
+    for name in want {
+        if !has_name(have, name) {
+            ok = false
+        }
+    }
+    let common = csr.common_name().to_lowercase()
+    if common != "" && !has_name(want, common) {
+        ok = false
+    }
+    if !ok {
+        return Err(AcmeError.InvalidInput("the CSR names differ from the order"))
+    }
+    Ok(())
+}
+
+// A certificate chain a CA issued, leaf first, parsed by `std.x509`, with
+// the PEM text it came in.
+pub struct CertChain {
+    pub certificates: List<x509.Certificate>,
+    pub pem: String,
+}
+
+// The chain in `response` (status 200, a PEM chain, RFC 8555 section
+// 7.4.2), parsed with `std.x509`: it must hold at least one certificate and
+// no other text, and the leaf must carry every one of `names` as a DNS
+// name (a wildcard as written), or it is `Malformed`.
+pub fn parse_certificate_chain(response: http.Response, names: List<String>) -> Result<CertChain, AcmeError> {
+    status_in(response, [200])?
+    if response.body.len() > MAX_RESPONSE {
+        return Err(AcmeError.TooLarge)
+    }
+    let text = match response.body.to_text() {
+        Some(t) => t
+        None => { return Err(AcmeError.Malformed("the certificate is not text")) }
+    }
+    let certificates = match x509.parse_pem(text) {
+        Ok(list) => list
+        Err(_) => { return Err(AcmeError.Malformed("the certificate chain is not valid PEM")) }
+    }
+    if certificates.len() == 0 {
+        return Err(AcmeError.Malformed("the certificate chain is empty"))
+    }
+    var have: List<String> = []
+    for name in certificates.at(0).dns_names() {
+        have.push(vouch(name).to_lowercase())
+    }
+    for name in names {
+        if !has_name(have, name.to_lowercase()) {
+            return Err(AcmeError.Malformed("the certificate does not carry every name of the order"))
+        }
+    }
+    Ok(CertChain(certificates: certificates, pem: vouch(text)))
+}
+
+// ---- Issuing ---------------------------------------------------------------------------
+
+// The caller's side of the challenges: it publishes a proof (serves the
+// HTTP-01 body, or sets the DNS-01 TXT record) and later takes it down.
+// `present` is called before the CA is told to check; `cleanup` after the
+// authorization is decided, whether it passed or not.
+pub trait Responder {
+    // Make `proof` visible, or say why not. The text is for the caller's
+    // own log: `issue` does not repeat it in an error.
+    fn present(self, proof: Proof) -> Result<(), String>
+
+    // Take `proof` down.
+    fn cleanup(self, proof: Proof) -> ()
+}
+
+// How the caller waits between polls (the library has no clock of its
+// own to sleep on).
+pub trait Waiter {
+    // Wait `seconds` (1 to 60).
+    fn wait(self, seconds: Int) -> ()
+}
+
+// An issued certificate: the chain and its private key, a `Secret`.
+pub struct Issued {
+    pub chain: CertChain,
+    pub key: Secret<Bytes>,
+}
+
+// A fresh P-256 private key from the secure random source.
+fn new_key(random: Random) -> Result<Secret<Bytes>, AcmeError> {
+    var tries = 0
+    while tries < 8 {
+        tries = tries + 1
+        let candidate = random.secure_bytes(32)
+        match jws.public_key(candidate) {
+            Ok(_) => { return Ok(candidate) }
+            Err(_) => {}
+        }
+    }
+    Err(AcmeError.Key)
+}
+
+fn is_valid(order: Order) -> Bool {
+    match order.status {
+        OrderStatus.Valid => true
+        _ => false
+    }
+}
+
+fn is_pending(authorization: Authorization) -> Bool {
+    match authorization.status {
+        AuthzStatus.Pending => true
+        _ => false
+    }
+}
+
+fn is_dns01(kind: ChallengeKind) -> Bool {
+    match kind {
+        ChallengeKind.Dns01 => true
+        _ => false
+    }
+}
+
+fn is_kind(challenge: Challenge, kind: ChallengeKind) -> Bool {
+    match kind {
+        ChallengeKind.Http01 => match challenge.kind {
+            ChallengeKind.Http01 => true
+            _ => false
+        }
+        ChallengeKind.Dns01 => match challenge.kind {
+            ChallengeKind.Dns01 => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+impl Client {
+    // Finalize `order` (it must be `ready`) with the CSR `csr_der`, which
+    // must name exactly the order's identifiers (`check_csr`; nothing is
+    // sent otherwise). The answer is the order, `processing` or `valid`
+    // (RFC 8555 section 7.4).
+    pub fn finalize<T: Transport>(var self, transport: T, order: Order, csr_der: Bytes) -> Result<Order, AcmeError> {
+        if !self.account.is_some() {
+            return Err(AcmeError.NoAccount)
+        }
+        check_csr(order, csr_der)?
+        let response = self.signed_post(transport, order.finalize, finalize_body(csr_der), [200], false)?
+        parse_order(response, Some(order.url), self.loopback)
+    }
+
+    // Download the certificate chain at `url` (POST-as-GET), checked by
+    // `parse_certificate_chain` against `names`.
+    pub fn download_certificate<T: Transport>(var self, transport: T, url: Url, names: List<String>) -> Result<CertChain, AcmeError> {
+        if !self.account.is_some() {
+            return Err(AcmeError.NoAccount)
+        }
+        let response = self.signed_post(transport, url, Bytes.new(), [200], false)?
+        parse_certificate_chain(response, names)
+    }
+
+    // Tell the CA to check the challenge, then wait for its authorization
+    // to be decided, at most `max_polls` polls.
+    fn prove<T: Transport, W: Waiter>(var self, transport: T, waiter: W, challenge: Challenge, authorization_url: Url, max_polls: Int) -> Result<(), AcmeError> {
+        self.respond_to_challenge(transport, challenge.url)?
+        var polls = 0
+        while true {
+            let got = self.fetch_authorization(transport, authorization_url)?
+            match poll_authorization(got.value, got.retry_after, polls, max_polls)? {
+                Poll.Done => { return Ok(()) }
+                Poll.Wait(seconds) => { waiter.wait(seconds) }
+            }
+            polls = polls + 1
+        }
+        Ok(())
+    }
+
+    // Wait for the order at `url` to be `ready`, or `valid` when
+    // `want_valid`, at most `max_polls` polls.
+    fn wait_order<T: Transport, W: Waiter>(var self, transport: T, waiter: W, url: Url, want_valid: Bool, max_polls: Int) -> Result<Order, AcmeError> {
+        var polls = 0
+        while true {
+            let got = self.fetch_order(transport, url)?
+            let order = got.value
+            match poll_order(order, got.retry_after, polls, max_polls)? {
+                Poll.Done => {
+                    if is_valid(order) || !want_valid {
+                        return Ok(order)
+                    }
+                    waiter.wait(wait_seconds(got.retry_after))
+                }
+                Poll.Wait(seconds) => { waiter.wait(seconds) }
+            }
+            polls = polls + 1
+        }
+        Err(AcmeError.PollLimit)
+    }
+
+    // Get a certificate for `names` (DNS names; a wildcard needs
+    // `ChallengeKind.Dns01`) and return it with its new private key. The
+    // account must exist (`new_account` or `with_account`). Steps: order,
+    // a key and CSR, for each authorization `responder.present` of the
+    // proof of `kind`, tell the CA, poll, `responder.cleanup`; then wait
+    // for `ready`, finalize, wait for `valid`, download, and parse the
+    // chain with `std.x509`. Each wait is at most `max_polls` polls, with
+    // `waiter.wait` between them.
+    pub fn issue<T: Transport, R: Responder, W: Waiter>(var self, transport: T, responder: R, waiter: W, random: Random, names: List<String>, kind: ChallengeKind, max_polls: Int) -> Result<Issued, AcmeError> {
+        self.issue_replacing(transport, responder, waiter, random, names, kind, max_polls, None)
+    }
+
+    // `issue`, with `replaces` (RFC 9773) on the new order when there is a
+    // certificate to name. `renew` is the public way in.
+    fn issue_replacing<T: Transport, R: Responder, W: Waiter>(var self, transport: T, responder: R, waiter: W, random: Random, names: List<String>, kind: ChallengeKind, max_polls: Int, replaced: Option<x509.Certificate>) -> Result<Issued, AcmeError> {
+        if !self.account.is_some() {
+            return Err(AcmeError.NoAccount)
+        }
+        var identifiers: List<Identifier> = []
+        for name in names {
+            if name.starts_with("*.") && !is_dns01(kind) {
+                return Err(AcmeError.InvalidInput("a wildcard name needs dns-01"))
+            }
+            identifiers.push(Identifier.dns(name))
+        }
+        let order = match replaced {
+            Some(old) => self.new_order_replacing(transport, identifiers, old)?
+            None => self.new_order(transport, identifiers)?
+        }
+        let key = new_key(random)?
+        let csr = match x509_csr.create(key, names) {
+            Ok(der) => der
+            Err(_) => { return Err(AcmeError.InvalidInput("a name cannot go in a certificate request")) }
+        }
+        let thumbprint = self.thumbprint()?
+        for url in order.authorizations {
+            let authorization = self.fetch_authorization(transport, url)?.value
+            if !is_pending(authorization) {
+                match poll_authorization(authorization, None, 0, 1)? {
+                    Poll.Done => { continue }
+                    Poll.Wait(_) => {}
+                }
+            }
+            var chosen: Option<Challenge> = None
+            for challenge in authorization.challenges {
+                if is_kind(challenge, kind) {
+                    chosen = Some(challenge)
+                }
+            }
+            let challenge = match chosen {
+                Some(c) => c
+                None => { return Err(AcmeError.InvalidInput("the CA offers no challenge of that kind")) }
+            }
+            let proof = proof_for(authorization, challenge, thumbprint)?
+            match responder.present(proof) {
+                Ok(_) => {}
+                Err(_) => { return Err(AcmeError.InvalidInput("the responder could not publish the proof")) }
+            }
+            let outcome = self.prove(transport, waiter, challenge, url, max_polls)
+            responder.cleanup(proof)
+            outcome?
+        }
+        let ready = self.wait_order(transport, waiter, order.url, false, max_polls)?
+        let finalized = self.finalize(transport, ready, csr)?
+        let done = if is_valid(finalized) { finalized } else { self.wait_order(transport, waiter, order.url, true, max_polls)? }
+        let location = match done.certificate {
+            Some(u) => u
+            None => { return Err(AcmeError.Malformed("a valid order with no certificate URL")) }
+        }
+        let chain = self.download_certificate(transport, location, names)?
+        Ok(Issued(chain: chain, key: key))
+    }
+}
+
+// ---- Renewal (RFC 9773, ARI) -------------------------------------------------------------
+//
+// ACME Renewal Information. A CA with a `renewalInfo` URL in its directory
+// answers, for a certificate it issued, a suggested window in which to
+// renew it. `ari_url` makes the URL, `parse_renewal_info` reads the answer,
+// `choose_renewal_time` picks a random instant inside the window (so
+// clients do not all come at once), and `renew` orders the new
+// certificate with `replaces` naming the old one. A CA with no renewal
+// information gets the backstop of `backstop_time`: renew when one third
+// of the lifetime is left, or one half for a certificate valid under ten
+// days. A failed renewal is tried at most once a day (`may_attempt`), and a
+// CA's `Retry-After` is honoured (`next_check`, `failure_wait`). Every time
+// here is in seconds since 1970; the functions take the time and the random
+// number as arguments, so a test needs no clock and no entropy.
+
+// A day, in seconds.
+pub const DAY: Int = 86400
+
+// A certificate valid for less than this (ten days) is renewed with half
+// its lifetime left, not a third.
+pub const SHORT_LIFETIME: Int = 864000
+
+// How long to wait before asking again when the CA sent no `Retry-After`
+// (six hours, as RFC 9773 section 4.3.3 suggests).
+pub const DEFAULT_CHECK: Int = 21600
+
+// The least wait the library honours from a `Retry-After`, so a CA that
+// says 0 does not make a loop.
+pub const MIN_CHECK: Int = 60
+
+// The renewal window the CA suggests, both ends inclusive.
+pub struct RenewalWindow {
+    pub start: Int,
+    pub end: Int,
+}
+
+// What the CA answered about a certificate.
+pub struct RenewalInfo {
+    pub window: RenewalWindow,
+    // The page that says why the window is what it is. Untrusted text is
+    // kept only as a checked URL.
+    pub explanation_url: Option<Url>,
+    // The `Retry-After` of the response in seconds, when it is a number.
+    pub retry_after: Option<Int>,
+}
+
+// Where a renewal time came from.
+pub enum PlanSource {
+    // A window the CA suggested.
+    Window,
+    // The one-third (or one-half) backstop: the CA offered nothing usable.
+    Backstop,
+}
+
+// When to renew, and why that time.
+pub struct RenewalPlan {
+    pub renew_at: Int,
+    pub source: PlanSource,
+}
+
+// `count` decimal digits of `bytes` from `at`, or None.
+fn digits_at(bytes: Bytes, at: Int, count: Int) -> Option<Int> {
+    if at + count > bytes.len() {
+        return None
+    }
+    var value = 0
+    for i in 0..count {
+        let b = bytes.at(at + i).to_int()
+        if b < 48 || b > 57 {
+            return None
+        }
+        value = value * 10 + (b - 48)
+    }
+    Some(value)
+}
+
+// Days from 1970-01-01 to the civil date (proleptic Gregorian).
+fn civil_days(year: Int, month: Int, day: Int) -> Int {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = (month + 9) % 12
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn days_in_month(year: Int, month: Int) -> Int {
+    if month == 2 {
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+        if leap { 29 } else { 28 }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+// An RFC 3339 timestamp, `YYYY-MM-DDTHH:MM:SS`, an optional fraction of a
+// second (dropped), and `Z` or an offset `+HH:MM` or `-HH:MM`, in seconds
+// since 1970. The `T` and `Z` may be lower case. Anything else, or a date
+// or time that does not exist, is None. A leap second (`:60`) is refused.
+pub fn parse_rfc3339(text: String) -> Option<Int> {
+    let b = text.to_bytes()
+    let n = b.len()
+    if n < 20 || n > 40 {
+        return None
+    }
+    let year = digits_at(b, 0, 4)?
+    let month = digits_at(b, 5, 2)?
+    let day = digits_at(b, 8, 2)?
+    let hour = digits_at(b, 11, 2)?
+    let minute = digits_at(b, 14, 2)?
+    let second = digits_at(b, 17, 2)?
+    let dash1 = b.at(4).to_int()
+    let dash2 = b.at(7).to_int()
+    let t = b.at(10).to_int()
+    let colon1 = b.at(13).to_int()
+    let colon2 = b.at(16).to_int()
+    if dash1 != 45 || dash2 != 45 || (t != 84 && t != 116) || colon1 != 58 || colon2 != 58 {
+        return None
+    }
+    if year < 1970 || month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
+        return None
+    }
+    if hour > 23 || minute > 59 || second > 59 {
+        return None
+    }
+    var at = 19
+    if b.at(at).to_int() == 46 {
+        at = at + 1
+        let start = at
+        while at < n && b.at(at).to_int() >= 48 && b.at(at).to_int() <= 57 {
+            at = at + 1
+        }
+        if at == start {
+            return None
+        }
+    }
+    if at >= n {
+        return None
+    }
+    var offset = 0
+    let zone = b.at(at).to_int()
+    if zone == 90 || zone == 122 {
+        if at + 1 != n {
+            return None
+        }
+    } else if zone == 43 || zone == 45 {
+        if at + 6 != n || b.at(at + 3).to_int() != 58 {
+            return None
+        }
+        let oh = digits_at(b, at + 1, 2)?
+        let om = digits_at(b, at + 4, 2)?
+        if oh > 23 || om > 59 {
+            return None
+        }
+        offset = oh * 3600 + om * 60
+        if zone == 45 {
+            offset = 0 - offset
+        }
+    } else {
+        return None
+    }
+    Some(civil_days(year, month, day) * DAY + hour * 3600 + minute * 60 + second - offset)
+}
+
+// The time member `name` of `object`, checked and parsed.
+fn window_time(object: json.Value, name: String) -> Result<Int, AcmeError> {
+    let text = required_text(object, name)?
+    if !printable(text, 40) {
+        return Err(AcmeError.Malformed("a renewal time is not a timestamp"))
+    }
+    match parse_rfc3339(vouch(text)) {
+        Some(t) => Ok(t)
+        None => Err(AcmeError.Malformed("a renewal time is not an RFC 3339 timestamp"))
+    }
+}
+
+// The renewal information in `response` (status 200, RFC 9773 section
+// 4.2): `suggestedWindow.start` and `.end` are required, and the end must
+// not be before the start. `explanationURL` is kept when it passes
+// `parse_url` and dropped when it does not, since it is only a hint for a
+// person. `Retry-After` of the response comes along.
+pub fn parse_renewal_info(response: http.Response, allow_loopback: Bool) -> Result<RenewalInfo, AcmeError> {
+    status_in(response, [200])?
+    let object = body_object(response)?
+    let window = match object.object("suggestedWindow") {
+        Some(w) => w
+        None => { return Err(AcmeError.Malformed("no suggested renewal window")) }
+    }
+    let start = window_time(window, "start")?
+    let end = window_time(window, "end")?
+    if end < start {
+        return Err(AcmeError.Malformed("the renewal window ends before it starts"))
+    }
+    var explanation: Option<Url> = None
+    match object.text("explanationURL") {
+        Some(t) => {
+            match parse_url(t, allow_loopback) {
+                Ok(u) => { explanation = Some(u) }
+                Err(_) => {}
+            }
+        }
+        None => {}
+    }
+    Ok(RenewalInfo(window: RenewalWindow(start: start, end: end), explanation_url: explanation, retry_after: retry_after_of(response)))
+}
+
+// The URL to ask for the renewal information of a certificate: the
+// directory's `renewalInfo` URL, a slash (unless it ends with one) and the
+// certificate's id (RFC 9773 section 4.1, `x509.Certificate.ari_id`). None
+// when the directory has no `renewalInfo`. A certificate with no Authority
+// Key Identifier has no id: `InvalidInput`.
+pub fn ari_url(directory: Directory, certificate: x509.Certificate, allow_loopback: Bool) -> Result<Option<Url>, AcmeError> {
+    match directory.renewal_info {
+        Some(base) => {
+            let id = match certificate.ari_id() {
+                Ok(i) => i
+                Err(_) => { return Err(AcmeError.InvalidInput("the certificate has no authority key identifier")) }
+            }
+            let joined = if base.text.ends_with("/") { "{base.text}{id}" } else { "{base.text}/{id}" }
+            let url = parse_url(joined, allow_loopback)?
+            Ok(Some(url))
+        }
+        None => Ok(None)
+    }
+}
+
+// A renewal plan with the `Retry-After` of the CA's answer (None when it
+// sent none or was not asked).
+pub struct Planned {
+    pub plan: RenewalPlan,
+    pub retry_after: Option<Int>,
+}
+
+// An instant inside `window`, chosen by `random`, a number from 0 up (a
+// `Random.next_int`): `start` plus the remainder of `random` by the window
+// length plus one second, so both ends can be chosen. A negative `random`
+// counts as 0.
+pub fn choose_renewal_time(window: RenewalWindow, random: Int) -> Int {
+    let span = window.end - window.start + 1
+    let r = if random < 0 { 0 } else { random }
+    window.start + r % span
+}
+
+// The renewal time when the CA gave no window: one third of the lifetime
+// before `not_after`, or one half when the lifetime is under ten days.
+// A 90-day certificate is renewed with 30 days left, a 45-day one with 15,
+// a 6-day one with 3.
+pub fn backstop_time(not_before: Int, not_after: Int) -> Int {
+    let lifetime = not_after - not_before
+    if lifetime < SHORT_LIFETIME {
+        not_after - lifetime / 2
+    } else {
+        not_after - lifetime / 3
+    }
+}
+
+// When to renew `certificate`: a time in the CA's window when there is one
+// (`info`), else the backstop. `random` is a `Random.next_int`.
+pub fn plan_renewal(certificate: x509.Certificate, info: Option<RenewalInfo>, random: Int) -> RenewalPlan {
+    match info {
+        Some(i) => RenewalPlan(renew_at: choose_renewal_time(i.window, random), source: PlanSource.Window)
+        None => RenewalPlan(renew_at: backstop_time(certificate.not_before(), certificate.not_after()), source: PlanSource.Backstop)
+    }
+}
+
+// When to ask the CA for the window again: `now` plus the CA's
+// `Retry-After` (at least `MIN_CHECK`, at most a day), or `DEFAULT_CHECK`
+// when it sent none.
+pub fn next_check(retry_after: Option<Int>, now: Int) -> Int {
+    match retry_after {
+        Some(n) => {
+            let wait = if n < MIN_CHECK { MIN_CHECK } else if n > DAY { DAY } else { n }
+            now + wait
+        }
+        None => now + DEFAULT_CHECK
+    }
+}
+
+// How long to wait after a failed renewal: a day, or longer when the CA
+// said `Retry-After` (a rate limit) with more than a day, but never more
+// than a week.
+pub fn failure_wait(error: AcmeError) -> Int {
+    let said = match error {
+        AcmeError.RateLimited(p) => p.retry_after
+        AcmeError.Problem(p) => p.retry_after
+        AcmeError.Unauthorized(p) => p.retry_after
+        AcmeError.BadNonce(p) => p.retry_after
+        _ => None
+    }
+    match said {
+        Some(n) => if n > DAY { if n > 7 * DAY { 7 * DAY } else { n } } else { DAY }
+        None => DAY
+    }
+}
+
+// Whether a renewal may be tried at `now`: the plan's time has come, and
+// the last failure (None when there was none) was `wait` or more seconds
+// ago, with `wait` from `failure_wait`. So a failed renewal is tried at
+// most once a day.
+pub fn may_attempt(plan: RenewalPlan, last_failure: Option<Int>, wait: Int, now: Int) -> Bool {
+    if now < plan.renew_at {
+        return false
+    }
+    match last_failure {
+        Some(at) => now >= at + wait
+        None => true
+    }
+}
+
+// The JSON body of a `newOrder` request for `identifiers` that replaces
+// the certificate with id `replaces` (RFC 9773 section 5, the `replaces`
+// member). The id is checked to be two base64url parts joined by a dot.
+pub fn new_order_body_replacing(identifiers: List<Identifier>, replaces: String) -> Result<Bytes, AcmeError> {
+    let plain = new_order_body(identifiers)?
+    let parts = replaces.split(".")
+    if parts.len() != 2 || !is_token(parts.at(0)) || !is_token(parts.at(1)) {
+        return Err(AcmeError.InvalidInput("a certificate id is not two base64url parts"))
+    }
+    let parsed = match json.parse(plain.to_text().unwrap_or("")) {
+        Ok(v) => v
+        Err(_) => { return Err(AcmeError.Malformed("unreachable")) }
+    }
+    var members: List<json.Member> = []
+    for m in parsed.as_members().unwrap_or([]) {
+        members.push(m)
+    }
+    members.push(json.Member(key: "replaces", value: json.Value.Text(replaces)))
+    Ok(vouch_bytes(json.encode(json.Value.Object(members)).to_bytes()))
+}
+
+impl Client {
+    // The renewal information of `certificate`, asked of the CA's
+    // `renewalInfo` URL by an unauthenticated GET (RFC 9773 section 4.2).
+    // None when the directory has no such URL. A CA error is its typed
+    // error (a 404 is a `Problem`): the caller falls back to the backstop.
+    pub fn renewal_info<T: Transport>(self, transport: T, certificate: x509.Certificate) -> Result<Option<RenewalInfo>, AcmeError> {
+        match ari_url(self.directory, certificate, self.loopback)? {
+            Some(url) => {
+                let response = match transport.get(url) {
+                    Ok(r) => r
+                    Err(error) => { return Err(from_http(error)) }
+                }
+                let info = parse_renewal_info(response, self.loopback)?
+                Ok(Some(info))
+            }
+            None => Ok(None)
+        }
+    }
+
+    // When to renew `certificate`: the CA's window when it has renewal
+    // information and answers, else the backstop. An answer the CA gave
+    // wrongly, or an error, is not a reason to miss the renewal, so any
+    // failure of the ask is the backstop. `Planned.retry_after` is the
+    // `Retry-After` of the CA's answer, for `next_check`.
+    pub fn plan<T: Transport>(self, transport: T, certificate: x509.Certificate, random: Random) -> Planned {
+        match self.renewal_info(transport, certificate) {
+            Ok(Some(info)) => Planned(plan: plan_renewal(certificate, Some(info), random.next_int()), retry_after: info.retry_after)
+            _ => Planned(plan: plan_renewal(certificate, None, 0), retry_after: None)
+        }
+    }
+
+    // Place an order for `identifiers` that replaces `certificate`
+    // (RFC 9773 section 5).
+    pub fn new_order_replacing<T: Transport>(var self, transport: T, identifiers: List<Identifier>, certificate: x509.Certificate) -> Result<Order, AcmeError> {
+        if !self.account.is_some() {
+            return Err(AcmeError.NoAccount)
+        }
+        let id = match certificate.ari_id() {
+            Ok(i) => i
+            Err(_) => { return Err(AcmeError.InvalidInput("the certificate has no authority key identifier")) }
+        }
+        let body = new_order_body_replacing(identifiers, id)?
+        let response = self.signed_post(transport, self.directory.new_order, body, [201], false)?
+        parse_order(response, None, self.loopback)
+    }
+}
+
+impl Client {
+    // Get a new certificate for `names` that replaces `certificate`: the
+    // steps of `issue`, with the old certificate's id in `replaces` on the
+    // new order (RFC 9773 section 5). The caller decides when, with
+    // `plan`, `may_attempt` and the clock.
+    pub fn renew<T: Transport, R: Responder, W: Waiter>(var self, transport: T, responder: R, waiter: W, random: Random, certificate: x509.Certificate, names: List<String>, kind: ChallengeKind, max_polls: Int) -> Result<Issued, AcmeError> {
+        self.issue_replacing(transport, responder, waiter, random, names, kind, max_polls, Some(certificate))
+    }
+}
+
+// ---- Storage (#838) --------------------------------------------------------------------
+
+// Why a `Store` step failed.
+pub enum StoreError {
+    // The file system said no. The text is the `IoError`'s own, so it is
+    // untrusted; it names a path inside the store's directory and never a
+    // key.
+    Io(Untrusted<String>),
+    // A stored file is not what this module wrote: the file's name, and
+    // what is wrong (a fixed text).
+    Corrupt(String),
+    // A certificate label is not 1 to 64 letters, digits, `_` or `-`.
+    InvalidLabel,
+    // An ACME step failed while the store made an account.
+    Acme(AcmeError),
+}
+
+impl Display for StoreError {
+    // Fixed text only: no key, no text from the file system or the CA.
+    fn to_string(self) -> String {
+        match self {
+            StoreError.Io(_) => "storage failed"
+            StoreError.Corrupt(why) => "stored state is not valid: {why}"
+            StoreError.InvalidLabel => "a certificate label is 1 to 64 letters, digits, _ or -"
+            StoreError.Acme(_) => "an ACME step failed"
+        }
+    }
+}
+
+const ACCOUNT_KEY: String = "account.key"
+const ACCOUNT_URL: String = "account.url"
+
+// Where an ACME client keeps what must survive a restart, in one directory,
+// so that a restarted program reuses its account and its certificate and
+// asks the CA for neither again. It holds two capabilities for that one
+// directory, a `DirRead` and a `DirWrite`, so it reads and writes nothing
+// outside it: a name is a fixed file name or a validated label, and the
+// capability refuses a symlink, `..` and an absolute path besides.
+//
+// Files (flat, in the directory): `account.key` (the 32 bytes of the
+// account's P-256 private key), `account.url` (the account URL),
+// `cert-<label>.key` (the certificate's private key, 32 bytes) and
+// `cert-<label>.pem` (its chain, as the CA sent it). Both key files are
+// written through `FileWrite.write_private_bytes`: mode 0o600 on Linux and
+// macOS, and a key file that already exists with any permission for its
+// group or for others is refused with nothing written. On Windows there is
+// no mode: a file keeps the access control list it inherits from the
+// directory, so give the store a directory only its user (and
+// administrators) can read, such as one under the user's profile. A write
+// replaces a file in place; a crash in the middle leaves a file that
+// `load_*` refuses as `Corrupt` rather than a wrong key.
+//
+// The keys are `Secret` values. The one `expose` call of this module is
+// in `write_key`, which is the only place a key becomes bytes.
+pub cap struct Store {
+    read: DirRead,
+    write: DirWrite,
+}
+
+// Whether `label` is 1 to 64 bytes of letters, digits, `_` and `-`.
+fn valid_label(label: String) -> Bool {
+    let bytes = label.to_bytes()
+    if bytes.len() < 1 || bytes.len() > 64 {
+        return false
+    }
+    for i in 0..bytes.len() {
+        let b = bytes.at(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+// Whether `name` is one of the entries of the store's directory.
+fn has_entry(read: DirRead, name: String) -> Result<Bool, StoreError> {
+    match read.list_dir(Path.new(".")) {
+        Ok(entries) => {
+            for entry in entries {
+                if same(entry, name) {
+                    return Ok(true)
+                }
+            }
+            Ok(false)
+        }
+        Err(error) => Err(StoreError.Io(error.message))
+    }
+}
+
+// The bytes of the 32-byte private key in the file `name`, as a `Secret`,
+// when it is a valid P-256 key.
+fn read_key(read: DirRead, name: String) -> Result<Secret<Bytes>, StoreError> {
+    let raw = match read.read_bytes(Path.new(name)) {
+        Ok(bytes) => bytes
+        Err(error) => { return Err(StoreError.Io(error.message)) }
+    }
+    if raw.len() != 32 {
+        return Err(StoreError.Corrupt("{name} is not a 32-byte key"))
+    }
+    let key = Secret.new(vouch_bytes(raw))
+    match jws.public_key(key) {
+        Ok(_) => Ok(key)
+        Err(_) => Err(StoreError.Corrupt("{name} is not a valid P-256 key"))
+    }
+}
+
+// Write `key` to the file `name` through a file capability that is
+// private. The one place a key is exposed, to hand it to the runtime.
+fn write_key(write: DirWrite, name: String, key: Secret<Bytes>) -> Result<(), StoreError> {
+    let file = write.restrict_to_file(Path.new(name))
+    match file.write_private_bytes(key.expose()) {
+        Ok(_) => Ok(())
+        Err(error) => Err(StoreError.Io(error.message))
+    }
+}
+
+// Write `text` to the file `name` through a file capability.
+fn write_text(write: DirWrite, name: String, text: String) -> Result<(), StoreError> {
+    let file = write.restrict_to_file(Path.new(name))
+    match file.write(text) {
+        Ok(_) => Ok(())
+        Err(error) => Err(StoreError.Io(error.message))
+    }
+}
+
+impl Store {
+    // A store in the directory that `read` and `write` reach. Make both from
+    // one `Dir` (`dir.read_only()` and `dir.write_only()`), so they name one
+    // directory; the directory must exist.
+    pub fn new(read: DirRead, write: DirWrite) -> Store {
+        Store(read: read, write: write)
+    }
+
+    // The stored account key, or `None` when there is none.
+    pub fn load_account_key(self) -> Result<Option<Secret<Bytes>>, StoreError> {
+        if !has_entry(self.read, ACCOUNT_KEY)? {
+            return Ok(None)
+        }
+        Ok(Some(read_key(self.read, ACCOUNT_KEY)?))
+    }
+
+    // Keep the account key, private (see `Store`).
+    pub fn save_account_key(self, key: Secret<Bytes>) -> Result<(), StoreError> {
+        write_key(self.write, ACCOUNT_KEY, key)
+    }
+
+    // The stored account URL, checked as every URL is (`allow_loopback`
+    // for a test CA), or `None` when there is none.
+    pub fn load_account_url(self, allow_loopback: Bool) -> Result<Option<Url>, StoreError> {
+        if !has_entry(self.read, ACCOUNT_URL)? {
+            return Ok(None)
+        }
+        let text = match self.read.read_to_string(Path.new(ACCOUNT_URL)) {
+            Ok(t) => t
+            Err(error) => { return Err(StoreError.Io(error.message)) }
+        }
+        match parse_url(text.trim(), allow_loopback) {
+            Ok(url) => Ok(Some(url))
+            Err(_) => Err(StoreError.Corrupt("{ACCOUNT_URL} is not a valid URL"))
+        }
+    }
+
+    // Keep the account URL.
+    pub fn save_account_url(self, url: Url) -> Result<(), StoreError> {
+        write_text(self.write, ACCOUNT_URL, url.text)
+    }
+
+    // The client for the account this directory holds, making what is
+    // missing. With no stored key, a new one is made from `random` and kept
+    // before anything is sent. With a stored account URL the client has
+    // that account and no request is made: a restarted program reuses its
+    // account. Otherwise the CA is asked for the account of the key
+    // (`new_account`: it makes one, or finds the existing one when
+    // `terms_agreed` is not needed), and the URL it gives is kept.
+    pub fn open_client<T: Transport>(self, transport: T, directory: Directory, random: Random, contact: List<String>, terms_agreed: Bool, allow_loopback: Bool) -> Result<Client, StoreError> {
+        let key = match self.load_account_key()? {
+            Some(k) => k
+            None => {
+                let fresh = match new_key(random) {
+                    Ok(k) => k
+                    Err(error) => { return Err(StoreError.Acme(error)) }
+                }
+                self.save_account_key(fresh)?
+                fresh
+            }
+        }
+        var client = match Client.new(directory, key, allow_loopback) {
+            Ok(c) => c
+            Err(error) => { return Err(StoreError.Acme(error)) }
+        }
+        match self.load_account_url(allow_loopback)? {
+            Some(url) => { return Ok(client.with_account(url)) }
+            None => {}
+        }
+        let account = match client.new_account(transport, contact, terms_agreed, false) {
+            Ok(a) => a
+            Err(error) => { return Err(StoreError.Acme(error)) }
+        }
+        self.save_account_url(account.url)?
+        Ok(client)
+    }
+
+    // Keep `issued` under `label`: its private key (private, see `Store`)
+    // and its chain. The key is written first, so a chain is never stored
+    // without its key.
+    pub fn save_certificate(self, label: String, issued: Issued) -> Result<(), StoreError> {
+        if !valid_label(label) {
+            return Err(StoreError.InvalidLabel)
+        }
+        write_key(self.write, "cert-{label}.key", issued.key)?
+        write_text(self.write, "cert-{label}.pem", issued.chain.pem)
+    }
+
+    // The certificate kept under `label`, when there is one that names
+    // every one of `names` (a wildcard as written) and does not expire
+    // within `renew_before` seconds of `now` (seconds since 1970); `None`
+    // when there is none, or it is due for renewal, so the caller issues a
+    // new one. A chain or key that is there but not valid is `Corrupt`.
+    pub fn load_certificate(self, label: String, names: List<String>, now: Int, renew_before: Int) -> Result<Option<Issued>, StoreError> {
+        if !valid_label(label) {
+            return Err(StoreError.InvalidLabel)
+        }
+        let key_name = "cert-{label}.key"
+        let pem_name = "cert-{label}.pem"
+        if !has_entry(self.read, key_name)? || !has_entry(self.read, pem_name)? {
+            return Ok(None)
+        }
+        let key = read_key(self.read, key_name)?
+        let pem = match self.read.read_bytes(Path.new(pem_name)) {
+            Ok(bytes) => bytes
+            Err(error) => { return Err(StoreError.Io(error.message)) }
+        }
+        let response = http.Response(status: 200, headers: [], body: vouch_bytes(pem))
+        let chain = match parse_certificate_chain(response, names) {
+            Ok(c) => c
+            Err(_) => { return Err(StoreError.Corrupt("{pem_name} is not a chain for these names")) }
+        }
+        if chain.certificates.at(0).not_after() - renew_before <= now {
+            return Ok(None)
+        }
+        Ok(Some(Issued(chain: chain, key: key)))
+    }
+}

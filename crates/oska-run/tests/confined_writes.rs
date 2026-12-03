@@ -12,6 +12,10 @@
 //!   which refuses it either way, so the race is tested without timing.
 //! - on [`FakeHost`], on every OS: the same refusals, so API tests that
 //!   use the fake host behave as the real one does.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

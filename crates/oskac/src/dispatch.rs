@@ -6,7 +6,7 @@ use crate::cli::{CommandLine, USAGE};
 use crate::run::RunOptions;
 use crate::target::{on_target, Command};
 use crate::{
-    build, cache, doc, explain, fix, hook, lex, new, parse, release, self_check, self_cmd,
+    build, cache, doc, explain, fix, fmt, hook, lex, new, parse, release, self_check, self_cmd,
     self_update, stdin,
 };
 use std::process::ExitCode;
@@ -163,12 +163,20 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         return ExitCode::from(2);
     }
     // Only `test` and `profile` take a filter, and only `test` writes
-    // snapshots.
+    // snapshots or takes a seed.
     if (line.filter.is_some() && !matches!(positional.first(), Some(&("test" | "profile"))))
-        || (flags.update && positional.first() != Some(&"test"))
+        || ((flags.update || flags.seed.is_some()) && positional.first() != Some(&"test"))
     {
         eprint!("{USAGE}");
         return ExitCode::from(2);
+    }
+    // Only `run` and `test` run tasks.
+    if let Some(count) = flags.workers {
+        if !matches!(positional.first(), Some(&"run" | &"test")) {
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+        oska_run::set_workers(count);
     }
     let filter = line.filter.as_deref();
     match positional.as_slice() {
@@ -227,6 +235,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         // Only `check` and `run` read a module from standard input.
         ["lex" | "parse" | "test" | "profile" | "build" | "fix", stdin::DASH] => {
+            eprint!("{USAGE}");
+            ExitCode::from(2)
+        }
+        ["fmt", stdin::DASH] if !flags.json => fmt::stdin(flags),
+        ["fmt", stdin::DASH] => {
             eprint!("{USAGE}");
             ExitCode::from(2)
         }
@@ -300,6 +313,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         ["fix", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             fix::command(rest.first().copied(), flags)
+        }
+        ["fmt", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            fmt::command(rest.first().copied(), flags)
         }
         ["explain", code] => explain::command(code, flags),
         ["doc", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {

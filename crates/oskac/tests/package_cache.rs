@@ -3,6 +3,10 @@
 //! reads as, and what is refused. The attack tests build a
 //! cache that tries to leave the package, and the reader must refuse it.
 //! Fixtures are built with `common::fixture_cache`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

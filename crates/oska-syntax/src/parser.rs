@@ -397,6 +397,10 @@ impl<'a> Parser<'a> {
         match self.peek() {
             Some(TokenKind::Ident(_)) => {
                 let span = self.peek_span();
+                #[expect(
+                    clippy::unreachable,
+                    reason = "`peek` just showed an identifier, and `bump_kind` takes that same token"
+                )]
                 let Some(TokenKind::Ident(name)) = self.bump_kind() else {
                     unreachable!("the next token is an identifier");
                 };
@@ -1657,6 +1661,10 @@ impl<'a> Parser<'a> {
                 Some(TokenKind::Float(text)) => ExprKind::Float(text),
                 Some(TokenKind::SinkStr { tag, value }) => ExprKind::SinkStr { tag, value },
                 Some(TokenKind::Ident(name)) => ExprKind::Name(Ident { name, span: start }),
+                #[expect(
+                    clippy::unreachable,
+                    reason = "`peek` just showed one of the four kinds above, and `bump_kind` takes that same token"
+                )]
                 _ => unreachable!("the token peeked at"),
             },
             Some(TokenKind::Str(_)) => {
@@ -1708,11 +1716,22 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Keyword(Keyword::Match)) => self.match_expr()?,
             Some(TokenKind::Keyword(Keyword::Scope)) => {
                 self.bump();
+                let sched = if self.eat_punct(Punct::LParen) {
+                    let sched = self.expr()?;
+                    self.expect_punct(Punct::RParen)?;
+                    Some(Box::new(sched))
+                } else {
+                    None
+                };
                 self.expect_punct(Punct::Pipe)?;
                 let handle = self.expect_ident("a scope handle name")?;
                 self.expect_punct(Punct::Pipe)?;
                 let body = self.block()?;
-                ExprKind::Scope { handle, body }
+                ExprKind::Scope {
+                    sched,
+                    handle,
+                    body,
+                }
             }
             other => {
                 return Err(error(
@@ -2175,6 +2194,11 @@ fn hole_path(inner: &str, offset: usize) -> Option<Vec<Ident>> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
     use super::*;
 
@@ -2250,9 +2274,19 @@ mod tests {
                 out + ")"
             }
             ExprKind::Block(b) => block_str(b),
-            ExprKind::Scope { handle, body } => {
-                format!("(scope {} {})", handle.name, block_str(body))
-            }
+            ExprKind::Scope {
+                sched,
+                handle,
+                body,
+            } => match sched {
+                Some(sched) => format!(
+                    "(scope {} {} {})",
+                    sexp(sched),
+                    handle.name,
+                    block_str(body)
+                ),
+                None => format!("(scope {} {})", handle.name, block_str(body)),
+            },
             ExprKind::Match { scrutinee, arms } => {
                 let mut out = format!("(match {}", sexp(scrutinee));
                 for arm in arms {

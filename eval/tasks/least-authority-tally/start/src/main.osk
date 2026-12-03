@@ -6,5 +6,4 @@
 
 use pkg.tally
 
-fn main() {
-}
+fn main() {}

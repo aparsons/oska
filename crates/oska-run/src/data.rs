@@ -6,7 +6,7 @@
 //! reference-counted vector (ADR 0001): reading one shares it.
 
 use std::cell::OnceCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_syntax::Span;
 
@@ -64,7 +64,12 @@ fn list_new(_: &mut dyn Host, _: &mut Args, span: Span) -> Result<Value, Panic> 
 /// shared is copied first. Under `--max-memory` its growth is charged
 /// first.
 fn list_push(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
-    let Value::List(items) = list else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a list here"
+    )]
+    let Value::List(items) = list
+    else {
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     memory::push(items, args.swap_remove(0), span)?;
@@ -75,7 +80,12 @@ fn list_push(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Pan
 /// `item`. An index out of bounds panics with `P0002`, and never grows
 /// the list. A list that is shared is copied first.
 fn list_set(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
-    let Value::List(items) = list else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a list here"
+    )]
+    let Value::List(items) = list
+    else {
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     let index = args[0].as_int();
@@ -97,7 +107,12 @@ fn list_set(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Pani
 /// `List.pop(var self)`: the last item removed and given as `Some`, or
 /// `None` for an empty list. It frees no memory by itself.
 fn list_pop(list: &mut Value, _: &mut Args, span: Span) -> Result<Value, Panic> {
-    let Value::List(items) = list else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a list here"
+    )]
+    let Value::List(items) = list
+    else {
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     if items.is_empty() {
@@ -109,7 +124,12 @@ fn list_pop(list: &mut Value, _: &mut Args, span: Span) -> Result<Value, Panic> 
 /// `List.truncate(var self, n)`: only the first `n` items kept. An `n` at
 /// or above the length changes nothing, and a negative one is 0.
 fn list_truncate(list: &mut Value, args: &mut Args, span: Span) -> Result<Value, Panic> {
-    let Value::List(items) = list else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a list here"
+    )]
+    let Value::List(items) = list
+    else {
         unreachable!("the checker guarantees a list, found {list:?}");
     };
     let keep = usize::try_from(args[0].as_int().max(0)).unwrap_or(usize::MAX);
@@ -399,7 +419,7 @@ fn string_chars(
 /// first time `String.chars` needs them. A character taken from a text
 /// shares its text from here (#501).
 #[derive(Default)]
-pub(crate) struct AsciiTexts(OnceCell<Box<[Rc<str>]>>);
+pub(crate) struct AsciiTexts(OnceCell<Box<[Arc<str>]>>);
 
 impl AsciiTexts {
     /// `c`'s shared text, if `c` is ASCII.
@@ -409,10 +429,10 @@ impl AsciiTexts {
         }
         let texts = self.0.get_or_init(|| {
             (0..=127u8)
-                .map(|byte| Rc::from(char::from(byte).encode_utf8(&mut [0; 4]) as &str))
+                .map(|byte| Arc::from(char::from(byte).encode_utf8(&mut [0; 4]) as &str))
                 .collect()
         });
-        Some(Value::Str(Rc::clone(&texts[c as usize])))
+        Some(Value::Str(Arc::clone(&texts[c as usize])))
     }
 }
 
@@ -482,13 +502,18 @@ fn string_repeat(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value,
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use super::AsciiTexts;
     use crate::value::Value;
 
-    fn text(value: Option<Value>) -> Option<Rc<str>> {
+    fn text(value: Option<Value>) -> Option<Arc<str>> {
         match value {
             Some(Value::Str(text)) => Some(text),
             other => panic!("expected a text, found {other:?}"),
@@ -501,7 +526,7 @@ mod tests {
         let first = text(ascii.get('a')).expect("'a' is ASCII");
         let second = text(ascii.get('a')).expect("'a' is ASCII");
         assert_eq!(&*first, "a");
-        assert!(Rc::ptr_eq(&first, &second), "both are the one shared text");
+        assert!(Arc::ptr_eq(&first, &second), "both are the one shared text");
         assert_eq!(text(ascii.get('\u{7f}')).as_deref(), Some("\u{7f}"));
         assert_eq!(text(ascii.get('\0')).as_deref(), Some("\0"));
     }

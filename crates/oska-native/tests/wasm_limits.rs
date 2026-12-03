@@ -5,6 +5,11 @@
 //! interpreter (`oska_run`) does for the same program and limits.
 //!
 //! Modules run on Node 22 (`node:wasi`); every test skips without it.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::Path;
 use std::process::Command;

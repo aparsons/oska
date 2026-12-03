@@ -21,7 +21,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -40,18 +40,20 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--update] [--coverage]
-               [--coverage-lcov=<path>]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
                                            those whose names contain the
-                                           substring; with --update, write
-                                           new and changed snapshots;
-                                           with --coverage, end the text
-                                           report with each function's share
-                                           of lines run and the lines that
-                                           never ran; --coverage-lcov=<path>
+                                           substring; with --seed, the seed
+                                           of `t.sched`, which orders the
+                                           tasks of a `scope(t.sched)`; with
+                                           --update, write new and changed
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
                                            also writes an LCOV tracefile
                                            there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
@@ -110,6 +112,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -171,6 +181,11 @@ pub(crate) struct Flags {
     pub(crate) release: bool,
     /// `--integration`: `oskac test` runs `#[integration]` tests too.
     pub(crate) integration: bool,
+    /// `--seed=<n>`: the seed of every test's `t.sched`, for `oskac test`.
+    pub(crate) seed: Option<u64>,
+    /// `--workers=<n>`: the most worker threads for tasks, for `oskac run`
+    /// and `oskac test`. It beats `OSKA_WORKERS`.
+    pub(crate) workers: Option<usize>,
     /// `--interpret`: `oskac run` and `oskac test` use the interpreter
     /// on a host with a native backend too (`native.rs`).
     pub(crate) interpret: bool,
@@ -184,6 +199,9 @@ pub(crate) struct Flags {
     pub(crate) dry_run: bool,
     /// `--placeholders`: `oskac fix` applies `placeholders` fixes too.
     pub(crate) placeholders: bool,
+    /// `--check`: `oskac fmt` changes nothing and exits 1 when a file is
+    /// not formatted.
+    pub(crate) check: bool,
     /// `--no-cache`: `oskac check`, `run`, `test` and `build` neither
     /// read nor write the build cache (`cache.rs`).
     pub(crate) no_cache: bool,
@@ -326,6 +344,28 @@ impl CommandLine {
                 target if target.starts_with("--target=") => {
                     line.target = target.strip_prefix("--target=").map(str::to_string);
                 }
+                seed if seed.starts_with("--seed=") => {
+                    match seed["--seed=".len()..].parse::<u64>() {
+                        Ok(seed) if line.flags.seed.is_none() => line.flags.seed = Some(seed),
+                        Ok(_) => line.refuse_filter("--seed is given more than once"),
+                        Err(_) => {
+                            line.refuse_filter("--seed takes a whole number, such as --seed=7")
+                        }
+                    }
+                }
+                workers if workers.starts_with("--workers=") => {
+                    match workers["--workers=".len()..].parse::<usize>() {
+                        Ok(count) if count > 0 && line.flags.workers.is_none() => {
+                            line.flags.workers = Some(count);
+                        }
+                        Ok(0) | Err(_) => {
+                            line.refuse_filter(
+                                "--workers takes a positive whole number, such as --workers=4",
+                            );
+                        }
+                        Ok(_) => line.refuse_filter("--workers is given more than once"),
+                    }
+                }
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
@@ -343,6 +383,7 @@ impl CommandLine {
                 }
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
+                "--check" => line.flags.check = true,
                 "--no-cache" => line.flags.no_cache = true,
                 "--locked" => line.flags.locked = true,
                 "--lib" => line.flags.lib = true,
@@ -441,11 +482,14 @@ mod tests {
                 json: true,
                 release: false,
                 integration: true,
+                seed: None,
+                workers: None,
                 interpret: false,
                 coverage: false,
                 coverage_lcov: None,
                 dry_run: false,
                 placeholders: false,
+                check: false,
                 no_cache: true,
                 locked: false,
                 lib: false,

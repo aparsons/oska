@@ -283,6 +283,10 @@ fn ending(status: std::process::ExitStatus) -> String {
 }
 
 #[cfg(all(test, unix))]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::*;
 

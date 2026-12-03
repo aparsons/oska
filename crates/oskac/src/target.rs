@@ -218,6 +218,7 @@ pub(crate) fn on_package(
         let options = oska_run::TestOptions {
             integration: flags.integration,
             filter,
+            seed: flags.seed,
         };
         if flags.coverage {
             return crate::test::covered(

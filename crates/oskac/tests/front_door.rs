@@ -9,6 +9,11 @@
 //! exactly as the row says, for aarch64 and for x86_64 Linux, and a refusal
 //! must carry the code the row names. A feature that starts or stops running fails this test until the
 //! page says so.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -202,6 +207,18 @@ const PROBES: &[(&str, Probe)] = &[
              let b = s.spawn(|| 4 * 5)\n        \
              a.join() + b.join()\n    }\n    \
              io.println(\"{total}\")\n}\n",
+        ),
+    ),
+    (
+        "Parallel tasks that capture no capability, and `par_map`",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             let squares = [1, 2, 3, 4].par_map(|n| n * n)\n    \
+             let count = squares.len()\n    \
+             let total = scope |s| {\n        \
+             let a = s.spawn(|| 2 + 3)\n        \
+             a.join()\n    }\n    \
+             io.println(\"{count} {total}\")\n}\n",
         ),
     ),
     (

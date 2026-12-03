@@ -37,7 +37,7 @@
 //!   it was refused before it started (`E0370`, `E0371`, `E0380`).
 //! - `101`: the program panicked.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::program::Program;
 use oska_syntax::Diagnostic;
@@ -65,6 +65,7 @@ mod secrets;
 pub mod snapshots;
 mod support;
 mod tasks;
+pub use tasks::{set_workers, workers};
 mod testing;
 mod traits;
 mod value;
@@ -77,7 +78,7 @@ pub use panics::codes;
 pub use resolve::Files as NameFiles;
 pub use testing::{
     escape_control, test, test_duration_ms, test_program, test_program_covered, test_refusal,
-    test_result, Filtered, Hits, TestOptions, TestReport, TestResult, TestStatus,
+    test_result, Filtered, Hits, TestOptions, TestReport, TestResult, TestStatus, DEFAULT_SEED,
 };
 
 use interp::{Interpreter, Stream};
@@ -135,6 +136,10 @@ pub const STACK_SIZE: usize = 256 * 1024 * 1024;
 /// in `f` is passed on to the caller.
 pub(crate) fn on_interpreter_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     let f = std::sync::Mutex::new(Some(f));
+    #[expect(
+        clippy::expect_used,
+        reason = "`on_interpreter_stack` runs `f` once, and the lock is held only to take it"
+    )]
     let take = |f: &std::sync::Mutex<Option<_>>| {
         f.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -300,6 +305,8 @@ fn ungranted(program: &Program) -> Option<Diagnostic> {
         let (kind, how) = match param.as_str() {
             "HostConnect" => ("host", "`restrict_to` on `Net` or `NetConnect`"),
             "LoopbackListen" => ("loopback listener", "`restrict_to_loopback` on `NetListen`"),
+            "Sched" => ("scheduler", "a test's `t.sched`"),
+            "AcmeDomain" => ("domain", "`restrict_to` on `Acme`"),
             _ if param.starts_with("File") => (
                 "file",
                 "`restrict_to_file` on `FsRead`, `FsWrite` or a directory capability",
@@ -366,7 +373,7 @@ fn run_main(
             let ty = param.ty.to_string();
             if ty == builtins::ARGS {
                 Some(Value::Args(
-                    args.iter().map(|a| Rc::from(a.as_str())).collect(),
+                    args.iter().map(|a| Arc::from(a.as_str())).collect(),
                 ))
             } else {
                 Capability::granted(&ty).map(Value::Capability)

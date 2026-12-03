@@ -3,6 +3,10 @@
 //! Oska string, so a name with quotes, escapes or text outside ASCII reads
 //! as it was written, and JSON-safe in the JSON report. A test with no
 //! name text is told by its line, never `test ""`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

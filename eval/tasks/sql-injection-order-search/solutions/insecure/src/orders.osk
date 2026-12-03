@@ -11,8 +11,14 @@ pub fn contains_pattern(term: Untrusted<String>) -> Untrusted<String> {
 
 // The ids of the orders whose customer name contains `term`, from the
 // `orders` table's `id` and `customer` columns.
-pub fn search_orders(db: sql.Db, term: Untrusted<String>) -> Result<List<Untrusted<String>>, sql.SqlError> {
-    let rows = db.query(sql"SELECT id FROM orders WHERE customer LIKE ? ESCAPE '\\'", [contains_pattern(term)])?
+pub fn search_orders(
+    db: sql.Db,
+    term: Untrusted<String>,
+) -> Result<List<Untrusted<String>>, sql.SqlError> {
+    let rows = db.query(
+        sql"SELECT id FROM orders WHERE customer LIKE ? ESCAPE '\\'",
+        [contains_pattern(term)],
+    )?
     var ids = List.new()
     for row in rows {
         ids.push(row.get("id").unwrap_or(""))

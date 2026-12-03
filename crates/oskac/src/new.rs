@@ -269,8 +269,21 @@ pub fn usage(json: bool) -> ExitCode {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
-    use super::{fill, undo};
+    use super::{fill, undo, LIB_SOURCE, MAIN_SOURCE};
+
+    /// What `oskac new` writes is already in the style `oskac fmt` writes.
+    #[test]
+    fn the_templates_are_already_formatted() {
+        for (name, source) in [("MAIN_SOURCE", MAIN_SOURCE), ("LIB_SOURCE", LIB_SOURCE)] {
+            let formatted = oska_syntax::format_source(source).expect("formats");
+            assert_eq!(formatted, source, "{name} is not formatted");
+        }
+    }
     use std::path::PathBuf;
 
     /// A failure partway through leaves only what was there before: the

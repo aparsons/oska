@@ -22,7 +22,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
-#[cfg_attr(unix, allow(dead_code))]
+#[cfg_attr(
+    unix,
+    allow(dead_code, reason = "only the non-Unix build uses the by_path module")
+)]
 mod by_path;
 
 use oska_check::{CheckOptions, CheckReport, ModuleSource, Package, MANIFEST_PATH};

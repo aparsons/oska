@@ -70,6 +70,7 @@ mod lockfile;
 mod manifest;
 mod package;
 mod package_cache;
+mod parallel_sites;
 mod prelude;
 pub mod program;
 mod recursion;
@@ -313,6 +314,13 @@ pub enum AuditKind {
     TrustAssertion,
     /// Reads a secret's value: `.expose()`.
     SecretExposure,
+    /// A `scope(sched)`: where `Sched` is held, so tasks that hold a
+    /// capability may run in parallel (ADR 0046).
+    SchedScope,
+    /// A `scope` with no `Sched` that spawns a task that holds a
+    /// capability: that task runs in spawn order, not in parallel. A note
+    /// for the author; nothing is refused.
+    OrderedScope,
 }
 
 impl AuditKind {
@@ -322,6 +330,8 @@ impl AuditKind {
         match self {
             AuditKind::TrustAssertion => "assume_trusted",
             AuditKind::SecretExposure => "expose",
+            AuditKind::SchedScope => "scope_sched",
+            AuditKind::OrderedScope => "scope_in_order",
         }
     }
 }
@@ -1027,6 +1037,9 @@ fn check_source(
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));
     let functions = authority::report(module, &decls, &items, &modules);
+    if let Some(program) = &program {
+        audit.extend(parallel_sites::of(program));
+    }
     let program = program.map(|mut program| {
         program.toolsets = toolsets(&functions);
         fill_reached(&mut program);
@@ -1110,6 +1123,10 @@ fn fill_reached(program: &mut program::Program) {
         .find(|key| program.functions.contains_key(key)) else {
             continue;
         };
+        #[expect(
+            clippy::expect_used,
+            reason = "`key` was found in `program.functions` by the `find` just above"
+        )]
         let reached = program.functions.get_mut(&key).expect("found above");
         let span = reached.body.span;
         let list = program::Type::Named {

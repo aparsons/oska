@@ -186,6 +186,7 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
     let tests = TestOptions {
         integration: false,
         filter: None,
+        seed: None,
     };
     // Stand-ins only: the host given to a test run is used for an
     // `#[integration]` test, which does not run, and for nothing else.

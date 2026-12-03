@@ -15,7 +15,7 @@
 //! `std.rt` keeps the same counters natively (its "Budgets" section), with
 //! the same rules, so both backends refuse and report alike.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::builtins;
 use oska_syntax::Span;
@@ -117,6 +117,10 @@ impl Budgets {
     fn chain(&mut self, budget: usize) -> Vec<usize> {
         self.ensure_root();
         let mut chain = vec![budget];
+        #[expect(
+            clippy::expect_used,
+            reason = "`chain` starts with one budget and only grows"
+        )]
         while let Some(parent) = self.nodes[*chain.last().expect("not empty")].parent {
             chain.push(parent);
         }
@@ -213,6 +217,10 @@ impl Budgets {
 fn budget(value: &Value) -> usize {
     match value {
         Value::Capability(Capability::Budget(n)) => *n,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a `Budget` here"
+        )]
         other => unreachable!("the checker guarantees a `Budget`, found {other:?}"),
     }
 }
@@ -220,7 +228,7 @@ fn budget(value: &Value) -> usize {
 fn record(ty: &str, fields: Vec<Value>) -> Value {
     Value::Struct {
         ty: ty.into(),
-        fields: Rc::new(fields),
+        fields: Arc::new(fields),
     }
 }
 

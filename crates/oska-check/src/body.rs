@@ -955,7 +955,16 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 else_branch,
             } => self.if_expr(cond, then_block, else_branch, expected),
             ExprKind::Block(block) => self.block(block, expected, true),
-            ExprKind::Scope { handle, body } => self.scope_expr(expr, handle, body, expected),
+            ExprKind::Scope {
+                sched,
+                handle,
+                body,
+            } => {
+                if let Some(sched) = sched {
+                    self.check(sched, &Ty::named(ty::SCHED));
+                }
+                self.scope_expr(expr, handle, body, expected)
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.match_expr(expr.span, scrutinee, arms, expected)
             }
@@ -1084,6 +1093,10 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         });
         let ty = self.block(body, expected, true);
         self.locals.pop();
+        #[expect(
+            clippy::expect_used,
+            reason = "`block` pushed its own frame on `scope_blocks` before this pop, and nothing in between pops it"
+        )]
         let block = self.scope_blocks.pop().expect("the block's own frame");
         // A `var` that already held a handle, of an enclosing
         // block, is caught by what was written to it: a value
@@ -1437,6 +1450,10 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     pub(super) fn mentioning<T>(&mut self, place: &Expr, write: impl FnOnce(&mut Self) -> T) -> T {
         self.mentions.push(Vec::new());
         let result = write(self);
+        #[expect(
+            clippy::expect_used,
+            reason = "`mentions` was given a list just above, and `write` pushes and pops in pairs"
+        )]
         let mentioned = self.mentions.pop().expect("the write's own list");
         let Some((name, root)) = self.written_root(place) else {
             return result;
@@ -2019,6 +2036,10 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         self.ret = outer_ret;
         self.loop_depth = outer_loops;
         self.locals.truncate(height);
+        #[expect(
+            clippy::expect_used,
+            reason = "the closure pushed its own frame on `closures` when it began, and its body pops only what it pushed"
+        )]
         let mut frame = self.closures.pop().expect("the closure's own frame");
         frame.slots.sort_unstable();
         frame.slots.dedup();
