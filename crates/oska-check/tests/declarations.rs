@@ -204,7 +204,7 @@ fn recursion_through_a_generic_struct_has_no_base_case() {
 /// `(code, spanned text)` for each diagnostic of `src` checked with
 /// `--release`.
 fn release_errors(src: &str) -> Vec<(&'static str, &str)> {
-    check_module_with(src, CheckOptions { release: true })
+    check_module_with(src, CheckOptions { release: true, ..CheckOptions::default() })
         .diagnostics
         .iter()
         .map(|d| (d.code, &src[d.span.start..d.span.end]))

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.embedded`: assets the build carries inside the compiled program
+// (ADR 0060, `oskac build --embed`). `use std.embedded`, then write
+// `embedded.asset("name")` for an asset the build embeds.
+//
+// - **The name is a structural position.** `asset` takes a literal
+//   string, checked against the build's `--embed` flags and `oska.toml`
+//   `[[embed]]` table. A name that was never embedded, or an argument
+//   that is not a literal, fails to check: never a runtime fallback.
+// - **The handle is opaque.** `asset` returns an `EmbeddedAssetHandle`,
+//   which names one embedded asset. `std.embedded.read` (a later ticket)
+//   turns a handle into the asset's bytes.
+
+// One embedded asset, named at build time and checked against the
+// build's `--embed` flags and `[[embed]]` manifest. Make one with
+// `asset`, never directly: its field is private, so a module outside
+// the prelude cannot construct one from an unchecked name.
+pub struct EmbeddedAssetHandle {
+    name: String,
+}
+
+// The embedded asset named `name`: a literal string, checked at compile
+// time against the build's `--embed` flags and `[[embed]]` manifest. A
+// name the build never embeds, or an argument that is not a literal
+// string, fails to check (the checker special-cases this call,
+// `body/calls.rs`; nothing here enforces it at run time).
+pub fn asset(name: String) -> EmbeddedAssetHandle {
+    EmbeddedAssetHandle(name: name)
+}

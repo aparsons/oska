@@ -16,7 +16,7 @@ use oska_syntax::Applicability;
 
 /// `(code, spanned text)` for every diagnostic of the release check.
 fn release_errors(src: &str) -> Vec<(&'static str, &str)> {
-    check_module_with(src, CheckOptions { release: true })
+    check_module_with(src, CheckOptions { release: true, ..CheckOptions::default() })
         .diagnostics
         .iter()
         .map(|d| (d.code, &src[d.span.start..d.span.end]))
@@ -31,7 +31,7 @@ fn assert_release_ok(src: &str) {
 /// The source after applying the fix of the first `E0296`, and how safe
 /// that fix is.
 fn fixed(src: &str) -> (String, Applicability) {
-    let report = check_module_with(src, CheckOptions { release: true });
+    let report = check_module_with(src, CheckOptions { release: true, ..CheckOptions::default() });
     let diagnostic = report
         .diagnostics
         .iter()

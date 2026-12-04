@@ -104,11 +104,12 @@ pub(crate) fn on_package(
     };
     let options = oska_check::CheckOptions {
         release: matches!(command, Command::Check(_)) && flags.release,
+        ..oska_check::CheckOptions::default()
     };
     let cached = cache::Cached::new(store, cache::package_sources(dir, &package, &refused));
     if let Command::Check(gate) = command {
         let check = || {
-            let mut report = package::check(&package, &refused, options);
+            let mut report = package::check(&package, &refused, options.clone());
             // A graph's lockfile is settled on every check, so its result
             // is never reused from the build cache.
             if let Err(d) = lock::settle(dir, &package, &locking, &report) {
