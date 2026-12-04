@@ -46,7 +46,9 @@ impl Body<'_, '_, '_> {
             ExprKind::Field { base, name } => match self.qualified_path(base, name) {
                 Some(QualifiedPath::Export(key)) => {
                     if name.name == EMBEDDED_ASSET_FN
-                        && self.module_name(base).is_some_and(|m| m.path == "std.embedded")
+                        && self
+                            .module_name(base)
+                            .is_some_and(|m| m.path == "std.embedded")
                     {
                         self.embedded_asset_arg(args);
                     }

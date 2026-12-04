@@ -115,7 +115,13 @@ fn program_of(body: &str) -> Package {
 }
 
 fn check(program: &Package) -> CheckReport {
-    oska_check::check_package(program, CheckOptions { release: true, ..CheckOptions::default() })
+    oska_check::check_package(
+        program,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    )
 }
 
 fn parses(program: &Package) -> bool {

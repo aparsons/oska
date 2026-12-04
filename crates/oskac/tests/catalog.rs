@@ -298,7 +298,13 @@ fn codes_of(code: &str, example: &Example) -> BTreeSet<String> {
         found.extend(outcome.panic.iter().map(|d| d.code.to_string()));
     } else {
         let release = example.words.iter().any(|w| w == "release");
-        let report = oska_check::check_module_with(src, oska_check::CheckOptions { release, ..oska_check::CheckOptions::default() });
+        let report = oska_check::check_module_with(
+            src,
+            oska_check::CheckOptions {
+                release,
+                ..oska_check::CheckOptions::default()
+            },
+        );
         found.extend(report.diagnostics.iter().map(|d| d.code.to_string()));
     }
     found

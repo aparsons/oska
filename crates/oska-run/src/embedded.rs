@@ -21,7 +21,10 @@ pub const MODULE: &str = "std.embedded";
 
 /// Every `std.embedded` intrinsic, by the name the checked program calls
 /// it by when the program declares none of the module's names itself.
-pub const INTRINSICS: Table = &[("asset", Plain(embedded_asset)), ("read", Plain(embedded_read))];
+pub const INTRINSICS: Table = &[
+    ("asset", Plain(embedded_asset)),
+    ("read", Plain(embedded_read)),
+];
 
 const EMBEDDED_ASSET_HANDLE: &str = "EmbeddedAssetHandle";
 const EMBEDDED_ERROR: &str = "EmbeddedError";

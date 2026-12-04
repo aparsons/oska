@@ -3,6 +3,7 @@
 //! plain embedded asset, on [`FakeHost`] and [`RealHost`], without
 //! panicking even when the host has no bytes for a name the checker
 //! proved was embedded.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -56,7 +57,12 @@ fn run(src: &str, assets: &[&str], host: &mut dyn Host) -> RunOutcome {
 fn read_returns_the_original_bytes_of_the_embedded_file() {
     let mut host = FakeHost::new().with_embedded_asset("greeting", *b"Hello, embedded!");
     let outcome = run(&reading("greeting"), &["greeting"], &mut host);
-    assert_eq!(outcome.diagnostics, Vec::new(), "{:#?}", outcome.diagnostics);
+    assert_eq!(
+        outcome.diagnostics,
+        Vec::new(),
+        "{:#?}",
+        outcome.diagnostics
+    );
     assert_eq!(outcome.panic, None, "{:#?}", outcome.panic);
     assert_eq!(outcome.exit_code, 0, "{outcome:#?}");
     assert_eq!(outcome.stdout, "Hello, embedded!\n");
@@ -69,7 +75,12 @@ fn read_roundtrips_bytes_that_are_not_valid_utf8() {
     // its `None` arm, so the test proves `read` gave back the exact
     // bytes `--embed` was given, not merely any valid-UTF-8 bytes.
     let outcome = run(&reading("blob"), &["blob"], &mut host);
-    assert_eq!(outcome.diagnostics, Vec::new(), "{:#?}", outcome.diagnostics);
+    assert_eq!(
+        outcome.diagnostics,
+        Vec::new(),
+        "{:#?}",
+        outcome.diagnostics
+    );
     assert_eq!(outcome.exit_code, 0, "{outcome:#?}");
     assert_eq!(outcome.stdout, "not utf-8\n");
 }
@@ -82,7 +93,12 @@ fn read_never_panics_on_a_corrupted_asset() {
     // not a panic and not garbage bytes.
     let mut host = FakeHost::new();
     let outcome = run(&reading("greeting"), &["greeting"], &mut host);
-    assert_eq!(outcome.diagnostics, Vec::new(), "{:#?}", outcome.diagnostics);
+    assert_eq!(
+        outcome.diagnostics,
+        Vec::new(),
+        "{:#?}",
+        outcome.diagnostics
+    );
     assert_eq!(outcome.panic, None, "{:#?}", outcome.panic);
     assert_eq!(outcome.exit_code, 0, "{outcome:#?}");
     assert_eq!(outcome.stdout, "error: embedded.corrupt\n");
@@ -183,7 +199,12 @@ fn a_program_on_real_host_reads_the_embedded_asset_end_to_end() {
     );
     let outcome = run(&src, &["greeting"], &mut host);
 
-    assert_eq!(outcome.diagnostics, Vec::new(), "{:#?}", outcome.diagnostics);
+    assert_eq!(
+        outcome.diagnostics,
+        Vec::new(),
+        "{:#?}",
+        outcome.diagnostics
+    );
     assert_eq!(outcome.panic, None, "{:#?}", outcome.panic);
     assert_eq!(outcome.exit_code, 0, "{outcome:#?}");
     assert_eq!(
