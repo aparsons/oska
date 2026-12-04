@@ -16,6 +16,11 @@ use std::process::{Command, Output};
 
 const HELLO: &str = "fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
 
+/// `hello`'s built binary name, with the platform's executable suffix.
+fn hello_binary(dir: &Path) -> PathBuf {
+    dir.join(format!("hello{}", std::env::consts::EXE_SUFFIX))
+}
+
 /// A new, empty directory for `case`, holding `files`.
 fn workspace(case: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -51,7 +56,7 @@ fn embed_defaults_the_asset_name_to_the_file_s_own_name_and_still_builds() {
     let dir = workspace("default_name", &[("hello.osk", HELLO), ("a.txt", "hi")]);
     let output = oskac(&dir, &["build", "hello.osk", "--embed", "a.txt"]);
     assert!(output.status.success(), "{:?}", stderr(&output));
-    assert!(dir.join("hello").exists());
+    assert!(hello_binary(&dir).exists());
 }
 
 #[test]
@@ -70,7 +75,7 @@ fn the_same_name_twice_in_embed_flags_is_a_build_error() {
         &["build", "hello.osk", "--embed", "a.txt", "--embed", "a.txt"],
     );
     assert_eq!(output.status.code(), Some(2));
-    assert!(!dir.join("hello").exists());
+    assert!(!hello_binary(&dir).exists());
     let message = stderr(&output);
     assert!(message.contains("a.txt"), "{message}");
 }
@@ -116,7 +121,7 @@ fn embed_encrypt_with_no_key_source_is_a_build_error() {
     let dir = workspace("encrypt_bare", &[("hello.osk", HELLO)]);
     let output = oskac(&dir, &["build", "hello.osk", "--embed-encrypt"]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(!dir.join("hello").exists());
+    assert!(!hello_binary(&dir).exists());
     assert!(
         stderr(&output).contains("key source"),
         "{}",
@@ -157,7 +162,7 @@ fn a_malformed_key_source_is_rejected() {
             &["build", "hello.osk", &format!("--embed-encrypt={bad}")],
         );
         assert_eq!(output.status.code(), Some(2), "{bad}");
-        assert!(!dir.join("hello").exists(), "{bad}");
+        assert!(!hello_binary(&dir).exists(), "{bad}");
         let message = stderr(&output);
         assert!(
             message.contains("env:<VAR>") || message.contains("key source"),
