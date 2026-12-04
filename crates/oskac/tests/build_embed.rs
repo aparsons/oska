@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `oskac build`'s embedded-asset flags (ADR 0060, spec #1162, ticket
+//! #1172): `--embed <path>[=<name>]` (repeatable), `--embed-compress`,
+//! `--embed-encrypt=<key-source>` and `--embed-obscure`, and `oska.toml`'s
+//! `[[embed]]` table. This ticket validates the flags and merges them
+//! with the manifest into one list; it builds nothing different yet, so
+//! every success case here is a build that succeeds exactly as it would
+//! without the flags.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const HELLO: &str = "fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
+
+/// A new, empty directory for `case`, holding `files`.
+fn workspace(case: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("build_embed")
+        .join(case);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("should create the case directory");
+    for (path, text) in files {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("a directory");
+        std::fs::write(&file, text).expect("should write the file");
+    }
+    dir
+}
+
+/// Run `oskac args` in `dir`.
+fn oskac(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("oskac should run")
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+// ---- `--embed` ------------------------------------------------------------------
+
+#[test]
+fn embed_defaults_the_asset_name_to_the_file_s_own_name_and_still_builds() {
+    let dir = workspace("default_name", &[("hello.osk", HELLO), ("a.txt", "hi")]);
+    let output = oskac(&dir, &["build", "hello.osk", "--embed", "a.txt"]);
+    assert!(output.status.success(), "{:?}", stderr(&output));
+    assert!(dir.join("hello").exists());
+}
+
+#[test]
+fn embed_may_name_its_asset_after_an_equals_sign() {
+    let dir = workspace("named", &[("hello.osk", HELLO), ("a.txt", "hi")]);
+    let output = oskac(&dir, &["build", "hello.osk", "--embed", "a.txt=greeting"]);
+    assert!(output.status.success(), "{:?}", stderr(&output));
+}
+
+/// Acceptance: `oskac build --embed a.txt --embed a.txt` is a build error.
+#[test]
+fn the_same_name_twice_in_embed_flags_is_a_build_error() {
+    let dir = workspace("dup_flags", &[("hello.osk", HELLO)]);
+    let output = oskac(
+        &dir,
+        &["build", "hello.osk", "--embed", "a.txt", "--embed", "a.txt"],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!dir.join("hello").exists());
+    let message = stderr(&output);
+    assert!(message.contains("a.txt"), "{message}");
+}
+
+/// Two `--embed` flags naming different assets under the same explicit
+/// name collide too, not only the same path written twice.
+#[test]
+fn two_different_paths_given_the_same_name_collide() {
+    let dir = workspace("dup_named", &[("hello.osk", HELLO)]);
+    let output = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "a.txt=asset",
+            "--embed",
+            "b.txt=asset",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("asset"));
+}
+
+#[test]
+fn an_unknown_build_flag_belongs_to_build_alone() {
+    let dir = workspace("other_commands", &[("hello.osk", HELLO)]);
+    for command in ["run", "test", "check"] {
+        let output = oskac(&dir, &[command, "hello.osk", "--embed", "a.txt"]);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        assert!(
+            stderr(&output).starts_with("oskac - the Oska compiler"),
+            "{command}"
+        );
+    }
+}
+
+// ---- `--embed-encrypt` -----------------------------------------------------------
+
+/// Acceptance: `--embed-encrypt` with no key source is a build error.
+#[test]
+fn embed_encrypt_with_no_key_source_is_a_build_error() {
+    let dir = workspace("encrypt_bare", &[("hello.osk", HELLO)]);
+    let output = oskac(&dir, &["build", "hello.osk", "--embed-encrypt"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!dir.join("hello").exists());
+    assert!(
+        stderr(&output).contains("key source"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// Acceptance: `--embed-encrypt=env:MY_KEY` and
+/// `--embed-encrypt=file:./key.bin` both parse.
+#[test]
+fn embed_encrypt_accepts_env_and_file_key_sources() {
+    let dir = workspace("encrypt_ok", &[("hello.osk", HELLO)]);
+    let env = oskac(&dir, &["build", "hello.osk", "--embed-encrypt=env:MY_KEY"]);
+    assert!(env.status.success(), "{}", stderr(&env));
+    let file = oskac(
+        &dir,
+        &["build", "hello.osk", "--embed-encrypt=file:./key.bin"],
+    );
+    assert!(file.status.success(), "{}", stderr(&file));
+}
+
+/// Acceptance / security: a malformed key source is rejected, not
+/// silently accepted (`CODING_STANDARDS.md`'s "security fixes come with
+/// an attack test").
+#[test]
+fn a_malformed_key_source_is_rejected() {
+    let dir = workspace("encrypt_bad", &[("hello.osk", HELLO)]);
+    for bad in [
+        "MY_KEY",
+        "ENV:MY_KEY",
+        "env:",
+        "file:",
+        "env:MY KEY",
+        "s3:bucket/key",
+    ] {
+        let output = oskac(
+            &dir,
+            &["build", "hello.osk", &format!("--embed-encrypt={bad}")],
+        );
+        assert_eq!(output.status.code(), Some(2), "{bad}");
+        assert!(!dir.join("hello").exists(), "{bad}");
+        let message = stderr(&output);
+        assert!(
+            message.contains("env:<VAR>") || message.contains("key source"),
+            "{bad}: {message}"
+        );
+    }
+}
+
+#[test]
+fn embed_encrypt_belongs_to_build_alone() {
+    let dir = workspace("encrypt_other_commands", &[("hello.osk", HELLO)]);
+    let output = oskac(&dir, &["run", "hello.osk", "--embed-encrypt=env:MY_KEY"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+// ---- `--embed-compress` and `--embed-obscure` -------------------------------------
+
+#[test]
+fn embed_compress_and_embed_obscure_build_with_no_effect_yet() {
+    let dir = workspace("compress_obscure", &[("hello.osk", HELLO), ("a.txt", "hi")]);
+    let output = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "a.txt",
+            "--embed-compress",
+            "--embed-obscure",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+// ---- `[[embed]]` in `oska.toml` --------------------------------------------------
+
+#[test]
+fn a_manifest_embed_table_builds_the_package() {
+    let dir = workspace(
+        "manifest_embed",
+        &[
+            (
+                "greeter/oska.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n\n[[embed]]\npath = \"data/a.txt\"\n",
+            ),
+            ("greeter/src/main.osk", HELLO),
+            ("greeter/data/a.txt", "hi"),
+        ],
+    );
+    let output = oskac(&dir, &["build", "greeter", "-o", "out"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_manifest_embed_table_entry_may_name_its_asset() {
+    let dir = workspace(
+        "manifest_embed_named",
+        &[
+            (
+                "greeter/oska.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n\n[[embed]]\npath = \"data/a.txt\"\nname = \"greeting\"\n",
+            ),
+            ("greeter/src/main.osk", HELLO),
+            ("greeter/data/a.txt", "hi"),
+        ],
+    );
+    let output = oskac(&dir, &["build", "greeter", "-o", "out"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+/// Acceptance: `[[embed]]` and `--embed` combine, and a shared name
+/// between the two is a build error.
+#[test]
+fn manifest_and_flag_assets_combine_and_a_shared_name_is_a_build_error() {
+    let ok = workspace(
+        "manifest_and_flag_ok",
+        &[
+            (
+                "greeter/oska.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n\n[[embed]]\npath = \"data/a.txt\"\n",
+            ),
+            ("greeter/src/main.osk", HELLO),
+            ("greeter/data/a.txt", "hi"),
+            ("greeter/b.txt", "bye"),
+        ],
+    );
+    let output = oskac(&ok, &["build", "greeter", "--embed", "b.txt", "-o", "out"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let collide = workspace(
+        "manifest_and_flag_collide",
+        &[
+            (
+                "greeter/oska.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n\n[[embed]]\npath = \"data/a.txt\"\n",
+            ),
+            ("greeter/src/main.osk", HELLO),
+            ("greeter/data/a.txt", "hi"),
+            ("greeter/other.txt", "hi"),
+        ],
+    );
+    let output = oskac(
+        &collide,
+        &["build", "greeter", "--embed", "other.txt=a.txt"],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!collide.join("greeter").join("greeter").exists());
+    let message = stderr(&output);
+    assert!(message.contains("a.txt"), "{message}");
+}
+
+/// Two `[[embed]]` entries with no explicit `name` that default to the
+/// same file name collide too.
+#[test]
+fn two_manifest_entries_defaulting_to_the_same_name_collide() {
+    let dir = workspace(
+        "manifest_dup_default_name",
+        &[
+            (
+                "greeter/oska.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n\n[[embed]]\npath = \"data/a.txt\"\n\n[[embed]]\npath = \"other/a.txt\"\n",
+            ),
+            ("greeter/src/main.osk", HELLO),
+            ("greeter/data/a.txt", "hi"),
+            ("greeter/other/a.txt", "hi"),
+        ],
+    );
+    let output = oskac(&dir, &["build", "greeter"]);
+    assert_eq!(output.status.code(), Some(2));
+    let message = stderr(&output);
+    assert!(message.contains("a.txt"), "{message}");
+}
+
+/// A `[[embed]]` entry with no `path` is a manifest error (`E0404`),
+/// reported as the checker reports any other manifest problem.
+#[test]
+fn a_manifest_embed_entry_with_no_path_is_a_manifest_error() {
+    let dir = workspace(
+        "manifest_no_path",
+        &[
+            (
+                "greeter/oska.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n\n[[embed]]\nname = \"a\"\n",
+            ),
+            ("greeter/src/main.osk", HELLO),
+        ],
+    );
+    let output = oskac(&dir, &["build", "greeter"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("E0404"), "{}", stderr(&output));
+}
+
+/// An array of tables other than `[[embed]]` is still refused.
+#[test]
+fn another_array_of_tables_is_still_refused() {
+    let dir = workspace(
+        "other_array_of_tables",
+        &[
+            (
+                "greeter/oska.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n\n[[other]]\npath = \"x\"\n",
+            ),
+            ("greeter/src/main.osk", HELLO),
+        ],
+    );
+    let output = oskac(&dir, &["build", "greeter"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("E0401"), "{}", stderr(&output));
+}

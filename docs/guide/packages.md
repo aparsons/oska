@@ -42,6 +42,8 @@ A package names the packages it uses in `[dependencies]`; see [dependencies](#de
 
 Any other key or table than `[package]`, `[dependencies]` and `[approved]` is an error (`E0402`). The manifest is a strict subset of TOML: tables, single-line strings, arrays of strings and comments.
 
+`oska.toml` also takes `[[embed]]`, an array of tables: each entry is a `path`, and an optional `name` which defaults to the path's file name. `oskac build --embed <path>[=<name>]` (repeatable) adds the same kind of entry from the command line; the two combine into one list, and two assets sharing a name, from either source, is a build error. See [`oskac build`](cli-reference.md#oskac-build).
+
 `src/main.osk` is the entry module, and the only module that may declare `main` (`E0412`):
 
 ```oska fragment
