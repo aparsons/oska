@@ -2,6 +2,10 @@
 //! `CrashHost` driven directly (#1146, spec #1140): which operations it
 //! records as steps, which it passes through unrecorded, how a refused
 //! operation leaves no step, and the crashes each recorded step allows.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 

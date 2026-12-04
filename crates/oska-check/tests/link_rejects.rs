@@ -3,6 +3,10 @@
 //! names no module, a name bound twice, a `std` item imported and also
 //! declared, a `pkg.…` path written as a type, and a name that only
 //! another module can see.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
