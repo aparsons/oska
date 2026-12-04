@@ -5,6 +5,7 @@ use super::*;
 
 impl Body<'_, '_> {
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<(), Diagnostic> {
+        self.cover(oska_check::coverage::stmt_span(stmt).start);
         match stmt {
             Stmt::Expr(expr) => {
                 let value = self.expr(expr)?;

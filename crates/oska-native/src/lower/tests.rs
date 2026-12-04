@@ -45,7 +45,7 @@ impl Body<'_, '_> {
     pub(super) fn test_host(&mut self) -> Temp {
         match self.lowering.kind {
             Entry::Main => self.constant(0),
-            Entry::Tests => {
+            Entry::Tests | Entry::CoveredTests => {
                 let globals = self.temp();
                 self.push(Inst::Addr {
                     dst: globals,

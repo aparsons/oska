@@ -1,0 +1,5 @@
+$ oskac test crates/oskac/tests/fixtures/packages/multi --interpret --coverage --format=json
+exit: 0
+--- stdout
+{"tests":[{"name":"main adds up","module":"main","status":"passed","duration_ms":<ms>,"failure":null},{"name":"double","module":"math","status":"passed","duration_ms":<ms>,"failure":null},{"name":"shout","module":"util.text","status":"passed","duration_ms":<ms>,"failure":null}],"passed":3,"failed":0,"skipped":0,"coverage":{"functions":[{"name":"main","file":"src/main.osk","lines_run":0,"lines_total":3,"never_ran":[6,7,8],"lines":[{"line":6,"hits":0},{"line":7,"hits":0},{"line":8,"hits":0}]},{"name":"pkg.math.double","file":"src/math.osk","lines_run":1,"lines_total":1,"never_ran":[],"lines":[{"line":3,"hits":2}]},{"name":"pkg.util.text.shout","file":"src/util/text.osk","lines_run":1,"lines_total":1,"never_ran":[],"lines":[{"line":3,"hits":1}]}],"files":[{"file":"src/main.osk","lines_run":0,"lines_total":3},{"file":"src/math.osk","lines_run":1,"lines_total":1},{"file":"src/util/text.osk","lines_run":1,"lines_total":1}],"total":{"lines_run":2,"lines_total":5}},"diagnostics":[]}
+--- stderr
