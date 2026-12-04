@@ -639,7 +639,14 @@ impl Dir {
         if refusal::joined(from) == refusal::joined(to) {
             return Ok(());
         }
-        rename_to(&handle, to_dir, &plain_name(to_last.as_ref())?)
+        // The directory the file moves into, opened again with the right to
+        // add files to it, which a rename into it needs; the handle that
+        // walking gave only lets a directory be listed and walked.
+        let target = Dir {
+            handle: open_at(to_dir, &[], Open::DIRECTORY_SYNC)
+                .map_err(|error| refusal::at(&refusal::joined(to), error))?,
+        };
+        rename_to(&handle, &target, &plain_name(to_last.as_ref())?)
             .map_err(|error| refusal::at(&refusal::joined(from), error))
     }
 
@@ -790,8 +797,9 @@ impl Open {
         share: nt::FILE_SHARE_ALL,
     };
 
-    /// A directory, to flush: as [`Open::DIRECTORY`], with the right to
-    /// add files and subdirectories, which `FlushFileBuffers` needs.
+    /// A directory, to flush or to move a file into: as [`Open::DIRECTORY`],
+    /// with the right to add files and subdirectories, which
+    /// `FlushFileBuffers` and a rename into it need.
     const DIRECTORY_SYNC: Open = Open {
         access: nt::DIRECTORY | nt::FILE_GENERIC_WRITE,
         disposition: nt::FILE_OPEN,
