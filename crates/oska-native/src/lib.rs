@@ -34,7 +34,8 @@ pub use wasm_program::Wasm32;
 
 mod aarch64;
 mod constant_time;
-mod elf;
+#[doc(hidden)]
+pub mod elf;
 mod intrinsics;
 #[doc(hidden)]
 pub mod ir;

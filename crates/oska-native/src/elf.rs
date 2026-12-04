@@ -20,7 +20,7 @@
 //! Nothing in the file depends on the host, so every host writes the same
 //! bytes for the same program and target.
 
-use crate::target::{Code, Layout};
+pub use crate::target::{Code, Layout};
 
 /// What the file says about its target's machine.
 pub struct Machine {
@@ -55,14 +55,69 @@ struct Segment {
     flags: u32,
 }
 
+/// One `--embed`ded asset (ADR 0060, spec #1162): the name a program
+/// reads it by, and its raw bytes. No compression or encryption yet
+/// (later tickets add those and the checker/runtime wiring); this
+/// writer only appends the manifest and the bytes to the read-only
+/// segment.
+#[derive(Debug, Clone, Copy)]
+pub struct Asset<'a> {
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+}
+
+/// The embedded-asset manifest and payload appended to the read-only
+/// segment, right after `rodata`: empty when `assets` is empty, so a
+/// build with none appends nothing and the file is unchanged (ticket
+/// #1174's acceptance criterion: byte-for-byte identical to before this
+/// ticket).
+///
+/// The layout every platform's writer and the runtime reader share (PE's
+/// `encode_manifest` in `pe.rs` documents the same shape): a 4-byte
+/// little-endian asset count, then, for each asset in order, its name's
+/// length (4 bytes), the name's UTF-8 bytes (no NUL), its offset into
+/// the payload (8 bytes) and its length (8 bytes); then the payload,
+/// every asset's raw bytes concatenated in the same order, each at the
+/// offset its record names. Every integer is fixed-width little-endian;
+/// there is no padding between fields or records.
+fn encode_manifest(assets: &[Asset]) -> Vec<u8> {
+    if assets.is_empty() {
+        return Vec::new();
+    }
+    let mut manifest = Vec::new();
+    put32(&mut manifest, assets.len() as u32);
+    let mut offset = 0u64;
+    for asset in assets {
+        put32(&mut manifest, asset.name.len() as u32);
+        manifest.extend_from_slice(asset.name.as_bytes());
+        put64(&mut manifest, offset);
+        put64(&mut manifest, asset.bytes.len() as u64);
+        offset += asset.bytes.len() as u64;
+    }
+    for asset in assets {
+        manifest.extend_from_slice(asset.bytes);
+    }
+    manifest
+}
+
 /// The executable for `machine` holding `text`, `rodata` and
-/// `data_size` bytes of zeroed writable data.
-pub fn write(machine: &Machine, text: &dyn Code, rodata: &[u8], data_size: u32) -> Vec<u8> {
+/// `data_size` bytes of zeroed writable data, with, appended to the
+/// read-only segment right after `rodata`, the manifest and payload of
+/// `assets` ([`encode_manifest`]): unchanged from before this ticket
+/// when `assets` is empty.
+pub fn write(
+    machine: &Machine,
+    text: &dyn Code,
+    rodata: &[u8],
+    data_size: u32,
+    assets: &[Asset],
+) -> Vec<u8> {
     let page = machine.page;
+    let manifest = encode_manifest(assets);
     let read_only = Segment {
         offset: 0,
         vaddr: 0,
-        size: RODATA + rodata.len() as u64,
+        size: RODATA + rodata.len() as u64 + manifest.len() as u64,
         flags: PF_R,
     };
     let code = after(&read_only, text.size(), PF_R | PF_X, page);
@@ -110,6 +165,7 @@ pub fn write(machine: &Machine, text: &dyn Code, rodata: &[u8], data_size: u32) 
     put64(&mut file, 16);
     // The segments' contents.
     file.extend_from_slice(rodata);
+    file.extend_from_slice(&manifest);
     pad_to(&mut file, code.offset);
     file.extend_from_slice(&linked);
     pad_to(&mut file, data.offset);

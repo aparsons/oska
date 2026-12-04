@@ -187,7 +187,17 @@ impl Target {
         stack: u64,
     ) -> Vec<u8> {
         let elf = |e_machine, page| {
-            elf::write(&elf::Machine { e_machine, page }, text, rodata, data_size)
+            // No embedded assets flow through here yet: `oskac` does not
+            // call the native backend with an `Embedding` (tickets
+            // #1177-#1178). `elf::write` still takes the slice so its
+            // test seam can exercise the manifest.
+            elf::write(
+                &elf::Machine { e_machine, page },
+                text,
+                rodata,
+                data_size,
+                &[],
+            )
         };
         match self {
             // 64 KiB: the largest page an aarch64 Linux kernel uses.
