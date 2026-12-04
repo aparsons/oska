@@ -11,6 +11,11 @@
 // and is signature-only. The comment block directly above a `pub` item is
 // its description in the API reference.
 
+// The capability to start processes, which `run` takes. It has no
+// runtime yet (`E0370`).
+#[capability]
+pub struct Spawn { handle: Int }
+
 // Run `program` with `args` and wait for it to finish.
 pub fn run(spawn: Spawn, program: String, args: List<Untrusted<String>>) -> Result<Output, ProcError>
 

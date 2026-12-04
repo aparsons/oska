@@ -1242,6 +1242,11 @@ mod tests {
 
     /// The prelude's source, the same file the checker embeds.
     const PRELUDE: &str = include_str!("../../oska-check/src/prelude.osk");
+    /// The `std` modules whose types the prelude used to declare: their
+    /// functions need intrinsics, or their capabilities have no runtime.
+    const STD_BUDGET: &str = include_str!("../../oska-check/src/std/budget.osk");
+    const STD_PROC: &str = include_str!("../../oska-check/src/std/proc.osk");
+    const STD_SCHED: &str = include_str!("../../oska-check/src/std/sched.osk");
 
     /// The types whose methods have no runtime: the built-in capabilities
     /// the runtime does not implement, and the prelude's structs that hold
@@ -1250,11 +1255,14 @@ mod tests {
     /// called. Everything else in the prelude needs an intrinsic.
     fn no_runtime() -> Vec<String> {
         let missing = |name: &str| builtins::is_capability(name) && !Capability::implemented(name);
-        let module = oska_syntax::parse_prelude(PRELUDE).expect("the prelude should parse");
-        module
-            .items
-            .iter()
-            .filter_map(|item| match &item.kind {
+        [PRELUDE, STD_BUDGET, STD_PROC, STD_SCHED]
+            .into_iter()
+            .flat_map(|src| {
+                oska_syntax::parse_prelude(src)
+                    .expect("the source should parse")
+                    .items
+            })
+            .filter_map(|item| match item.kind {
                 ItemKind::Struct(s) => Some(s),
                 _ => None,
             })
@@ -1314,8 +1322,13 @@ mod tests {
     /// [`bodiless_prelude_functions`], each with whether it is a mutating
     /// method (`var self`).
     fn bodiless_prelude_methods() -> Vec<(String, bool)> {
-        let module = oska_syntax::parse_prelude(PRELUDE).expect("the prelude should parse");
-        bodiless_methods(&module)
+        [PRELUDE, STD_BUDGET]
+            .into_iter()
+            .flat_map(|src| {
+                let module = oska_syntax::parse_prelude(src).expect("the source should parse");
+                bodiless_methods(&module)
+            })
+            .collect()
     }
 
     /// Every body-less function `module` declares, by qualified name.
