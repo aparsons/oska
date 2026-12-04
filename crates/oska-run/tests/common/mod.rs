@@ -364,6 +364,30 @@ pub fn symlink(target: &std::path::Path, at: &std::path::Path) {
     made.expect("create a symlink");
 }
 
+/// A unique temporary directory, canonical, removed with everything in it
+/// when dropped, even on a panic. The path is the field `0`.
+pub struct Scratch(pub std::path::PathBuf);
+
+impl Scratch {
+    pub fn new(test: &str) -> Scratch {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "oska-scratch-{test}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("create the scratch directory");
+        Scratch(std::fs::canonicalize(&dir).expect("canonicalize the scratch directory"))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh directory under the system temp dir, holding `root/` and
 /// `report/`, removed on drop. [`TempTree::saw`] runs a program on
 /// [`oska_run::RealHost`] with capabilities on `root`, and reads what it
