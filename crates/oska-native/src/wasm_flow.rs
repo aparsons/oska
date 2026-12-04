@@ -760,7 +760,13 @@ fn emit(
             ops.push(Op::Return);
             return Ok(());
         }
-        Inst::Addr { dst, symbol } if memory.is_some() && !matches!(symbol, Symbol::Import(_)) => {
+        Inst::Addr { dst, symbol }
+            if memory.is_some()
+                && !matches!(
+                    symbol,
+                    Symbol::Import(_) | Symbol::Embedded | Symbol::EmbeddedEnd
+                ) =>
+        {
             #[expect(
                 clippy::expect_used,
                 reason = "the match guard `memory.is_some()` holds"
@@ -774,9 +780,11 @@ fn emit(
                 Symbol::Function(id) => *id as i64 + 1,
                 #[expect(
                     clippy::unreachable,
-                    reason = "the match guard of this arm excludes `Symbol::Import`"
+                    reason = "the match guard of this arm excludes `Symbol::Import`, `Symbol::Embedded` and `Symbol::EmbeddedEnd`"
                 )]
-                Symbol::Import(_) => unreachable!("guarded above"),
+                Symbol::Import(_) | Symbol::Embedded | Symbol::EmbeddedEnd => {
+                    unreachable!("guarded above")
+                }
             };
             constant(&mut code, at);
             set(&mut code, *dst);

@@ -246,6 +246,8 @@ pub fn write(
         code: code_at,
         data: data.vmaddr,
         got: data_const.vmaddr,
+        embedded: data_const.vmaddr + embed_at,
+        embedded_end: data_const.vmaddr + embed_at + manifest.len() as u64,
     };
     let linked = text.link(&layout);
 

@@ -3478,6 +3478,8 @@ fn link_patches_each_adrp_and_add_with_the_page_and_the_low_twelve_bits_of_its_s
         code: 0x1000,
         data: 0x2_0000,
         got: 0x3_0000,
+        embedded: 0,
+        embedded_end: 0,
     };
     let words: Vec<u32> = text
         .link(&layout)

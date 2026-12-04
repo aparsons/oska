@@ -664,6 +664,10 @@ impl Host for TestHost<'_> {
         self.world().env_var(name)
     }
 
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        self.world().embedded_asset(name)
+    }
+
     fn now_millis(&mut self) -> i128 {
         self.world().now_millis()
     }
