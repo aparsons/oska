@@ -46,7 +46,9 @@ impl Body<'_, '_, '_> {
                 Some(QualifiedPath::Export(key)) => {
                     if key == EMBEDDED_ASSET_FN
                         || (name.name == "asset"
-                            && self.module_name(base).is_some_and(|m| m.path == "std.embedded"))
+                            && self
+                                .module_name(base)
+                                .is_some_and(|m| m.path == "std.embedded"))
                     {
                         self.embedded_asset_arg(args);
                     }
