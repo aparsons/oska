@@ -60,6 +60,9 @@ impl Body<'_, '_> {
                 }
                 None => None,
             };
+            if !matches!(arm.body.kind, ExprKind::Block { .. }) {
+                self.cover(arm.body.span.start);
+            }
             let arm_value = self.expr(&arm.body)?;
             self.close_scope(height)?;
             self.push(Inst::Copy {
