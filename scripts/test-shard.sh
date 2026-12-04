@@ -23,8 +23,9 @@
 # no other shard names, so a new test file lands in `rest` with no change
 # here. native_tests/K is slice K of the CORPUS_SPLIT slices of the corpus
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
-# runs the file's other tests. A set may name `rest-1`, `rest-2` instead (REST_SPLIT of them, Windows):
-# each takes every REST_SPLIT-th of those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
+# runs the file's other tests. A set may name `rest-1`, `rest-2` instead
+# (rest_split_of of them: 3 on musl, 2 on Windows): each takes every N-th of
+# those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
 
@@ -33,15 +34,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SITE_SPLIT=3
-# Windows: the leftover targets are split into this many `rest-K` shards.
-REST_SPLIT=2
+# The leftover targets of a set are split into this many `rest-K` shards:
+# 3 on musl, 2 on Windows (rest_split_of).
+rest_split_of() { # SET
+  case $1 in musl) echo 3 ;; *) echo 2 ;; esac
+}
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
 
 # The shards of each set, then each shard's heavy targets, "PACKAGE:NAME".
 shards_of() {
   case $1 in
-    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest all" ;;
+    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 all" ;;
     linux) echo "site native-1 native-2 acme rest-1 rest-2 all" ;;
     macos) echo "native-1 native-2 rest all" ;;
     windows) echo "native heavy rest-1 rest-2 all" ;;
@@ -50,11 +54,23 @@ shards_of() {
 }
 heavy_of() { # SET SHARD
   case "$1 $2" in
-    "musl sites-1") echo "oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:acme_issue oska-run:store_log oska-run:store_snapshot" ;;
-    "musl sites-2") echo "oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:acme_renewal oska-run:acme_storage oska-run:store_sealed oska-run:store_labels oska-run:store_queries oska-run:crash_fs" ;;
-    # The ACME binaries are slow on musl (CI: acme_core 366 s, ecdsa_sign 383 s,
-    # acme_eab 160 s, jws 41 s), more than `rest` could finish in its 30 minutes.
-    "musl acme") echo "oska-run:acme_core oska-run:ecdsa_sign oska-run:acme_eab oska-run:jws" ;;
+    # The musl shards, balanced from CI of PR #1161 (head 71c7d6e2; seconds a
+    # binary with its build). The slowest binaries of the set are acme_issue
+    # 421 s, ecdsa_sign 430 s, acme_core 342 s, store_snapshot 331 s,
+    # site_api 160 s, acme_eab 134 s, site_links 128 s and acme_storage 120 s;
+    # in `rest` they are x509_csr 111 s, text_toolkit 66 s, regex_limits 65 s,
+    # std_math_exact 55 s, scopes 53 s and float_text 48 s, and the oska-run
+    # doc tests 79 s. `rest` and `sites-1` alone took 27 and 21 minutes of the
+    # 30-minute job limit, so the pinned shards hold some 14 minutes of
+    # binaries each, and `rest` runs as three shards of some 10 minutes.
+    "musl sites-1") echo "oska-run:acme_issue oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:store_log" ;;
+    "musl sites-2") echo "oska-run:store_snapshot oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:acme_storage oska-run:store_sealed" ;;
+    "musl acme") echo "oska-run:acme_core oska-run:ecdsa_sign oska-run:jws oska-run:acme_renewal" ;;
+    # Pinned to rest shards to even them out (their times above): the other
+    # leftover targets alternate by position, as on Windows.
+    "musl rest-1") echo "oska-run:x509_csr oska-run:regex_limits oska-run:acme_eab oska-run:crash_fs" ;;
+    "musl rest-2") echo "oska-run:text_toolkit oska-run:scopes oska-run:store_queries" ;;
+    "musl rest-3") echo "oska-run:std_math_exact oska-run:float_text oska-run:store_labels" ;;
     # The ACME tests (spec #824) are some 10 minutes of test binaries, more
     # than the two `rest` shards could take on with their own 14 minutes.
     "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
@@ -133,7 +149,7 @@ plan() { # SET SHARD
       if [ "$shard" != all ] && [ "$shard" != rest ]; then
         # rest-K: the K-th of the N slices of what is left, by position.
         n=$((n + 1))
-        [ $(((n - 1) % REST_SPLIT)) -eq $((${shard#rest-} - 1)) ] || continue
+        [ $(((n - 1) % $(rest_split_of "$set"))) -eq $((${shard#rest-} - 1)) ] || continue
       fi
       echo "$pkg $kind${name:+ $name}"
     done <<<"$all"
