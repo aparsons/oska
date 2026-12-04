@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+fn sum_to(n: Int) -> Int {
+    var total = 0
+    for i in 0..n {
+        total = total + i
+    }
+    total
+}
+
+fn sign(n: Int) -> Int {
+    match n {
+        0 => 0
+        1 => 1
+        _ => {
+            let flipped = 0 - n
+            flipped
+        }
+    }
+}
+
+fn twice<T>(x: T, f: fn(T) -> T) -> T {
+    f(f(x))
+}
+
+fn bump(n: Int) -> Int {
+    twice(n, |m| {
+        let next = m + 1
+        next
+    })
+}
+
+fn untouched() -> Int {
+    let a = 1
+    a
+}
+
+fn fails(n: Int) -> Int {
+    let before = n + 1
+    let broken = before / (n - n)
+    broken
+}
+
+test "loops and matches count every run" {
+    t.assert_eq(sum_to(5), 10)
+    t.assert_eq(sign(0), 0)
+    t.assert_eq(sign(1), 1)
+    t.assert_eq(sign(4), -4)
+    t.assert_eq(sign(7), -7)
+}
+
+test "a closure and a generic function count" {
+    t.assert_eq(bump(1), 3)
+    t.assert_eq(twice("a", |s| s), "a")
+}
+
+test "a panic keeps the counts before it" {
+    t.assert_eq(fails(2), 0)
+}

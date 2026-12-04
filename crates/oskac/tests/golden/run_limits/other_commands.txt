@@ -40,6 +40,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -48,7 +49,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -205,6 +211,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -213,7 +220,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -370,6 +382,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -378,7 +391,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -535,6 +553,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -543,7 +562,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
