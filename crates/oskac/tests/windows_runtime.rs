@@ -143,3 +143,32 @@ fn run_and_test_are_native_and_leave_no_executable_behind() {
     );
     assert_eq!(faulted.status.code(), Some(0xC000_00FD_u32 as i32));
 }
+
+/// `oskac test --coverage` is native on Windows, and a test that
+/// ends in an exception keeps its counts: the vectored handler hands them
+/// over before the process ends with the exception's code. `before` runs
+/// both of its lines ahead of the overflow, so the summary shows them.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn a_test_that_ends_in_an_exception_keeps_its_counts() {
+    let items = OVERFLOW
+        .split_once("fn main")
+        .map_or(OVERFLOW, |(items, _)| items);
+    let src = format!(
+        "{items}fn before() -> Int {{\n    let a = 1\n    a\n}}\n\n\
+         test \"overflows\" {{\n    t.assert_eq(before(), 1)\n    let c = dbg(chain())\n}}\n"
+    );
+    let dir = workspace("covered_exception", &src);
+    let output = oskac(dir.path(), &["test", "main.osk", "--coverage"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("the native test process faulted with exception 0xC00000FD"),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.contains("before (main.osk): 2/2 lines run")),
+        "the lines that ran before the exception are counted: {text}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{text}");
+}
