@@ -52,11 +52,36 @@ fn host_target() -> Target {
     Target::host().expect("this host runs native executables")
 }
 
-fn scratch(name: &str) -> PathBuf {
+/// A scratch directory under the system temp directory, removed when it
+/// drops: `scripts/temp-leak/run.sh` fails the check if a test leaves
+/// anything behind.
+struct ScratchDir(PathBuf);
+
+impl std::ops::Deref for ScratchDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for ScratchDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> ScratchDir {
     let dir = std::env::temp_dir().join(format!("oska-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a scratch directory");
-    dir
+    ScratchDir(dir)
 }
 
 /// Build `PROGRAM`, embedding one asset named `greeting` of `bytes`, run
@@ -86,8 +111,15 @@ fn run_with_asset(dir: &Path, bytes: &[u8]) -> String {
     .unwrap_or_else(|d| panic!("the program builds: {}: {}", d.code, d.message));
     let exe = dir.join(format!("program{}", host_target().suffix()));
     executable::write_executable(&exe, &built);
+    // Borrowed, not moved: `dir` is a `ScratchDir`, and passing it by
+    // value would drop it (removing the directory) before `output()`
+    // runs the child in it.
+    #[expect(
+        clippy::needless_borrows_for_generic_args,
+        reason = "moving `dir` here would drop its ScratchDir guard too early"
+    )]
     let output = Command::new(&exe)
-        .current_dir(dir)
+        .current_dir(&dir)
         .output()
         .expect("the executable runs");
     String::from_utf8(output.stdout).expect("stdout is UTF-8")
@@ -146,8 +178,10 @@ fn a_corrupted_manifest_gives_embedded_error_never_a_crash() {
     built[at - 4..at].copy_from_slice(&0x7fff_ffffu32.to_le_bytes());
     let exe = dir.join(format!("program{}", host_target().suffix()));
     executable::write_executable(&exe, &built);
+    // Borrowed, not moved: see the same note above `run_with_asset`'s
+    // `Command::new(&exe).current_dir(&dir)`.
     let output = Command::new(&exe)
-        .current_dir(dir)
+        .current_dir(&dir)
         .output()
         .expect("the executable runs");
     let status = output.status;
