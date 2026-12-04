@@ -198,22 +198,23 @@ jobs:
     # download it), and to the pinned toolchain: a Rust upgrade that breaks
     # the musl build fails this job.
     #
-    # The tests run as seven parallel shards (scripts/test-shard.sh), because
+    # The tests run as nine parallel shards (scripts/test-shard.sh), because
     # whole in one job they took some 20 minutes, the slowest job of a pull
     # request. Every test runs in exactly one shard, so nothing is dropped;
     # each shard builds `oskac` and its own test binaries, which trades
     # runner minutes for wall time. A new shard must be added to this matrix
     # and to the script (`scripts/test-shard.sh --sets` names them).
-    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest
+    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     strategy:
       fail-fast: false
       matrix:
-        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest]
+        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3]
     name: musl (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # One shard: the build, then at most some 8 minutes of tests.
+    # One shard: the build, then some 14 minutes of tests at most (the
+    # slowest, measured on PR #1161: acme, sites-1, sites-2).
     timeout-minutes: 30
     env:
       TARGET: x86_64-unknown-linux-musl
@@ -227,7 +228,7 @@ jobs:
       # (`DT_NEEDED`), so it runs on any Linux and in an empty root. The
       # release's own check, tested by check-linux-build-test.sh.
       - name: The musl build is static
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'rest-1'
         run: scripts/release/check-linux-build.sh musl "target/$TARGET/dist/oskac"
       # This shard's tests: the confinement escape tests, the stress tests
       # of the musl build's allocator (crates/oska-sys/tests/allocator.rs,
@@ -238,7 +239,7 @@ jobs:
       # An empty root: the binary, an empty /tmp and the example's source,
       # with no libraries and no /proc, run as a user with no other rights.
       - name: Smoke test in an empty root
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'rest-1'
         run: |
           root=$(mktemp -d)
           chmod 0755 "$root"
