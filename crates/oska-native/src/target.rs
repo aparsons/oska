@@ -235,7 +235,11 @@ impl Target {
                 // The program's stack, and 1 MiB for Windows' own use
                 // below it, in the 64 KiB the loader reserves by.
                 let reserve = (stack + (1 << 20)).next_multiple_of(1 << 16);
-                pe::write(text, rodata, data_size, &imports, reserve)
+                // No embedded assets flow through here yet: `oskac`
+                // does not call the native backend with an `Embedding`
+                // (tickets #1177-#1178). `pe::write` still takes the
+                // slice so its test seam can exercise the manifest.
+                pe::write(text, rodata, data_size, &imports, reserve, &[])
             }
         }
     }

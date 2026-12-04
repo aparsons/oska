@@ -42,7 +42,8 @@ mod layout;
 mod lower;
 mod macho;
 mod optimize;
-mod pe;
+#[doc(hidden)]
+pub mod pe;
 mod regalloc;
 mod sha256;
 mod target;
