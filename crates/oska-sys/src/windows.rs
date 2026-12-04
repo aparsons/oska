@@ -1094,6 +1094,12 @@ fn rename_to(handle: &OwnedHandle, to_dir: &Dir, name: &[u16]) -> io::Result<()>
     for unit in name {
         bytes.extend_from_slice(&unit.to_ne_bytes());
     }
+    // The system checks the length against the size of the whole
+    // structure, which holds one name unit and is padded to a multiple of
+    // 8 (24 bytes), so a one-character name is shorter than it. Pad to
+    // that size, whatever the name's length.
+    let padded = bytes.len().max(24).div_ceil(8).saturating_mul(8);
+    bytes.resize(padded, 0);
     // `u64`s, so the structure is aligned as the system expects.
     let words: Vec<u64> = bytes
         .chunks(8)
