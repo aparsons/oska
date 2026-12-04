@@ -127,6 +127,8 @@ pub fn write(
         code: code.vaddr,
         data: data.vaddr,
         got: 0,
+        embedded: RODATA + rodata.len() as u64,
+        embedded_end: RODATA + rodata.len() as u64 + manifest.len() as u64,
     });
 
     let mut file = Vec::new();

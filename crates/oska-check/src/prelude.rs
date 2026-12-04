@@ -280,7 +280,7 @@ pub static STD_MODULES: &[StdModule] = &[
         path: "std.embedded",
         source: include_str!("std/embedded.osk"),
         sink_literal: None,
-        written_in_oska: true,
+        written_in_oska: false,
     },
 ];
 

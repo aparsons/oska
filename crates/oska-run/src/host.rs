@@ -60,6 +60,21 @@ pub trait Host: Send {
     /// The environment variable `name`, if it is set to valid UTF-8.
     fn env_var(&mut self, name: &str) -> Option<String>;
 
+    /// The raw bytes of the embedded asset named `name`
+    /// (`std.embedded.read`, ADR 0060, ticket #1178): the build's own
+    /// `--embed`/`[[embed]]` asset of that name, read from where the
+    /// build put it (a file, for [`RealHost`]; an in-memory map, for
+    /// [`FakeHost`]). `None` when the build embedded no asset of that
+    /// name, which the checker (`CheckOptions::embedded_assets`) never
+    /// lets a checked program ask for; a host still answers `None`
+    /// rather than panic, so a mismatch between the checked names and
+    /// the host's is a clean refusal, not a crash. A host that embeds
+    /// nothing, such as most test hosts, answers `None` for every name.
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        let _ = name;
+        None
+    }
+
     /// The current time, in milliseconds since the Unix epoch.
     fn now_millis(&mut self) -> i128;
 
@@ -496,6 +511,10 @@ pub struct RealHost {
     /// Whether `std.dns` honors the `OSKA_DNS_*` test variables
     /// ([`RealHost::with_dns_test_hooks`]); off unless the embedder says.
     dns_test_hooks: bool,
+    /// The build's embedded assets (ADR 0060's `--embed`/`[[embed]]`), by
+    /// name, to the file each one's bytes come from
+    /// ([`RealHost::with_embedded_assets`]). Empty for a build with none.
+    embedded_assets: BTreeMap<String, PathBuf>,
 }
 
 impl Default for RealHost {
@@ -517,7 +536,17 @@ impl RealHost {
             lines: None,
             name_files: None,
             dns_test_hooks: false,
+            embedded_assets: BTreeMap::new(),
         }
+    }
+
+    /// A real host whose `std.embedded.read` reads `assets`' files: the
+    /// build's embedded-asset names, to the file each one's bytes come
+    /// from (ADR 0060's `--embed`/`[[embed]]`, resolved by `oskac`, which
+    /// threads them through to `oskac run` and `oskac test`).
+    pub fn with_embedded_assets(mut self, assets: BTreeMap<String, PathBuf>) -> Self {
+        self.embedded_assets = assets;
+        self
     }
 
     /// Whether name resolution honors the environment variables
@@ -618,6 +647,10 @@ impl Host for RealHost {
 
     fn env_var(&mut self, name: &str) -> Option<String> {
         std::env::var(name).ok()
+    }
+
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.embedded_assets.get(name)?).ok()
     }
 
     fn now_millis(&mut self) -> i128 {
@@ -1024,6 +1057,9 @@ pub struct FakeHost {
     printed: Vec<String>,
     stdin: VecDeque<String>,
     env: BTreeMap<String, String>,
+    /// The build's embedded assets (ADR 0060), by name, to their raw
+    /// bytes ([`FakeHost::with_embedded_asset`]).
+    embedded_assets: BTreeMap<String, Vec<u8>>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     /// The files only their owner may use (mode `0o600`); every other
     /// file has mode `0o644`.
@@ -1067,6 +1103,7 @@ impl Default for FakeHost {
             printed: Vec::new(),
             stdin: VecDeque::new(),
             env: BTreeMap::new(),
+            embedded_assets: BTreeMap::new(),
             files: BTreeMap::new(),
             private: BTreeSet::new(),
             dirs: BTreeSet::new(),
@@ -1099,6 +1136,14 @@ impl FakeHost {
     /// The host with environment variable `name` set to `value`.
     pub fn with_env(mut self, name: &str, value: &str) -> Self {
         self.env.insert(name.to_string(), value.to_string());
+        self
+    }
+
+    /// The host with embedded asset `name` set to `bytes`
+    /// (`std.embedded.read`, ADR 0060, ticket #1178), as if the build had
+    /// embedded a file of those bytes under that name.
+    pub fn with_embedded_asset(mut self, name: &str, bytes: impl Into<Vec<u8>>) -> Self {
+        self.embedded_assets.insert(name.to_string(), bytes.into());
         self
     }
 
@@ -1546,6 +1591,10 @@ impl Host for FakeHost {
 
     fn env_var(&mut self, name: &str) -> Option<String> {
         self.env.get(name).cloned()
+    }
+
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        self.embedded_assets.get(name).cloned()
     }
 
     fn now_millis(&mut self) -> i128 {

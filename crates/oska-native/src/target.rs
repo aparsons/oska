@@ -22,6 +22,17 @@ use crate::intrinsics::{self, Platform};
 use crate::ir::{Module, Symbol};
 use crate::{aarch64, codes, elf, macho, pe, x86_64, NOWHERE};
 
+/// One asset the build embeds (ADR 0060, ticket #1178): the name
+/// `std.embedded.asset` names it by, and its bytes, plain, with no
+/// compression or encryption yet. Shared by every target's file format
+/// ([`elf::write`], [`macho::write`] and [`pe::write`] each take their
+/// own `Asset` the same shape, and this one converts to each).
+#[derive(Debug, Clone, Copy)]
+pub struct Asset<'a> {
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+}
+
 /// A target platform the backend compiles for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
@@ -178,25 +189,31 @@ impl Target {
 
     /// The executable file for this target, holding `text`, `rodata`
     /// and `data_size` bytes of zeroed writable data, for a program whose
-    /// stack needs `stack` bytes.
+    /// stack needs `stack` bytes, embedding `assets` (ADR 0060, ticket
+    /// #1178; empty from every caller before this ticket, byte for byte
+    /// as before).
     pub(crate) fn file(
         self,
         text: &dyn Code,
         rodata: &[u8],
         data_size: u32,
         stack: u64,
+        assets: &[Asset<'_>],
     ) -> Vec<u8> {
         let elf = |e_machine, page| {
-            // No embedded assets flow through here yet: `oskac` does not
-            // call the native backend with an `Embedding` (tickets
-            // #1177-#1178). `elf::write` still takes the slice so its
-            // test seam can exercise the manifest.
+            let assets: Vec<elf::Asset> = assets
+                .iter()
+                .map(|a| elf::Asset {
+                    name: a.name,
+                    bytes: a.bytes,
+                })
+                .collect();
             elf::write(
                 &elf::Machine { e_machine, page },
                 text,
                 rodata,
                 data_size,
-                &[],
+                &assets,
             )
         };
         match self {
@@ -217,6 +234,7 @@ impl Target {
                 text,
                 rodata,
                 data_size,
+                assets,
             ),
             Target::MacosX86_64 => self.macho(
                 &macho::Machine {
@@ -231,6 +249,7 @@ impl Target {
                 text,
                 rodata,
                 data_size,
+                assets,
             ),
             Target::WindowsX86_64 => {
                 let imports: Vec<pe::Import> = self
@@ -245,11 +264,14 @@ impl Target {
                 // The program's stack, and 1 MiB for Windows' own use
                 // below it, in the 64 KiB the loader reserves by.
                 let reserve = (stack + (1 << 20)).next_multiple_of(1 << 16);
-                // No embedded assets flow through here yet: `oskac`
-                // does not call the native backend with an `Embedding`
-                // (tickets #1177-#1178). `pe::write` still takes the
-                // slice so its test seam can exercise the manifest.
-                pe::write(text, rodata, data_size, &imports, reserve, &[])
+                let assets: Vec<pe::Asset> = assets
+                    .iter()
+                    .map(|a| pe::Asset {
+                        name: a.name,
+                        bytes: a.bytes,
+                    })
+                    .collect();
+                pe::write(text, rodata, data_size, &imports, reserve, &assets)
             }
         }
     }
@@ -261,13 +283,17 @@ impl Target {
         text: &dyn Code,
         rodata: &[u8],
         data_size: u32,
+        assets: &[Asset<'_>],
     ) -> Vec<u8> {
         let imports: Vec<&str> = self.platform().imports.iter().map(|i| i.symbol).collect();
-        // No embedded assets flow through here yet: `oskac` does not
-        // call the native backend with an `Embedding` (tickets
-        // #1177-#1178). `macho::write` still takes the slice so its
-        // test seam can exercise the manifest.
-        macho::write(machine, text, rodata, data_size, &imports, &[])
+        let assets: Vec<macho::Asset> = assets
+            .iter()
+            .map(|a| macho::Asset {
+                name: a.name,
+                bytes: a.bytes,
+            })
+            .collect();
+        macho::write(machine, text, rodata, data_size, &imports, &assets)
     }
 }
 
@@ -290,6 +316,15 @@ pub struct Layout {
     /// The import table: one 8-byte slot per library function, which the
     /// dynamic loader fills ([`Symbol::Import`]). Nothing on Linux.
     pub got: u64,
+    /// The embedded-asset manifest's address ([`Symbol::Embedded`]),
+    /// right after `rodata`'s own bytes: 0 when the build embeds
+    /// nothing, which the checker never lets generated code read from
+    /// (ADR 0060, ticket #1178).
+    pub embedded: u64,
+    /// One past the manifest and payload's last byte
+    /// ([`Symbol::EmbeddedEnd`]): equal to `embedded` when the build
+    /// embeds nothing.
+    pub embedded_end: u64,
 }
 
 impl Layout {
@@ -303,6 +338,8 @@ impl Layout {
             Symbol::Data(at) => self.data + u64::from(at),
             Symbol::Function(start) => self.code + start as u64,
             Symbol::Import(slot) => self.got + 8 * u64::from(slot),
+            Symbol::Embedded => self.embedded,
+            Symbol::EmbeddedEnd => self.embedded_end,
         }
     }
 }

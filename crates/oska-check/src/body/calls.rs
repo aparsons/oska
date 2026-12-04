@@ -23,10 +23,11 @@ const MAP: &str = "pkg.std.map.Map";
 /// `Set`, as the checker names it once the program has `std.set`.
 const SET: &str = "pkg.std.set.Set";
 
-/// `std.embedded.asset`, as the checker names it once the program has
-/// `std.embedded`: special-cased so its argument is checked as a literal
-/// name in the build's embedded-asset manifest (ADR 0060).
-const EMBEDDED_ASSET_FN: &str = "pkg.std.embedded.asset";
+/// `std.embedded.asset`'s unqualified name, as `std.embedded` (a prelude
+/// module, ADR 0060's "written in prelude mode") declares it: a call by
+/// this bare name, once the program imports `std.embedded`, is the same
+/// special case as `embedded.asset(...)`.
+const EMBEDDED_ASSET_FN: &str = "asset";
 
 impl Body<'_, '_, '_> {
     pub(super) fn call(
@@ -37,16 +38,15 @@ impl Body<'_, '_, '_> {
         expected: Option<&Ty>,
     ) -> Ty {
         if let ExprKind::Name(ident) = &callee.kind {
-            if ident.name == EMBEDDED_ASSET_FN {
+            if ident.name == EMBEDDED_ASSET_FN && self.imports_embedded() {
                 self.embedded_asset_arg(args);
             }
         }
         let callable = match &callee.kind {
             ExprKind::Field { base, name } => match self.qualified_path(base, name) {
                 Some(QualifiedPath::Export(key)) => {
-                    if key == EMBEDDED_ASSET_FN
-                        || (name.name == "asset"
-                            && self.module_name(base).is_some_and(|m| m.path == "std.embedded"))
+                    if name.name == EMBEDDED_ASSET_FN
+                        && self.module_name(base).is_some_and(|m| m.path == "std.embedded")
                     {
                         self.embedded_asset_arg(args);
                     }
@@ -149,6 +149,16 @@ impl Body<'_, '_, '_> {
                 format!("`{name}` is not an embedded asset: the build has no --embed flag or [[embed]] entry naming it"),
                 arg.value.span,
             );
+        }
+    }
+
+    /// Whether the module being checked imports `std.embedded`, so a bare
+    /// `asset(...)` (after `use std.embedded.{asset}`) is the same special
+    /// case as the qualified `embedded.asset(...)`.
+    fn imports_embedded(&self) -> bool {
+        match crate::prelude::std_module("std.embedded") {
+            Some(std) => self.decls().imports(std),
+            None => false,
         }
     }
 

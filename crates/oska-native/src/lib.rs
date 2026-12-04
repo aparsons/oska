@@ -29,7 +29,7 @@ use oska_check::limits::Limits;
 use oska_check::program::Program;
 use oska_syntax::{Diagnostic, Frame, Frames, SnapshotRecord, Span};
 
-pub use target::Target;
+pub use target::{Asset, Target};
 pub use wasm_program::Wasm32;
 
 mod aarch64;
@@ -156,7 +156,7 @@ const NOWHERE: Span = Span { start: 0, end: 0 };
 /// imports any other, such as `std.sql`, is refused, as the interpreter
 /// refuses it (`oska-run`'s `IMPLEMENTED_MODULES`); a call into one the
 /// native backend has no runtime for yet is refused where it is made.
-const MODULES_WITH_A_RUNTIME: &[&str] = &["std.html"];
+const MODULES_WITH_A_RUNTIME: &[&str] = &["std.html", "std.embedded"];
 
 /// How the caller places a panic in its source, as `oskac` reports it. A
 /// native panic report names the place its span is, and its frames', as
@@ -240,6 +240,22 @@ pub fn build_hooked(
     limits: Limits,
     dns_test_hooks: bool,
 ) -> Result<Vec<u8>, Diagnostic> {
+    build_embedded(program, target, locate, limits, dns_test_hooks, &[])
+}
+
+/// [`build_hooked`], embedding `assets` in the executable (ADR 0060,
+/// ticket #1178), so `std.embedded.read` decodes them: each is placed
+/// the way the target's file format places it ([`elf::write`],
+/// [`macho::write`] or [`pe::write`]), plain, with no compression or
+/// encryption yet. Empty, [`build_hooked`] is byte for byte this.
+pub fn build_embedded(
+    program: &Program,
+    target: Target,
+    locate: &dyn Locate,
+    limits: Limits,
+    dns_test_hooks: bool,
+    assets: &[Asset<'_>],
+) -> Result<Vec<u8>, Diagnostic> {
     compile(
         program,
         target,
@@ -247,6 +263,7 @@ pub fn build_hooked(
         lower::Entry::Main,
         limits,
         dns_test_hooks,
+        assets,
     )
 }
 
@@ -404,6 +421,7 @@ pub fn build_tests_hooked(
         lower::Entry::Tests,
         Limits::NONE,
         dns_test_hooks,
+        &[],
     )
 }
 
@@ -425,6 +443,7 @@ pub fn build_tests_covered(
         lower::Entry::CoveredTests,
         Limits::NONE,
         dns_test_hooks,
+        &[],
     )
 }
 
@@ -650,6 +669,7 @@ fn compile(
     entry: lower::Entry,
     limits: Limits,
     dns_test_hooks: bool,
+    assets: &[Asset<'_>],
 ) -> Result<Vec<u8>, Diagnostic> {
     if let Some(refusal) = unimplemented_module(program) {
         return Err(refusal);
@@ -675,6 +695,7 @@ fn compile(
         &module.rodata,
         module.data_size,
         module.stack,
+        assets,
     ))
 }
 

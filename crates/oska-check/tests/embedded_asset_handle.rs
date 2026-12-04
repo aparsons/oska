@@ -98,8 +98,12 @@ fn the_handle_cannot_be_constructed_outside_the_prelude() {
                let h = embedded.EmbeddedAssetHandle(name: \"greeting\")\n    \
                let _ = stdout.println(\"ok\")\n}\n";
     let report = check(src, &["greeting"]);
+    // `std.embedded` is a prelude-mode module (ticket #1178, so `read`
+    // can be a backend intrinsic): a sealed struct of a prelude-mode
+    // module is refused the same way any other one is, `E0271`
+    // ("forged"), not the ordinary-module `E0360`.
     assert!(
-        report.diagnostics.iter().any(|d| d.code == "E0360"),
+        report.diagnostics.iter().any(|d| d.code == "E0271"),
         "{:#?}",
         report.diagnostics
     );

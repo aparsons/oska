@@ -16,6 +16,7 @@
 // returns the operating system's raw result: a negative value is `-errno`.
 
 use std.dns
+use std.embedded.{EmbeddedError}
 
 // ---- System calls ----------------------------------------------------------
 //
@@ -317,6 +318,19 @@ pub fn rt_mem_dns_test_hooks() -> Int
 // The address of the runtime's writable words, zero when the program
 // starts: see `global`.
 pub fn rt_mem_globals() -> Int
+// The address of the embedded-asset manifest the build's file format
+// appends right after the read-only data, as `embedded_read` scans it
+// (ADR 0060, ticket #1178): its first byte is the little-endian asset
+// count. 0 when the build embeds nothing, which `embedded_read` never
+// reaches, since the checker never lets a program name an asset the
+// build does not embed.
+pub fn rt_mem_embedded() -> Int
+// One past the embedded-asset manifest and payload's last byte: the
+// bound `embedded_read`'s scan checks every read against, so a
+// corrupted length or offset inside the manifest never reads past it
+// (ticket #1178). Equal to `rt_mem_embedded()` when the build embeds
+// nothing.
+pub fn rt_mem_embedded_end() -> Int
 // How many more calls of the program may nest: the generated code counts
 // it down at each call (`oska-native`'s `Inst::Enter`), from the most it
 // allows, and up again as each returns. Indexes the call stack ("The call
@@ -5415,6 +5429,108 @@ pub fn html_escape(text: String) -> String {
 // `Html.concat`: the markup of `a`, then of `b`.
 pub fn html_concat(a: String, b: String) -> String {
     debug_concat(a, b)
+}
+
+// ---- std.embedded -----------------------------------------------------------
+//
+// The manifest `elf.rs`, `macho.rs` and `pe.rs` document: a little-endian
+// asset count, then, one after another, each asset's name length, name
+// bytes, payload offset and payload length (8 bytes each of the last
+// two), then, right after the last entry, the payload bytes of every
+// asset, back to back, in the same order (an entry's `offset` is from
+// the start of the payload, not of the manifest).
+//
+// `embedded_read` trusts none of this once it has read it: every length
+// it reads from the manifest is checked against `embedded_within`,
+// which `rt_mem_embedded()` and `rt_mem_embedded_end()` bound (the file
+// format gives these two, never a byte the manifest itself carries), so
+// a build whose manifest or payload was corrupted after linking is
+// never read past that bound, however large a stored length or offset
+// is. The checker lets a program name only an asset the build really
+// embeds, so a well-formed program's `embedded_read` always finds its
+// entry; `EmbeddedError` is for a build corrupted after it was made.
+
+// Whether the `count` bytes at `at` all lie inside `[start, end)`:
+// `embedded_read`'s one bound check, so every other test it makes of a
+// length or an offset the manifest carries goes through this, and a
+// corrupted one is caught before anything is read at the address it
+// would otherwise reach.
+fn embedded_within(at: Int, count: Int, start: Int, end: Int) -> Bool {
+    if count < 0 || at < start || at > end {
+        false
+    } else {
+        count <= rt_mem_sub(end, at)
+    }
+}
+
+// Whether the `count` bytes at `at` are `name`'s UTF-8 bytes.
+fn embedded_name_eq(at: Int, count: Int, name: String) -> Bool {
+    let object = rt_mem_text(name)
+    text_length(object) == count && bytes_equal(at, text_data(object), count)
+}
+
+// `EmbeddedError` of `code` and `message`.
+fn embedded_error(code: String, message: String) -> EmbeddedError {
+    EmbeddedError(code: code, message: message)
+}
+
+// The one way `embedded_read` fails: the manifest or payload is
+// corrupted (a stored length or offset reaches past the bound the file
+// format itself gives, or the asset's name is not in the manifest a
+// well-formed build always carries it in).
+fn embedded_corrupt() -> EmbeddedError {
+    embedded_error(
+        "embedded.corrupt",
+        "the embedded-asset manifest or payload is corrupted",
+    )
+}
+
+// `std.embedded`'s `read`: `name`'s bytes, decoded from the manifest the
+// build's file format carries (ticket #1178). Scans every entry, so
+// that, once it has found the matching one, the address right after the
+// last entry is the payload's start, from which the entry's `offset`
+// counts.
+pub fn embedded_read(name: String) -> Result<Bytes, EmbeddedError> {
+    let start = rt_mem_embedded()
+    let end = rt_mem_embedded_end()
+    if start == 0 || end < start || !embedded_within(start, 4, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let count = rt_mem_load32(start)
+    var at = rt_mem_add(start, 4)
+    var found = false
+    var found_offset = 0
+    var found_length = 0
+    var i = 0
+    while i < count {
+        if !embedded_within(at, 4, start, end) {
+            return Err(embedded_corrupt())
+        }
+        let name_len = rt_mem_load32(at)
+        let name_at = rt_mem_add(at, 4)
+        if !embedded_within(name_at, name_len, start, end) {
+            return Err(embedded_corrupt())
+        }
+        let header_at = rt_mem_add(name_at, name_len)
+        if !embedded_within(header_at, 16, start, end) {
+            return Err(embedded_corrupt())
+        }
+        if embedded_name_eq(name_at, name_len, name) {
+            found = true
+            found_offset = rt_mem_load64(header_at)
+            found_length = rt_mem_load64(rt_mem_add(header_at, 8))
+        }
+        at = rt_mem_add(header_at, 16)
+        i = i + 1
+    }
+    if !found || found_offset < 0 || found_length < 0 {
+        return Err(embedded_corrupt())
+    }
+    let payload_at = rt_mem_add(at, found_offset)
+    if !embedded_within(payload_at, found_length, start, end) {
+        return Err(embedded_corrupt())
+    }
+    Ok(rt_mem_as_bytes(bytes_copy_of(payload_at, found_length)))
 }
 
 // ---- Scopes and tasks ------------------------------------------------------

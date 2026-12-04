@@ -265,6 +265,11 @@ pub fn write(
         code: u64::from(text_section.rva),
         data: u64::from(data.rva + data_at),
         got: u64::from(data.rva),
+        embedded: u64::from(rdata.rva) + u64::from(imports_at) + tables.bytes.len() as u64,
+        embedded_end: u64::from(rdata.rva)
+            + u64::from(imports_at)
+            + tables.bytes.len() as u64
+            + manifest.len() as u64,
     };
     let linked = text.link(&layout);
 
