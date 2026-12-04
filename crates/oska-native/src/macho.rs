@@ -29,7 +29,7 @@
 //!   the target alone, as on Linux: every host writes the same bytes.
 
 use crate::sha256;
-use crate::target::{Code, Layout};
+pub use crate::target::{Code, Layout};
 
 /// What the file says about its target's processor.
 pub struct Machine {
@@ -118,6 +118,50 @@ const IDENTIFIER: &str = "oska-program";
 /// the `Info.plist` (-1, none).
 const SPECIAL_SLOTS: u64 = 2;
 
+/// One `--embed`ded asset (ADR 0060, spec #1162): the name a program
+/// reads it by, and its raw bytes. No compression or encryption yet
+/// (later tickets add those and the checker/runtime wiring); this
+/// writer only appends the manifest and the bytes to `__DATA_CONST`.
+#[derive(Debug, Clone, Copy)]
+pub struct Asset<'a> {
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+}
+
+/// The embedded-asset manifest and payload appended to `__DATA_CONST`,
+/// right after `__const`: empty when `assets` is empty, so a build with
+/// none appends nothing and the file is unchanged (ticket #1175's
+/// acceptance criterion: byte-for-byte identical to before this
+/// ticket, signature included).
+///
+/// The layout every platform's writer and the runtime reader share
+/// (`elf.rs` and `pe.rs` document the same shape): a 4-byte
+/// little-endian asset count, then, for each asset in order, its name's
+/// length (4 bytes), the name's UTF-8 bytes (no NUL), its offset into
+/// the payload (8 bytes) and its length (8 bytes); then the payload,
+/// every asset's raw bytes concatenated in the same order, each at the
+/// offset its record names. Every integer is fixed-width little-endian;
+/// there is no padding between fields or records.
+fn encode_manifest(assets: &[Asset]) -> Vec<u8> {
+    if assets.is_empty() {
+        return Vec::new();
+    }
+    let mut manifest = Vec::new();
+    put32(&mut manifest, assets.len() as u32);
+    let mut offset = 0u64;
+    for asset in assets {
+        put32(&mut manifest, asset.name.len() as u32);
+        manifest.extend_from_slice(asset.name.as_bytes());
+        put64(&mut manifest, offset);
+        put64(&mut manifest, asset.bytes.len() as u64);
+        offset += asset.bytes.len() as u64;
+    }
+    for asset in assets {
+        manifest.extend_from_slice(asset.bytes);
+    }
+    manifest
+}
+
 /// A segment's place in the file and in memory, from the start of
 /// `__TEXT`.
 #[derive(Debug, Clone, Copy)]
@@ -144,16 +188,21 @@ struct Section {
 
 /// The executable for `machine` holding `text`, `rodata`, `data_size`
 /// bytes of zeroed writable data, and an import table of `imports`, the
-/// platform's library functions by symbol.
+/// platform's library functions by symbol, with, appended to
+/// `__DATA_CONST` right after `__const`, the manifest and payload of
+/// `embeds` ([`encode_manifest`]): unchanged from before this ticket
+/// when `embeds` is empty.
 pub fn write(
     machine: &Machine,
     text: &dyn Code,
     rodata: &[u8],
     data_size: u32,
     imports: &[&str],
+    embeds: &[Asset],
 ) -> Vec<u8> {
     let page = machine.page;
-    let commands = commands_size(imports.is_empty());
+    let manifest = encode_manifest(embeds);
+    let commands = commands_size(imports.is_empty(), !embeds.is_empty());
     let header = 32 + commands;
     // The code, after the headers.
     let code_at = header.next_multiple_of(16);
@@ -169,7 +218,8 @@ pub fn write(
     // The import table, then the read-only data.
     let got_size = 8 * imports.len() as u64;
     let rodata_at = got_size.next_multiple_of(16);
-    let const_size = (rodata_at + rodata.len() as u64)
+    let embed_at = rodata_at + rodata.len() as u64;
+    let const_size = (embed_at + manifest.len() as u64)
         .next_multiple_of(page)
         .max(page);
     let data_const = Segment {
@@ -259,30 +309,38 @@ pub fn write(
             flags: S_CODE,
         }],
     );
-    segment_command(
-        &mut file,
-        &at(&data_const),
-        &[
-            Section {
-                name: "__got",
-                segment: "__DATA_CONST",
-                addr: PAGE_ZERO + data_const.vmaddr,
-                size: got_size,
-                offset: data_const.fileoff as u32,
-                align: 3,
-                flags: 0,
-            },
-            Section {
-                name: "__const",
-                segment: "__DATA_CONST",
-                addr: PAGE_ZERO + layout.rodata,
-                size: rodata.len() as u64,
-                offset: (data_const.fileoff + rodata_at) as u32,
-                align: 4,
-                flags: 0,
-            },
-        ],
-    );
+    let mut data_const_sections = vec![
+        Section {
+            name: "__got",
+            segment: "__DATA_CONST",
+            addr: PAGE_ZERO + data_const.vmaddr,
+            size: got_size,
+            offset: data_const.fileoff as u32,
+            align: 3,
+            flags: 0,
+        },
+        Section {
+            name: "__const",
+            segment: "__DATA_CONST",
+            addr: PAGE_ZERO + layout.rodata,
+            size: rodata.len() as u64,
+            offset: (data_const.fileoff + rodata_at) as u32,
+            align: 4,
+            flags: 0,
+        },
+    ];
+    if !manifest.is_empty() {
+        data_const_sections.push(Section {
+            name: "__embed",
+            segment: "__DATA_CONST",
+            addr: PAGE_ZERO + data_const.vmaddr + embed_at,
+            size: manifest.len() as u64,
+            offset: (data_const.fileoff + embed_at) as u32,
+            align: 0,
+            flags: 0,
+        });
+    }
+    segment_command(&mut file, &at(&data_const), &data_const_sections);
     segment_command(
         &mut file,
         &at(&data),
@@ -363,6 +421,7 @@ pub fn write(
     }
     pad_to(&mut file, data_const.fileoff + rodata_at);
     file.extend_from_slice(rodata);
+    file.extend_from_slice(&manifest);
     pad_to(&mut file, fixups_at);
     file.extend_from_slice(&fixups);
     pad_to(&mut file, strings_at + strings_size);
@@ -394,8 +453,9 @@ fn command_count(no_imports: bool) -> u32 {
 }
 
 /// The size in bytes of the load commands.
-fn commands_size(no_imports: bool) -> u64 {
-    let segments = 5 * 72 + 80 * (1 + 2 + 1);
+fn commands_size(no_imports: bool, has_embed: bool) -> u64 {
+    let data_const_sections = if has_embed { 3 } else { 2 };
+    let segments = 5 * 72 + 80 * (1 + data_const_sections + 1);
     let dylib = if no_imports {
         0
     } else {

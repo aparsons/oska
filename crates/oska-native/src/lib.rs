@@ -41,7 +41,8 @@ mod intrinsics;
 pub mod ir;
 mod layout;
 mod lower;
-mod macho;
+#[doc(hidden)]
+pub mod macho;
 mod optimize;
 #[doc(hidden)]
 pub mod pe;

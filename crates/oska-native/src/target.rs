@@ -263,7 +263,11 @@ impl Target {
         data_size: u32,
     ) -> Vec<u8> {
         let imports: Vec<&str> = self.platform().imports.iter().map(|i| i.symbol).collect();
-        macho::write(machine, text, rodata, data_size, &imports)
+        // No embedded assets flow through here yet: `oskac` does not
+        // call the native backend with an `Embedding` (tickets
+        // #1177-#1178). `macho::write` still takes the slice so its
+        // test seam can exercise the manifest.
+        macho::write(machine, text, rodata, data_size, &imports, &[])
     }
 }
 
