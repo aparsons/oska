@@ -31,7 +31,7 @@
 //! - The stack the loader gives the process's thread is reserved as the
 //!   program needs (ADR 0020): `SizeOfStackReserve`.
 
-use crate::target::{Code, Layout};
+pub use crate::target::{Code, Layout};
 
 /// The image's preferred address: the default of Microsoft's linker for
 /// a 64-bit executable, above 4 GiB. The loader moves it.
@@ -90,6 +90,49 @@ pub const STACK_COMMIT: u64 = 0x1000;
 const HEAP_RESERVE: u64 = 0x10_0000;
 const HEAP_COMMIT: u64 = 0x1000;
 
+/// One `--embed`ded asset (ADR 0060, spec #1162): the name a program
+/// reads it by, and its raw bytes. No compression or encryption yet
+/// (tickets #1174-#1178 add those and the checker/runtime wiring); this
+/// writer only appends the manifest and the bytes to `.rdata`.
+#[derive(Debug, Clone, Copy)]
+pub struct Asset<'a> {
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+}
+
+/// The embedded-asset manifest and payload appended to `.rdata`, right
+/// after the import tables: empty when `assets` is empty, so a build
+/// with none appends nothing and the file is unchanged (ticket #1176's
+/// acceptance criterion: byte-for-byte identical to before this ticket).
+///
+/// The layout a later ticket's runtime reader shares across every
+/// platform (#1174 ELF, #1175 Mach-O, #1178 the reader itself): a
+/// 4-byte little-endian asset count, then, for each asset in order, its
+/// name's length (4 bytes), the name's UTF-8 bytes (no NUL), its offset
+/// into the payload (8 bytes) and its length (8 bytes); then the
+/// payload, every asset's raw bytes concatenated in the same order, each
+/// at the offset its record names. Every integer is fixed-width
+/// little-endian; there is no padding between fields or records.
+fn encode_manifest(assets: &[Asset]) -> Vec<u8> {
+    if assets.is_empty() {
+        return Vec::new();
+    }
+    let mut manifest = Vec::new();
+    put32(&mut manifest, assets.len() as u32);
+    let mut offset = 0u64;
+    for asset in assets {
+        put32(&mut manifest, asset.name.len() as u32);
+        manifest.extend_from_slice(asset.name.as_bytes());
+        put64(&mut manifest, offset);
+        put64(&mut manifest, asset.bytes.len() as u64);
+        offset += asset.bytes.len() as u64;
+    }
+    for asset in assets {
+        manifest.extend_from_slice(asset.bytes);
+    }
+    manifest
+}
+
 /// A function the executable imports: its DLL and its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Import<'a> {
@@ -137,13 +180,16 @@ struct ImportTables {
 
 /// The executable holding `text`, `rodata`, `data_size` bytes of zeroed
 /// writable data and an import table of `imports`, every DLL's imports
-/// together, with a stack of `stack_reserve` bytes.
+/// together, with a stack of `stack_reserve` bytes, and, appended to
+/// `.rdata`, the manifest and payload of `assets` ([`encode_manifest`]):
+/// unchanged from before this ticket when `assets` is empty.
 pub fn write(
     text: &dyn Code,
     rodata: &[u8],
     data_size: u32,
     imports: &[Import],
     stack_reserve: u64,
+    assets: &[Asset],
 ) -> Vec<u8> {
     let headers = PE_AT + 4 + COFF_HEADER + OPTIONAL_HEADER + SECTIONS * SECTION_HEADER;
     let headers_size = headers.next_multiple_of(FILE_ALIGNMENT);
@@ -171,7 +217,8 @@ pub fn write(
     // The import tables name the address table's place, which follows
     // `.rdata`: lay them out once to learn their size, then again.
     let probe = import_tables(imports, rdata_rva + imports_at, 0);
-    let rdata_size = imports_at + probe.bytes.len() as u32;
+    let manifest = encode_manifest(assets);
+    let rdata_size = imports_at + probe.bytes.len() as u32 + manifest.len() as u32;
     let mut rdata = Section {
         name: b".rdata\0\0",
         rva: rdata_rva,
@@ -298,6 +345,10 @@ pub fn write(
     place(text_section.raw_at, &linked);
     place(rdata.raw_at, rodata);
     place(rdata.raw_at + imports_at, &tables.bytes);
+    place(
+        rdata.raw_at + imports_at + tables.bytes.len() as u32,
+        &manifest,
+    );
     place(data.raw_at, &tables.address_table);
     place(reloc.raw_at, &relocations);
     file.resize((reloc.raw_at + reloc.raw_size) as usize, 0);
@@ -446,6 +497,7 @@ mod tests {
             64,
             &IMPORTS,
             0x10_0000,
+            &[],
         );
         let at = 0x200;
         let word = |i: usize| {
