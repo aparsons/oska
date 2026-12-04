@@ -10,10 +10,12 @@
     reason = "test code: a failed expect fails the test"
 )]
 
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
+use std::io::ErrorKind;
+use std::path::Path;
+
+use common::Scratch;
 use oska_run::{FakeHost, FakeWorld, Host, RealHost, RootHandle, FAKE_SEED};
 use oska_sys::{Kind, Meta};
 
@@ -30,6 +32,15 @@ fn error_of<T>(result: std::io::Result<T>) -> std::io::Error {
         Ok(_) => panic!("the operation should have been refused"),
         Err(error) => error,
     }
+}
+
+/// `error` refuses to follow a symlink: it is `PermissionDenied`, says
+/// `symlink`, and names `name`, the path the program gave.
+fn assert_refused_as_symlink(error: &std::io::Error, name: &str) {
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}");
+    let message = error.to_string();
+    assert!(message.contains("symlink"), "{message}");
+    assert!(message.contains(name), "{message} should name {name}");
 }
 
 // ---- FakeHost: streams, environment, clock, randomness ----------------------------
@@ -284,7 +295,7 @@ fn open_file_beneath_needs_a_name_and_walks_the_parents_without_symlinks() {
         b"x"
     );
     let through = error_of(host.open_file_beneath(&dir, &names(&["link", "f"])));
-    assert_eq!(through.kind(), ErrorKind::PermissionDenied);
+    assert_refused_as_symlink(&through, "link");
 }
 
 #[test]
@@ -297,9 +308,9 @@ fn open_beneath_refuses_a_symlink_a_file_and_a_missing_directory() {
         .open_beneath(&dir, &names(&["sub"]))
         .expect("the operation succeeds");
     assert_eq!(narrowed.path(), Path::new("/d/sub"));
-    assert_eq!(
-        error_of(host.open_beneath(&dir, &names(&["link"]))).kind(),
-        ErrorKind::PermissionDenied
+    assert_refused_as_symlink(
+        &error_of(host.open_beneath(&dir, &names(&["link"]))),
+        "link",
     );
     assert_eq!(
         error_of(host.open_beneath(&dir, &names(&["sub", "f"]))).kind(),
@@ -356,7 +367,7 @@ fn a_write_never_follows_a_symlink_to_its_target() {
         .with_symlink("d/link", "outside/secret");
     let dir = root(&mut host, "/d");
     let refused = error_of(host.write_file_beneath(&dir, &names(&["link"]), b"clobber"));
-    assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    assert_refused_as_symlink(&refused, "link");
     assert_eq!(host.file("outside/secret"), Some("keep"));
 }
 
@@ -433,9 +444,9 @@ fn create_dir_refuses_a_name_over_a_file_a_symlink_a_missing_parent_and_no_name(
         error_of(host.create_dir_beneath(&dir, &names(&["f"]))).kind(),
         ErrorKind::AlreadyExists
     );
-    assert_eq!(
-        error_of(host.create_dir_beneath(&dir, &names(&["link"]))).kind(),
-        ErrorKind::PermissionDenied
+    assert_refused_as_symlink(
+        &error_of(host.create_dir_beneath(&dir, &names(&["link"]))),
+        "link",
     );
     assert_eq!(
         error_of(host.create_dir_beneath(&dir, &names(&["no", "deeper"]))).kind(),
@@ -541,14 +552,14 @@ fn remove_dir_removes_an_empty_directory_only() {
     let full = error_of(host.remove_dir_beneath(&dir, &names(&["full"])));
     assert!(full.to_string().contains("directory not empty"), "{full}");
     let on_file = error_of(host.remove_dir_beneath(&dir, &names(&["file"])));
-    assert_eq!(on_file.kind(), ErrorKind::PermissionDenied);
+    assert_refused_as_symlink(&on_file, "file");
     assert_eq!(
         error_of(host.remove_dir_beneath(&dir, &names(&["gone"]))).kind(),
         ErrorKind::NotFound
     );
-    assert_eq!(
-        error_of(host.remove_dir_beneath(&dir, &names(&["link"]))).kind(),
-        ErrorKind::PermissionDenied
+    assert_refused_as_symlink(
+        &error_of(host.remove_dir_beneath(&dir, &names(&["link"]))),
+        "link",
     );
     assert_eq!(
         error_of(host.remove_dir_beneath(&dir, &[])).kind(),
@@ -599,9 +610,9 @@ fn exists_tells_file_directory_and_nothing_apart_and_never_follows_a_link() {
     assert!(!host
         .exists_beneath(&dir, &names(&["none", "deeper"]))
         .expect("the operation succeeds"));
-    assert_eq!(
-        error_of(host.exists_beneath(&dir, &names(&["link"]))).kind(),
-        ErrorKind::PermissionDenied
+    assert_refused_as_symlink(
+        &error_of(host.exists_beneath(&dir, &names(&["link"]))),
+        "link",
     );
 }
 
@@ -711,7 +722,7 @@ fn rename_never_moves_a_file_through_a_symlink() {
         .with_symlink("d/out", "outside");
     let dir = root(&mut host, "/d");
     let refused = error_of(host.rename_beneath(&dir, &names(&["a"]), &names(&["out", "a"])));
-    assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    assert_refused_as_symlink(&refused, "out");
     assert_eq!(host.file("outside/a"), None);
     assert_eq!(host.file("d/a"), Some("A"));
 }
@@ -787,35 +798,10 @@ fn a_lock_refuses_a_file_root_a_directory_and_a_symlink_in_its_place() {
 
     let mut as_link = FakeHost::new().with_symlink(&format!("d/{name}"), "elsewhere");
     let dir = root(&mut as_link, "/d");
-    assert_eq!(
-        error_of(as_link.lock_beneath(&dir)).kind(),
-        ErrorKind::PermissionDenied
-    );
+    assert_refused_as_symlink(&error_of(as_link.lock_beneath(&dir)), name);
 }
 
 // ---- RealHost, on a scratch directory (unix) ---------------------------------------
-
-/// A temporary directory that is removed, with everything in it, on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(test: &str) -> Scratch {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "oska-host-ops-{test}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).expect("create the scratch directory");
-        Scratch(std::fs::canonicalize(&dir).expect("canonicalize the scratch directory"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn a_real_host_round_trips_files_and_lists_them_sorted() {
@@ -867,9 +853,6 @@ fn a_real_host_round_trips_files_and_lists_them_sorted() {
     host.sync_dir_beneath(&dir).expect("the operation succeeds");
 }
 
-// Not run on Windows: moving a file into a subdirectory of the root fails there
-// with an I/O error (seen in CI, not yet investigated; see the follow-up on #1140).
-#[cfg(unix)]
 #[test]
 fn a_real_host_renames_and_removes_beneath_a_root() {
     let scratch = Scratch::new("rename");

@@ -23,8 +23,8 @@
 # no other shard names, so a new test file lands in `rest` with no change
 # here. native_tests/K is slice K of the CORPUS_SPLIT slices of the corpus
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
-# runs the file's other tests. A set may name `rest-1`, `rest-2` instead
-# (rest_split_of of them: 3 on musl, 2 on Windows): each takes every N-th of
+# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux and musl)
+# instead (rest_split_of of them: 3 on Linux and musl, 2 on Windows): each takes every N-th of
 # those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
@@ -35,9 +35,9 @@ cd "$(dirname "$0")/.."
 
 SITE_SPLIT=3
 # The leftover targets of a set are split into this many `rest-K` shards:
-# 3 on musl, 2 on Windows (rest_split_of).
+# 3 on Linux and musl, 2 on Windows (rest_split_of).
 rest_split_of() { # SET
-  case $1 in musl) echo 3 ;; *) echo 2 ;; esac
+  case $1 in linux|musl) echo 3 ;; *) echo 2 ;; esac
 }
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
@@ -46,7 +46,7 @@ CORPUS_SPLIT=3
 shards_of() {
   case $1 in
     musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 all" ;;
-    linux) echo "site native-1 native-2 acme rest-1 rest-2 all" ;;
+    linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 all" ;;
     macos) echo "native-1 native-2 rest all" ;;
     windows) echo "native heavy rest-1 rest-2 all" ;;
     *) return 1 ;;
@@ -75,12 +75,17 @@ heavy_of() { # SET SHARD
     # than the two `rest` shards could take on with their own 14 minutes.
     "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
     "linux site") echo "oska-run:site oska-run:site_api oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:site_home oska-run:site_meta" ;;
-    # Linux `rest` is some 14 minutes of test binaries, one after another, so
-    # it runs as two shards. The binaries that take 14 s or more are pinned
-    # (their times from CI run 45754852640: 220 s and 233 s); the other
-    # targets alternate by position, as on Windows.
-    "linux rest-1") echo "oskac:native_sockets oska-run:text_toolkit oskac:native_x509 oskac:native_http oska-run:postconditions" ;;
-    "linux rest-2") echo "oskac:native_tls oska-run:lean_reference oska-run:scopes oskac:native_p256 oskac:native_ecdsa oska-run:oska_core oska-run:oska_core_closures oska-run:core oskac:native_kex_primitives" ;;
+    # Linux `rest` is some 42 minutes of test binaries, one after another
+    # (CI, PR #1161: rest-1 19 and rest-2 22 minutes of tests, 23 and 27
+    # minutes a job with the build; both hit the 30-minute limit on other
+    # pull requests), so it runs as three shards of some 14 minutes each. The
+    # slowest binaries are store_snapshot 130 s, native_sockets 125 s,
+    # x509_csr 81 s, front_door 61 s, native_tls 56 s and regex_limits 54 s.
+    # The slowest ones that are pinned (listed here) keep the shards level;
+    # the other targets alternate by position, as on Windows.
+    "linux rest-1") echo "oskac:native_sockets oska-run:text_toolkit oskac:native_x509 oskac:native_http oska-run:postconditions oskac:native_ecdsa" ;;
+    "linux rest-2") echo "oskac:native_tls oska-run:lean_reference oska-run:oska_core oska-run:oska_core_closures oska-run:core oskac:native_kex_primitives" ;;
+    "linux rest-3") echo "oska-run:scopes oskac:native_p256" ;;
     # Linux `native`: some 490 s of tests in 7 binaries (CI run 45908735193),
     # in two shards of about 250 s each; the native_tests corpus cases run in
     # the same CORPUS_SPLIT slices as on macOS.
