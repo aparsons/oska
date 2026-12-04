@@ -604,6 +604,7 @@ fn source() -> String {
 }
 
 #[cfg(test)]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #[expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -696,6 +697,310 @@ mod tests {
         }
     }
 
+    /// Tests that start the program one at a time: a program started while
+    /// another thread holds a just-written executable open for writing can
+    /// fail with `ETXTBSY`.
+    static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn updated(action: &str, digest: &str, asset: &str, source: &str, previous: &str) -> String {
+        format!(
+            "{{\"ok\":true,\"action\":\"{action}\",\"from\":\"0.6.0\",\"to\":\"0.7.0\",\"tag\":\"v0.7.0\",\"index_serial\":5,\"index_expires\":\"b\",\"warnings\":[\"w\"],\"sha256\":{digest},\"asset\":{asset},\"source\":{source},\"previous\":{previous}}}\n"
+        )
+    }
+
+    fn real() -> String {
+        updated(
+            "updated",
+            &format!("\"{DIGEST}\""),
+            "\"oska-linux\"",
+            "\"downloaded\"",
+            SKIPPED,
+        )
+    }
+
+    fn current() -> String {
+        updated("current", "null", "null", "null", SKIPPED)
+    }
+
+    /// A staged binary is reported with the digest the program checked,
+    /// the asset and where it came from; `current` reports none of them.
+    #[test]
+    fn an_update_verdict_reports_the_staged_binary_or_that_none_is_needed() {
+        use super::{parse_update, UpdateVerdict};
+        let Ok(UpdateVerdict::Done(done)) = parse_update(real().as_bytes()) else {
+            panic!("a real update is refused");
+        };
+        assert_eq!(done.action, "updated");
+        assert_eq!((done.from.as_str(), done.to.as_str()), ("0.6.0", "0.7.0"));
+        assert_eq!(done.serial, 5);
+        assert_eq!(done.warnings, vec!["w".to_string()]);
+        assert_eq!(done.sha256.as_deref(), Some(DIGEST));
+        assert_eq!(done.asset.as_deref(), Some("oska-linux"));
+        assert_eq!(done.source.as_deref(), Some("downloaded"));
+        assert_eq!(done.previous.state, "skipped");
+        let down = real().replace("\"updated\"", "\"downgraded\"");
+        assert!(matches!(
+            parse_update(down.as_bytes()),
+            Ok(UpdateVerdict::Done(_))
+        ));
+        let kept = real().replace("\"downloaded\"", "\"kept\"");
+        assert!(matches!(
+            parse_update(kept.as_bytes()),
+            Ok(UpdateVerdict::Done(_))
+        ));
+        let Ok(UpdateVerdict::Done(same)) = parse_update(current().as_bytes()) else {
+            panic!("current is refused");
+        };
+        assert_eq!(same.action, "current");
+        assert!(same.sha256.is_none() && same.asset.is_none() && same.source.is_none());
+    }
+
+    /// A refusal of the update keeps the program's code and message.
+    #[test]
+    fn an_update_refusal_carries_its_code_and_message() {
+        use super::{parse_update, UpdateVerdict};
+        for code in super::CODES {
+            let text = format!("{{\"ok\":false,\"code\":\"{code}\",\"message\":\"why\"}}\n");
+            assert_eq!(
+                parse_update(text.as_bytes()).ok(),
+                Some(UpdateVerdict::Refused {
+                    code: code.to_string(),
+                    message: "why".to_string()
+                })
+            );
+        }
+    }
+
+    /// An update answer that contradicts itself is not trusted: the
+    /// staged binary is only moved into place on a sound answer.
+    #[test]
+    fn an_update_answer_that_disagrees_with_itself_is_a_failure() {
+        use super::parse_update;
+        let digest = format!("\"{DIGEST}\"");
+        let bad = [
+            // A real action with no digest, no asset or no source.
+            real().replace(&digest, "null"),
+            real().replace("\"oska-linux\"", "null"),
+            real().replace("\"downloaded\"", "null"),
+            // A digest that is not a SHA-256.
+            real().replace(DIGEST, "ABCDEF"),
+            real().replace(DIGEST, &DIGEST.to_uppercase()),
+            // A source the program does not have.
+            real().replace("\"downloaded\"", "\"cache\""),
+            // An action it does not have.
+            real().replace("\"updated\"", "\"reinstalled\""),
+            // Versions that are not versions, or a tag that is not theirs.
+            real().replace("\"to\":\"0.7.0\"", "\"to\":\"seven\""),
+            real().replace("\"from\":\"0.6.0\"", "\"from\":\"x\""),
+            real().replace("\"tag\":\"v0.7.0\"", "\"tag\":\"v0.8.0\""),
+            // A serial outside 1..=999999999999999.
+            real().replace("\"index_serial\":5", "\"index_serial\":0"),
+            real().replace("\"index_serial\":5", "\"index_serial\":1000000000000000"),
+            real().replace("\"index_serial\":5", "\"index_serial\":\"5\""),
+            // Warnings that are not a list of strings.
+            real().replace("[\"w\"]", "\"w\""),
+            real().replace("[\"w\"]", "[1]"),
+            // `current` with a digest, an asset, or a previous it did not skip.
+            updated("current", &digest, "null", "null", SKIPPED),
+            updated("current", "null", "\"a\"", "null", SKIPPED),
+            updated(
+                "current",
+                "null",
+                "null",
+                "null",
+                "{\"state\":\"genuine\",\"sha256\":null,\"expected_sha256\":null,\"source\":null}",
+            ),
+            // No identity, an extra key, a missing key, no verdict.
+            real().replace(&format!(",\"previous\":{SKIPPED}"), ""),
+            real().replace("\"ok\":true,", "\"ok\":true,\"extra\":1,"),
+            real().replace("\"asset\":\"oska-linux\",", ""),
+            "{\"action\":\"updated\"}\n".to_string(),
+            "{\"ok\":false,\"code\":\"bad_index\"}\n".to_string(),
+            "{\"ok\":false,\"code\":\"made_up\",\"message\":\"m\"}\n".to_string(),
+            "{\"ok\":false,\"code\":7,\"message\":\"m\"}\n".to_string(),
+        ];
+        for text in bad {
+            assert!(parse_update(text.as_bytes()).is_err(), "accepted {text:?}");
+        }
+    }
+
+    /// The identity of the running binary is one of four states, with
+    /// digests that are SHA-256 digests or null.
+    #[test]
+    fn an_identity_has_a_known_state_and_real_digests() {
+        use super::{identity_of, Identity};
+        use crate::json::Json;
+        let parse = |text: &str| Json::parse(text).expect("json");
+        let genuine = format!(
+            "{{\"state\":\"genuine\",\"sha256\":\"{DIGEST}\",\"expected_sha256\":\"{DIGEST}\",\"source\":\"signed\"}}"
+        );
+        assert_eq!(
+            identity_of(Some(&parse(&genuine))).ok(),
+            Some(Identity {
+                state: "genuine".to_string(),
+                sha256: Some(DIGEST.to_string()),
+                expected_sha256: Some(DIGEST.to_string()),
+                source: Some("signed".to_string()),
+            })
+        );
+        for state in ["modified", "unknown_release", "skipped"] {
+            let text = genuine.replace("genuine", state);
+            assert!(identity_of(Some(&parse(&text))).is_ok(), "{state}");
+        }
+        assert!(identity_of(None).is_err(), "no identity");
+        for text in [
+            genuine.replace("genuine", "trusted"),
+            genuine.replacen(DIGEST, "short", 1),
+            genuine.replace(
+                &format!("\"expected_sha256\":\"{DIGEST}\""),
+                "\"expected_sha256\":\"zz\"",
+            ),
+            genuine.replace(",\"source\":\"signed\"", ""),
+            genuine.replace("\"source\":\"signed\"", "\"source\":3"),
+            "[]".to_string(),
+        ] {
+            assert!(identity_of(Some(&parse(&text))).is_err(), "accepted {text}");
+        }
+    }
+
+    /// The program's output is one line of JSON and nothing else.
+    #[test]
+    fn output_that_is_not_one_json_line_is_a_failure() {
+        use super::one_object;
+        assert!(one_object(b"{\"ok\":true}\n").is_ok());
+        for out in [
+            &b"{\"ok\":true}"[..],
+            b"{\"ok\":true}\n\n",
+            b"{\"ok\":\n true}\n",
+            b"\xff\xfe\n",
+            b"not json\n",
+            b"",
+        ] {
+            assert!(one_object(out).is_err(), "accepted {out:?}");
+        }
+    }
+
+    /// The program sees the command and the shared inputs in a fixed
+    /// order, with `update`'s own four after them.
+    #[test]
+    fn the_program_is_given_its_inputs_in_the_documented_order() {
+        let assets = vec!["a-linux".to_string(), "b-linux".to_string()];
+        let ask = super::Ask {
+            version: "0.6.0",
+            now: 1234,
+            remembered: 7,
+            identify: true,
+            exe: std::path::Path::new("/x/oskac"),
+            assets: &assets,
+        };
+        let extra = ["0.7.0", "1", "stage", "kept:ab"].map(String::from);
+        let args = super::arguments("update", &ask, "oskac", extra).expect("arguments");
+        assert_eq!(
+            args[..11],
+            [
+                "update",
+                "0.6.0",
+                "1234",
+                "7",
+                "1",
+                "oskac",
+                "a-linux,b-linux",
+                "0.7.0",
+                "1",
+                "stage",
+                "kept:ab"
+            ]
+        );
+        let ask = super::Ask {
+            identify: false,
+            ..ask
+        };
+        let none = ["-", "0", "-", "-"].map(String::from);
+        let args = super::arguments("check", &ask, "oskac", none).expect("arguments");
+        assert_eq!(args[0], "check");
+        assert_eq!(args[4], "0", "no identify");
+    }
+
+    /// The running executable is split into its directory and its file
+    /// name; a path with neither is a failure, not a guess.
+    #[test]
+    fn the_running_executable_is_split_into_directory_and_name() {
+        use std::path::Path;
+        let (dir, file) = super::location(Path::new("/opt/oska/oskac")).expect("a location");
+        assert_eq!((dir, file), (Path::new("/opt/oska"), "oskac"));
+        assert!(super::location(Path::new("/")).is_err(), "no directory");
+        assert!(super::location(Path::new("..")).is_err(), "no file name");
+    }
+
+    /// The embedded program checks its own inputs before it touches the
+    /// network or a file: a request that `oskac` would never make (not a
+    /// release, a downgrade with no release named, a kept copy that is
+    /// the staging file) is refused as `internal`, and nothing is staged.
+    #[cfg(not(feature = "test-site"))]
+    #[test]
+    fn the_program_refuses_inputs_it_does_not_accept_before_any_network() {
+        use super::{check, update, Ask, UpdateAsk, UpdateVerdict, Verdict};
+        let _one = STARTS.lock().unwrap_or_else(|e| e.into_inner());
+        let exe = std::env::temp_dir().join("oskac");
+        let assets = vec!["oska-linux".to_string()];
+        let ask = |version| Ask {
+            version,
+            now: 1,
+            remembered: 0,
+            identify: false,
+            exe: &exe,
+            assets: &assets,
+        };
+        let digest = DIGEST;
+        let cases = [
+            ("latest", false, "stage", None),
+            ("0.7", false, "stage", None),
+            ("-", true, "stage", None),
+            ("0.7.0", false, "../stage", None),
+            ("0.7.0", false, "stage", Some(("stage", digest))),
+            ("0.7.0", false, "stage", Some(("kept", "not-a-digest"))),
+        ];
+        for (requested, allow_downgrade, staging, kept) in cases {
+            let requested = (requested != "-").then_some(requested);
+            let got = update(&UpdateAsk {
+                ask: ask("0.6.0"),
+                requested,
+                allow_downgrade,
+                staging,
+                kept,
+            });
+            let Ok(UpdateVerdict::Refused { code, .. }) = got else {
+                panic!("{requested:?} {allow_downgrade} {staging} {kept:?}: {got:?}");
+            };
+            assert_eq!(code, "internal");
+        }
+        let got = update(&UpdateAsk {
+            ask: ask("not-a-version"),
+            requested: None,
+            allow_downgrade: false,
+            staging: "stage",
+            kept: None,
+        });
+        assert!(matches!(got, Ok(UpdateVerdict::Refused { ref code, .. }) if code == "internal"));
+        let got = check(&ask("not-a-version"));
+        assert!(matches!(got, Ok(Verdict::Refused { ref code, .. }) if code == "internal"));
+    }
+
+    /// A command the program does not know is refused by the program as
+    /// `internal`, and its one line of output is read back as that refusal.
+    #[test]
+    fn an_unknown_command_is_refused_as_internal() {
+        let _one = STARTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir();
+        let out = super::run(&["no-such-command".to_string()], &dir).expect("it runs");
+        assert!(matches!(
+            super::parse(&out),
+            Ok(super::Verdict::Refused { ref code, .. }) if code == "internal"
+        ));
+    }
+
     /// The checker runs from a private directory (mode 0700, file 0700),
     /// and a base that cannot hold it, as a temporary directory that is
     /// missing or forbids running programs cannot, is passed over for the
@@ -705,12 +1010,23 @@ mod tests {
     #[test]
     fn it_runs_from_a_private_0700_directory_and_falls_back_to_the_next_base() {
         use std::os::unix::fs::PermissionsExt;
+        let _one = STARTS.lock().unwrap_or_else(|e| e.into_inner());
         let mode = |p: &std::path::Path| {
             std::fs::metadata(p).expect("metadata").permissions().mode() & 0o777
         };
-        let root = std::env::temp_dir().join(format!("oskac-launch-test-{}", std::process::id()));
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "oskac-launch-private-fallback-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("a root");
+        let _cleanup = Scratch(root.clone());
         // A file where the first base's directory should be: it cannot be made.
         let blocked = root.join("blocked");
         std::fs::write(&blocked, b"x").expect("a file");
@@ -731,6 +1047,5 @@ mod tests {
         drop(exe);
         assert!(!dir.exists(), "the directory is removed");
         assert!(super::launch(&[blocked.join("a")], &args, &root).is_err());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

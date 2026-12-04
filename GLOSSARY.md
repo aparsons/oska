@@ -488,7 +488,7 @@ The size of a value in a profile, by one formula over its contents: 16 bytes a v
 _Avoid_: heap size, allocation size
 
 **Coverage**:
-The share of a program's lines that a test run executed, counted per function, with the lines that never ran listed. It is line coverage only: whether each side of a branch ran is a different measure and has no term yet. It describes one run, not how good the tests are.
+The share of a program's lines that a test run executed, counted per function, with the lines that never ran listed. It is line coverage only: whether each side of a branch ran is a different measure and has no term yet. It describes one run, not how good the tests are. A **tracefile** is the LCOV file `--coverage-lcov` writes for other tools, in the format of the `geninfo` man page.
 _Avoid_: test coverage, code coverage (they suggest it grades the tests)
 
 ## Compliance
