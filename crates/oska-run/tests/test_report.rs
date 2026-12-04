@@ -29,6 +29,7 @@ fn result(name: &str, status: TestStatus) -> TestResult {
         span: Span { start: 0, end: 1 },
         status,
         duration_ms: 7,
+        seed: None,
         failure: None,
         snapshots: Vec::new(),
     }

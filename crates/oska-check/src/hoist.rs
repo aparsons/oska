@@ -495,6 +495,7 @@ fn indent_before(src: &str, start: usize) -> String {
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
 )]
+#[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
     use super::add_fixes;
     use crate::package::Package;
