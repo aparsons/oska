@@ -6,7 +6,6 @@
 //! with the manifest into one list; it builds nothing different yet, so
 //! every success case here is a build that succeeds exactly as it would
 //! without the flags.
-#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
