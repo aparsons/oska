@@ -53,14 +53,25 @@ fn show(
 // store directory alone cannot be rolled back unseen. The demo seed is in
 // the source for the same reason as the key.
 fn checkpoint(fs: Fs) -> Option<store.CheckpointCapability> {
-    let seed = Secret.new(Bytes.from_hex("0707070707070707070707070707070707070707070707070707070707070707").unwrap_or(Bytes.new()))
+    let seed = Secret.new(
+        Bytes.from_hex(
+            "0707070707070707070707070707070707070707070707070707070707070707",
+        ).unwrap_or(Bytes.new()),
+    )
     let signer = ed25519.SigningKey.from_seed(seed)?
     let read = fs.read_only().restrict_to("inventory-checkpoint")
     let dir = fs.write_only().restrict_to("inventory-checkpoint")
     Some(store.CheckpointCapability.new(read, dir, signer))
 }
 
-fn work(io: Stdout, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Item>, cp: store.CheckpointCapability) -> Result<(), IoError> {
+fn work(
+    io: Stdout,
+    read: DirRead,
+    dir: DirWrite,
+    key: Secret<Bytes>,
+    codec: store.Codec<Item>,
+    cp: store.CheckpointCapability,
+) -> Result<(), IoError> {
     match store.read_protected(read, key, codec, cp) {
         Ok(items) => {
             let n = items.len()

@@ -9,10 +9,12 @@ use std.store
 struct Note { text: Untrusted<String>, pinned: Bool }
 
 fn to_value(note: Note) -> json.Value {
-    json.Value.Object([
-        json.Member(key: "text", value: json.Value.Text(note.text)),
-        json.Member(key: "pinned", value: json.Value.Bool(note.pinned)),
-    ])
+    json.Value.Object(
+        [
+            json.Member(key: "text", value: json.Value.Text(note.text)),
+            json.Member(key: "pinned", value: json.Value.Bool(note.pinned)),
+        ],
+    )
 }
 
 fn from_value(value: json.Value) -> Option<Note> {
@@ -33,14 +35,25 @@ fn show(io: Stdout, notes: store.Reader<Note>, id: String) -> Result<(), IoError
 // store directory alone cannot be rolled back unseen. The demo seed is in
 // the source for the same reason as the key.
 fn checkpoint(fs: Fs) -> Option<store.CheckpointCapability> {
-    let seed = Secret.new(Bytes.from_hex("0707070707070707070707070707070707070707070707070707070707070707").unwrap_or(Bytes.new()))
+    let seed = Secret.new(
+        Bytes.from_hex(
+            "0707070707070707070707070707070707070707070707070707070707070707",
+        ).unwrap_or(Bytes.new()),
+    )
     let signer = ed25519.SigningKey.from_seed(seed)?
     let read = fs.read_only().restrict_to("notes-checkpoint")
     let dir = fs.write_only().restrict_to("notes-checkpoint")
     Some(store.CheckpointCapability.new(read, dir, signer))
 }
 
-fn work(io: Stdout, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Note>, cp: store.CheckpointCapability) -> Result<(), IoError> {
+fn work(
+    io: Stdout,
+    read: DirRead,
+    dir: DirWrite,
+    key: Secret<Bytes>,
+    codec: store.Codec<Note>,
+    cp: store.CheckpointCapability,
+) -> Result<(), IoError> {
     match store.read_protected(read, key, codec, cp) {
         Ok(notes) => {
             let n = notes.len()

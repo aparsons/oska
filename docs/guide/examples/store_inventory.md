@@ -58,14 +58,25 @@ fn show(
 // store directory alone cannot be rolled back unseen. The demo seed is in
 // the source for the same reason as the key.
 fn checkpoint(fs: Fs) -> Option<store.CheckpointCapability> {
-    let seed = Secret.new(Bytes.from_hex("0707070707070707070707070707070707070707070707070707070707070707").unwrap_or(Bytes.new()))
+    let seed = Secret.new(
+        Bytes.from_hex(
+            "0707070707070707070707070707070707070707070707070707070707070707",
+        ).unwrap_or(Bytes.new()),
+    )
     let signer = ed25519.SigningKey.from_seed(seed)?
     let read = fs.read_only().restrict_to("inventory-checkpoint")
     let dir = fs.write_only().restrict_to("inventory-checkpoint")
     Some(store.CheckpointCapability.new(read, dir, signer))
 }
 
-fn work(io: Stdout, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Item>, cp: store.CheckpointCapability) -> Result<(), IoError> {
+fn work(
+    io: Stdout,
+    read: DirRead,
+    dir: DirWrite,
+    key: Secret<Bytes>,
+    codec: store.Codec<Item>,
+    cp: store.CheckpointCapability,
+) -> Result<(), IoError> {
     match store.read_protected(read, key, codec, cp) {
         Ok(items) => {
             let n = items.len()
@@ -130,18 +141,18 @@ fn to_value: pure
 fn from_value: pure
 fn show: Stdout (io)
 fn checkpoint: Fs (fs)
-  store_inventory.osk:58:16: Fs -> FsRead: read_only (bytes 2090..2104)
-  store_inventory.osk:58:16: FsRead -> DirRead: restrict_to "inventory-checkpoint" (bytes 2090..2140)
-  store_inventory.osk:59:15: Fs -> FsWrite: write_only (bytes 2155..2170)
-  store_inventory.osk:59:15: FsWrite -> DirWrite: restrict_to "inventory-checkpoint" (bytes 2155..2206)
+  store_inventory.osk:62:16: Fs -> FsRead: read_only (bytes 2128..2142)
+  store_inventory.osk:62:16: FsRead -> DirRead: restrict_to "inventory-checkpoint" (bytes 2128..2178)
+  store_inventory.osk:63:15: Fs -> FsWrite: write_only (bytes 2193..2208)
+  store_inventory.osk:63:15: FsWrite -> DirWrite: restrict_to "inventory-checkpoint" (bytes 2193..2244)
 fn work: Stdout (io), DirRead (read), DirWrite (dir), DirRead, DirWrite (cp)
 fn main: Stdout (io), Fs (fs)
-  store_inventory.osk:104:16: Fs -> FsWrite: write_only (bytes 3856..3871)
-  store_inventory.osk:104:16: FsWrite -> DirWrite: restrict_to "." (bytes 3856..3888)
-  store_inventory.osk:107:16: Fs -> FsRead: read_only (bytes 4003..4017)
-  store_inventory.osk:107:16: FsRead -> DirRead: restrict_to "inventory" (bytes 4003..4042)
-  store_inventory.osk:108:15: Fs -> FsWrite: write_only (bytes 4057..4072)
-  store_inventory.osk:108:15: FsWrite -> DirWrite: restrict_to "inventory" (bytes 4057..4097)
+  store_inventory.osk:115:16: Fs -> FsWrite: write_only (bytes 3921..3936)
+  store_inventory.osk:115:16: FsWrite -> DirWrite: restrict_to "." (bytes 3921..3953)
+  store_inventory.osk:118:16: Fs -> FsRead: read_only (bytes 4068..4082)
+  store_inventory.osk:118:16: FsRead -> DirRead: restrict_to "inventory" (bytes 4068..4107)
+  store_inventory.osk:119:15: Fs -> FsWrite: write_only (bytes 4122..4137)
+  store_inventory.osk:119:15: FsWrite -> DirWrite: restrict_to "inventory" (bytes 4122..4162)
 ```
 
 The store key is written in the source so that the demo runs anywhere. Do not do that in a real program. See [the store key](../store.md#the-store-key).
