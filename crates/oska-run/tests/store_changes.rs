@@ -373,7 +373,7 @@ fn every_result_carries_its_label_including_a_delete_and_after_a_reopen() {
         Err(e) => io.println(e.message())?
     }"#;
     assert_eq!(
-        run_on(&mut host, &validated),
+        run_on(&mut host, validated),
         "\
 [keep@2 public untrusted, b@3 public trusted, a@4 deleted public trusted] more=false next=4
 [keep@2 public untrusted, b@3 public trusted, a@4 deleted public trusted] more=false next=4
