@@ -14,9 +14,10 @@
 #                              test step), `formal` (Lean and TLC), `lint`
 #                              (the static checks of the source tree) or
 #                              `scripts` (the script suites and the eval
-#                              task set); CI runs the groups in separate
-#                              jobs. `checks` is all of formal, lint and
-#                              scripts. Never writes a pass stamp. See also
+#                              task set) or `editors` (the editor grammars,
+#                              the one group that needs Node, ADR 0067); CI
+#                              runs the groups in separate jobs. `checks` is
+#                              all of formal, lint, scripts and editors. Never writes a pass stamp. See also
 #                              OSKA_TEST_SHARD.
 #
 # --fast is the inner loop, and what the pre-push hook runs for a push to
@@ -88,7 +89,7 @@ export RUST_BACKTRACE="${RUST_BACKTRACE:-1}"
 cd "$(dirname "$0")/.."
 
 usage() {
-  echo "usage: scripts/check.sh [--fast] [--list] [--group tests|formal|lint|scripts|checks]" >&2
+  echo "usage: scripts/check.sh [--fast] [--list] [--group tests|formal|lint|scripts|editors|checks]" >&2
   exit 2
 }
 
@@ -102,7 +103,7 @@ while [ $# -gt 0 ]; do
     --list) mode=list ;;
     --group)
       only_group=${2:-}
-      case $only_group in tests | formal | lint | scripts | checks) ;; *) usage ;; esac
+      case $only_group in tests | formal | lint | scripts | editors | checks) ;; *) usage ;; esac
       shift
       ;;
     --internal-step)
@@ -219,7 +220,7 @@ step() {
       --docs-tests) docs=1 ;;
       --group)
         group=${2:?}
-        case $group in tests | formal | lint | scripts) ;; *)
+        case $group in tests | formal | lint | scripts | editors) ;; *)
           printf 'check.sh: step "%s": unknown group %s\n' "$name" "$group" >&2
           exit 2
           ;;
@@ -948,6 +949,22 @@ if step "eval batch driver tests" --fast-when 'scripts/eval-batch/*' --fast-when
       exit 1
     fi
     skip_step "jq not installed; skipped (CI runs it)"
+  fi
+fi
+
+if step "editor grammars" --fast-when 'editors/*' --fast-when 'crates/oska-syntax/*' --group editors; then
+  # The TextMate grammar is fresh and colours every .osk file of the
+  # repository the way the lexer reads it (spec #1223). Node and npm stay in
+  # editors/, and this group is the only one that needs them. Without Node a
+  # local run skips it with no stamp; CI must run it.
+  if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+    scripts/editors/run.sh
+  else
+    if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+      echo "check.sh: Node is not installed, and CI must run the editor grammars" >&2
+      exit 1
+    fi
+    skip_step --no-stamp "Node not installed; skipped (CI runs it)"
   fi
 fi
 

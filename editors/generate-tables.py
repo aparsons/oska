@@ -4,17 +4,18 @@
 
 The lexer is the one source of truth. `oskac lex --tables` prints its keyword,
 operator and literal tables as JSON. This script saves them as
-`tables/lexer-tables.json` and derives `tables/grammar-tables.json`, the
-regular-expression alternations that the TextMate and tree-sitter grammars
-embed. Both outputs are committed.
+`tables/lexer-tables.json`, derives `tables/grammar-tables.json` (the
+regular-expression alternations the grammars embed) and fills the TextMate
+template into `vscode/syntaxes/oska.tmLanguage.json`. All three outputs are
+committed.
 
     editors/generate-tables.py            write the two files
     editors/generate-tables.py --check    change nothing; exit 1 if either file
                                           differs from a fresh run
 
-`--oskac PATH` names the `oskac` to run (default: `oskac` on PATH, else
-`target/debug/oskac` in the repository). The script reads no other file than
-its two outputs and writes only them.
+`--oskac PATH` names the `oskac` to run (default: `target/debug/oskac` in the
+repository when it exists, else `oskac` on PATH). The script reads the
+template and writes only its three outputs.
 """
 
 import argparse
@@ -28,6 +29,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TABLES = os.path.join(HERE, "tables")
 LEXER_TABLES = os.path.join(TABLES, "lexer-tables.json")
 GRAMMAR_TABLES = os.path.join(TABLES, "grammar-tables.json")
+SYNTAXES = os.path.join(HERE, "vscode", "syntaxes")
+TEXTMATE_TEMPLATE = os.path.join(SYNTAXES, "oska.tmLanguage.template.json")
+TEXTMATE_GRAMMAR = os.path.join(SYNTAXES, "oska.tmLanguage.json")
 
 SECTIONS = ("keywords", "constants", "operators", "delimiters", "separators")
 
@@ -81,6 +85,37 @@ def derive(tables):
     }
 
 
+def fill(node, names):
+    """`node` with each `@name@` in its strings replaced by `names[name]`."""
+    if isinstance(node, str):
+        for name, value in names.items():
+            node = node.replace("@" + name + "@", value)
+        if re.search(r"@[a-z]+@", node):
+            sys.exit(f"textmate template: an unfilled placeholder in {node!r}")
+        return node
+    if isinstance(node, list):
+        return [fill(item, names) for item in node]
+    if isinstance(node, dict):
+        return {key: fill(value, names) for key, value in node.items()}
+    return node
+
+
+def textmate(tables):
+    """The TextMate grammar: the hand-written template with the lexer's
+    alternations filled in."""
+    with open(TEXTMATE_TEMPLATE, encoding="utf-8") as handle:
+        template = json.load(handle)
+    names = {
+        "keywords": alternation(tables["keywords"]),
+        "constants": alternation(tables["constants"]),
+        "operators": alternation(tables["operators"]),
+        "delimiters": alternation(tables["delimiters"]),
+        "separators": alternation(tables["separators"]),
+        "escapes": r"\\(?:" + alternation(tables["literals"]["escapes"]) + ")",
+    }
+    return fill(template, names)
+
+
 def render(value):
     return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
 
@@ -100,7 +135,11 @@ def main():
     validate(tables)
     # The lexer's own text is kept as it prints it, so the diff of the
     # committed copy is the diff of the lexer's table.
-    outputs = {LEXER_TABLES: text, GRAMMAR_TABLES: render(derive(tables))}
+    outputs = {
+        LEXER_TABLES: text,
+        GRAMMAR_TABLES: render(derive(tables)),
+        TEXTMATE_GRAMMAR: render(textmate(tables)),
+    }
 
     stale = []
     for path, wanted in outputs.items():
