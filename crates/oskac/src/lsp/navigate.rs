@@ -155,7 +155,7 @@ impl Workspace {
     fn texts_of(&self, snapshot: &Snapshot, path: &Path) -> Option<(String, String)> {
         let now = match self.documents.get(path) {
             Some(document) => document.text.clone(),
-            None => std::fs::read_to_string(path).ok()?,
+            None => super::workspace::read_file(path)?,
         };
         let then = snapshot
             .texts

@@ -334,7 +334,7 @@ impl Workspace {
                     .documents
                     .get(&file)
                     .map(|doc| doc.text.clone())
-                    .or_else(|| std::fs::read_to_string(&file).ok())?;
+                    .or_else(|| read_file(&file))?;
                 Some(format!(
                     "{{\"location\":{{\"uri\":{},\"range\":{}}},\"message\":{}}}",
                     quote(&uri::from_path(&file)),
@@ -377,4 +377,15 @@ fn publish(uri_text: &str, diagnostics: &str) -> String {
         "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":{},\"diagnostics\":{diagnostics}}}}}",
         quote(uri_text)
     )
+}
+
+/// The text of a file on disk, or `None` when it cannot be read or is a
+/// symlink: a package must not lead the server to text outside it, as
+/// loading a package refuses a symlink too.
+pub(super) fn read_file(path: &std::path::Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
 }
