@@ -1,0 +1,14 @@
+== empty store
+{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
+
+== after a write
+{"format":2,"sequence":1,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":false}
+
+== a plaintext mode asked for
+{"type":"urn:oska:store:S0010","title":"The store's mode cannot be used","detail":"store: the plain mode is not built in this version","code":"S0010"}
+
+== an unknown mode
+{"type":"urn:oska:store:S0010","title":"The store's mode cannot be used","detail":"store: corrupt log: line 1: the mode is not one this version knows","code":"S0010","line":1}
+
+== plain in a header
+{"type":"urn:oska:store:S0010","title":"The store's mode cannot be used","detail":"store: corrupt log: line 1: the plain mode is not built in this version","code":"S0010","line":1}

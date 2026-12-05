@@ -15,6 +15,11 @@
 // one before makes the log a chain: a changed, removed or reordered record
 // breaks it, and checking the chain needs no key.
 //
+// Mode (ADR 0055). Each header names the store's mode (`sealed`; a header
+// with none is sealed). This version builds only Sealed: a header that names
+// another mode, or a name it does not know, is `Mode` (`S0010`), refused
+// before the record is opened.
+//
 // Sealing. The store key is a `Secret<Bytes>` that the caller gives to
 // `open` and `read`, and that is never written. Each record has its own
 // key and nonce key, which HKDF-SHA-256 derives from the store key and the
@@ -144,10 +149,15 @@ pub enum StoreError {
     // not read: the line and the version (`0` when the header's value is
     // not a whole number). Nothing is read or repaired.
     Format(Int, Int),
+    // `S0010`: the store's mode is not one this version can use: the line
+    // (`0` when the program asked for it) and the reason. A header that
+    // names a mode this version does not know, a mode that is not built
+    // yet, or a mode that is not the one the program asked for.
+    Mode(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0009`, one for each variant.
+    // The error's stable code: `S0001` to `S0010`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -159,6 +169,7 @@ impl StoreError {
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
+            StoreError.Mode(_, _) => "S0010"
         }
     }
 
@@ -175,6 +186,7 @@ impl StoreError {
             StoreError.Seal(_) => "A record cannot be sealed"
             StoreError.Limit(_, _) => "A record or snapshot is too large"
             StoreError.Format(_, _) => "The store's format version is not known"
+            StoreError.Mode(_, _) => "The store's mode cannot be used"
         }
     }
 
@@ -186,6 +198,7 @@ impl StoreError {
             StoreError.Content(line, _) => line
             StoreError.Snapshot(line, _) => line
             StoreError.Format(line, _) => line
+            StoreError.Mode(line, _) => line
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -207,6 +220,7 @@ impl StoreError {
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
             StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
+            StoreError.Mode(_, why) => why
         }
     }
 
@@ -225,6 +239,10 @@ impl StoreError {
             StoreError.Limit(_, _) => {
                 let why = self.reason()
                 "store: too large to read back: {why}"
+            }
+            StoreError.Mode(0, _) => {
+                let why = self.reason()
+                "store: {why}"
             }
             _ => damaged(self.line(), self.reason())
         }
@@ -287,6 +305,51 @@ pub enum Trust {
 // built; a later level is a new variant, ranked above the ones before it.
 pub enum Classification {
     Public,
+}
+
+// How a store protects its records on disk, fixed when the store is created
+// and written in every record's header (ADR 0055). `Sealed` is the default:
+// each record is sealed under the store key. `Authenticated` and `Plain` are
+// the plaintext modes. This version builds only `Sealed`: a program that
+// asks for another mode, or a file whose header names one, gets `Mode`
+// (`S0010`), so no program gets a plaintext store by accident.
+pub enum StoreMode {
+    Sealed,
+    Authenticated,
+    Plain,
+}
+
+impl StoreMode {
+    // The name written to the header and shown by `describe`.
+    pub fn name(self) -> String {
+        match self {
+            StoreMode.Sealed => "sealed"
+            StoreMode.Authenticated => "authenticated"
+            StoreMode.Plain => "plain"
+        }
+    }
+
+    // The mode named `text`, or `None` for a name this version does not know.
+    fn parse(text: Untrusted<String>) -> Option<StoreMode> {
+        if text == "sealed" {
+            Some(StoreMode.Sealed)
+        } else if text == "authenticated" {
+            Some(StoreMode.Authenticated)
+        } else if text == "plain" {
+            Some(StoreMode.Plain)
+        } else {
+            None
+        }
+    }
+
+    // Whether this version can write and read the mode.
+    fn built(self) -> Bool {
+        match self {
+            StoreMode.Sealed => true
+            StoreMode.Authenticated => false
+            StoreMode.Plain => false
+        }
+    }
 }
 
 impl Classification {
@@ -432,6 +495,7 @@ struct State<T> {
     opened: String,
     snapshot: Int,
     format: Int,
+    mode: StoreMode,
 }
 
 // A snapshot that was read and checked: the live records and their labels
@@ -451,7 +515,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT)
+    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, mode: StoreMode.Sealed)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -598,6 +662,7 @@ fn header_of(seq: Int, prev: Untrusted<String>, label: Label) -> Untrusted<Strin
     let trust = label.trust.name()
     json.encode(json.Value.Object([
         json.Member(key: "format", value: json.Value.Number(json.Number.from_int(FORMAT))),
+        json.Member(key: "mode", value: json.Value.Text(StoreMode.Sealed.name())),
         json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(seq))),
         json.Member(key: "prev", value: json.Value.Text(prev)),
         json.Member(key: "class", value: json.Value.Text(class)),
@@ -683,8 +748,37 @@ fn format_of(head: json.Value, line: Int) -> Result<Int, StoreError> {
     }
 }
 
-// The format version of the record whose text after its hash is `body`.
-fn line_format(body: Untrusted<String>, line: Int) -> Result<Int, StoreError> {
+// The mode in a record's header: sealed when it names none (every record
+// before ADR 0055). A name this version does not know, a value that is not
+// text, and a mode that is not built yet are refused with `Mode`, before the
+// record is opened.
+fn mode_of(head: json.Value, line: Int) -> Result<StoreMode, StoreError> {
+    match head.get("mode") {
+        None => Ok(StoreMode.Sealed)
+        Some(_) => {
+            let named = match head.text("mode") {
+                Some(t) => t
+                None => {
+                    return Err(StoreError.Mode(line, "the mode is not a name"))
+                }
+            }
+            match StoreMode.parse(named) {
+                Some(m) => {
+                    if m.built() {
+                        Ok(m)
+                    } else {
+                        let name = m.name()
+                        Err(StoreError.Mode(line, "the {name} mode is not built in this version"))
+                    }
+                }
+                None => Err(StoreError.Mode(line, "the mode is not one this version knows"))
+            }
+        }
+    }
+}
+
+// The header of the record whose text after its hash is `body`.
+fn line_head(body: Untrusted<String>, line: Int) -> Result<json.Value, StoreError> {
     let halves = match body.split_once(" ") {
         Some(p) => p
         None => {
@@ -692,9 +786,19 @@ fn line_format(body: Untrusted<String>, line: Int) -> Result<Int, StoreError> {
         }
     }
     match json.parse(halves.at(0)) {
-        Ok(head) => format_of(head, line)
+        Ok(head) => Ok(head)
         Err(_) => Err(chain(line, "the header is not JSON"))
     }
+}
+
+// The format version of the record whose text after its hash is `body`.
+fn line_format(body: Untrusted<String>, line: Int) -> Result<Int, StoreError> {
+    format_of(line_head(body, line)?, line)
+}
+
+// The mode of the record whose text after its hash is `body`.
+fn line_mode(body: Untrusted<String>, line: Int) -> Result<StoreMode, StoreError> {
+    mode_of(line_head(body, line)?, line)
 }
 
 fn chain(line: Int, why: String) -> StoreError {
@@ -763,6 +867,7 @@ struct Checked {
     stored: json.Value,
     written: Label,
     format: Int,
+    mode: StoreMode,
 }
 
 fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
@@ -793,6 +898,7 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         return Err(chain(number, "the sequence number is not the next one"))
     }
     let format = format_of(head, number)?
+    let mode = mode_of(head, number)?
     match prev {
         Some(p) => {
             if head.text("prev") != Some(p) {
@@ -828,9 +934,9 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a put without a value"))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, mode: mode))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, mode: mode))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -891,6 +997,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                 state.labels.put(entry.key, higher(entry.value, floor))
             }
             state.format = line_format(parts.at(1), at + 1)?
+            state.mode = line_mode(parts.at(1), at + 1)?
             state.seq = ends
             state.head = snap.head
             state.first = first
@@ -937,6 +1044,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
         state.seq = state.seq + 1
         state.head = c.id
         state.format = c.format
+        state.mode = c.mode
         kept.push(line)
     }
     state.kept = "\n".join(kept)
@@ -1149,6 +1257,19 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
     }
 }
 
+// Open the store as `open` does, for a program that names the mode the store
+// must have. A store that is not there yet is created in `mode`; one that
+// is must already be in it. This version builds only `Sealed`, so another
+// mode is `Mode` (`S0010`) and nothing is written: a plaintext store is never
+// the result of a default. `open` is this call with `Sealed`.
+pub fn open_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, mode: StoreMode, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    if !mode.built() {
+        let name = mode.name()
+        return Err(StoreError.Mode(0, "the {name} mode is not built in this version"))
+    }
+    open(read, dir, key, codec, body)
+}
+
 // What a store is: the answer of `describe`. No record's content, key or
 // label is in it.
 pub struct Description {
@@ -1162,8 +1283,9 @@ pub struct Description {
     // The sequence number the snapshot ends at, `0` when the store opened
     // without one (it is missing or damaged: `Reader.opened` says which).
     pub snapshot: Int,
-    // How the records are kept: `sealed` is the only mode so far, every
-    // record sealed under the store key.
+    // How the records are kept, as the store mode's name (ADR 0055):
+    // `sealed` is the only mode this version builds, every record sealed
+    // under the store key.
     pub mode: String,
     // Whether a signed checkpoint guards the log against being cut back.
     // Always `false` until checkpoints exist (a later spec).
@@ -1186,7 +1308,7 @@ impl Description {
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: false)
+    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: state.mode.name(), rollback_protection: false)
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
