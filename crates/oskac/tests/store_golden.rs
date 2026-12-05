@@ -43,6 +43,7 @@ fn run(dir: &Path, interpret: bool) -> String {
 fn two_runs(interpret: bool, name: &str) -> String {
     let scratch = Scratch::new("oska-store", name);
     std::fs::create_dir(scratch.join("notes")).expect("the notes directory");
+    std::fs::create_dir(scratch.join("notes-checkpoint")).expect("the checkpoint directory");
     let first = run(&scratch, interpret);
     let second = run(&scratch, interpret);
     let log = std::fs::read_to_string(scratch.join("notes/log")).expect("the log");

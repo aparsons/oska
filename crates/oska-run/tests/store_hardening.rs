@@ -30,6 +30,7 @@ const KEY: &str = "Secret.new(\"hardening key\".to_bytes())";
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -47,10 +48,22 @@ fn from_value(v: json.Value) -> Option<Item> {{
     Some(Item(name: name, qty: qty))
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {KEY}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -60,7 +73,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 fn args() -> Vec<String> {
@@ -117,7 +130,7 @@ fn writer(ops: &[Op]) -> String {
         steps(ops)
     };
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {steps}        "done"
     }})
@@ -133,7 +146,7 @@ fn writer(ops: &[Op]) -> String {
 
 /// What the store holds, as the keys `k0` to `k4` and the scan order,
 /// one line each, or the error code.
-const SHOW: &str = r#"    match store.read(read, key, codec) {
+const SHOW: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             match rd.scan(store.Query.all(), 1000) {
                 Ok(rows) => {
@@ -308,8 +321,12 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         } else {
             vec![&history[acked]]
         };
+        // A creation that failed half way leaves a marker without a
+        // checkpoint: a reader refuses it (`S0010`) until a writer opens it
+        // again and finishes the creation (see `store_checkpoint.rs`).
+        let half_created = acked == 0 && step.is_none() && shown.starts_with("read S0010");
         assert!(
-            allowed.iter().any(|m| m.shown() == shown),
+            half_created || allowed.iter().any(|m| m.shown() == shown),
             "operation {n}: acknowledged {acked}, but the store holds\n{shown}\nafter:\n{}",
             out.stdout
         );
@@ -512,7 +529,7 @@ const VERIFY_AND_SHOW: &str = r#"    match store.verify(read, key) {
             io.println("verify {code}")?
         }
     }
-    match store.read(read, key, codec) {
+    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             match rd.scan(store.Query.all(), 1000) {
                 Ok(rows) => {
@@ -561,18 +578,25 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
         let out = printed(&mut host, VERIFY_AND_SHOW);
         let (verify, read) = out.split_once('\n').expect("two parts");
         let context = format!("seed {seed} (replay with OSKA_STORE_SEED={seed}):\n{out}");
-        if read.starts_with("read S000") || read.starts_with("scan S000") {
-            // A typed error, with the code of a damage.
+        if read.starts_with("read S00") || read.starts_with("scan S00") {
+            // A typed error, with the code of a damage, or of a store that is
+            // shorter than its checkpoint (`S0010`).
             assert!(
                 read.starts_with("read S0002")
                     || read.starts_with("read S0003")
                     || read.starts_with("read S0004")
-                    || read.starts_with("read S0005"),
+                    || read.starts_with("read S0005")
+                    || read.starts_with("read S0010"),
                 "{context}"
             );
             typed += 1;
-            // `verify` agrees that something is wrong.
-            assert!(verify != "verify ok", "{context}");
+            // `verify` agrees that something is wrong, unless the damage is
+            // a cut at a record boundary: a valid shorter history, which only
+            // the checkpoint sees.
+            assert!(
+                verify != "verify ok" || read.starts_with("read S0010"),
+                "{context}"
+            );
         } else {
             // A read that worked shows a store that some prefix of the
             // history gives, never a mixture.
@@ -583,12 +607,12 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
             good += 1;
         }
         // A store that verifies is a store that reads.
-        if verify == "verify ok" {
+        if verify == "verify ok" && !read.starts_with("read S0010") {
             assert!(
                 history.iter().any(|m| m.shown() == read),
                 "{context}verified, but does not read as a prefix"
             );
-        } else {
+        } else if verify != "verify ok" {
             assert!(
                 verify.starts_with("verify S000"),
                 "{context}verify gave no code"
@@ -596,7 +620,9 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
         }
     }
     if std::env::var("OSKA_STORE_SEED").is_err() {
-        assert!(typed > 0 && good > 0, "typed {typed}, good {good}");
+        // With a checkpoint most damage is refused: a cut that was a valid
+        // shorter history is `S0010`, so reads that work are rare.
+        assert!(typed > 0, "typed {typed}, good {good}");
     }
 }
 
@@ -609,7 +635,7 @@ fn a_record_over_the_read_limit_is_refused_before_it_is_written() {
     let mut host = world();
     let out = printed(
         &mut host,
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("small", Item(name: "ok", qty: 1))
         let big = "x".repeat(9000000)
@@ -645,15 +671,14 @@ fn a_record_over_the_read_limit_is_refused_before_it_is_written() {
     assert_eq!(shown, "small=1\nlen 1\n");
 }
 
-/// The known gap, recorded so it is never taken for a protection: a log cut
-/// exactly at a line break opens without an error and `verify` calls it ok,
-/// as a shorter history. Only a signed checkpoint (spec #1044) detects it
-/// (docs/guide/store.md, "Crashes and damage"). If this test starts to
-/// fail, the gap has closed: update the guide and the fuzzer's comment.
+/// The gap that a signed checkpoint closes (spec #1044, ADR 0053): a log cut
+/// exactly at a line break is a valid shorter history, so `verify`, which has
+/// no checkpoint, calls it ok, but a reader that presents the checkpoint
+/// capability refuses it. The store without a checkpoint still reads the
+/// shorter history, as the guide says ("Crashes and damage").
 #[test]
-fn a_log_cut_at_a_record_boundary_is_not_detected_a_known_gap() {
+fn a_log_cut_at_a_record_boundary_is_refused_with_a_checkpoint() {
     let ops = [Op::Put(1, 1), Op::Put(2, 2), Op::Put(3, 3)];
-    let history = prefixes(&ops);
     let mut built = world();
     printed(&mut built, &writer(&ops));
     let log = built.file("data/log").expect("log").to_string();
@@ -663,16 +688,25 @@ fn a_log_cut_at_a_record_boundary_is_not_detected_a_known_gap() {
         let mut host = FakeHost::from_world(built.world()).with_file("data/log", &cut);
         let out = printed(&mut host, VERIFY_AND_SHOW);
         let (verify, read) = out.split_once('\n').expect("two parts");
+        assert_eq!(verify, "verify ok", "verify has no checkpoint: {out}");
         assert_eq!(
-            verify, "verify ok",
-            "a cut at a boundary verifies ok: {out}"
-        );
-        assert_eq!(
-            read,
-            history[keep].shown(),
-            "the shorter history reads: {out}"
+            read, "read S0010\n",
+            "the checkpoint refuses the cut {keep}: {out}"
         );
     }
+}
+
+/// `body` for a store made before checkpoints: the calls that need no
+/// checkpoint capability.
+fn legacy(body: &str) -> String {
+    body.replace(
+        "store.read_protected(read, key, codec, cp)",
+        "store.read(read, key, codec)",
+    )
+    .replace(
+        "store.open(read, dir, key, codec, cp, ",
+        "store.open_unprotected(read, dir, key, codec, ",
+    )
 }
 
 // ---- files written before the key schedule was cached (#1049) ---------------------------
@@ -686,20 +720,22 @@ fn a_log_cut_at_a_record_boundary_is_not_detected_a_known_gap() {
 fn stores_written_before_the_cached_key_schedule_open_and_verify() {
     let with_snapshot = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", include_str!("fixtures/store_v0/log"))
         .with_file("data/snapshot", include_str!("fixtures/store_v0/snapshot"));
     let log_only = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", include_str!("fixtures/store_v0_log/log"));
     // k1 put 1, k2 put 2, k1 put 3, delete k2, (snapshot), k3 put 4.
     let expected = "k1=3\nk3=4\nlen 2\n";
     for (name, mut host) in [("snapshot", with_snapshot), ("log", log_only)] {
-        let out = printed(&mut host, VERIFY_AND_SHOW);
+        let out = printed(&mut host, &legacy(VERIFY_AND_SHOW));
         assert_eq!(out, format!("verify ok\n{expected}"), "{name}: {out}");
         // The old store takes a write and reads it back.
-        let wrote = printed(&mut host, &writer(&[Op::Put(4, 9)]));
+        let wrote = printed(&mut host, &legacy(&writer(&[Op::Put(4, 9)])));
         assert_eq!(wrote, "ack\ndone\n", "{name}: {wrote}");
-        let out = printed(&mut host, VERIFY_AND_SHOW);
+        let out = printed(&mut host, &legacy(VERIFY_AND_SHOW));
         assert_eq!(out, "verify ok\nk1=3\nk3=4\nk4=9\nlen 3\n", "{name}: {out}");
     }
 }
