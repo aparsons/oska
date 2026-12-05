@@ -6,10 +6,14 @@ Design note for `std.store` (ADR 0040, spec #842). `StoreLog.tla` is the model, 
 
 | Model | What it covers | Bound | TLC in the formal step |
 | --- | --- | --- | --- |
-| `StoreLog` | an append-only log, a snapshot that lets the log's front be dropped, a crash, open | up to 3 records with labels 0 and 1, one snapshot, one crash | about 1 s (8,898 states) |
+| `StoreLog` | an append-only log, a snapshot that lets the log's front be dropped, a signed checkpoint, a batch, a crash or an attacker, open | up to 3 records with labels 0 and 1, one snapshot, one crash or one tamper | about 2 s (73,278 states) |
 | `StoreLogAckEarly` | `StoreLog` that acknowledges a write before its sync (broken on purpose) | as `StoreLog` | fails: `AckedSurvive` violated in a 4-state trace |
 | `StoreLogRenameFirst` | `StoreLog` that renames the snapshot before syncing its data (broken on purpose) | as `StoreLog` | fails: `TruncateOnlyAfterDurableSnapshot` violated in a 7-state trace; `AckedSurvive` fails too, one crash later |
 | `StoreLogNoChecksum` | `StoreLog` whose open accepts a torn record (broken on purpose) | as `StoreLog` | fails: `ChainValid` violated in a 3-state trace |
+| `StoreLogNoCheckpointCheck` | open does not compare the store with its checkpoint (broken on purpose) | as `StoreLog` | fails: `NoSilentRollback` violated in a 5-state trace |
+| `StoreLogCheckpointEarly` | a checkpoint covers a record before its sync (broken on purpose) | as `StoreLog` | fails: `CrashMeetsCheckpoint` violated in a 4-state trace |
+| `StoreLogTornBatch` | a batch is two records with no wrapper (broken on purpose) | as `StoreLog` | fails: `NoHalfBatch` violated in a 4-state trace |
+| `StoreLogNoVersionCheck` | open accepts a header version it does not know (broken on purpose) | as `StoreLog` | fails: `KnownVersionOnly` violated in a 2-state trace |
 
 The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that starts with `\* expect-violation: NAME` passes the step only when TLC finds `NAME` violated.
 
@@ -22,6 +26,19 @@ The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that star
 | `ChainValid` | invariant | every record that open takes has a valid checksum and chain link |
 | `NoLabelDowngrade` | invariant | no record comes back with a lower label than it was written with |
 | `TruncateOnlyAfterDurableSnapshot` | invariant | the log's front is dropped only after a durable, intact snapshot covers it |
+| `CrashMeetsCheckpoint` | invariant | a crash never leaves a store shorter than its checkpoint, so open never refuses a store that only crashed |
+| `NoSilentRollback` | invariant | a store that an attacker cut or rolled back, and that open did not refuse, holds every record up to the checkpoint, unchanged |
+| `AckedBelowCheckpoint` | invariant | an acknowledged write at or below the checkpoint comes back unchanged after a crash or an unrefused tamper |
+| `KnownVersionOnly` | invariant | a store whose header holds an unknown format version is refused |
+| `NoHalfBatch` | invariant | a crash never leaves half a batch |
+
+## The checkpoint, the batch and the format version (ADR 0053, spec #1044)
+
+- **Checkpoint.** `WriteCheckpoint` signs the durable sequence and keeps it outside the directory. The order is: append, sync the log, write the checkpoint, acknowledge. The checkpoint never covers a record that no sync made durable (`CheckpointAfterSync`); otherwise a crash could leave a store shorter than its checkpoint and open would refuse a store that only crashed (`StoreLogCheckpointEarly`). The checkpoint file itself is replaced atomically and durably through the checkpoint capability (a temporary file, a sync, a rename and a directory sync, as for the snapshot), and the model assumes a crash does not tear it. Tampering with it (a bit flip, an older valid one, deletion) is the attack tests' job: the signature and the sequence check refuse them.
+- **The window.** A write that was appended and synced but whose checkpoint was not yet written is not covered by the checkpoint, so a rollback of just that write is not seen. The guide states this window (ticket #1084).
+- **Tamper.** `Tamper` is an attacker on the directory alone: a log cut at a record boundary, or an older copy of the directory put back, both leave a valid chain of the first k records. The model treats a record's identity as its hash, so a copy that forks from the chain is not modelled: a fork differs at its sequence, and the engine compares the head hash there (attack tests).
+- **Batch.** A batch is one append and one sync. As one record in the chain it has one checksum, so a crash tears it whole or keeps it whole. `StoreLogTornBatch` writes it as two records instead, and a crash that keeps the first violates `NoHalfBatch`: that is how a crash tears a batch, and why the design is one record.
+- **Format version.** The header's version is read at open. An unknown one is refused (`CheckVersion`), and a store made before the version existed has a header the engine reads as the first version.
 
 ## What the crash may do
 

@@ -320,6 +320,8 @@ fn the_module_has_no_trust_assertion_and_a_short_list_of_exposures() {
 }
 
 #[test]
+// `std.ed25519` is not here: it has one audit site, where a signature or a
+// public key leaves the secret domain (`std_ed25519.rs`).
 fn the_crypto_modules_it_uses_have_no_audit_site() {
     for source in [
         include_str!("../src/std/hkdf.osk"),
@@ -333,7 +335,6 @@ fn the_crypto_modules_it_uses_have_no_audit_site() {
         include_str!("../src/std/montgomery.osk"),
         include_str!("../src/std/ecdsa.osk"),
         include_str!("../src/std/rsa.osk"),
-        include_str!("../src/std/ed25519.osk"),
         include_str!("../src/std/x509.osk"),
     ] {
         let report = check(source);

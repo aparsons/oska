@@ -159,6 +159,7 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.Budget(12, 10),
         store.StoreError.Seal("no record key"),
         store.StoreError.Limit(9000000, 8388608),
+        store.StoreError.Format(1, 9),
     ]
     for e in errors {
         io.println(e.code())?
