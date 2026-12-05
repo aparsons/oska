@@ -25,6 +25,7 @@ const KEY: &str = "Secret.new(\"snapshot key\".to_bytes())";
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -63,10 +64,22 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {KEY}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
 {body}
@@ -77,7 +90,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 }
 
 /// Print how the store opened, then every key `k1` to `k4`, or the error.
-const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+const SHOW_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             let how = rd.opened()
             io.println("opened: {how}")?
@@ -93,7 +106,7 @@ const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
 /// error.
 fn writing_with(codec: &str, ops: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, {codec}, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, {codec}, cp, |s: store.Store<Item>| {{
         var st = s
 {ops}
         "done"
@@ -116,7 +129,7 @@ fn put(key: &str, qty: i64) -> String {
 const SNAPSHOT: &str = "        let _ = st.snapshot()\n";
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 fn stdout(host: &mut FakeHost, body: &str) -> String {
@@ -200,9 +213,15 @@ fn untrimmed() -> FakeHost {
     let snap = host.file("data/snapshot").expect("snapshot").to_string();
     let tail = log(&host);
     let all = format!("{full}{}\n", tail.last().expect("record 4"));
+    // The marker and the checkpoint of the store that wrote it: the crash
+    // left them as they were.
+    let marker = host.file("data/protected").expect("marker").to_string();
+    let checkpoint = host.file("cp/checkpoint").expect("checkpoint").to_string();
     world()
         .with_file("data/log", &all)
         .with_file("data/snapshot", &snap)
+        .with_file("data/protected", &marker)
+        .with_file("cp/checkpoint", &checkpoint)
 }
 
 const ALL_FOUR: &str =
@@ -326,8 +345,8 @@ fn a_snapshot_keeps_each_records_label() {
     let shown = stdout(
         &mut host,
         &SHOW_ALL.replace(
-            "store.read(read, key, codec)",
-            "store.read(read, key, vcodec)",
+            "store.read_protected(read, key, codec, cp)",
+            "store.read_protected(read, key, vcodec, cp)",
         ),
     );
     assert_eq!(
@@ -481,8 +500,8 @@ fn an_older_snapshot_put_back_is_an_error_when_the_log_no_longer_has_its_end() {
 fn the_wrong_key_shows_nothing_through_a_snapshot() {
     let mut host = snapshotted();
     let wrong = SHOW_ALL.replace(
-        "store.read(read, key, codec)",
-        "store.read(read, Secret.new(\"nope\".to_bytes()), codec)",
+        "store.read_protected(read, key, codec, cp)",
+        "store.read_protected(read, Secret.new(\"nope\".to_bytes()), codec, cp)",
     );
     let out = stdout(&mut host, &wrong);
     assert!(out.starts_with("store: corrupt log:"), "{out}");
