@@ -268,6 +268,131 @@ fn a_revision_survives_a_snapshot_and_a_reopen_through_it() {
 }
 
 #[test]
+fn delete_if_zero_on_a_missing_key_writes_nothing_and_takes_no_sequence_number() {
+    let mut host = world();
+    let steps = r#"        let _ = st.put("a", item(1))
+        lines.push(outcome(st.delete_if("nothing", 0)))
+        lines.push(show("sequence", st.describe().sequence))
+        lines.push(outcome(st.delete_if("nothing", 4)))
+        lines.push(show("sequence", st.describe().sequence))
+        let _ = st.delete("a")
+        lines.push(outcome(st.delete_if("a", 0)))
+        lines.push(show("sequence", st.describe().sequence))"#;
+    assert_eq!(
+        run_on(&mut host, &writer(steps)),
+        "\
+ok
+sequence 1
+S0009 store: conflict: expected revision 4, the key is at revision 0
+sequence 1
+ok
+sequence 2
+"
+    );
+    assert_eq!(host.file("data/log").expect("the log").lines().count(), 2);
+}
+
+/// A program that writes the snapshot of `HISTORY`'s live records (`a` at
+/// quantity 3, `c` at 4) as of record 5 whose line hashes to `prev`, the way
+/// `std.store` does but with no `rev` in the records, as a store made before
+/// revisions did.
+fn forged_snapshot(prev: &str) -> String {
+    format!(
+        r#"    let prk = hkdf.extract(Secret.new("oska.store.v1".to_bytes()), key)
+    let records = json.Value.List([
+        json.Value.Object([
+            json.Member(key: "key", value: json.Value.Text("a")),
+            json.Member(key: "class", value: json.Value.Text("public")),
+            json.Member(key: "trust", value: json.Value.Text("untrusted")),
+            json.Member(key: "value", value: to_value(item(3))),
+        ]),
+        json.Value.Object([
+            json.Member(key: "key", value: json.Value.Text("c")),
+            json.Member(key: "class", value: json.Value.Text("public")),
+            json.Member(key: "trust", value: json.Value.Text("untrusted")),
+            json.Member(key: "value", value: to_value(item(4))),
+        ]),
+    ])
+    let text = json.encode(json.Value.Object([json.Member(key: "records", value: records)]))
+    let header = json.encode(json.Value.Object([
+        json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(5))),
+        json.Member(key: "prev", value: json.Value.Text("{prev}")),
+        json.Member(key: "kind", value: json.Value.Text("snapshot")),
+    ]))
+    let enc = hkdf.expand(prk, "snapshot key 5".to_bytes(), 32)
+    let nonce_key = hkdf.expand(prk, "snapshot nonce 5".to_bytes(), 32)
+    let k = match enc {{
+        Some(k) => k
+        None => {{
+            return Ok(())
+        }}
+    }}
+    let n = match nonce_key {{
+        Some(n) => n
+        None => {{
+            return Ok(())
+        }}
+    }}
+    let plain = Secret.new(copied(text.to_bytes()))
+    var material = n
+    material.append(plain)
+    let nonce = material_nonce(material)
+    match chacha20poly1305.seal(k, nonce, copied(header.to_bytes()), plain) {{
+        Some(sealed) => {{
+            let nonce_hex = nonce.to_hex()
+            let sealed_hex = sealed.expose().to_hex()
+            let body = "{{header}} {{nonce_hex}}{{sealed_hex}}"
+            let id = sha2.sha256(body.to_bytes()).to_hex()
+            let _ = dir.write(Path.new("snapshot"), "{{id}} {{body}}\n")
+        }}
+        None => io.println("no seal")?
+    }}"#
+    )
+}
+
+#[test]
+fn a_snapshot_without_rev_reads_each_record_at_the_snapshots_sequence_number() {
+    let mut host = world();
+    let steps = format!("{HISTORY}\n        let _ = st.snapshot()");
+    run_on(&mut host, &writer(&steps));
+    let log = host.file("data/log").expect("the log").to_string();
+    let prev = log.split(' ').next().expect("the hash").to_string();
+    // Replace the snapshot with one that has no `rev`.
+    let source = program(&forged_snapshot(&prev))
+        .replace(
+            "use std.store\n",
+            "use std.store\nuse std.hkdf\nuse std.sha2\nuse std.chacha20poly1305\n\nfn copied(data: Untrusted<Bytes>) -> Bytes {\n    var out = Bytes.new()\n    for i in 0..data.len() {\n        out.push(data.at(i))\n    }\n    out\n}\n\nfn material_nonce(material: Secret<Bytes>) -> Bytes {\n    sha2.sha256_secret(material).slice(0, 12).expose()\n}\n",
+        );
+    let out = run_differential(&mut host, &source, &[]);
+    assert!(
+        out.diagnostics.is_empty()
+            && out.panic.is_none()
+            && out.exit_code == 0
+            && out.stdout.is_empty(),
+        "{out:#?}"
+    );
+    // It opens through the snapshot, and both records are at revision 5.
+    let steps = r#"            lines.push(show("a", st.get_rev("a")))
+            lines.push(show("b", st.get_rev("b")))
+            lines.push(show("c", st.get_rev("c")))
+            lines.push(st.opened())"#;
+    assert_eq!(
+        run_on(&mut host, &reader(steps)),
+        "a 5\nb 0\nc 5\nsnapshot\n"
+    );
+    // A conditional write names that revision, and the next snapshot keeps
+    // the revision it gives.
+    let steps = r#"        lines.push(outcome(st.put_if("a", item(7), 3)))
+        lines.push(outcome(st.put_if("a", item(7), 5)))
+        lines.push(show("a", st.get_rev("a")))
+        lines.push(show("c", st.get_rev("c")))"#;
+    assert_eq!(
+        run_on(&mut host, &writer(steps)),
+        "S0009 store: conflict: expected revision 3, the key is at revision 5\nok\na 6\nc 5\n"
+    );
+}
+
+#[test]
 fn the_conflict_error_prints_as_the_golden_file_says() {
     let mut out = String::new();
     let mut host = world();

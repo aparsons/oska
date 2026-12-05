@@ -1460,18 +1460,17 @@ impl<T> Store<T> {
     // Otherwise `Conflict` with the revision expected and the one the key
     // has, and nothing is written.
     pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<(), StoreError> {
-        let actual = revision(self.state, key)
-        if actual != expected {
-            return Err(StoreError.Conflict(expected, actual))
-        }
+        expect_revision(self.state, key, expected)?
         self.put(key, value)
     }
 
     // `delete`, if the key is still at revision `expected`, as `put_if`.
+    // Deleting a key with no record at `expected` of `0` is already done:
+    // it returns `Ok` and writes nothing, so it takes no sequence number.
     pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
-        let actual = revision(self.state, key)
-        if actual != expected {
-            return Err(StoreError.Conflict(expected, actual))
+        expect_revision(self.state, key, expected)?
+        if expected == 0 {
+            return Ok(())
         }
         self.delete(key)
     }
@@ -1523,6 +1522,16 @@ fn revision<T>(state: State<T>, key: Untrusted<String>) -> Int {
         Some(r) => r
         None => 0
     }
+}
+
+// `Ok` when `key` is at revision `expected` in `state`, else `Conflict` with
+// both revisions.
+fn expect_revision<T>(state: State<T>, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
+    let actual = revision(state, key)
+    if actual != expected {
+        return Err(StoreError.Conflict(expected, actual))
+    }
+    Ok(())
 }
 
 // The text of the snapshot of `state`.

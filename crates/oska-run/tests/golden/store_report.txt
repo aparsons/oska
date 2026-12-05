@@ -70,4 +70,7 @@ store: corrupt log: no record key
 S0008
 store: too large to read back: 9000000 bytes, limit 8388608
 {"type":"urn:oska:store:S0008","title":"A record or snapshot is too large","detail":"store: too large to read back: 9000000 bytes, limit 8388608","code":"S0008","size":9000000,"limit":8388608}
+S0009
+store: conflict: expected revision 3, the key is at revision 7
+{"type":"urn:oska:store:S0009","title":"The key changed since it was read","detail":"store: conflict: expected revision 3, the key is at revision 7","code":"S0009","expected":3,"actual":7}
 
