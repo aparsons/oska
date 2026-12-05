@@ -322,6 +322,43 @@ fn an_unwritable_output_is_refused() {
     );
 }
 
+// ---- `--embed` (ADR 0060, ticket #1179) -----------------------------------------
+
+/// A program that reads back one embedded asset, as `native_embedded.rs`
+/// and `build_embed.rs`'s `READS_GREETING` do.
+const READS_GREETING: &str =
+    "use std.embedded\n\nfn main(io: Stdout) -> Result<(), IoError> {\n    \
+                               let h = embedded.asset(\"greeting\")\n    \
+                               match embedded.read(h) {\n        \
+                               Ok(bytes) => {\n            \
+                               match bytes.to_text() {\n                \
+                               Some(text) => io.println(text)\n                \
+                               None => io.println(\"not utf8\")\n            }\n        \
+                               }\n        Err(e) => io.println(e.code)\n    }\n}\n";
+
+/// Acceptance (ticket #1179): the same program, built without `--embed`
+/// (refused: the checker has never heard of the asset `"greeting"`
+/// names) and with it (built, embedding `greeting.txt`).
+#[test]
+fn the_same_program_builds_differently_with_and_without_embed() {
+    assert_golden(
+        "embed_without_flag",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("greeting.txt", "hello from disk"),
+        ],
+        &["build", "hello.osk"],
+    );
+    assert_golden(
+        "embed_with_flag",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("greeting.txt", "hello from disk"),
+        ],
+        &["build", "hello.osk", "--embed", "greeting.txt=greeting"],
+    );
+}
+
 // ---- The executable ------------------------------------------------------------
 
 /// A field of `bytes`, little-endian, at `at`.
