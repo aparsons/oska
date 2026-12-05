@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "keywordPattern": "\\b(?:continue|requires|ensures|implies|return|struct|unsafe|break|const|match|scope|trait|while|else|enum|impl|self|test|cap|for|let|pub|use|var|fn|if|in)\\b",
+  "constantPattern": "\\b(?:false|true)\\b",
+  "operatorPattern": "!=|&&|->|\\.\\.|<=|==|=>|>=|\\|\\||!|%|&|\\*|\\+|-|/|<|=|>|\\?|\\^|\\||~",
+  "delimiterPattern": "\\(|\\)|\\[|\\]|\\{|\\}",
+  "separatorPattern": "#|,|\\.|:|@",
+  "commentPrefix": "//",
+  "stringDelimiter": "\"",
+  "escapePattern": "\\\\(?:\"|0|\\\\|n|r|t|\\{|\\})"
+}

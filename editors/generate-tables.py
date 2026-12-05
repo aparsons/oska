@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Write the editor grammars' tables from the lexer (spec #1223, ticket #1236).
+
+The lexer is the one source of truth. `oskac lex --tables` prints its keyword,
+operator and literal tables as JSON. This script saves them as
+`tables/lexer-tables.json` and derives `tables/grammar-tables.json`, the
+regular-expression alternations that the TextMate and tree-sitter grammars
+embed. Both outputs are committed.
+
+    editors/generate-tables.py            write the two files
+    editors/generate-tables.py --check    change nothing; exit 1 if either file
+                                          differs from a fresh run
+
+`--oskac PATH` names the `oskac` to run (default: `oskac` on PATH, else
+`target/debug/oskac` in the repository). The script reads no other file than
+its two outputs and writes only them.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TABLES = os.path.join(HERE, "tables")
+LEXER_TABLES = os.path.join(TABLES, "lexer-tables.json")
+GRAMMAR_TABLES = os.path.join(TABLES, "grammar-tables.json")
+
+SECTIONS = ("keywords", "constants", "operators", "delimiters", "separators")
+
+
+def run_oskac(oskac):
+    """The lexer's tables, as `oskac lex --tables` prints them."""
+    done = subprocess.run(
+        [oskac, "lex", "--tables"], capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        sys.exit(f"`{oskac} lex --tables` failed:\n{done.stderr}")
+    return done.stdout
+
+
+def validate(tables):
+    if tables.get("version") != 1:
+        sys.exit("lexer tables: unknown version")
+    for section in SECTIONS:
+        words = tables.get(section)
+        if not words or len(set(words)) != len(words):
+            sys.exit(f"lexer tables: section {section!r} is empty or repeats a word")
+    if not isinstance(tables.get("literals"), dict):
+        sys.exit("lexer tables: missing literals")
+
+
+def escape(word):
+    """Escape only the regular-expression metacharacters, so the result is
+    valid in Oniguruma, JavaScript (also with the `u` flag) and Rust."""
+    return re.sub(r"[\\^$.|?*+()\[\]{}]", lambda m: "\\" + m.group(0), word)
+
+
+def alternation(words):
+    """A regular expression that matches any of `words`, longest first, so
+    that `==` wins over `=`. Escaped for Oniguruma and JavaScript alike."""
+    ordered = sorted(words, key=lambda w: (-len(w), w))
+    return "|".join(escape(w) for w in ordered)
+
+
+def derive(tables):
+    """The patterns the grammars embed."""
+    return {
+        "version": 1,
+        "keywordPattern": r"\b(?:" + alternation(tables["keywords"]) + r")\b",
+        "constantPattern": r"\b(?:" + alternation(tables["constants"]) + r")\b",
+        "operatorPattern": alternation(tables["operators"]),
+        "delimiterPattern": alternation(tables["delimiters"]),
+        "separatorPattern": alternation(tables["separators"]),
+        "commentPrefix": tables["literals"]["comment"],
+        "stringDelimiter": tables["literals"]["string"],
+        "escapePattern": r"\\(?:" + alternation(tables["literals"]["escapes"]) + ")",
+    }
+
+
+def render(value):
+    return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--oskac")
+    args = parser.parse_args()
+
+    oskac = args.oskac
+    if oskac is None:
+        local = os.path.join(HERE, "..", "target", "debug", "oskac")
+        oskac = "oskac" if not os.path.exists(local) else os.path.abspath(local)
+    text = run_oskac(oskac)
+    tables = json.loads(text)
+    validate(tables)
+    # The lexer's own text is kept as it prints it, so the diff of the
+    # committed copy is the diff of the lexer's table.
+    outputs = {LEXER_TABLES: text, GRAMMAR_TABLES: render(derive(tables))}
+
+    stale = []
+    for path, wanted in outputs.items():
+        try:
+            with open(path, encoding="utf-8") as handle:
+                current = handle.read()
+        except FileNotFoundError:
+            current = None
+        if current != wanted:
+            stale.append(path)
+            if not args.check:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(wanted)
+    if args.check and stale:
+        names = ", ".join(os.path.relpath(p, HERE) for p in stale)
+        sys.exit(
+            f"stale: editors/{names} differ from the lexer. "
+            "Run `editors/generate-tables.py` and commit the result."
+        )
+
+
+if __name__ == "__main__":
+    main()
