@@ -1519,6 +1519,8 @@ struct SnapHead {
 }
 
 // Why a snapshot does not check, and at which of its lines (`0` for none).
+// `line` is `0` when the line number is not known: an old one-line snapshot, or
+// a new one with a single line that does not read.
 struct SnapBad {
     line: Int,
     why: String,
@@ -2323,7 +2325,7 @@ impl<T> Store<T> {
 }
 
 // Write the snapshot of `state` to `tmp` as many lines, then sync the file's
-// data after the last one (`SyncAfterLines` in the model). The first line
+// data after the last one (`SyncSnap`, with `SyncAfterLines`, in the model). The first line
 // holds no record and says how many lines there are; each of the others
 // holds one live record and is sealed on its own, so the snapshot can be
 // read and checked one line at a time, and a damaged line is found by its

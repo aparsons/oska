@@ -14,7 +14,7 @@ A store is one directory. It holds these files:
 | `snapshot` | The live records at one point, if the program took a snapshot: one line for each live record, and a first line that counts them. |
 | `.oska-lock` | The lock of the one writer. It stays in the directory, so skip it when you list a store. |
 
-Each record is sealed on its own with ChaCha20-Poly1305. The key for each record comes from the store key and the record's sequence number (HKDF-SHA-256). HKDF's extract step depends only on the store key, so an open does it once and a write or a replayed record only does the expand step. The result lives as long as the open store and no longer. The key and the value of a record are inside the seal. The header of a record is not. It shows the sequence number, the hash of the previous line, and the record's label.
+Each record is sealed on its own with ChaCha20-Poly1305. The key for each record comes from the store key and the record's sequence number (HKDF-SHA-256). HKDF's extract step depends only on the store key, so an open does it once and a write or a replayed record only does the expand step. The result lives as long as the open store and no longer. Each line of a snapshot gets its own key and nonce from its line number, as a record does from its sequence number. The key and the value of a record are inside the seal. The header of a record is not. It shows the sequence number, the hash of the previous line, and the record's label.
 
 The log is a hash chain. Each line holds the hash of the line before it. A changed, removed or reordered record breaks the chain. You can check the chain without the store key.
 
@@ -153,7 +153,7 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0005` | `Snapshot` | The log and the snapshot disagree, or one is missing without the other. | Stop. Run `verify` on a copy. |
 | `S0006` | `Budget` | A scan was refused: the store holds more live records than the row budget. | Raise the budget, or narrow the work. |
 | `S0007` | `Seal` | The store could not seal a record. It has not happened with a key that opened a record. | Report it. |
-| `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
+| `S0008` | `Limit` | A record, or a snapshot line (one live record), is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
 | `S0009` | `Format` | A record's header names a format version this version does not read. Nothing is read or repaired. | Update `oskac`, or leave the store. |
 | `S0010` | `NoIndex` | An indexed scan named an index that was not declared in this `open`, or a `Reader` from `store.read`, which has none. | Declare the index with `index_text`, `index_int` or an ordered variant, then scan. |
 | `S0011` | `SnapshotLine` | A line of the snapshot does not check, and the log cannot stand in for it: its hash, its seal, its place, its link to the line before, or the number of lines. `line()` is the snapshot's line, counted from 1. | Stop. Restore the snapshot from a backup, or run `verify` on a copy. |
@@ -225,7 +225,7 @@ These figures are from one x86_64 Linux machine with 4 cores, a native executabl
 | `put` of N new records, one sync each | 0.48 s | 4.8 s | 48 s (est.) |
 | open a store of N records (`store.read`) | 0.23 s | 2.5 s | 25 s (est.) |
 | `scan` over N live records, with the open | 0.23 s | 2.6 s | 26 s (est.) |
-| one `put` and a `snapshot`, with the open | 0.21 s | 1.8 s | refused (`S0008`) |
+| one `put` and a `snapshot`, with the open | 0.21 s | 1.8 s | not measured since the snapshot became many lines (it was refused, `S0008`) |
 
 Before spec #1043 a `put` cost about 0.65 ms and an open about 0.33 ms a record, on the same machine. Caching HKDF's extract step (one derivation fewer for each write and each replayed record) took about a quarter off both. The cost per record did not grow between 1,000 and 100,000 records, so the figures scale in a straight line. The 100,000 rows marked "est." are the 10,000 figures times 10.
 

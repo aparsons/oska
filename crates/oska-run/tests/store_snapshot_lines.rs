@@ -513,3 +513,37 @@ fn a_store_with_no_live_record_takes_a_snapshot_of_one_line() {
         "opened: snapshot\nk1=-\nk2=-\nk3=-\nk4=4\n"
     );
 }
+
+#[test]
+fn a_snapshot_written_under_another_key_does_not_open() {
+    // The same operations under a different store key: a snapshot that is
+    // whole and consistent in itself, and that the store key cannot open.
+    let mut other = FakeHost::new().with_dir("data");
+    let ops = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+        var st = s
+        st.snapshot_after(0, 0)
+        let _ = st.put("k1", Item(name: "k1", qty: 1))
+        let _ = st.put("k2", Item(name: "k2", qty: 2))
+        let _ = st.put("k3", Item(name: "k3", qty: 3))
+        let _ = st.delete("k2")
+        let _ = st.snapshot()
+        "done"
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }"#;
+    let src = program(ops).replace("\"store key\"", "\"another key\"");
+    let out = run_differential(&mut other, &src, &[]);
+    assert_eq!(out.stdout, "done\n", "{out:#?}");
+    let foreign = snapshot_of(&other);
+    assert_eq!(foreign.lines().count(), 3);
+    let host = new_world();
+    let mut replayed = with_snapshot(&host, &foreign);
+    let out = stdout(&mut replayed, SHOW);
+    assert!(
+        out.starts_with("S0011 1 store: corrupt snapshot: line 1: it does not open"),
+        "{out}"
+    );
+    assert!(!out.contains("k1="), "no partial data: {out}");
+}
