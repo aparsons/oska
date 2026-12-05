@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `oskac build`'s embedded-asset flags (ADR 0060, spec #1162, ticket
-//! #1172): `--embed <path>[=<name>]` (repeatable), `--embed-compress`,
-//! `--embed-encrypt=<key-source>` and `--embed-obscure`, and `oska.toml`'s
-//! `[[embed]]` table. This ticket validates the flags and merges them
-//! with the manifest into one list; it builds nothing different yet, so
-//! every success case here is a build that succeeds exactly as it would
-//! without the flags.
+//! `oskac build`'s embedded-asset flags (ADR 0060, spec #1162, tickets
+//! #1172 and #1179): `--embed <path>[=<name>]` (repeatable),
+//! `--embed-compress`, `--embed-encrypt=<key-source>` and
+//! `--embed-obscure`, and `oska.toml`'s `[[embed]]` table. `--embed` and
+//! `[[embed]]` merge into one list and actually embed their assets
+//! (ticket #1179; see `native_embedded.rs` and `differential/embed.rs`
+//! for what a program embedding one reads back). `--embed-compress`,
+//! `--embed-encrypt` and `--embed-obscure` are not built yet (tickets
+//! #1180-#1182): a build that gives any of them is a clear build error,
+//! never a silent build without the protection asked for.
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -15,6 +18,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const HELLO: &str = "fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
+
+/// A program that reads back one embedded asset named `greeting`
+/// (ADR 0060), as `native_embedded.rs`'s `PROGRAM` does.
+const READS_GREETING: &str = r#"use std.embedded
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let h = embedded.asset("greeting")
+    match embedded.read(h) {
+        Ok(bytes) => {
+            match bytes.to_text() {
+                Some(text) => io.println(text)
+                None => io.println("not utf8")
+            }
+        }
+        Err(e) => io.println(e.code)
+    }
+}
+"#;
 
 /// `hello`'s built binary name, with the platform's executable suffix.
 fn hello_binary(dir: &Path) -> PathBuf {
@@ -100,6 +121,41 @@ fn two_different_paths_given_the_same_name_collide() {
     assert!(stderr(&output).contains("asset"));
 }
 
+/// Acceptance (ticket #1179): the built executable actually embeds
+/// `--embed`'s asset, byte for byte, and `std.embedded.read` reads it
+/// back: this is no longer only CLI-flag validation (ticket #1172).
+#[test]
+fn embed_actually_embeds_the_asset_and_the_program_reads_it_back() {
+    let dir = workspace(
+        "reads_it_back",
+        &[("hello.osk", READS_GREETING), ("a.txt", "hello from disk")],
+    );
+    let build = oskac(&dir, &["build", "hello.osk", "--embed", "a.txt=greeting"]);
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "hello from disk\n");
+}
+
+/// Acceptance: `--embed` naming a file that does not exist is a build
+/// error (`E0442`), never a panic or a build that silently leaves the
+/// asset out.
+#[test]
+fn embed_naming_a_missing_file_is_a_build_error() {
+    let dir = workspace("missing_asset", &[("hello.osk", HELLO)]);
+    let output = oskac(&dir, &["build", "hello.osk", "--embed", "nope.txt"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!hello_binary(&dir).exists());
+    let message = stderr(&output);
+    assert!(
+        message.contains("E0442") && message.contains("nope.txt"),
+        "{message}"
+    );
+}
+
 #[test]
 fn an_unknown_build_flag_belongs_to_build_alone() {
     let dir = workspace("other_commands", &[("hello.osk", HELLO)]);
@@ -130,17 +186,21 @@ fn embed_encrypt_with_no_key_source_is_a_build_error() {
 }
 
 /// Acceptance: `--embed-encrypt=env:MY_KEY` and
-/// `--embed-encrypt=file:./key.bin` both parse.
+/// `--embed-encrypt=file:./key.bin` both parse: each is refused only as
+/// a build this backend cannot do yet (`E0390`), never as a malformed
+/// key source.
 #[test]
-fn embed_encrypt_accepts_env_and_file_key_sources() {
+fn embed_encrypt_accepts_env_and_file_key_sources_but_is_not_built_yet() {
     let dir = workspace("encrypt_ok", &[("hello.osk", HELLO)]);
     let env = oskac(&dir, &["build", "hello.osk", "--embed-encrypt=env:MY_KEY"]);
-    assert!(env.status.success(), "{}", stderr(&env));
+    assert_eq!(env.status.code(), Some(2));
+    assert!(stderr(&env).contains("E0390"), "{}", stderr(&env));
     let file = oskac(
         &dir,
         &["build", "hello.osk", "--embed-encrypt=file:./key.bin"],
     );
-    assert!(file.status.success(), "{}", stderr(&file));
+    assert_eq!(file.status.code(), Some(2));
+    assert!(stderr(&file).contains("E0390"), "{}", stderr(&file));
 }
 
 /// Acceptance / security: a malformed key source is rejected, not
@@ -180,8 +240,11 @@ fn embed_encrypt_belongs_to_build_alone() {
 
 // ---- `--embed-compress` and `--embed-obscure` -------------------------------------
 
+/// Acceptance (ticket #1179): `--embed-compress` and `--embed-obscure`
+/// are not built yet, so a build asking for either is a clear build
+/// error (`E0390`), not a silent build without the protection asked for.
 #[test]
-fn embed_compress_and_embed_obscure_build_with_no_effect_yet() {
+fn embed_compress_and_embed_obscure_are_not_built_yet() {
     let dir = workspace("compress_obscure", &[("hello.osk", HELLO), ("a.txt", "hi")]);
     let output = oskac(
         &dir,
@@ -194,7 +257,9 @@ fn embed_compress_and_embed_obscure_build_with_no_effect_yet() {
             "--embed-obscure",
         ],
     );
-    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!hello_binary(&dir).exists());
+    assert!(stderr(&output).contains("E0390"), "{}", stderr(&output));
 }
 
 // ---- `[[embed]]` in `oska.toml` --------------------------------------------------
@@ -313,6 +378,38 @@ fn a_manifest_embed_entry_with_no_path_is_a_manifest_error() {
     let output = oskac(&dir, &["build", "greeter"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("E0404"), "{}", stderr(&output));
+}
+
+/// Acceptance (ticket #1179): `oskac run --interpret` on a package reads
+/// its `[[embed]]` manifest's asset back, the same as the native build
+/// does; `oskac run` with no `--interpret` refuses it instead, since the
+/// native build it runs does not embed assets yet.
+#[test]
+fn oskac_run_reads_a_manifest_embedded_asset_with_interpret_and_refuses_it_without() {
+    let dir = workspace(
+        "manifest_embed_run",
+        &[
+            (
+                "greeter/oska.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n\n[[embed]]\npath = \"greeting.txt\"\nname = \"greeting\"\n",
+            ),
+            ("greeter/src/main.osk", READS_GREETING),
+            ("greeter/greeting.txt", "hello from the manifest"),
+        ],
+    );
+    let interpreted = oskac(&dir, &["run", "--interpret", "greeter"]);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+    assert_eq!(
+        String::from_utf8_lossy(&interpreted.stdout),
+        "hello from the manifest\n"
+    );
+    let native = oskac(&dir, &["run", "greeter"]);
+    assert_eq!(native.status.code(), Some(2));
+    assert!(
+        stderr(&native).contains("--interpret"),
+        "{}",
+        stderr(&native)
+    );
 }
 
 /// An array of tables other than `[[embed]]` is still refused.
