@@ -23,7 +23,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use oska_check::builtins::{self, TraitMethod};
@@ -118,6 +117,12 @@ fn stack_exhausted() -> bool {
     })
 }
 
+/// How many times each coverable unit has run, by the offset where it
+/// starts (`oskac test --coverage`). Its own type keeps the interpreter
+/// as small as it was: a boxed map is one the lint calls needless.
+#[derive(Default)]
+struct Counts(HashMap<usize, u64>);
+
 pub struct Interpreter<'p, 'h> {
     program: &'p Program,
     host: &'h mut dyn Host,
@@ -153,6 +158,11 @@ pub struct Interpreter<'p, 'h> {
     /// check of this field per call and per loop back-edge, and nothing
     /// else.
     profile: Option<Box<crate::profile::Counters>>,
+    /// Under `oskac test --coverage`, how many times each coverable unit
+    /// has run, by the offset where it starts (ADR 0030). `None`
+    /// otherwise, so an ordinary run pays one check of this field per
+    /// statement, block value and `match` arm, and adds no counter.
+    coverage: Option<Box<Counts>>,
     /// What calls have looked up so far, and the buffers intrinsic calls
     /// pass their arguments in. Boxed, so that the interpreter stays as
     /// small as it was: unboxed, it made the musl build's `lists`
@@ -165,7 +175,15 @@ pub struct Interpreter<'p, 'h> {
     /// Keeps the type and variant names values share for the run
     /// ([`memory::shared_name`]).
     _names: memory::Names,
+    /// The tasks this interpreter is running, outermost first
+    /// (`tasks.rs`).
+    pub(crate) running: Vec<usize>,
+    /// On a worker thread, the flag that says the run is over.
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
+
+/// The steps a worker takes between looks at whether its run is over.
+const CANCEL_CHECK_EVERY: u64 = 1 << 20;
 
 /// What calls have looked up so far, so that each is looked up once, and
 /// the buffers intrinsic calls pass their arguments in (#505).
@@ -201,7 +219,7 @@ enum Target<'p> {
 #[derive(Debug, Clone)]
 pub(crate) enum FrameName<'p> {
     Program(&'p str),
-    Made(Rc<str>),
+    Made(Arc<str>),
 }
 
 impl FrameName<'_> {
@@ -261,16 +279,25 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             fuel: u64::MAX,
             deadline: None,
             profile: None,
+            coverage: None,
             calls_seen: Box::default(),
             ascii_texts: crate::data::AsciiTexts::default(),
             literals: memory::Literals::default(),
             _names: memory::Names::start(),
+            cancel: None,
+            running: Vec::new(),
         }
     }
 
-    /// This interpreter, under the run `limits`.
+    /// This interpreter, under the run `limits`. A run with no limit may
+    /// run its pure tasks on worker threads (`tasks.rs`); a limit would
+    /// have to be shared by them, so a run under one runs every task in
+    /// spawn order.
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        if limits.is_empty() {
+            self.tasks = Tasks::parallel(crate::tasks::workers());
+        }
         self.fuel = limits.max_steps.unwrap_or(u64::MAX);
         // A deadline past what the clock can count (on some hosts, a few
         // hundred years) is never reached: no deadline.
@@ -289,9 +316,35 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         self
     }
 
+    /// Make this the interpreter of a worker thread on the run's task
+    /// table `tasks`: its steps stop with the run, and it runs only pure
+    /// tasks.
+    pub(crate) fn become_worker(&mut self, tasks: Tasks) {
+        self.cancel = Some(tasks.cancel_flag());
+        self.tasks = tasks;
+        self.fuel = CANCEL_CHECK_EVERY;
+    }
+
+    /// Queue a task on `scope` (`tasks.rs`).
+    pub(crate) fn spawn_task(
+        &mut self,
+        scope: usize,
+        code: Value,
+        span: Span,
+        spawned_in: Arc<str>,
+        pure: bool,
+    ) -> Option<usize> {
+        self.tasks
+            .spawn(scope, code, span, spawned_in, pure, self.program)
+    }
+
     /// Count the steps of this run by the frame that takes them
     /// (`oskac profile`, `profile.rs`).
+    ///
+    /// A profile counts the steps and values of one thread, so a profiled
+    /// run starts no worker: its tasks run in spawn order, as under a limit.
     pub(crate) fn with_profile(mut self) -> Self {
+        self.tasks = Tasks::default();
         self.profile = Some(Box::new(crate::profile::Counters::new(self.root.as_str())));
         self
     }
@@ -302,6 +355,30 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             counters.finish();
             counters.into_data()
         })
+    }
+
+    /// Count the coverable units this run executes (`oskac test
+    /// --coverage`, `testing::Hits`).
+    pub(crate) fn with_coverage(mut self) -> Self {
+        self.coverage = Some(Box::default());
+        self
+    }
+
+    /// The counts [`Interpreter::with_coverage`] asked for: how many times
+    /// the unit that starts at each offset ran. They are kept when the run
+    /// ends in a panic.
+    pub(crate) fn take_coverage(&mut self) -> std::collections::BTreeMap<usize, u64> {
+        self.coverage
+            .take()
+            .map_or_else(Default::default, |hits| hits.0.into_iter().collect())
+    }
+
+    /// Count one run of the coverable unit that starts at `at`.
+    #[inline(always)]
+    fn cover(&mut self, at: usize) {
+        if let Some(hits) = &mut self.coverage {
+            *hits.0.entry(at).or_default() += 1;
+        }
     }
 
     /// Count the step just taken, a back-edge, for the frame running.
@@ -346,6 +423,14 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     #[cold]
     #[inline(never)]
     fn out_of_fuel(&mut self, span: Span) -> Result<(), Panic> {
+        if let Some(cancel) = &self.cancel {
+            // A worker's task gives up once the run is over.
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(Panic::new(codes::TODO, "the run has ended", span));
+            }
+            self.fuel = CANCEL_CHECK_EVERY;
+            return Ok(());
+        }
         self.check_deadline(span)?;
         if let Some(deadline) = &mut self.deadline {
             let more = match self.limits.max_steps {
@@ -497,7 +582,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
 
     /// Run a test's body as the root frame, named `name`.
     pub(crate) fn with_root(mut self, name: &str) -> Self {
-        self.root = FrameName::Made(Rc::from(name));
+        self.root = FrameName::Made(Arc::from(name));
         self
     }
 
@@ -828,8 +913,20 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             ExprKind::Try {
                 operand, convert, ..
             } => self.try_expr(operand, convert.as_ref(), expr.span, frame),
-            ExprKind::FnValue { callee, .. } => Ok(Value::Function(Rc::new(callee.clone()))),
+            ExprKind::FnValue { callee, .. } => Ok(Value::Function(Arc::new(callee.clone()))),
             ExprKind::Scope(body) => self.scope(body, frame),
+            // A scope that holds a `Sched` (ADR 0046). A test's `t.sched`
+            // carries a seed, and the scope's tasks then run in the order
+            // the seed chooses. Running tasks that hold a capability on
+            // several threads at once is not built yet, so they still run
+            // one at a time.
+            ExprKind::SchedScope { sched, body } => {
+                let seed = match self.eval(sched, frame)? {
+                    Value::Capability(crate::value::Capability::Sched(seed)) => Some(seed),
+                    _ => None,
+                };
+                self.scope_seeded(body, frame, seed)
+            }
             #[expect(
                 clippy::unreachable,
                 reason = "`eval` handles these kinds itself before it calls this function"
@@ -917,7 +1014,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 .map(|&slot| frame.slots[slot].clone())
                 .collect(),
             receiver: frame.receiver.clone().filter(|_| code.captures_self),
-            frame: Rc::from(StackFrame::closure_in(self.current().as_str())),
+            frame: Arc::from(StackFrame::closure_in(self.current().as_str())),
         };
         memory::closure(closure, span)
     }
@@ -1062,7 +1159,18 @@ impl<'p, 'h> Interpreter<'p, 'h> {
     /// panic ends the program, so its tasks never run.
     #[inline(never)]
     fn scope(&mut self, body: &Expr, frame: &mut Frame) -> Result<Value, Unwind> {
-        let scope = self.tasks.open();
+        self.scope_seeded(body, frame, None)
+    }
+
+    /// A `scope` block whose tasks run in the order `seed` chooses, if
+    /// there is a seed.
+    fn scope_seeded(
+        &mut self,
+        body: &Expr,
+        frame: &mut Frame,
+        seed: Option<u64>,
+    ) -> Result<Value, Unwind> {
+        let scope = self.tasks.open_seeded(seed);
         let height = frame.slots.len();
         frame.slots.push(Value::Scope(scope));
         let result = self.eval(body, frame);
@@ -1097,6 +1205,9 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 }
             }
             let result = if chosen {
+                if !matches!(arm.body.kind, ExprKind::Block { .. }) {
+                    self.cover(arm.body.span.start);
+                }
                 Some(self.eval(&arm.body, frame))
             } else {
                 None
@@ -1325,12 +1436,18 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             self.stmt(stmt, frame)?;
         }
         match value {
-            Some(value) => self.eval(value, frame),
+            Some(value) => {
+                self.cover(value.span.start);
+                self.eval(value, frame)
+            }
             None => Ok(Value::Unit),
         }
     }
 
     fn stmt(&mut self, stmt: &Stmt, frame: &mut Frame) -> Result<(), Unwind> {
+        if self.coverage.is_some() {
+            self.cover(oska_check::coverage::stmt_span(stmt).start);
+        }
         match stmt {
             Stmt::Expr(e) => {
                 self.eval(e, frame)?;
@@ -1660,7 +1777,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             slots,
             receiver: closure.receiver.clone(),
         };
-        self.enter(FrameName::Made(Rc::clone(&closure.frame)), span)?;
+        self.enter(FrameName::Made(Arc::clone(&closure.frame)), span)?;
         let result = self.eval(&closure.code.body, &mut frame);
         let result = match result {
             Err(Unwind::Panic(panic)) => Err(Unwind::Panic(self.stamped(panic))),
@@ -1864,7 +1981,7 @@ fn shown_in_place(text: &mut String, display: &Callee, value: &Value) -> bool {
 }
 
 /// The value at `place`, to write. Each struct on the way is made
-/// unshared first ([`Rc::make_mut`]): one that is shared is copied, so a
+/// unshared first ([`Arc::make_mut`]): one that is shared is copied, so a
 /// copy elsewhere keeps the old value.
 fn place_mut<'f>(place: &Place, frame: &'f mut Frame) -> &'f mut Value {
     match place {
@@ -1878,7 +1995,7 @@ fn place_mut<'f>(place: &Place, frame: &'f mut Frame) -> &'f mut Value {
             .as_mut()
             .expect("the checker allows `self` only in a method"),
         Place::Field { base, index } => match place_mut(base, frame) {
-            Value::Struct { fields, .. } => &mut Rc::make_mut(fields)[*index],
+            Value::Struct { fields, .. } => &mut Arc::make_mut(fields)[*index],
             #[expect(
                 clippy::unreachable,
                 reason = "the checker's types guarantee a struct here"
@@ -1905,7 +2022,7 @@ fn field_path(place: &Place, frame: &Frame) -> Vec<(usize, bool)> {
     field_lists(place, frame, &mut lists);
     lists
         .iter()
-        .map(|fields| (Rc::as_ptr(fields) as usize, Rc::strong_count(fields) > 1))
+        .map(|fields| (Arc::as_ptr(fields) as usize, Arc::strong_count(fields) > 1))
         .collect()
 }
 
@@ -1932,7 +2049,7 @@ fn relocate_path(place: &Place, frame: &Frame, before: &[(usize, bool)]) {
 
 /// The fields of each struct a write at `place` goes through, outermost
 /// first.
-fn field_lists<'f>(place: &Place, frame: &'f Frame, out: &mut Vec<&'f Rc<Vec<Value>>>) {
+fn field_lists<'f>(place: &Place, frame: &'f Frame, out: &mut Vec<&'f Arc<Vec<Value>>>) {
     if let Place::Field { base, .. } = place {
         field_lists(base, frame, out);
         if let Value::Struct { fields, .. } = place_ref(base, frame) {
@@ -2028,7 +2145,7 @@ fn body_end(body: &Expr) -> Span {
 
 /// The items of a list, one at a time.
 struct ListIter {
-    items: Rc<Vec<Value>>,
+    items: Arc<Vec<Value>>,
     next: usize,
 }
 

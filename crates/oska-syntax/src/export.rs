@@ -501,7 +501,12 @@ fn expr(e: &Expr) -> Json {
         // The block's span is the expression's span, so its statements
         // sit directly on the node.
         ExprKind::Block(b) => Node::new("BlockExpr", span).field("stmts", list(&b.stmts, stmt)),
-        ExprKind::Scope { handle, body } => Node::new("ScopeExpr", span)
+        ExprKind::Scope {
+            sched,
+            handle,
+            body,
+        } => Node::new("ScopeExpr", span)
+            .opt("sched", sched.as_deref().map(expr))
             .field("handle", ident(handle))
             .field("body", block(body)),
         ExprKind::Match { scrutinee, arms } => Node::new("MatchExpr", span)

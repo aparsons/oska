@@ -17,7 +17,7 @@
 //! alike.
 
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_syntax::Span;
 
@@ -95,7 +95,7 @@ fn approver_terminal(
 ) -> Result<Value, Panic> {
     Ok(Value::Struct {
         ty: "Approver".into(),
-        fields: Rc::new(std::mem::take(&mut args.0)),
+        fields: Arc::new(std::mem::take(&mut args.0)),
     })
 }
 
@@ -130,7 +130,7 @@ fn approver_confirm(
     interp.approvals.used.push(false);
     Ok(Value::some(Value::Struct {
         ty: "Approval".into(),
-        fields: Rc::new(vec![
+        fields: Arc::new(vec![
             memory::text(&summary, span)?,
             Value::List(details),
             Value::int(number as i128),
@@ -234,8 +234,8 @@ fn test_approvals_asked(
         .iter()
         .map(|(summary, details)| Value::Struct {
             ty: "ApprovalRequest".into(),
-            fields: Rc::new(vec![summary.clone(), details.clone()]),
+            fields: Arc::new(vec![summary.clone(), details.clone()]),
         })
         .collect();
-    Ok(Value::List(Rc::new(asked)))
+    Ok(Value::List(Arc::new(asked)))
 }

@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -362,12 +361,12 @@ pub fn lock_held() -> io::Error {
 pub struct RootHandle {
     /// The root's canonical path, which the path-based operations
     /// resolve under.
-    path: Rc<Path>,
+    path: Arc<Path>,
     /// The file's own name, when the root is a file.
-    file: Option<Rc<OsStr>>,
+    file: Option<Arc<OsStr>>,
     /// The directory's handle, or the file's parent's: `None` on a
     /// [`FakeHost`].
-    os: Option<Rc<oska_sys::Dir>>,
+    os: Option<Arc<oska_sys::Dir>>,
 }
 
 impl RootHandle {
@@ -376,9 +375,9 @@ impl RootHandle {
     /// keeps a handle.
     fn new(path: &Path, file: Option<&OsStr>, os: Option<oska_sys::Dir>) -> RootHandle {
         RootHandle {
-            path: Rc::from(path),
-            file: file.map(Rc::from),
-            os: os.map(Rc::new),
+            path: Arc::from(path),
+            file: file.map(Arc::from),
+            os: os.map(Arc::new),
         }
     }
 
@@ -1857,5 +1856,91 @@ impl Host for FakeHost {
 
     fn take_output(&mut self) -> Output {
         std::mem::take(&mut self.output)
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+mod tests {
+    use super::*;
+
+    /// The refusal of `name` by [`windows_file_name`], or `None` when it is accepted.
+    fn refusal(name: &str) -> Option<io::Error> {
+        windows_file_name(name).err()
+    }
+
+    #[test]
+    fn a_colon_in_a_name_is_refused_as_an_alternate_data_stream() {
+        for name in ["a:b", "file.txt:stream", ":x", "C:"] {
+            let error = refusal(name).expect("a name with a colon is refused");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{name}");
+            let message = error.to_string();
+            assert!(message.contains(name), "{message}");
+            assert!(message.contains("alternate data stream"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_device_name_is_refused_with_or_without_an_extension_in_any_case() {
+        for name in [
+            "CON",
+            "con",
+            "Prn",
+            "AUX",
+            "NUL",
+            "nul.txt",
+            "COM1",
+            "com9",
+            "LPT1",
+            "lpt9.log",
+            "CONIN$",
+            "conout$",
+            "con.tar.gz",
+            "NUL  ",
+            "aux .txt",
+            "COM\u{b9}",
+            "LPT\u{b2}",
+            "LPT\u{b3}.x",
+        ] {
+            let error = refusal(name).expect("a device name is refused");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{name}");
+            let message = error.to_string();
+            assert!(message.contains(name), "{message}");
+            assert!(message.contains("Windows device name"), "{message}");
+        }
+    }
+
+    #[test]
+    fn names_that_only_resemble_a_device_are_accepted() {
+        for name in [
+            "COM0",
+            "COM10",
+            "LPT0",
+            "LPT10",
+            "COMA",
+            "CONSOLE",
+            "NULL",
+            "CON1",
+            "AUXX",
+            "xcon",
+            "a.con",
+            "report.txt",
+            "COM",
+            "LPT",
+            "",
+            "..data",
+        ] {
+            assert!(refusal(name).is_none(), "{name} is a plain file name");
+        }
+    }
+
+    #[test]
+    fn windows_names_checks_every_name_on_windows_and_none_elsewhere() {
+        let names = ["ok".to_string(), "CON".to_string()];
+        assert_eq!(windows_names(&names).is_err(), cfg!(windows));
+        assert!(windows_names(&["ok".to_string()]).is_ok());
     }
 }

@@ -101,7 +101,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
-    if let Some(error) = line.filter_error {
+    if let Some(error) = line.usage_error {
         if flags.json {
             outln!(
                 "{{\"ok\":false,\"error\":\"usage\",\"message\":\"{}\"}}",
@@ -163,12 +163,20 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         return ExitCode::from(2);
     }
     // Only `test` and `profile` take a filter, and only `test` writes
-    // snapshots.
+    // snapshots or takes a seed.
     if (line.filter.is_some() && !matches!(positional.first(), Some(&("test" | "profile"))))
-        || (flags.update && positional.first() != Some(&"test"))
+        || ((flags.update || flags.seed.is_some()) && positional.first() != Some(&"test"))
     {
         eprint!("{USAGE}");
         return ExitCode::from(2);
+    }
+    // Only `run` and `test` run tasks.
+    if let Some(count) = flags.workers {
+        if !matches!(positional.first(), Some(&"run" | &"test")) {
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+        oska_run::set_workers(count);
     }
     let filter = line.filter.as_deref();
     match positional.as_slice() {

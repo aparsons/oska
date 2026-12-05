@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+fn plain() -> Int {
+    1
+}
+
+fn other() -> Int {
+    2
+}
+
+fn integrated() -> Int {
+    3
+}
+
+test "plain" {
+    t.assert_eq(plain(), 1)
+}
+
+test "other" {
+    t.assert_eq(other(), 2)
+}
+
+#[integration]
+test "integrated" {
+    t.assert_eq(integrated(), 3)
+}

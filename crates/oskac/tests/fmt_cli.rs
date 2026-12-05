@@ -3,6 +3,10 @@
 //! standard input, `--check`, `--format=json`, a refused file left
 //! untouched, symlinks refused, and `target/` skipped. The style itself is
 //! `oska_syntax::format_source`'s.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -3,6 +3,11 @@
 //! spawn order, `join` returns each task's result, and the same program
 //! gives the same result on every run.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+
 mod common;
 
 use common::{assert_panics, assert_runs, run_fake};
@@ -245,9 +250,19 @@ fn a_program_with_scopes_gives_identical_results_on_every_run() {
     }
     io.println(\"total {total}\")",
     );
-    let first = run_fake(&src, &[]);
-    assert_eq!(first.stdout, "late\ntotal 55\n");
-    for _ in 0..20 {
-        assert_eq!(run_fake(&src, &[]), first, "a repeated run differs");
-    }
+    // Under a timeout of its own: a run that never ends (#1199) fails the
+    // test in minutes, not at the CI job's limit. The runs are slow, as
+    // each is checked against a native run.
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let first = run_fake(&src, &[]);
+        assert_eq!(first.stdout, "late\ntotal 55\n");
+        for _ in 0..20 {
+            assert_eq!(run_fake(&src, &[]), first, "a repeated run differs");
+        }
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(600))
+        .expect("the runs did not all end, or one differed");
 }

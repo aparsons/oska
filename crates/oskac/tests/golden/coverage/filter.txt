@@ -1,0 +1,15 @@
+$ oskac test crates/oskac/tests/fixtures/coverage_modes.osk --interpret --coverage --filter plain
+exit: 0
+--- stdout
+test plain ... ok
+
+1 tests: 1 passed, 0 failed, 0 skipped, 2 filtered out
+
+coverage:
+  integrated (crates/oskac/tests/fixtures/coverage_modes.osk): 0/1 lines run (0%); never ran: 11
+  other (crates/oskac/tests/fixtures/coverage_modes.osk): 0/1 lines run (0%); never ran: 7
+  plain (crates/oskac/tests/fixtures/coverage_modes.osk): 1/1 lines run (100%)
+  files:
+    crates/oskac/tests/fixtures/coverage_modes.osk: 1/3 lines run (33%)
+  total: 1/3 lines run (33%)
+--- stderr

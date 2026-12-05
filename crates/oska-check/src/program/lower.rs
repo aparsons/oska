@@ -707,7 +707,17 @@ impl Lowering<'_> {
                 },
                 _ => self.unsupported(expr.span, "this `?`"),
             },
-            ast::ExprKind::Scope { body, .. } => ExprKind::Scope(Box::new(self.block(body))),
+            ast::ExprKind::Scope {
+                sched: None, body, ..
+            } => ExprKind::Scope(Box::new(self.block(body))),
+            ast::ExprKind::Scope {
+                sched: Some(sched),
+                body,
+                ..
+            } => ExprKind::SchedScope {
+                sched: self.boxed(sched),
+                body: Box::new(self.block(body)),
+            },
             ast::ExprKind::Match { scrutinee, arms } => {
                 let arms: Option<Vec<Arm>> = arms.iter().map(|arm| self.arm(arm)).collect();
                 match arms {
@@ -782,6 +792,15 @@ impl Lowering<'_> {
                     captures: captures.clone(),
                     captures_self: *captures_self,
                     height: *height,
+                    // A closure whose type is not known is `cap fn`: the
+                    // safe side.
+                    bearing: !matches!(
+                        self.typing
+                            .types
+                            .get(&span)
+                            .map(|ty| self.convert(Some(ty), span)),
+                        Some(Type::Fn { cap: false, .. })
+                    ),
                     body,
                 }))
             }

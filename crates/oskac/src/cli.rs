@@ -21,7 +21,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -40,13 +40,22 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--update]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
                                            those whose names contain the
-                                           substring; with --update, write
-                                           new and changed snapshots
+                                           substring; with --seed, the seed
+                                           of `t.sched`, which orders the
+                                           tasks of a `scope(t.sched)`; with
+                                           --update, write new and changed
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -172,9 +181,19 @@ pub(crate) struct Flags {
     pub(crate) release: bool,
     /// `--integration`: `oskac test` runs `#[integration]` tests too.
     pub(crate) integration: bool,
+    /// `--seed=<n>`: the seed of every test's `t.sched`, for `oskac test`.
+    pub(crate) seed: Option<u64>,
+    /// `--workers=<n>`: the most worker threads for tasks, for `oskac run`
+    /// and `oskac test`. It beats `OSKA_WORKERS`.
+    pub(crate) workers: Option<usize>,
     /// `--interpret`: `oskac run` and `oskac test` use the interpreter
     /// on a host with a native backend too (`native.rs`).
     pub(crate) interpret: bool,
+    /// `--coverage`: `oskac test` counts the lines the tests run and ends
+    /// its report with a per-function summary (`coverage.rs`).
+    pub(crate) coverage: bool,
+    /// `--coverage-lcov=<path>`: also write an LCOV tracefile there.
+    pub(crate) coverage_lcov: Option<&'static str>,
     /// `--dry-run`: `oskac fix` prints the diff it would write, and
     /// writes nothing.
     pub(crate) dry_run: bool,
@@ -248,9 +267,10 @@ pub(crate) struct CommandLine {
     /// `--filter <substring>`: `oskac test` runs only the tests whose
     /// names contain it.
     pub(crate) filter: Option<String>,
-    /// Why `--filter` is missing its substring, empty or repeated: a
+    /// Why `--filter` is missing its substring, empty or repeated, or
+    /// `--coverage-lcov=` has no path: a
     /// usage error.
-    pub(crate) filter_error: Option<&'static str>,
+    pub(crate) usage_error: Option<&'static str>,
     /// The run limits (`--max-steps=<n>`, `--timeout=<ms>`,
     /// `--max-output=<bytes>`, `--max-memory=<bytes>`), which only `oskac
     /// run` takes.
@@ -316,7 +336,7 @@ impl CommandLine {
                 // A flag after `--filter` is not its substring.
                 "--filter" => match args.next_if(|next| !next.starts_with("--")) {
                     Some(filter) => line.take_filter(filter),
-                    None => line.refuse_filter("--filter needs a substring after it"),
+                    None => line.refuse_usage("--filter needs a substring after it"),
                 },
                 filter if filter.starts_with("--filter=") => {
                     line.take_filter(filter["--filter=".len()..].to_string());
@@ -324,9 +344,43 @@ impl CommandLine {
                 target if target.starts_with("--target=") => {
                     line.target = target.strip_prefix("--target=").map(str::to_string);
                 }
+                seed if seed.starts_with("--seed=") => {
+                    match seed["--seed=".len()..].parse::<u64>() {
+                        Ok(seed) if line.flags.seed.is_none() => line.flags.seed = Some(seed),
+                        Ok(_) => line.refuse_usage("--seed is given more than once"),
+                        Err(_) => {
+                            line.refuse_usage("--seed takes a whole number, such as --seed=7")
+                        }
+                    }
+                }
+                workers if workers.starts_with("--workers=") => {
+                    match workers["--workers=".len()..].parse::<usize>() {
+                        Ok(count) if count > 0 && line.flags.workers.is_none() => {
+                            line.flags.workers = Some(count);
+                        }
+                        Ok(0) | Err(_) => {
+                            line.refuse_usage(
+                                "--workers takes a positive whole number, such as --workers=4",
+                            );
+                        }
+                        Ok(_) => line.refuse_usage("--workers is given more than once"),
+                    }
+                }
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
+                "--coverage" => line.flags.coverage = true,
+                lcov if lcov.starts_with("--coverage-lcov=") => {
+                    line.flags.coverage = true;
+                    if let Some(path) = lcov.strip_prefix("--coverage-lcov=") {
+                        if path.is_empty() {
+                            line.refuse_usage("--coverage-lcov needs a path after the `=`");
+                        }
+                        // `Flags` is `Copy`: the path lives as long as the
+                        // process, and the last flag wins.
+                        line.flags.coverage_lcov = Some(Box::leak(path.into()));
+                    }
+                }
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
                 "--check" => line.flags.check = true,
@@ -381,17 +435,17 @@ impl CommandLine {
     /// empty or a filter was given before.
     fn take_filter(&mut self, filter: String) {
         if self.filter.is_some() {
-            self.refuse_filter("--filter is given more than once");
+            self.refuse_usage("--filter is given more than once");
         } else if filter.is_empty() {
-            self.refuse_filter("--filter takes a substring that is not empty");
+            self.refuse_usage("--filter takes a substring that is not empty");
         } else {
             self.filter = Some(filter);
         }
     }
 
-    /// Record why `--filter` is a usage error, if it is not one already.
-    fn refuse_filter(&mut self, error: &'static str) {
-        self.filter_error.get_or_insert(error);
+    /// Record why a flag is a usage error, if it is not one already.
+    fn refuse_usage(&mut self, error: &'static str) {
+        self.usage_error.get_or_insert(error);
     }
 }
 
@@ -428,7 +482,11 @@ mod tests {
                 json: true,
                 release: false,
                 integration: true,
+                seed: None,
+                workers: None,
                 interpret: false,
+                coverage: false,
+                coverage_lcov: None,
                 dry_run: false,
                 placeholders: false,
                 check: false,
