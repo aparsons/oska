@@ -2,8 +2,9 @@ name: CI
 
 # Where it runs (spec #711): the Linux jobs (test, musl) run on every push to
 # main, spec/**, ticket/** and review-fixes-* and on every pull request. The
-# macOS and cross-build jobs, which wait longest for a runner, run only on
-# main, on spec/** (the branch of a spec's pull request) and on dispatch, so
+# macOS jobs, which wait longest for a runner, run only on main, on spec/**
+# (the branch of a spec's pull request) and on dispatch, and the cross-build
+# jobs only on spec/**, on dispatch and once a day on main (spec #1211), so
 # a ticket push or a small pull request uses no Mac. A pull request whose head
 # is a pushed branch (ticket/**, review-fixes-*, spec/**) is skipped: the push
 # run of the same commit is its check, so the matrix runs once, not twice (as
@@ -14,6 +15,10 @@ on:
     branches: [main, "spec/**", "ticket/**", "review-fixes-*"]
   pull_request:
   workflow_dispatch:
+  # Once a day on main: the cross-build comparison (spec #1211, below). The
+  # other jobs skip a scheduled run, which exists only for that comparison.
+  schedule:
+    - cron: "17 7 * * *"
 
 permissions:
   contents: read
@@ -93,7 +98,7 @@ jobs:
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-2}
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-3}
     name: test (${{ matrix.os }}, ${{ matrix.group }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
-    if: github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/'))
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     runs-on: ${{ matrix.os }}
     # Incremental data about doubles the size of `target`, which is cached
     # (scripts/cargo-cache/mtimes.sh); CI builds each changed crate once.
@@ -211,7 +216,7 @@ jobs:
     # and to the script (`scripts/test-shard.sh --sets` names them).
     # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
+    if: needs.changes.outputs.docs_only != 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     strategy:
       fail-fast: false
       matrix:
@@ -337,11 +342,15 @@ jobs:
     # an aarch64 and an x86_64 Linux host, an Apple silicon and an Intel
     # Mac, and an x86_64 Windows host (#179). `cross-build-compare`
     # requires the same bytes from all five: the backend never reads the
-    # host. A refusal that
+    # host. It runs on spec/** (the commit a spec's pull request merges),
+    # on dispatch and once a day on main, not on every push to main: its two
+    # Mac jobs wait longest for a runner and ended 9 of 10 runs on main, and
+    # none of the last 100 main runs failed in them (docs/research/2026-12-ci-review.md,
+    # spec #1211). A refusal that
     # scripts/cross-build/refused.txt does not expect fails here, with
     # oskac's error, so two hosts cannot agree by refusing.
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spec/'))))
+    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/spec/')))
     strategy:
       fail-fast: false
       matrix:
@@ -374,7 +383,7 @@ jobs:
     # in scripts/wasmtime/refused.txt, and the list must be exact. Linux
     # x86_64 only; Wasmtime is a test tool and never linked into oskac.
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
+    if: needs.changes.outputs.docs_only != 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     runs-on: ubuntu-latest
     # A build of oskac and a few seconds per corpus program.
     timeout-minutes: 30
