@@ -32,8 +32,9 @@
 // read out of the bytes and checked.
 //
 // This code is hand-written and has not been audited (ADR 0012). It is
-// held by RFC 8032's test vectors (section 7.1), which cover signing and
-// verifying, and Wycheproof's Ed25519 vectors, on the interpreter and natively on every supported platform.
+// held by RFC 8032's test vectors (section 7.1), for signing and for
+// verifying, and Wycheproof's Ed25519 vectors, for verifying, on the
+// interpreter and natively on every supported platform.
 
 // For maintainers: this file is Oska source, checked under the rules for
 // user code and run as Oska by both backends. The comment block directly
@@ -176,9 +177,9 @@ impl SigningKey {
     }
 }
 
-// A new signing key from `random`'s secure bytes, or `None` in the
-// negligible case that its public key does not encode (it always does for
-// any 32 bytes).
+// A new signing key from `random`'s secure bytes. The result is `None` only
+// if the public key did not decode, which no seed does; the type is an
+// `Option` because `from_seed` is.
 pub fn generate(random: Random) -> Option<SigningKey> {
     SigningKey.from_seed(random.secure_bytes(32))
 }

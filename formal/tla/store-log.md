@@ -28,6 +28,7 @@ The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that star
 | `TruncateOnlyAfterDurableSnapshot` | invariant | the log's front is dropped only after a durable, intact snapshot covers it |
 | `CrashMeetsCheckpoint` | invariant | a crash never leaves a store shorter than its checkpoint, so open never refuses a store that only crashed |
 | `NoSilentRollback` | invariant | a store that an attacker cut or rolled back, and that open did not refuse, holds every record up to the checkpoint, unchanged |
+| `AckedBelowCheckpoint` | invariant | an acknowledged write at or below the checkpoint comes back unchanged after a crash or an unrefused tamper |
 | `KnownVersionOnly` | invariant | a store whose header holds an unknown format version is refused |
 | `NoHalfBatch` | invariant | a crash never leaves half a batch |
 

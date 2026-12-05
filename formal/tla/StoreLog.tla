@@ -295,6 +295,14 @@ NoSilentRollback ==
     /\ Len(recovered) >= cpSeq
     /\ \A i \in 1 .. cpSeq : recovered[i] = written[i]
 
+\* A write that was acknowledged and lies at or below the checkpoint is in a
+\* store that opens after a crash or after an attacker's change that open
+\* did not refuse: the write is never lost below the checkpoint.
+AckedBelowCheckpoint ==
+  (crashed \/ (tampered /\ ~refused)) =>
+    \A i \in 1 .. Min2(Min2(acked, cpSeq), Len(recovered)) :
+      recovered[i] = written[i]
+
 \* A store whose header holds a version open does not know is refused.
 KnownVersionOnly ==
   (tampered /\ ~refused) => hdr = Known
