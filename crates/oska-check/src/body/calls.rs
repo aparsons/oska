@@ -4,7 +4,7 @@
 //! applied to its arguments, with labels, bounds, and contract purity
 //! checked.
 
-use oska_syntax::ast::{Arg, Expr, ExprKind, Ident};
+use oska_syntax::ast::{Arg, Expr, ExprKind, Ident, StrPart};
 use oska_syntax::{Applicability, Diagnostic, Edit, Span};
 
 use super::secrets::Position;
@@ -23,6 +23,12 @@ const MAP: &str = "pkg.std.map.Map";
 /// `Set`, as the checker names it once the program has `std.set`.
 const SET: &str = "pkg.std.set.Set";
 
+/// `std.embedded.asset`'s unqualified name, as `std.embedded` (a prelude
+/// module, ADR 0060's "written in prelude mode") declares it: a call by
+/// this bare name, once the program imports `std.embedded`, is the same
+/// special case as `embedded.asset(...)`.
+const EMBEDDED_ASSET_FN: &str = "asset";
+
 impl Body<'_, '_, '_> {
     pub(super) fn call(
         &mut self,
@@ -31,9 +37,23 @@ impl Body<'_, '_, '_> {
         args: &[Arg],
         expected: Option<&Ty>,
     ) -> Ty {
+        if let ExprKind::Name(ident) = &callee.kind {
+            if ident.name == EMBEDDED_ASSET_FN && self.imports_embedded() {
+                self.embedded_asset_arg(args);
+            }
+        }
         let callable = match &callee.kind {
             ExprKind::Field { base, name } => match self.qualified_path(base, name) {
-                Some(QualifiedPath::Export(key)) => self.item_callee(&key, name),
+                Some(QualifiedPath::Export(key)) => {
+                    if name.name == EMBEDDED_ASSET_FN
+                        && self
+                            .module_name(base)
+                            .is_some_and(|m| m.path == "std.embedded")
+                    {
+                        self.embedded_asset_arg(args);
+                    }
+                    self.item_callee(&key, name)
+                }
                 Some(QualifiedPath::Member(type_name)) => {
                     let used = MemberUse::Call {
                         args,
@@ -103,6 +123,44 @@ impl Body<'_, '_, '_> {
                 self.infer_args(args);
                 Ty::Error
             }
+        }
+    }
+
+    /// `std.embedded.asset`'s one argument: a literal string, named in
+    /// the build's embedded-asset manifest (`CheckOptions::embedded_assets`,
+    /// ADR 0060). An argument that is not a literal string (`E0440`), or
+    /// a name the build never embeds (`E0441`), is a check-time error;
+    /// `apply` still type-checks the argument against `String` as usual.
+    fn embedded_asset_arg(&mut self, args: &[Arg]) {
+        let Some(arg) = args.first() else {
+            return;
+        };
+        let Some(name) = literal_text(&arg.value) else {
+            self.error(
+                codes::EMBEDDED_ASSET_NOT_LITERAL,
+                "std.embedded.asset's argument must be a literal string, checked against \
+                 the build's embedded assets"
+                    .to_string(),
+                arg.value.span,
+            );
+            return;
+        };
+        if !self.out.embedded_assets.contains(&name) {
+            self.error(
+                codes::EMBEDDED_ASSET_UNKNOWN,
+                format!("`{name}` is not an embedded asset: the build has no --embed flag or [[embed]] entry naming it"),
+                arg.value.span,
+            );
+        }
+    }
+
+    /// Whether the module being checked imports `std.embedded`, so a bare
+    /// `asset(...)` (after `use std.embedded.{asset}`) is the same special
+    /// case as the qualified `embedded.asset(...)`.
+    fn imports_embedded(&self) -> bool {
+        match crate::prelude::std_module("std.embedded") {
+            Some(std) => self.decls().imports(std),
+            None => false,
         }
     }
 
@@ -988,6 +1046,21 @@ fn choose_impl<'s>(inherent: &[&'s FnSig], receiver: &Ty) -> Option<&'s FnSig> {
         [sig] if fits(sig, false) => Some(sig),
         _ => None,
     }
+}
+
+/// The text of `expr`, a string literal with no interpolation hole.
+fn literal_text(expr: &Expr) -> Option<String> {
+    let ExprKind::Str(parts) = &expr.kind else {
+        return None;
+    };
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            StrPart::Text { value, .. } => text.push_str(value),
+            StrPart::Hole { .. } => return None,
+        }
+    }
+    Some(text)
 }
 
 /// Whether `receiver` can be the `Self` of an `impl` for `self_ty`: their

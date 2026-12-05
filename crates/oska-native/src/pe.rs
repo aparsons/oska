@@ -31,7 +31,8 @@
 //! - The stack the loader gives the process's thread is reserved as the
 //!   program needs (ADR 0020): `SizeOfStackReserve`.
 
-use crate::target::{Code, Layout};
+use crate::target::encode_manifest;
+pub use crate::target::{Asset, Code, KeySource, Layout};
 
 /// The image's preferred address: the default of Microsoft's linker for
 /// a 64-bit executable, above 4 GiB. The loader moves it.
@@ -137,13 +138,23 @@ struct ImportTables {
 
 /// The executable holding `text`, `rodata`, `data_size` bytes of zeroed
 /// writable data and an import table of `imports`, every DLL's imports
-/// together, with a stack of `stack_reserve` bytes.
+/// together, with a stack of `stack_reserve` bytes, and, appended to
+/// `.rdata`, the manifest and payload of `assets` ([`encode_manifest`]):
+/// unchanged from before this ticket when `assets` is empty.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument names a distinct, independent input (ADR 0060's `key_source` and \
+              `obscure_key` are the last two); a struct would only rename this list"
+)]
 pub fn write(
     text: &dyn Code,
     rodata: &[u8],
     data_size: u32,
     imports: &[Import],
     stack_reserve: u64,
+    assets: &[Asset],
+    key_source: Option<KeySource>,
+    obscure_key: Option<&[u8; 16]>,
 ) -> Vec<u8> {
     let headers = PE_AT + 4 + COFF_HEADER + OPTIONAL_HEADER + SECTIONS * SECTION_HEADER;
     let headers_size = headers.next_multiple_of(FILE_ALIGNMENT);
@@ -171,7 +182,8 @@ pub fn write(
     // The import tables name the address table's place, which follows
     // `.rdata`: lay them out once to learn their size, then again.
     let probe = import_tables(imports, rdata_rva + imports_at, 0);
-    let rdata_size = imports_at + probe.bytes.len() as u32;
+    let manifest = encode_manifest(assets, key_source, obscure_key);
+    let rdata_size = imports_at + probe.bytes.len() as u32 + manifest.len() as u32;
     let mut rdata = Section {
         name: b".rdata\0\0",
         rva: rdata_rva,
@@ -218,6 +230,11 @@ pub fn write(
         code: u64::from(text_section.rva),
         data: u64::from(data.rva + data_at),
         got: u64::from(data.rva),
+        embedded: u64::from(rdata.rva) + u64::from(imports_at) + tables.bytes.len() as u64,
+        embedded_end: u64::from(rdata.rva)
+            + u64::from(imports_at)
+            + tables.bytes.len() as u64
+            + manifest.len() as u64,
     };
     let linked = text.link(&layout);
 
@@ -298,6 +315,10 @@ pub fn write(
     place(text_section.raw_at, &linked);
     place(rdata.raw_at, rodata);
     place(rdata.raw_at + imports_at, &tables.bytes);
+    place(
+        rdata.raw_at + imports_at + tables.bytes.len() as u32,
+        &manifest,
+    );
     place(data.raw_at, &tables.address_table);
     place(reloc.raw_at, &relocations);
     file.resize((reloc.raw_at + reloc.raw_size) as usize, 0);
@@ -446,6 +467,9 @@ mod tests {
             64,
             &IMPORTS,
             0x10_0000,
+            &[],
+            None,
+            None,
         );
         let at = 0x200;
         let word = |i: usize| {

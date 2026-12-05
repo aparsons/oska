@@ -112,6 +112,10 @@ pub struct Findings {
     /// it to or by matching it against a nested pattern. Unused authority in `cap struct` fields
     /// (`unused_authority.rs`) is a field missing here.
     pub field_reads: std::collections::HashSet<(String, usize)>,
+    /// The build's embedded-asset names (`CheckOptions::embedded_assets`,
+    /// ADR 0060), which `std.embedded.asset`'s literal argument is
+    /// checked against (`body/calls.rs`).
+    pub embedded_assets: Vec<String>,
 }
 
 /// Check every function, method, constant, and test body in `module`. A

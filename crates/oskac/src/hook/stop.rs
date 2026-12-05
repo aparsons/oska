@@ -191,7 +191,13 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
     // Stand-ins only: the host given to a test run is used for an
     // `#[integration]` test, which does not run, and for nothing else.
     let mut host = FakeHost::new();
-    match target::check(shown, CheckOptions { release: true })? {
+    match target::check(
+        shown,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    )? {
         Checked::Refused(check) => Ok(Outcome::checked(check)),
         Checked::File { report, .. } if !report.diagnostics.is_empty() => {
             Ok(Outcome::checked(report.diagnostics))
