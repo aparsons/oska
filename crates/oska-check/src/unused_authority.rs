@@ -126,6 +126,10 @@ fn function(src: &str, f: &FnDecl, lower: Lower, diagnostics: &mut Vec<Diagnosti
 /// The text to delete to remove `param` from `f`'s parameter list, with
 /// the comma that separates it from its neighbour.
 fn removal(src: &str, f: &FnDecl, param: &Param) -> Span {
+    #[expect(
+        clippy::expect_used,
+        reason = "`param` is a reference into `f.params`, so `position` finds it"
+    )]
     let index = f
         .params
         .iter()
@@ -366,10 +370,19 @@ impl<'a> Uses<'a> {
                 }
             }
             ExprKind::Block(block) => self.block(block),
-            ExprKind::Scope { handle, body } => self.scoped(|this| {
-                this.bound.push(&handle.name);
-                this.block(body);
-            }),
+            ExprKind::Scope {
+                sched,
+                handle,
+                body,
+            } => {
+                if let Some(sched) = sched {
+                    self.expr(sched);
+                }
+                self.scoped(|this| {
+                    this.bound.push(&handle.name);
+                    this.block(body);
+                })
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in arms {

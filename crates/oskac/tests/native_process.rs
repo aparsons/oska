@@ -12,6 +12,10 @@
     ),
     all(windows, target_arch = "x86_64")
 ))]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod differential;
 
@@ -626,7 +630,7 @@ fn build_refused(name: &str, src: &str) -> (Option<i32>, String) {
 fn what_needs_other_tickets_is_refused_cleanly() {
     let (name, src, what) = (
         "main_spawn",
-        "fn main(spawn: Spawn) {}\n",
+        "use std.proc.{Spawn}\n\nfn main(spawn: Spawn) {}\n",
         "a `main` given `Spawn`",
     );
     let (code, stderr) = build_refused(name, src);

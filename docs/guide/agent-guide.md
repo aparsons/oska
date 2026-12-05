@@ -11,6 +11,7 @@ How an AI coding agent, or any script, should drive `oskac`. Oska is built for t
 5. **Test.** `oskac test file.osk --format=json`. Write a test for every behavior you add.
 6. **Compare the authority.** `oskac check file.osk --baseline=authority.json` compares the program with the project's saved authority and exits with 3 when it widened. A change that widens authority, or adds an audit site, is not finished until you can say why.
 7. **Release check.** `oskac check file.osk --release` must pass: no `dbg(...)`, no `todo()` and no unused authority left. Unused authority is a capability-bearing parameter that its function never uses (`E0296`), or a capability-bearing field of a `cap struct` that no code reads (`E0297`); remove it. `oskac fix file.osk --release` removes an unused parameter from `main`, which nothing calls; for any other function, and for a field, the fix is `maybe`, because callers or constructors change too.
+8. **Format.** `oskac fmt file.osk` rewrites the file into the one canonical style, with no options; `oskac fmt --check` changes nothing and exits 1 when a file is not formatted. Run it before you commit. The [style guide](style.md) has the rules.
 
 You are done when the check, the tests, and the release check all exit with 0, and the authority report is no wider than the task needs.
 

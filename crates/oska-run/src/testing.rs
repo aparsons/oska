@@ -47,7 +47,15 @@ pub struct TestOptions<'a> {
     /// `--filter`: run only the tests whose names contain this text,
     /// case-sensitive. The others are neither run nor reported as tests.
     pub filter: Option<&'a str>,
+    /// `--seed`: the seed of every test's `t.sched`, which chooses the
+    /// order of the tasks of a `scope(t.sched)` (ADR 0046). `None` is
+    /// [`DEFAULT_SEED`].
+    pub seed: Option<u64>,
 }
+
+/// The seed of `t.sched` when `--seed` is not given: a fixed value, so a
+/// test is reproducible without one.
+pub const DEFAULT_SEED: u64 = 0x05CA_5EED;
 
 impl TestOptions<'_> {
     /// Whether the test named `name` is run: the filter, if any, is in it.
@@ -125,6 +133,10 @@ pub struct TestResult {
     /// for the test runner to compare with their files
     /// ([`crate::snapshots::settle`]).
     pub snapshots: Vec<SnapshotRecord>,
+    /// The seed of the scheduler, when the test used its `t.sched`: a
+    /// failure that depends on the order of tasks happens again with it
+    /// (`oskac test --seed`). `None` for a test that never used it.
+    pub seed: Option<u64>,
 }
 
 impl TestResult {
@@ -221,6 +233,11 @@ impl TestReport {
                 let line = format!("test {name}: {place}: {shown}");
                 out.push_str(&escape_control(&line));
                 out.push('\n');
+                if let Some(seed) = seed_of(&self.tests, &name) {
+                    out.push_str(&format!(
+                        "    seed: {seed} (run again with --seed {seed})\n"
+                    ));
+                }
                 // The call stack, a line a frame, each escaped.
                 if let Some(frames) = &failure.frames {
                     for line in frames.human().lines() {
@@ -268,7 +285,8 @@ impl TestReport {
     /// "failure":...}],"passed":n,"failed":n,"skipped":n,"diagnostics":[...]}`.
     /// A test's `duration_ms` is an integer, the milliseconds it took; its
     /// `failure` is a diagnostic object, or `null` when it did not fail;
-    /// `module` is there only for a test in a package. With `--filter`,
+    /// `module` is there only for a test in a package; `"seed":n` after
+    /// `failure` is there only for a test that used `t.sched`. With `--filter`,
     /// `"filtered":n` after `skipped` counts the tests it left out. With
     /// `--update`, `"snapshots":[{"path":...,"status":...}]` after those
     /// lists the snapshots it wrote, each `new` or `changed`.
@@ -280,8 +298,11 @@ impl TestReport {
                 let module = t.module.as_ref().map_or_else(String::new, |m| {
                     format!(",\"module\":\"{}\"", json_escape(m))
                 });
+                let seed = t
+                    .seed
+                    .map_or_else(String::new, |seed| format!(",\"seed\":{seed}"));
                 format!(
-                    "{{\"name\":\"{}\"{module},\"status\":\"{}\",\"duration_ms\":{},\"failure\":{}}}",
+                    "{{\"name\":\"{}\"{module},\"status\":\"{}\",\"duration_ms\":{},\"failure\":{}{seed}}}",
                     json_escape(&t.name),
                     t.status.as_str(),
                     t.duration_ms,
@@ -376,27 +397,32 @@ pub fn test_program(program: &Program, host: &mut dyn Host, options: TestOptions
         .filter(|test| options.selects(&test.name))
         .map(|test| {
             let started = Instant::now();
+            let seed = options.seed.unwrap_or(DEFAULT_SEED);
             let outcome = match (test.integration, options.integration) {
                 (false, _) => Some(on_interpreter_stack(|| {
                     let world = Some(FakeHost::new());
                     let mut host = TestHost::new(world, &mut *host, test);
-                    let outcome = run_one(program, test, &mut host);
-                    (outcome, host.snapshots)
+                    let outcome = run_one(program, test, &mut host, seed);
+                    (outcome, host.snapshots, crate::tasks::take_seeded())
                 })),
                 (true, true) => Some(on_interpreter_stack(|| {
                     let mut host = TestHost::new(None, &mut *host, test);
-                    let outcome = run_one(program, test, &mut host);
-                    (outcome, host.snapshots)
+                    let outcome = run_one(program, test, &mut host, seed);
+                    (outcome, host.snapshots, crate::tasks::take_seeded())
                 })),
                 (true, false) => None,
             };
-            let (outcome, recorded) = match outcome {
-                None => (None, Vec::new()),
-                Some((outcome, recorded)) => {
-                    (Some(outcome.map_err(Panic::into_diagnostic)), recorded)
-                }
+            let (outcome, recorded, seeded) = match outcome {
+                None => (None, Vec::new(), false),
+                Some((outcome, recorded, seeded)) => (
+                    Some(outcome.map_err(Panic::into_diagnostic)),
+                    recorded,
+                    seeded,
+                ),
             };
-            test_result(test, outcome, recorded, started)
+            let mut result = test_result(test, outcome, recorded, started);
+            result.seed = seeded.then_some(seed);
+            result
         })
         .collect();
     TestReport {
@@ -432,6 +458,7 @@ pub fn test_result(
         duration_ms,
         failure,
         snapshots,
+        seed: None,
     }
 }
 
@@ -452,15 +479,20 @@ fn whole_millis(took: Duration) -> u64 {
 }
 
 /// Run one test on `host`, in an interpreter of its own.
-fn run_one(program: &Program, test: &Test, host: &mut dyn Host) -> Result<(), Panic> {
+fn run_one(program: &Program, test: &Test, host: &mut dyn Host, seed: u64) -> Result<(), Panic> {
     Interpreter::new(program, host)
         .with_root(&oska_syntax::Frame::test(&test.name))
-        .run_test(&test.body, test_context())
+        .run_test(&test.body, test_context(seed))
+}
+
+/// The seed of the test named `label` in `tests`, if it used its `t.sched`.
+fn seed_of(tests: &[TestResult], label: &str) -> Option<u64> {
+    tests.iter().find(|t| t.label() == label)?.seed
 }
 
 /// `t`: a `TestContext`, holding the capabilities the prelude declares
 /// it with, in order. Which world they reach is the host's business.
-fn test_context() -> Value {
+fn test_context(seed: u64) -> Value {
     let fields = builtins::test_context_fields()
         .iter()
         .map(|ty| {
@@ -468,12 +500,20 @@ fn test_context() -> Value {
                 // `t.approver`, which answers from the test's script.
                 return Value::Struct {
                     ty: builtins::APPROVER.into(),
-                    fields: std::rc::Rc::new(vec![
+                    fields: std::sync::Arc::new(vec![
                         Value::Capability(Capability::Stdin),
                         Value::Capability(Capability::Stderr),
                     ]),
                 };
             }
+            if *ty == builtins::SCHED {
+                // `t.sched`, which carries the seed.
+                return Value::Capability(Capability::Sched(seed));
+            }
+            #[expect(
+                clippy::expect_used,
+                reason = "the checker builds a `TestContext` only from capabilities that have a runtime"
+            )]
             let capability =
                 Capability::granted(ty).expect("a `TestContext` capability has a runtime");
             Value::Capability(capability)
@@ -481,7 +521,7 @@ fn test_context() -> Value {
         .collect();
     Value::Struct {
         ty: builtins::TEST_CONTEXT.into(),
-        fields: std::rc::Rc::new(fields),
+        fields: std::sync::Arc::new(fields),
     }
 }
 
@@ -597,6 +637,16 @@ impl Host for TestHost<'_> {
         contents: &[u8],
     ) -> io::Result<()> {
         self.world().write_file_beneath(root, names, contents)
+    }
+
+    fn write_private_file_beneath(
+        &mut self,
+        root: &RootHandle,
+        names: &[String],
+        contents: &[u8],
+    ) -> io::Result<()> {
+        self.world()
+            .write_private_file_beneath(root, names, contents)
     }
 
     fn create_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
@@ -728,14 +778,14 @@ fn fail(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
 /// `println`.
 fn printed(host: &mut dyn Host, _: &mut Args, _: Span) -> Result<Value, Panic> {
     let lines = host.printed().iter().map(|l| Value::str(l)).collect();
-    Ok(Value::List(std::rc::Rc::new(lines)))
+    Ok(Value::List(std::sync::Arc::new(lines)))
 }
 
 /// `t.net_attempts()`: where the program tried to connect or listen, in
 /// order.
 fn net_attempts(host: &mut dyn Host, _: &mut Args, _: Span) -> Result<Value, Panic> {
     let attempts = host.net_attempts().iter().map(|a| Value::str(a)).collect();
-    Ok(Value::List(std::rc::Rc::new(attempts)))
+    Ok(Value::List(std::sync::Arc::new(attempts)))
 }
 
 /// `t.assert_snapshot(value)`: records `value`, as `dbg` renders it, for
@@ -761,7 +811,15 @@ fn assert_eq(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types `assert_eq` with two arguments"
+    )]
     let expected = args.pop().expect("`expected`");
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types `assert_eq` with two arguments"
+    )]
     let actual = args.pop().expect("`actual`");
     if equal(interp, &actual, &expected, span)? {
         return Ok(Value::Unit);
@@ -783,7 +841,15 @@ fn assert_ne(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types `assert_ne` with two arguments"
+    )]
     let other = args.pop().expect("`other`");
+    #[expect(
+        clippy::expect_used,
+        reason = "the checker types `assert_ne` with two arguments"
+    )]
     let actual = args.pop().expect("`actual`");
     if !equal(interp, &actual, &other, span)? {
         return Ok(Value::Unit);
@@ -816,4 +882,28 @@ fn shown(value: &Value) -> String {
     let mut out = String::new();
     debug(value, &mut out);
     out
+}
+
+/// Run the plain test `test` on a fresh [`FakeHost`], as [`test_program`]
+/// does, counting its steps by frame (`oskac profile`, [`crate::profile`]).
+/// The test runs under `limits`, as `oskac run` would.
+pub(crate) fn run_profiled(
+    program: &Program,
+    test: &Test,
+    limits: oska_check::limits::Limits,
+) -> (Result<(), Panic>, crate::profile::Data) {
+    on_interpreter_stack(|| {
+        // The values the test makes are counted, with the meter that
+        // `--max-memory` uses, under its limit if there is one.
+        let _profiling = crate::memory::Profiling::start(limits.max_memory);
+        let mut outer = FakeHost::new();
+        let mut host = TestHost::new(Some(FakeHost::new()), &mut outer, test);
+        let mut interpreter = Interpreter::new(program, &mut host)
+            .with_root(&oska_syntax::Frame::test(&test.name))
+            .with_limits(limits)
+            .with_profile();
+        let outcome = interpreter.run_test(&test.body, test_context(DEFAULT_SEED));
+        let counters = interpreter.take_profile().unwrap_or_default();
+        (outcome, counters)
+    })
 }

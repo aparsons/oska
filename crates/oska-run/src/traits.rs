@@ -7,7 +7,7 @@
 //! items: `Some(p) == Some(q)` compares `p` and `q` through the impl for
 //! their own type, which may be one the program declares.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::builtins;
 use oska_check::hashing;
@@ -101,17 +101,21 @@ fn items_hash(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
-    let (mut state, items): (u64, Rc<Vec<Value>>) = match &args[0] {
-        Value::List(items) => (hashing::word(items.len() as u64), Rc::clone(items)),
-        Value::Struct { fields, .. } => (hashing::word(0), Rc::clone(fields)),
+    let (mut state, items): (u64, Arc<Vec<Value>>) = match &args[0] {
+        Value::List(items) => (hashing::word(items.len() as u64), Arc::clone(items)),
+        Value::Struct { fields, .. } => (hashing::word(0), Arc::clone(fields)),
         Value::Variant {
             ty,
             variant,
             fields,
         } => (
             hashing::word(interp.variant_index(ty, variant) as u64),
-            Rc::clone(fields),
+            Arc::clone(fields),
         ),
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker guarantees that a derived `Hash` is called on a list, struct or enum"
+        )]
         other => unreachable!("the checker guarantees a list, struct or enum, found {other:?}"),
     };
     for item in items.iter() {
@@ -166,7 +170,7 @@ fn items_cmp(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
-    let (lhs, rhs): (&Rc<Vec<Value>>, &Rc<Vec<Value>>) = match (&args[0], &args[1]) {
+    let (lhs, rhs): (&Arc<Vec<Value>>, &Arc<Vec<Value>>) = match (&args[0], &args[1]) {
         (Value::List(lhs), Value::List(rhs)) => (lhs, rhs),
         (
             Value::Variant {
@@ -190,6 +194,10 @@ fn items_cmp(
             }
             (lhs, rhs)
         }
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker guarantees that a derived `Ord` compares two lists or two variants"
+        )]
         other => unreachable!("the checker guarantees two lists or two variants, found {other:?}"),
     };
     for (l, r) in lhs.iter().zip(rhs.iter()) {
@@ -210,7 +218,7 @@ fn io_error_to_string(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Valu
 /// or length, with each item equal to the other's through `Eq` for its
 /// type.
 fn items_eq(interp: &mut Interpreter<'_, '_>, args: &mut Args, span: Span) -> Result<Value, Panic> {
-    let (lhs, rhs): (&Rc<Vec<Value>>, &Rc<Vec<Value>>) = match (&args[0], &args[1]) {
+    let (lhs, rhs): (&Arc<Vec<Value>>, &Arc<Vec<Value>>) = match (&args[0], &args[1]) {
         (Value::List(lhs), Value::List(rhs)) => (lhs, rhs),
         (
             Value::Variant {
@@ -229,6 +237,10 @@ fn items_eq(interp: &mut Interpreter<'_, '_>, args: &mut Args, span: Span) -> Re
             }
             (lhs, rhs)
         }
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker guarantees that a derived `Eq` compares two lists or two variants"
+        )]
         other => unreachable!("the checker guarantees two lists or two variants, found {other:?}"),
     };
     if lhs.len() != rhs.len() {

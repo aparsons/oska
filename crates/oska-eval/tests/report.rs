@@ -6,6 +6,10 @@
 //! test holds it to what `report` renders from the repo's `eval/results/`.
 //! Refresh with `UPDATE_GOLDEN=1 cargo test -p oska-eval --test report`
 //! and review the diff. No test calls a model.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

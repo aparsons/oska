@@ -8,6 +8,10 @@
 //! after an intended change with
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test wasm32_refusal` and review
 //! the diff.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
@@ -81,8 +85,14 @@ fn assert_golden(case: &str, files: &[(&str, &str)], args: &[&str]) -> Scratch {
 
 /// A program whose `main` takes `capability` and writes one line.
 fn needing(capability: &str) -> String {
+    // `Spawn` and `Sched` are in `std` modules, which a program imports.
+    let import = match capability {
+        "Spawn" => "use std.proc.{Spawn}\n\n",
+        "Sched" => "use std.sched.{Sched}\n\n",
+        _ => "",
+    };
     format!(
-        "fn main(held: {capability}, io: Stdout) -> Result<(), IoError> {{\n    io.println(\"hello\")\n}}\n"
+        "{import}fn main(held: {capability}, io: Stdout) -> Result<(), IoError> {{\n    io.println(\"hello\")\n}}\n"
     )
 }
 

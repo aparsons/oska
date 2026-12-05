@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.test`: the type of `t`, the built-in value in every `test` body. A
+// test needs no import to use `t`; a test helper that takes `t` writes
+// `use std.test.{TestContext}`. `TestContext` left the bare prelude in
+// ADR 0052.
+//
+// It uses `Approver` and `ApprovalRequest` from `std.approval`, `Budget`
+// from `std.budget`, `Sched` from `std.sched`, and the prelude's capabilities.
+
+// For maintainers: like the prelude, this file is parsed in prelude mode
+// and is signature-only. The comment block directly above a `pub` item is
+// its description in the API reference.
+
+use std.approval
+use std.budget
+use std.sched
+
+// The type of `t`, the built-in value in every `test` body. Its fields are
+// stand-in capabilities: an in-memory `fs`, a fixed `clock`, a seeded
+// `random`, a recording `stdout`, a `budget` of 100000 tokens and 100
+// calls whose spending a test reads with `t.budget.spent()`, and an
+// `approver` that answers from the test's script (`answer_approval`)
+// and records what it was asked (`approvals_asked`). An
+// `#[integration]` test gets the same `t`; the runtime decides which
+// capabilities are real, its budget has the same limits, and its
+// `approver` still answers from the script. A failed assertion fails
+// the test.
+//
+// `t.net` is a stand-in `Net` in a plain test: every connection and every
+// listen fails with the same `IoError`, and `net_attempts` lists where code
+// tried to go. Under `--integration` it is the real network.
+//
+// `t.sched` is the `Sched` of a test. Its seed, which `oskac test --seed`
+// sets, chooses the order of the tasks of a `scope(t.sched)`, so a failure
+// that depends on the order happens again with the same seed.
+pub cap struct TestContext {
+    pub fs: Fs,
+    pub clock: Clock,
+    pub random: Random,
+    pub stdout: Stdout,
+    pub budget: Budget,
+    pub approver: Approver,
+    pub net: Net,
+    pub sched: Sched,
+}
+
+impl TestContext {
+    // Fail the test unless `cond` is true.
+    pub fn assert(self, cond: Bool)
+    // Fail the test unless `actual` equals `expected`.
+    pub fn assert_eq<T: Eq>(self, actual: T, expected: T)
+    // Fail the test if `actual` equals `other`.
+    pub fn assert_ne<T: Eq>(self, actual: T, other: T)
+    // Fail the test with `message`.
+    pub fn fail(self, message: String)
+    // Compare `value`, rendered as `dbg` renders it, with its stored
+    // snapshot, `snapshots/<test-file>/<test-name>.snap`. The test runner
+    // reads and writes the file, after the test has run: a missing or
+    // different snapshot fails the test, and `oskac test --update`
+    // writes it instead.
+    pub fn assert_snapshot<T>(self, value: T)
+    // Every line printed to `stdout` so far in this test, one per
+    // `println`, without its line break.
+    pub fn printed(self) -> List<Untrusted<String>>
+    // Script `t.approver`'s answer to the next question it is asked:
+    // `true` approves, `false` refuses. Answers are given in the order
+    // they were scripted; a question with none left is refused.
+    pub fn answer_approval(self, yes: Bool)
+    // Every question `t.approver` has been asked so far, in order: its
+    // summary and details, as the code that asked gave them.
+    pub fn approvals_asked(self) -> List<ApprovalRequest>
+    // Every connection `t.net` has been asked to open or listener it has
+    // been asked to make so far, in order, as `host:port` (a listener as
+    // `loopback:port`), whether or not the host allowed it.
+    pub fn net_attempts(self) -> List<String>
+}

@@ -193,6 +193,10 @@ const REGION_LAYOUT: Layout = match Layout::from_size_align(REGION, 4096) {
 /// The class of each request size, rounded up to a multiple of
 /// [`ALIGN`]: entry `n` is the class for `n * ALIGN` bytes (entry 0, for
 /// a zero size, is the smallest class).
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every `class` and `granules` is below the array length by the loop condition, and the assert checks each stored class"
+)]
 const CLASS_OF: [u8; MAX_SMALL / ALIGN + 1] = {
     let mut table = [0u8; MAX_SMALL / ALIGN + 1];
     let mut granules = 0;
@@ -210,6 +214,10 @@ const CLASS_OF: [u8; MAX_SMALL / ALIGN + 1] = {
     table
 };
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`class` runs 0..CLASSES by the loop condition, and `class - 1` is read only when `class != 0`"
+)]
 const _: () = {
     let mut class = 0;
     while class < CLASSES {
@@ -228,6 +236,10 @@ const _: () = {
 
 /// The size class that serves `layout`, or `None` for one that goes to
 /// [`System`].
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`layout.size()` is at most MAX_SMALL here, so `div_ceil(ALIGN)` is at most MAX_SMALL / ALIGN, the last entry of CLASS_OF; an added check would sit on the allocator's hot path"
+)]
 fn class_of(layout: Layout) -> Option<usize> {
     if layout.size() <= MAX_SMALL && layout.align() <= ALIGN {
         Some(CLASS_OF[layout.size().div_ceil(ALIGN)] as usize)
@@ -262,6 +274,10 @@ fn route(layout: Layout) -> Route {
 
 /// The bucket of a request of `size` bytes, `MAX_SMALL < size <=
 /// HOLD_MAX`: the smallest of four sizes per doubling that fits it.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`size` is in 1025..=HOLD_MAX (1 MiB), so `size - 1` >= 1024 and `high` is in 10..=19 (as above): `high - 2`, `high - 10` and `units - 5` (units is 5..=8) cannot underflow, and the products are at most 15; the allocator's large path takes no check"
+)]
 const fn large_bucket(size: usize) -> usize {
     // `size - 1` is at least 1024, so `high` is in 10..=19.
     let high = (usize::BITS - 1 - (size - 1).leading_zeros()) as usize;
@@ -270,6 +286,10 @@ const fn large_bucket(size: usize) -> usize {
 }
 
 /// The size of a bucket's blocks, in bytes.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`bucket` is below LARGE_BUCKETS (at most 15), so `5 + bucket % 4` is at most 8 and the shift is at most 11: the result fits a usize"
+)]
 const fn bucket_size(bucket: usize) -> usize {
     (5 + bucket % 4) << (bucket / 4 + 8)
 }
@@ -277,6 +297,10 @@ const fn bucket_size(bucket: usize) -> usize {
 /// The layout [`System`] sees for each bucket's blocks: always the same
 /// size and alignment, for `alloc` and `dealloc` alike. Built at compile
 /// time, so none can be invalid and no lookup can fail.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`bucket` runs 0..LARGE_BUCKETS by the loop condition"
+)]
 const BUCKET_LAYOUTS: [Layout; LARGE_BUCKETS] = {
     let mut layouts = [REGION_LAYOUT; LARGE_BUCKETS];
     let mut bucket = 0;
@@ -294,6 +318,14 @@ const BUCKET_LAYOUTS: [Layout; LARGE_BUCKETS] = {
 /// shared pool at once: as many blocks as fit in 4 KiB, but at most 64,
 /// so a batch is 4 KiB or a little less, except in the classes of 16 to
 /// 48 bytes, where the cap of 64 blocks makes it 1 to 3 KiB.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`class` is below CLASSES: every caller takes it from `route`/`class_of`, which only yield table entries, and the arrays are CLASSES long; a bounds check here would sit on the allocator's hot path"
+)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`batch` is a hot-path helper: `4096 / SIZES[class]` divides by a table entry that is never zero, and a division by a non-zero usize cannot overflow"
+)]
 fn batch(class: usize) -> usize {
     (4096 / SIZES[class]).clamp(4, 64)
 }
@@ -398,9 +430,15 @@ struct Cache {
     armed: Cell<bool>,
 }
 
-#[allow(clippy::declare_interior_mutable_const)] // copied into each array slot, never shared
+#[allow(
+    clippy::declare_interior_mutable_const,
+    reason = "the const is copied into each array slot and never shared"
+)]
 const NO_BLOCK: Cell<*mut u8> = Cell::new(ptr::null_mut());
-#[allow(clippy::declare_interior_mutable_const)] // copied into each array slot, never shared
+#[allow(
+    clippy::declare_interior_mutable_const,
+    reason = "the const is copied into each array slot and never shared"
+)]
 const NO_COUNT: Cell<usize> = Cell::new(0);
 
 thread_local! {
@@ -474,6 +512,14 @@ unsafe fn set_next_batch(batch: *mut u8, next: *mut u8) {
 /// empty: a batch from the pool if there is one, else blocks carved from
 /// the current region (or a new one). Returns the list's first block and
 /// its length, or null if the system allocator refuses a region.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`class` is below CLASSES: every caller takes it from `route`/`class_of`, which only yield table entries, and the arrays are CLASSES long; a bounds check here would sit on the allocator's hot path"
+)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`count <= wanted` (at most 64) in the walk; `count * size` is at most `pool.left` because `count <= pool.left / size`, so neither the product nor `pool.left -= ..` can overflow or underflow; `at < count` bounds `at * size` and `at + 1`; the allocator's refill path takes no check"
+)]
 fn take_batch(class: usize) -> (*mut u8, usize) {
     let size = SIZES[class];
     let wanted = batch(class);
@@ -561,6 +607,10 @@ impl Cache {
     }
 
     /// A free block of `class`, from this thread's list, or null.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`class` is below CLASSES: every caller takes it from `route`/`class_of`, which only yield table entries, and the arrays are CLASSES long; a bounds check here would sit on the allocator's hot path"
+    )]
     fn pop(&self, class: usize) -> *mut u8 {
         let mut head = self.heads[class].get();
         if head.is_null() {
@@ -587,6 +637,14 @@ impl Cache {
     /// # Safety
     ///
     /// `block` is a block of `class` that the program no longer uses.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`class` is below CLASSES: every caller takes it from `route`/`class_of`, which only yield table entries, and the arrays are CLASSES long; a bounds check here would sit on the allocator's hot path"
+    )]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "`count` is below `2 * batch` (batch is at most 64) before the increment, and after a detach `count >= 2 * batch > batch`, so neither `+ 1` nor `count - batch` can overflow; `2 * batch` is at most 128; the free hot path takes no check"
+    )]
     unsafe fn push(&self, class: usize, block: *mut u8) {
         // SAFETY: by this function's contract the program no longer uses
         // `block`, a block of `class`, so it is now this thread's.
@@ -628,6 +686,10 @@ impl Cache {
 /// the hook as run, so a block that joins a list afterwards arms it
 /// again.
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`class` runs 0..CLASSES by the loop range"
+)]
 fn flush() {
     let _ = CACHE.try_with(|cache| {
         // Nothing below allocates, so no block joins a list while this
@@ -675,7 +737,7 @@ fn hook_key(make: fn() -> Option<usize>) -> Option<usize> {
             Ok(_) => {
                 let state = make().and_then(|key| key.checked_add(FIRST_KEY));
                 HOOK_KEY.store(state.unwrap_or(NO_HOOK), Ordering::Release);
-                return state.map(|state| state - FIRST_KEY);
+                return state.and_then(|state| state.checked_sub(FIRST_KEY));
             }
             Err(MAKING_KEY) => {
                 std::hint::spin_loop();
@@ -834,6 +896,14 @@ unsafe fn dealloc_small(class: usize, block: *mut u8) {
 
 /// A block of `bucket`, held or fresh from [`System`], zeroed in its
 /// first `zero` bytes, or null.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`bucket` is below LARGE_BUCKETS: it comes from `large_bucket`, which `route` bounds by HOLD_MAX (asserted at compile time to map into 0..LARGE_BUCKETS); a check here would sit on the large path"
+)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`held_count[bucket]` and `held_bytes` are decremented only for a block `dealloc_large` held and counted by the same `size`, so neither underflows; the large path takes no check"
+)]
 fn alloc_large(bucket: usize, zero: usize) -> *mut u8 {
     let size = bucket_size(bucket);
     let held = with_pool(|pool| {
@@ -874,6 +944,14 @@ fn alloc_large(bucket: usize, zero: usize) -> *mut u8 {
 ///
 /// `block` was returned by [`alloc_large`] for `bucket`, and the program
 /// no longer uses it.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`bucket` is below LARGE_BUCKETS: it comes from `large_bucket`, which `route` bounds by HOLD_MAX (asserted at compile time to map into 0..LARGE_BUCKETS); a check here would sit on the large path"
+)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`held_bytes <= HOLD_CAP` (8 MiB) and `size <= HOLD_MAX` (1 MiB), so `held_bytes + size` cannot overflow, and the counts are bounded by HOLD_COUNT before the increment; the large path takes no check"
+)]
 unsafe fn dealloc_large(bucket: usize, block: *mut u8) {
     let size = bucket_size(bucket);
     let kept = with_pool(|pool| {

@@ -11,6 +11,11 @@
 //! Golden files are in `tests/golden/`. To regenerate them after an
 //! intended change, run `UPDATE_GOLDEN=1 cargo test -p oskac --test
 //! doc_cli` and review the diff.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
@@ -239,6 +244,10 @@ fn every_public_item_of_the_prelude_and_std_is_listed() {
         ("std.mcp", "crates/oska-check/src/std/mcp.osk"),
         ("std.sql", "crates/oska-check/src/std/sql.osk"),
         ("std.proc", "crates/oska-check/src/std/proc.osk"),
+        ("std.budget", "crates/oska-check/src/std/budget.osk"),
+        ("std.sched", "crates/oska-check/src/std/sched.osk"),
+        ("std.approval", "crates/oska-check/src/std/approval.osk"),
+        ("std.test", "crates/oska-check/src/std/test.osk"),
         ("std.map", "crates/oska-check/src/std/map.osk"),
         ("std.set", "crates/oska-check/src/std/set.osk"),
         ("std.deque", "crates/oska-check/src/std/deque.osk"),
@@ -274,8 +283,13 @@ fn the_modules_are_listed_in_order_and_std_rt_is_left_out() {
             "std.mcp",
             "std.sql",
             "std.proc",
+            "std.budget",
+            "std.sched",
             "std.sha2",
             "std.dns",
+            "std.base64url",
+            "std.jws",
+            "std.acme",
             "std.hmac",
             "std.ed25519",
             "std.sshsig",
@@ -283,12 +297,15 @@ fn the_modules_are_listed_in_order_and_std_rt_is_left_out() {
             "std.rsa",
             "std.p256",
             "std.x509",
+            "std.x509_csr",
             "std.hkdf",
             "std.x25519",
             "std.chacha20poly1305",
             "std.aes128gcm",
             "std.tls",
             "std.http",
+            "std.approval",
+            "std.test",
             "std.map",
             "std.set",
             "std.deque",

@@ -15,6 +15,10 @@
 //! is recorded for the fault-injecting host of a later ticket (#847). The
 //! attack tests run on [`oska_run::RealHost`] against a real temporary
 //! directory, with real symlinks and hard links.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -282,7 +282,19 @@ pub fn module(
                         start: first.span.start,
                         end: last.span.end,
                     };
-                    program.imports.push((path.join("."), span));
+                    // A brace group of capabilities alone, `std.proc.{Spawn}`,
+                    // brings no function: a module with no runtime has
+                    // nothing to refuse in it, and the capability is refused
+                    // where a program is given one (`E0370`).
+                    let capabilities_only = u.names.as_ref().is_some_and(|names| {
+                        !names.is_empty()
+                            && names
+                                .iter()
+                                .all(|n| crate::builtins::is_capability(&n.name))
+                    });
+                    if !capabilities_only {
+                        program.imports.push((path.join("."), span));
+                    }
                 }
             }
             ItemKind::Impl(imp) => impl_methods(&lowering, &mut program, items, item, imp, &traits),
@@ -707,7 +719,17 @@ impl Lowering<'_> {
                 },
                 _ => self.unsupported(expr.span, "this `?`"),
             },
-            ast::ExprKind::Scope { body, .. } => ExprKind::Scope(Box::new(self.block(body))),
+            ast::ExprKind::Scope {
+                sched: None, body, ..
+            } => ExprKind::Scope(Box::new(self.block(body))),
+            ast::ExprKind::Scope {
+                sched: Some(sched),
+                body,
+                ..
+            } => ExprKind::SchedScope {
+                sched: self.boxed(sched),
+                body: Box::new(self.block(body)),
+            },
             ast::ExprKind::Match { scrutinee, arms } => {
                 let arms: Option<Vec<Arm>> = arms.iter().map(|arm| self.arm(arm)).collect();
                 match arms {
@@ -782,6 +804,15 @@ impl Lowering<'_> {
                     captures: captures.clone(),
                     captures_self: *captures_self,
                     height: *height,
+                    // A closure whose type is not known is `cap fn`: the
+                    // safe side.
+                    bearing: !matches!(
+                        self.typing
+                            .types
+                            .get(&span)
+                            .map(|ty| self.convert(Some(ty), span)),
+                        Some(Type::Fn { cap: false, .. })
+                    ),
                     body,
                 }))
             }

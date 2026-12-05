@@ -36,8 +36,13 @@ pub const MODULES: &[&str] = &[
     "std.mcp",
     "std.sql",
     "std.proc",
+    "std.budget",
+    "std.sched",
     "std.sha2",
     "std.dns",
+    "std.base64url",
+    "std.jws",
+    "std.acme",
     "std.hmac",
     "std.ed25519",
     "std.sshsig",
@@ -45,12 +50,15 @@ pub const MODULES: &[&str] = &[
     "std.rsa",
     "std.p256",
     "std.x509",
+    "std.x509_csr",
     "std.hkdf",
     "std.x25519",
     "std.chacha20poly1305",
     "std.aes128gcm",
     "std.tls",
     "std.http",
+    "std.approval",
+    "std.test",
     "std.map",
     "std.set",
     "std.deque",
@@ -179,6 +187,10 @@ pub fn toolchain_items() -> Vec<ApiItem> {
                 &items,
             ));
         } else {
+            #[expect(
+                clippy::expect_used,
+                reason = "the path comes from the list of std modules compiled into the binary, so each one names a std module"
+            )]
             let std = prelude::std_module(path).expect("every listed module is a std module");
             out.extend(std_items(path, std.source, std.module()));
         }

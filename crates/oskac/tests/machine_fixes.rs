@@ -12,6 +12,10 @@
 //! As in `oskac fix`, a program is compared only once every module
 //! parses: a module that does not parse reports no functions, so a syntax
 //! fix would make every function look new.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

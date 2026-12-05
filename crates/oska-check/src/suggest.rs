@@ -91,6 +91,26 @@ pub fn qualify(module: &StdModule, span: Span, name: &str) -> Diagnostic {
     .applicable(Applicability::Maybe)
 }
 
+/// The refusal of `name`, which no module in scope declares but exactly
+/// one `std.*` module exports: the program has not written the `use` that
+/// brings it in (ADR 0052 moved `Approver` and `TestContext` out of the
+/// prelude). The message names the module. `None` when no one module
+/// exports `name`.
+pub fn needs_import(code: &'static str, noun: &str, name: &str, span: Span) -> Option<Diagnostic> {
+    let mut owners = crate::prelude::STD_MODULES
+        .iter()
+        .filter(|m| !m.written_in_oska && m.exports_name(name));
+    let module = owners.next().filter(|_| owners.next().is_none())?;
+    Some(Diagnostic::new(
+        code,
+        format!(
+            "unknown {noun} `{name}`: it is in `{path}`; add `use {path}.{{{name}}}`",
+            path = module.path
+        ),
+        span,
+    ))
+}
+
 /// `module.name`, where `module` does not export `name`, at `span`. The
 /// fix uses the closest export.
 pub fn not_exported(module: &StdModule, name: &str, span: Span) -> Diagnostic {
@@ -158,6 +178,10 @@ fn distance(a: &str, b: &str) -> usize {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use oska_syntax::Span;
 

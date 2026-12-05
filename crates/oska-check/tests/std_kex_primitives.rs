@@ -7,6 +7,7 @@
 //! the caller exposes in its own code; a verdict leaves as a public `Bool`
 //! or an `Option`. Every function in them is pure, and none has an audit
 //! site: no `expose()` and no `.assume_trusted()`.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

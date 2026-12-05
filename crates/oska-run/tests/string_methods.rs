@@ -5,6 +5,10 @@
 //! ASCII and non-ASCII text, and every program also runs natively on
 //! Linux (`common/mod.rs`), so both backends give the same result. The
 //! trust tests at the end fail if a method loses `#[follows_trust]`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

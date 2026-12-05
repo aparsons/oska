@@ -3,6 +3,11 @@
 //! #191, ticket #203), in text and JSON, including refusals. Each test
 //! makes an Oska home in a temporary directory and runs a copy of `oskac`
 //! installed in it, as the installer would have put it there.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

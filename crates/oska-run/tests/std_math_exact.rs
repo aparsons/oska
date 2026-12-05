@@ -24,6 +24,10 @@
 //!
 //! The fast and exact tiers differ only in the last bit, and a test records
 //! one input per function where they differ.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

@@ -399,7 +399,7 @@ fn coverage() -> &'static BTreeMap<String, BTreeSet<String>> {
     static COVERAGE: OnceLock<BTreeMap<String, BTreeSet<String>>> = OnceLock::new();
     COVERAGE.get_or_init(|| {
         let mut direct: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for item in &prelude::module().items {
+        for item in prelude::all_items() {
             let ItemKind::Impl(imp) = &item.kind else {
                 continue;
             };
@@ -943,6 +943,10 @@ fn attenuation_counts(items: &[(AttenuationKey, u64)]) -> Vec<String> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::{covers, diff, AuthorityRecord};
     use crate::{AuditKind, AuditSite, CheckReport, FunctionAuthority};

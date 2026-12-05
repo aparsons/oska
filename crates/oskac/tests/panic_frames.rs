@@ -12,6 +12,11 @@
     ),
     all(windows, target_arch = "x86_64")
 ))]
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 mod differential;
@@ -194,7 +199,8 @@ fn a_deep_recursion_panic_reports_a_bounded_list_and_the_count_left_out() {
 }
 
 /// A test whose assertion fails inside a helper.
-const HELPER_TEST: &str = "fn check_positive(t: TestContext, n: Int) {
+const HELPER_TEST: &str = "use std.test.{TestContext}
+fn check_positive(t: TestContext, n: Int) {
     t.assert(n > 0)
 }
 
@@ -241,8 +247,8 @@ fn a_failed_assertion_inside_a_helper_reports_frames_back_to_the_test() {
         failed_test_frames("helper_test", HELPER_TEST),
         (
             vec![
-                "check_positive@2:5".to_string(),
-                "test \"negative numbers are positive\"@6:5".to_string()
+                "check_positive@3:5".to_string(),
+                "test \"negative numbers are positive\"@7:5".to_string()
             ],
             0
         )
@@ -258,8 +264,8 @@ fn a_test_named_with_the_bytes_a_native_report_separates_frames_by_keeps_its_fra
         failed_test_frames("separator_name", &src),
         (
             vec![
-                "check_positive@2:5".to_string(),
-                "test \"a\u{1f}b\u{1e}c\u{1d}d\"@6:5".to_string()
+                "check_positive@3:5".to_string(),
+                "test \"a\u{1f}b\u{1e}c\u{1d}d\"@7:5".to_string()
             ],
             0
         )

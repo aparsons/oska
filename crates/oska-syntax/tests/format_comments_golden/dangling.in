@@ -1,0 +1,21 @@
+fn main() {
+    run()
+
+    // the end of the block, after a blank line
+    // and another
+}
+
+fn empty() {
+    // only a comment
+}
+
+fn empty_trailing() { // here
+}
+
+test "t" {
+    // not yet
+}
+
+// the end of the file
+
+// after a blank line

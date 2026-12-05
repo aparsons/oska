@@ -8,6 +8,10 @@
 //! These run the interpreter; the native backend's are in
 //! `crates/oskac/tests/native_sockets.rs`. The real-network tests use only
 //! the loopback address.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,6 +153,7 @@ fn a_loopback_listener_accepts_on_every_loopback_address_the_machine_has() {
         .collect();
     passes_on_the_real_network(&format!(
         r#"
+use std.test.{{TestContext}}
 #[integration]
 test "both" {{
     let listener = t.net.listen_only().restrict_to_loopback(0)
@@ -174,6 +179,7 @@ fn reach(t: TestContext, listener: LoopbackListen, address: String) {{
 fn a_loopback_server_and_a_client_talk_through_host_and_listener_capabilities() {
     passes_on_the_real_network(
         r#"
+use std.test.{TestContext}
 #[integration]
 test "ping" {
     let listener = t.net.listen_only().restrict_to_loopback(0)

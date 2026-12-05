@@ -6,6 +6,10 @@
 //! To regenerate the golden file after an intended change, run
 //! `UPDATE_GOLDEN=1 cargo test -p oskac --test check_golden` and review the
 //! diff.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

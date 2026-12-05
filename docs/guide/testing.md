@@ -25,7 +25,7 @@ Inside a test, `t` holds deterministic stand-in capabilities, so a test needs no
 | `t.random` | A `Random` with the same fixed seed in every test |
 | `t.stdout` | A recording `Stdout`. `t.printed()` returns one entry per `println`, without its line break. |
 | `t.budget` | A `Budget` of 100000 tokens and 100 calls, the same in every test. `t.budget.spent()` reads what the test spent, and `t.budget.limit(tokens, calls)` gives a smaller one to test what happens over budget. |
-| `t.approver` | An `Approver` that answers from the test's script: `t.answer_approval(true)` or `t.answer_approval(false)` queues its next answer, and a question with no answer left is refused. `t.approvals_asked()` returns each question it was asked, an `ApprovalRequest` with the `summary` and `details` the code gave. It answers from the script under `--integration` too. |
+| `t.approver` | An `Approver` that answers from the test's script: `t.answer_approval(true)` or `t.answer_approval(false)` queues its next answer, and a question with no answer left is refused. `t.approvals_asked()` returns each question it was asked, an `ApprovalRequest` (from `std.approval`) with the `summary` and `details` the code gave. It answers from the script under `--integration` too. |
 
 Each test gets a fresh `t` on a fresh in-memory host, so nothing one test does is visible to another.
 
@@ -209,6 +209,16 @@ new snapshots/lib/shows evens.snap
 With `--format=json` the report lists them in `"snapshots"`, after `skipped` (and after `filtered`, with `--filter`), as `"snapshots":[{"path":"snapshots/lib/shows evens.snap","status":"new"}]`, each `new` or `changed`. Commit the snapshots with the tests. When the value changes, the test fails with the difference, `- ` for the stored line and `+ ` for the new one; if the change is intended, run `oskac test --update` and review the snapshot's diff.
 
 The test runner, not the test, reads and writes the snapshots: a test keeps only its stand-in capabilities, so `t.fs` cannot see them. A test that panics fails with its panic, and its snapshots are neither compared nor written. The runner follows no symlink under `snapshots/`: a symlinked directory or snapshot fails the test with `P0014`. Snapshots behave the same natively and with `--interpret`.
+
+## Tasks in a test
+
+A `scope(t.sched) |s| { ... }` runs its tasks in an order that `t.sched`'s seed chooses, so a test can try an order that a real run might take. The same seed gives the same order, every time. Without `--seed` the seed is a fixed value, so a test is reproducible as it stands. A test that never uses `t.sched` is the same as before.
+
+```sh
+oskac test app.osk --seed=7
+```
+
+A test that used `t.sched` and failed prints its seed under the failure, `seed: 7 (run again with --seed 7)`, and the JSON report has `"seed":7` for it, so a failure that depends on the order of tasks can be run again. `t.sched` is for tests: `main` cannot take a `Sched`. A scope with no `Sched` runs its tasks in spawn order in a test, as it does anywhere. Today the seeded scope runs on the interpreter: `oskac test` with a `scope(t.sched)` needs `--interpret`.
 
 ## Integration tests
 

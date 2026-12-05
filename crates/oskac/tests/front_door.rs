@@ -9,6 +9,11 @@
 //! exactly as the row says, for aarch64 and for x86_64 Linux, and a refusal
 //! must carry the code the row names. A feature that starts or stops running fails this test until the
 //! page says so.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -155,7 +160,8 @@ const PROBES: &[(&str, Probe)] = &[
     (
         "`Budget`",
         Probe::Program(
-            "fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {\n    \
+            "use std.budget.{Budget}\n\n\
+             fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {\n    \
              let small = budget.limit(100, 1)\n    \
              let shown = match small.reserve(500) {\n        \
              Ok(r) => {\n            \
@@ -170,7 +176,8 @@ const PROBES: &[(&str, Probe)] = &[
     (
         "`Approval` and `Approver`",
         Probe::Tests(
-            "fn send(approval: Approval) -> Bool {\n    \
+            "use std.approval.{Approval}\n\
+             fn send(approval: Approval) -> Bool {\n    \
              approval.consume(\"send\", [\"to: a\"]).is_ok()\n}\n\n\
              test \"one yes, one use\" {\n    \
              t.answer_approval(true)\n    \
@@ -202,6 +209,18 @@ const PROBES: &[(&str, Probe)] = &[
              let b = s.spawn(|| 4 * 5)\n        \
              a.join() + b.join()\n    }\n    \
              io.println(\"{total}\")\n}\n",
+        ),
+    ),
+    (
+        "Parallel tasks that capture no capability, and `par_map`",
+        Probe::Program(
+            "fn main(io: Stdout) -> Result<(), IoError> {\n    \
+             let squares = [1, 2, 3, 4].par_map(|n| n * n)\n    \
+             let count = squares.len()\n    \
+             let total = scope |s| {\n        \
+             let a = s.spawn(|| 2 + 3)\n        \
+             a.join()\n    }\n    \
+             io.println(\"{count} {total}\")\n}\n",
         ),
     ),
     (
@@ -354,7 +373,7 @@ const PROBES: &[(&str, Probe)] = &[
     (
         "`std.proc` and `Spawn`",
         Probe::Program(
-            "use std.proc\n\n\
+            "use std.proc\nuse std.proc.{Spawn}\n\n\
              fn main(io: Stdout, spawn: Spawn, env: Env) -> Result<(), IoError> {\n    \
              let file = env.get(\"OSKA_PROBE_UNSET\").unwrap_or(\"notes.txt\")\n    \
              match proc.run(spawn, \"wc\", [file]) {\n        \

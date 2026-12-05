@@ -10,7 +10,7 @@
 //! `oska-sys`.
 
 use std::io;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_syntax::Span;
 
@@ -24,6 +24,8 @@ use crate::value::{Capability, HostCap, LoopbackCap, NetCap, StreamHandle, Value
 const CHUNK: usize = 64 * 1024;
 
 pub const INTRINSICS: Table = &[
+    ("Acme.restrict_to", Plain(acme_restrict_to)),
+    ("AcmeDomain.domain", Plain(acme_domain)),
     ("Connection.close", Plain(connection_close)),
     ("Connection.host", Plain(connection_host)),
     ("Connection.receive", Plain(connection_receive)),
@@ -50,6 +52,37 @@ pub const INTRINSICS: Table = &[
     ),
 ];
 
+/// `Acme.restrict_to(self, domain)`: the capability for `domain`. Attenuation
+/// never fails: a domain that is not a plain DNS name permits no name, which
+/// `std.acme` decides.
+fn acme_restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a string domain here"
+    )]
+    let Value::Str(domain) = &args[1] else {
+        unreachable!(
+            "the checker guarantees a string domain, found {:?}",
+            args[1]
+        );
+    };
+    Ok(Value::Capability(Capability::AcmeDomain(
+        std::sync::Arc::from(&**domain),
+    )))
+}
+
+/// `AcmeDomain.domain(self)`.
+fn acme_domain(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    match &args[0] {
+        Value::Capability(Capability::AcmeDomain(domain)) => memory::text(domain, span),
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee an ACME domain capability here"
+        )]
+        other => unreachable!("the checker guarantees an ACME domain, found {other:?}"),
+    }
+}
+
 /// `Net.connect_only(self)`.
 fn connect_only(_: &mut dyn Host, _: &mut Args, _: Span) -> Result<Value, Panic> {
     Ok(Value::Capability(Capability::Net(NetCap::Connect)))
@@ -64,9 +97,17 @@ fn listen_only(_: &mut dyn Host, _: &mut Args, _: Span) -> Result<Value, Panic> 
 /// capability for the one host and port. Attenuation never fails: a host
 /// or port that cannot be connected to fails at `connect`, with the reason.
 fn restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee a string host here"
+    )]
     let Value::Str(host) = &args[1] else {
         unreachable!("the checker guarantees a string host, found {:?}", args[1]);
     };
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee an integer port here"
+    )]
     let Value::Int(port, _) = &args[2] else {
         unreachable!(
             "the checker guarantees an integer port, found {:?}",
@@ -74,7 +115,7 @@ fn restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Pani
         );
     };
     Ok(Value::Capability(Capability::Host(HostCap {
-        host: Rc::from(&**host),
+        host: Arc::from(&**host),
         port: *port,
         stream: None,
     })))
@@ -84,6 +125,10 @@ fn restrict_to(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Pani
 /// the host opens now. A port that cannot be listened on leaves a listener
 /// whose `accept` fails with the reason.
 fn restrict_to_loopback(host: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee an integer port here"
+    )]
     let Value::Int(port, _) = &args[1] else {
         unreachable!(
             "the checker guarantees an integer port, found {:?}",
@@ -92,8 +137,8 @@ fn restrict_to_loopback(host: &mut dyn Host, args: &mut Args, _: Span) -> Result
     };
     let listener = host
         .net_listen_loopback(*port)
-        .map(Rc::new)
-        .map_err(|err| Rc::<str>::from(oska_sys::io_error_message(&err)));
+        .map(Arc::new)
+        .map_err(|err| Arc::<str>::from(oska_sys::io_error_message(&err)));
     Ok(Value::Capability(Capability::Loopback(LoopbackCap(
         listener,
     ))))
@@ -102,6 +147,10 @@ fn restrict_to_loopback(host: &mut dyn Host, args: &mut Args, _: Span) -> Result
 fn host_cap(value: &Value) -> &HostCap {
     match value {
         Value::Capability(Capability::Host(host)) => host,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a host capability here"
+        )]
         other => unreachable!("the checker guarantees a host capability, found {other:?}"),
     }
 }
@@ -109,7 +158,7 @@ fn host_cap(value: &Value) -> &HostCap {
 /// A `Connection` to `host`, holding `stream`.
 fn connection(host: &HostCap, stream: oska_sys::NetStream, span: Span) -> Result<Value, Panic> {
     let held = Capability::Host(HostCap {
-        stream: Some(StreamHandle(Rc::new(stream))),
+        stream: Some(StreamHandle(Arc::new(stream))),
         ..host.clone()
     });
     memory::structure("Connection", vec![Value::Capability(held)], span)
@@ -166,6 +215,10 @@ fn held(value: &Value) -> (&HostCap, &oska_sys::NetStream) {
     let host = host_cap(&value.fields()[0]);
     match &host.stream {
         Some(stream) => (host, &stream.0),
+        #[expect(
+            clippy::unreachable,
+            reason = "a `Connection` is made only with its stream"
+        )]
         None => unreachable!("a `Connection` always holds its stream"),
     }
 }
@@ -183,6 +236,10 @@ fn connection_close(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value,
 
 /// `Connection.send(self, body)`.
 fn connection_send(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee text here"
+    )]
     let Value::Str(body) = &args[1] else {
         unreachable!("the checker guarantees text, found {:?}", args[1]);
     };
@@ -207,6 +264,10 @@ fn connection_receive_bytes(_: &mut dyn Host, args: &mut Args, span: Span) -> Re
 fn loopback(value: &Value) -> &LoopbackCap {
     match value {
         Value::Capability(Capability::Loopback(listener)) => listener,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a loopback listener here"
+        )]
         other => unreachable!("the checker guarantees a loopback listener, found {other:?}"),
     }
 }
@@ -222,7 +283,7 @@ fn loopback_accept(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Valu
     match listener.accept() {
         Ok(stream) => {
             let peer = HostCap {
-                host: Rc::from("loopback"),
+                host: Arc::from("loopback"),
                 port,
                 stream: None,
             };

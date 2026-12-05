@@ -240,6 +240,10 @@ fn set_text(program: &mut Package, path: &str, text: String) {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::{fix, Options, Refusal, Stop, MAX_ROUNDS};
     use crate::fix::edits::EditError;

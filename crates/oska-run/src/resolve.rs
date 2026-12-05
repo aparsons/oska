@@ -44,15 +44,19 @@ pub fn given(net: NetConnect, random: Random, hosts: String, resolv_conf: String
 ";
 
 thread_local! {
-    static PROGRAM: RefCell<Option<std::rc::Rc<Program>>> = const { RefCell::new(None) };
+    static PROGRAM: RefCell<Option<std::sync::Arc<Program>>> = const { RefCell::new(None) };
 }
 
-fn program() -> std::rc::Rc<Program> {
+#[expect(
+    clippy::unreachable,
+    reason = "`SOURCE`, the resolver's own text, is a constant that the checker accepts (the DNS tests run it)"
+)]
+fn program() -> std::sync::Arc<Program> {
     PROGRAM.with(|cell| {
         cell.borrow_mut()
             .get_or_insert_with(|| {
                 let report = oska_check::check_module(SOURCE);
-                std::rc::Rc::new(report.program.unwrap_or_else(|| {
+                std::sync::Arc::new(report.program.unwrap_or_else(|| {
                     unreachable!("the resolver checks: {:?}", report.diagnostics)
                 }))
             })
@@ -70,6 +74,10 @@ pub(crate) fn resolve(
     name: &str,
 ) -> io::Result<Vec<String>> {
     let program = program();
+    #[expect(
+        clippy::unreachable,
+        reason = "the capability names are constants that `Capability::granted` knows"
+    )]
     let cap = |ty: &str| {
         Value::Capability(Capability::granted(ty).unwrap_or_else(|| unreachable!("{ty}")))
     };
@@ -97,6 +105,10 @@ pub(crate) fn resolve(
             ],
         ),
     };
+    #[expect(
+        clippy::unreachable,
+        reason = "the resolver's `system` and `given` functions are in `SOURCE`, which the checker accepts"
+    )]
     let main = program
         .functions
         .get(function)

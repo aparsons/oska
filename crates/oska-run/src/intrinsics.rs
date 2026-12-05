@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use oska_check::builtins;
@@ -117,6 +117,10 @@ pub const INTRINSICS: Table = &[
     ("FileWrite.sync", Plain(file_sync)),
     ("FileWrite.write", Plain(file_write)),
     ("FileWrite.write_bytes", Plain(file_write_bytes)),
+    (
+        "FileWrite.write_private_bytes",
+        Plain(file_write_private_bytes),
+    ),
     ("Fs.read_only", Plain(fs_read_only)),
     ("Fs.restrict_to", Plain(fs_restrict_to)),
     ("Fs.write_only", Plain(fs_write_only)),
@@ -178,6 +182,10 @@ pub fn resolved(name: &IntrinsicName) -> Intrinsic {
 
 /// Where the intrinsic the call site `name` names is in the [`Index`],
 /// looked up on the first call and kept in `name`.
+#[expect(
+    clippy::expect_used,
+    reason = "`crate::run` refuses a program that calls a missing intrinsic, before the interpreter starts"
+)]
 fn resolved_at(name: &IntrinsicName) -> u32 {
     name.resolve_with(|name| {
         *index()
@@ -257,6 +265,10 @@ fn index() -> &'static Index {
         for (module, table) in TABLES {
             let module = module.map(|path| path.rsplit('.').next().unwrap_or(path));
             for &(name, intrinsic) in table {
+                #[expect(
+                    clippy::expect_used,
+                    reason = "the tables hold a few hundred intrinsics, far fewer than 2^32"
+                )]
                 let at = u32::try_from(index.all.len()).expect("fewer than 2^32 intrinsics");
                 index.all.push(intrinsic);
                 index.by_name.entry(name.to_string()).or_insert(at);
@@ -281,6 +293,10 @@ pub fn implemented(name: &str) -> bool {
 fn text(args: &[Value], index: usize) -> &str {
     match args.get(index) {
         Some(Value::Str(s)) => s,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a string argument here"
+        )]
         other => unreachable!("the checker guarantees a string argument, found {other:?}"),
     }
 }
@@ -500,13 +516,17 @@ fn debug_text(text: &str, out: &mut String) {
 /// `Args.get(self, index)`: the argument at `index`, the program path at
 /// 0, or `None` past the end.
 fn args_get(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker's types guarantee `Args` here"
+    )]
     let Value::Args(all) = &args[0] else {
         unreachable!("the checker guarantees `Args`, found {:?}", args[0]);
     };
     let found = usize::try_from(args[1].as_int())
         .ok()
         .and_then(|i| all.get(i));
-    Ok(Value::option(found.map(|a| Value::Str(Rc::clone(a)))))
+    Ok(Value::option(found.map(|a| Value::Str(Arc::clone(a)))))
 }
 
 /// `Env.get(self, name)`: the variable, or `None` when it is not set.
@@ -624,6 +644,10 @@ fn random_secure_bytes(host: &mut dyn Host, args: &mut Args, span: Span) -> Resu
 fn fs_cap(value: &Value) -> &FsCap {
     match value {
         Value::Capability(Capability::Fs(fs) | Capability::Dir(fs)) => fs,
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a filesystem capability here"
+        )]
         other => unreachable!("the checker guarantees a filesystem capability, found {other:?}"),
     }
 }
@@ -722,7 +746,7 @@ fn attenuated_root(fs: &FsCap, opened: io::Result<RootHandle>, at: &str) -> Root
     match opened {
         Ok(root) => Root::Dir(root),
         Err(_) if matches!(fs.root, Root::Nowhere(_)) => fs.root.clone(),
-        Err(error) => Root::Nowhere(Rc::from(format!(
+        Err(error) => Root::Nowhere(Arc::from(format!(
             "cannot restrict to `{at}`: {}",
             oska_sys::io_error_message(&error)
         ))),
@@ -784,6 +808,10 @@ fn root_for(fs: &FsCap, intent: Intent) -> io::Result<&RootHandle> {
     match &fs.root {
         Root::Dir(root) => Ok(root),
         Root::Nowhere(why) => Err(broken(why)),
+        #[expect(
+            clippy::unreachable,
+            reason = "a directory capability is made only with a root of its own, never `Anywhere`"
+        )]
         Root::Anywhere => unreachable!("a directory capability is never rooted anywhere"),
     }
 }
@@ -934,7 +962,7 @@ fn metadata_value(result: io::Result<crate::host::Meta>, span: Span) -> Result<V
             };
             Ok(Value::ok(Value::Struct {
                 ty: "Metadata".into(),
-                fields: Rc::new(vec![
+                fields: Arc::new(vec![
                     Value::variant("FileKind", kind, Vec::new()),
                     Value::int(i128::from(meta.size)),
                 ]),
@@ -1038,6 +1066,20 @@ fn file_write_bytes(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<
     io_unit(result, span)
 }
 
+/// `FileWrite.write_private_bytes(self, contents)`: `write_bytes` for a
+/// file that holds a secret (mode `0o600`; a file others can read is
+/// refused).
+fn file_write_private_bytes(
+    host: &mut dyn Host,
+    args: &mut Args,
+    span: Span,
+) -> Result<Value, Panic> {
+    let contents = bytes_arg(args, 1);
+    let result =
+        file_root(&args[0]).and_then(|root| host.write_private_file_beneath(root, &[], contents));
+    io_unit(result, span)
+}
+
 /// The root of the file capability the checker guarantees `value` is, or
 /// why it reaches nothing.
 fn file_root(value: &Value) -> io::Result<&RootHandle> {
@@ -1050,6 +1092,10 @@ fn file_root(value: &Value) -> io::Result<&RootHandle> {
             root: Root::Nowhere(why),
             ..
         })) => Err(broken(why)),
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker's types guarantee a file capability here"
+        )]
         other => unreachable!("the checker guarantees a file capability, found {other:?}"),
     }
 }
@@ -1155,6 +1201,10 @@ fn rotr(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
 
 /// A rotation's receiver and amount, `args`, rotated left or not.
 fn rotate(args: &mut Args, left: bool, span: Span) -> Result<Value, Panic> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker passes a receiver and an amount to a rotation"
+    )]
     let (Some(n), Some(x)) = (args.pop(), args.pop()) else {
         unreachable!("a rotation's receiver and amount");
     };
@@ -1179,6 +1229,10 @@ fn string_to_string(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value,
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use oska_check::builtins;
     use oska_syntax::ast::{Fields, Item, ItemKind, Type, TypeKind};
@@ -1188,6 +1242,11 @@ mod tests {
 
     /// The prelude's source, the same file the checker embeds.
     const PRELUDE: &str = include_str!("../../oska-check/src/prelude.osk");
+    /// The `std` modules whose types the prelude used to declare: their
+    /// functions need intrinsics, or their capabilities have no runtime.
+    const STD_BUDGET: &str = include_str!("../../oska-check/src/std/budget.osk");
+    const STD_PROC: &str = include_str!("../../oska-check/src/std/proc.osk");
+    const STD_SCHED: &str = include_str!("../../oska-check/src/std/sched.osk");
 
     /// The types whose methods have no runtime: the built-in capabilities
     /// the runtime does not implement, and the prelude's structs that hold
@@ -1196,11 +1255,14 @@ mod tests {
     /// called. Everything else in the prelude needs an intrinsic.
     fn no_runtime() -> Vec<String> {
         let missing = |name: &str| builtins::is_capability(name) && !Capability::implemented(name);
-        let module = oska_syntax::parse_prelude(PRELUDE).expect("the prelude should parse");
-        module
-            .items
-            .iter()
-            .filter_map(|item| match &item.kind {
+        [PRELUDE, STD_BUDGET, STD_PROC, STD_SCHED]
+            .into_iter()
+            .flat_map(|src| {
+                oska_syntax::parse_prelude(src)
+                    .expect("the source should parse")
+                    .items
+            })
+            .filter_map(|item| match item.kind {
                 ItemKind::Struct(s) => Some(s),
                 _ => None,
             })
@@ -1260,8 +1322,13 @@ mod tests {
     /// [`bodiless_prelude_functions`], each with whether it is a mutating
     /// method (`var self`).
     fn bodiless_prelude_methods() -> Vec<(String, bool)> {
-        let module = oska_syntax::parse_prelude(PRELUDE).expect("the prelude should parse");
-        bodiless_methods(&module)
+        [PRELUDE, STD_BUDGET]
+            .into_iter()
+            .flat_map(|src| {
+                let module = oska_syntax::parse_prelude(src).expect("the source should parse");
+                bodiless_methods(&module)
+            })
+            .collect()
     }
 
     /// Every body-less function `module` declares, by qualified name.
@@ -1418,9 +1485,7 @@ mod tests {
     fn the_exempt_types_are_the_ones_with_no_runtime_and_have_no_intrinsics() {
         let names = bodiless_prelude_functions();
         let exempt = no_runtime();
-        for expected in ["Spawn", "Sched"] {
-            assert!(exempt.iter().any(|e| e == expected), "{exempt:?}");
-        }
+        assert!(exempt.iter().any(|e| e == "Spawn"), "{exempt:?}");
         // The network has a runtime (ADR 0025).
         for run in [
             "Net",
@@ -1445,6 +1510,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod access_tests {
     //! The checker gives `DirRead` no `write` and `DirWrite` no
     //! `read_to_string`, so no source program reaches the runtime's own

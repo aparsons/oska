@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the intrinsics.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use super::prelude::PRELUDE;
 use super::runtime::RUNTIME;
@@ -41,10 +46,11 @@ fn a_reservation_is_laid_out_as_std_rt_s_hold() {
     let rt = oska_check::check_toolchain_rt()
         .program
         .expect("std.rt should check");
-    let user =
-        oska_check::check_module("fn main(budget: Budget) {\n    let _ = budget.reserve(1)\n}\n")
-            .program
-            .expect("the program should check");
+    let user = oska_check::check_module(
+        "use std.budget.{Budget}\n\nfn main(budget: Budget) {\n    let _ = budget.reserve(1)\n}\n",
+    )
+    .program
+    .expect("the program should check");
     assert_eq!(fields(&rt, "Hold"), ["Int", "Int", "Bool"]);
     assert_eq!(fields(&user, "Reservation"), fields(&rt, "Hold"));
 }

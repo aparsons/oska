@@ -14,7 +14,7 @@ use oska_run::TestStatus;
 /// `body`, with helpers that print what a budget reports.
 fn program(body: &str) -> String {
     format!(
-        "fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {{\n{body}\n    Ok(())\n}}\n{HELPERS}"
+        "use std.budget.{{Budget, OverBudget}}\n\nfn main(io: Stdout, budget: Budget) -> Result<(), IoError> {{\n{body}\n    Ok(())\n}}\n{HELPERS}"
     )
 }
 
@@ -228,7 +228,8 @@ fn dbg_shows_a_budget_and_a_reservation_without_their_counters() {
 #[test]
 fn t_budget_has_fixed_limits_and_a_readable_spent_count() {
     let report = test_fake(&format!(
-        "{HELPERS}
+        "use std.budget.{{Budget, OverBudget}}
+{HELPERS}
 fn ask(budget: Budget, tokens: Int) -> Result<(), OverBudget> {{
     let r = budget.reserve(tokens)?
     r.debit(tokens, 0, 0, 0)

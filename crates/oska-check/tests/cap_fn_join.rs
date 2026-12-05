@@ -6,6 +6,7 @@
 //! join never turns a `cap fn` into a plain `fn`, an explicit annotation
 //! still fixes the flag, and a value that has already been used as a
 //! plain `fn` rejects a later `cap fn`.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

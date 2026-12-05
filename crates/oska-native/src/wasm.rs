@@ -219,6 +219,10 @@ impl Module {
     }
 
     /// The function index of `import` in the written module.
+    #[expect(
+        clippy::expect_used,
+        reason = "the lowering only calls imports that it recorded in `Module::imports`"
+    )]
     pub fn index_of(&self, import: Wasi) -> u32 {
         self.sorted_imports()
             .iter()
@@ -230,6 +234,10 @@ impl Module {
     /// `arity` arguments: the imports' types, `_start`'s, the functions'
     /// own, then these in [`Module::indirect`]'s order.
     pub fn indirect_type(&self, arity: u32) -> u32 {
+        #[expect(
+            clippy::expect_used,
+            reason = "the lowering only makes the indirect calls that it recorded in `Module::indirect`"
+        )]
         let at = self
             .indirect
             .iter()
@@ -466,6 +474,10 @@ pub fn encode(module: &Module) -> Vec<u8> {
         uleb(&mut data, module.data.len() as u64);
         for (at, bytes) in &module.data {
             data.push(0x00);
+            #[expect(
+                clippy::expect_used,
+                reason = "the only data segment is the read-only data, which is placed at the small constant `RODATA`"
+            )]
             let at = i32::try_from(*at).expect("a data offset fits in i32");
             i32_const(&mut data, at);
             data.push(0x0b);

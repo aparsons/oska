@@ -15,11 +15,11 @@
 //! connects to the addresses. [`exchange_datagram`] is the UDP half that
 //! `std.dns` asks name servers with.
 
-use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long `connect` waits for each address to answer.
@@ -48,7 +48,7 @@ const MAX_LABEL_LEN: usize = 63;
 #[derive(Debug)]
 pub struct NetStream {
     socket: TcpStream,
-    closed: Cell<bool>,
+    closed: AtomicBool,
 }
 
 impl NetStream {
@@ -106,7 +106,7 @@ impl NetStream {
         socket.set_write_timeout(Some(READ_TIMEOUT))?;
         Ok(NetStream {
             socket,
-            closed: Cell::new(false),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -133,7 +133,7 @@ impl NetStream {
 
     /// End the connection now. Every later use fails.
     pub fn close(&self) {
-        if !self.closed.replace(true) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
             // A socket already reset by the other side has nothing left to
             // shut down, and no one to tell.
             let _ = self.socket.shutdown(Shutdown::Both);
@@ -141,7 +141,7 @@ impl NetStream {
     }
 
     fn check_open(&self) -> io::Result<()> {
-        if self.closed.get() {
+        if self.closed.load(Ordering::Acquire) {
             return Err(io::Error::other("the connection is closed"));
         }
         Ok(())
@@ -187,7 +187,9 @@ pub fn exchange_datagram(host: &str, port: i128, message: &[u8]) -> io::Result<V
     // The first datagram whose first two bytes, a DNS transaction id, are
     // the message's own; others (a late answer to an earlier query, a
     // forged one) are skipped until the deadline.
-    let deadline = Instant::now() + DATAGRAM_TIMEOUT;
+    let deadline = Instant::now()
+        .checked_add(DATAGRAM_TIMEOUT)
+        .ok_or_else(|| failed("timed out"))?;
     let mut buffer = vec![0u8; MAX_DATAGRAM];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -200,7 +202,11 @@ pub fn exchange_datagram(host: &str, port: i128, message: &[u8]) -> io::Result<V
         let read = socket
             .recv(&mut buffer)
             .map_err(|err| failed(describe(&err)))?;
-        if read >= 2 && message.len() >= 2 && buffer[..2] == message[..2] {
+        if read >= 2
+            && buffer
+                .get(..2)
+                .is_some_and(|head| message.get(..2) == Some(head))
+        {
             buffer.truncate(read);
             return Ok(buffer);
         }
@@ -225,7 +231,7 @@ fn bind_random_port(address: IpAddr) -> io::Result<UdpSocket> {
     for _ in 0..BIND_TRIES {
         let mut word = [0u8; 4];
         crate::fill_random(&mut word)?;
-        let port = DYNAMIC_FIRST + u32::from_le_bytes(word) % DYNAMIC_PORTS;
+        let port = DYNAMIC_FIRST.saturating_add(u32::from_le_bytes(word) % DYNAMIC_PORTS);
         let port = u16::try_from(port).unwrap_or(u16::MAX);
         match UdpSocket::bind(SocketAddr::new(address, port)) {
             Ok(socket) => return Ok(socket),
@@ -324,7 +330,11 @@ impl NetListener {
 
     /// The port it listens on.
     pub fn port(&self) -> io::Result<u16> {
-        Ok(self.sockets[0].local_addr()?.port())
+        let socket = self
+            .sockets
+            .first()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        Ok(socket.local_addr()?.port())
     }
 
     /// The next connection, on either address, waiting at most
@@ -383,7 +393,14 @@ fn port_taken(err: &io::Error) -> bool {
 /// there. `IP_ADAPTER_DNS_SERVER_ADDRESS` has `Next` at 8, then a
 /// `SOCKET_ADDRESS` (`lpSockaddr` at 16, `iSockaddrLength` at 24), 32
 /// bytes.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only the Windows build calls this function")
+)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "every offset is `buffer.len()` or less (`offset` filters it, and the walk starts at 0), and a slice is at most isize::MAX bytes, so adding a constant under 256 cannot overflow a usize; the counters stop at 128 and 16"
+)]
 pub(crate) fn servers_from_adapter_addresses(buffer: &[u8], base: usize) -> Vec<String> {
     const ADAPTER: usize = 224;
     const NODE: usize = 32;
@@ -444,6 +461,10 @@ pub(crate) fn servers_from_adapter_addresses(buffer: &[u8], base: usize) -> Vec<
 
 /// The family and literal of the server in the `IP_ADAPTER_DNS_SERVER_ADDRESS`
 /// at `at`, or `None` when its address cannot be read or is left out.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "`at` and `sockaddr` are `buffer.len()` or less (`offset` filters them), `size` is the constant NODE, and a slice is at most isize::MAX bytes, so adding a constant under 256 cannot overflow a usize"
+)]
 fn server_literal(
     buffer: &[u8],
     offset: impl Fn(usize) -> Option<usize>,
@@ -451,8 +472,8 @@ fn server_literal(
     size: usize,
 ) -> Option<(u16, String)> {
     let node = buffer.get(at..at + size)?;
-    let sockaddr = offset(usize::from_le_bytes(node[16..24].try_into().ok()?))?;
-    let length = i32::from_le_bytes(node[24..28].try_into().ok()?);
+    let sockaddr = offset(usize::from_le_bytes(node.get(16..24)?.try_into().ok()?))?;
+    let length = i32::from_le_bytes(node.get(24..28)?.try_into().ok()?);
     let family = u16::from_le_bytes(buffer.get(sockaddr..sockaddr + 2)?.try_into().ok()?);
     match family {
         2 if length >= 16 => {
@@ -558,6 +579,18 @@ pub fn describe(err: &io::Error) -> &'static str {
 const NETWORK_UNREACHABLE: &[i32] = &[101, 113, 51, 65, 10051, 10065];
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "test code: the buffers are built here with fixed sizes, and a wrong index fails the test"
+)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the offsets and sizes are small constants in buffers built here, and an overflow fails the test"
+)]
 mod tests {
     use super::*;
 

@@ -1,0 +1,1 @@
+error: the profiles have schema versions 1 (v1.json) and 2 (v2.json); this oskac compares version 1 only

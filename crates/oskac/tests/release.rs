@@ -6,6 +6,10 @@
 //!
 //! Prior art: `scripts/release/test.sh`, which tests the same format for
 //! `oskac`'s own releases.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

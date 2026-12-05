@@ -4,12 +4,12 @@
 //! Values have value semantics with reference counting (ADR 0001):
 //!
 //! - Scalars (`Unit`, `Bool`, `Int`, ranges, capabilities) are copied.
-//! - Text and compound values sit behind an [`Rc`], so copying one, into
+//! - Text and compound values sit behind an [`Arc`], so copying one, into
 //!   a binding, an argument, or a field, is a reference-count increment.
 //! - Writing goes through a slot that owns its value. Assigning a slot
 //!   replaces its value; the old one stays alive wherever else it was
 //!   copied. Writing inside a compound value goes through
-//!   [`Rc::make_mut`], which writes in place when the slot holds the only
+//!   [`Arc::make_mut`], which writes in place when the slot holds the only
 //!   reference and copies the value first when it is shared, so changing
 //!   a copy never changes the original.
 //!
@@ -19,7 +19,6 @@
 
 use crate::host::RootHandle;
 use crate::memory;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use oska_check::builtins;
@@ -40,32 +39,32 @@ pub enum Value {
     /// `float::binary`, which follows IEEE 754 (`-0.0 == 0.0`, a NaN
     /// equals nothing), not through this type's `==`.
     Float(u64),
-    Str(Rc<str>),
+    Str(Arc<str>),
     /// A closure, with what it captured.
-    Closure(Rc<ClosureValue>),
+    Closure(Arc<ClosureValue>),
     /// A named function used as a value: calling it calls `callee`.
-    Function(Rc<Callee>),
+    Function(Arc<Callee>),
     /// A `List`'s items.
-    List(Rc<Vec<Value>>),
-    /// A `Bytes`' bytes, changed through [`Rc::make_mut`] as a list is.
-    Bytes(Rc<Vec<u8>>),
+    List(Arc<Vec<Value>>),
+    /// A `Bytes`' bytes, changed through [`Arc::make_mut`] as a list is.
+    Bytes(Arc<Vec<u8>>),
     /// An instance of a struct, by type name, with its fields in
     /// declaration order.
     Struct {
-        ty: Rc<str>,
-        fields: Rc<Vec<Value>>,
+        ty: Arc<str>,
+        fields: Arc<Vec<Value>>,
     },
     /// A variant of an enum, with its fields in declaration order.
     Variant {
-        ty: Rc<str>,
-        variant: Rc<str>,
-        fields: Rc<Vec<Value>>,
+        ty: Arc<str>,
+        variant: Arc<str>,
+        fields: Arc<Vec<Value>>,
     },
     /// A built-in capability, carrying its attenuation state.
     Capability(Capability),
     /// The program's command-line arguments, the program path first: a
     /// program input `main` receives, not a capability.
-    Args(Rc<[Rc<str>]>),
+    Args(Arc<[Arc<str>]>),
     /// The handle a `scope` block binds: the index of its scope in the
     /// interpreter (`tasks.rs`). It is only a name for the scope, so it
     /// stays a valid value after the block ends, but no longer a valid
@@ -86,7 +85,7 @@ pub struct ClosureValue {
     pub receiver: Option<Value>,
     /// The name of its frame in a panic's call stack: `<closure in f>`
     /// for one written in `f` (`oska_syntax::Frame::closure_in`).
-    pub frame: Rc<str>,
+    pub frame: Arc<str>,
 }
 
 /// A built-in capability. Its type in the program (`Fs`, `FsRead`, ...)
@@ -100,6 +99,9 @@ pub enum Capability {
     Env,
     Clock,
     Random,
+    /// A `Sched`, which only a test has (`t.sched`): the seed that chooses
+    /// the order of the tasks of a scope that holds it (ADR 0046).
+    Sched(u64),
     /// A `Budget`: the number of its counters in the interpreter
     /// (`budget.rs`), so every copy draws from the same counters.
     Budget(usize),
@@ -122,6 +124,12 @@ pub enum Capability {
     Host(HostCap),
     /// A loopback listener, `LoopbackListen`. Only attenuation makes one.
     Loopback(LoopbackCap),
+    /// `Acme`: it only attenuates, so a certificate is ordered only for a
+    /// name an [`Capability::AcmeDomain`] permits (`std.acme`).
+    Acme,
+    /// An `AcmeDomain`: the one domain, as the program gave it, whose
+    /// names `std.acme` may order. Only attenuation makes one.
+    AcmeDomain(Arc<str>),
 }
 
 /// Which of the network capabilities that only attenuate a value is.
@@ -140,7 +148,7 @@ pub enum NetCap {
 /// address is an `IoError` there and never a panic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostCap {
-    pub host: Rc<str>,
+    pub host: Arc<str>,
     pub port: i128,
     /// The open connection, when this is the host a `Connection` holds.
     pub stream: Option<StreamHandle>,
@@ -149,11 +157,11 @@ pub struct HostCap {
 /// An open connection, shared by the copies of its `Connection`; the
 /// last one dropped closes it.
 #[derive(Debug, Clone)]
-pub struct StreamHandle(pub Rc<oska_sys::NetStream>);
+pub struct StreamHandle(pub Arc<oska_sys::NetStream>);
 
 impl PartialEq for StreamHandle {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -161,12 +169,12 @@ impl Eq for StreamHandle {}
 
 /// A loopback listener, or why it could not be made.
 #[derive(Debug, Clone)]
-pub struct LoopbackCap(pub Result<Rc<oska_sys::NetListener>, Rc<str>>);
+pub struct LoopbackCap(pub Result<Arc<oska_sys::NetListener>, Arc<str>>);
 
 impl PartialEq for LoopbackCap {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Ok(a), Ok(b)) => Rc::ptr_eq(a, b),
+            (Ok(a), Ok(b)) => Arc::ptr_eq(a, b),
             (Err(a), Err(b)) => a == b,
             _ => false,
         }
@@ -198,7 +206,7 @@ pub enum Root {
     /// Nowhere: the result of restricting to a root that could not be
     /// opened, because it is missing, a symlink, or outside the current
     /// root. Every operation fails with this reason, which names the root.
-    Nowhere(Rc<str>),
+    Nowhere(Arc<str>),
 }
 
 /// Which operations a filesystem capability may perform.
@@ -236,6 +244,9 @@ enum Kind {
     Net(NetCap),
     Host,
     Loopback,
+    Sched,
+    Acme,
+    AcmeDomain,
 }
 
 /// Each capability the runtime implements, by the name of its type: the
@@ -249,6 +260,7 @@ const IMPLEMENTED: &[(&str, Kind)] = &[
     ("Env", Kind::Env),
     ("Clock", Kind::Clock),
     ("Random", Kind::Random),
+    ("Sched", Kind::Sched),
     ("Budget", Kind::Budget),
     ("Fs", Kind::Fs(Access::ReadWrite)),
     ("FsRead", Kind::Fs(Access::Read)),
@@ -263,6 +275,8 @@ const IMPLEMENTED: &[(&str, Kind)] = &[
     ("NetListen", Kind::Net(NetCap::Listen)),
     ("HostConnect", Kind::Host),
     ("LoopbackListen", Kind::Loopback),
+    ("Acme", Kind::Acme),
+    ("AcmeDomain", Kind::AcmeDomain),
 ];
 
 impl Capability {
@@ -291,7 +305,13 @@ impl Capability {
                 access,
             }),
             Kind::Net(net) => Capability::Net(net),
-            Kind::Dir(_) | Kind::File(_) | Kind::Host | Kind::Loopback => return None,
+            Kind::Acme => Capability::Acme,
+            Kind::Dir(_)
+            | Kind::File(_)
+            | Kind::Host
+            | Kind::Loopback
+            | Kind::Sched
+            | Kind::AcmeDomain => return None,
         })
     }
 
@@ -303,6 +323,7 @@ impl Capability {
             Capability::Env => Kind::Env,
             Capability::Clock => Kind::Clock,
             Capability::Random => Kind::Random,
+            Capability::Sched(_) => Kind::Sched,
             Capability::Budget(_) => Kind::Budget,
             Capability::Fs(fs) => Kind::Fs(fs.access),
             Capability::Dir(dir) => Kind::Dir(dir.access),
@@ -310,10 +331,16 @@ impl Capability {
             Capability::Net(net) => Kind::Net(*net),
             Capability::Host(_) => Kind::Host,
             Capability::Loopback(_) => Kind::Loopback,
+            Capability::Acme => Kind::Acme,
+            Capability::AcmeDomain(_) => Kind::AcmeDomain,
         }
     }
 
     /// The name of its type, such as `FsRead` for a read-only filesystem.
+    #[expect(
+        clippy::expect_used,
+        reason = "`IMPLEMENTED` lists every kind of value"
+    )]
     pub fn type_name(&self) -> &'static str {
         let kind = self.kind();
         IMPLEMENTED
@@ -358,14 +385,14 @@ impl Value {
     }
 
     pub fn str(text: &str) -> Value {
-        Value::Str(Rc::from(text))
+        Value::Str(Arc::from(text))
     }
 
     pub fn variant(ty: &str, variant: &str, fields: Vec<Value>) -> Value {
         Value::Variant {
             ty: memory::shared_name(ty),
             variant: memory::shared_name(variant),
-            fields: Rc::new(fields),
+            fields: Arc::new(fields),
         }
     }
 
@@ -374,7 +401,7 @@ impl Value {
     pub fn range(start: Value, end: Value) -> Value {
         Value::Struct {
             ty: memory::shared_name(builtins::RANGE),
-            fields: Rc::new(vec![start, end]),
+            fields: Arc::new(vec![start, end]),
         }
     }
 
@@ -384,7 +411,7 @@ impl Value {
             Some(variant) => Value::variant(&ctor.ty, variant, fields),
             None => Value::Struct {
                 ty: memory::shared_name(&ctor.ty),
-                fields: Rc::new(fields),
+                fields: Arc::new(fields),
             },
         }
     }
@@ -393,6 +420,10 @@ impl Value {
     pub fn field(&self, index: usize) -> Value {
         match self {
             Value::Struct { fields, .. } => fields[index].clone(),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a struct here"
+            )]
             other => unreachable!("the checker guarantees a struct, found {other:?}"),
         }
     }
@@ -414,6 +445,10 @@ impl Value {
     pub fn fields(&self) -> &[Value] {
         match self {
             Value::Struct { fields, .. } | Value::Variant { fields, .. } => fields,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a struct or enum here"
+            )]
             other => unreachable!("the checker guarantees a struct or enum, found {other:?}"),
         }
     }
@@ -435,6 +470,10 @@ impl Value {
     pub fn as_bool(&self) -> bool {
         match self {
             Value::Bool(b) => *b,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a `Bool` here"
+            )]
             other => unreachable!("the checker guarantees a `Bool`, found {other:?}"),
         }
     }
@@ -443,6 +482,10 @@ impl Value {
     pub fn as_int(&self) -> i128 {
         match self {
             Value::Int(n, _) => *n,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee an integer here"
+            )]
             other => unreachable!("the checker guarantees an integer, found {other:?}"),
         }
     }
@@ -451,22 +494,34 @@ impl Value {
     pub fn as_float(&self) -> f64 {
         match self {
             Value::Float(bits) => f64::from_bits(*bits),
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a `Float` here"
+            )]
             other => unreachable!("the checker guarantees a `Float`, found {other:?}"),
         }
     }
 
     /// The items of the `List` the checker guarantees this is.
-    pub fn as_list(&self) -> &Rc<Vec<Value>> {
+    pub fn as_list(&self) -> &Arc<Vec<Value>> {
         match self {
             Value::List(items) => items,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a list here"
+            )]
             other => unreachable!("the checker guarantees a list, found {other:?}"),
         }
     }
 
     /// The bytes of the `Bytes` the checker guarantees this is.
-    pub fn as_bytes(&self) -> &Rc<Vec<u8>> {
+    pub fn as_bytes(&self) -> &Arc<Vec<u8>> {
         match self {
             Value::Bytes(bytes) => bytes,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee bytes here"
+            )]
             other => unreachable!("the checker guarantees bytes, found {other:?}"),
         }
     }
@@ -475,14 +530,33 @@ impl Value {
     pub fn as_str(&self) -> &str {
         match self {
             Value::Str(s) => s,
+            #[expect(
+                clippy::unreachable,
+                reason = "the checker's types guarantee a string here"
+            )]
             other => unreachable!("the checker guarantees a string, found {other:?}"),
         }
     }
 }
 
+/// Values move between worker threads (ADR 0046), so a value that is not
+/// `Send` and `Sync` fails to build here.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Value>();
+};
+
+const _: () = {
+    const fn sync<T: Sync>() {}
+    sync::<oska_check::program::Program>();
+};
+
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
-    use std::rc::Rc;
     use std::sync::Arc;
 
     use oska_check::builtins;
@@ -498,19 +572,20 @@ mod tests {
             captures: Vec::new(),
             captures_self: false,
             height: 0,
+            bearing: false,
             body: Expr {
                 kind: ExprKind::Unit,
                 ty: oska_check::program::Type::Unit,
                 span: Span { start: 0, end: 0 },
             },
         });
-        let closure = Value::Closure(Rc::new(ClosureValue {
+        let closure = Value::Closure(Arc::new(ClosureValue {
             code,
             captured: Vec::new(),
             receiver: None,
-            frame: Rc::from("<closure in main>"),
+            frame: Arc::from("<closure in main>"),
         }));
-        let function = Value::Function(Rc::new(Callee::Function("f".to_string())));
+        let function = Value::Function(Arc::new(Callee::Function("f".to_string())));
         assert_eq!(closure.type_tag(), "closure");
         assert_eq!(function.type_tag(), "fn");
     }
@@ -524,21 +599,23 @@ mod tests {
             );
             let capability = match *kind {
                 Kind::Dir(access) => Capability::Dir(FsCap {
-                    root: Root::Nowhere(Rc::from("no root")),
+                    root: Root::Nowhere(Arc::from("no root")),
                     access,
                 }),
                 Kind::File(access) => Capability::File(FsCap {
-                    root: Root::Nowhere(Rc::from("no root")),
+                    root: Root::Nowhere(Arc::from("no root")),
                     access,
                 }),
                 Kind::Host => Capability::Host(super::HostCap {
-                    host: Rc::from("example.com"),
+                    host: Arc::from("example.com"),
                     port: 443,
                     stream: None,
                 }),
                 Kind::Loopback => {
-                    Capability::Loopback(super::LoopbackCap(Err(Rc::from("no listener"))))
+                    Capability::Loopback(super::LoopbackCap(Err(Arc::from("no listener"))))
                 }
+                Kind::Sched => Capability::Sched(0),
+                Kind::AcmeDomain => Capability::AcmeDomain(Arc::from("example.com")),
                 _ => Capability::granted(name).expect("granted"),
             };
             assert_eq!(capability.type_name(), *name);
@@ -547,11 +624,11 @@ mod tests {
 
     #[test]
     fn a_host_or_loopback_capability_is_never_granted_but_net_is() {
-        for name in ["HostConnect", "LoopbackListen"] {
+        for name in ["HostConnect", "LoopbackListen", "AcmeDomain"] {
             assert!(Capability::implemented(name));
             assert_eq!(Capability::granted(name), None);
         }
-        for name in ["Net", "NetConnect", "NetListen"] {
+        for name in ["Net", "NetConnect", "NetListen", "Acme"] {
             assert!(Capability::granted(name).is_some(), "{name}");
         }
     }

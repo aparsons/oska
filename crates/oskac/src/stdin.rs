@@ -41,7 +41,7 @@ pub fn run(flags: Flags, run: crate::run::RunOptions, args: &[String]) -> ExitCo
 
 /// All of standard input, as UTF-8 text. Text that cannot be read is the
 /// error a file that cannot be read gives.
-fn read() -> Option<String> {
+pub(crate) fn read() -> Option<String> {
     let mut src = String::new();
     match std::io::stdin().lock().read_to_string(&mut src) {
         Ok(_) => Some(src),

@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use oska_syntax::ast::{Item, ItemKind, Module};
+use oska_syntax::TokenKind;
 
 /// The prelude's source text. Read `prelude.osk` for what is in scope.
 pub const SOURCE: &str = include_str!("prelude.osk");
@@ -61,6 +62,30 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: false,
     },
     StdModule {
+        path: "std.budget",
+        source: include_str!("std/budget.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
+        path: "std.sched",
+        source: include_str!("std/sched.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
+        path: "std.approval",
+        source: include_str!("std/approval.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
+        path: "std.test",
+        source: include_str!("std/test.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
+    StdModule {
         path: "std.html",
         source: include_str!("std/html.osk"),
         sink_literal: None,
@@ -81,6 +106,24 @@ pub static STD_MODULES: &[StdModule] = &[
     StdModule {
         path: "std.dns",
         source: include_str!("std/dns.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.base64url",
+        source: include_str!("std/base64url.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.jws",
+        source: include_str!("std/jws.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.acme",
+        source: include_str!("std/acme.osk"),
         sink_literal: None,
         written_in_oska: true,
     },
@@ -109,6 +152,12 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.p256_ops",
+        source: include_str!("std/p256_ops.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.p256",
         source: include_str!("std/p256.osk"),
         sink_literal: None,
@@ -123,6 +172,12 @@ pub static STD_MODULES: &[StdModule] = &[
     StdModule {
         path: "std.x509",
         source: include_str!("std/x509.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.x509_csr",
+        source: include_str!("std/x509_csr.osk"),
         sink_literal: None,
         written_in_oska: true,
     },
@@ -251,9 +306,11 @@ pub static STD_MODULES: &[StdModule] = &[
 /// The `std` modules written in Oska whose `pub` names are prelude names:
 /// a program uses them with no `use`, as it uses `List`. The module is
 /// still `std.*` source, written in Oska and run by both backends, so it
-/// is joined to a program only when the program's text writes one of the
-/// names (a program that never says `Map` or `Entry` is unchanged).
-/// `use std.map` still works.
+/// is joined to a program only when the program's code writes one of the
+/// names and does not declare it itself (a program that never says `Map`
+/// or `Entry` is unchanged). A type, enum or trait that a program declares
+/// wins over the prelude's name (ADR 0052); `use std.map` still works, and
+/// `std.map.Map` names the prelude's own.
 pub const PRELUDE_STD: &[(&str, &[&str])] = &[
     ("std.map", &["Map", "Entry"]),
     ("std.set", &["Set"]),
@@ -271,6 +328,7 @@ pub const CORE_METHODS: &[(&str, &[&str])] = &[
         "List",
         &[
             "filter",
+            "par_map",
             "fold",
             "any",
             "all",
@@ -359,6 +417,67 @@ fn mentions(source: &str, name: &str) -> bool {
     })
 }
 
+/// What the code of a source writes, lexed once: its identifiers, and the
+/// text of each string with interpolation (`{Map.new()}` is code). A
+/// comment and a plain string are not in it.
+struct Written<'s> {
+    source: &'s str,
+    /// `None` when the source does not lex: then the text decides.
+    words: std::cell::OnceCell<Option<(std::collections::HashSet<String>, Vec<String>)>>,
+}
+
+impl<'s> Written<'s> {
+    fn of(source: &'s str) -> Written<'s> {
+        Written {
+            source,
+            words: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn lexed(&self) -> &Option<(std::collections::HashSet<String>, Vec<String>)> {
+        self.words.get_or_init(|| {
+            oska_syntax::lex(self.source).ok().map(|tokens| {
+                let mut idents = std::collections::HashSet::new();
+                let mut texts = Vec::new();
+                for token in tokens {
+                    match token.kind {
+                        TokenKind::Ident(word) => {
+                            idents.insert(word);
+                        }
+                        TokenKind::Str(text) if text.contains('{') => texts.push(text),
+                        _ => {}
+                    }
+                }
+                (idents, texts)
+            })
+        })
+    }
+
+    /// Whether the code names the prelude name `name` that `module` does
+    /// not declare: a program's own declaration wins over the prelude
+    /// (ADR 0052), so it needs no module.
+    fn names(&self, module: &Module, name: &str) -> bool {
+        if module
+            .items
+            .iter()
+            .any(|item| item_name(item) == Some(name) && !matches!(item.kind, ItemKind::Fn(_)))
+        {
+            return false;
+        }
+        // The text is a cheap first test; only a source that writes the
+        // word anywhere is lexed.
+        if !mentions(self.source, name) {
+            return false;
+        }
+        match self.lexed() {
+            None => mentions(self.source, name),
+            Some((idents, texts)) => {
+                idents.contains(name) || texts.iter().any(|t| mentions(t, name))
+            }
+        }
+    }
+}
+
 /// The `std` modules written in Oska that `module`, parsed from `source`,
 /// uses: those it imports, in the order of their first `use`, then those
 /// whose prelude names `source` writes ([`PRELUDE_STD`]).
@@ -376,11 +495,14 @@ pub fn oska_std_imports(module: &Module, source: &str) -> Vec<&'static StdModule
             found.push(std);
         }
     }
+    let written = Written::of(source);
     for (path, names) in PRELUDE_STD {
         let Some(std) = std_module(path) else {
             continue;
         };
-        if !found.iter().any(|m| m.path == std.path) && names.iter().any(|n| mentions(source, n)) {
+        if !found.iter().any(|m| m.path == std.path)
+            && names.iter().any(|n| written.names(module, n))
+        {
             found.push(std);
         }
     }
@@ -426,10 +548,18 @@ impl StdModule {
                 .iter()
                 .map(|m| match oska_syntax::parse_prelude(m.source) {
                     Ok(module) => module,
+                    #[expect(
+                        clippy::panic,
+                        reason = "the embedded std source is compiled in, so it is never untrusted input, and a test parses every module"
+                    )]
                     Err(err) => panic!("the embedded `{}` should parse: {err}", m.path),
                 })
                 .collect()
         });
+        #[expect(
+            clippy::expect_used,
+            reason = "`STD_MODULES` lists every `StdModule`, and `self` is one of them"
+        )]
         let index = STD_MODULES
             .iter()
             .position(|m| m.path == self.path)
@@ -477,20 +607,41 @@ pub fn item_name(item: &Item) -> Option<&str> {
     }
 }
 
+/// Prelude functions that only a `std` module written in Oska can name
+/// (ADR 0052): a user program that names one gets the unknown-name error.
+pub const STD_ONLY: &[&str] = &["map_entry_limit", "map_probe_limit", "deque_item_limit"];
+
 /// Prelude functions that `--release` rejects.
 pub const DBG: &str = "dbg";
 pub const TODO: &str = "todo";
+
+/// The items of the prelude and of every `std.*` module, for what the
+/// toolchain knows about a type whichever module declares it.
+pub fn all_items() -> impl Iterator<Item = &'static Item> {
+    module()
+        .items
+        .iter()
+        .chain(STD_MODULES.iter().flat_map(|m| m.module().items.iter()))
+}
 
 /// The parsed prelude.
 pub fn module() -> &'static Module {
     static MODULE: OnceLock<Module> = OnceLock::new();
     MODULE.get_or_init(|| match oska_syntax::parse_prelude(SOURCE) {
         Ok(module) => module,
+        #[expect(
+            clippy::panic,
+            reason = "the embedded prelude source is compiled in, so it is never untrusted input, and a test parses it"
+        )]
         Err(err) => panic!("the embedded prelude should parse: {err}"),
     })
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use crate::{collect::Decls, resolve};
 

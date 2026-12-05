@@ -37,7 +37,7 @@
 //!   it was refused before it started (`E0370`, `E0371`, `E0380`).
 //! - `101`: the program panicked.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::program::Program;
 use oska_syntax::Diagnostic;
@@ -59,11 +59,13 @@ mod net;
 mod ops;
 mod panics;
 mod prng;
+pub mod profile;
 mod resolve;
 mod secrets;
 pub mod snapshots;
 mod support;
 mod tasks;
+pub use tasks::{set_workers, workers};
 mod testing;
 mod traits;
 mod value;
@@ -76,7 +78,7 @@ pub use panics::codes;
 pub use resolve::Files as NameFiles;
 pub use testing::{
     escape_control, test, test_duration_ms, test_program, test_refusal, test_result, Filtered,
-    TestOptions, TestReport, TestResult, TestStatus,
+    TestOptions, TestReport, TestResult, TestStatus, DEFAULT_SEED,
 };
 
 use interp::{Interpreter, Stream};
@@ -134,6 +136,10 @@ pub const STACK_SIZE: usize = 256 * 1024 * 1024;
 /// in `f` is passed on to the caller.
 pub(crate) fn on_interpreter_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     let f = std::sync::Mutex::new(Some(f));
+    #[expect(
+        clippy::expect_used,
+        reason = "`on_interpreter_stack` runs `f` once, and the lock is held only to take it"
+    )]
     let take = |f: &std::sync::Mutex<Option<_>>| {
         f.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -227,7 +233,12 @@ fn run_checked(
         outcome.diagnostics.push(refusal);
         return outcome;
     }
-    match run_main(program, host, args, limits) {
+    outcome_of(run_main(program, host, args, limits, None), host)
+}
+
+/// How a run that ended with `result` ended.
+fn outcome_of(result: Result<(), Stop>, host: &mut dyn Host) -> RunOutcome {
+    match result {
         Ok(()) => RunOutcome::new(0, host),
         Err(Stop::Failed) => RunOutcome::new(1, host),
         Err(Stop::Panicked(panic)) => {
@@ -238,8 +249,29 @@ fn run_checked(
     }
 }
 
+/// [`run_main`] counting its steps and values into `data`.
+fn run_main_profiled(
+    program: &Program,
+    host: &mut dyn Host,
+    args: &[String],
+    limits: Limits,
+    data: &mut Option<profile::Data>,
+) -> Result<(), Stop> {
+    run_main(program, host, args, limits, Some(data))
+}
+
 /// The `std` modules the runtime implements.
-const IMPLEMENTED_MODULES: &[&str] = &[html::MODULE];
+///
+/// `std.budget` is one: its `Budget` runs. `std.sched` holds only the
+/// `Sched` capability, which has no runtime, so a program that is given one
+/// is refused for the capability (`E0370`), not for the import.
+const IMPLEMENTED_MODULES: &[&str] = &[
+    html::MODULE,
+    "std.approval",
+    "std.test",
+    "std.budget",
+    "std.sched",
+];
 
 /// Whether the runtime runs the `std` module at `path`, such as
 /// `std.html`: a program that imports one that it does not is refused
@@ -283,6 +315,8 @@ fn ungranted(program: &Program) -> Option<Diagnostic> {
         let (kind, how) = match param.as_str() {
             "HostConnect" => ("host", "`restrict_to` on `Net` or `NetConnect`"),
             "LoopbackListen" => ("loopback listener", "`restrict_to_loopback` on `NetListen`"),
+            "Sched" => ("scheduler", "a test's `t.sched`"),
+            "AcmeDomain" => ("domain", "`restrict_to` on `Acme`"),
             _ if param.starts_with("File") => (
                 "file",
                 "`restrict_to_file` on `FsRead`, `FsWrite` or a directory capability",
@@ -337,6 +371,7 @@ fn run_main(
     host: &mut dyn Host,
     args: &[String],
     limits: Limits,
+    profile: Option<&mut Option<profile::Data>>,
 ) -> Result<(), Stop> {
     let Some(main) = program.functions.get("main") else {
         return Ok(());
@@ -348,7 +383,7 @@ fn run_main(
             let ty = param.ty.to_string();
             if ty == builtins::ARGS {
                 Some(Value::Args(
-                    args.iter().map(|a| Rc::from(a.as_str())).collect(),
+                    args.iter().map(|a| Arc::from(a.as_str())).collect(),
                 ))
             } else {
                 Capability::granted(&ty).map(Value::Capability)
@@ -357,8 +392,31 @@ fn run_main(
         .collect();
     // Under `--max-memory`, this thread's values are counted until the
     // run ends (`memory.rs`).
-    let _metering = limits.max_memory.map(memory::Metering::start);
+    // Profiling counts them too, under the limit if there is one.
+    let _metering = limits
+        .max_memory
+        .filter(|_| profile.is_none())
+        .map(memory::Metering::start);
+    let _profiling = profile
+        .as_ref()
+        .map(|_| memory::Profiling::start(limits.max_memory));
     let mut interpreter = Interpreter::new(program, host).with_limits(limits);
+    if profile.is_some() {
+        interpreter = interpreter.with_profile();
+    }
+    let result = run_main_in(&mut interpreter, main, values);
+    if let Some(out) = profile {
+        *out = interpreter.take_profile();
+    }
+    result
+}
+
+/// `main`'s run in `interpreter`: see [`run_main`].
+fn run_main_in(
+    interpreter: &mut Interpreter,
+    main: &oska_check::program::Function,
+    values: Vec<Value>,
+) -> Result<(), Stop> {
     // Nothing in the program calls `main`: its body stands for the call.
     let value = interpreter
         .call(main, values, main.body.span)

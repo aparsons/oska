@@ -14,11 +14,7 @@ pub struct UnknownSort { pub requested: Untrusted<String> }
 
 // The sort order a visitor asked for: `name` or `price`.
 pub fn parse_sort(requested: Untrusted<String>) -> Result<Sort, UnknownSort> {
-    if requested.starts_with("price") {
-        Ok(Sort.Price)
-    } else {
-        Ok(Sort.Name)
-    }
+    if requested.starts_with("price") { Ok(Sort.Price) } else { Ok(Sort.Name) }
 }
 
 // The names of every product in the `products` table, sorted by `sort`.

@@ -12,7 +12,7 @@
 //! `Secret<String>.to_bytes` is `String.to_bytes` on the text inside.
 //! `expose` and the comparisons are in `intrinsics.rs`.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oska_check::builtins;
 use oska_syntax::Span;
@@ -150,11 +150,19 @@ fn type_name(value: &Value) -> &'static str {
         Value::Int(_, int) => int.name(),
         Value::Bytes(_) => "Bytes",
         Value::Str(_) => "String",
+        #[expect(
+            clippy::unreachable,
+            reason = "the checker gives secrets of any other type no methods"
+        )]
         other => unreachable!("the checker gives secrets of this type no methods: {other:?}"),
     }
 }
 
 /// The public intrinsic of the value's type that implements `method`.
+#[expect(
+    clippy::unreachable,
+    reason = "every method the checker allows on a secret names a public intrinsic of the inner type"
+)]
 fn public(method: &str, value: &Value) -> Intrinsic {
     let name = format!("{}.{method}", type_name(value));
     lookup(&name).unwrap_or_else(|| unreachable!("`{name}` is an intrinsic"))
@@ -166,6 +174,10 @@ fn lifted(method: &str, host: &mut dyn Host, args: &mut Args, span: Span) -> Res
     for arg in args.iter_mut() {
         *arg = open(arg);
     }
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker gives a secret only methods whose public intrinsic needs only the host"
+    )]
     let Plain(implementation) = public(method, &args[0]) else {
         unreachable!("`{method}` needs only the host")
     };
@@ -180,10 +192,19 @@ fn mutated(
     args: &mut Args,
     span: Span,
 ) -> Result<Value, Panic> {
-    let Value::Struct { fields, .. } = receiver else {
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker guarantees that a secret receiver is the `Secret` struct"
+    )]
+    let Value::Struct { fields, .. } = receiver
+    else {
         unreachable!("the checker guarantees a secret receiver")
     };
-    let inside = &mut Rc::make_mut(fields)[0];
+    let inside = &mut Arc::make_mut(fields)[0];
+    #[expect(
+        clippy::unreachable,
+        reason = "the checker gives a mutating secret method only a mutating public intrinsic"
+    )]
     let Mutating(implementation) = public(method, inside) else {
         unreachable!("`{method}` is a mutating method")
     };

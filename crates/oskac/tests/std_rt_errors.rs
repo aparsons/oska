@@ -4,6 +4,10 @@
 //! `oska-sys`'s table for its operating system, worded by its kinds, for
 //! every number. It reads only `std.rt`'s source, so it runs on every
 //! host, for every platform.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 /// The constant `field` of the `std.rt` platform table the function
 /// `table` gives.

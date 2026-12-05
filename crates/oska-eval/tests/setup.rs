@@ -6,6 +6,11 @@
 //! or none) beside it; `grade --setup` counts those files as part of the
 //! starting package and treats them as read-only; `record` flags a run that
 //! changed one. No test calls a model.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 

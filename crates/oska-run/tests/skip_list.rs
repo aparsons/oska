@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The native differential skip list (`common/skips.rs`) names only tests
 //! that exist, each with a reason.
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 

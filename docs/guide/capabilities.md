@@ -11,10 +11,11 @@ Oska has no **ambient authority**. Reading a file, opening a connection, reading
 | `Env` | Environment variables, which can hold secrets | Yes |
 | `Clock` | The time: `now_millis()` | Yes |
 | `Random` | Pseudo-random numbers: `next_int()`, and secure bytes for keys: `secure_bytes(n)` | Yes |
-| `Budget` | Spending model tokens and calls. Unlimited in `main`; attenuates to a smaller `Budget` with `limit(tokens, calls)`. See [Budgets](#budgets). | Yes |
+| `Budget` (`use std.budget`) | Spending model tokens and calls. Unlimited in `main`; attenuates to a smaller `Budget` with `limit(tokens, calls)`. See [Budgets](#budgets). | Yes |
 | `Net` | The network, but only to attenuate: it connects to nothing itself. Attenuates to `NetConnect`, `NetListen`, or a host capability (`HostConnect`). | Every host; native on Linux, macOS and Windows |
-| `Sched` | Channels and `select` | No: `E0370` |
-| `Spawn` | Starting OS processes | No: `E0370` |
+| `Acme` | Certificates from an ACME certificate authority (`std.acme`), but only to attenuate: `restrict_to("example.com")` gives an `AcmeDomain` that permits that name and the names beneath it. `main` cannot declare `AcmeDomain`. Every narrowing is in the authority report. | Every host; native on Linux, macOS and Windows |
+| `Sched` (`use std.sched`) | Channels and `select` | No: `E0370` |
+| `Spawn` (`use std.proc`) | Starting OS processes | No: `E0370` |
 
 `Args`, the program's command-line arguments, is not a capability. It is a **program input**: plain data that grants no authority.
 
@@ -222,6 +223,8 @@ A `Budget` is the authority to spend model tokens and calls. `std.llm` takes one
 A budget's counters live in the runtime, not in its value, so every copy of a budget draws from the same counters. Before a request, `reserve(tokens)` holds that many tokens and one call. It returns `OverBudget` when the budget, or any budget it was limited from, has less left or no tokens left at all, and then nothing is spent. The `Reservation` it returns is settled once: `debit(input, output, cache_creation, cache_read)` spends the call and every token the reply used, cache tokens included, and returns the rest, and `release()` returns everything for a request that was never sent. `remaining()` gives the tokens and calls left (`None` where there is no limit), and `spent()` what was spent.
 
 ```oska tests
+use std.budget.{Budget, OverBudget}
+
 fn ask(budget: Budget, tokens: Int) -> Result<(), OverBudget> {
     let reservation = budget.reserve(tokens)?
     reservation.debit(tokens, 0, 0, 0)
@@ -270,7 +273,7 @@ A method's receiver counts towards its authority, so a method on a `cap struct` 
 
 ## Approvals
 
-A tool that deletes a file or sends a message can require a person's yes. An `Approval` is that yes, for one action, and only an `Approver` makes one: its fields are private and it has no other constructor, so a function that takes an `Approval` cannot be called until a person has said yes. `Approval` and `Approver` live in the prelude, not in `std.llm`: approval is not specific to models, and any program that acts on someone's behalf can use it.
+A tool that deletes a file or sends a message can require a person's yes. An `Approval` is that yes, for one action, and only an `Approver` makes one: its fields are private and it has no other constructor, so a function that takes an `Approval` cannot be called until a person has said yes. `Approval`, `Approver`, `ApprovalRequest` and `ApprovalError` live in `std.approval`, not in `std.llm`: approval is not specific to models, and any program that acts on someone's behalf can use it. Write `use std.approval.{Approval, Approver, ApprovalError}` to name them; a test needs no import to use `t.approver`.
 
 `Approver.terminal(stdin, stderr)` asks the person at the terminal. It writes the question to standard error, never to standard output, which a pipeline or an MCP server may own, so a function that takes an `Approver` has `Stdin` and `Stderr` in its authority. `approver.confirm(summary, details)` shows the trusted summary and then each untrusted detail, such as an argument a model chose, as `dbg` shows text: in double quotes, with control, bidirectional and other invisible characters as escapes such as `\n` and `\u{202e}`, so neither can disguise itself. It returns `Some(Approval)` only when the answer is `y` or `yes`.
 
@@ -279,6 +282,8 @@ A terminal approver trusts whoever writes to its standard input. When that is a 
 An approval is single use. The tool it is given to calls `approval.consume(summary, details)`, which succeeds once. A second use, of the approval or of any copy of it, is refused with `ApprovalError.Used`, and an approval given for a different summary or different details with `ApprovalError.Mismatch`, which leaves it unused. `matches(summary, details)` says whether `consume` would succeed, without using it, so it is false once the approval is used; a tool that acts calls `consume`. `summary()` and `details()` say what was approved.
 
 ```oska tests
+use std.approval.{Approval, ApprovalError}
+
 fn delete(approval: Approval, path: Untrusted<String>) -> Result<(), ApprovalError> {
     approval.consume("delete a file", [path])?
     Ok(())
@@ -366,16 +371,18 @@ fn main() {
 
 ## What the runtime refuses
 
-A program that declares `Spawn` or `Sched` in `main` passes `oskac check` but is refused by `oskac run` with `E0370` and exit code 2, before anything runs.
+`Spawn` and `Sched` are not in the bare prelude: a program names them with `use std.proc.{Spawn}` and `use std.sched.{Sched}`. A program that declares `Spawn` or `Sched` in `main` passes `oskac check` but is refused by `oskac run` with `E0370` and exit code 2, before anything runs.
 
 ```oska
+use std.proc.{Spawn}
+
 fn main(spawn: Spawn) -> Result<(), IoError> {
     Ok(())
 }
 ```
 
 ```console cmd=run stream=stderr
-main.osk:1:46: error[E0370]: `oskac run` cannot grant `Spawn` yet: the capability has no runtime (bytes 45..59)
+main.osk:3:46: error[E0370]: `oskac run` cannot grant `Spawn` yet: the capability has no runtime (bytes 67..81)
 ```
 
 `Net` has a runtime, on both backends. A program that connects goes through a host capability. The host is an IP address or a DNS name, which both backends resolve with `std.dns`:

@@ -174,6 +174,8 @@ pub const RANGE: &str = "Range";
 pub const ARGS: &str = "Args";
 /// The handle `scope |s| { ... }` binds, which cannot outlive its block.
 pub const SCOPE: &str = "Scope";
+/// The prelude's `Sched`, which a `scope(sched)` block holds (ADR 0046).
+pub const SCHED: &str = "Sched";
 /// The type of `t` in a test body.
 pub const TEST_CONTEXT: &str = "TestContext";
 /// `==` and `!=` need it.
@@ -516,6 +518,10 @@ impl fmt::Display for Ty {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 mod tests {
     use super::*;
 

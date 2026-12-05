@@ -3,6 +3,10 @@
 //! is, which names it can hold, the commit, the in-memory listing and the
 //! errors. Reading the directory, and the attack tests on it, are in
 //! `crates/oskac/tests/package_cache.rs`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::ffi::OsStr;
 use std::path::Path;
