@@ -192,13 +192,40 @@ if [ "$mode" = --plan ]; then
   exit 0
 fi
 
+# Each cargo invocation is timed, and the slowest print when the shard ends,
+# however it ends (spec #1211): a shard that CI kills at its time limit then
+# names what it was running, so a timeout is a signal and not a bare cancel.
+run_times=   # "SECONDS DESCRIPTION" per finished invocation
+running=     # the invocation in progress, if any
+report_times() {
+  local rc=$? out=''
+  trap - EXIT
+  [ -z "$run_times" ] || out+=$'\n'"Slowest cargo test runs of $set $shard:"$'\n'$(printf '%s' "$run_times" | sort -rn -k1,1 -s | head -n 5 | while read -r took name; do printf '  %5ss  %s\n' "$took" "$name"; done)
+  [ -z "$running" ] || out+=$'\n'"Stopped while running (after $((SECONDS - running_from))s): $running"
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+    [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n' "$out" >>"$GITHUB_STEP_SUMMARY"
+  fi
+  exit "$rc"
+}
+trap report_times EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+running_from=0
+
 cargo_test() {
+  local rc=0 desc="$*"
+  running=$desc
+  running_from=$SECONDS
   if [ "$set" = musl ]; then
     : "${TARGET:?TARGET must name the musl target}"
-    cargo test --locked --no-fail-fast --target "$TARGET" "$@"
+    cargo test --locked --no-fail-fast --target "$TARGET" "$@" || rc=$?
   else
-    cargo test --locked --no-fail-fast "$@"
+    cargo test --locked --no-fail-fast "$@" || rc=$?
   fi
+  run_times+="$((SECONDS - running_from)) $desc"$'\n'
+  running=
+  return "$rc"
 }
 
 # One cargo invocation for each package's lib, bins and test files; doc tests

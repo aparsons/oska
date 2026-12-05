@@ -2,8 +2,9 @@ name: CI
 
 # Where it runs (spec #711): the Linux jobs (test, musl) run on every push to
 # main, spec/**, ticket/** and review-fixes-* and on every pull request. The
-# macOS and cross-build jobs, which wait longest for a runner, run only on
-# main, on spec/** (the branch of a spec's pull request) and on dispatch, so
+# macOS jobs, which wait longest for a runner, run only on main, on spec/**
+# (the branch of a spec's pull request) and on dispatch, and the cross-build
+# jobs only on spec/**, on dispatch and once a day on main (spec #1211), so
 # a ticket push or a small pull request uses no Mac. A pull request whose head
 # is a pushed branch (ticket/**, review-fixes-*, spec/**) is skipped: the push
 # run of the same commit is its check, so the matrix runs once, not twice (as
@@ -14,6 +15,10 @@ on:
     branches: [main, "spec/**", "ticket/**", "review-fixes-*"]
   pull_request:
   workflow_dispatch:
+  # Once a day on main: the cross-build comparison (spec #1211, below). The
+  # other jobs skip a scheduled run, which exists only for that comparison.
+  schedule:
+    - cron: "17 7 * * *"
 
 permissions:
   contents: read
@@ -93,7 +98,7 @@ jobs:
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-2}
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-3}
     name: test (${{ matrix.os }}, ${{ matrix.group }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
-    if: github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/'))
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     runs-on: ${{ matrix.os }}
     # Incremental data about doubles the size of `target`, which is cached
     # (scripts/cargo-cache/mtimes.sh); CI builds each changed crate once.
@@ -104,9 +109,14 @@ jobs:
       # with the same oskac, reuses the executable. Its key holds the oskac
       # executable's hash and every input, so a compiler change misses.
       OSKA_CACHE_DIR: ${{ github.workspace }}/target/oska-cache
-    # Normally 3 to 5 minutes; a hung test (once a 64 KiB pipe deadlock on
-    # arm64) must turn red long before GitHub's six-hour default.
-    timeout-minutes: 30
+    # A hung test (once a 64 KiB pipe deadlock on arm64) must turn red long
+    # before GitHub's six-hour default. `rest-1` is the slowest shard (about
+    # 20 minutes on a good day, 28 with a cold cache), and at 30 it was
+    # cancelled in 5 of 15 non-green runs on main (docs/research/2026-12-ci-review.md),
+    # so every shard of this job gets 45 (the workflow guard wants a whole
+    # number, so no per-shard value). test-shard.sh prints the slowest cargo
+    # runs, and the one in progress when it is stopped, at the end of every shard.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -206,7 +216,7 @@ jobs:
     # and to the script (`scripts/test-shard.sh --sets` names them).
     # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
+    if: needs.changes.outputs.docs_only != 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     strategy:
       fail-fast: false
       matrix:
@@ -289,6 +299,9 @@ jobs:
       # with the same oskac, reuses the executable. Its key holds the oskac
       # executable's hash and every input, so a compiler change misses.
       OSKA_CACHE_DIR: ${{ github.workspace }}/target/oska-cache
+    # The `rest` shard was cancelled at this limit in three runs on main (the
+    # slowest macOS job runs about 40 minutes, queue not counted). 60 is the
+    # workflow guard's ceiling (spec #208), so the fix is a smaller shard (#716).
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -329,11 +342,15 @@ jobs:
     # an aarch64 and an x86_64 Linux host, an Apple silicon and an Intel
     # Mac, and an x86_64 Windows host (#179). `cross-build-compare`
     # requires the same bytes from all five: the backend never reads the
-    # host. A refusal that
+    # host. It runs on spec/** (the commit a spec's pull request merges),
+    # on dispatch and once a day on main, not on every push to main: its two
+    # Mac jobs wait longest for a runner and ended 9 of 10 runs on main, and
+    # none of the last 100 main runs failed in them (docs/research/2026-12-ci-review.md,
+    # spec #1211). A refusal that
     # scripts/cross-build/refused.txt does not expect fails here, with
     # oskac's error, so two hosts cannot agree by refusing.
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spec/'))))
+    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/spec/')))
     strategy:
       fail-fast: false
       matrix:
@@ -366,7 +383,7 @@ jobs:
     # in scripts/wasmtime/refused.txt, and the list must be exact. Linux
     # x86_64 only; Wasmtime is a test tool and never linked into oskac.
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
+    if: needs.changes.outputs.docs_only != 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     runs-on: ubuntu-latest
     # A build of oskac and a few seconds per corpus program.
     timeout-minutes: 30
@@ -391,3 +408,22 @@ jobs:
       - run: diff manifest-ubuntu-latest.txt manifest-macos-latest.txt
       - run: diff manifest-ubuntu-latest.txt manifest-macos-15-intel.txt
       - run: diff manifest-ubuntu-latest.txt manifest-windows-latest.txt
+
+  # The one check a ruleset on main requires (spec #1211, ticket #1213): it
+  # passes only when `changes`, `test`, `musl` and `wasm` each passed or were
+  # skipped by their own `if:` (a docs-only change, or a pull request whose
+  # push run is its check). The macOS and cross-build jobs are left out: they
+  # queue for hours, and the merge policy checks them by hand when it matters.
+  # `if: always()` so a failed or cancelled need fails this job, not skips it
+  # (a skipped required check would count as passed).
+  gate:
+    needs: [changes, test, musl, wasm]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          echo "$RESULTS" | jq -e 'all(. == "success" or . == "skipped")'
