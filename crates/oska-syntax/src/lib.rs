@@ -120,6 +120,41 @@ pub enum Keyword {
 }
 
 impl Keyword {
+    /// Every keyword, in declaration order. `lookup` reads this list, so a
+    /// keyword missing from it is not lexed at all; `oskac lex --tables`
+    /// prints it for the editor grammars.
+    pub const ALL: [Keyword; 29] = [
+        Self::Fn,
+        Self::Let,
+        Self::Var,
+        Self::If,
+        Self::Else,
+        Self::Match,
+        Self::Return,
+        Self::True,
+        Self::False,
+        Self::Unsafe,
+        Self::Cap,
+        Self::Requires,
+        Self::Ensures,
+        Self::Implies,
+        Self::Scope,
+        Self::Struct,
+        Self::Enum,
+        Self::Trait,
+        Self::Impl,
+        Self::Pub,
+        Self::Use,
+        Self::Test,
+        Self::SelfValue,
+        Self::For,
+        Self::In,
+        Self::While,
+        Self::Break,
+        Self::Continue,
+        Self::Const,
+    ];
+
     /// The keyword as written in source.
     pub fn text(self) -> &'static str {
         match self {
@@ -156,39 +191,7 @@ impl Keyword {
     }
 
     pub(crate) fn lookup(word: &str) -> Option<Self> {
-        let kw = match word {
-            "fn" => Self::Fn,
-            "let" => Self::Let,
-            "var" => Self::Var,
-            "if" => Self::If,
-            "else" => Self::Else,
-            "match" => Self::Match,
-            "return" => Self::Return,
-            "true" => Self::True,
-            "false" => Self::False,
-            "unsafe" => Self::Unsafe,
-            "cap" => Self::Cap,
-            "requires" => Self::Requires,
-            "ensures" => Self::Ensures,
-            "implies" => Self::Implies,
-            "scope" => Self::Scope,
-            "struct" => Self::Struct,
-            "enum" => Self::Enum,
-            "trait" => Self::Trait,
-            "impl" => Self::Impl,
-            "pub" => Self::Pub,
-            "use" => Self::Use,
-            "test" => Self::Test,
-            "self" => Self::SelfValue,
-            "for" => Self::For,
-            "in" => Self::In,
-            "while" => Self::While,
-            "break" => Self::Break,
-            "continue" => Self::Continue,
-            "const" => Self::Const,
-            _ => return None,
-        };
-        Some(kw)
+        Self::ALL.into_iter().find(|kw| kw.text() == word)
     }
 }
 
@@ -240,6 +243,44 @@ pub enum Punct {
 }
 
 impl Punct {
+    /// Every punctuation token, in declaration order.
+    pub const ALL: [Punct; 34] = [
+        Self::LParen,
+        Self::RParen,
+        Self::LBrace,
+        Self::RBrace,
+        Self::LBracket,
+        Self::RBracket,
+        Self::Comma,
+        Self::Dot,
+        Self::Colon,
+        Self::DotDot,
+        Self::Question,
+        Self::Arrow,
+        Self::FatArrow,
+        Self::Plus,
+        Self::Minus,
+        Self::Star,
+        Self::Slash,
+        Self::Percent,
+        Self::Eq,
+        Self::EqEq,
+        Self::Bang,
+        Self::BangEq,
+        Self::Lt,
+        Self::Le,
+        Self::Gt,
+        Self::Ge,
+        Self::AndAnd,
+        Self::OrOr,
+        Self::Pipe,
+        Self::Amp,
+        Self::Caret,
+        Self::Tilde,
+        Self::Hash,
+        Self::At,
+    ];
+
     /// The punctuation as written in source.
     pub fn text(self) -> &'static str {
         match self {
@@ -650,6 +691,9 @@ pub struct Edit {
 }
 
 /// The character a backslash escape stands for, e.g. `n` for `\n`.
+/// The characters that may follow `\` in a string literal.
+pub const ESCAPES: [char; 8] = ['n', 't', 'r', '0', '\\', '"', '{', '}'];
+
 pub(crate) fn resolve_escape(c: char) -> Option<char> {
     Some(match c {
         'n' => '\n',
@@ -1330,6 +1374,37 @@ impl Lexer<'_> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyword_all_lists_every_keyword_once_in_declaration_order() {
+        for (index, keyword) in Keyword::ALL.into_iter().enumerate() {
+            assert_eq!(keyword as usize, index, "{keyword:?} is out of order");
+            assert_eq!(Keyword::lookup(keyword.text()), Some(keyword));
+        }
+        // `Const` is the last variant: a variant added after it is not in `ALL`.
+        assert_eq!(Keyword::ALL.len(), Keyword::Const as usize + 1);
+    }
+
+    #[test]
+    fn escapes_lists_exactly_the_characters_a_string_accepts() {
+        for c in ESCAPES {
+            assert!(resolve_escape(c).is_some(), "{c:?}");
+        }
+        let accepted = (0..=127u8)
+            .map(char::from)
+            .filter(|c| resolve_escape(*c).is_some())
+            .count();
+        assert_eq!(accepted, ESCAPES.len());
+    }
+
+    #[test]
+    fn punct_all_lists_every_punctuation_and_each_lexes_to_itself() {
+        for (index, punct) in Punct::ALL.into_iter().enumerate() {
+            assert_eq!(punct as usize, index, "{punct:?} is out of order");
+            assert_eq!(kinds(punct.text()), vec![TokenKind::Punct(punct)]);
+        }
+        assert_eq!(Punct::ALL.len(), Punct::At as usize + 1);
+    }
 
     fn kinds(src: &str) -> Vec<TokenKind> {
         lex(src)

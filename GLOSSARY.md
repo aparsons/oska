@@ -520,3 +520,15 @@ _Avoid_: minor finding, note, suggestion
 **Determination**:
 A self-assessment's verdict: Conforms, Partially conforms or Does not conform, given beside the standard's own measure, such as an SLSA Build level or a Scorecard score. Only findings can move it below Conforms.
 _Avoid_: rating, score, grade (for the headline verdict)
+
+**Parameter set**:
+One fixed choice of sizes and security strength within a post-quantum algorithm, such as ML-KEM-768 or ML-DSA-87. A parameter set fixes the lengths of its keys, ciphertexts and signatures, and a value of one set is never accepted where another is expected. The ML-KEM and ML-DSA sets are listed in ADR 0065.
+_Avoid_: key size, security level, variant (for the set itself)
+
+**Policy profile**:
+A named list of the algorithms and parameter sets that a program may offer or accept, in order of preference. The `default`, `cnsa-2.0` and `compat` profiles are policy profiles, and a planned opt-in `hedge` profile would be the only one to offer HQC. Not the **Profile** of `oskac profile`.
+_Avoid_: cipher suite list, crypto config
+
+**Compat profile**:
+The policy profile that alone allows the smallest parameter sets, ML-KEM-512 and ML-DSA-44, for peers that offer nothing larger. A program must choose it, and the crypto report flags each use. The `default` and `cnsa-2.0` profiles reject those sets.
+_Avoid_: legacy mode, weak mode

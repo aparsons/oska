@@ -113,6 +113,12 @@ pub struct CrashHost {
     fs: FakeHost,
     initial: FakeWorld,
     events: Vec<Event>,
+    /// The file operation that fails, counting from 0 (spec #1043).
+    fail_at: Option<usize>,
+    /// How many file operations the program has made.
+    operations: usize,
+    /// Whether a directory `sync` does nothing (a mutation, spec #1043).
+    skip_dir_sync: bool,
 }
 
 impl CrashHost {
@@ -123,7 +129,47 @@ impl CrashHost {
             initial: fs.world(),
             fs,
             events: Vec::new(),
+            fail_at: None,
+            operations: 0,
+            skip_dir_sync: false,
         }
+    }
+
+    /// Make the file operation number `n` (from 0) fail once with an I/O
+    /// error, and do nothing else: it is neither performed nor recorded.
+    /// A file operation is every call that reads or changes a file or
+    /// directory, `sync`, `rename` and `with_lock` included, but not
+    /// finding a directory (`restrict_to`) and not stdout. The program
+    /// goes on after it, as a program that handles the error would
+    /// (spec #1043, the store's I/O-error test).
+    pub fn failing_at(mut self, n: usize) -> Self {
+        self.fail_at = Some(n);
+        self
+    }
+
+    /// Make every directory `sync` do nothing: a mutation of the program
+    /// under test, as if it had left the syncs out. A crash test that
+    /// passes with this mutation cannot tell that the syncs are there
+    /// (spec #1043).
+    pub fn without_dir_sync(mut self) -> Self {
+        self.skip_dir_sync = true;
+        self
+    }
+
+    /// How many file operations the program has made, the ones
+    /// [`CrashHost::failing_at`] counts.
+    pub fn operations(&self) -> usize {
+        self.operations
+    }
+
+    /// Count one file operation, and fail it when it is the chosen one.
+    fn operation(&mut self) -> io::Result<()> {
+        let n = self.operations;
+        self.operations += 1;
+        if self.fail_at == Some(n) {
+            return Err(io::Error::other("injected I/O error"));
+        }
+        Ok(())
     }
 
     /// The steps so far.
@@ -201,6 +247,7 @@ impl Host for CrashHost {
     }
 
     fn read_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Vec<u8>> {
+        self.operation()?;
         self.fs.read_file_beneath(root, names)
     }
 
@@ -210,6 +257,7 @@ impl Host for CrashHost {
         names: &[String],
         contents: &[u8],
     ) -> io::Result<()> {
+        self.operation()?;
         self.fs.write_file_beneath(root, names, contents)?;
         self.note(Event::Write {
             path: joined(root, names),
@@ -219,26 +267,31 @@ impl Host for CrashHost {
     }
 
     fn create_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        self.operation()?;
         self.fs.create_dir_beneath(root, names)?;
         self.note(Event::CreateDir(joined(root, names)));
         Ok(())
     }
 
     fn lock_beneath(&mut self, root: &RootHandle) -> io::Result<DirLock> {
+        self.operation()?;
         let lock = self.fs.lock_beneath(root)?;
         self.note(Event::Lock(root.path().join(oska_sys::LOCK_NAME)));
         Ok(lock)
     }
 
     fn list_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Vec<String>> {
+        self.operation()?;
         self.fs.list_dir_beneath(root, names)
     }
 
     fn exists_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<bool> {
+        self.operation()?;
         self.fs.exists_beneath(root, names)
     }
 
     fn metadata_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Meta> {
+        self.operation()?;
         self.fs.metadata_beneath(root, names)
     }
 
@@ -248,6 +301,7 @@ impl Host for CrashHost {
         names: &[String],
         contents: &[u8],
     ) -> io::Result<()> {
+        self.operation()?;
         self.fs.append_file_beneath(root, names, contents)?;
         self.note(Event::Append {
             path: joined(root, names),
@@ -257,24 +311,31 @@ impl Host for CrashHost {
     }
 
     fn sync_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        self.operation()?;
         self.fs.sync_file_beneath(root, names)?;
         self.note(Event::SyncFile(joined(root, names)));
         Ok(())
     }
 
     fn sync_dir_beneath(&mut self, root: &RootHandle) -> io::Result<()> {
+        self.operation()?;
+        if self.skip_dir_sync {
+            return Ok(());
+        }
         self.fs.sync_dir_beneath(root)?;
         self.note(Event::SyncDir(root.path().to_path_buf()));
         Ok(())
     }
 
     fn remove_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        self.operation()?;
         self.fs.remove_file_beneath(root, names)?;
         self.note(Event::Remove(joined(root, names)));
         Ok(())
     }
 
     fn remove_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
+        self.operation()?;
         self.fs.remove_dir_beneath(root, names)?;
         self.note(Event::RemoveDir(joined(root, names)));
         Ok(())
@@ -286,6 +347,7 @@ impl Host for CrashHost {
         from: &[String],
         to: &[String],
     ) -> io::Result<()> {
+        self.operation()?;
         self.fs.rename_beneath(root, from, to)?;
         let (from, to) = (joined(root, from), joined(root, to));
         if from != to {
