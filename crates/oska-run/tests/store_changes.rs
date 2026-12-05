@@ -4,7 +4,7 @@
 //! the order of their last change, with the cursor to ask for the next page.
 //! A sequence number older than what the store retains (the sequence number
 //! its snapshot ends at: the deletes before it are gone) is the typed
-//! `TooOld` (`S0010`). Every result carries the label a read gives. Each
+//! `TooOld` (`S0011`). Every result carries the label a read gives. Each
 //! program runs on the interpreter and natively (`common/mod.rs`) and must
 //! print the same. The printed error is the golden file
 //! `tests/golden/store_changes.txt`; regenerate it with
@@ -302,9 +302,9 @@ fn a_negative_sequence_is_older_than_any_history_and_a_typed_error() {
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
         "\
-S0010 store: history too old: asked after -1, the store keeps changes after 0
-S0010 store: history too old: asked after -9223372036854775807, the store keeps changes after 0
-S0010 store: history too old: asked after -1, the store keeps changes after 5
+S0011 store: history too old: asked after -1, the store keeps changes after 0
+S0011 store: history too old: asked after -9223372036854775807, the store keeps changes after 0
+S0011 store: history too old: asked after -1, the store keeps changes after 5
 "
     );
 }
@@ -342,10 +342,10 @@ fn a_sequence_older_than_the_snapshot_is_a_typed_error_and_the_snapshots_own_is_
         run_on(&mut host, &writer(&steps)),
         "\
 [a@1 public untrusted, b@2 public untrusted, c@3 public untrusted, d@4 public untrusted, e@5 public untrusted] more=false next=5
-S0010 store: history too old: asked after 0, the store keeps changes after 6
-S0010 store: history too old: asked after 5, the store keeps changes after 6
+S0011 store: history too old: asked after 0, the store keeps changes after 6
+S0011 store: history too old: asked after 5, the store keeps changes after 6
 [f@7 public untrusted] more=false next=7
-{\"type\":\"urn:oska:store:S0010\",\"title\":\"The sequence is older than the retained history\",\"detail\":\"store: history too old: asked after 2, the store keeps changes after 6\",\"code\":\"S0010\",\"requested\":2,\"retained\":6}
+{\"type\":\"urn:oska:store:S0011\",\"title\":\"The sequence is older than the retained history\",\"detail\":\"store: history too old: asked after 2, the store keeps changes after 6\",\"code\":\"S0011\",\"requested\":2,\"retained\":6}
 "
     );
 }
@@ -372,7 +372,7 @@ fn what_a_store_retains_is_the_same_after_a_reopen_through_its_snapshot() {
         run_on(&mut host, &reader(steps)),
         "\
 snapshot
-S0010 store: history too old: asked after 0, the store keeps changes after 6
+S0011 store: history too old: asked after 0, the store keeps changes after 6
 [f@7 public untrusted, a@8 deleted public untrusted] more=false next=8
 [a@8 deleted public untrusted] more=false next=8
 "
@@ -386,8 +386,8 @@ S0010 store: history too old: asked after 0, the store keeps changes after 6
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
-S0010 store: history too old: asked after 5, the store keeps changes after 6
-S0010 store: history too old: asked after 6, the store keeps changes after 8
+S0011 store: history too old: asked after 5, the store keeps changes after 6
+S0011 store: history too old: asked after 6, the store keeps changes after 8
 [] more=false next=8
 "
     );

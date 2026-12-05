@@ -435,3 +435,17 @@ test "a digest of untrusted bytes is trusted" {
     t.assert_eq(digest.len(), 32)
     t.assert_eq(sha2.sha512(raw).len(), 64)
 }
+
+test "secret SHA-512 matches the public one for every length and split" {
+    var data = Bytes.new()
+    for i in 0..300 {
+        data.push(((i * 7 + 3) % 256).to_u8())
+        let public_digest = sha2.sha512(data).to_hex()
+        t.assert_eq(sha2.sha512_secret(Secret.new(data)).expose().to_hex(), public_digest)
+        var hasher = sha2.Sha512Secret.new()
+        let cut = i / 3
+        hasher.update(Secret.new(data.slice(0, cut)))
+        hasher.update(Secret.new(data.slice(cut, data.len())))
+        t.assert_eq(hasher.finish().expose().to_hex(), public_digest)
+    }
+}

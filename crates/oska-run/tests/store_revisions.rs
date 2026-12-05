@@ -2,7 +2,7 @@
 //! `std.store`'s revisions (spec #1073, ticket #1111, ADR 0056). A key's
 //! revision is the sequence number of the write that last changed it;
 //! `put_if` and `delete_if` name the revision they expect and fail with
-//! `Conflict` (`S0009`) when the key has moved on. `get_rev` is `0` for a key
+//! `Conflict` (`S0010`) when the key has moved on. `get_rev` is `0` for a key
 //! with no record, never written or deleted. A revision survives a snapshot
 //! and a reopen, with no change to the files' format. Each program runs on
 //! the interpreter and natively (`common/mod.rs`) and must print the same.
@@ -179,8 +179,8 @@ fn a_stale_put_if_and_delete_if_are_a_conflict_that_writes_nothing() {
     assert_eq!(
         out,
         "\
-S0009 store: conflict: expected revision 1, the key is at revision 2
-S0009 store: conflict: expected revision 1, the key is at revision 2
+S0010 store: conflict: expected revision 1, the key is at revision 2
+S0010 store: conflict: expected revision 1, the key is at revision 2
 a is 2 at 2
 sequence 2
 ok
@@ -204,11 +204,11 @@ fn a_conditional_write_with_revision_zero_creates_and_never_replaces() {
         run_on(&mut host, &writer(steps)),
         "\
 ok
-S0009 store: conflict: expected revision 0, the key is at revision 1
+S0010 store: conflict: expected revision 0, the key is at revision 1
 ok
 ok
 k is at 3
-S0009 store: conflict: expected revision 5, the key is at revision 0
+S0010 store: conflict: expected revision 5, the key is at revision 0
 "
     );
 }
@@ -230,7 +230,7 @@ fn a_revision_survives_a_reopen_of_the_log() {
     );
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
-        "a 3\nb 0\nc 5\nz 0\nS0009 store: conflict: expected revision 1, the key is at revision 3\nok\na is at 6\n"
+        "a 3\nb 0\nc 5\nz 0\nS0010 store: conflict: expected revision 1, the key is at revision 3\nok\na is at 6\n"
     );
 }
 
@@ -283,7 +283,7 @@ fn delete_if_zero_on_a_missing_key_writes_nothing_and_takes_no_sequence_number()
         "\
 ok
 sequence 1
-S0009 store: conflict: expected revision 4, the key is at revision 0
+S0010 store: conflict: expected revision 4, the key is at revision 0
 sequence 1
 ok
 sequence 2
@@ -388,7 +388,7 @@ fn a_snapshot_without_rev_reads_each_record_at_the_snapshots_sequence_number() {
         lines.push(show("c", st.get_rev("c")))"#;
     assert_eq!(
         run_on(&mut host, &writer(steps)),
-        "S0009 store: conflict: expected revision 3, the key is at revision 5\nok\na 6\nc 5\n"
+        "S0010 store: conflict: expected revision 3, the key is at revision 5\nok\na 6\nc 5\n"
     );
 }
 
