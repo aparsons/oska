@@ -439,6 +439,112 @@ impl Schema {
         Value.Object(members)
     }
 
+    // `Ok` when a reader that expects this schema can read every value that
+    // `writer` accepts, or the first reason it cannot, with its path. These
+    // are Avro's resolution rules for a new reader and old data: a field
+    // the new schema adds must be optional; a field it drops is ignored; a
+    // field may not go from optional to required; an `integer` may become a
+    // `number`, but not the reverse; a string with choices may gain choices,
+    // not lose them; any other change of kind is incompatible. Lists and
+    // nested objects follow the same rules. Descriptions are not compared.
+    pub fn resolves(self, writer: Schema) -> Result<(), String> {
+        self.resolve_at(writer, "$")
+    }
+
+    fn kind_name(self) -> String {
+        match self.kind {
+            Kind.Text(choices) => {
+                if choices.len() > 0 { "a string with choices" } else { "a string" }
+            }
+            Kind.Integer => "an integer"
+            Kind.Number => "a number"
+            Kind.Boolean => "a boolean"
+            Kind.List(_) => "a list"
+            Kind.Object(_) => "an object"
+        }
+    }
+
+    fn resolve_at(self, writer: Schema, path: String) -> Result<(), String> {
+        let was = writer.kind_name()
+        let now = self.kind_name()
+        match self.kind {
+            Kind.Text(choices) => {
+                match writer.kind {
+                    Kind.Text(offered) => {
+                        if choices.len() == 0 {
+                            return Ok(())
+                        }
+                        if offered.len() == 0 {
+                            return Err("{path}: was any string, now only some")
+                        }
+                        for choice in offered {
+                            var known = false
+                            for now_choice in choices {
+                                if now_choice == choice {
+                                    known = true
+                                }
+                            }
+                            if !known {
+                                return Err("{path}: the choice {choice} is no longer accepted")
+                            }
+                        }
+                        Ok(())
+                    }
+                    _ => Err("{path}: was {was}, now {now}")
+                }
+            }
+            Kind.Integer => {
+                match writer.kind {
+                    Kind.Integer => Ok(())
+                    _ => Err("{path}: was {was}, now {now}")
+                }
+            }
+            Kind.Number => {
+                match writer.kind {
+                    Kind.Integer => Ok(())
+                    Kind.Number => Ok(())
+                    _ => Err("{path}: was {was}, now {now}")
+                }
+            }
+            Kind.Boolean => {
+                match writer.kind {
+                    Kind.Boolean => Ok(())
+                    _ => Err("{path}: was {was}, now {now}")
+                }
+            }
+            Kind.List(items) => {
+                match writer.kind {
+                    Kind.List(old_items) => items.resolve_at(old_items, "{path}[]")
+                    _ => Err("{path}: was {was}, now {now}")
+                }
+            }
+            Kind.Object(fields) => {
+                match writer.kind {
+                    Kind.Object(old_fields) => {
+                        for field in fields {
+                            let at = "{path}.{field.name}"
+                            var found = false
+                            for old in old_fields {
+                                if old.name == field.name {
+                                    found = true
+                                    field.schema.resolve_at(old.schema, at)?
+                                    if field.required && !old.required {
+                                        return Err("{at}: was optional, now required")
+                                    }
+                                }
+                            }
+                            if !found && field.required {
+                                return Err("{at}: a required field that the old schema does not have")
+                            }
+                        }
+                        Ok(())
+                    }
+                    _ => Err("{path}: was {was}, now {now}")
+                }
+            }
+        }
+    }
+
     // `Ok` when `value` matches the schema, or the first violation, in
     // document order. A member the schema does not name is a violation
     // at its own path: `$.name` when its key is a plain name, or
