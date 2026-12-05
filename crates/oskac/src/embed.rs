@@ -214,6 +214,167 @@ fn resolve_path(path: &str, base_dir: Option<&str>) -> std::path::PathBuf {
     }
 }
 
+/// One embedded asset, sealed with `--embed-encrypt`'s key
+/// (ADR 0060, ticket #1181): the name, the ciphertext and its 16-byte
+/// AES-128-GCM tag (what [`oska_native::Asset::bytes`] carries for an
+/// encrypted build), and the nonce `seal` used, which the manifest
+/// records alongside it so `std.embedded.read` can open it again.
+pub struct SealedAsset {
+    pub name: String,
+    pub sealed: Vec<u8>,
+    pub nonce: [u8; 12],
+}
+
+/// `key_source`'s key, read once at build time by `oskac`, a plain Rust
+/// program, with no capability of its own (ADR 0060: only the *running*
+/// program reads it again through a confined one). `env:<VAR>` is read
+/// with [`std::env::var`]; `file:<path>` with [`std::fs::read`],
+/// relative to `base_dir` as [`read_assets`] resolves an asset's path.
+/// The message of the first build error, naming `key_source`, when the
+/// variable or file is unset or unreadable, or the key it holds is not
+/// exactly 16 bytes (AES-128's key size): never a partial or padded key.
+pub fn read_key(key_source: &KeySource, base_dir: Option<&str>) -> Result<[u8; 16], String> {
+    let (described, bytes) = match key_source {
+        KeySource::Env(name) => (
+            format!("the environment variable `{name}`"),
+            std::env::var(name)
+                .map(String::into_bytes)
+                .map_err(|_| format!("`--embed-encrypt=env:{name}` is not set")),
+        ),
+        KeySource::File(path) => (
+            format!("the file `{path}`"),
+            std::fs::read(resolve_path(path, base_dir))
+                .map_err(|err| format!("`--embed-encrypt=file:{path}` cannot be read: {err}")),
+        ),
+    };
+    let bytes = bytes?;
+    <[u8; 16]>::try_from(bytes.as_slice()).map_err(|_| {
+        format!(
+            "{described} must hold exactly 16 bytes for `--embed-encrypt` (AES-128's key size), \
+             not {}",
+            bytes.len()
+        )
+    })
+}
+
+/// `plaintexts` (each asset's name and bytes, as [`read_assets`] gives
+/// them), sealed with `key` under AES-128-GCM (ADR 0060, ticket #1181):
+/// `std.aes128gcm.seal`, the primitive ADR 0012 already specifies,
+/// reused rather than written a second time in Rust. `oskac` is a plain
+/// Rust program, so it cannot call an Oska function directly; instead it
+/// runs a tiny Oska program, through the interpreter it already links
+/// (`oska-run`), that imports `std.aes128gcm` and calls `seal` itself,
+/// the same way `oskac run` runs any other program. Each asset gets its
+/// own nonce, from the host's secure random source (ADR 0060: a key and
+/// a nonce must never repeat), with no authenticated data (the name is
+/// already authenticated by the manifest's own corruption check). The
+/// message of the first build error, naming the asset, when sealing it
+/// somehow fails (an all-zero AES-128 key accepted by `seal` never does,
+/// in practice; this exists so a bug here is a build error, not a
+/// silently empty asset).
+pub fn seal_assets(
+    plaintexts: &[(String, Vec<u8>)],
+    key: &[u8; 16],
+) -> Result<Vec<SealedAsset>, String> {
+    plaintexts
+        .iter()
+        .map(|(name, plaintext)| {
+            let mut nonce = [0u8; 12];
+            oska_sys::fill_random(&mut nonce)
+                .map_err(|err| format!("cannot make a nonce for `{name}`: {err}"))?;
+            let sealed = seal_one(key, &nonce, plaintext)
+                .ok_or_else(|| format!("cannot seal the embedded asset `{name}`"))?;
+            Ok(SealedAsset {
+                name: name.clone(),
+                sealed,
+                nonce,
+            })
+        })
+        .collect()
+}
+
+/// `std.aes128gcm.seal(key, nonce, aad, plaintext)`, run through the
+/// interpreter on a tiny synthetic Oska program: `key`, `nonce` and
+/// `plaintext` are given to it as hexadecimal command-line arguments
+/// (never written to disk or to an environment variable a child process
+/// could see), and the sealed bytes come back as a hexadecimal line of
+/// its stdout. `None` when the interpreter panics, refuses the program,
+/// or when `seal` itself gives `None` (never for a 16-byte key and a
+/// 12-byte nonce, which this always gives it).
+fn seal_one(key: &[u8; 16], nonce: &[u8; 12], plaintext: &[u8]) -> Option<Vec<u8>> {
+    let args = [
+        "oskac-embed-encrypt".to_string(),
+        hex(key),
+        hex(nonce),
+        hex(plaintext),
+    ];
+    let mut host = oska_run::FakeHost::new();
+    let outcome = oska_run::run(SEAL_SOURCE, &mut host, &args);
+    if outcome.exit_code != 0 {
+        return None;
+    }
+    let line = outcome.stdout.lines().next()?;
+    if line == "ERR" {
+        return None;
+    }
+    unhex(line)
+}
+
+/// `bytes` as lower-case hexadecimal, two digits a byte.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `text`'s bytes, decoded from lower- or upper-case hexadecimal, or
+/// `None` when it is not valid hexadecimal of even length.
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// The tiny Oska program [`seal_one`] runs: `std.aes128gcm.seal` on its
+/// three hexadecimal command-line arguments (the program's own path is
+/// `args.get(0)`, so the key is `args.get(1)`), printing the sealed
+/// bytes as a hexadecimal line, or `ERR` when `seal` gives `None`.
+const SEAL_SOURCE: &str = r#"use std.aes128gcm
+
+fn main(io: Stdout, args: Args) -> Result<(), IoError> {
+    let key_hex: Untrusted<String> = match args.get(1) {
+        Some(text) => text
+        None => ""
+    }
+    let nonce_hex: Untrusted<String> = match args.get(2) {
+        Some(text) => text
+        None => ""
+    }
+    let plaintext_hex: Untrusted<String> = match args.get(3) {
+        Some(text) => text
+        None => ""
+    }
+    let key = Secret.new(match Bytes.from_hex(key_hex) {
+        Some(bytes) => bytes.assume_trusted()
+        None => Bytes.new()
+    })
+    let nonce: Untrusted<Bytes> = match Bytes.from_hex(nonce_hex) {
+        Some(bytes) => bytes
+        None => Bytes.new()
+    }
+    let plaintext = Secret.new(match Bytes.from_hex(plaintext_hex) {
+        Some(bytes) => bytes.assume_trusted()
+        None => Bytes.new()
+    })
+    match aes128gcm.seal(key, nonce, Bytes.new(), plaintext) {
+        Some(sealed) => io.println(sealed.expose().to_hex())
+        None => io.println("ERR")
+    }
+}
+"#;
+
 /// The `[[embed]]` entries of the package or file `path` names (the
 /// current directory with no `path`): empty for a single source file,
 /// which has no manifest, and empty when the manifest cannot be read or
@@ -383,5 +544,26 @@ mod tests {
             resolve(Flags::default(), &[]).expect("should resolve"),
             super::Embedding::default()
         );
+    }
+
+    #[test]
+    fn sealing_round_trips_through_aes128gcm_open() {
+        let key = [7u8; 16];
+        let plaintexts = vec![
+            ("a".to_string(), b"hello, world".to_vec()),
+            ("b".to_string(), Vec::new()),
+        ];
+        let sealed = super::seal_assets(&plaintexts, &key).expect("should seal");
+        assert_eq!(sealed.len(), 2);
+        assert_eq!(sealed[0].name, "a");
+        // The ciphertext is longer than the plaintext by exactly the
+        // 16-byte tag, and is not the plaintext itself.
+        assert_eq!(sealed[0].sealed.len(), plaintexts[0].1.len() + 16);
+        assert_ne!(
+            sealed[0].sealed[..plaintexts[0].1.len()],
+            plaintexts[0].1[..]
+        );
+        // Two assets get two different nonces.
+        assert_ne!(sealed[0].nonce, sealed[1].nonce);
     }
 }

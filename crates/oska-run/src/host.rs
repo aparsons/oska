@@ -34,6 +34,29 @@ pub struct Output {
     pub stderr: String,
 }
 
+/// Where an encrypted embedded asset's key comes from (ADR 0060,
+/// `--embed-encrypt`, ticket #1181): read once at run time, through a
+/// capability confined to exactly this one name or path, never a
+/// general-purpose one a program could widen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeySource {
+    /// `env:<VAR>`: the one named environment variable.
+    Env(String),
+    /// `file:<path>`: the one named file.
+    File(String),
+}
+
+/// An embedded asset's encryption (ADR 0060, ticket #1181): present only
+/// for a build that gave `--embed-encrypt`, in which case
+/// [`Host::embedded_asset`] gives the ciphertext and its 16-byte
+/// AES-128-GCM tag, rather than the plaintext, and `std.embedded.read`
+/// opens it with this nonce and the key [`KeySource`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedEncryption {
+    pub nonce: [u8; 12],
+    pub key_source: KeySource,
+}
+
 /// The operating system, as the interpreter sees it.
 ///
 /// A host is `Send` because the interpreter runs on a thread of its own,
@@ -73,6 +96,32 @@ pub trait Host: Send {
     fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
         let _ = name;
         None
+    }
+
+    /// `name`'s encryption (ADR 0060, `--embed-encrypt`, ticket #1181):
+    /// `None` for a plain asset or a name the build does not embed,
+    /// in which case [`Host::embedded_asset`]'s bytes are the plaintext
+    /// itself; `Some` says [`Host::embedded_asset`] instead gives the
+    /// ciphertext and its tag, sealed under the nonce and key this
+    /// names. A host that embeds nothing encrypted, such as [`RealHost`]
+    /// today (`--embed-encrypt` is `oskac build`'s alone, which compiles
+    /// natively, never `oskac run`'s interpreter), answers `None` for
+    /// every name.
+    fn embedded_asset_encryption(&mut self, name: &str) -> Option<EmbeddedEncryption> {
+        let _ = name;
+        None
+    }
+
+    /// The bytes of the single file at `path` (ADR 0060, ticket #1181):
+    /// `--embed-encrypt=file:<path>`'s key, read through a capability
+    /// confined to exactly this one path, the same way
+    /// [`Host::open_file_root`] and [`Host::read_file_beneath`] confine
+    /// an ordinary `FileRead` restricted with `restrict_to_file` — this
+    /// is that same confinement, called directly by `std.embedded.read`
+    /// alone, with no general-purpose capability a program could widen.
+    fn embedded_key_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        let root = self.open_file_root(Path::new(path))?;
+        self.read_file_beneath(&root, &[])
     }
 
     /// The current time, in milliseconds since the Unix epoch.
@@ -1058,8 +1107,13 @@ pub struct FakeHost {
     stdin: VecDeque<String>,
     env: BTreeMap<String, String>,
     /// The build's embedded assets (ADR 0060), by name, to their raw
-    /// bytes ([`FakeHost::with_embedded_asset`]).
+    /// bytes ([`FakeHost::with_embedded_asset`]): plaintext for a plain
+    /// asset, or the ciphertext and its tag for one
+    /// [`FakeHost::with_encrypted_embedded_asset`] made encrypted.
     embedded_assets: BTreeMap<String, Vec<u8>>,
+    /// Every embedded asset's encryption (ADR 0060, ticket #1181), by
+    /// name, for one [`FakeHost::with_encrypted_embedded_asset`] made.
+    embedded_encryption: BTreeMap<String, EmbeddedEncryption>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     /// The files only their owner may use (mode `0o600`); every other
     /// file has mode `0o644`.
@@ -1104,6 +1158,7 @@ impl Default for FakeHost {
             stdin: VecDeque::new(),
             env: BTreeMap::new(),
             embedded_assets: BTreeMap::new(),
+            embedded_encryption: BTreeMap::new(),
             files: BTreeMap::new(),
             private: BTreeSet::new(),
             dirs: BTreeSet::new(),
@@ -1144,6 +1199,24 @@ impl FakeHost {
     /// embedded a file of those bytes under that name.
     pub fn with_embedded_asset(mut self, name: &str, bytes: impl Into<Vec<u8>>) -> Self {
         self.embedded_assets.insert(name.to_string(), bytes.into());
+        self
+    }
+
+    /// The host with embedded asset `name` set to `sealed` (the
+    /// ciphertext and its 16-byte AES-128-GCM tag), as if a build with
+    /// `--embed-encrypt` had sealed it under `nonce` and the key
+    /// `key_source` names (ADR 0060, ticket #1181): `std.embedded.read`
+    /// opens it with the key it reads back through `key_source`.
+    pub fn with_encrypted_embedded_asset(
+        mut self,
+        name: &str,
+        sealed: impl Into<Vec<u8>>,
+        nonce: [u8; 12],
+        key_source: KeySource,
+    ) -> Self {
+        self.embedded_assets.insert(name.to_string(), sealed.into());
+        self.embedded_encryption
+            .insert(name.to_string(), EmbeddedEncryption { nonce, key_source });
         self
     }
 
@@ -1595,6 +1668,10 @@ impl Host for FakeHost {
 
     fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
         self.embedded_assets.get(name).cloned()
+    }
+
+    fn embedded_asset_encryption(&mut self, name: &str) -> Option<EmbeddedEncryption> {
+        self.embedded_encryption.get(name).cloned()
     }
 
     fn now_millis(&mut self) -> i128 {

@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `oskac build`'s embedded-asset flags (ADR 0060, spec #1162, tickets
-//! #1172 and #1179): `--embed <path>[=<name>]` (repeatable),
+//! #1172, #1179 and #1181): `--embed <path>[=<name>]` (repeatable),
 //! `--embed-compress`, `--embed-encrypt=<key-source>` and
 //! `--embed-obscure`, and `oska.toml`'s `[[embed]]` table. `--embed` and
 //! `[[embed]]` merge into one list and actually embed their assets
 //! (ticket #1179; see `native_embedded.rs` and `differential/embed.rs`
-//! for what a program embedding one reads back). `--embed-compress`,
-//! `--embed-encrypt` and `--embed-obscure` are not built yet (tickets
-//! #1180-#1182): a build that gives any of them is a clear build error,
-//! never a silent build without the protection asked for.
+//! for what a program embedding one reads back). `--embed-encrypt`
+//! seals every embedded asset with AES-128-GCM, the key read once at
+//! build time from the `env:<VAR>` or `file:<path>` key source named
+//! here, and reads it back the same way at run time, confined to that
+//! one name or path (ticket #1181). `--embed-compress` and
+//! `--embed-obscure` are not built yet (tickets #1180 and #1182): a
+//! build that gives either is a clear build error, never a silent build
+//! without the protection asked for.
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -190,17 +194,173 @@ fn embed_encrypt_with_no_key_source_is_a_build_error() {
 /// a build this backend cannot do yet (`E0390`), never as a malformed
 /// key source.
 #[test]
-fn embed_encrypt_accepts_env_and_file_key_sources_but_is_not_built_yet() {
-    let dir = workspace("encrypt_ok", &[("hello.osk", HELLO)]);
-    let env = oskac(&dir, &["build", "hello.osk", "--embed-encrypt=env:MY_KEY"]);
-    assert_eq!(env.status.code(), Some(2));
-    assert!(stderr(&env).contains("E0390"), "{}", stderr(&env));
+fn embed_encrypt_with_an_unreadable_key_source_is_a_build_error() {
+    let dir = workspace("encrypt_missing_key", &[("hello.osk", HELLO)]);
+    let env = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "hello.osk=greeting",
+            "--embed-encrypt=env:OSKA_BUILD_EMBED_TEST_MISSING_VAR",
+        ],
+    );
+    assert_eq!(env.status.code(), Some(1), "{}", stderr(&env));
+    assert!(!hello_binary(&dir).exists());
     let file = oskac(
         &dir,
-        &["build", "hello.osk", "--embed-encrypt=file:./key.bin"],
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "hello.osk=greeting",
+            "--embed-encrypt=file:./no-such-key-file.bin",
+        ],
     );
-    assert_eq!(file.status.code(), Some(2));
-    assert!(stderr(&file).contains("E0390"), "{}", stderr(&file));
+    assert_eq!(file.status.code(), Some(1), "{}", stderr(&file));
+    assert!(!hello_binary(&dir).exists());
+}
+
+/// Acceptance criterion: `oskac build --embed secret.bin
+/// --embed-encrypt=env:MY_KEY` builds, and a program reading the key
+/// from `MY_KEY` at run time gets back the original bytes via
+/// `std.embedded.read`.
+#[test]
+fn embed_encrypt_with_env_builds_and_round_trips() {
+    let dir = workspace(
+        "encrypt_env_round_trip",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("secret.bin", "hello from disk, encrypted"),
+        ],
+    );
+    let build = Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args([
+            "build",
+            "hello.osk",
+            "--embed",
+            "secret.bin=greeting",
+            "--embed-encrypt=env:OSKA_BUILD_EMBED_TEST_KEY",
+        ])
+        .current_dir(&dir)
+        .env("OSKA_BUILD_EMBED_TEST_KEY", "sixteen byte key")
+        .output()
+        .expect("oskac should run");
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .env("OSKA_BUILD_EMBED_TEST_KEY", "sixteen byte key")
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello from disk, encrypted\n"
+    );
+}
+
+/// The `file:<path>` form: the key comes from a file, read through a
+/// capability confined to exactly that one path.
+#[test]
+fn embed_encrypt_with_file_builds_and_round_trips() {
+    let dir = workspace(
+        "encrypt_file_round_trip",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("secret.bin", "hello from disk, encrypted"),
+            ("key.bin", "sixteen byte key"),
+        ],
+    );
+    let build = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "secret.bin=greeting",
+            "--embed-encrypt=file:key.bin",
+        ],
+    );
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello from disk, encrypted\n"
+    );
+}
+
+/// Attack test: a build with `--embed-encrypt` whose stored ciphertext
+/// is corrupted after the build makes `std.embedded.read` return an
+/// `EmbeddedError`, never incorrect plaintext.
+#[test]
+fn a_corrupted_ciphertext_gives_embedded_error_never_wrong_plaintext() {
+    let dir = workspace(
+        "encrypt_corrupted",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("secret.bin", "hello from disk, encrypted"),
+            ("key.bin", "sixteen byte key"),
+        ],
+    );
+    let build = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "secret.bin=greeting",
+            "--embed-encrypt=file:key.bin",
+        ],
+    );
+    assert!(build.status.success(), "{}", stderr(&build));
+    let exe = hello_binary(&dir);
+    let mut bytes = std::fs::read(&exe).expect("should read the built executable");
+    // Locate the manifest by its (unencrypted) asset name "greeting",
+    // then walk the fixed-size fields that follow it (ADR 0060, ticket
+    // #1181's manifest layout: offset 8, length 8, nonce 12, then the
+    // key-source record: a kind byte, a 4-byte length and `key.bin`'s 7
+    // bytes) to the ciphertext itself, and flip one of its bits: never
+    // the name-length field, and never the manifest's own structure.
+    // "greeting" may occur more than once (the checker-specialized
+    // `embedded.asset("greeting")` call keeps the literal too): the
+    // manifest's own occurrence is the one immediately followed by an
+    // 8-byte offset of 0, this build's only asset.
+    let header_at = find_all(&bytes, b"greeting")
+        .map(|name_at| name_at + "greeting".len())
+        .find(|&header_at| {
+            bytes.len() >= header_at + 8 && bytes[header_at..header_at + 8] == [0u8; 8]
+        })
+        .expect("the manifest's own `greeting` record should be in the file");
+    let key_source_record = 1 + 4 + "key.bin".len();
+    let ciphertext_at = header_at + 8 + 8 + 12 + key_source_record;
+    bytes[ciphertext_at] ^= 0x01;
+    std::fs::write(&exe, &bytes).expect("should rewrite the executable");
+    let run = Command::new(&exe)
+        .current_dir(&dir)
+        .output()
+        .expect("the corrupted executable should still run, not crash");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_ne!(
+        stdout, "hello from disk, encrypted\n",
+        "a corrupted ciphertext must never decode to the original plaintext"
+    );
+    assert!(
+        stdout.contains("embedded.corrupt"),
+        "a corrupted ciphertext should give `EmbeddedError`, not: {stdout:?}"
+    );
+}
+
+/// Every position at which `needle` occurs in `haystack`.
+fn find_all<'a>(haystack: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    haystack
+        .windows(needle.len())
+        .enumerate()
+        .filter_map(move |(at, window)| (window == needle).then_some(at))
 }
 
 /// Acceptance / security: a malformed key source is rejected, not

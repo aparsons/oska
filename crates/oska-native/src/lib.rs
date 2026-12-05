@@ -29,7 +29,7 @@ use oska_check::limits::Limits;
 use oska_check::program::Program;
 use oska_syntax::{Diagnostic, Frame, Frames, SnapshotRecord, Span};
 
-pub use target::{Asset, Target};
+pub use target::{Asset, KeySource, Target};
 pub use wasm_program::Wasm32;
 
 mod aarch64;
@@ -245,7 +245,7 @@ pub fn build_hooked(
     limits: Limits,
     dns_test_hooks: bool,
 ) -> Result<Vec<u8>, Diagnostic> {
-    build_embedded(program, target, locate, limits, dns_test_hooks, &[])
+    build_embedded(program, target, locate, limits, dns_test_hooks, &[], None)
 }
 
 /// [`build_hooked`], embedding `assets` in the executable (ADR 0060,
@@ -260,6 +260,7 @@ pub fn build_embedded(
     limits: Limits,
     dns_test_hooks: bool,
     assets: &[Asset<'_>],
+    key_source: Option<KeySource<'_>>,
 ) -> Result<Vec<u8>, Diagnostic> {
     compile(
         program,
@@ -269,6 +270,7 @@ pub fn build_embedded(
         limits,
         dns_test_hooks,
         assets,
+        key_source,
     )
 }
 
@@ -427,6 +429,7 @@ pub fn build_tests_hooked(
         Limits::NONE,
         dns_test_hooks,
         &[],
+        None,
     )
 }
 
@@ -449,6 +452,7 @@ pub fn build_tests_covered(
         Limits::NONE,
         dns_test_hooks,
         &[],
+        None,
     )
 }
 
@@ -667,6 +671,11 @@ fn parse_span(text: &str) -> Option<Span> {
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument names a distinct, independent build input (ADR 0060's \
+              `key_source` is the last of them); a struct would only rename this list"
+)]
 fn compile(
     program: &Program,
     target: Target,
@@ -675,6 +684,7 @@ fn compile(
     limits: Limits,
     dns_test_hooks: bool,
     assets: &[Asset<'_>],
+    key_source: Option<KeySource<'_>>,
 ) -> Result<Vec<u8>, Diagnostic> {
     if let Some(refusal) = unimplemented_module(program) {
         return Err(refusal);
@@ -701,6 +711,7 @@ fn compile(
         module.data_size,
         module.stack,
         assets,
+        key_source,
     ))
 }
 

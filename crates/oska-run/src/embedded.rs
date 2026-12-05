@@ -9,7 +9,7 @@
 
 use oska_syntax::Span;
 
-use crate::host::Host;
+use crate::host::{EmbeddedEncryption, Host, KeySource};
 use crate::intrinsics::Intrinsic::Plain;
 use crate::intrinsics::{Args, Table};
 use crate::memory;
@@ -42,12 +42,22 @@ fn embedded_asset(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value
     memory::structure(EMBEDDED_ASSET_HANDLE, vec![args.swap_remove(0)], span)
 }
 
-/// `embedded.read(handle)`: the host's bytes for `handle`'s name, or
-/// `Err(EmbeddedError)` when the host has none (never a panic).
+/// `embedded.read(handle)`: the host's bytes for `handle`'s name,
+/// decrypted when the build encrypted it (ADR 0060, ticket #1181), or
+/// `Err(EmbeddedError)` when the host has none, the key cannot be read
+/// through its confined capability, or the ciphertext or its tag was
+/// corrupted (never a panic, and never incorrect plaintext).
 fn embedded_read(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
     let handle = args.swap_remove(0);
     let name = handle.fields()[0].as_str().to_string();
-    match host.embedded_asset(&name) {
+    let Some(bytes) = host.embedded_asset(&name) else {
+        return Ok(Value::err(corrupt(span)?));
+    };
+    let bytes = match host.embedded_asset_encryption(&name) {
+        None => Some(bytes),
+        Some(encryption) => decrypt(host, &encryption, &bytes),
+    };
+    match bytes {
         Some(bytes) => {
             let len = bytes.len();
             Ok(Value::ok(memory::bytes_of_len(len, span, || bytes)?))
@@ -55,6 +65,113 @@ fn embedded_read(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Val
         None => Ok(Value::err(corrupt(span)?)),
     }
 }
+
+/// `sealed` (the ciphertext and its 16-byte AES-128-GCM tag), opened
+/// with the key `encryption.key_source` names and the nonce
+/// `encryption.nonce` (ADR 0060, ticket #1181). `None` when the key
+/// cannot be read through its confined capability, is not exactly 16
+/// bytes, or the tag does not match: a corrupted ciphertext, tag, or
+/// manifest, never incorrect plaintext.
+fn decrypt(host: &mut dyn Host, encryption: &EmbeddedEncryption, sealed: &[u8]) -> Option<Vec<u8>> {
+    let key = read_key(host, &encryption.key_source)?;
+    aes128gcm_open(&key, &encryption.nonce, sealed)
+}
+
+/// `key_source`'s key, read once, confined to exactly the one
+/// environment variable or file it names (ADR 0060, ticket #1181): no
+/// general-purpose `Env` or `FileRead` capability is ever constructed
+/// for this, and the program that called `std.embedded.read` never
+/// sees `key_source` or the key itself.
+fn read_key(host: &mut dyn Host, key_source: &KeySource) -> Option<[u8; 16]> {
+    let bytes = match key_source {
+        KeySource::Env(name) => host.env_var(name)?.into_bytes(),
+        KeySource::File(path) => host.embedded_key_file(path).ok()?,
+    };
+    <[u8; 16]>::try_from(bytes.as_slice()).ok()
+}
+
+/// `std.aes128gcm.open(key, nonce, aad, sealed)`, run through the
+/// interpreter on a tiny synthetic Oska program, the same way `oskac`
+/// seals an asset at build time (`crates/oskac/src/embed.rs`): `key`,
+/// `nonce` and `sealed` are given to it as hexadecimal command-line
+/// arguments, and the opened plaintext comes back as a hexadecimal line
+/// of its stdout. `oska-run` cannot call an Oska function directly from
+/// Rust, so it reuses its own interpreter instead of a second,
+/// hand-written AES-128-GCM in Rust.
+fn aes128gcm_open(key: &[u8; 16], nonce: &[u8; 12], sealed: &[u8]) -> Option<Vec<u8>> {
+    let args = [
+        "std-embedded-read".to_string(),
+        hex(key),
+        hex(nonce),
+        hex(sealed),
+    ];
+    let mut host = crate::host::FakeHost::new();
+    let outcome = crate::run(OPEN_SOURCE, &mut host, &args);
+    if outcome.exit_code != 0 {
+        return None;
+    }
+    let line = outcome.stdout.lines().next()?;
+    if line == "ERR" {
+        return None;
+    }
+    unhex(line)
+}
+
+/// `bytes` as lower-case hexadecimal, two digits a byte.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `text`'s bytes, decoded from hexadecimal, or `None` when it is not
+/// valid hexadecimal of even length.
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// The tiny Oska program [`aes128gcm_open`] runs: `std.aes128gcm.open`
+/// on its three hexadecimal command-line arguments (the program's own
+/// path is `args.get(0)`, so the key is `args.get(1)`), printing the
+/// opened plaintext as a hexadecimal line, or `ERR` when `open` gives
+/// `None`.
+const OPEN_SOURCE: &str = r#"use std.aes128gcm
+
+fn main(io: Stdout, args: Args) -> Result<(), IoError> {
+    let key_hex: Untrusted<String> = match args.get(1) {
+        Some(text) => text
+        None => ""
+    }
+    let nonce_hex: Untrusted<String> = match args.get(2) {
+        Some(text) => text
+        None => ""
+    }
+    let sealed_hex: Untrusted<String> = match args.get(3) {
+        Some(text) => text
+        None => ""
+    }
+    let key = Secret.new(match Bytes.from_hex(key_hex) {
+        Some(bytes) => bytes.assume_trusted()
+        None => Bytes.new()
+    })
+    let nonce: Untrusted<Bytes> = match Bytes.from_hex(nonce_hex) {
+        Some(bytes) => bytes
+        None => Bytes.new()
+    }
+    let sealed: Untrusted<Bytes> = match Bytes.from_hex(sealed_hex) {
+        Some(bytes) => bytes
+        None => Bytes.new()
+    }
+    match aes128gcm.open(key, nonce, Bytes.new(), sealed) {
+        Some(plain) => io.println(plain.expose().to_hex())
+        None => io.println("ERR")
+    }
+}
+"#;
 
 /// The `EmbeddedError` `read` returns when the host has no bytes for a
 /// name the checker proved was embedded.

@@ -29,7 +29,8 @@
 //!   the target alone, as on Linux: every host writes the same bytes.
 
 use crate::sha256;
-pub use crate::target::{Code, Layout};
+use crate::target::encode_manifest;
+pub use crate::target::{Asset, Code, KeySource, Layout};
 
 /// What the file says about its target's processor.
 pub struct Machine {
@@ -118,50 +119,6 @@ const IDENTIFIER: &str = "oska-program";
 /// the `Info.plist` (-1, none).
 const SPECIAL_SLOTS: u64 = 2;
 
-/// One `--embed`ded asset (ADR 0060, spec #1162): the name a program
-/// reads it by, and its raw bytes. No compression or encryption yet
-/// (later tickets add those and the checker/runtime wiring); this
-/// writer only appends the manifest and the bytes to `__DATA_CONST`.
-#[derive(Debug, Clone, Copy)]
-pub struct Asset<'a> {
-    pub name: &'a str,
-    pub bytes: &'a [u8],
-}
-
-/// The embedded-asset manifest and payload appended to `__DATA_CONST`,
-/// right after `__const`: empty when `assets` is empty, so a build with
-/// none appends nothing and the file is unchanged (ticket #1175's
-/// acceptance criterion: byte-for-byte identical to before this
-/// ticket, signature included).
-///
-/// The layout every platform's writer and the runtime reader share
-/// (`elf.rs` and `pe.rs` document the same shape): a 4-byte
-/// little-endian asset count, then, for each asset in order, its name's
-/// length (4 bytes), the name's UTF-8 bytes (no NUL), its offset into
-/// the payload (8 bytes) and its length (8 bytes); then the payload,
-/// every asset's raw bytes concatenated in the same order, each at the
-/// offset its record names. Every integer is fixed-width little-endian;
-/// there is no padding between fields or records.
-fn encode_manifest(assets: &[Asset]) -> Vec<u8> {
-    if assets.is_empty() {
-        return Vec::new();
-    }
-    let mut manifest = Vec::new();
-    put32(&mut manifest, assets.len() as u32);
-    let mut offset = 0u64;
-    for asset in assets {
-        put32(&mut manifest, asset.name.len() as u32);
-        manifest.extend_from_slice(asset.name.as_bytes());
-        put64(&mut manifest, offset);
-        put64(&mut manifest, asset.bytes.len() as u64);
-        offset += asset.bytes.len() as u64;
-    }
-    for asset in assets {
-        manifest.extend_from_slice(asset.bytes);
-    }
-    manifest
-}
-
 /// A segment's place in the file and in memory, from the start of
 /// `__TEXT`.
 #[derive(Debug, Clone, Copy)]
@@ -199,9 +156,10 @@ pub fn write(
     data_size: u32,
     imports: &[&str],
     embeds: &[Asset],
+    key_source: Option<KeySource>,
 ) -> Vec<u8> {
     let page = machine.page;
-    let manifest = encode_manifest(embeds);
+    let manifest = encode_manifest(embeds, key_source);
     let commands = commands_size(imports.is_empty(), !embeds.is_empty());
     let header = 32 + commands;
     // The code, after the headers.
