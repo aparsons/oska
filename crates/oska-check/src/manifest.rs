@@ -1384,7 +1384,18 @@ fn is_capability_kind(kind: &str) -> bool {
         s.starts_with(|c: char| c.is_ascii_uppercase())
             && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
-    kind == "cap fn" || kind.strip_prefix("generic ").is_some_and(name) || name(kind)
+    // A capability with a ceiling above `Public`: `HostConnect<Internal>`.
+    let ceiling = |s: &str| {
+        s.strip_suffix('>')
+            .and_then(|rest| rest.split_once('<'))
+            .is_some_and(|(kind, level)| {
+                name(kind) && ["Internal", "Confidential", "Restricted"].contains(&level)
+            })
+    };
+    kind == "cap fn"
+        || kind.strip_prefix("generic ").is_some_and(name)
+        || name(kind)
+        || ceiling(kind)
 }
 
 /// The aliases of `manifest` that are also the first segment of a module

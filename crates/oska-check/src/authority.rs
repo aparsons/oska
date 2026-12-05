@@ -57,6 +57,21 @@ pub fn capability_bearing(ty: &Ty, decls: &Decls) -> bool {
     reach(ty, decls, &[], &mut Vec::new()).bearing
 }
 
+/// The authority entry of a capability type: its name, and its ceiling
+/// when that is above `Public` (`HostConnect<Internal>`), so that a
+/// ceiling shows in the report and raising one is a widening (ADR 0029).
+fn capability_entry(ty: &Ty) -> String {
+    let Ty::Named(name, _, _) = ty else {
+        return String::new();
+    };
+    match ty.ceiling() {
+        Some(class) if class.level().is_some_and(|l| l > 0) => {
+            format!("{name}<{}>", class.name())
+        }
+        _ => name.to_string(),
+    }
+}
+
 /// What `ty` reaches. Type arguments are expanded, and so are the fields
 /// of structs and enums, with their generics bound to the arguments. A
 /// type parameter named in `bounded` reaches itself; any other reaches
@@ -75,7 +90,7 @@ fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>
             };
             match decl.kind {
                 DeclKind::Capability => Reach {
-                    capabilities: vec![name.to_string()],
+                    capabilities: vec![capability_entry(ty)],
                     generics: Vec::new(),
                     bearing: true,
                 },

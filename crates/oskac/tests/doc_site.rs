@@ -127,6 +127,7 @@ fn the_site_publishes_every_item_of_the_real_reference_at_its_url() {
         "api/std-html.html",
         "api/std-sql.html",
         "api/std-proc.html",
+        "api/std-llm.html",
     ] {
         assert!(site.contains_key(page), "no {page}");
     }
