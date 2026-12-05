@@ -26,6 +26,20 @@
 (* log is a sequence of files and the old one is removed with a directory  *)
 (* sync); store-log.md says so. Tampering with a file is not modelled: the *)
 (* attack tests of the engine cover it.                                    *)
+(*                                                                         *)
+(* Spec #1045 adds three things, each additive:                            *)
+(*  - The snapshot is written as many lines. SnapLine writes the next      *)
+(*    line to the temporary file; the file is complete when snapWritten    *)
+(*    reaches snapN. SyncSnap makes the lines written so far durable. With *)
+(*    SyncAfterLines it waits for the last line (the engine writes the     *)
+(*    whole file, then syncs once).                                        *)
+(*  - Open reads the log in chunks (Chunk records at a time) and carries   *)
+(*    the chain across chunk boundaries. A chunk that ends early ends the  *)
+(*    read. ChunkScan is Scan in pieces; the invariants prove it finds     *)
+(*    what a whole read would.                                             *)
+(*  - The log is a sequence of segments. CloseSegment seals the active     *)
+(*    one: it syncs it, then the next record starts a new file. A closed   *)
+(*    segment is durable (ClosedSegmentsDurable).                          *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS
@@ -33,6 +47,7 @@ CONSTANTS
   MaxLabel,           \* labels are 0 .. MaxLabel
   AckAfterSync,       \* TRUE: a write is acknowledged only after Sync
   SyncSnapshotFirst,  \* TRUE: the snapshot's data is synced before Rename
+  SyncAfterLines,     \* TRUE: SyncSnap waits until every line is written
   VerifyChecksum      \* TRUE: open refuses a record or snapshot that is torn
 
 VARIABLES
@@ -44,10 +59,15 @@ VARIABLES
   snapN,       \* records the snapshot covers
   dataSynced,  \* the snapshot's data is durable
   crashed,     \* the machine crashed and the store opened again
-  recovered    \* the records open found
+  recovered,   \* the records open found
+  snapWritten, \* lines written to the temporary snapshot file
+  snapDurable, \* lines of it that a sync made durable
+  closed       \* records in closed segments (the active segment follows)
 
 vars == <<written, logSync, acked, base, phase, snapN, dataSynced,
-          crashed, recovered>>
+          crashed, recovered, snapWritten, snapDurable, closed>>
+
+Chunk == 2  \* records open reads at a time
 
 Min2(a, b) == IF a < b THEN a ELSE b
 
@@ -66,6 +86,9 @@ TypeOK ==
   /\ dataSynced \in BOOLEAN
   /\ crashed \in BOOLEAN
   /\ recovered \in Seq(Rec)
+  /\ snapWritten \in 0 .. snapN
+  /\ snapDurable \in 0 .. snapWritten
+  /\ closed \in 0 .. Len(written)
 
 Init ==
   /\ written = <<>>
@@ -77,6 +100,9 @@ Init ==
   /\ dataSynced = FALSE
   /\ crashed = FALSE
   /\ recovered = <<>>
+  /\ snapWritten = 0
+  /\ snapDurable = 0
+  /\ closed = 0
 
 Running == ~crashed
 
@@ -85,21 +111,21 @@ Put(l) ==
   /\ Len(written) < MaxWrites
   /\ written' = Append(written, [lab |-> l, ok |-> TRUE])
   /\ UNCHANGED <<logSync, acked, base, phase, snapN, dataSynced, crashed,
-                 recovered>>
+                 recovered, snapWritten, snapDurable, closed>>
 
 Sync ==
   /\ Running
   /\ logSync < Len(written)
   /\ logSync' = Len(written)
   /\ UNCHANGED <<written, acked, base, phase, snapN, dataSynced, crashed,
-                 recovered>>
+                 recovered, snapWritten, snapDurable, closed>>
 
 Ack ==
   /\ Running
   /\ acked < IF AckAfterSync THEN logSync ELSE Len(written)
   /\ acked' = acked + 1
   /\ UNCHANGED <<written, logSync, base, phase, snapN, dataSynced, crashed,
-                 recovered>>
+                 recovered, snapWritten, snapDurable, closed>>
 
 SnapTmp ==
   /\ Running
@@ -107,31 +133,48 @@ SnapTmp ==
   /\ logSync > 0
   /\ phase' = "tmp"
   /\ snapN' = logSync
+  /\ snapWritten' = 0
+  /\ snapDurable' = 0
   /\ UNCHANGED <<written, logSync, acked, base, dataSynced, crashed,
-                 recovered>>
+                 recovered, closed>>
 
+\* The writer appends the next line of the snapshot to the temporary file.
+SnapLine ==
+  /\ Running
+  /\ phase = "tmp"
+  /\ snapWritten < snapN
+  /\ snapWritten' = snapWritten + 1
+  /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
+                 crashed, recovered, snapDurable, closed>>
+
+\* A sync makes the lines written so far durable. With SyncAfterLines it
+\* waits for the last line; without it, it may come early and leave later
+\* lines unsynced (the step the writer must not drop).
 SyncSnap ==
   /\ Running
   /\ phase \in {"tmp", "renamed", "durable", "truncated"}
-  /\ ~dataSynced
+  /\ snapDurable < snapWritten
+  /\ snapWritten = snapN \/ ~SyncAfterLines
   /\ dataSynced' = TRUE
+  /\ snapDurable' = snapWritten
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, crashed,
-                 recovered>>
+                 recovered, snapWritten, closed>>
 
 Rename ==
   /\ Running
   /\ phase = "tmp"
+  /\ snapWritten = snapN
   /\ dataSynced \/ ~SyncSnapshotFirst
   /\ phase' = "renamed"
   /\ UNCHANGED <<written, logSync, acked, base, snapN, dataSynced, crashed,
-                 recovered>>
+                 recovered, snapWritten, snapDurable, closed>>
 
 SyncDir ==
   /\ Running
   /\ phase = "renamed"
   /\ phase' = "durable"
   /\ UNCHANGED <<written, logSync, acked, base, snapN, dataSynced, crashed,
-                 recovered>>
+                 recovered, snapWritten, snapDurable, closed>>
 
 Truncate ==
   /\ Running
@@ -139,19 +182,29 @@ Truncate ==
   /\ phase' = "truncated"
   /\ base' = snapN
   /\ UNCHANGED <<written, logSync, acked, snapN, dataSynced, crashed,
-                 recovered>>
+                 recovered, snapWritten, snapDurable, closed>>
 
 \* What open finds. snap is the snapshot's records (empty when it is absent
 \* or refused). It reads the log file's records base+1 .. k, the next one
 \* only when it continues the chain and, with VerifyChecksum, is not torn.
-RECURSIVE Scan(_, _, _, _)
-Scan(rec, i, k, torn) ==
-  IF i > k THEN rec
+RECURSIVE Scan(_, _, _, _, _)
+Scan(rec, i, e, k, torn) ==
+  IF i > e THEN rec
   ELSE LET d == IF torn /\ i = k /\ k > logSync THEN Torn ELSE written[i]
-       IN IF i <= Len(rec) THEN Scan(rec, i + 1, k, torn)
+       IN IF i <= Len(rec) THEN Scan(rec, i + 1, e, k, torn)
           ELSE IF i = Len(rec) + 1 /\ (d.ok \/ ~VerifyChecksum)
-               THEN Scan(Append(rec, d), i + 1, k, torn)
+               THEN Scan(Append(rec, d), i + 1, e, k, torn)
                ELSE rec
+
+\* The same read in chunks of Chunk records: the chain is carried from one
+\* chunk to the next, and a chunk that ends before its last record (a torn or
+\* broken one) ends the read.
+RECURSIVE ChunkScan(_, _, _, _)
+ChunkScan(rec, i, k, torn) ==
+  IF i > k THEN rec
+  ELSE LET e == Min2(i + Chunk - 1, k)
+           r == Scan(rec, i, e, k, torn)
+       IN IF Len(r) < e THEN r ELSE ChunkScan(r, e + 1, k, torn)
 
 \* Which snapshot a crash leaves under the snapshot's name.
 NewSnapshotVisible ==
@@ -159,7 +212,7 @@ NewSnapshotVisible ==
   ELSE IF phase = "renamed" THEN BOOLEAN
   ELSE {FALSE}
 
-SnapshotIntact == IF dataSynced THEN {TRUE} ELSE BOOLEAN
+SnapshotIntact == IF snapDurable = snapN THEN {TRUE} ELSE BOOLEAN
 
 Crash ==
   /\ Running
@@ -169,15 +222,27 @@ Crash ==
                    ELSE IF intact THEN SubSeq(written, 1, snapN)
                    ELSE IF VerifyChecksum THEN <<>>
                    ELSE [i \in 1 .. snapN |-> Torn]
-       IN recovered' = Scan(snap, base + 1, k, torn)
+       IN recovered' = ChunkScan(snap, base + 1, k, torn)
   /\ crashed' = TRUE
-  /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced>>
+  /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
+                 snapWritten, snapDurable, closed>>
+
+\* Seal the active segment: sync it, so every record so far is in a closed,
+\* durable segment, and the next record starts a new file.
+CloseSegment ==
+  /\ Running
+  /\ closed < Len(written)
+  /\ logSync' = Len(written)
+  /\ closed' = Len(written)
+  /\ UNCHANGED <<written, acked, base, phase, snapN, dataSynced, crashed,
+                 recovered, snapWritten, snapDurable>>
 
 Done == crashed /\ UNCHANGED vars
 
 Next ==
   \/ \E l \in 0 .. MaxLabel : Put(l)
-  \/ Sync \/ Ack \/ SnapTmp \/ SyncSnap \/ Rename \/ SyncDir \/ Truncate
+  \/ Sync \/ Ack \/ SnapTmp \/ SnapLine \/ SyncSnap \/ Rename \/ SyncDir \/ Truncate
+  \/ CloseSegment
   \/ Crash
   \/ Done
 
@@ -208,5 +273,12 @@ NoLabelDowngrade ==
 \* The log's front is dropped only when a durable, intact snapshot covers it.
 TruncateOnlyAfterDurableSnapshot ==
   base > 0 => (phase = "truncated" /\ dataSynced /\ base <= snapN)
+
+\* The log's front is dropped only when every line of the snapshot is durable.
+TruncateOnlyAfterWholeSnapshot ==
+  base > 0 => snapDurable = snapN
+
+\* A closed segment is durable: no record in one is lost to a crash.
+ClosedSegmentsDurable == closed <= logSync
 
 =============================================================================

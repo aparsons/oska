@@ -6,9 +6,10 @@ Design note for `std.store` (ADR 0040, spec #842). `StoreLog.tla` is the model, 
 
 | Model | What it covers | Bound | TLC in the formal step |
 | --- | --- | --- | --- |
-| `StoreLog` | an append-only log, a snapshot that lets the log's front be dropped, a crash, open | up to 3 records with labels 0 and 1, one snapshot, one crash | about 1 s (8,898 states) |
+| `StoreLog` | an append-only log in segments, a snapshot written line by line that lets the log's front be dropped, a crash, open in chunks | up to 3 records with labels 0 and 1, one snapshot, one crash | about 3 s (39,350 states) |
 | `StoreLogAckEarly` | `StoreLog` that acknowledges a write before its sync (broken on purpose) | as `StoreLog` | fails: `AckedSurvive` violated in a 4-state trace |
 | `StoreLogRenameFirst` | `StoreLog` that renames the snapshot before syncing its data (broken on purpose) | as `StoreLog` | fails: `TruncateOnlyAfterDurableSnapshot` violated in a 7-state trace; `AckedSurvive` fails too, one crash later |
+| `StoreLogSyncEarly` | `StoreLog` that syncs the snapshot's file before its last lines are written (broken on purpose) | as `StoreLog` | fails: `TruncateOnlyAfterWholeSnapshot` violated |
 | `StoreLogNoChecksum` | `StoreLog` whose open accepts a torn record (broken on purpose) | as `StoreLog` | fails: `ChainValid` violated in a 3-state trace |
 
 The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that starts with `\* expect-violation: NAME` passes the step only when TLC finds `NAME` violated.
@@ -22,6 +23,10 @@ The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that star
 | `ChainValid` | invariant | every record that open takes has a valid checksum and chain link |
 | `NoLabelDowngrade` | invariant | no record comes back with a lower label than it was written with |
 | `TruncateOnlyAfterDurableSnapshot` | invariant | the log's front is dropped only after a durable, intact snapshot covers it |
+| `TruncateOnlyAfterWholeSnapshot` | invariant | the log's front is dropped only when every line of the many-line snapshot is durable |
+| `ClosedSegmentsDurable` | invariant | a closed segment is durable: sealing a segment syncs it first |
+
+The crash invariant of spec #1045, a crash at any step leaves a store that opens with every acknowledged write, is `AckedSurvive`. It now covers the many-line snapshot (`SnapLine`, `SyncSnap` after the last line), open in chunks of two records (`ChunkScan`, the chain carried across chunks) and `CloseSegment`, and every other invariant holds with them.
 
 ## What the crash may do
 
@@ -53,6 +58,10 @@ The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that star
 
 Not caught: removing only the directory `sync` after the snapshot's rename. The trim's directory sync then covers both renames, and `CrashHost` keeps unsynced name changes in order (see below), so no crash shows the trim without the snapshot. A real file system may reorder them; the engine keeps the sync.
 
+## Segments
+
+The log is a sequence of segment files. To close the active one, the engine syncs it and starts a new file (`CloseSegment`), so a closed segment never loses a record to a crash (`ClosedSegmentsDurable`). Dropping the log's front still removes whole closed segments, as the assumption above says.
+
 ## The operation order the file API must offer
 
 The prelude needs these confined capability methods (ADR 0008), each on the interpreter and every native backend (ADR 0014), and the engine must call them in this order.
@@ -60,12 +69,12 @@ The prelude needs these confined capability methods (ADR 0008), each on the inte
 1. **Write a record.** `append` the sealed record to the log file (`FileWrite`).
 2. **Acknowledge.** `sync` the log file first. Only after it returns may the store say the write is done. `AckAfterSync` is this rule; without it a crash loses an acknowledged write.
 3. **Snapshot**, all five steps in this order:
-   1. Write the snapshot to a temporary file in the same directory. It covers only records that step 2 made durable.
-   2. `sync` the temporary file's data.
+   1. Write the snapshot to a temporary file in the same directory, as many lines, one per record. It covers only records that step 2 made durable.
+   2. `sync` the temporary file's data, after its last line. `SyncAfterLines` is this rule; without it the rename and the drop of the log's front can rest on a file that is not whole.
    3. `rename` it over the snapshot's name (atomic). `SyncSnapshotFirst` is the rule that this comes after step 3.2: otherwise a crash leaves the new name with torn data.
    4. `sync` the directory, so the rename is durable.
    5. Only then remove the log's front.
-4. **Open**: read the snapshot if its checksum holds, then read the log from the record after it, and stop at the first record whose checksum or chain link fails. `VerifyChecksum` is this rule.
+4. **Open**: read the snapshot if its checksum holds, then read the log from the record after it, in chunks that carry the chain from one to the next, and stop at the first record whose checksum or chain link fails. `VerifyChecksum` is this rule.
 
 So the primitives are: `append`, file `sync`, `rename` inside one capability, directory `sync`, `remove_file`, and the exclusive lock that gives one writer. `append`, `rename` and `remove_file` are ticket #679; file `sync` and directory `sync` are #845; the lock is `DirWrite.with_lock(f)` (#846): scoped, because Oska has no destructors, it holds `.oska-lock` in the directory for the length of `f`, and a second lock fails with `L0001`.
 

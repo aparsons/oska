@@ -151,6 +151,10 @@ impl DirRead {
     pub fn read_to_string(self, path: Path) -> Result<Untrusted<String>, IoError>
     // The bytes of the file at `path`, as they are, UTF-8 or not.
     pub fn read_bytes(self, path: Path) -> Result<Untrusted<Bytes>, IoError>
+    // Exactly `length` bytes of the file at `path`, from byte `position`,
+    // without reading the rest. A range that is not wholly inside the
+    // file, or a negative `position` or `length`, is an `IoError`.
+    pub fn read_bytes_at(self, path: Path, position: Int, length: Int) -> Result<Untrusted<Bytes>, IoError>
     // The names of the entries of the directory at `path` (`"."` is the
     // root itself), sorted so the order is the same on every host. A name
     // comes from outside the program, so it is untrusted.

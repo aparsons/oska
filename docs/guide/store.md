@@ -154,6 +154,7 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0006` | `Budget` | A scan was refused: the store holds more live records than the row budget. | Raise the budget, or narrow the work. |
 | `S0007` | `Seal` | The store could not seal a record. It has not happened with a key that opened a record. | Report it. |
 | `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
+| `S0009` | `NoIndex` | An indexed scan named an index that was not declared in this `open`, or a `Reader` from `store.read`, which has none. | Declare the index with `index_text`, `index_int` or an ordered variant, then scan. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -187,13 +188,17 @@ fn show_blue(io: Stdout, items: store.Reader<Item>) -> Result<(), IoError> {
 }
 ```
 
-The conditions are `int_eq`, `int_ge`, `int_le`, `text_eq` and `text_starts_with`. Conditions join with "and". A field that the record does not have is a check error (`E0227`) that names the nearest field. A value of the wrong type is `E0220`.
+The conditions are `int_eq`, `int_ne`, `int_lt`, `int_le`, `int_gt`, `int_ge`, `text_eq`, `text_starts_with` and `text_contains`. Conditions join with "and". `a.or(b)` matches a record that `a` or `b` matches, and `q.not()` matches a record that `q` does not (`Query.all().not()` matches none). Each side of `or` and `not` keeps its own "and" conditions, and a condition added after them applies to the whole. A query only chooses rows: each row keeps its label, and its text stays `Untrusted`. A field that the record does not have is a check error (`E0227`) that names the nearest field. A value of the wrong type is `E0220`.
+
+Order rows with `order_by_int(field, descending)` or `order_by_text(field, descending)` (text by code point; rows that tie keep the order they were first written). `scan_page(query, budget, limit, after)` gives a `Page` with at most `limit` rows in `rows` and, in `next`, a `Cursor` for the next page (`None` after the last); pass `None` as `after` for the first page. Pages are stable while the store does not change. A `limit` that is not above 0, or is over `budget`, and a store with more live records than `budget` fail with `StoreError.Budget` and no rows.
 
 `scan(query, budget)` gives `Row` values in the order that their keys were first written. A `put` of a key that has a record keeps its place, and a `delete` followed by a `put` moves the key to the end. A `Row` has `key`, `value` and `label`.
 
 Every scan takes a budget. The budget counts the live records that the scan would examine. It does not count the rows that the scan returns. If the store has more live records than the budget, the scan gives `StoreError.Budget` (`S0006`) and reads nothing. This is an error value, so add an arm for it when you match every `StoreError`. A scan that matches no record is not an error.
 
-A scan reads every live record. There are no indexes. Scan time grows with the size of the store.
+A scan reads every live record, so scan time grows with the size of the store. For equality, declare a hash index inside `store.open`: `st.index_text("name", |i: Item| i.name)` or `st.index_int("qty", |i: Item| i.qty)`. It is built from the records at that moment and kept up to date by `put` and `delete`. It lives only in memory and is never written, so declare it in every `open` that needs it: a damaged file cannot make an index lie, because the log is checked before the index is built. `st.scan_text("name", value, query, budget)` and `st.scan_int("qty", n, query, budget)` give the rows whose indexed field equals the value and that `query` also matches, with the labels a scan gives. Their order is the order the rows entered the index, not the order of their first write. The budget counts the candidates the index gives. A name that was not declared gives `StoreError.NoIndex`. A `Reader` from `read` has no index; one from `Store.read_only` has the writer's.
+
+For ranges and order, declare an ordered index: `st.index_ordered_int("qty", |i: Item| i.qty)` or `st.index_ordered_text("name", |i: Item| i.name)`. It is a sorted list searched by binary search (ADR 0033), rebuilt on open and never written, like the hash index. `st.scan_range_int("qty", lo, hi, query, budget)` and `st.scan_range_text(...)` give the rows whose field is from `lo` to `hi`, both included, ascending by field and then key, that `query` also matches; the budget counts the entries in the range. `st.scan_ordered("qty", query, budget, limit, descending, after)` gives one `Page` in index order, walking from the start (or the end) and stopping at `limit` rows, so it does not read every record; the budget counts the entries it examines, and the query's own `order_by` is not used. A `put` or `delete` moves the entries after the record's place, so it costs time in proportion to the size of the index, while a range or a page finds its start in O(log n). The same labels apply as for a scan, a `Reader` from `Store.read_only` has the writer's ordered indexes, and a name that was not declared gives `StoreError.NoIndex`.
 
 ## Snapshots
 

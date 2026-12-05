@@ -134,10 +134,13 @@ pub enum StoreError {
     // record is read with `json.parse`). The write is refused, so nothing
     // that was written is ever unreadable.
     Limit(Int, Int),
+    // `S0009`: an indexed scan named an index that was not declared: the
+    // name.
+    NoIndex(String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0008`, one for each variant.
+    // The error's stable code: `S0001` to `S0009`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -148,6 +151,7 @@ impl StoreError {
             StoreError.Budget(_, _) => "S0006"
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
+            StoreError.NoIndex(_) => "S0009"
         }
     }
 
@@ -163,6 +167,7 @@ impl StoreError {
             StoreError.Budget(_, _) => "A scan is over its budget"
             StoreError.Seal(_) => "A record cannot be sealed"
             StoreError.Limit(_, _) => "A record or snapshot is too large"
+            StoreError.NoIndex(_) => "An index was not declared"
         }
     }
 
@@ -177,6 +182,7 @@ impl StoreError {
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
             StoreError.Limit(_, _) => 0
+            StoreError.NoIndex(_) => 0
         }
     }
 
@@ -193,6 +199,7 @@ impl StoreError {
             StoreError.Budget(live, budget) => "{live} live records, budget {budget}"
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
+            StoreError.NoIndex(name) => "no index named {name}"
         }
     }
 
@@ -212,6 +219,7 @@ impl StoreError {
                 let why = self.reason()
                 "store: too large to read back: {why}"
             }
+            StoreError.NoIndex(name) => "store: no index named {name}"
             _ => damaged(self.line(), self.reason())
         }
     }
@@ -403,6 +411,8 @@ impl<T> Codec<T> {
 struct State<T> {
     index: Map<Untrusted<String>, T>,
     labels: Map<Untrusted<String>, Label>,
+    indexes: List<Idx<T>>,
+    ordered: List<Oidx<T>>,
     floor: Label,
     seq: Int,
     head: Untrusted<String>,
@@ -432,7 +442,358 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0)
+    State(index: Map.new(), labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0)
+}
+
+// A declared in-memory hash index (ticket #1092): the field's value, as
+// text, to the set of keys of the live records that have it. It is built
+// when it is declared, that is on every open that declares it, kept up to
+// date by `put` and `delete`, and never written to a file, so a damaged
+// file cannot make it lie: it is always a function of the records the log
+// replayed to.
+struct Idx<T> {
+    name: String,
+    of: fn(T) -> Untrusted<String>,
+    buckets: Map<Untrusted<String>, Map<Untrusted<String>, Bool>>,
+}
+
+fn idx_add<T>(idx: Idx<T>, key: Untrusted<String>, value: T) -> Idx<T> {
+    let of = idx.of
+    let field = of(value)
+    var buckets = idx.buckets
+    var bucket = match buckets.get(field) {
+        Some(b) => b
+        None => Map.new()
+    }
+    bucket.put(key, true)
+    buckets.put(field, bucket)
+    Idx(name: idx.name, of: idx.of, buckets: buckets)
+}
+
+fn idx_drop<T>(idx: Idx<T>, key: Untrusted<String>, value: T) -> Idx<T> {
+    let of = idx.of
+    let field = of(value)
+    var buckets = idx.buckets
+    match buckets.get(field) {
+        Some(b) => {
+            var bucket = b
+            let _ = bucket.remove(key)
+            if bucket.len() == 0 {
+                let _ = buckets.remove(field)
+            } else {
+                buckets.put(field, bucket)
+            }
+        }
+        None => {}
+    }
+    Idx(name: idx.name, of: idx.of, buckets: buckets)
+}
+
+// The indexes after the record under `key` changed from `old` to `new`.
+fn idx_change<T>(idxs: List<Idx<T>>, key: Untrusted<String>, old: Option<T>, new: Option<T>) -> List<Idx<T>> {
+    var out = []
+    for idx in idxs {
+        var cur = idx
+        match old {
+            Some(v) => { cur = idx_drop(cur, key, v) }
+            None => {}
+        }
+        match new {
+            Some(v) => { cur = idx_add(cur, key, v) }
+            None => {}
+        }
+        out.push(cur)
+    }
+    out
+}
+
+// The rows of `state` whose index `name` holds `field` and that `query`
+// matches. The budget counts the candidates the index gives, so a scan
+// through an index examines only those.
+fn scan_index<T>(state: State<T>, name: String, field: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+    for idx in state.indexes {
+        if idx.name == name {
+            let bucket = match idx.buckets.get(field) {
+                Some(b) => b
+                None => Map.new()
+            }
+            let live = bucket.len()
+            if live > budget {
+                return Err(StoreError.Budget(live, budget))
+            }
+            var rows = []
+            for entry in bucket.entries() {
+                match state.index.get(entry.key) {
+                    Some(value) => {
+                        if query.matches(value) {
+                            let label = match state.labels.get(entry.key) {
+                                Some(l) => l
+                                None => state.floor
+                            }
+                            rows.push(Row(key: entry.key, value: value, label: label))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            return Ok(rows)
+        }
+    }
+    Err(StoreError.NoIndex(name))
+}
+
+// `state` with the index `name` declared over `of`, built from its records.
+fn declare_index<T>(state: State<T>, name: String, of: fn(T) -> Untrusted<String>) -> State<T> {
+    var idx = Idx(name: name, of: of, buckets: Map.new())
+    for entry in state.index.entries() {
+        idx = idx_add(idx, entry.key, entry.value)
+    }
+    var indexes = []
+    for other in state.indexes {
+        if other.name != name {
+            indexes.push(other)
+        }
+    }
+    indexes.push(idx)
+    var next = state
+    next.indexes = indexes
+    next
+}
+
+// A declared in-memory ordered index (ticket #1093, ADR 0033): one list of
+// `(field, key)` entries kept ascending, with no repeat, searched by binary
+// search. An `Int` field sets `n` and leaves `s` empty; a text field sets `s`
+// and leaves `n` 0. Like the hash index it is built on every open that
+// declares it and never written. `put` and `delete` change it in place: the
+// store takes the index out of its state before it mutates it, so the list
+// is held once and `List.set` does not copy it (the hash index's `var
+// buckets = idx.buckets` shares the whole `Map` with the old index and copies
+// it on every put).
+struct OKey { n: Int, s: Untrusted<String> }
+
+struct OEntry { n: Int, s: Untrusted<String>, key: Untrusted<String> }
+
+struct Oidx<T> {
+    name: String,
+    of: fn(T) -> OKey,
+    entries: List<OEntry>,
+}
+
+fn oentry_order(a: OEntry, b: OEntry) -> Ordering {
+    match a.n.cmp(b.n) {
+        Ordering.Equal => {
+            match text_order(a.s, b.s) {
+                Ordering.Equal => text_order(a.key, b.key)
+                other => other
+            }
+        }
+        other => other
+    }
+}
+
+fn oentry_same(a: OEntry, b: OEntry) -> Bool {
+    match oentry_order(a, b) {
+        Ordering.Equal => true
+        other => false
+    }
+}
+
+// The index of the first entry for which `before` is false, given that it is
+// true for a prefix of the list and false after it. It keeps `low` and `high`
+// inside `0..=len` and halves the gap each round.
+fn first_not(entries: List<OEntry>, before: fn(OEntry) -> Bool) -> Int {
+    var low = 0
+    var high = entries.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if before(entries.at(mid)) {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    low
+}
+
+impl<T> Oidx<T> {
+    // The place of the entry `(field, key)`: its index when `hit`.
+    fn spot(self, e: OEntry) -> Int {
+        first_not(self.entries, |x: OEntry| match oentry_order(x, e) {
+            Ordering.Less => true
+            other => false
+        })
+    }
+
+    fn add(var self, key: Untrusted<String>, value: T) {
+        let of = self.of
+        let f = of(value)
+        let e = OEntry(n: f.n, s: f.s, key: key)
+        let at = self.spot(e)
+        let len = self.entries.len()
+        if at < len && oentry_same(self.entries.at(at), e) {
+            return
+        }
+        self.entries.push(e)
+        var i = len
+        while i > at {
+            self.entries.set(i, self.entries.at(i - 1))
+            i = i - 1
+        }
+        self.entries.set(at, e)
+    }
+
+    fn drop(var self, key: Untrusted<String>, value: T) {
+        let of = self.of
+        let f = of(value)
+        let e = OEntry(n: f.n, s: f.s, key: key)
+        let at = self.spot(e)
+        let len = self.entries.len()
+        if at < len && oentry_same(self.entries.at(at), e) {
+            var i = at
+            while i < len - 1 {
+                self.entries.set(i, self.entries.at(i + 1))
+                i = i + 1
+            }
+            let _ = self.entries.pop()
+        }
+    }
+}
+
+// `state` with the ordered index `name` declared over `of`, built from its
+// records by one sort.
+fn declare_ordered<T>(state: State<T>, name: String, of: fn(T) -> OKey) -> State<T> {
+    var entries = []
+    for entry in state.index.entries() {
+        let f = of(entry.value)
+        entries.push(OEntry(n: f.n, s: f.s, key: entry.key))
+    }
+    var ordered = []
+    for other in state.ordered {
+        if other.name != name {
+            ordered.push(other)
+        }
+    }
+    ordered.push(Oidx(name: name, of: of, entries: entries.sorted_by(oentry_order)))
+    var next = state
+    next.ordered = ordered
+    next
+}
+
+// The ordered indexes of a state after the record under `key` changed from
+// `old` to `new`. Each index is moved out of the state's list before it
+// changes, so it is held once and changed in place.
+impl<T> State<T> {
+    fn change_ordered(var self, key: Untrusted<String>, old: Option<T>, new: Option<T>) {
+        var i = 0
+        let n = self.ordered.len()
+        while i < n {
+            var idx = self.ordered.at(i)
+            self.ordered.set(i, Oidx(name: idx.name, of: idx.of, entries: []))
+            match old {
+                Some(v) => idx.drop(key, v)
+                None => {}
+            }
+            match new {
+                Some(v) => idx.add(key, v)
+                None => {}
+            }
+            self.ordered.set(i, idx)
+            i = i + 1
+        }
+    }
+}
+
+fn row_at<T>(state: State<T>, query: Query<T>, key: Untrusted<String>) -> Option<Row<T>> {
+    match state.index.get(key) {
+        Some(value) => {
+            if query.matches(value) {
+                let label = match state.labels.get(key) {
+                    Some(l) => l
+                    None => state.floor
+                }
+                Some(Row(key: key, value: value, label: label))
+            } else {
+                None
+            }
+        }
+        None => None
+    }
+}
+
+fn find_ordered<T>(state: State<T>, name: String) -> Result<Oidx<T>, StoreError> {
+    for idx in state.ordered {
+        if idx.name == name {
+            return Ok(idx)
+        }
+    }
+    Err(StoreError.NoIndex(name))
+}
+
+// The rows whose indexed field is in `first..last` (the entries `first` up
+// to, not including, `last`), ascending by field and then key.
+fn range_rows<T>(state: State<T>, idx: Oidx<T>, first: Int, last: Int, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+    let live = if last > first { last - first } else { 0 }
+    if live > budget {
+        return Err(StoreError.Budget(live, budget))
+    }
+    var rows = []
+    var i = first
+    while i < last {
+        match row_at(state, query, idx.entries.at(i).key) {
+            Some(row) => rows.push(row)
+            None => {}
+        }
+        i = i + 1
+    }
+    Ok(rows)
+}
+
+fn scan_range_int<T>(state: State<T>, name: String, lo: Int, hi: Int, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+    let idx = find_ordered(state, name)?
+    let first = first_not(idx.entries, |e: OEntry| e.n < lo)
+    let last = first_not(idx.entries, |e: OEntry| e.n <= hi)
+    range_rows(state, idx, first, last, query, budget)
+}
+
+fn scan_range_text<T>(state: State<T>, name: String, lo: Untrusted<String>, hi: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+    let idx = find_ordered(state, name)?
+    let first = first_not(idx.entries, |e: OEntry| e.s < lo)
+    let last = first_not(idx.entries, |e: OEntry| e.s <= hi)
+    range_rows(state, idx, first, last, query, budget)
+}
+
+// At most `limit` rows of `query` in the order of the index `name`
+// (descending when `descending`), from `after`. It walks the index from the
+// start (or the end) and stops at `limit` rows, so it reads no more than it
+// needs; the budget counts the entries it examines. The cursor is the number
+// of entries already passed, so a page is stable while the store does not
+// change.
+fn page_ordered<T>(state: State<T>, name: String, query: Query<T>, budget: Int, limit: Int, descending: Bool, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+    if limit <= 0 || limit > budget {
+        return Err(StoreError.Budget(limit, budget))
+    }
+    let idx = find_ordered(state, name)?
+    let total = idx.entries.len()
+    var seen = match after {
+        Some(c) => c.offset
+        None => 0
+    }
+    var examined = 0
+    var rows = []
+    while seen < total && rows.len() < limit {
+        if examined >= budget {
+            return Err(StoreError.Budget(examined, budget))
+        }
+        let at = if descending { total - 1 - seen } else { seen }
+        examined = examined + 1
+        seen = seen + 1
+        match row_at(state, query, idx.entries.at(at).key) {
+            Some(row) => rows.push(row)
+            None => {}
+        }
+    }
+    let next = if seen < total { Some(Cursor(offset: seen)) } else { None }
+    Ok(Page(rows: rows, next: next))
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -448,20 +809,26 @@ pub struct Row<T> {
 // record, as in `Query.all().int_ge(|i: Item| i.qty, 3)`, so there is no
 // query text: a field that the record does not have, or a value of the
 // wrong type, is a check error, and the checker suggests the nearest field.
+//
+// A query can also order its rows (`order_by_int`, `order_by_text`; the last
+// call wins, and rows that tie keep the order the records were first
+// written). `scan_page` then returns at most `limit` rows and a `Cursor` for
+// the next page.
 pub struct Query<T> {
     tests: List<fn(T) -> Bool>,
+    order: Option<fn(T, T) -> Ordering>,
 }
 
 impl<T> Query<T> {
     // The query that every record satisfies.
     pub fn all() -> Query<T> {
-        Query(tests: [])
+        Query(tests: [], order: None)
     }
 
     fn with(self, cond: fn(T) -> Bool) -> Query<T> {
         var tests = self.tests
         tests.push(cond)
-        Query(tests: tests)
+        Query(tests: tests, order: self.order)
     }
 
     // Records whose `Int` field equals `n`.
@@ -489,6 +856,61 @@ impl<T> Query<T> {
         self.with(|r: T| field(r).starts_with(prefix))
     }
 
+    // Records whose `Int` field is below `n`.
+    pub fn int_lt(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) < n)
+    }
+
+    // Records whose `Int` field is above `n`.
+    pub fn int_gt(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) > n)
+    }
+
+    // Records whose `Int` field is not `n`.
+    pub fn int_ne(self, field: fn(T) -> Int, n: Int) -> Query<T> {
+        self.with(|r: T| field(r) != n)
+    }
+
+    // Records whose text field holds `part` anywhere (every record, for an
+    // empty `part`).
+    pub fn text_contains(self, field: fn(T) -> Untrusted<String>, part: Untrusted<String>) -> Query<T> {
+        self.with(|r: T| field(r).contains(part))
+    }
+
+    // Records that this query matches or `other` matches. Each side keeps
+    // its own conditions joined with "and", so `a.or(b)` is "a, or b", and
+    // a condition added after it applies to the whole.
+    pub fn or(self, other: Query<T>) -> Query<T> {
+        Query(tests: [], order: self.order).with(|r: T| self.matches(r) || other.matches(r))
+    }
+
+    // Records that this query does not match. `all().not()` matches none.
+    pub fn not(self) -> Query<T> {
+        Query(tests: [], order: self.order).with(|r: T| !self.matches(r))
+    }
+
+    // Order the rows by an `Int` field, from the lowest (or, with
+    // `descending`, the highest). Rows that tie keep the order the records
+    // were first written.
+    pub fn order_by_int(self, field: fn(T) -> Int, descending: Bool) -> Query<T> {
+        let cmp = if descending {
+            |a: T, b: T| field(b).cmp(field(a))
+        } else {
+            |a: T, b: T| field(a).cmp(field(b))
+        }
+        Query(tests: self.tests, order: Some(cmp))
+    }
+
+    // Order the rows by a text field, by code point, as `order_by_int` does.
+    pub fn order_by_text(self, field: fn(T) -> Untrusted<String>, descending: Bool) -> Query<T> {
+        let cmp = if descending {
+            |a: T, b: T| text_order(field(b), field(a))
+        } else {
+            |a: T, b: T| text_order(field(a), field(b))
+        }
+        Query(tests: self.tests, order: Some(cmp))
+    }
+
     fn matches(self, record: T) -> Bool {
         for cond in self.tests {
             if !cond(record) {
@@ -499,10 +921,23 @@ impl<T> Query<T> {
     }
 }
 
-// The rows of `state` that `query` matches, in the order the records were
-// first written, or `Budget` when the state holds more live records than
-// `budget`. The budget counts the records a scan would examine, not the rows
-// it returns, so a query cannot read more than the caller allowed.
+// Code point order of two texts, which may be untrusted: a comparison gives
+// a trusted `Ordering`, and an order reveals nothing a scan did not.
+fn text_order(a: Untrusted<String>, b: Untrusted<String>) -> Ordering {
+    if a < b {
+        Ordering.Less
+    } else if a > b {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+// The rows of `state` that `query` matches, in the query's order (the order
+// the records were first written, when it has none), or `Budget` when the
+// state holds more live records than `budget`. The budget counts the records
+// a scan would examine, not the rows it returns, so a query cannot read more
+// than the caller allowed. Nothing is returned on an error.
 fn scan_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
     let live = state.index.len()
     if live > budget {
@@ -518,7 +953,46 @@ fn scan_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Result<List<R
             rows.push(Row(key: entry.key, value: entry.value, label: label))
         }
     }
-    Ok(rows)
+    match query.order {
+        Some(cmp) => Ok(rows.sorted_by(|a: Row<T>, b: Row<T>| cmp(a.value, b.value)))
+        None => Ok(rows)
+    }
+}
+
+// Where the next page of a `scan_page` starts. Only `scan_page` makes one.
+// It is a position in the ordered rows, so pages are stable while the store
+// does not change; after a write, a cursor may skip or repeat a row.
+pub struct Cursor {
+    offset: Int,
+}
+
+// One page of rows, and the cursor for the next page, or `None` on the last.
+pub struct Page<T> {
+    pub rows: List<Row<T>>,
+    pub next: Option<Cursor>,
+}
+
+// At most `limit` rows of `query`, from `after` (the start when `None`).
+// `limit` must be above 0 and at most `budget`, and the scan keeps the
+// budget of `scan_state`; either failing is `Budget`, with no rows.
+fn page_state<T>(state: State<T>, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+    if limit <= 0 || limit > budget {
+        return Err(StoreError.Budget(limit, budget))
+    }
+    let all = scan_state(state, query, budget)?
+    let start = match after {
+        Some(c) => c.offset
+        None => 0
+    }
+    let total = all.len()
+    var rows = []
+    var i = start
+    while i < total && rows.len() < limit {
+        rows.push(all.at(i))
+        i = i + 1
+    }
+    let next = if i < total { Some(Cursor(offset: i)) } else { None }
+    Ok(Page(rows: rows, next: next))
 }
 
 // A store open for writing. It exists only inside the body of `open`,
@@ -1348,6 +1822,44 @@ impl<T> Reader<T> {
     pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
         scan_state(self.state, query, budget)
     }
+
+    // A page of at most `limit` rows of `query`, in its order, from `after`
+    // (`None` for the first page), as `Store.scan_page` gives it.
+    pub fn scan_page(self, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+        page_state(self.state, query, budget, limit, after)
+    }
+
+    // As `Store.scan_text`, over the indexes the writer had declared when
+    // it was narrowed.
+    pub fn scan_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_index(self.state, name, value, query, budget)
+    }
+
+    // The same through an `Int` index.
+    pub fn scan_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_index(self.state, name, "{value}", query, budget)
+    }
+
+    // The rows whose ordered-index field is from `lo` to `hi`, both
+    // included, ascending by field and then key, that `query` also matches,
+    // through the index `name` (see `Store.index_ordered_int`). `NoIndex`
+    // when it was not declared. The budget counts the entries in the range.
+    pub fn scan_range_int(self, name: String, lo: Int, hi: Int, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_range_int(self.state, name, lo, hi, query, budget)
+    }
+
+    // The same over a text index, by code point.
+    pub fn scan_range_text(self, name: String, lo: Untrusted<String>, hi: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_range_text(self.state, name, lo, hi, query, budget)
+    }
+
+    // A page of at most `limit` rows of `query` in the order of the ordered
+    // index `name`, descending when `descending`, from `after`, as
+    // `scan_page` gives them but without reading every record: it stops at
+    // `limit` rows. The query's own `order_by` is not used.
+    pub fn scan_ordered(self, name: String, query: Query<T>, budget: Int, limit: Int, descending: Bool, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+        page_ordered(self.state, name, query, budget, limit, descending, after)
+    }
 }
 
 impl<T> Store<T> {
@@ -1376,6 +1888,83 @@ impl<T> Store<T> {
         scan_state(self.state, query, budget)
     }
 
+    // A page of at most `limit` rows of `query`, in its order, and the
+    // cursor of the next page (`None` after the last). It fails with
+    // `Budget`, returning no rows, when `limit` is not above 0 or is over
+    // `budget`, or the store holds more live records than `budget`.
+    pub fn scan_page(self, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+        page_state(self.state, query, budget, limit, after)
+    }
+
+    // Declare an in-memory hash index named `name` on a text field, and
+    // build it from the records now. Declare it again in each `open`: it is
+    // never written to a file, so it cannot disagree with the log. A second
+    // declaration of a name replaces the first. `put` and `delete` keep it
+    // up to date.
+    pub fn index_text(var self, name: String, field: fn(T) -> Untrusted<String>) {
+        self.state = declare_index(self.state, name, field)
+    }
+
+    // The same on an `Int` field.
+    pub fn index_int(var self, name: String, field: fn(T) -> Int) {
+        self.state = declare_index(self.state, name, |r: T| {
+            let n = field(r)
+            "{n}"
+        })
+    }
+
+    // Declare an in-memory ordered index named `name` on an `Int` field, for
+    // `scan_range_int` and `scan_ordered`: a sorted list with binary search
+    // (ADR 0033), built from the records now by one sort, kept up to date by
+    // `put` and `delete` in place, and never written. Declare it in each
+    // `open` that needs it. A put or delete moves the entries after the
+    // record's place, so it costs O(n) steps; a range or a page costs
+    // O(log n) to find its start.
+    pub fn index_ordered_int(var self, name: String, field: fn(T) -> Int) {
+        self.state = declare_ordered(self.state, name, |r: T| OKey(n: field(r), s: ""))
+    }
+
+    // The same on a text field, ordered by code point.
+    pub fn index_ordered_text(var self, name: String, field: fn(T) -> Untrusted<String>) {
+        self.state = declare_ordered(self.state, name, |r: T| OKey(n: 0, s: field(r)))
+    }
+
+    // The live records whose indexed text field equals `value` and that
+    // `query` matches, each with its label, through the index `name`. It
+    // gives the rows a scan with the same `text_eq` condition gives, but in
+    // the order they entered the index, not the order of their first write.
+    // `NoIndex` when `name` was not declared. The budget counts the
+    // candidates the index gives.
+    pub fn scan_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_index(self.state, name, value, query, budget)
+    }
+
+    // The same through an `Int` index.
+    pub fn scan_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_index(self.state, name, "{value}", query, budget)
+    }
+
+    // The rows whose ordered-index field is from `lo` to `hi`, both
+    // included, ascending by field and then key, that `query` also matches,
+    // through the index `name` (see `Store.index_ordered_int`). `NoIndex`
+    // when it was not declared. The budget counts the entries in the range.
+    pub fn scan_range_int(self, name: String, lo: Int, hi: Int, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_range_int(self.state, name, lo, hi, query, budget)
+    }
+
+    // The same over a text index, by code point.
+    pub fn scan_range_text(self, name: String, lo: Untrusted<String>, hi: Untrusted<String>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_range_text(self.state, name, lo, hi, query, budget)
+    }
+
+    // A page of at most `limit` rows of `query` in the order of the ordered
+    // index `name`, descending when `descending`, from `after`, as
+    // `scan_page` gives them but without reading every record: it stops at
+    // `limit` rows. The query's own `order_by` is not used.
+    pub fn scan_ordered(self, name: String, query: Query<T>, budget: Int, limit: Int, descending: Bool, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+        page_ordered(self.state, name, query, budget, limit, descending, after)
+    }
+
     // The store narrowed to what a reader can do: it reads, scans and
     // labels, and has no `put`, `delete` or `snapshot`, so a caller that is
     // handed it cannot write (ADR 0008, narrowing). It holds no directory
@@ -1397,6 +1986,8 @@ impl<T> Store<T> {
         let label = self.new_label()
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)))?
         self.commit(body)?
+        self.state.indexes = idx_change(self.state.indexes, key, self.state.index.get(key), Some(value))
+        self.state.change_ordered(key, self.state.index.get(key), Some(value))
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
         Ok(())
@@ -1408,6 +1999,8 @@ impl<T> Store<T> {
         let label = self.new_label()
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None)?
         self.commit(body)?
+        self.state.indexes = idx_change(self.state.indexes, key, self.state.index.get(key), None)
+        self.state.change_ordered(key, self.state.index.get(key), None)
         let _ = self.state.index.remove(key)
         let _ = self.state.labels.remove(key)
         Ok(())
