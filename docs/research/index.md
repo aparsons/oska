@@ -21,6 +21,7 @@ Each note answers one question, with its sources and the date it was written. A 
 - [Should agents write throwaway scripts in Oska instead of Python?](2026-11-agent-scripting-python-vs-oska.md) (2026-11-15): not yet. Speed is not the reason: 7 of the 29 uses need JSON or SQLite, which Oska cannot do yet, and the rest come out 2 to 6 times longer in Oska.
 - [What "code mode" is, and how Oska fits it](2026-11-code-mode.md) (2026-11-19): code mode means the model writes a program that calls its tools, run in a sandbox. Anthropic's and Cloudflare's forms of it, and where Oska could serve.
 - [The changes Oska needs for code mode](2026-11-code-mode-changes.md) (2026-11-19): the follow-up to the note above. The changes, ranked by value for their cost.
+- [Does `oskac lsp` meet its latency budget?](2026-12-language-server-latency.md) (2026-12-05): yes, by a wide margin, with whole-package re-checking and no incremental design. Cold start 66 to 96 ms and an edit to diagnostics 62 to 87 ms on generated packages of 1 to 40 modules. Not measured on a large real package or by pass.
 
 ## Running natively on every platform
 

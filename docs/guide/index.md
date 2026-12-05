@@ -37,6 +37,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Testing with `oskac test`](testing.md)
 - [Debugging: `dbg`, panics, and `--format=json`](debugging.md)
 - [Profiling: where a program's steps go](profiling.md): `oskac profile`, steps and values per function, `--main`, the JSON report, and `--compare`.
+- [The language server: `oskac lsp`](language-server.md): go to definition, find references, hover and outline in any editor that speaks LSP, and how to set up VS Code, Neovim, Helix, Zed, Emacs and Claude Code.
 - [Troubleshooting](troubleshooting.md): by symptom and by diagnostic code.
 - [CLI reference](cli-reference.md)
 - [Style guide](style.md): the one canonical style `oskac fmt` writes, the 100-column width, and the comment rules.

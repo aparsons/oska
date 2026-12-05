@@ -88,7 +88,7 @@ pub fn read(manifest_text: &str, modules: &[ModuleSource]) -> Result<Read, Diagn
 }
 
 /// The package cache's directory.
-fn cache_dir() -> PathBuf {
+pub(crate) fn cache_dir() -> PathBuf {
     let flag = CONFIG.get().and_then(|c| c.cache.as_deref());
     package_cache_dir(
         flag,
