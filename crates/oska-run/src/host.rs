@@ -104,6 +104,21 @@ pub trait Host: Send {
     /// `names` is empty.
     fn read_file_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<Vec<u8>>;
 
+    /// Exactly `length` bytes of the file [`Host::read_file_beneath`]
+    /// reads, from byte `position`. A range that is not wholly inside the
+    /// file is an `UnexpectedEof` error and gives no bytes. The default
+    /// reads the whole file; a host that can read less overrides it.
+    fn read_file_range_beneath(
+        &mut self,
+        root: &RootHandle,
+        names: &[String],
+        position: u64,
+        length: u64,
+    ) -> io::Result<Vec<u8>> {
+        let all = self.read_file_beneath(root, names)?;
+        slice_range(&all, position, length)
+    }
+
     /// Create the regular file reached by walking `names` beneath `root`,
     /// or replace its contents, with `contents`. No name is a symlink,
     /// the last included, so nothing is created through one. When `root`
@@ -693,6 +708,38 @@ impl Host for RealHost {
         };
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn read_file_range_beneath(
+        &mut self,
+        root: &RootHandle,
+        names: &[String],
+        position: u64,
+        length: u64,
+    ) -> io::Result<Vec<u8>> {
+        use std::io::{Seek, SeekFrom};
+        let mut file = match &root.file {
+            Some(_) if !names.is_empty() => return Err(beneath_a_file(names)),
+            Some(name) => root_dir(root)?.open_file(&[name])?,
+            None => checked_names(root, names)?.open_file(names)?,
+        };
+        let size = file.metadata()?.len();
+        if position.checked_add(length).is_none_or(|end| end > size) {
+            return Err(past_the_end());
+        }
+        let count =
+            usize::try_from(length).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        file.seek(SeekFrom::Start(position))?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(count)
+            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        bytes.resize(count, 0);
+        file.read_exact(&mut bytes).map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => past_the_end(),
+            _ => e,
+        })?;
         Ok(bytes)
     }
 
@@ -1856,6 +1903,21 @@ impl Host for FakeHost {
 
     fn take_output(&mut self) -> Output {
         std::mem::take(&mut self.output)
+    }
+}
+
+/// The error of a ranged read that reaches past the end of the file.
+pub(crate) fn past_the_end() -> io::Error {
+    io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected end of file")
+}
+
+/// `length` bytes of `all` from `position`, or the error of a range that
+/// is not wholly inside it.
+pub(crate) fn slice_range(all: &[u8], position: u64, length: u64) -> io::Result<Vec<u8>> {
+    let end = position.checked_add(length).ok_or_else(past_the_end)?;
+    match (usize::try_from(position), usize::try_from(end)) {
+        (Ok(from), Ok(to)) if to <= all.len() => Ok(all[from..to].to_vec()),
+        _ => Err(past_the_end()),
     }
 }
 

@@ -94,6 +94,7 @@ pub const INTRINSICS: Table = &[
     ("DirRead.list_dir", Plain(fs_list_dir)),
     ("DirRead.metadata", Plain(fs_metadata)),
     ("DirRead.read_bytes", Plain(fs_read_bytes)),
+    ("DirRead.read_bytes_at", Plain(fs_read_bytes_at)),
     ("DirRead.read_to_string", Plain(fs_read_to_string)),
     ("DirRead.restrict_to", Plain(dir_restrict_to)),
     ("DirRead.restrict_to_file", Plain(dir_restrict_to_file)),
@@ -834,6 +835,37 @@ fn fs_read_to_string(host: &mut dyn Host, args: &mut Args, span: Span) -> Result
 /// the bytes as they are.
 fn fs_read_bytes(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
     io_bytes(fs_read(host, args), span)
+}
+
+/// `DirRead.read_bytes_at(self, path, position, length)`: exactly
+/// `length` bytes of the file, from byte `position`, confined as
+/// `read_bytes` is. A range not wholly inside the file, or a negative
+/// `position` or `length`, is an `IoError`.
+fn fs_read_bytes_at(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
+    let range = match (
+        u64::try_from(args[2].as_int()),
+        u64::try_from(args[3].as_int()),
+    ) {
+        (Ok(position), Ok(length)) => Ok((position, length)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "position and length must not be negative",
+        )),
+    };
+    let result = range.and_then(|(position, length)| {
+        let raw = args[1].fields()[0].as_str();
+        root_for(fs_cap(&args[0]), Intent::Read).and_then(|root| {
+            let names = confine::names(raw)?;
+            if names.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("`{raw}` names the directory capability's root itself, not a file"),
+                ));
+            }
+            host.read_file_range_beneath(root, &names, position, length)
+        })
+    });
+    io_bytes(result, span)
 }
 
 /// The bytes of the file a `DirRead` (`args[0]`) reaches at the path

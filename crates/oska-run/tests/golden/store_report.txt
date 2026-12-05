@@ -1,17 +1,17 @@
 == empty store
-{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"format":3,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
 {"ok":true,"lines":0,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == three writes and a delete
-{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"format":3,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":false}
 {"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == after a snapshot
-{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
+{"format":3,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
 {"ok":true,"lines":1,"torn":false,"snapshot":"good","bad_seq":0,"code":"","why":""}
 
 == a torn last line
-{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"format":3,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":false}
 {"ok":true,"lines":2,"torn":true,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == a changed record
@@ -71,6 +71,12 @@ S0008
 store: too large to read back: 9000000 bytes, limit 8388608
 {"type":"urn:oska:store:S0008","title":"A record or snapshot is too large","detail":"store: too large to read back: 9000000 bytes, limit 8388608","code":"S0008","size":9000000,"limit":8388608}
 S0009
-store: corrupt log: line 1: format version 9, this version reads 1 to 2
-{"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 2","code":"S0009","line":1,"format":9}
+store: corrupt log: line 1: format version 9, this version reads 1 to 3
+{"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 3","code":"S0009","line":1,"format":9}
+S0010
+store: no index named by_name
+{"type":"urn:oska:store:S0010","title":"An index was not declared","detail":"store: no index named by_name","code":"S0010"}
+S0011
+store: corrupt snapshot: line 3: the hash does not match the snapshot
+{"type":"urn:oska:store:S0011","title":"A snapshot line is damaged","detail":"store: corrupt snapshot: line 3: the hash does not match the snapshot","code":"S0011","line":3}
 

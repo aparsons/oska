@@ -561,13 +561,17 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
         let out = printed(&mut host, VERIFY_AND_SHOW);
         let (verify, read) = out.split_once('\n').expect("two parts");
         let context = format!("seed {seed} (replay with OSKA_STORE_SEED={seed}):\n{out}");
-        if read.starts_with("read S000") || read.starts_with("scan S000") {
+        if read.starts_with("read S000")
+            || read.starts_with("read S0011")
+            || read.starts_with("scan S000")
+        {
             // A typed error, with the code of a damage.
             assert!(
                 read.starts_with("read S0002")
                     || read.starts_with("read S0003")
                     || read.starts_with("read S0004")
-                    || read.starts_with("read S0005"),
+                    || read.starts_with("read S0005")
+                    || read.starts_with("read S0011"),
                 "{context}"
             );
             typed += 1;
@@ -590,7 +594,9 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
             );
         } else {
             assert!(
-                verify.starts_with("verify S000"),
+                ["S0002", "S0003", "S0004", "S0005", "S0011"]
+                    .iter()
+                    .any(|code| verify == format!("verify {code}")),
                 "{context}verify gave no code"
             );
         }

@@ -294,6 +294,14 @@ pub const ROWS: &[Row] = &[
 }"#,
     ),
     (
+        "DirRead.read_bytes_at",
+        Run::Main,
+        r#"fn main(io: Stdout, read: FsRead) -> Result<(), IoError> {
+    let bytes = read.restrict_to(".").read_bytes_at(Path.new("main.osk"), 0, 7)?
+    io.println(bytes.to_hex())
+}"#,
+    ),
+    (
         "FileRead.read_bytes",
         Run::Main,
         r#"fn main(io: Stdout, read: FsRead) -> Result<(), IoError> {

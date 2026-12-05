@@ -273,10 +273,16 @@ fn a_snapshot_is_sealed_like_a_record() {
     let snap = host.file("data/snapshot").expect("snapshot").to_string();
     assert!(!snap.contains("k1"), "no key in the clear: {snap}");
     assert!(!snap.contains("qty"), "no value in the clear: {snap}");
-    assert_eq!(snap.lines().count(), 1);
+    // A first line that holds no record, and a line for each of the three.
+    assert_eq!(snap.lines().count(), 4);
+    for line in snap.lines() {
+        let (hash, body) = line.split_once(' ').expect("hash and body");
+        assert_eq!(hash, sha256_hex(body));
+    }
     let line = snap.lines().next().expect("line");
-    let (hash, body) = line.split_once(' ').expect("hash and body");
-    assert_eq!(hash, sha256_hex(body));
+    let (_, body) = line.split_once(' ').expect("hash and body");
+    assert!(body.contains("\"format\":3"), "{body}");
+    assert!(body.contains("\"lines\":4"), "{body}");
     // The header names the record it ends at and links to it.
     let log = log(&host);
     let (h3, _) = log[0].split_once(' ').expect("record 3");
@@ -346,23 +352,34 @@ fn a_snapshot_keeps_each_records_label() {
 
 // ---- tamper ----------------------------------------------------------------------------
 
-fn snapshot_line(host: &FakeHost) -> String {
-    lines_of(host, "data/snapshot").remove(0)
+/// The snapshot's text, many lines since format 3.
+fn snapshot_text(host: &FakeHost) -> String {
+    host.file("data/snapshot").expect("snapshot").to_string()
 }
 
-fn with_snapshot(host: &FakeHost, line: &str) -> FakeHost {
-    copy(host).with_file("data/snapshot", &format!("{line}\n"))
+fn with_snapshot(host: &FakeHost, text: &str) -> FakeHost {
+    copy(host).with_file("data/snapshot", text)
+}
+
+/// The snapshot with its line `n` (from 0) changed by `f`.
+fn edited(text: &str, n: usize, f: impl Fn(&str) -> String) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| if i == n { f(l) } else { l.to_string() })
+        .collect();
+    format!("{}\n", lines.join("\n"))
 }
 
 #[test]
 fn a_damaged_snapshot_falls_back_to_a_complete_log_and_says_so() {
     let host = untrimmed();
-    let line = snapshot_line(&host);
-    // A changed byte, hash left alone.
-    let mut bad = with_snapshot(&host, &flip(&line));
+    let snap = snapshot_text(&host);
+    // A changed byte in a record's line, hash left alone: the line is named.
+    let mut bad = with_snapshot(&host, &edited(&snap, 1, flip));
     let out = stdout(&mut bad, SHOW_ALL);
     assert!(
-        out.starts_with("opened: log (the snapshot is damaged:"),
+        out.starts_with("opened: log (the snapshot is damaged: line 2:"),
         "{out}"
     );
     assert!(out.contains("the hash does not match"), "{out}");
@@ -371,13 +388,14 @@ fn a_damaged_snapshot_falls_back_to_a_complete_log_and_says_so() {
         "{out}"
     );
     // Changed and re-hashed: the seal no longer opens.
-    let forged = rehash(&flip(body_of(&line)));
+    let forged = edited(&snap, 2, |l| rehash(&flip(body_of(l))));
     let mut bad = with_snapshot(&host, &forged);
     let out = stdout(&mut bad, SHOW_ALL);
     assert!(
         out.starts_with("opened: log (the snapshot is damaged:"),
         "{out}"
     );
+    assert!(out.contains("line 3:"), "{out}");
     assert!(out.contains("does not open"), "{out}");
     assert!(out.ends_with("k4=4 untrusted\n"), "{out}");
     // Not JSON at all, and empty.
@@ -390,7 +408,7 @@ fn a_damaged_snapshot_falls_back_to_a_complete_log_and_says_so() {
         );
     }
     // A writer that falls back writes a new, good snapshot on request.
-    let mut bad = with_snapshot(&host, &flip(&line));
+    let mut bad = with_snapshot(&host, &edited(&snap, 1, flip));
     assert_eq!(stdout(&mut bad, &writing(SNAPSHOT)), "done\n");
     assert_eq!(stdout(&mut bad, SHOW_ALL), ALL_FOUR);
 }
@@ -398,12 +416,15 @@ fn a_damaged_snapshot_falls_back_to_a_complete_log_and_says_so() {
 #[test]
 fn a_damaged_snapshot_with_a_trimmed_log_is_an_error_with_no_data() {
     let host = snapshotted();
-    let line = snapshot_line(&host);
-    for bad_line in [flip(&line), rehash(&flip(body_of(&line)))] {
-        let mut bad = with_snapshot(&host, &bad_line);
+    let snap = snapshot_text(&host);
+    for bad_text in [
+        edited(&snap, 1, flip),
+        edited(&snap, 1, |l| rehash(&flip(body_of(l)))),
+    ] {
+        let mut bad = with_snapshot(&host, &bad_text);
         let out = stdout(&mut bad, SHOW_ALL);
-        assert!(out.starts_with("store: corrupt log: line 1:"), "{out}");
-        assert!(out.contains("snapshot"), "{out}");
+        // The error is S0011, and it names the snapshot's line.
+        assert!(out.starts_with("store: corrupt snapshot: line 2:"), "{out}");
         assert!(!out.contains("k1="), "no partial data: {out}");
         // A writer refuses it too, and leaves the files alone.
         let before = (
@@ -411,7 +432,7 @@ fn a_damaged_snapshot_with_a_trimmed_log_is_an_error_with_no_data() {
             bad.file("data/snapshot").map(str::to_string),
         );
         let out = stdout(&mut bad, &writing(&put("k5", 5)));
-        assert!(out.starts_with("store: corrupt log:"), "{out}");
+        assert!(out.starts_with("store: corrupt snapshot:"), "{out}");
         assert_eq!(
             before,
             (
@@ -468,7 +489,7 @@ fn an_older_snapshot_put_back_is_an_error_when_the_log_no_longer_has_its_end() {
     // Snapshot at 3, trim, put k4, snapshot at 4, trim: the log starts at
     // 4. The first snapshot, put back, ends before the log's start.
     let mut host = snapshotted();
-    let old = snapshot_line(&host);
+    let old = snapshot_text(&host);
     assert_eq!(stdout(&mut host, &writing(SNAPSHOT)), "done\n");
     assert_eq!(log(&host).len(), 1);
     let mut replaced = with_snapshot(&host, &old);
@@ -485,7 +506,7 @@ fn the_wrong_key_shows_nothing_through_a_snapshot() {
         "store.read(read, Secret.new(\"nope\".to_bytes()), codec)",
     );
     let out = stdout(&mut host, &wrong);
-    assert!(out.starts_with("store: corrupt log:"), "{out}");
+    assert!(out.starts_with("store: corrupt snapshot: line 1:"), "{out}");
     assert!(!out.contains("k1="), "{out}");
 }
 
@@ -495,7 +516,7 @@ fn a_records_seal_cannot_stand_in_for_the_snapshot() {
     // open as a snapshot: the snapshot has its own keys.
     let host = snapshotted();
     let record = log(&host)[0].clone();
-    let mut bad = with_snapshot(&host, &record);
+    let mut bad = with_snapshot(&host, &format!("{record}\n"));
     let out = stdout(&mut bad, SHOW_ALL);
     assert!(out.starts_with("store: corrupt log:"), "{out}");
 }

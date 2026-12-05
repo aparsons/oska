@@ -1,0 +1,11 @@
+== qty ascending, limit 4
+page 4: g a f b
+page 2: e c
+== name descending, limit 4
+page 4: f a c b
+page 2: g e
+== no order, limit 4
+page 4: a b c e
+page 2: f g
+== over budget
+store: scan over budget: 6 live records, budget 3
