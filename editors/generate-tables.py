@@ -11,6 +11,8 @@ embed. Both outputs are committed.
     editors/generate-tables.py            write the two files
     editors/generate-tables.py --check    change nothing; exit 1 if either file
                                           differs from a fresh run
+    editors/generate-tables.py --from F   read the lexer's tables from the file
+                                          F instead of running `oskac` (tests)
 
 `--oskac PATH` names the `oskac` to run (default: `oskac` on PATH, else
 `target/debug/oskac` in the repository). The script reads no other file than
@@ -89,13 +91,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--oskac")
+    parser.add_argument("--from", dest="source")
     args = parser.parse_args()
 
     oskac = args.oskac
-    if oskac is None:
+    if args.source is not None:
+        with open(args.source, encoding="utf-8") as handle:
+            text = handle.read()
+    elif oskac is None:
         local = os.path.join(HERE, "..", "target", "debug", "oskac")
         oskac = "oskac" if not os.path.exists(local) else os.path.abspath(local)
-    text = run_oskac(oskac)
+        text = run_oskac(oskac)
+    else:
+        text = run_oskac(oskac)
     tables = json.loads(text)
     validate(tables)
     # The lexer's own text is kept as it prints it, so the diff of the

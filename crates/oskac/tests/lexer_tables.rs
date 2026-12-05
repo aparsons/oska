@@ -39,6 +39,17 @@ fn freshness(oskac_path: &Path) -> Output {
         .expect("python3 should run")
 }
 
+/// The generator in `--check` mode, reading the lexer's tables from `file`.
+fn freshness_of(file: &Path) -> Output {
+    Command::new("python3")
+        .arg(repo_root().join("editors/generate-tables.py"))
+        .arg("--check")
+        .arg("--from")
+        .arg(file)
+        .output()
+        .expect("python3 should run")
+}
+
 fn strings(json: &Json) -> Vec<String> {
     let Json::Arr(items) = json else {
         panic!("expected an array, got {json:?}");
@@ -125,8 +136,9 @@ fn the_committed_tables_are_fresh() {
 
 #[test]
 fn a_keyword_added_to_the_lexer_makes_the_freshness_check_fail() {
-    // A stand-in `oskac` prints the real tables plus one new keyword, as the
-    // lexer would after a keyword is added.
+    // The tables as the lexer would print them after a keyword is added: the
+    // real ones plus one new keyword. A file stands in for the `oskac` run, so
+    // the test needs no executable script (Windows has none).
     let real = oskac(&["lex", "--tables"]);
     let printed = String::from_utf8(real.stdout).expect("UTF-8").replacen(
         "\"keywords\": [",
@@ -135,16 +147,9 @@ fn a_keyword_added_to_the_lexer_makes_the_freshness_check_fail() {
     );
     let dir = std::env::temp_dir().join(format!("oska-fake-lexer-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    std::fs::write(dir.join("tables.json"), printed).expect("write tables");
-    let fake = dir.join("fake-oskac");
-    std::fs::write(&fake, "#!/bin/sh\ncat \"$(dirname \"$0\")/tables.json\"\n")
-        .expect("write fake");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
-    let out = freshness(&fake);
+    let tables = dir.join("tables.json");
+    std::fs::write(&tables, printed).expect("write tables");
+    let out = freshness_of(&tables);
     std::fs::remove_dir_all(&dir).expect("cleanup");
     assert!(!out.status.success(), "a stale table passed the check");
     let message = String::from_utf8_lossy(&out.stderr);

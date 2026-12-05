@@ -39,6 +39,10 @@ pub const INTRINSICS: Table = &[
     ),
     ("HostConnect.name", Plain(host_name)),
     ("HostConnect.port", Plain(host_port)),
+    (
+        "HostConnect.restrict_classification",
+        Plain(host_restrict_classification),
+    ),
     ("LoopbackListen.accept", Plain(loopback_accept)),
     ("LoopbackListen.port", Plain(loopback_port)),
     ("Net.connect_only", Plain(connect_only)),
@@ -203,6 +207,17 @@ fn system_name_servers(host: &mut dyn Host, _: &mut Args, span: Span) -> Result<
 /// `HostConnect.name(self)`.
 fn host_name(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
     memory::text(&host_cap(&args[0]).host, span)
+}
+
+/// `HostConnect.restrict_classification(self, level)`: the capability
+/// itself. A ceiling is a flag the checker tracks and erases (ADR 0029),
+/// so there is nothing to change at run time.
+fn host_restrict_classification(
+    _: &mut dyn Host,
+    args: &mut Args,
+    _: Span,
+) -> Result<Value, Panic> {
+    Ok(args.swap_remove(0))
 }
 
 /// `HostConnect.port(self)`.

@@ -33,6 +33,8 @@ pub use target::{Asset, KeySource, Target};
 pub use wasm_program::Wasm32;
 
 mod aarch64;
+#[cfg(test)]
+mod atomic_tests;
 mod constant_time;
 #[doc(hidden)]
 pub mod elf;

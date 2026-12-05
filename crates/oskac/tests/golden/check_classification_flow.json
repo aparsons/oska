@@ -1,0 +1,14 @@
+{
+  "diagnostics": [
+    {"code":"E0321","message":"expected `String`, found `Classified<String, Confidential>`: `email.slice(0, 3)` is `Confidential` and cannot be used where `Public` is required; classification flows up, never down, so use it in a slot that is `Confidential` or higher","path":"crates/oskac/tests/fixtures/classification_flow.osk","span":{"start":381,"end":398},"line":11,"column":22,"end_line":11,"end_column":39,"severity":"error","url":"https://oskalang.dev/codes/E0321","related":[],"suggestions":[]}
+  ],
+  "functions": [
+    {"name":"log_line","authority":[],"via":[],"pure":true},
+    {"name":"main","authority":["Stdout"],"via":[{"param":"io","capabilities":["Stdout"]}],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": [],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
+  "verdict": "diagnostics"
+}

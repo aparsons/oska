@@ -64,6 +64,7 @@ const CAPABILITIES: &[&str] = &[
     "Env",
     "Clock",
     "Random",
+    "Declassify",
     "Budget",
     "Net",
     "NetConnect",

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// A `std.llm` `Model` has the ceiling `Public`. A prompt that holds
+// `Confidential` text is `E0323`.
+
+use std.llm
+
+fn ask(model: llm.Model, budget: Budget, note: Classified<String, Confidential>) -> Result<Untrusted<String>, llm.LlmError> {
+    model.ask(budget, "Summarize", note)
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("done")
+}
