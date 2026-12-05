@@ -93,7 +93,6 @@ use std.hkdf
 use std.json
 use std.sha2
 
-// The hash that the first record links to: 64 zeros.
 // The snapshot policy (spec #1045, ticket #1087): a commit takes a snapshot
 // by itself once this many records, or this many bytes of log lines, were
 // written since the last one. An open costs about a quarter of a
@@ -102,6 +101,7 @@ use std.sha2
 // same for records that are larger than the usual few hundred bytes.
 const SNAPSHOT_AFTER_RECORDS: Int = 1000
 const SNAPSHOT_AFTER_BYTES: Int = 1048576
+// The hash that the first record links to: 64 zeros.
 const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
 
 // Why a store call failed. Each variant has a stable code (`code`), like the
