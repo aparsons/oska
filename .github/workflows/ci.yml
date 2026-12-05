@@ -408,3 +408,22 @@ jobs:
       - run: diff manifest-ubuntu-latest.txt manifest-macos-latest.txt
       - run: diff manifest-ubuntu-latest.txt manifest-macos-15-intel.txt
       - run: diff manifest-ubuntu-latest.txt manifest-windows-latest.txt
+
+  # The one check a ruleset on main requires (spec #1211, ticket #1213): it
+  # passes only when `changes`, `test`, `musl` and `wasm` each passed or were
+  # skipped by their own `if:` (a docs-only change, or a pull request whose
+  # push run is its check). The macOS and cross-build jobs are left out: they
+  # queue for hours, and the merge policy checks them by hand when it matters.
+  # `if: always()` so a failed or cancelled need fails this job, not skips it
+  # (a skipped required check would count as passed).
+  gate:
+    needs: [changes, test, musl, wasm]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          echo "$RESULTS" | jq -e 'all(. == "success" or . == "skipped")'
