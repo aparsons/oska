@@ -243,8 +243,10 @@ impl StoreError {
 
     // The error as a problem document (RFC 9457): `type` (`urn:oska:store:`
     // and the code), `title`, `detail` (the message), `code`, and `line`
-    // (when the error is about a line), `live` and `budget` (for `Budget`), `size` and `limit` (for `Limit`), `expected` and `actual` (for `Conflict`), `requested` and `retained` (for `TooOld`). The detail of an `Io`
-    // error holds the operating system's text, so it is untrusted.
+    // (when the error is about a line), `live` and `budget` (for `Budget`),
+    // `size` and `limit` (for `Limit`), `expected` and `actual` (for
+    // `Conflict`), `requested` and `retained` (for `TooOld`). The detail of
+    // an `Io` error holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
         var members = [
@@ -610,13 +612,53 @@ fn keep_oldest(found: List<Change>, change: Change, room: Int) -> List<Change> {
     out
 }
 
+// The most changes one page holds, whatever limit is asked for. A page may
+// be smaller than the limit; `more` says there are further changes.
+const MAX_CHANGES: Int = 1000
+
+// The label of a delete of `key`: the join of the delete record's own label
+// (already joined with the capability's) with the label of the version it
+// removes and of the delete before it, so a delete written at a lower label
+// never shows lower than the data it removed (ADR 0056).
+fn tomb_label<T>(state: State<T>, key: Untrusted<String>, own: Label) -> Label {
+    var label = own
+    match state.labels.get(key) {
+        Some(l) => {
+            label = higher(label, l)
+        }
+        None => {}
+    }
+    match state.gone.get(key) {
+        Some(t) => {
+            label = higher(label, t.label)
+        }
+        None => {}
+    }
+    label
+}
+
 fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, StoreError> {
     if seq < state.retained {
         return Err(StoreError.TooOld(seq, state.retained))
     }
+    if limit < 1 {
+        // An empty page, never more than was asked for. `more` says whether there is anything to ask for.
+        var any = false
+        for entry in state.revs.entries() {
+            if entry.value > seq {
+                any = true
+            }
+        }
+        for entry in state.gone.entries() {
+            if entry.value.seq > seq {
+                any = true
+            }
+        }
+        return Ok(Changes(items: [], next: seq, more: any))
+    }
     var size = limit
-    if size < 1 {
-        size = 1
+    if size > MAX_CHANGES {
+        size = MAX_CHANGES
     }
     var found = []
     var total = 0
@@ -1005,9 +1047,10 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             }
         } else {
             let _ = state.index.remove(c.name)
+            let label = tomb_label(state, c.name, higher(c.written, floor))
             let _ = state.labels.remove(c.name)
             let _ = state.revs.remove(c.name)
-            state.gone.put(c.name, Tomb(seq: state.seq + 1, label: higher(c.written, floor)))
+            state.gone.put(c.name, Tomb(seq: state.seq + 1, label: label))
         }
         state.seq = state.seq + 1
         state.head = c.id
@@ -1529,16 +1572,19 @@ impl<T> Store<T> {
     }
 
     // The keys that changed after sequence number `seq`, at most `limit` of
-    // them (a `limit` below 1 is read as 1), oldest change first. A key is
-    // listed once, at the revision of its last change, whether that change
-    // was a write or a delete (`deleted`), and each item carries its label
-    // as a read gives it (a delete has the label of its record). `more` says
-    // that there are further changes, and `next` is the sequence number to
-    // ask after for the next page: the revision of the page's last item
-    // while `more`, else the store's last sequence number. A `seq` after the
-    // last one gives an empty page. A `seq` below the sequence number the
-    // snapshot ends at is `TooOld` (`S0010`), because the deletes before the
-    // snapshot are not kept, so the answer would miss them.
+    // them and never more than 1000, oldest change first (a page may be
+    // smaller than `limit`: `more` says there are further changes). A
+    // `limit` below 1 gives an empty page. A key is listed once, at the
+    // revision of its last change, whether that change was a write or a
+    // delete (`deleted`), and each item carries its label as a read gives it
+    // (a delete has the join of its own label and the label of what it
+    // removed). `more` says that there are further changes, and `next` is the
+    // sequence number to ask after for the next page: the revision of the
+    // page's last item while `more` (`seq` for an empty page), else the
+    // store's last sequence number. A `seq` after the last one gives an empty
+    // page. A `seq` below the sequence number the snapshot ends at is
+    // `TooOld` (`S0010`), because the deletes before the snapshot are not
+    // kept, so the answer would miss them.
     pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
         changes_state(self.state, seq, limit)
     }
@@ -1583,9 +1629,10 @@ impl<T> Store<T> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None)?
         self.commit(body)?
         let _ = self.state.index.remove(key)
+        let tomb = tomb_label(self.state, key, label)
         let _ = self.state.labels.remove(key)
         let _ = self.state.revs.remove(key)
-        self.state.gone.put(key, Tomb(seq: self.state.seq, label: label))
+        self.state.gone.put(key, Tomb(seq: self.state.seq, label: tomb))
         Ok(())
     }
 

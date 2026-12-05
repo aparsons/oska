@@ -230,16 +230,82 @@ fn a_key_is_listed_once_at_its_last_change_and_a_delete_is_a_change() {
 }
 
 #[test]
-fn a_limit_below_one_is_read_as_one() {
+fn a_limit_of_zero_or_less_is_an_empty_page_never_more_than_was_asked_for() {
     let mut host = world();
     let steps = format!(
         "{FIVE}\n{}",
         r#"        lines.push(page(st.changes_since(0, 0)))
-        lines.push(page(st.changes_since(0, -3)))"#
+        lines.push(page(st.changes_since(3, -3)))
+        lines.push(page(st.changes_since(5, 0)))
+        lines.push(page(st.changes_since(0, -9223372036854775807)))"#
     );
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
-        "[a@1 public untrusted] more=true next=1\n[a@1 public untrusted] more=true next=1\n"
+        "[] more=true next=0\n[] more=true next=3\n[] more=false next=5\n[] more=true next=0\n"
+    );
+}
+
+#[test]
+fn a_huge_limit_is_capped_and_a_page_holds_at_most_a_thousand() {
+    let mut host = world();
+    let steps = r#"        var n = 0
+        while n < 1005 {
+            let _ = st.put("k{n}", item(n))
+            n = n + 1
+        }
+        match st.changes_since(0, 9223372036854775807) {
+            Ok(c) => {
+                lines.push(show("items", c.items.len()))
+                lines.push(show("next", c.next))
+                lines.push(page_more(c.more))
+                match st.changes_since(c.next, 9223372036854775807) {
+                    Ok(d) => {
+                        lines.push(show("items", d.items.len()))
+                        lines.push(show("next", d.next))
+                        lines.push(page_more(d.more))
+                    }
+                    Err(e) => lines.push(e.message())
+                }
+            }
+            Err(e) => lines.push(e.message())
+        }
+        match st.changes_since(0, 1000) {
+            Ok(c) => lines.push(show("exact", c.items.len()))
+            Err(e) => lines.push(e.message())
+        }"#;
+    let body = writer(steps);
+    let source = program(&body).replace(
+        "fn show(",
+        "fn page_more(more: Bool) -> Untrusted<String> {\n    if more { \"more\" } else { \"done\" }\n}\n\nfn show(",
+    );
+    let out = run_differential(&mut host, &source, &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{out:#?}"
+    );
+    assert_eq!(
+        out.stdout,
+        "items 1000\nnext 1000\nmore\nitems 5\nnext 1005\ndone\nexact 1000\n"
+    );
+}
+
+#[test]
+fn a_negative_sequence_is_older_than_any_history_and_a_typed_error() {
+    let mut host = world();
+    let steps = format!(
+        "{FIVE}\n{}",
+        r#"        lines.push(page(st.changes_since(-1, 2)))
+        lines.push(page(st.changes_since(-9223372036854775807, 100)))
+        let _ = st.snapshot()
+        lines.push(page(st.changes_since(-1, 100)))"#
+    );
+    assert_eq!(
+        run_on(&mut host, &writer(&steps)),
+        "\
+S0010 store: history too old: asked after -1, the store keeps changes after 0
+S0010 store: history too old: asked after -9223372036854775807, the store keeps changes after 0
+S0010 store: history too old: asked after -1, the store keeps changes after 5
+"
     );
 }
 
@@ -346,10 +412,8 @@ log
 }
 
 #[test]
-fn every_result_carries_its_label_including_a_delete_and_after_a_reopen() {
+fn every_result_carries_its_label_and_a_delete_never_shows_lower_than_what_it_removed() {
     let mut host = world();
-    // `a` is written untrusted. A second program opens the store with the
-    // validating codec: `b` is written trusted, and `a` is deleted trusted.
     run_on(
         &mut host,
         &writer(
@@ -357,11 +421,19 @@ fn every_result_carries_its_label_including_a_delete_and_after_a_reopen() {
         let _ = st.put("keep", item(2))"#,
         ),
     );
+    // Opened with the validating codec (trusted writes): `b` is written
+    // trusted. `a` is deleted by a trusted write, but the record it removed
+    // was untrusted, so the delete shows untrusted. `t` is written trusted
+    // and deleted by a trusted write: trusted. `ghost` has no record: its
+    // delete is trusted. The same read through a reader agrees.
     let validated = r#"    let vcodec = store.Codec.validated(to_value, from_value)
     let r = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("b", item(3))
+        let _ = st.put("t", item(4))
         let _ = st.delete("a")
+        let _ = st.delete("t")
+        let _ = st.delete("ghost")
         page(st.changes_since(0, 10))
     })
     match r {
@@ -372,13 +444,58 @@ fn every_result_carries_its_label_including_a_delete_and_after_a_reopen() {
         Ok(st) => io.println(page(st.changes_since(0, 10)))?
         Err(e) => io.println(e.message())?
     }"#;
+    let both = "[keep@2 public untrusted, b@3 public trusted, a@5 deleted public untrusted, t@6 deleted public trusted, ghost@7 deleted public trusted] more=false next=7";
+    assert_eq!(run_on(&mut host, validated), format!("{both}\n{both}\n"));
+    // A trusted record deleted by an untrusted write shows untrusted (the
+    // delete's own label), and a second delete of the key that is already
+    // gone keeps the highest label seen.
+    let put_trusted = r#"    let vcodec = store.Codec.validated(to_value, from_value)
+    let r = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+        var st = s
+        let _ = st.put("x", item(1))
+        "put"
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }"#;
+    run_on(&mut host, put_trusted);
+    let steps = r#"        let _ = st.delete("x")
+        lines.push(page(st.changes_since(6, 10)))
+        let _ = st.delete("x")
+        lines.push(page(st.changes_since(6, 10)))"#;
     assert_eq!(
-        run_on(&mut host, validated),
-        "\
-[keep@2 public untrusted, b@3 public trusted, a@4 deleted public trusted] more=false next=4
-[keep@2 public untrusted, b@3 public trusted, a@4 deleted public trusted] more=false next=4
-"
+        run_on(&mut host, &writer(steps)),
+        "[ghost@7 deleted public trusted, x@9 deleted public untrusted] more=false next=9\n[ghost@7 deleted public trusted, x@10 deleted public untrusted] more=false next=10\n"
     );
+}
+
+#[test]
+fn a_delete_of_an_untrusted_record_stays_untrusted_through_a_snapshot_and_a_reopen() {
+    let mut host = world();
+    run_on(
+        &mut host,
+        &writer(
+            r#"        let _ = st.put("a", item(1))
+        let _ = st.put("b", item(1))"#,
+        ),
+    );
+    let validated = r#"    let vcodec = store.Codec.validated(to_value, from_value)
+    let r = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+        var st = s
+        let _ = st.delete("a")
+        page(st.changes_since(2, 10))
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }
+    match store.read(read, key, vcodec) {
+        Ok(st) => io.println(page(st.changes_since(2, 10)))?
+        Err(e) => io.println(e.message())?
+    }"#;
+    let line = "[a@3 deleted public untrusted] more=false next=3";
+    assert_eq!(run_on(&mut host, validated), format!("{line}\n{line}\n"));
 }
 
 #[test]

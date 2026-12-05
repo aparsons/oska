@@ -171,9 +171,9 @@ Every key has a **revision**: the sequence number of the write that last changed
 
 `changes_since(seq, limit)` lists the keys that changed after sequence number `seq`, so a program that last looked at sequence `seq` can find what to read again. It is on a `Store` and on a `Reader`, and needs no capability beyond the one that reads the store. It gives a `store.Changes`:
 
-- `items` is a list of `store.Change`, oldest change first, never more than `limit` of them (a `limit` below 1 is read as 1). Each has `key`, `rev` (the revision of the key's last change), `deleted` (true when that last change was a delete) and `label`. A key is listed once, at its last change: a key written three times since `seq` is one item.
+- `items` is a list of `store.Change`, oldest change first, never more than `limit` of them and never more than 1000, so a page can be smaller than the `limit` asked for (`more` says there is another). A `limit` of 0 or below gives an empty page, with `more` true when there is anything after `seq`. Each has `key`, `rev` (the revision of the key's last change), `deleted` (true when that last change was a delete) and `label`. A key is listed once, at its last change: a key written three times since `seq` is one item.
 - `more` is true when there are further changes after this page.
-- `next` is the cursor: the sequence number to pass as `seq` for the next page. While `more`, it is the revision of the page's last item. On the last page it is the store's last sequence number, so a poll that keeps `next` sees only what changed after it. A `seq` past the last sequence number gives an empty page.
+- `next` is the cursor: the sequence number to pass as `seq` for the next page. While `more`, it is the revision of the page's last item (`seq` itself for an empty page). On the last page it is the store's last sequence number, so a poll that keeps `next` sees only what changed after it. A `seq` past the last sequence number gives an empty page.
 
 ```oska fragment
 fn changed_keys(notes: store.Store<Note>, after: Int) -> List<Untrusted<String>> {
@@ -190,6 +190,16 @@ fn changed_keys(notes: store.Store<Note>, after: Int) -> List<Untrusted<String>>
                 more = page.more
             }
             Err(_) => {
+                // `TooOld`: the deletes since `since` are gone. Start again from what is there.
+                keys = []
+                match notes.scan(store.Query.all(), 100000) {
+                    Ok(rows) => {
+                        for row in rows {
+                            keys.push(row.key)
+                        }
+                    }
+                    Err(_) => {}
+                }
                 more = false
             }
         }
@@ -198,9 +208,9 @@ fn changed_keys(notes: store.Store<Note>, after: Int) -> List<Untrusted<String>>
 }
 ```
 
-**What older than the retained history means.** The store keeps revisions in memory, and only for live keys. It keeps a delete (a tombstone) only until the next snapshot, and a snapshot keeps no deletes. So the store can answer for every change after the sequence number its snapshot ends at (`describe().snapshot` after an open, `0` when it opened with no snapshot, and then every change since the log began is known). A `seq` below that number is `StoreError.TooOld(requested, retained)`, code `S0010`, and nothing is read: the answer would miss the keys deleted before the snapshot. `retained` is the number to ask after instead. A `seq` equal to it is answered. Taking a snapshot raises it to the store's last sequence number, in the same session and after a reopen, so call `changes_since` before a snapshot or keep `next`. On `TooOld`, read the current state with `scan` and follow changes from `describe().sequence`. With the default retention (only current versions) this is the whole rule; a longer retention (spec #1073) is a later ticket and moves `retained` back.
+**What older than the retained history means.** The store keeps revisions in memory, and only for live keys. It keeps a delete (a tombstone) only until the next snapshot, and a snapshot keeps no deletes. So the store can answer for every change after the sequence number its snapshot ends at (`describe().snapshot` after an open, `0` when it opened with no snapshot, and then every change since the log began is known). A `seq` below that number is `StoreError.TooOld(requested, retained)`, code `S0010`, and nothing is read: the answer would miss the keys deleted before the snapshot. `retained` is the number to ask after instead. A negative `seq` is below it too. A `seq` equal to it is answered. Taking a snapshot raises it to the store's last sequence number, in the same session and after a reopen, so call `changes_since` before a snapshot or keep `next`. On `TooOld`, read the current state with `scan` and follow changes from `describe().sequence`. With the default retention (only current versions) this is the whole rule; a longer retention (spec #1073) is a later ticket and moves `retained` back.
 
-**Labels.** Every item carries the label a read gives: the higher of the label of the record and the capability's. A deleted key carries the label of its delete record. The result is a list of keys and labels, with no record's content.
+**Labels.** Every item carries the label a read gives: the higher of the label of the record and the capability's. A deleted key carries the join of the label of its delete record and the label of the version it removed (and of an earlier delete of the same key), as the history rule of ADR 0056 says: a delete written at a lower label never shows lower than the data it removed. Only the trust flag can differ today, because every record is `public`: a trusted write that deletes an untrusted record shows `untrusted`. The result is a list of keys and labels, with no record's content.
 
 ## Labels and trust
 
