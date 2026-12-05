@@ -462,7 +462,7 @@ impl Shape for Square {
 
 ## Concurrency
 
-Tasks run inside a `scope |s| { ... }` block. `s.spawn(|| work())` starts a task and returns a handle, and `join()` returns its result. A scope does not end until all its tasks have finished, and the scope handle cannot escape the block. There is no `async` or `await`.
+Tasks run inside a `scope |s| { ... }` block. `s.spawn(|| work())` starts a task and returns a handle, and `join()` returns its result. A scope does not end until all its tasks have finished, and the scope handle cannot escape the block. A task that captures no capability may run on another core, so `xs.par_map(|x| work(x))` gives the list `xs.map(|x| work(x))` gives, in the same order, faster. `OSKA_WORKERS=1` runs everything in order. A scope that holds a `Sched`, `scope(sched) |s| { ... }`, is where tasks that use capabilities may one day run in parallel; today it checks and runs its tasks in order. There is no `async` or `await`.
 
 ```oska
 fn main(io: Stdout) -> Result<(), IoError> {
@@ -496,4 +496,4 @@ These are gaps in this release, so do not write programs that depend on them:
 
 - `std.sql` and `std.proc` check but do not run (`E0371`). `Net` runs on both backends; a host is an IP address or a DNS name, which both backends resolve with `std.dns`.
 - Packages have no dependencies yet, no re-exports and no renaming of imports. See [packages and modules](packages.md).
-- No formatter or package manager.
+- No package manager. `oskac fmt` is the formatter: see the [style guide](style.md).

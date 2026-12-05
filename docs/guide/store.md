@@ -14,7 +14,7 @@ A store is one directory. It holds these files:
 | `snapshot` | The live records at one point, if the program took a snapshot. |
 | `.oska-lock` | The lock of the one writer. It stays in the directory, so skip it when you list a store. |
 
-Each record is sealed on its own with ChaCha20-Poly1305. The key for each record comes from the store key and the record's sequence number (HKDF-SHA-256). The key and the value of a record are inside the seal. The header of a record is not. It shows the sequence number, the hash of the previous line, and the record's label.
+Each record is sealed on its own with ChaCha20-Poly1305. The key for each record comes from the store key and the record's sequence number (HKDF-SHA-256). HKDF's extract step depends only on the store key, so an open does it once and a write or a replayed record only does the expand step. The result lives as long as the open store and no longer. The key and the value of a record are inside the seal. The header of a record is not. It shows the sequence number, the hash of the previous line, and the record's label.
 
 The log is a hash chain. Each line holds the hash of the line before it. A changed, removed or reordered record breaks the chain. You can check the chain without the store key.
 
@@ -32,13 +32,13 @@ fn open_key(env: Env) -> Secret<Bytes> {
 }
 ```
 
-A wrong key is an error when the store opens (`StoreError.Corrupt`). The store shows no partial data. A store has no key rotation and no key made from a password.
+A wrong key is an error when the store opens (`StoreError.WrongKey`, code `S0003`). The store shows no partial data. A store has no key rotation and no key made from a password.
 
 The module has one audit site. It is the place where a sealed or opened secret becomes the bytes of the file. The key itself goes only to HKDF.
 
 ## Open a store
 
-A record type is a struct. A `Codec` says how a record becomes a `json.Value` and how it comes back. `from_value` gives `None` for JSON that it does not accept. The store then refuses to open (`StoreError.Corrupt`).
+A record type is a struct. A `Codec` says how a record becomes a `json.Value` and how it comes back. `from_value` gives `None` for JSON that it does not accept. The store then refuses to open (`StoreError.Content`, code `S0004`).
 
 `store.open(read, dir, key, codec, body)` takes a read capability and a write capability for the same directory. It takes the lock and calls `body` with a `store.Store<T>`. It gives `Ok` of what `body` returns. It releases the lock when `body` returns. `store.read(read, key, codec)` opens a store for reading only.
 
@@ -91,8 +91,9 @@ Inside `body`, a `Store<T>` has these methods:
 - `label(key)` gives the label of a record. See [labels](#labels-and-trust).
 - `snapshot()` writes a snapshot. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
+- `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
-A `Reader<T>` has `get`, `len`, `label`, `scan` and `opened`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
+A `Reader<T>` has `get`, `len`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
 
 A key is `Untrusted<String>`. A record's text fields are `Untrusted<String>` too.
 
@@ -105,14 +106,14 @@ Take these points with the promise:
 - After an `Err` from `put` or `delete`, drop the store and open it again. The log may hold the record or may not. Do not go on with the same `Store`.
 - A `delete` of a key that has no record still writes a record. The log grows, and `len()` does not change.
 - A reader sees the records that were in the log when it opened. It does not see later writes. Open the store again to see them.
-- A second writer fails at once: `store.open` gives `StoreError.Io`, and its message names `L0001` and the held lock. The lock is `DirWrite.with_lock`, and the operating system frees it when the program stops.
+- A second writer fails at once: `store.open` gives `StoreError.Io` (`S0001`), and its message names `L0001` and the held lock. The lock is `DirWrite.with_lock`, and the operating system frees it when the program stops.
 - On Windows, no documented call makes a rename durable. The store calls the directory sync, and the guarantee there rests on what NTFS does. See the [runtime notes](../runtime.md).
 
 ## Crashes and damage
 
 A crash can leave the last line of the log cut short. When a writer opens the store, it drops a last line that has no line break at its end, and it does this through a temporary file and a `rename`. A reader ignores such a line and does not change the file. Both keep every record that was acknowledged.
 
-Any other record that does not check is an error: its hash, its sequence number, its link to the line before, its seal or its label. The open fails with `StoreError.Corrupt`, and the message names the line. The store does not skip a bad record. `crates/oska-run/tests/store_attacks.rs` edits the files without the key (a flipped byte, a dropped or swapped record, a record from another history, a lowered label, a wrong key, a damaged, foreign or stale snapshot), and each is refused with its own message. It also crashes a run of `put`, `delete` and `snapshot` at every boundary and checks that the store opens to a prefix of the acknowledged writes.
+Any other record that does not check is an error: its hash, its sequence number, its link to the line before, its seal or its label. The open fails with `StoreError.Chain` (`S0002`), `WrongKey` (`S0003`) or `Content` (`S0004`), and the message names the line. The store does not skip a bad record. `crates/oska-run/tests/store_attacks.rs` edits the files without the key (a flipped byte, a dropped or swapped record, a record from another history, a lowered label, a wrong key, a damaged, foreign or stale snapshot), and each is refused with its own message. It also crashes a run of `put`, `delete` and `snapshot` at every boundary and checks that the store opens to a prefix of the acknowledged writes.
 
 The hash chain does not show that records were removed from the end of the log. Two cases look the same as a normal log:
 
@@ -121,14 +122,50 @@ The hash chain does not show that records were removed from the end of the log. 
 
 A signed checkpoint would detect this. It is a later spec.
 
+## Describe and verify
+
+`store.describe(read, key, codec)` says what a store is, with the same capability and key as a read, and no more authority. `Reader.describe()` and `Store.describe()` give the same answer for a store that is already open. The answer is a `store.Description`, and `to_json()` gives it as JSON:
+
+```json
+{"format":1,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
+```
+
+`format` is the log's format version. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `false` until a signed checkpoint exists, so a program that must not run on a store that can be cut back can refuse on it.
+
+`store.verify(read, key)` checks every file of the store and writes nothing. It checks each line's hash, its link to the line before, its sequence number and its seal, and the snapshot's hash, seal and link to the log. It needs the store key, because a seal is checked with the key, and it shows no record's content. Run it on a copy of a backup. Damage is not an `Err`: it is the report, a `store.Report`, with `to_json()`:
+
+```json
+{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the hash does not match the record"}
+```
+
+`ok` is `false` when any file does not check. `lines` counts the log lines that checked before the first bad one, and `bad_seq` is the sequence number of that bad record, with its `code` and `why`. `torn` is `true` for a last line that is cut short, which is not damage: opening for writing cuts it off. `snapshot` is `none`, `good`, or `damaged:` and the reason. `verify` repairs nothing and does not look at a value's type, because it takes no codec; `store.read` finds that. A file that cannot be read at all is an `Err` (`S0001`).
+
+## Error codes
+
+Every `StoreError` has a stable code, `StoreError.code()`, so a program can choose what to do without reading text. `title()` is a short title of the kind. `message()` is one line of text, and `to_json()` is a problem document in the shape of RFC 9457: `type` (`urn:oska:store:` and the code), `title`, `detail` (the message), `code`, and `line`, `live` and `budget` where the error has them. No error holds a record's content, a key or a label: only line numbers, counts and fixed reasons. The `detail` of an `S0001` error holds the operating system's text, so treat it as untrusted.
+
+| Code | Variant | Meaning | What to do |
+| --- | --- | --- | --- |
+| `S0001` | `Io` | A file operation failed: a missing directory, a held lock (`L0001`), a failed sync. | Try again, or fix the directory. |
+| `S0002` | `Chain` | The log's chain is broken at a line: a hash that does not match, a missing part, a sequence number that is not the next, or a record that does not follow the one before. | Stop. The file was changed, cut or reordered. |
+| `S0003` | `WrongKey` | The record at a line does not open. The key is wrong, or the seal was changed. The two cannot be told apart. | Check the key. If it is right, stop. |
+| `S0004` | `Content` | A record opened, but its content is not one this version reads: an unknown label, no key, a `put` without a value, an unknown operation, or a value that is not of the store's type. | Check the codec and the version. |
+| `S0005` | `Snapshot` | The log and the snapshot disagree, or one is missing without the other. | Stop. Run `verify` on a copy. |
+| `S0006` | `Budget` | A scan was refused: the store holds more live records than the row budget. | Raise the budget, or narrow the work. |
+| `S0007` | `Seal` | The store could not seal a record. It has not happened with a key that opened a record. | Report it. |
+| `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
+| `S0009` | `NoIndex` | An indexed scan named an index that was not declared in this `open`, or a `Reader` from `store.read`, which has none. | Declare the index with `index_text`, `index_int` or an ordered variant, then scan. |
+
+A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
+
 ## Labels and trust
 
 Each record has a label: a classification and a trust flag. The label is in the header, and the header is authenticated data. A label that someone edits in the file makes the record not open.
 
-- **Classification.** It is `public` for every record today. Data classification (ADR 0029, spec #770) is not built. A later level is a new name in the same field. A store that finds a name it does not know says `Corrupt`.
+- **Classification.** It is `public` for every record today. Data classification (ADR 0029, spec #770) is not built. A later level is a new name in the same field. A store that finds a name it does not know says `Content` (`S0004`).
 - **Trust.** `store.Codec.new` writes `untrusted` records, and their text comes back as untrusted text. Use it for text that came from outside the program. `store.Codec.validated` writes `trusted` records. Use it only when `from_value` checks every text that it returns. The check runs again on every read, so an edited file cannot make a trusted value.
 
-The trust is a property of the codec, not of the store. You can open one directory with different codecs, and each record has the trust of the codec that wrote it. A trusted record that fails `from_value` is `Corrupt`.
+The trust is a property of the codec, not of the store. You can open one directory with different codecs, and each record has the trust of the codec that wrote it. A trusted record that fails `from_value` is `Content` (`S0004`).
 
 `label(key)` gives a record's label. It has `classification_name()` and `is_trusted()`. A read gives the higher of the label of the record and the label of the capability that opened the store, never lower than either. The capability has no classification today, so the record's own label is what you get. Nothing in the store lowers a label.
 
@@ -157,7 +194,7 @@ Order rows with `order_by_int(field, descending)` or `order_by_text(field, desce
 
 `scan(query, budget)` gives `Row` values in the order that their keys were first written. A `put` of a key that has a record keeps its place, and a `delete` followed by a `put` moves the key to the end. A `Row` has `key`, `value` and `label`.
 
-Every scan takes a budget. The budget counts the live records that the scan would examine. It does not count the rows that the scan returns. If the store has more live records than the budget, the scan gives `StoreError.Budget` and reads nothing. This is an error value, so add an arm for it when you match every `StoreError`. A scan that matches no record is not an error.
+Every scan takes a budget. The budget counts the live records that the scan would examine. It does not count the rows that the scan returns. If the store has more live records than the budget, the scan gives `StoreError.Budget` (`S0006`) and reads nothing. This is an error value, so add an arm for it when you match every `StoreError`. A scan that matches no record is not an error.
 
 A scan reads every live record, so scan time grows with the size of the store. For equality, declare a hash index inside `store.open`: `st.index_text("name", |i: Item| i.name)` or `st.index_int("qty", |i: Item| i.qty)`. It is built from the records at that moment and kept up to date by `put` and `delete`. It lives only in memory and is never written, so declare it in every `open` that needs it: a damaged file cannot make an index lie, because the log is checked before the index is built. `st.scan_text("name", value, query, budget)` and `st.scan_int("qty", n, query, budget)` give the rows whose indexed field equals the value and that `query` also matches, with the labels a scan gives. Their order is the order the rows entered the index, not the order of their first write. The budget counts the candidates the index gives. A name that was not declared gives `StoreError.NoIndex`. A `Reader` from `read` has no index; one from `Store.read_only` has the writer's.
 
@@ -169,9 +206,41 @@ A snapshot is explicit. The store never takes one by itself. Call `snapshot()` i
 
 `snapshot()` writes every live record, with its own label, to a sealed file `snapshot`. It writes `snapshot.tmp`, syncs it, renames it, and syncs the directory. Only then does it replace the log with the last record. The next open reads the snapshot and only the records after it. `Reader.opened()` says how a store opened: `snapshot`, `log`, or `log (the snapshot is damaged: ...)`.
 
-A snapshot that does not check falls back to the whole log, if the log still starts at record 1. In that case `opened()` says so. If the front of the log was dropped, or the snapshot and the log do not agree, the open fails with `StoreError.Corrupt` and shows nothing. A store whose log is empty (nothing was ever written) writes no snapshot.
+A snapshot that does not check falls back to the whole log, if the log still starts at record 1. In that case `opened()` says so. If the front of the log was dropped, or the snapshot and the log do not agree, the open fails with `StoreError.Snapshot` (`S0005`) and shows nothing. A store whose log is empty (nothing was ever written) writes no snapshot.
 
 After a snapshot, the log holds only its last record, so the old records are gone from the file. Without a snapshot the log only grows: a `put` or a `delete` adds a line. Time travel is out of scope.
+
+## Limits and when to leave
+
+The store is for small data that one program owns: settings, notes, a work queue, an agent's memory. It reads the whole log when it opens and keeps every live record in memory, so it gets slower and larger in proportion to the number of records. Measure on your own machine with `scripts/bench-native.sh` (`OSKA_BENCH_ONLY=store` runs only the store workloads, and `OSKA_BENCH_STORE_SIZES="1000 10000 100000"` adds the 100,000-record rows, which take about 20 minutes).
+
+These figures are from one x86_64 Linux machine with 4 cores, a native executable, a small record (an integer and one short text), and the best CPU time of 2 runs. They are a guide, not a promise:
+
+| Workload | 1,000 records | 10,000 records | 100,000 records |
+| --- | ---: | ---: | ---: |
+| `put` of N new records, one sync each | 0.48 s | 4.8 s | 48 s (est.) |
+| open a store of N records (`store.read`) | 0.23 s | 2.5 s | 25 s (est.) |
+| `scan` over N live records, with the open | 0.23 s | 2.6 s | 26 s (est.) |
+| one `put` and a `snapshot`, with the open | 0.21 s | 1.8 s | refused (`S0008`) |
+
+Before spec #1043 a `put` cost about 0.65 ms and an open about 0.33 ms a record, on the same machine. Caching HKDF's extract step (one derivation fewer for each write and each replayed record) took about a quarter off both. The cost per record did not grow between 1,000 and 100,000 records, so the figures scale in a straight line. The 100,000 rows marked "est." are the 10,000 figures times 10.
+
+What the figures say:
+
+- **A `put` costs about half a millisecond**, most of it the sync that makes the write durable. A program that writes in bursts gets 2,000 writes a second at most, and cannot batch them yet.
+- **An open costs about a quarter of a millisecond for each record in the log.** A snapshot makes it read only the records after the snapshot, but the snapshot itself is read whole and every live record goes into memory. An open of 100,000 records takes about half a minute. A program that opens often should snapshot, and a store of this size is near the end of what the store is for.
+- **A scan reads every live record**, and there is no index. Its own cost is small next to the open.
+- **Memory** is the live records, as Oska values, plus the log text of the last open. Plan for a few times the size of the data.
+- **8 MiB at most** for one record, and for the snapshot of all live records together (`S0008`). A `put` or `snapshot` over that is refused before anything is written, because the store reads each of them with `json.parse`, which has that limit. A store whose live records are over 8 MiB cannot take a snapshot, so its open reads the whole log. Before this check a larger snapshot was written and then could not be read.
+- **One writer.** A second writer fails with `S0001` and `L0001`. Many readers can read at once. A store is not a queue between programs.
+- **No replication, no transactions across records, no batch.** A crash keeps every acknowledged write, but not a group of writes as one.
+
+Leave the store, and use an external database such as SQLite or a server, when:
+
+- you expect more than about 10,000 live records, or an open that takes more than a second;
+- you need more than one writer, or writers on more than one machine;
+- you need an index, a join, a query that is not a `scan` of the whole store, or a backup while the store is in use;
+- you need more than a few hundred writes a second.
 
 ## What the store does not do
 
@@ -190,7 +259,7 @@ The crash model, `formal/tla/StoreLog.tla`, and its design note, `formal/tla/sto
 
 - The model has one writer and a bounded number of records.
 - It assumes that dropping the front of the log is atomic and durable. The engine meets this with a `rename` and a directory sync. The model does not check it.
-- The attack tests cannot tell whether the directory sync after the snapshot's rename is there. Take it out, and the directory sync of the log trim that follows makes both renames durable, and the test filesystem keeps unsynced name changes in order, so no crash shows the trim without the snapshot. The store keeps the sync because a real filesystem may reorder the two renames. This is the one known gap of the attack tests (`crates/oska-run/tests/store_attacks.rs`).
+- The attack tests cannot tell whether the directory sync after the snapshot's rename is there. Take it out, and the directory sync of the log trim that follows makes both renames durable, and the test filesystem keeps unsynced name changes in order, so no crash shows the trim without the snapshot. The store keeps the sync because a real filesystem may reorder the two renames. This is the one known gap of the attack tests (`crates/oska-run/tests/store_attacks.rs`). Leaving out every directory sync is caught: `store_hardening.rs` runs the crash sweep with all of them removed and requires that some crash then loses an acknowledged write.
 - The test filesystem keeps unsynced writes in program order. A real filesystem may keep a later write and lose an earlier one. The chain check makes that harmless in the model.
 - Bit rot and a file that someone edits on purpose are not in the model.
 - A crash is a point between two steps, never inside one `append`. A torn write is a choice of the test filesystem.

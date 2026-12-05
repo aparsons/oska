@@ -23,10 +23,12 @@ use std.store
 struct Item { name: Untrusted<String>, qty: Int }
 
 fn to_value(item: Item) -> json.Value {
-    json.Value.Object([
-        json.Member(key: "name", value: json.Value.Text(item.name)),
-        json.Member(key: "qty", value: json.Value.Number(json.Number.from_int(item.qty))),
-    ])
+    json.Value.Object(
+        [
+            json.Member(key: "name", value: json.Value.Text(item.name)),
+            json.Member(key: "qty", value: json.Value.Number(json.Number.from_int(item.qty))),
+        ],
+    )
 }
 
 fn from_value(value: json.Value) -> Option<Item> {
@@ -35,7 +37,10 @@ fn from_value(value: json.Value) -> Option<Item> {
     Some(Item(name: name, qty: qty))
 }
 
-fn show(io: Stdout, result: Result<List<store.Row<Item>>, store.StoreError>) -> Result<(), IoError> {
+fn show(
+    io: Stdout,
+    result: Result<List<store.Row<Item>>, store.StoreError>,
+) -> Result<(), IoError> {
     match result {
         Ok(rows) => {
             for row in rows {
@@ -104,12 +109,12 @@ fn to_value: pure
 fn from_value: pure
 fn show: Stdout (io)
 fn main: Stdout (io), Fs (fs)
-  store_inventory.osk:46:16: Fs -> FsWrite: write_only (bytes 1573..1588)
-  store_inventory.osk:46:16: FsWrite -> DirWrite: restrict_to "." (bytes 1573..1605)
-  store_inventory.osk:48:16: Fs -> FsRead: read_only (bytes 1665..1679)
-  store_inventory.osk:48:16: FsRead -> DirRead: restrict_to "inventory" (bytes 1665..1704)
-  store_inventory.osk:49:15: Fs -> FsWrite: write_only (bytes 1719..1734)
-  store_inventory.osk:49:15: FsWrite -> DirWrite: restrict_to "inventory" (bytes 1719..1759)
+  store_inventory.osk:51:16: Fs -> FsWrite: write_only (bytes 1611..1626)
+  store_inventory.osk:51:16: FsWrite -> DirWrite: restrict_to "." (bytes 1611..1643)
+  store_inventory.osk:53:16: Fs -> FsRead: read_only (bytes 1703..1717)
+  store_inventory.osk:53:16: FsRead -> DirRead: restrict_to "inventory" (bytes 1703..1742)
+  store_inventory.osk:54:15: Fs -> FsWrite: write_only (bytes 1757..1772)
+  store_inventory.osk:54:15: FsWrite -> DirWrite: restrict_to "inventory" (bytes 1757..1797)
 ```
 
 The store key is written in the source so that the demo runs anywhere. Do not do that in a real program. See [the store key](../store.md#the-store-key).

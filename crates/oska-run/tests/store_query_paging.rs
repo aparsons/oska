@@ -235,7 +235,7 @@ fn a_query_over_its_budget_is_a_typed_error_with_no_rows() {
         let out = run_with(&mut host, &walked(BY_QTY, budget, limit));
         assert_eq!(
             out,
-            format!("store: scan over budget: limit {limit}, budget {budget}\n")
+            format!("store: scan over budget: {limit} live records, budget {budget}\n")
         );
     }
     // The error is a `StoreError.Budget`, so a program can match on it.
@@ -243,7 +243,7 @@ fn a_query_over_its_budget_is_a_typed_error_with_no_rows() {
         Ok(rd) => {
             match rd.scan_page(store.Query.all(), 1, 1, None) {
                 Ok(page) => io.println("rows")?
-                Err(store.StoreError.Budget(_)) => io.println("budget")?
+                Err(store.StoreError.Budget(_, _)) => io.println("budget")?
                 Err(_) => io.println("other")?
             }
         }

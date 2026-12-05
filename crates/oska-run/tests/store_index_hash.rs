@@ -217,7 +217,7 @@ fn an_indexed_query_applies_the_rest_of_the_query_and_the_budget() {
     assert_eq!(
         out,
         "and:\nnone:\n\
-         budget: store: scan over budget: 2 candidate records, budget 1\n\
+         budget: store: scan over budget: 2 live records, budget 1\n\
          fits: b:u\n\
          missing: store: no index named nope\n"
     );

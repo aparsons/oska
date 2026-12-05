@@ -277,10 +277,10 @@ fn a_page_applies_the_query_and_the_budget() {
         out,
         "pen: a:u e:t\n\
          fits: f:u a:u\n\
-         store: scan over budget: more than 3 candidate records\n\
-         store: scan over budget: limit 0, budget 10\n\
-         store: scan over budget: limit 2, budget 1\n\
-         range: store: scan over budget: 4 candidate records, budget 2\n\
+         store: scan over budget: 3 live records, budget 3\n\
+         store: scan over budget: 0 live records, budget 10\n\
+         store: scan over budget: 2 live records, budget 1\n\
+         range: store: scan over budget: 4 live records, budget 2\n\
          missing: store: no index named nope\n\
          store: no index named nope\n",
         "{out}"

@@ -26,7 +26,10 @@ cap struct Webroot { dir: DirWrite }
 
 impl acme.Responder for Webroot {
     fn present(self, proof: acme.Proof) -> Result<(), String> {
-        match self.dir.write(Path.new("www/.well-known/acme-challenge/{proof.token}"), proof.key_authorization) {
+        match self.dir.write(
+            Path.new("www/.well-known/acme-challenge/{proof.token}"),
+            proof.key_authorization,
+        ) {
             Ok(_) => Ok(())
             Err(_) => Err("cannot write the proof")
         }
@@ -51,7 +54,14 @@ fn why(stage: String, e: acme.AcmeError) -> String {
     "{stage}: {text}"
 }
 
-fn run(io: Stdout, read: DirRead, dir: DirWrite, net: Net, random: Random, clock: Clock) -> Result<(), String> {
+fn run(
+    io: Stdout,
+    read: DirRead,
+    dir: DirWrite,
+    net: Net,
+    random: Random,
+    clock: Clock,
+) -> Result<(), String> {
     let pem = match read.read_to_string(Path.new("root.crt")) {
         Ok(text) => text
         Err(_) => { return Err("cannot read root.crt") }
@@ -63,7 +73,12 @@ fn run(io: Stdout, read: DirRead, dir: DirWrite, net: Net, random: Random, clock
         Err(_) => { return Err("root.crt is not a certificate") }
     }
     let host = net.restrict_to(CA_HOST, CA_PORT)
-    let transport = acme.HttpsTransport.new(host, tls.TlsConfig.default().with_trust(trust), random, clock)
+    let transport = acme.HttpsTransport.new(
+        host,
+        tls.TlsConfig.default().with_trust(trust),
+        random,
+        clock,
+    )
     let directory = match acme.fetch_directory(transport, DIRECTORY, true) {
         Ok(d) => d
         Err(e) => { return Err(why("directory", e)) }
@@ -79,7 +94,15 @@ fn run(io: Stdout, read: DirRead, dir: DirWrite, net: Net, random: Random, clock
     var first = ""
     var round = 1
     while round <= 2 {
-        let issued = match client.issue(transport, Webroot(dir: dir), Spin(clock: clock), random, [NAME], acme.ChallengeKind.Http01, 60) {
+        let issued = match client.issue(
+            transport,
+            Webroot(dir: dir),
+            Spin(clock: clock),
+            random,
+            [NAME],
+            acme.ChallengeKind.Http01,
+            60,
+        ) {
             Ok(i) => i
             Err(e) => { return Err(why("order", e)) }
         }
@@ -92,9 +115,7 @@ fn run(io: Stdout, read: DirRead, dir: DirWrite, net: Net, random: Random, clock
             first = text
             let _ = io.println("issued 1")
         } else {
-            if text == first {
-                return Err("the renewal returned the same certificate")
-            }
+            if text == first { return Err("the renewal returned the same certificate") }
             let _ = io.println("renewed 2")
         }
         round = round + 1

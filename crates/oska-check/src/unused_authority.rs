@@ -370,10 +370,19 @@ impl<'a> Uses<'a> {
                 }
             }
             ExprKind::Block(block) => self.block(block),
-            ExprKind::Scope { handle, body } => self.scoped(|this| {
-                this.bound.push(&handle.name);
-                this.block(body);
-            }),
+            ExprKind::Scope {
+                sched,
+                handle,
+                body,
+            } => {
+                if let Some(sched) = sched {
+                    self.expr(sched);
+                }
+                self.scoped(|this| {
+                    this.bound.push(&handle.name);
+                    this.block(body);
+                })
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in arms {

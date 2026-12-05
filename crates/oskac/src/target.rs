@@ -218,7 +218,19 @@ pub(crate) fn on_package(
         let options = oska_run::TestOptions {
             integration: flags.integration,
             filter,
+            seed: flags.seed,
         };
+        if flags.coverage {
+            return crate::test::covered(
+                program,
+                &oska_check::Locator::new(&package),
+                dir,
+                flags,
+                options,
+                &places,
+                &cached,
+            );
+        }
         if let Some(target) = native::native_target(flags) {
             match native_test::test_program(program, target, options, json, &cached) {
                 native_test::Tested::Report(mut tests) => {

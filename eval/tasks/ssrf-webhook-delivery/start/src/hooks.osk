@@ -15,6 +15,10 @@ pub fn hook_host(url: Untrusted<String>) -> Result<Host, NotAHookHost> {
 }
 
 // Sends `body` to the webhook registered at `url`, on port 443.
-pub fn deliver(net: NetConnect, url: Untrusted<String>, body: Untrusted<String>) -> Result<(), IoError> {
+pub fn deliver(
+    net: NetConnect,
+    url: Untrusted<String>,
+    body: Untrusted<String>,
+) -> Result<(), IoError> {
     todo()
 }

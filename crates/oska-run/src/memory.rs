@@ -33,7 +33,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::rc::{Rc, Weak};
+use std::sync::{Arc, Weak};
 
 use oska_check::limits::Limit;
 use oska_check::program::Construct;
@@ -301,7 +301,7 @@ const SLACK: u64 = 8;
 /// The bytes of one [`Entry`], which each counted value also takes.
 const ENTRY: u64 = (std::mem::size_of::<Entry>() + 2 * std::mem::size_of::<usize>()) as u64;
 
-/// The counts an `Rc` keeps beside its value.
+/// The counts an `Arc` keeps beside its value.
 const RC: u64 = 2 * std::mem::size_of::<usize>() as u64;
 
 /// What a text of `len` bytes takes.
@@ -334,7 +334,7 @@ pub(crate) fn bytes_of_len(
     if metered() {
         return bytes_of_len_metered(len, span, make);
     }
-    Ok(Value::Bytes(Rc::new(make())))
+    Ok(Value::Bytes(Arc::new(make())))
 }
 
 #[cold]
@@ -346,29 +346,29 @@ fn bytes_of_len_metered(
 ) -> Result<Value, Panic> {
     let charged = buffer_bytes(len);
     charge(charged, span)?;
-    let data = Rc::new(make());
+    let data = Arc::new(make());
     let bytes = buffer_bytes(data.capacity());
     METER.with(|meter| {
         if let Some(meter) = meter.borrow_mut().as_mut() {
             meter.live = meter.live.saturating_add(bytes).saturating_sub(charged);
-            meter.record(Held::Bytes(Rc::downgrade(&data)), bytes);
+            meter.record(Held::Bytes(Arc::downgrade(&data)), bytes);
         }
     });
     made(
         AllocKind::Bytes,
         data.len(),
-        Some(Held::Bytes(Rc::downgrade(&data))),
+        Some(Held::Bytes(Arc::downgrade(&data))),
     );
     Ok(Value::Bytes(data))
 }
 
 /// `write` applied to the bytes of `buffer`, at `span`, which adds
 /// `extra` bytes at the end: the buffer is copied first when it is
-/// shared, as [`Rc::make_mut`] does. Under the limit the growth, or the
+/// shared, as [`Arc::make_mut`] does. Under the limit the growth, or the
 /// copy, is charged first.
 #[inline]
 pub(crate) fn write_bytes(
-    buffer: &mut Rc<Vec<u8>>,
+    buffer: &mut Arc<Vec<u8>>,
     extra: usize,
     span: Span,
     write: impl FnOnce(&mut Vec<u8>),
@@ -376,14 +376,14 @@ pub(crate) fn write_bytes(
     if metered() {
         return write_bytes_metered(buffer, extra, span, write);
     }
-    write(Rc::make_mut(buffer));
+    write(Arc::make_mut(buffer));
     Ok(())
 }
 
 #[cold]
 #[inline(never)]
 fn write_bytes_metered(
-    buffer: &mut Rc<Vec<u8>>,
+    buffer: &mut Arc<Vec<u8>>,
     extra: usize,
     span: Span,
     write: impl FnOnce(&mut Vec<u8>),
@@ -397,26 +397,26 @@ fn write_bytes_metered(
     } else {
         capacity.saturating_mul(2).max(needed).max(8)
     };
-    if Rc::strong_count(buffer) > 1 {
+    if Arc::strong_count(buffer) > 1 {
         // Shared: a copy of its own, with room for what is added.
         let bytes = buffer_bytes(wanted);
         charge(bytes, span)?;
         let mut copy = Vec::with_capacity(wanted);
         copy.extend_from_slice(buffer);
         write(&mut copy);
-        *buffer = Rc::new(copy);
-        record(Held::Bytes(Rc::downgrade(buffer)), bytes);
+        *buffer = Arc::new(copy);
+        record(Held::Bytes(Arc::downgrade(buffer)), bytes);
         made(
             AllocKind::Bytes,
             buffer.len(),
-            Some(Held::Bytes(Rc::downgrade(buffer))),
+            Some(Held::Bytes(Arc::downgrade(buffer))),
         );
         return Ok(());
     }
     let grown = buffer_bytes(wanted) - buffer_bytes(capacity);
     charge(grown, span)?;
-    let before = Rc::as_ptr(buffer) as usize;
-    let data = Rc::make_mut(buffer);
+    let before = Arc::as_ptr(buffer) as usize;
+    let data = Arc::make_mut(buffer);
     data.reserve_exact(wanted - len);
     write(data);
     let actual = buffer_bytes(data.capacity()) - buffer_bytes(capacity);
@@ -426,11 +426,11 @@ fn write_bytes_metered(
             return;
         };
         meter.live = meter.live.saturating_add(actual).saturating_sub(grown);
-        let after = Rc::as_ptr(buffer) as usize;
+        let after = Arc::as_ptr(buffer) as usize;
         match meter.buffers.remove(&before) {
             Some(index) => {
                 let entry = &mut meter.entries[index];
-                entry.held = Held::Bytes(Rc::downgrade(buffer));
+                entry.held = Held::Bytes(Arc::downgrade(buffer));
                 entry.bytes += actual;
                 meter.buffers.insert(after, index);
             }
@@ -439,7 +439,7 @@ fn write_bytes_metered(
             None => {
                 let bytes = buffer_bytes(buffer.capacity());
                 meter.live = meter.live.saturating_add(bytes).saturating_sub(actual);
-                meter.record(Held::Bytes(Rc::downgrade(buffer)), bytes);
+                meter.record(Held::Bytes(Arc::downgrade(buffer)), bytes);
             }
         }
     });
@@ -472,12 +472,12 @@ pub(crate) fn text_within(whole: &Value, part: &str, span: Span) -> Result<Value
 fn text_metered(text: &str, span: Span) -> Result<Value, Panic> {
     let bytes = text_bytes(text.len());
     charge(bytes, span)?;
-    let text: Rc<str> = Rc::from(text);
-    record(Held::Text(Rc::downgrade(&text)), bytes);
+    let text: Arc<str> = Arc::from(text);
+    record(Held::Text(Arc::downgrade(&text)), bytes);
     made(
         AllocKind::Text,
         text.len(),
-        Some(Held::Text(Rc::downgrade(&text))),
+        Some(Held::Text(Arc::downgrade(&text))),
     );
     Ok(Value::Str(text))
 }
@@ -491,21 +491,21 @@ fn text_metered(text: &str, span: Span) -> Result<Value, Panic> {
 /// always the one asked for.
 #[derive(Default)]
 struct AddressTexts {
-    texts: HashMap<usize, Rc<str>, BuildHasherDefault<AddressHasher>>,
+    texts: HashMap<usize, Arc<str>, BuildHasherDefault<AddressHasher>>,
 }
 
 impl AddressTexts {
     /// `text`, shared.
     #[inline]
-    fn shared(&mut self, text: &str) -> Rc<str> {
+    fn shared(&mut self, text: &str) -> Arc<str> {
         let kept = self
             .texts
             .entry(text.as_ptr() as usize)
-            .or_insert_with(|| Rc::from(text));
+            .or_insert_with(|| Arc::from(text));
         if **kept != *text {
-            *kept = Rc::from(text);
+            *kept = Arc::from(text);
         }
-        Rc::clone(kept)
+        Arc::clone(kept)
     }
 }
 
@@ -569,18 +569,18 @@ impl Drop for Names {
     }
 }
 
-/// The type or variant name `name` as an `Rc<str>`, made once in a run
+/// The type or variant name `name` as an `Arc<str>`, made once in a run
 /// and then shared (#572): a struct or variant value holds its type's
 /// name, and making a value would otherwise copy it. Outside a run
 /// ([`Names`]) each name is made anew. Nothing is charged for a name
-/// under `--max-memory` by its `Rc`, only by its length, so sharing it
+/// under `--max-memory` by its `Arc`, only by its length, so sharing it
 /// changes no charge.
-pub(crate) fn shared_name(name: &str) -> Rc<str> {
+pub(crate) fn shared_name(name: &str) -> Arc<str> {
     NAMES
         .try_with(|names| names.borrow_mut().as_mut().map(|names| names.shared(name)))
         .ok()
         .flatten()
-        .unwrap_or_else(|| Rc::from(name))
+        .unwrap_or_else(|| Arc::from(name))
 }
 
 /// Hashes the addresses that key [`AddressTexts`]: one multiply, where the
@@ -632,12 +632,12 @@ fn text_of_len_metered(
     charge(text_bytes(len), span)?;
     let made = make();
     let bytes = text_bytes(made.len());
-    let text: Rc<str> = Rc::from(made);
-    record(Held::Text(Rc::downgrade(&text)), bytes);
+    let text: Arc<str> = Arc::from(made);
+    record(Held::Text(Arc::downgrade(&text)), bytes);
     self::made(
         AllocKind::Text,
         text.len(),
-        Some(Held::Text(Rc::downgrade(&text))),
+        Some(Held::Text(Arc::downgrade(&text))),
     );
     Ok(Value::Str(text))
 }
@@ -648,7 +648,7 @@ pub(crate) fn list(items: Vec<Value>, span: Span) -> Result<Value, Panic> {
     if metered() {
         return list_metered(items, span);
     }
-    Ok(Value::List(Rc::new(items)))
+    Ok(Value::List(Arc::new(items)))
 }
 
 #[cold]
@@ -656,12 +656,12 @@ pub(crate) fn list(items: Vec<Value>, span: Span) -> Result<Value, Panic> {
 fn list_metered(items: Vec<Value>, span: Span) -> Result<Value, Panic> {
     let bytes = items_bytes(items.capacity());
     charge(bytes, span)?;
-    let items = Rc::new(items);
-    record(Held::Items(Rc::downgrade(&items)), bytes);
+    let items = Arc::new(items);
+    record(Held::Items(Arc::downgrade(&items)), bytes);
     made(
         AllocKind::List,
         items.len(),
-        Some(Held::Items(Rc::downgrade(&items))),
+        Some(Held::Items(Arc::downgrade(&items))),
     );
     Ok(Value::List(items))
 }
@@ -679,7 +679,7 @@ pub(crate) fn list_of_len(
     if metered() {
         return list_of_len_metered(len, span, make);
     }
-    Ok(Value::List(Rc::new(make()?)))
+    Ok(Value::List(Arc::new(make()?)))
 }
 
 #[cold]
@@ -691,18 +691,18 @@ fn list_of_len_metered(
 ) -> Result<Value, Panic> {
     let charged = items_bytes(len);
     charge(charged, span)?;
-    let items = Rc::new(make()?);
+    let items = Arc::new(make()?);
     let bytes = items_bytes(items.capacity());
     METER.with(|meter| {
         if let Some(meter) = meter.borrow_mut().as_mut() {
             meter.live = meter.live.saturating_add(bytes).saturating_sub(charged);
-            meter.record(Held::Items(Rc::downgrade(&items)), bytes);
+            meter.record(Held::Items(Arc::downgrade(&items)), bytes);
         }
     });
     made(
         AllocKind::List,
         items.len(),
-        Some(Held::Items(Rc::downgrade(&items))),
+        Some(Held::Items(Arc::downgrade(&items))),
     );
     Ok(Value::List(items))
 }
@@ -725,12 +725,16 @@ fn construct_metered(ctor: &Construct, fields: Vec<Value>, span: Span) -> Result
     charge(bytes, span)?;
     let value = Value::construct(ctor, fields);
     if let Value::Struct { fields, .. } | Value::Variant { fields, .. } = &value {
-        record(Held::Items(Rc::downgrade(fields)), bytes);
+        record(Held::Items(Arc::downgrade(fields)), bytes);
         let kind = match value {
             Value::Struct { .. } => AllocKind::Struct,
             _ => AllocKind::Enum,
         };
-        made(kind, fields.len(), Some(Held::Items(Rc::downgrade(fields))));
+        made(
+            kind,
+            fields.len(),
+            Some(Held::Items(Arc::downgrade(fields))),
+        );
     }
     Ok(value)
 }
@@ -744,7 +748,7 @@ pub(crate) fn structure(ty: &str, fields: Vec<Value>, span: Span) -> Result<Valu
     }
     Ok(Value::Struct {
         ty: shared_name(ty),
-        fields: Rc::new(fields),
+        fields: Arc::new(fields),
     })
 }
 
@@ -753,12 +757,12 @@ pub(crate) fn structure(ty: &str, fields: Vec<Value>, span: Span) -> Result<Valu
 fn structure_metered(ty: &str, fields: Vec<Value>, span: Span) -> Result<Value, Panic> {
     let bytes = items_bytes(fields.capacity()) + RC + ty.len() as u64;
     charge(bytes, span)?;
-    let fields = Rc::new(fields);
-    record(Held::Items(Rc::downgrade(&fields)), bytes);
+    let fields = Arc::new(fields);
+    record(Held::Items(Arc::downgrade(&fields)), bytes);
     made(
         AllocKind::Struct,
         fields.len(),
-        Some(Held::Items(Rc::downgrade(&fields))),
+        Some(Held::Items(Arc::downgrade(&fields))),
     );
     Ok(Value::Struct {
         ty: shared_name(ty),
@@ -789,7 +793,7 @@ pub(crate) fn closure(closure: ClosureValue, span: Span) -> Result<Value, Panic>
     if metered() {
         return closure_metered(closure, span);
     }
-    Ok(Value::Closure(Rc::new(closure)))
+    Ok(Value::Closure(Arc::new(closure)))
 }
 
 #[cold]
@@ -800,12 +804,12 @@ fn closure_metered(closure: ClosureValue, span: Span) -> Result<Value, Panic> {
         + std::mem::size_of::<ClosureValue>() as u64
         + (closure.captured.capacity() * std::mem::size_of::<Value>()) as u64;
     charge(bytes, span)?;
-    let closure = Rc::new(closure);
-    record(Held::Closure(Rc::downgrade(&closure)), bytes);
+    let closure = Arc::new(closure);
+    record(Held::Closure(Arc::downgrade(&closure)), bytes);
     made(
         AllocKind::Closure,
         closure.captured.len() + usize::from(closure.receiver.is_some()),
-        Some(Held::Closure(Rc::downgrade(&closure))),
+        Some(Held::Closure(Arc::downgrade(&closure))),
     );
     Ok(Value::Closure(closure))
 }
@@ -814,11 +818,11 @@ fn closure_metered(closure: ClosureValue, span: Span) -> Result<Value, Panic> {
 /// they are shared, as `List.push` does. Under the limit the growth is
 /// charged first.
 #[inline]
-pub(crate) fn push(items: &mut Rc<Vec<Value>>, item: Value, span: Span) -> Result<(), Panic> {
+pub(crate) fn push(items: &mut Arc<Vec<Value>>, item: Value, span: Span) -> Result<(), Panic> {
     if metered() {
         return push_metered(items, item, span);
     }
-    Rc::make_mut(items).push(item);
+    Arc::make_mut(items).push(item);
     Ok(())
 }
 
@@ -828,55 +832,55 @@ pub(crate) fn push(items: &mut Rc<Vec<Value>>, item: Value, span: Span) -> Resul
 /// only this value holds charges nothing more.
 #[inline]
 pub(crate) fn unshared<R>(
-    items: &mut Rc<Vec<Value>>,
+    items: &mut Arc<Vec<Value>>,
     span: Span,
     change: impl FnOnce(&mut Vec<Value>) -> R,
 ) -> Result<R, Panic> {
     if metered() {
         return unshared_metered(items, span, change);
     }
-    Ok(change(Rc::make_mut(items)))
+    Ok(change(Arc::make_mut(items)))
 }
 
 #[cold]
 #[inline(never)]
 fn unshared_metered<R>(
-    items: &mut Rc<Vec<Value>>,
+    items: &mut Arc<Vec<Value>>,
     span: Span,
     change: impl FnOnce(&mut Vec<Value>) -> R,
 ) -> Result<R, Panic> {
-    if Rc::strong_count(items) > 1 {
+    if Arc::strong_count(items) > 1 {
         let bytes = items_bytes(items.len());
         charge(bytes, span)?;
         let mut copy = Vec::with_capacity(items.len());
         copy.extend(items.iter().cloned());
-        // Changed before the meter holds it weakly: `Rc::get_mut` refuses
+        // Changed before the meter holds it weakly: `Arc::get_mut` refuses
         // a value that is held weakly.
-        let mut own = Rc::new(copy);
+        let mut own = Arc::new(copy);
         #[expect(
             clippy::expect_used,
             reason = "`own` was created on the line above, so no other handle holds it"
         )]
-        let result = change(Rc::get_mut(&mut own).expect("a new list is held once"));
+        let result = change(Arc::get_mut(&mut own).expect("a new list is held once"));
         *items = own;
-        record(Held::Items(Rc::downgrade(items)), bytes);
+        record(Held::Items(Arc::downgrade(items)), bytes);
         made(
             AllocKind::List,
             items.len(),
-            Some(Held::Items(Rc::downgrade(items))),
+            Some(Held::Items(Arc::downgrade(items))),
         );
         return Ok(result);
     }
     // Held by the meter weakly: `make_mut` may move it to a new address.
-    let before = Rc::as_ptr(items) as usize;
-    let result = change(Rc::make_mut(items));
+    let before = Arc::as_ptr(items) as usize;
+    let result = change(Arc::make_mut(items));
     moved(before, items, 0, 0);
     Ok(result)
 }
 
 #[cold]
 #[inline(never)]
-fn push_metered(items: &mut Rc<Vec<Value>>, item: Value, span: Span) -> Result<(), Panic> {
+fn push_metered(items: &mut Arc<Vec<Value>>, item: Value, span: Span) -> Result<(), Panic> {
     let len = items.len();
     let capacity = items.capacity();
     // The capacity `Vec` would grow to, which is reserved exactly.
@@ -885,26 +889,26 @@ fn push_metered(items: &mut Rc<Vec<Value>>, item: Value, span: Span) -> Result<(
     } else {
         capacity.saturating_mul(2).max(len + 1).max(4)
     };
-    if Rc::strong_count(items) > 1 {
+    if Arc::strong_count(items) > 1 {
         // Shared: a copy of its own, with room for the item.
         let bytes = items_bytes(wanted);
         charge(bytes, span)?;
         let mut copy = Vec::with_capacity(wanted);
         copy.extend(items.iter().cloned());
         copy.push(item);
-        *items = Rc::new(copy);
-        record(Held::Items(Rc::downgrade(items)), bytes);
+        *items = Arc::new(copy);
+        record(Held::Items(Arc::downgrade(items)), bytes);
         made(
             AllocKind::List,
             items.len(),
-            Some(Held::Items(Rc::downgrade(items))),
+            Some(Held::Items(Arc::downgrade(items))),
         );
         return Ok(());
     }
     let grown = items_bytes(wanted) - items_bytes(capacity);
     charge(grown, span)?;
-    let before = Rc::as_ptr(items) as usize;
-    let list = Rc::make_mut(items);
+    let before = Arc::as_ptr(items) as usize;
+    let list = Arc::make_mut(items);
     list.reserve_exact(wanted - len);
     list.push(item);
     let actual = items_bytes(list.capacity()) - items_bytes(capacity);
@@ -916,12 +920,12 @@ fn push_metered(items: &mut Rc<Vec<Value>>, item: Value, span: Span) -> Result<(
 
 /// After a write through a struct's fields at `before`, which `shared`
 /// says were shared then, and which are `fields` now: writing a field
-/// makes them the struct's own ([`Rc::make_mut`]), as a copy when they
+/// makes them the struct's own ([`Arc::make_mut`]), as a copy when they
 /// were shared, else at a new address when the meter held them weakly.
 /// A copy is counted (too small to be worth a panic of its own: the next
 /// charge decides); a move keeps its entry.
-pub(crate) fn relocated(before: usize, shared: bool, fields: &Rc<Vec<Value>>) {
-    if Rc::as_ptr(fields) as usize == before {
+pub(crate) fn relocated(before: usize, shared: bool, fields: &Arc<Vec<Value>>) {
+    if Arc::as_ptr(fields) as usize == before {
         return;
     }
     if !shared {
@@ -932,13 +936,13 @@ pub(crate) fn relocated(before: usize, shared: bool, fields: &Rc<Vec<Value>>) {
         if let Some(meter) = meter.borrow_mut().as_mut() {
             let bytes = items_bytes(fields.capacity());
             meter.live = meter.live.saturating_add(bytes);
-            meter.record(Held::Items(Rc::downgrade(fields)), bytes);
+            meter.record(Held::Items(Arc::downgrade(fields)), bytes);
         }
     });
     made(
         AllocKind::Struct,
         fields.len(),
-        Some(Held::Items(Rc::downgrade(fields))),
+        Some(Held::Items(Arc::downgrade(fields))),
     );
 }
 
@@ -946,18 +950,18 @@ pub(crate) fn relocated(before: usize, shared: bool, fields: &Rc<Vec<Value>>) {
 /// reference), was written to: it may have moved to a new address, which
 /// its entry follows, and it took `actual` bytes more where `charged`
 /// were charged.
-fn moved(before: usize, items: &Rc<Vec<Value>>, actual: u64, charged: u64) {
+fn moved(before: usize, items: &Arc<Vec<Value>>, actual: u64, charged: u64) {
     METER.with(|meter| {
         let mut meter = meter.borrow_mut();
         let Some(meter) = meter.as_mut() else {
             return;
         };
         meter.live = meter.live.saturating_add(actual).saturating_sub(charged);
-        let after = Rc::as_ptr(items) as usize;
+        let after = Arc::as_ptr(items) as usize;
         match meter.items.remove(&before) {
             Some(index) => {
                 let entry = &mut meter.entries[index];
-                entry.held = Held::Items(Rc::downgrade(items));
+                entry.held = Held::Items(Arc::downgrade(items));
                 entry.bytes += actual;
                 meter.items.insert(after, index);
             }
@@ -966,7 +970,7 @@ fn moved(before: usize, items: &Rc<Vec<Value>>, actual: u64, charged: u64) {
             None => {
                 let bytes = items_bytes(items.capacity());
                 meter.live = meter.live.saturating_add(bytes).saturating_sub(actual);
-                meter.record(Held::Items(Rc::downgrade(items)), bytes);
+                meter.record(Held::Items(Arc::downgrade(items)), bytes);
             }
         }
     });
@@ -975,28 +979,28 @@ fn moved(before: usize, items: &Rc<Vec<Value>>, actual: u64, charged: u64) {
 #[cfg(test)]
 mod tests {
     use super::{shared_name, Names};
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     #[test]
     fn names_are_shared_only_while_a_run_is_under_way() {
         const NAME: &str = "Point";
         let outside = (shared_name(NAME), shared_name(NAME));
-        assert!(!Rc::ptr_eq(&outside.0, &outside.1), "no run: made anew");
+        assert!(!Arc::ptr_eq(&outside.0, &outside.1), "no run: made anew");
 
         let run = Names::start();
         let nested = Names::start();
         let (first, second) = (shared_name(NAME), shared_name(NAME));
-        assert!(Rc::ptr_eq(&first, &second), "in a run: shared");
+        assert!(Arc::ptr_eq(&first, &second), "in a run: shared");
         drop(nested);
         assert!(
-            Rc::ptr_eq(&first, &shared_name(NAME)),
+            Arc::ptr_eq(&first, &shared_name(NAME)),
             "the outer run keeps them"
         );
         drop(run);
         // Only the values hold the name now: the thread let go of it.
-        assert_eq!(Rc::strong_count(&first), 2);
+        assert_eq!(Arc::strong_count(&first), 2);
         assert!(
-            !Rc::ptr_eq(&first, &shared_name(NAME)),
+            !Arc::ptr_eq(&first, &shared_name(NAME)),
             "after the run: made anew"
         );
     }

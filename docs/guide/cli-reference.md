@@ -22,7 +22,7 @@ USAGE:
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
-              [--max-output=<bytes>] [--max-memory=<bytes>]
+              [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
               [-- args...]
                                            Check a source file, package or
                                            module on standard input (-) and,
@@ -41,13 +41,22 @@ USAGE:
                                            take more than --max-memory bytes
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
-               [--filter <substring>] [--update]
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
                                            those whose names contain the
-                                           substring; with --update, write
-                                           new and changed snapshots
+                                           substring; with --seed, the seed
+                                           of `t.sched`, which orders the
+                                           tasks of a `scope(t.sched)`; with
+                                           --update, write new and changed
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -104,6 +113,14 @@ USAGE:
                                            after each (as the release check
                                            does, with --release), and write
                                            each changed file once
+    oskac fmt [path | -] [--check] [--format=json]
+                                           Rewrite a source file, or every
+                                           .osk file under src/ and tests/ of
+                                           a package, into the one canonical
+                                           style, and list each changed file;
+                                           --check changes nothing and exits
+                                           1 if a file differs; - formats
+                                           standard input to standard output
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -174,6 +191,8 @@ USAGE:
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
 | `--grant=<file>` | `check`, `run`, `profile --main` | Compare the program's authority with the [authority grant](#authority-grant) in `<file>`, and exit with 3 when it goes past it; `run` then runs nothing. Not with `--baseline` or `--update-baseline`; a repeated flag, an empty file name, or the flag on any other command is a usage error (exit code 2). |
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
+| `--workers=<n>` | `run`, `test` | The most worker threads for tasks, a positive whole number. It beats `OSKA_WORKERS`, which beats the number of cores; `--workers=1` runs every task in order. A zero, a value that is not a whole number or a repeated flag is a usage error (exit code 2); the flag on any other command prints the usage text. |
+| `--seed=<n>` | `test` | The seed of every test's `t.sched`, a whole number. It chooses the order of the tasks of a `scope(t.sched)`, so the same seed gives the same order; the default is a fixed value. A test that used `t.sched` reports its seed: a line `seed: n (run again with --seed n)` under its failure, and `"seed":n` after `failure` in the JSON report. A seed that is not a whole number or is given twice is a usage error (exit code 2); the flag on any other command prints the usage text. |
 | `--filter=<substring>` | `test`, `profile` | Run only the tests whose names contain `<substring>`, case-sensitive. Also written `--filter <substring>`, unless the substring starts with `--`. The others are neither run nor reported as tests, and the report says how many were filtered out. A filter that matches no test is an error (exit code 1). A missing or empty substring or a repeated flag is a usage error that says which, `error: --filter ...` on standard error (with `--format=json`, `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output); the flag on any other command prints the usage text. Either exits with 2. |
 | `--update` | `test` | Write each snapshot that `t.assert_snapshot` finds missing or different, instead of failing the test, and list what was written. It never deletes a snapshot. Any other command given it is a usage error (exit code 2). See [snapshots](testing.md#snapshots). |
 | `--allow-variable-time` | `build --target wasm32` | Build a program that computes on a secret integer, which is otherwise refused with `E0438`. The module is the same, and `oskac` prints one note per function on standard error. The constant-time guarantee is not promised on this target; see [secret integers on `wasm32`](#secret-integers-on-wasm32). Any other command or target takes it as a usage error. |
@@ -183,9 +202,12 @@ USAGE:
 | `--no-identify` | `self check` | Skip the comparison of the running `oskac`'s SHA-256 with the release's signed `SHA256SUMS`, and the two extra downloads it needs; `identity.state` is `skipped`. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--event=post-edit`, `--event=stop` | `hook` | The event the hook handles. It is required. |
 | `--interpret` | `run`, `test` | Run on the interpreter, on Linux and macOS too, where the program is otherwise compiled and run natively. See [platform support](#platform-support). The other commands accept the flag and ignore it. |
+| `--coverage-lcov=<path>` | `test` | Count lines as `--coverage` does (it implies `--coverage`) and write an LCOV tracefile to `<path>`, for tools such as `genhtml` and coverage services. For each file a section of `TN:`, `SF:`, an `FN:<line>,<name>` and `FNDA:<count>,<name>` per function, `FNF:`, `FNH:`, a `DA:<line>,<count>` per line, `LH:`, `LF:` and `end_of_record`, as the `geninfo` man page lays them out. `SF:` is the file as the report names it: relative to the working directory for a file, to the package for a package. An empty path is a usage error (exit code 2) before any test runs. The file is written through a temporary `<path>.<pid>.tmp` beside it and renamed, and a package with no modules is an error (exit code 2) that writes nothing. A `--filter` that matches no test is an error (exit code 1) that writes nothing. A function starts at its first coverable line and its count is that line's hits. Control characters in names and paths are escaped, so no name can start a line or a record. `oskac` writes the file; if it cannot, the exit code is 2. `std` functions are left out. |
+| `--coverage` | `test` | Count the lines the tests run and end the text report with a `coverage:` summary: for each function, `ran/total lines run (percent%)` and the lines that never ran, then, for each file, the same share summed over its functions, then a total. A function no test calls shows 0 lines run, a test that panics keeps the lines it ran before it stopped, and `std` functions are left out. With `--format=json` the report gains a `"coverage"` object after `"snapshots"`: `{"functions":[{"name","file","lines_run","lines_total","never_ran":[line,...],"lines":[{"line","hits"}]}],"files":[{"file","lines_run","lines_total"}],"total":{"lines_run","lines_total"}}`. `--filter` counts only the tests that ran (the text report's last line and the JSON `filtered` say how many it left out), and `#[integration]` tests count only with `--integration`. It counts natively on every host that runs tests natively (Linux, macOS and Windows), with the same report as `--interpret`. A program the checker refuses gives its diagnostics and no summary. Without the flag the output is unchanged and no counter is added. |
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release` | The SSH private key that signs the release's `SHA256SUMS`. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |
 | `--dry-run` | `fix` | Print the diff the fixes would make, and write nothing. The other commands accept the flag and ignore it. |
 | `--placeholders` | `fix` | Also apply fixes whose applicability is `placeholders`, such as `E0253`'s `todo()` arms. The other commands accept the flag and ignore it. |
 | `--max-steps=<n>` | `run`, `profile` | Stop the program with `P0038` (exit code 101) after `<n>` steps: calls of functions, methods and closures written in Oska, and loop back-edges ([ADR 0021](../adr/0021-a-step-limit-stops-at-the-same-step-on-every-backend.md)). Natively and on the interpreter alike, at the same step. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
@@ -326,9 +348,14 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 - The [build cache](#oskac-cache) keys the module by its bytes, as it keys a file, so a second `check -` of the same snippet is a hit with the same output.
 - `-` is a path only for `check` and `run`: `lex`, `parse`, `test`, `build` and `fix` refuse it as a usage error (exit code 2).
 
+### Workers
+
+A task that captures no capability may run on another thread (ADR 0046). A run starts at most `--workers=<n>` worker threads, else `OSKA_WORKERS` when it is a positive whole number, else one per core; one worker runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
+
 ## `oskac test`
 
-`oskac test <file.osk> [--format=json] [--integration] [--interpret] [--filter <substring>] [--update]` checks the file and runs its `test` blocks in source order: natively on Linux and macOS, one process per test, or on the interpreter, as `run` chooses. The report is the same either way. The report goes to standard output: one line per test, the failures, and a summary, or one JSON object with `--format=json`. A refused file's diagnostics go to standard error, or into the JSON report's `diagnostics`. See [testing](testing.md).
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
 
 `--filter <substring>` (or `--filter=<substring>`) runs only the tests whose names contain the substring, case-sensitive, on either backend. Only the name is matched, not a package test's module. The tests it leaves out are not run and not listed; the summary ends with `, N filtered out`, and the JSON report has `"filtered":N` after `skipped`. A filter that matches no test runs nothing and exits with 1, so a typo is never a passing run: it prints ``error: no test name contains `<substring>`; N tests filtered out`` to standard error, or with `--format=json` one object on standard output, in the shape of the other commands' JSON errors: `{"ok":false,"error":"no_test_matches","message":"no test name contains `<substring>`; N tests filtered out","filter":"<substring>","filtered":N}`. A program with no tests at all says so instead: ``error: the program has no tests, so the filter `<substring>` matches none``, or `{"ok":false,"error":"no_tests","message":"the program has no tests, so the filter `<substring>` matches none","filter":"<substring>","filtered":0}`. A missing or empty substring or a repeated `--filter` is a usage error, exit code 2: `error: --filter ...` on standard error, or with `--format=json` `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output.
 
@@ -444,6 +471,16 @@ github.com/acme/wire@1.0.0
 ```
 
 With `--format=json` it prints one JSON object on one line, `{"dependencies": [...]}`, each entry with `package` (the URL), `version`, `authority` (sorted kinds, `[]` for a pure package) and `approvals`, a list of `{"alias", "approved", "covers"}`. Exit code 0 when it lists them, 1 when the package is refused, 2 for a usage error, such as a file instead of a directory.
+
+## `oskac fmt`
+
+`oskac fmt [path] [--check] [--format=json]` rewrites a source file, or every `.osk` file under `src/` and `tests/` of a package (the current directory with no path), into the one canonical style. It lists each file it changed on standard output, one path per line. `target/` and dependencies are not looked at.
+
+- `--check` changes nothing and lists the files that are not formatted. Exit code 0 when all are formatted, 1 when some are not.
+- `oskac fmt -` reads one module on standard input and writes the formatted text to standard output (with `--check`, nothing is written and the exit code says whether it was formatted). `--format=json` is a usage error with `-`.
+- A file with a syntax error is refused with the diagnostics `oskac check` prints, and left untouched. A file the formatter cannot format, a symlink (a file, or a directory under `src/` or `tests/`) and a file that cannot be read are refused too. Exit code 2 when any file is refused, whatever else happened.
+- A file is written to a new file beside it that then replaces it in one step, as `oskac fix` writes, and never through a symlink. When the write fails the original is untouched.
+- `--format=json` prints one line: `{"check": <bool>, "formatted": [paths], "unchanged": [paths], "refused": [{"path", "error", "diagnostics"}]}`. With `--check`, `formatted` lists the files that are not formatted.
 
 ## `oskac fix`
 
@@ -609,7 +646,7 @@ One object on standard output, produced even when there are diagnostics:
 - `diagnostics`, in source order.
 - `contracts`: each `requires` and `ensures` clause, with its function, `kind`, `span` and `status`; `contract_counts` counts them by status. The statuses are `runtime-checked`, `proved` and `counterexample`. Only `runtime-checked` is produced today; the other two are reserved for a prover that does not exist yet. A trait's contracts are listed once, on the trait method. See the [checker report](../checker.md).
 - `functions`: one entry per function and method, in source order. `name` is the function's name, `Type.method` for a method of an inherent `impl`, or `<Type as Trait>.method` for one of `impl Trait for Type`, with a generic trait's arguments, as in `<AppError as From<IoError>>.from`, and a generic type's arguments, as in `<Pair<Int> as Show>.show`; in a package `pkg.` and the module path come first, as in `pkg.util.text.shout` or `pkg.main.main`, and a method is named by its type's module. No two entries share a name. `"pub":true` marks a function declared `pub`. `authority` lists the built-in capabilities it can reach, in order of first appearance. `via` lists each capability-bearing parameter and what it supplies, with a method's receiver as `self`; a parameter whose type is or holds a bounded type parameter is listed too, naming it in `generics`. `pure` is `true` when `via` is empty.
-- `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion or `expose` for a secret exposure, and `span` covers the whole call.
+- `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion, `expose` for a secret exposure, `scope_sched` for a `scope(sched)`, or `scope_in_order` for a `scope` with no `Sched` that spawns a task that captures a capability, and `span` covers the whole call (the whole block, for a scope). `scope_in_order` is a note, not an error: that task runs in spawn order, and holding a `Sched` (`scope(sched)`) is what lets it run in parallel (ADR 0046). A scope of tasks that capture no capability has no site.
 - `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `read_only` or `write_only`, `source` and `result` are the capability kinds before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.
 - `verdict`: always the last key. `ok` with exit code 0, `diagnostics` with exit code 1, or `widened` with exit code 3 when the program checks but a comparison of its authority with `--baseline` or `--grant` fails (a function widened or became impure, a new audit site, or a new kind). With `--baseline` or `--grant`, `authority_diff` comes just before it. An `error:` that stops the check, such as an unreadable file, baseline or grant, prints no check object.
 
@@ -621,7 +658,7 @@ A parse error is reported alone, with empty `functions`, `audit` and `attenuatio
 {"tests":[{"name":"adds","status":"passed","duration_ms":2,"failure":null}],"passed":1,"failed":0,"skipped":0,"diagnostics":[]}
 ```
 
-`status` is `passed`, `failed`, or `skipped`. `duration_ms` is an integer, how long the test took in whole milliseconds, rounded down: natively, the test's process from start to exit, process start included; with `--interpret`, the test's run on a fresh interpreter, in-process. A skipped test has 0. It varies from run to run. `failure` is a diagnostic object or `null`. With `--filter`, `"filtered":n` follows `skipped`: the number of tests the filter left out. With `--update`, `"snapshots"` follows those: the snapshots written, each `{"path":"snapshots/lib/shows evens.snap","status":"new"}`, its `/`-separated path from the package's directory or the file's, and its `status` `new` or `changed`.
+`status` is `passed`, `failed`, or `skipped`. `duration_ms` is an integer, how long the test took in whole milliseconds, rounded down: natively, the test's process from start to exit, process start included; with `--interpret`, the test's run on a fresh interpreter, in-process. A skipped test has 0. It varies from run to run. `failure` is a diagnostic object or `null`; `"seed":n` follows it for a test that used `t.sched`. With `--filter`, `"filtered":n` follows `skipped`: the number of tests the filter left out. With `--update`, `"snapshots"` follows those: the snapshots written, each `{"path":"snapshots/lib/shows evens.snap","status":"new"}`, its `/`-separated path from the package's directory or the file's, and its `status` `new` or `changed`.
 
 ### `run --format=json`
 

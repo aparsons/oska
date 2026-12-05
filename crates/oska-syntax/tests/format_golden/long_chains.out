@@ -1,0 +1,10 @@
+fn main() {
+    let b = receiver.method_one(argument_one, argument_two).method_two(
+        argument_three,
+        argument_four_is_long,
+    )
+    spawn_all(items, |item| {
+        process(item)
+        finish(item)
+    })
+}

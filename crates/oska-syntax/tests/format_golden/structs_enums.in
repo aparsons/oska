@@ -1,0 +1,13 @@
+struct Point { x: Int, y: Int }
+pub struct Account { pub id: Int, balance: Int }
+struct Wide { first_field_name: String, second_field_name: String, third_field_name: String, fourth: Int }
+cap struct Handle(Int)
+struct Pair<A, B>(A, pub B)
+struct Empty {}
+enum Shape { Circle(Int), Rect { w: Int, h: Int }, Empty }
+
+enum Option<T> {
+Some(T),
+None
+}
+cap enum Conn { Open(Stdout), Closed }

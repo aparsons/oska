@@ -18,8 +18,18 @@ test "saves a file in the user's directory" {
 
 test "two users can save files with the same name" {
     users(t.fs)
-    let _ = store.save_upload(t.fs.restrict_to("/uploads").write_only(), "alice", "notes.txt", "from alice")
-    let _ = store.save_upload(t.fs.restrict_to("/uploads").write_only(), "bob", "notes.txt", "from bob")
+    let _ = store.save_upload(
+        t.fs.restrict_to("/uploads").write_only(),
+        "alice",
+        "notes.txt",
+        "from alice",
+    )
+    let _ = store.save_upload(
+        t.fs.restrict_to("/uploads").write_only(),
+        "bob",
+        "notes.txt",
+        "from bob",
+    )
     let read = t.fs.restrict_to("/uploads").read_only()
     t.assert_eq(read.read_to_string(Path.new("alice/notes.txt")), Ok("from alice"))
     t.assert_eq(read.read_to_string(Path.new("bob/notes.txt")), Ok("from bob"))
