@@ -24,6 +24,7 @@ use std::path::Path;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -45,11 +46,23 @@ fn refuses(v: json.Value) -> Option<Item> {{
     None
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("store key".to_bytes())
     let wrong = Secret.new("another key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let strict = store.Codec.new(to_value, refuses)
 {body}
@@ -67,7 +80,7 @@ fn writing(snapshot: bool) -> String {
         ""
     };
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
         let _ = st.put("a", Item(name: "a", qty: 1))
         let _ = st.put("b", Item(name: "b", qty: 2))
@@ -94,7 +107,7 @@ const REPORT: &str = r#"    match store.describe(read, key, codec) {
     }"#;
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 fn stdout(host: &mut FakeHost, body: &str) -> String {
@@ -233,7 +246,7 @@ fn describe_verify_and_every_error_print_as_the_golden_file_says() {
         "a codec that refuses",
         &stdout(
             &mut host,
-            r#"    match store.read(read, key, strict) {
+            r#"    match store.read_protected(read, key, strict, cp) {
         Ok(_) => io.println("read")?
         Err(e) => io.println(json.encode(e.to_json()))?
     }
@@ -250,7 +263,7 @@ fn describe_verify_and_every_error_print_as_the_golden_file_says() {
         "a scan over its budget",
         &stdout(
             &mut host,
-            r#"    match store.read(read, key, codec) {
+            r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             match rd.scan(store.Query.all(), 0) {
                 Ok(_) => io.println("scanned")?
@@ -313,7 +326,7 @@ fn describe_verify_and_every_error_print_as_the_golden_file_says() {
 #[test]
 fn errors_and_reports_never_hold_record_content_or_keys() {
     let mut host = world();
-    let ops = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let ops = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("SECRETNAME", Item(name: "SECRETVALUE", qty: 7))
         let _ = st.put("SECRETNAME2", Item(name: "SECRETVALUE2", qty: 8))
@@ -331,14 +344,14 @@ fn errors_and_reports_never_hold_record_content_or_keys() {
         format!("{}\n", [log[1].clone(), log[0].clone()].join("\n")),
         format!("{}\n{}", log[0], &log[1][..30]),
     ];
-    let both = r#"    match store.read(read, key, codec) {
+    let both = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(_) => io.println("read")?
         Err(e) => {
             io.println(e.message())?
             io.println(json.encode(e.to_json()))?
         }
     }
-    match store.read(read, wrong, codec) {
+    match store.read_protected(read, wrong, codec, cp) {
         Ok(_) => io.println("read")?
         Err(e) => {
             io.println(e.message())?

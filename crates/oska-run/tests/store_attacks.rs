@@ -58,6 +58,7 @@ const WRONG_KEY: &str = "Secret.new(\"another key\".to_bytes())";
 fn program(key: &str, body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -96,10 +97,22 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {key}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -109,7 +122,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 }
 
 /// Print how the store opened, then every key `k1` to `k4`, or the error.
-const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+const SHOW_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             let how = rd.opened()
             io.println("opened: {how}")?
@@ -124,7 +137,7 @@ const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
 /// Open for writing and run `ops`, then print "done" or the error.
 fn writing(ops: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {ops}
         "done"
@@ -143,7 +156,7 @@ fn put(key: &str, qty: i64) -> String {
 const SNAPSHOT: &str = "        let _ = st.snapshot()\n";
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 /// Run `body` under `key` on `host`, and what it printed.
@@ -213,6 +226,9 @@ struct Files {
     other_snapshot: String,
     /// The same, then a second snapshot (at 4): the log holds record 4.
     newer_log: String,
+    /// The marker and the checkpoint (at 4) that `log`'s writer left.
+    marker: String,
+    checkpoint: String,
 }
 
 fn three(base: i64) -> String {
@@ -252,13 +268,18 @@ fn files() -> &'static Files {
                 .expect("snapshot")
                 .to_string(),
             newer_log: snapped.file("data/log").expect("log").to_string(),
+            marker: plain.file("data/protected").expect("marker").to_string(),
+            checkpoint: plain.file("cp/checkpoint").expect("checkpoint").to_string(),
         }
     })
 }
 
 /// What opening a store whose files are `with` prints, under `key`.
 fn open_with(key: &str, with: &[(&str, &str)]) -> String {
-    let mut host = world();
+    let f = files();
+    let mut host = world()
+        .with_file("data/protected", &f.marker)
+        .with_file("cp/checkpoint", &f.checkpoint);
     for (path, text) in with {
         host = host.with_file(&format!("data/{path}"), text);
     }
