@@ -1136,6 +1136,575 @@ mod tests {
         assert_eq!(names.len(), 2, "{names:?}");
     }
 
+    fn digest_of(bytes: &[u8]) -> String {
+        crate::sha256::hex(&crate::sha256::digest(bytes))
+    }
+
+    fn identity_of(state: &str, sha256: Option<String>) -> update_checker::Identity {
+        update_checker::Identity {
+            state: state.to_string(),
+            sha256,
+            expected_sha256: None,
+            source: None,
+        }
+    }
+
+    fn updated_of(action: &str, from: &str, to: &str) -> Updated {
+        Updated {
+            action: action.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+            tag: format!("v{to}"),
+            serial: 5,
+            expires: "2030-01-01T00:00:00Z".to_string(),
+            warnings: Vec::new(),
+            sha256: Some("ef".repeat(32)),
+            asset: None,
+            source: None,
+            previous: identity_of("skipped", None),
+        }
+    }
+
+    #[test]
+    fn a_version_makes_a_plain_file_name_for_the_kept_copy() {
+        let exe = Path::new("/h/bin/oskac");
+        let suffix = std::env::consts::EXE_SUFFIX;
+        assert_eq!(
+            kept_path(exe, "0.6.0-rc.1"),
+            Some(PathBuf::from(format!("/h/bin/oskac-0.6.0-rc.1{suffix}")))
+        );
+        // Nothing that could leave the directory survives in the name.
+        let hostile = kept_path(exe, "../x/y\\z").expect("a name");
+        assert_eq!(hostile.parent(), exe.parent());
+        assert_eq!(
+            hostile.file_name().and_then(|n| n.to_str()),
+            Some(format!("oskac-.._x_y_z{suffix}").as_str())
+        );
+    }
+
+    #[test]
+    fn a_digest_is_sixty_four_lowercase_hex_digits() {
+        assert!(is_digest(&"ab".repeat(32)));
+        assert!(is_digest(&"09".repeat(32)));
+        assert!(!is_digest(&"ab".repeat(31)));
+        assert!(!is_digest(&"ab".repeat(33)));
+        assert!(!is_digest(&"AB".repeat(32)));
+        assert!(!is_digest(&format!("{}g", "a".repeat(63))));
+        assert!(!is_digest(""));
+    }
+
+    fn kept_receipt(version: &str, path: &str, sha: &str) -> Json {
+        Json::parse(&format!(
+            "{{\"kept_previous\": {{\"version\": {}, \"path\": {}, \"sha256\": {}}}}}",
+            quote(version),
+            quote(path),
+            quote(sha)
+        ))
+        .expect("a receipt")
+    }
+
+    #[test]
+    fn a_receipt_names_a_kept_copy_only_where_oskac_would_put_one() {
+        let exe = Path::new("/h/bin/oskac");
+        let right = kept_path(exe, "0.5.0")
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        let sha = "ab".repeat(32);
+        let found = recorded_kept(&kept_receipt("0.5.0", &right, &sha), exe).expect("kept");
+        assert_eq!(found.version, "0.5.0");
+        assert_eq!(found.sha256, sha);
+        assert_eq!(found.path, PathBuf::from(&right));
+        // Another file, another version's name, or a bad digest is no copy:
+        // the receipt cannot make `oskac` use or delete a file of its choice.
+        for (why, receipt) in [
+            ("another file", kept_receipt("0.5.0", "/etc/passwd", &sha)),
+            ("another version", kept_receipt("0.4.0", &right, &sha)),
+            ("a short digest", kept_receipt("0.5.0", &right, "abcd")),
+            ("no entry", Json::parse("{}").expect("json")),
+            (
+                "a missing field",
+                Json::parse("{\"kept_previous\": {\"version\": \"0.5.0\"}}").expect("json"),
+            ),
+        ] {
+            assert!(recorded_kept(&receipt, exe).is_none(), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_kept_copy_is_removed_as_a_file_and_never_through_a_link() {
+        let temp = Temp::new("remove-kept");
+        let dir = &temp.0;
+        let sha = "ab".repeat(32);
+        let kept = |path: PathBuf| Kept {
+            version: "0.5.0".to_string(),
+            path,
+            sha256: sha.clone(),
+        };
+        let file = dir.join("kept-file");
+        std::fs::write(&file, b"x").expect("a file");
+        remove_kept(&kept(file.clone()));
+        assert!(!file.exists());
+        // A directory at the name is left alone.
+        let sub = dir.join("kept-dir");
+        std::fs::create_dir(&sub).expect("a directory");
+        remove_kept(&kept(sub.clone()));
+        assert!(sub.is_dir());
+        #[cfg(unix)]
+        {
+            let target = dir.join("target");
+            std::fs::write(&target, b"precious").expect("target");
+            let link = dir.join("kept-link");
+            std::os::unix::fs::symlink(&target, &link).expect("a link");
+            remove_kept(&kept(link.clone()));
+            assert!(std::fs::symlink_metadata(&link).is_ok(), "the link went");
+            assert_eq!(std::fs::read(&target).expect("target"), b"precious");
+        }
+    }
+
+    #[test]
+    fn the_answer_must_be_the_one_asked_for() {
+        let ok = |u: &Updated, v: &str, r: Option<&str>, d: bool| agrees(u, v, r, d).is_ok();
+        let up = updated_of("updated", "0.6.0", "0.7.0");
+        assert!(ok(&up, "0.6.0", None, false));
+        assert!(ok(&up, "0.6.0", Some("0.7.0"), false));
+        // A release other than the one named.
+        assert!(!ok(&up, "0.6.0", Some("0.8.0"), false));
+        // A starting version other than the installed one.
+        assert!(!ok(&up, "0.5.0", None, false));
+        // "updated" to an older release, or to the same one.
+        assert!(!ok(
+            &updated_of("updated", "0.7.0", "0.6.0"),
+            "0.7.0",
+            None,
+            true
+        ));
+        assert!(!ok(
+            &updated_of("updated", "0.6.0", "0.6.0"),
+            "0.6.0",
+            None,
+            false
+        ));
+        // "current" only for the same version.
+        assert!(ok(
+            &updated_of("current", "0.6.0", "0.6.0"),
+            "0.6.0",
+            None,
+            false
+        ));
+        assert!(!ok(
+            &updated_of("current", "0.6.0", "0.7.0"),
+            "0.6.0",
+            None,
+            false
+        ));
+        // A downgrade needs the flag and a named release.
+        let down = updated_of("downgraded", "0.7.0", "0.6.0");
+        assert!(ok(&down, "0.7.0", Some("0.6.0"), true));
+        assert!(!ok(&down, "0.7.0", Some("0.6.0"), false));
+        assert!(!ok(&down, "0.7.0", None, true));
+        // An action that is not one of the three.
+        assert!(!ok(
+            &updated_of("reinstalled", "0.6.0", "0.7.0"),
+            "0.6.0",
+            None,
+            false
+        ));
+        // A version that is not a version.
+        assert!(!ok(&updated_of("updated", "x", "y"), "x", None, false));
+        let Err(failure) = agrees(&up, "0.5.0", None, false) else {
+            panic!("refused");
+        };
+        assert_eq!(failure.code, "internal");
+    }
+
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, body).expect("a script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_binary_is_run_for_the_first_line_it_says() {
+        let temp = Temp::new("version-ok");
+        let ok = script(
+            &temp.0,
+            "ok",
+            "#!/bin/sh\necho \"oskac 0.7.0\"\necho more\n",
+        );
+        assert_eq!(reported_version(&ok).ok().as_deref(), Some("oskac 0.7.0"));
+        // It runs with an empty environment: nothing of ours leaks to it.
+        let env = script(&temp.0, "env", "#!/bin/sh\necho \"v${HOME:-none}\"\n");
+        assert_eq!(reported_version(&env).ok().as_deref(), Some("vnone"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_binary_that_fails_to_report_its_version_is_refused() {
+        let temp = Temp::new("version-bad");
+        let dir = &temp.0;
+        for (why, path) in [
+            (
+                "exits with an error after printing a version",
+                script(dir, "fails", "#!/bin/sh\necho \"oskac 0.7.0\"\nexit 3\n"),
+            ),
+            ("is not a program", {
+                let junk = dir.join("junk");
+                std::fs::write(&junk, b"not a program").expect("junk");
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&junk, std::fs::Permissions::from_mode(0o755))
+                        .expect("mode");
+                }
+                junk
+            }),
+            ("is missing", dir.join("missing")),
+        ] {
+            let Err(failure) = reported_version(&path) else {
+                panic!("{why}: accepted");
+            };
+            assert_eq!(failure.code, "version_mismatch", "{why}");
+            assert!(failure.message.contains("nothing was changed"), "{why}");
+        }
+        // A failure that printed something says what.
+        let loud = script(dir, "loud", "#!/bin/sh\necho oops\nexit 1\n");
+        let Err(failure) = reported_version(&loud) else {
+            panic!("accepted");
+        };
+        assert!(failure.message.contains("'oops'"), "{}", failure.message);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_file_must_be_a_real_file_and_is_made_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new("ready");
+        let dir = &temp.0;
+        let live = dir.join("oskac");
+        let staged = dir.join("staged");
+        std::fs::write(&staged, b"binary").expect("staged");
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        assert!(ready(&staged, &live).is_ok(), "a regular file is accepted");
+        let mode = std::fs::metadata(&staged)
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+        // Nothing staged, an empty file, a directory and a link are not binaries.
+        let empty = dir.join("empty");
+        std::fs::write(&empty, b"").expect("empty");
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).expect("dir");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&staged, &link).expect("link");
+        for (why, path) in [
+            ("missing", dir.join("missing")),
+            ("empty", empty),
+            ("a directory", sub),
+            ("a link", link),
+        ] {
+            let Err(failure) = ready(&path, &live) else {
+                panic!("{why}: accepted");
+            };
+            assert_eq!(failure.code, "internal", "{why}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_genuine_release_binary_is_kept_and_the_copy_has_the_published_digest() {
+        let temp = Temp::new("keep");
+        let dir = &temp.0;
+        let exe = dir.join("oskac");
+        std::fs::write(&exe, b"the running release").expect("exe");
+        let digest = digest_of(b"the running release");
+        let leftovers = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .expect("dir")
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        // A binary the signed sums do not list has no digest to record.
+        for (why, identity) in [
+            ("modified", identity_of("modified", Some(digest.clone()))),
+            ("unknown", identity_of("unknown_release", None)),
+            ("skipped", identity_of("skipped", None)),
+            ("genuine without a digest", identity_of("genuine", None)),
+        ] {
+            assert!(keep_copy(&exe, "0.6.0", &identity).is_err(), "{why}");
+            assert_eq!(leftovers(), ["oskac"], "{why}");
+        }
+        // A digest the copy does not have: refused, and no temporary file.
+        let wrong = identity_of("genuine", Some("ab".repeat(32)));
+        let Err(why) = keep_copy(&exe, "0.6.0", &wrong) else {
+            panic!("kept a copy with another digest");
+        };
+        assert!(why.contains("not the published one"), "{why}");
+        assert_eq!(leftovers(), ["oskac"]);
+        // The right one: kept beside the live binary, byte for byte.
+        let genuine = identity_of("genuine", Some(digest.clone()));
+        let kept = keep_copy(&exe, "0.6.0", &genuine).expect("kept");
+        assert_eq!(Some(kept.path.clone()), kept_path(&exe, "0.6.0"));
+        assert_eq!(kept.version, "0.6.0");
+        assert_eq!(kept.sha256, digest);
+        assert_eq!(
+            std::fs::read(&kept.path).expect("copy"),
+            b"the running release"
+        );
+        assert_eq!(leftovers().len(), 2, "{:?}", leftovers());
+        // Keeping again replaces the earlier copy.
+        std::fs::write(&kept.path, b"stale").expect("stale");
+        let again = keep_copy(&exe, "0.6.0", &genuine).expect("kept again");
+        assert_eq!(
+            std::fs::read(&again.path).expect("copy"),
+            b"the running release"
+        );
+    }
+
+    /// A managed install on disk: the home, its receipt (with a kept copy
+    /// when `old_kept` is true), its version file and its binary.
+    struct Home {
+        _temp: Temp,
+        home: PathBuf,
+        exe: PathBuf,
+        kept: PathBuf,
+    }
+
+    fn home(name: &str, old_kept: bool) -> Home {
+        let temp = Temp::new(name);
+        let home = temp.0.join(".oska");
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let exe = bin.join("oskac");
+        std::fs::write(&exe, b"old binary").expect("exe");
+        std::fs::write(home.join("version"), "0.6.0\n").expect("version");
+        let kept = kept_path(&exe, "0.5.0").expect("a name");
+        std::fs::write(&kept, b"older binary").expect("kept");
+        let kept_field = if old_kept {
+            format!(
+                "  \"kept_previous\": {{\"version\": \"0.5.0\", \"path\": {}, \"sha256\": {}}},\n",
+                quote(&kept.to_string_lossy()),
+                quote(&"cd".repeat(32))
+            )
+        } else {
+            String::new()
+        };
+        let kept_entry = if old_kept {
+            format!(
+                "    {{\"path\": {}, \"kind\": \"binary\", \"sha256\": {}}},\n",
+                quote(&kept.to_string_lossy()),
+                quote(&"cd".repeat(32))
+            )
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "{{\n  \"schema\": 1,\n  \"version\": \"0.6.0\",\n  \"previous_version\": \"0.5.0\",\n{kept_field}  \"tag\": \"v0.6.0\",\n  \"sha256\": \"{}\",\n  \"index_serial\": 9,\n  \"files\": [\n    {{\"path\": {}, \"kind\": \"binary\", \"sha256\": \"{}\"}},\n{kept_entry}    {{\"path\": {}, \"kind\": \"record\", \"sha256\": \"{}\"}},\n    {{\"path\": {}, \"kind\": \"record\"}}\n  ]\n}}\n",
+            "ab".repeat(32),
+            quote(&exe.to_string_lossy()),
+            "ab".repeat(32),
+            quote(&home.join("version").to_string_lossy()),
+            "cd".repeat(32),
+            quote(&home.join("receipt.json").to_string_lossy()),
+        );
+        std::fs::write(home.join("receipt.json"), text).expect("receipt");
+        Home {
+            _temp: temp,
+            home,
+            exe,
+            kept,
+        }
+    }
+
+    fn read_receipt(home: &Home) -> Receipt {
+        let path = home.home.join("receipt.json");
+        let text = std::fs::read_to_string(&path).expect("receipt");
+        let json = Json::parse(&text).expect("json");
+        Receipt {
+            path,
+            text,
+            json,
+            managed: true,
+        }
+    }
+
+    fn files_of(json: &Json) -> Vec<(String, String)> {
+        let Some(Json::Arr(files)) = json.get("files") else {
+            panic!("no files");
+        };
+        files
+            .iter()
+            .map(|f| {
+                let text = |k: &str| f.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+                (text("kind"), text("path"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_new_receipt_records_the_update_and_drops_the_kept_copy_it_replaces() {
+        let h = home("records-update", true);
+        let old = read_receipt(&h);
+        let old_kept = recorded_kept(&old.json, &h.exe).expect("an old copy");
+        let new_path = kept_path(&h.exe, "0.6.0").expect("a name");
+        let new_kept = Kept {
+            version: "0.6.0".to_string(),
+            path: new_path.clone(),
+            sha256: "12".repeat(32),
+        };
+        let updated = updated_of("updated", "0.6.0", "0.7.0");
+        let records = Records::prepare(&old, &updated, &h.exe, Some(&old_kept), Some(&new_kept))
+            .expect("prepared");
+        // Nothing is in place until the commit.
+        assert_eq!(
+            std::fs::read_to_string(&old.path).expect("receipt"),
+            old.text
+        );
+        assert_eq!(
+            std::fs::read_to_string(h.home.join("version")).expect("v"),
+            "0.6.0\n"
+        );
+        records.commit().expect("committed");
+        let json = read_receipt(&h).json;
+        let field = |k: &str| json.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+        assert_eq!(field("version"), "0.7.0");
+        assert_eq!(field("previous_version"), "0.6.0");
+        assert_eq!(field("tag"), "v0.7.0");
+        assert_eq!(field("sha256"), "ef".repeat(32));
+        let kept = json.get("kept_previous").expect("a kept copy is recorded");
+        assert_eq!(kept.get("version").and_then(Json::as_str), Some("0.6.0"));
+        assert_eq!(
+            kept.get("path").and_then(Json::as_str),
+            Some(new_path.to_string_lossy().as_ref())
+        );
+        // The serial the receipt remembered is higher than the index's: kept.
+        assert_eq!(json.get("index_serial"), Some(&Json::Num("9".to_string())));
+        // Uninstall lists the new copy before the receipt, and not the old.
+        let files = files_of(&json);
+        let at = |kind: &str, path: &Path| {
+            files
+                .iter()
+                .position(|f| f.0 == kind && f.1 == path.to_string_lossy())
+        };
+        assert!(at("binary", &h.kept).is_none(), "{files:?}");
+        let new_at = at("binary", &new_path).expect("the new copy is listed");
+        let receipt_at = at("record", &h.home.join("receipt.json")).expect("the receipt");
+        assert!(new_at < receipt_at, "{files:?}");
+        // The version file and its checksum follow the new version.
+        assert_eq!(
+            std::fs::read_to_string(h.home.join("version")).expect("v"),
+            "0.7.0\n"
+        );
+        let Some(Json::Arr(entries)) = json.get("files") else {
+            panic!("files");
+        };
+        let sum_of = |path: &Path| {
+            entries
+                .iter()
+                .find(|e| e.get("path").and_then(Json::as_str) == Some(&path.to_string_lossy()))
+                .and_then(|e| e.get("sha256").and_then(Json::as_str))
+                .map(str::to_string)
+        };
+        assert_eq!(sum_of(&h.exe), Some("ef".repeat(32)));
+        assert_eq!(sum_of(&h.home.join("version")), Some(digest_of(b"0.7.0\n")));
+        // No temporary file is left in the home.
+        let names: Vec<_> = std::fs::read_dir(&h.home)
+            .expect("home")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[test]
+    fn an_update_without_keep_previous_leaves_no_kept_copy_in_the_receipt() {
+        let h = home("records-no-keep", true);
+        let old = read_receipt(&h);
+        let old_kept = recorded_kept(&old.json, &h.exe).expect("an old copy");
+        let updated = updated_of("updated", "0.6.0", "0.7.0");
+        Records::prepare(&old, &updated, &h.exe, Some(&old_kept), None)
+            .expect("prepared")
+            .commit()
+            .expect("committed");
+        let json = read_receipt(&h).json;
+        assert!(json.get("kept_previous").is_none());
+        assert!(files_of(&json)
+            .iter()
+            .all(|f| f.1 != h.kept.to_string_lossy()));
+    }
+
+    #[test]
+    fn a_receipt_that_cannot_be_prepared_changes_nothing() {
+        let h = home("records-refused", false);
+        let old = read_receipt(&h);
+        let before = std::fs::read_to_string(&old.path).expect("receipt");
+        let names = || -> Vec<String> {
+            let mut n: Vec<String> = std::fs::read_dir(&h.home)
+                .expect("home")
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            n.sort();
+            n
+        };
+        let listing = names();
+        // No digest for the new binary: nothing to record.
+        let mut no_digest = updated_of("updated", "0.6.0", "0.7.0");
+        no_digest.sha256 = None;
+        let Err(why) = Records::prepare(&old, &no_digest, &h.exe, None, None) else {
+            panic!("prepared without a digest");
+        };
+        assert_eq!(why, "no digest");
+        // A receipt that is not an object cannot be edited.
+        let array = Receipt {
+            path: old.path.clone(),
+            text: "[]".to_string(),
+            json: Json::Arr(Vec::new()),
+            managed: true,
+        };
+        let updated = updated_of("updated", "0.6.0", "0.7.0");
+        let Err(why) = Records::prepare(&array, &updated, &h.exe, None, None) else {
+            panic!("prepared an array");
+        };
+        assert!(why.contains("not an object"), "{why}");
+        assert_eq!(std::fs::read_to_string(&old.path).expect("receipt"), before);
+        assert_eq!(names(), listing);
+    }
+
+    #[test]
+    fn discarding_prepared_records_removes_only_the_temporary_files() {
+        let h = home("records-discard", false);
+        let old = read_receipt(&h);
+        let updated = updated_of("updated", "0.6.0", "0.7.0");
+        let records = Records::prepare(&old, &updated, &h.exe, None, None).expect("prepared");
+        let (receipt_tmp, version_tmp) = (
+            records.receipt.0.clone(),
+            records
+                .version
+                .as_ref()
+                .map(|v| v.0.clone())
+                .expect("a version"),
+        );
+        assert!(receipt_tmp.exists() && version_tmp.exists());
+        records.discard();
+        assert!(!receipt_tmp.exists() && !version_tmp.exists());
+        assert_eq!(
+            std::fs::read_to_string(&old.path).expect("receipt"),
+            old.text
+        );
+        assert_eq!(
+            std::fs::read_to_string(h.home.join("version")).expect("v"),
+            "0.6.0\n"
+        );
+    }
+
     /// A file or link at the name of a temporary file is replaced, never
     /// written through.
     #[cfg(unix)]

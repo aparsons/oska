@@ -501,7 +501,15 @@ impl Drop for Tasks {
         if !self.owner {
             return;
         }
-        self.shared.cancel.store(true, Ordering::Release);
+        // Set under the table's lock: a worker checks the flag and then
+        // waits without releasing it, so it either sees the flag or is
+        // already waiting when the wake-up comes. Without the lock the
+        // wake-up could fall between the two, and joining the worker
+        // below would wait for ever.
+        {
+            let _state = self.shared.lock();
+            self.shared.cancel.store(true, Ordering::Release);
+        }
         self.shared.changed.notify_all();
         let handles = std::mem::take(
             &mut *self
