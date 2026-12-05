@@ -468,6 +468,18 @@ _Avoid_: verification level, proof state, contract mode
 The long-running `oskac lsp` process that editors and agents ask about Oska code over the editor protocol: errors, where a name is defined and used, and a value's type and authority.
 _Avoid_: LSP (the protocol, not the server), Claude LSP server (the server is the same for every editor; Claude Code reaches it through the plugin)
 
+**Error node**:
+A place in the syntax tree that stands for source text the parser could not read, so that the text around it still parses. A tree that holds one is for tools that read broken code, such as the language server and `oskac check`; build and run refuse any program whose tree holds one, and the checker reports no type error for code inside one.
+_Avoid_: partial AST, recovered node, placeholder
+
+**Position index**:
+The table the checker keeps, beside its report, of what is at each place in the source: the type, the definition a name resolves to, every use of a definition, and the authority a function holds. The language server answers hover, go to definition and find references from it.
+_Avoid_: symbol table (that is what the checker builds before it), cache
+
+**Stale answer**:
+A language server answer taken from the position index of the last check that had no syntax error, given while the file does not parse and marked as out of date to the client.
+_Avoid_: cached answer, fallback result
+
 **Snapshot**:
 The stored rendering of a value that a test's `t.assert_snapshot(value)` compares the value with: one file per assertion, `snapshots/<test-file>/<test-name>.snap`, committed with the tests. The test runner, never the test, reads and writes it, and `oskac test --update` writes the new and changed ones. Only this sense: a value captured with `old(...)` is a pre-state value, and a saved authority report is an authority baseline.
 _Avoid_: golden file, fixture (for this concept)
