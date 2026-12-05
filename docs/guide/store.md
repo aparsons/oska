@@ -142,7 +142,7 @@ A signed checkpoint would detect this. It is a later spec.
 
 ## Error codes
 
-Every `StoreError` has a stable code, `StoreError.code()`, so a program can choose what to do without reading text. `title()` is a short title of the kind. `message()` is one line of text, and `to_json()` is a problem document in the shape of RFC 9457: `type` (`urn:oska:store:` and the code), `title`, `detail` (the message), `code`, and `line`, `live` and `budget` where the error has them. No error holds a record's content, a key or a label: only line numbers, counts and fixed reasons. The `detail` of an `S0001` error holds the operating system's text, so treat it as untrusted.
+Every `StoreError` has a stable code, `StoreError.code()`, so a program can choose what to do without reading text. `title()` is a short title of the kind. `message()` is one line of text, and `to_json()` is a problem document in the shape of RFC 9457: `type` (`urn:oska:store:` and the code), `title`, `detail` (the message), `code`, and `line`, `live`, `budget`, `expected` and `actual` where the error has them. No error holds a record's content, a key or a label: only line numbers, counts and fixed reasons. The `detail` of an `S0001` error holds the operating system's text, so treat it as untrusted.
 
 | Code | Variant | Meaning | What to do |
 | --- | --- | --- | --- |
@@ -155,8 +155,15 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0007` | `Seal` | The store could not seal a record. It has not happened with a key that opened a record. | Report it. |
 | `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
 | `S0009` | `Format` | A record's header names a format version this version does not read. Nothing is read or repaired. | Update `oskac`, or leave the store. |
+| `S0010` | `Conflict` | A conditional write (`put_if`, `delete_if`) named a revision that the key no longer has. Nothing was written. `to_json` has `expected` and `actual`. | Read the key again and decide, then retry with the new revision. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
+
+## Revisions and conditional writes
+
+Every key has a **revision**: the sequence number of the write that last changed it. `get_rev(key)` returns it, and `0` for a key with no record, whether it was never written or was deleted. A new `put` gives a new revision, so a key that is deleted and written again has a different one. The revision is rebuilt in memory while the log replays, and a snapshot records each live key's revision as a `rev` member of its record, so it survives a snapshot and a reopen. The log's format is unchanged. The snapshot gains that one optional member: a reader that predates it reads only the members it knows and ignores `rev`, and a snapshot with no `rev` (one written before revisions) is read with each record at the snapshot's own sequence number, which is a revision a conditional write can name.
+
+`put_if(key, value, expected)` and `delete_if(key, expected)` write only when the key is still at revision `expected`. `0` means "no record", so `put_if(key, value, 0)` creates a key and never replaces one, and `delete_if(key, 0)` on a key with no record returns `Ok` and writes nothing (no tombstone, no sequence number). Otherwise they return `Conflict` (`S0009`) with the revision you expected and the revision the key has, and write nothing. Read the revision with `get_rev`, decide, and write with it: a write by anyone else in between makes yours a `Conflict` instead of silently replacing theirs.
 
 ## Labels and trust
 
