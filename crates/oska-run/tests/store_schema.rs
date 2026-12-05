@@ -734,7 +734,7 @@ fn a_store_written_before_schema_versions_opens_and_reads_through_version_zero()
         assert_eq!(wrote, "wrote\n", "{name}");
         let out = run_old(
             &mut host,
-            &format!("    io.println(dump(read, key, v2_from_legacy(), [\"k1\", \"k3\", \"b\"]))?"),
+            "    io.println(dump(read, key, v2_from_legacy(), [\"k1\", \"k3\", \"b\"]))?",
         );
         assert_eq!(out, "k1 3 none\nk3 4 none\nb 5 new\n", "{name}");
         // The old code's reader (no version) now refuses the tagged record.
