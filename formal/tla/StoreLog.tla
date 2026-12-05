@@ -22,6 +22,20 @@
 (* then reads the log as far as each record's checksum and its place in    *)
 (* the chain hold. A torn record has no valid checksum.                    *)
 (*                                                                         *)
+(* The checkpoint (ADR 0053, spec #1044): WriteCheckpoint signs the        *)
+(* durable sequence and keeps it outside the store directory, so a crash  *)
+(* and an attacker on the directory cannot change it. Open checks it       *)
+(* (CheckCheckpoint): a store with fewer records than the checkpoint is    *)
+(* refused. Tamper is that attacker: it puts back an older copy of the     *)
+(* directory, or cuts the log at a record boundary (both leave a valid     *)
+(* chain of the first k records), and may write an unknown format version  *)
+(* in the header (CheckVersion: open refuses it). A record's hash chain    *)
+(* makes a fork differ at its sequence; the model reads a record's         *)
+(* identity as its hash, so a copy that is not a prefix is not modelled.   *)
+(* A batch is one append: with BatchAtomic it is one chain record, torn   *)
+(* whole or not at all; without it, two records, and a crash may keep      *)
+(* only the first (NoHalfBatch).                                           *)
+(*                                                                         *)
 (* The model assumes dropping the log's front is atomic and durable (the   *)
 (* log is a sequence of files and the old one is removed with a directory  *)
 (* sync); store-log.md says so. Tampering with a file is not modelled: the *)
@@ -48,7 +62,11 @@ CONSTANTS
   AckAfterSync,       \* TRUE: a write is acknowledged only after Sync
   SyncSnapshotFirst,  \* TRUE: the snapshot's data is synced before Rename
   SyncAfterLines,     \* TRUE: SyncSnap waits until every line is written
-  VerifyChecksum      \* TRUE: open refuses a record or snapshot that is torn
+  VerifyChecksum,     \* TRUE: open refuses a record or snapshot that is torn
+  CheckCheckpoint,    \* TRUE: open refuses a store shorter than its checkpoint
+  CheckpointAfterSync,\* TRUE: a checkpoint covers only records Sync made durable
+  CheckVersion,       \* TRUE: open refuses a format version it does not know
+  BatchAtomic         \* TRUE: a batch is one record; FALSE: one record a write
 
 VARIABLES
   written,     \* every record written, in order; the first logSync are durable
@@ -62,17 +80,25 @@ VARIABLES
   recovered,   \* the records open found
   snapWritten, \* lines written to the temporary snapshot file
   snapDurable, \* lines of it that a sync made durable
-  closed       \* records in closed segments (the active segment follows)
+  closed,      \* records in closed segments (the active segment follows)
+  cpSeq,       \* the sequence of the latest signed checkpoint
+  tampered,    \* an attacker changed the directory and the store opened
+  refused,     \* open refused the store
+  hdr          \* the format version in the header that open read
 
 vars == <<written, logSync, acked, base, phase, snapN, dataSynced,
-          crashed, recovered, snapWritten, snapDurable, closed>>
+          crashed, recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
+
+Known == 1
+Unknown == 2
 
 Chunk == 2  \* records open reads at a time
 
 Min2(a, b) == IF a < b THEN a ELSE b
 
-Rec == [lab : 0 .. MaxLabel, ok : BOOLEAN]
-Torn == [lab |-> 0, ok |-> FALSE]
+\* left: how many records of the same batch still follow this one.
+Rec == [lab : 0 .. MaxLabel, ok : BOOLEAN, left : 0 .. 1]
+Torn == [lab |-> 0, ok |-> FALSE, left |-> 0]
 
 TypeOK ==
   /\ written \in Seq(Rec)
@@ -89,6 +115,10 @@ TypeOK ==
   /\ snapWritten \in 0 .. snapN
   /\ snapDurable \in 0 .. snapWritten
   /\ closed \in 0 .. Len(written)
+  /\ cpSeq \in 0 .. Len(written)
+  /\ tampered \in BOOLEAN
+  /\ refused \in BOOLEAN
+  /\ hdr \in {Known, Unknown}
 
 Init ==
   /\ written = <<>>
@@ -103,29 +133,57 @@ Init ==
   /\ snapWritten = 0
   /\ snapDurable = 0
   /\ closed = 0
+  /\ cpSeq = 0
+  /\ tampered = FALSE
+  /\ refused = FALSE
+  /\ hdr = Known
 
-Running == ~crashed
+Running == ~crashed /\ ~tampered
 
 Put(l) ==
   /\ Running
   /\ Len(written) < MaxWrites
-  /\ written' = Append(written, [lab |-> l, ok |-> TRUE])
+  /\ written' = Append(written, [lab |-> l, ok |-> TRUE, left |-> 0])
   /\ UNCHANGED <<logSync, acked, base, phase, snapN, dataSynced, crashed,
-                 recovered, snapWritten, snapDurable, closed>>
+                 recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
+
+\* A batch of two writes: one append. With BatchAtomic it is one record,
+\* which a crash tears whole or keeps whole; without, two records.
+PutBatch(l) ==
+  /\ Running
+  /\ IF BatchAtomic
+       THEN /\ Len(written) < MaxWrites
+            /\ written' = Append(written, [lab |-> l, ok |-> TRUE, left |-> 0])
+       ELSE /\ Len(written) + 2 <= MaxWrites
+            /\ written' = Append(Append(written, [lab |-> l, ok |-> TRUE, left |-> 1]),
+                                  [lab |-> l, ok |-> TRUE, left |-> 0])
+  /\ UNCHANGED <<logSync, acked, base, phase, snapN, dataSynced, crashed,
+                 recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
+
+\* Sign the sequence and keep it outside the directory. It covers only
+\* records a sync made durable (CheckpointAfterSync); without that rule the
+\* checkpoint can name a record a crash then loses.
+WriteCheckpoint ==
+  /\ Running
+  /\ cpSeq < IF CheckpointAfterSync THEN logSync ELSE Len(written)
+  /\ cpSeq' = IF CheckpointAfterSync THEN logSync ELSE Len(written)
+  /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
+                 crashed, recovered, snapWritten, snapDurable, closed,
+                 tampered, refused, hdr>>
 
 Sync ==
   /\ Running
   /\ logSync < Len(written)
   /\ logSync' = Len(written)
   /\ UNCHANGED <<written, acked, base, phase, snapN, dataSynced, crashed,
-                 recovered, snapWritten, snapDurable, closed>>
+                 recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
 
 Ack ==
   /\ Running
   /\ acked < IF AckAfterSync THEN logSync ELSE Len(written)
   /\ acked' = acked + 1
   /\ UNCHANGED <<written, logSync, base, phase, snapN, dataSynced, crashed,
-                 recovered, snapWritten, snapDurable, closed>>
+                 recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
 
 SnapTmp ==
   /\ Running
@@ -136,7 +194,7 @@ SnapTmp ==
   /\ snapWritten' = 0
   /\ snapDurable' = 0
   /\ UNCHANGED <<written, logSync, acked, base, dataSynced, crashed,
-                 recovered, closed>>
+                 recovered, closed, cpSeq, tampered, refused, hdr>>
 
 \* The writer appends the next line of the snapshot to the temporary file.
 SnapLine ==
@@ -145,7 +203,7 @@ SnapLine ==
   /\ snapWritten < snapN
   /\ snapWritten' = snapWritten + 1
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
-                 crashed, recovered, snapDurable, closed>>
+                 crashed, recovered, snapDurable, closed, cpSeq, tampered, refused, hdr>>
 
 \* A sync makes the lines written so far durable. With SyncAfterLines it
 \* waits for the last line; without it, it may come early and leave later
@@ -158,7 +216,7 @@ SyncSnap ==
   /\ dataSynced' = TRUE
   /\ snapDurable' = snapWritten
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, crashed,
-                 recovered, snapWritten, closed>>
+                 recovered, snapWritten, closed, cpSeq, tampered, refused, hdr>>
 
 Rename ==
   /\ Running
@@ -167,14 +225,14 @@ Rename ==
   /\ dataSynced \/ ~SyncSnapshotFirst
   /\ phase' = "renamed"
   /\ UNCHANGED <<written, logSync, acked, base, snapN, dataSynced, crashed,
-                 recovered, snapWritten, snapDurable, closed>>
+                 recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
 
 SyncDir ==
   /\ Running
   /\ phase = "renamed"
   /\ phase' = "durable"
   /\ UNCHANGED <<written, logSync, acked, base, snapN, dataSynced, crashed,
-                 recovered, snapWritten, snapDurable, closed>>
+                 recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
 
 Truncate ==
   /\ Running
@@ -182,7 +240,7 @@ Truncate ==
   /\ phase' = "truncated"
   /\ base' = snapN
   /\ UNCHANGED <<written, logSync, acked, snapN, dataSynced, crashed,
-                 recovered, snapWritten, snapDurable, closed>>
+                 recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
 
 \* What open finds. snap is the snapshot's records (empty when it is absent
 \* or refused). It reads the log file's records base+1 .. k, the next one
@@ -225,7 +283,7 @@ Crash ==
        IN recovered' = ChunkScan(snap, base + 1, k, torn)
   /\ crashed' = TRUE
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
-                 snapWritten, snapDurable, closed>>
+                 snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr>>
 
 \* Seal the active segment: sync it, so every record so far is in a closed,
 \* durable segment, and the next record starts a new file.
@@ -235,15 +293,31 @@ CloseSegment ==
   /\ logSync' = Len(written)
   /\ closed' = Len(written)
   /\ UNCHANGED <<written, acked, base, phase, snapN, dataSynced, crashed,
-                 recovered, snapWritten, snapDurable>>
+                 recovered, snapWritten, snapDurable, cpSeq, tampered, refused, hdr>>
 
-Done == crashed /\ UNCHANGED vars
+\* The attacker's open: the directory holds the first k records of the
+\* chain (a cut log, or an older copy put back), and a header version v.
+\* Open refuses it when it is shorter than the checkpoint, or the version is
+\* unknown, each only if the check is on.
+Tamper ==
+  /\ Running
+  /\ \E k \in 0 .. Len(written), v \in {Known, Unknown} :
+       LET no == (CheckCheckpoint /\ k < cpSeq) \/ (CheckVersion /\ v = Unknown)
+       IN /\ refused' = no
+          /\ recovered' = IF no THEN <<>> ELSE SubSeq(written, 1, k)
+          /\ hdr' = v
+  /\ tampered' = TRUE
+  /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
+                 crashed, cpSeq, snapWritten, snapDurable, closed>>
+
+Done == (crashed \/ tampered) /\ UNCHANGED vars
 
 Next ==
-  \/ \E l \in 0 .. MaxLabel : Put(l)
+  \/ \E l \in 0 .. MaxLabel : Put(l) \/ PutBatch(l)
+  \/ WriteCheckpoint
   \/ Sync \/ Ack \/ SnapTmp \/ SnapLine \/ SyncSnap \/ Rename \/ SyncDir \/ Truncate
   \/ CloseSegment
-  \/ Crash
+  \/ Crash \/ Tamper
   \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -280,5 +354,35 @@ TruncateOnlyAfterWholeSnapshot ==
 
 \* A closed segment is durable: no record in one is lost to a crash.
 ClosedSegmentsDurable == closed <= logSync
+
+\* A crash never leaves a store shorter than its checkpoint, so open never
+\* refuses a store that only crashed.
+CrashMeetsCheckpoint ==
+  crashed => Len(recovered) >= cpSeq
+
+\* An opened store that an attacker changed has every record up to the
+\* checkpoint, unchanged: a cut log or an older copy was refused.
+NoSilentRollback ==
+  (tampered /\ ~refused) =>
+    /\ Len(recovered) >= cpSeq
+    /\ \A i \in 1 .. cpSeq : recovered[i] = written[i]
+
+\* A write that was acknowledged and lies at or below the checkpoint is in a
+\* store that opens after a crash or after an attacker's change that open
+\* did not refuse: the write is never lost below the checkpoint.
+AckedBelowCheckpoint ==
+  (crashed \/ (tampered /\ ~refused)) =>
+    \A i \in 1 .. Min2(Min2(acked, cpSeq), Len(recovered)) :
+      recovered[i] = written[i]
+
+\* A store whose header holds a version open does not know is refused.
+KnownVersionOnly ==
+  (tampered /\ ~refused) => hdr = Known
+
+\* A crash never leaves half a batch: the last record open takes does not
+\* promise another record of its batch.
+NoHalfBatch ==
+  crashed =>
+    (Len(recovered) = 0 \/ recovered[Len(recovered)].left = 0)
 
 =============================================================================
