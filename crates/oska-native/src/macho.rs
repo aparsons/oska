@@ -149,6 +149,11 @@ struct Section {
 /// `__DATA_CONST` right after `__const`, the manifest and payload of
 /// `embeds` ([`encode_manifest`]): unchanged from before this ticket
 /// when `embeds` is empty.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument names a distinct, independent input (ADR 0060's `key_source` and \
+              `obscure_key` are the last two); a struct would only rename this list"
+)]
 pub fn write(
     machine: &Machine,
     text: &dyn Code,

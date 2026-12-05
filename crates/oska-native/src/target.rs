@@ -285,6 +285,11 @@ impl Target {
     /// stack needs `stack` bytes, embedding `assets` (ADR 0060, ticket
     /// #1178; empty from every caller before this ticket, byte for byte
     /// as before).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument names a distinct, independent input (ADR 0060's `key_source` \
+                  and `obscure_key` are the last two); a struct would only rename this list"
+    )]
     pub(crate) fn file(
         self,
         text: &dyn Code,
@@ -359,13 +364,25 @@ impl Target {
                 // below it, in the 64 KiB the loader reserves by.
                 let reserve = (stack + (1 << 20)).next_multiple_of(1 << 16);
                 pe::write(
-                    text, rodata, data_size, &imports, reserve, assets, key_source, obscure_key,
+                    text,
+                    rodata,
+                    data_size,
+                    &imports,
+                    reserve,
+                    assets,
+                    key_source,
+                    obscure_key,
                 )
             }
         }
     }
 
     /// A Mach-O for `machine`, importing this target's functions.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument names a distinct, independent input (ADR 0060's `key_source` \
+                  and `obscure_key` are the last two); a struct would only rename this list"
+    )]
     fn macho(
         self,
         machine: &macho::Machine,
@@ -378,7 +395,14 @@ impl Target {
     ) -> Vec<u8> {
         let imports: Vec<&str> = self.platform().imports.iter().map(|i| i.symbol).collect();
         macho::write(
-            machine, text, rodata, data_size, &imports, assets, key_source, obscure_key,
+            machine,
+            text,
+            rodata,
+            data_size,
+            &imports,
+            assets,
+            key_source,
+            obscure_key,
         )
     }
 }

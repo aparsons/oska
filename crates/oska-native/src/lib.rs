@@ -268,6 +268,12 @@ pub fn build_hooked(
 /// itself in the manifest (there is no external source for it to name,
 /// unlike `key_source`) and writes the bytes it is given. Empty,
 /// [`build_hooked`] is byte for byte this.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument names a distinct, independent build input (ADR 0060's \
+              `key_source` and `obscure_key` are the last two); a struct would only rename \
+              this list"
+)]
 pub fn build_embedded(
     program: &Program,
     target: Target,

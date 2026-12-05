@@ -206,11 +206,11 @@ fn compile(
     json: bool,
     cached: &Cached,
 ) -> ExitCode {
-    if options.embedding.compress || options.embedding.obscure {
+    if options.embedding.compress {
         return refuse(
             &[not_yet_implemented(
-                "`--embed-compress` and `--embed-obscure` are not built yet (tickets #1180 and \
-                 #1182); build with `--embed` and `--embed-encrypt` alone",
+                "`--embed-compress` is not built yet (ticket #1180); build with `--embed`, \
+                 `--embed-encrypt` and `--embed-obscure` alone",
             )],
             json,
             ExitCode::from(2),
@@ -233,13 +233,44 @@ fn compile(
         Ok(assets) => assets,
         Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
     };
+    // `--embed-obscure` (ADR 0060, ticket #1182): a fresh key, generated
+    // here and compiled straight into the binary, seals every asset
+    // first — the inner layer, when `--embed-encrypt` also applies, so
+    // its externally supplied key ends up sealing the obscured
+    // ciphertext rather than the plaintext itself.
+    let obscure_key: Option<[u8; 16]> = if options.embedding.obscure {
+        match crate::embed::generate_obscure_key() {
+            Ok(key) => Some(key),
+            Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
+        }
+    } else {
+        None
+    };
+    let obscured: Option<Vec<crate::embed::SealedAsset>> = match &obscure_key {
+        None => None,
+        Some(key) => match crate::embed::seal_assets(&assets, key) {
+            Ok(sealed) => Some(sealed),
+            Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
+        },
+    };
+    // What the next layer, `--embed-encrypt`, seals: the obscured
+    // ciphertext when `--embed-obscure` applied, the plaintext
+    // otherwise.
+    let after_obscure: Vec<(String, Vec<u8>)> = match &obscured {
+        None => assets.clone(),
+        Some(sealed) => sealed
+            .iter()
+            .map(|asset| (asset.name.clone(), asset.sealed.clone()))
+            .collect(),
+    };
     // `--embed-encrypt` (ADR 0060, ticket #1181): the key is read once,
     // here, by `oskac` itself (plain Rust, not through Oska's capability
     // model, which is for the *running* program instead), and every
-    // asset is sealed with it before any backend sees it: a native build
-    // never holds a plaintext asset's bytes once this returns.
+    // asset is sealed with it, over whatever `--embed-obscure` already
+    // did, before any backend sees it: a native build never holds a
+    // plaintext asset's bytes once this returns.
     let mut key_digest: Option<String> = None;
-    let sealed = match &options.embedding.encrypt {
+    let encrypted = match &options.embedding.encrypt {
         None => None,
         Some(key_source) => {
             let key = match crate::embed::read_key(key_source, places.base_dir()) {
@@ -253,7 +284,7 @@ fn compile(
             // build whose key value changed misses the cache rather
             // than reusing a stale build sealed under the old key.
             key_digest = Some(crate::sha256::hex(&crate::sha256::digest(&key)));
-            match crate::embed::seal_assets(&assets, &key) {
+            match crate::embed::seal_assets(&after_obscure, &key) {
                 Ok(sealed) => Some(sealed),
                 Err(message) => {
                     return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE)
@@ -261,24 +292,25 @@ fn compile(
             }
         }
     };
-    let native_assets: Vec<oska_native::Asset<'_>> = match &sealed {
-        None => assets
-            .iter()
-            .map(|(name, bytes)| oska_native::Asset {
+    let native_assets: Vec<oska_native::Asset<'_>> = assets
+        .iter()
+        .enumerate()
+        .map(|(i, (name, plaintext))| {
+            let obscure_nonce = obscured.as_ref().map(|sealed| sealed[i].nonce);
+            let encrypt_nonce = encrypted.as_ref().map(|sealed| sealed[i].nonce);
+            let bytes: &[u8] = match (&encrypted, &obscured) {
+                (Some(sealed), _) => sealed[i].sealed.as_slice(),
+                (None, Some(sealed)) => sealed[i].sealed.as_slice(),
+                (None, None) => plaintext.as_slice(),
+            };
+            oska_native::Asset {
                 name,
                 bytes,
-                nonce: None,
-            })
-            .collect(),
-        Some(sealed) => sealed
-            .iter()
-            .map(|asset| oska_native::Asset {
-                name: &asset.name,
-                bytes: &asset.sealed,
-                nonce: Some(asset.nonce),
-            })
-            .collect(),
-    };
+                obscure_nonce,
+                encrypt_nonce,
+            }
+        })
+        .collect();
     let key_source: Option<oska_native::KeySource<'_>> =
         options
             .embedding
@@ -293,7 +325,12 @@ fn compile(
     // encrypted build's key source joins the key too: two builds of the
     // same plaintext under `env:` and `file:` (or different names or
     // paths) must never share a cached executable, since each is sealed
-    // for a different key, read back a different way at run time.
+    // for a different key, read back a different way at run time. An
+    // obscured build's freshly generated key joins it too, by digest
+    // alone, never the key's own bytes: since it is generated anew every
+    // build, this means `--embed-obscure` never reuses a cached
+    // executable across builds, which is the point of generating a
+    // fresh key each time.
     let mut embed_cache_flags: Vec<String> = assets
         .iter()
         .map(|(name, bytes)| {
@@ -303,6 +340,12 @@ fn compile(
             )
         })
         .collect();
+    if let Some(key) = &obscure_key {
+        embed_cache_flags.push(format!(
+            "obscure:{}",
+            crate::sha256::hex(&crate::sha256::digest(key))
+        ));
+    }
     if let Some(key_source) = &options.embedding.encrypt {
         let described = match key_source {
             crate::embed::KeySource::Env(name) => format!("env:{name}"),
@@ -357,6 +400,7 @@ fn compile(
                     crate::DNS_TEST_HOOKS,
                     &native_assets,
                     key_source,
+                    obscure_key.as_ref(),
                 )
             }
         }) {

@@ -57,6 +57,20 @@ pub struct EmbeddedEncryption {
     pub key_source: KeySource,
 }
 
+/// An embedded asset's obscuring (ADR 0060, `--embed-obscure`, ticket
+/// #1182): present only for a build that gave the flag, in which case
+/// `std.embedded.read` opens this layer with this nonce and `key`
+/// directly, the key compiled into the binary rather than read from
+/// anywhere outside it. When a build gave both `--embed-obscure` and
+/// `--embed-encrypt`, [`Host::embedded_asset`]'s bytes are sealed under
+/// the obscure key first and the encrypt key second, so `read` undoes
+/// the encrypt layer ([`EmbeddedEncryption`]) before this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedObscure {
+    pub nonce: [u8; 12],
+    pub key: [u8; 16],
+}
+
 /// The operating system, as the interpreter sees it.
 ///
 /// A host is `Send` because the interpreter runs on a thread of its own,
@@ -108,6 +122,21 @@ pub trait Host: Send {
     /// natively, never `oskac run`'s interpreter), answers `None` for
     /// every name.
     fn embedded_asset_encryption(&mut self, name: &str) -> Option<EmbeddedEncryption> {
+        let _ = name;
+        None
+    }
+
+    /// `name`'s obscuring (ADR 0060, `--embed-obscure`, ticket #1182):
+    /// `None` for a name the build did not obscure, in which case
+    /// [`Host::embedded_asset`]'s bytes (after undoing
+    /// [`Host::embedded_asset_encryption`], when that also applies) are
+    /// the plaintext itself; `Some` names the nonce and key, compiled
+    /// into the binary, this layer was sealed under. A host that
+    /// embeds nothing obscured, such as [`RealHost`] today
+    /// (`--embed-obscure` is `oskac build`'s alone, which compiles
+    /// natively, never `oskac run`'s interpreter), answers `None` for
+    /// every name.
+    fn embedded_asset_obscure(&mut self, name: &str) -> Option<EmbeddedObscure> {
         let _ = name;
         None
     }
@@ -1114,6 +1143,9 @@ pub struct FakeHost {
     /// Every embedded asset's encryption (ADR 0060, ticket #1181), by
     /// name, for one [`FakeHost::with_encrypted_embedded_asset`] made.
     embedded_encryption: BTreeMap<String, EmbeddedEncryption>,
+    /// Every embedded asset's obscuring (ADR 0060, ticket #1182), by
+    /// name, for one [`FakeHost::with_obscured_embedded_asset`] made.
+    embedded_obscure: BTreeMap<String, EmbeddedObscure>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     /// The files only their owner may use (mode `0o600`); every other
     /// file has mode `0o644`.
@@ -1159,6 +1191,7 @@ impl Default for FakeHost {
             env: BTreeMap::new(),
             embedded_assets: BTreeMap::new(),
             embedded_encryption: BTreeMap::new(),
+            embedded_obscure: BTreeMap::new(),
             files: BTreeMap::new(),
             private: BTreeSet::new(),
             dirs: BTreeSet::new(),
@@ -1217,6 +1250,61 @@ impl FakeHost {
         self.embedded_assets.insert(name.to_string(), sealed.into());
         self.embedded_encryption
             .insert(name.to_string(), EmbeddedEncryption { nonce, key_source });
+        self
+    }
+
+    /// The host with embedded asset `name` set to `sealed` (the
+    /// ciphertext and its 16-byte AES-128-GCM tag), as if a build with
+    /// `--embed-obscure` had sealed it under `nonce` and `key`, the key
+    /// compiled into the binary (ADR 0060, ticket #1182):
+    /// `std.embedded.read` opens it with `key` directly, never reading
+    /// it from anywhere outside the binary.
+    pub fn with_obscured_embedded_asset(
+        mut self,
+        name: &str,
+        sealed: impl Into<Vec<u8>>,
+        nonce: [u8; 12],
+        key: [u8; 16],
+    ) -> Self {
+        self.embedded_assets.insert(name.to_string(), sealed.into());
+        self.embedded_obscure
+            .insert(name.to_string(), EmbeddedObscure { nonce, key });
+        self
+    }
+
+    /// The host with embedded asset `name`'s stored bytes set to
+    /// `bytes`, without touching whichever of its encryption or
+    /// obscuring are already set: how a test composes both layers
+    /// (ADR 0060, ticket #1182), by setting the final, doubly-sealed
+    /// bytes once and then [`FakeHost::with_embedded_encryption`] and
+    /// [`FakeHost::with_embedded_obscuring`] to describe each layer.
+    pub fn with_embedded_asset_bytes(mut self, name: &str, bytes: impl Into<Vec<u8>>) -> Self {
+        self.embedded_assets.insert(name.to_string(), bytes.into());
+        self
+    }
+
+    /// The host with `name`'s encryption set to `nonce` and
+    /// `key_source`, without touching its stored bytes: the other half
+    /// of [`FakeHost::with_embedded_asset_bytes`], for composing
+    /// `--embed-encrypt` with `--embed-obscure` in one test.
+    pub fn with_embedded_encryption(
+        mut self,
+        name: &str,
+        nonce: [u8; 12],
+        key_source: KeySource,
+    ) -> Self {
+        self.embedded_encryption
+            .insert(name.to_string(), EmbeddedEncryption { nonce, key_source });
+        self
+    }
+
+    /// The host with `name`'s obscuring set to `nonce` and `key`,
+    /// without touching its stored bytes: the other half of
+    /// [`FakeHost::with_embedded_asset_bytes`], for composing
+    /// `--embed-obscure` with `--embed-encrypt` in one test.
+    pub fn with_embedded_obscuring(mut self, name: &str, nonce: [u8; 12], key: [u8; 16]) -> Self {
+        self.embedded_obscure
+            .insert(name.to_string(), EmbeddedObscure { nonce, key });
         self
     }
 
@@ -1672,6 +1760,10 @@ impl Host for FakeHost {
 
     fn embedded_asset_encryption(&mut self, name: &str) -> Option<EmbeddedEncryption> {
         self.embedded_encryption.get(name).cloned()
+    }
+
+    fn embedded_asset_obscure(&mut self, name: &str) -> Option<EmbeddedObscure> {
+        self.embedded_obscure.get(name).cloned()
     }
 
     fn now_millis(&mut self) -> i128 {

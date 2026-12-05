@@ -141,6 +141,11 @@ struct ImportTables {
 /// together, with a stack of `stack_reserve` bytes, and, appended to
 /// `.rdata`, the manifest and payload of `assets` ([`encode_manifest`]):
 /// unchanged from before this ticket when `assets` is empty.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument names a distinct, independent input (ADR 0060's `key_source` and \
+              `obscure_key` are the last two); a struct would only rename this list"
+)]
 pub fn write(
     text: &dyn Code,
     rodata: &[u8],
