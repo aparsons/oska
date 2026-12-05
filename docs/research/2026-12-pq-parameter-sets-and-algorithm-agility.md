@@ -175,3 +175,4 @@ Inference: because the sizes already changed between the 2025 and 2026 specifica
 
 - Oska has no fixed-size arrays (ADR 0031), so the marker-type design in section 6 needs them first. ADR 0064 records that decision.
 - ADR 0065 records the parameter-set, compat-profile and swap decisions.
+- HQC decisions (2026-12-05, ADR 0065): build only after a FIPS 207 draft and IANA codepoints exist; offer only the PQ/PQ groups with ML-KEM; only in an opt-in hedge profile; constant time from the first release.

@@ -12,6 +12,13 @@ Each parameter set is a type that owns its sizes, using the fixed-size arrays of
 
 HQC and FN-DSA are not implemented now. The interfaces are tested with a fake key encapsulation whose keys and ciphertexts have HQC sizes, which are several kilobytes, so no hard-coded size survives. Real implementations wait for a published FIPS draft and an assigned TLS codepoint.
 
+When that trigger fires, HQC is built under these rules:
+
+- **Start.** Both a published FIPS 207 draft and assigned IANA codepoints must exist.
+- **Groups.** Only the PQ/PQ groups that pair HQC with ML-KEM (HQC-192 with ML-KEM-768 and HQC-256 with ML-KEM-1024). Never HQC alone, and never with a classical algorithm.
+- **Profiles.** Only a new opt-in `hedge` policy profile offers HQC. The `default` and `cnsa-2.0` profiles never do.
+- **Constant time.** From the first release, with secret integers and a test of the generated code on every shipped backend. HQC does not ship until it passes.
+
 ## Why
 
 Bigger sets give the strength that stricter policies ask for, and they cost little once sizes live in one type. The smallest sets stay reachable so that Oska can talk to a peer that offers nothing larger, but only by choice and in plain view. HQC is NIST's backup to ML-KEM. As of 2026-12-05 FIPS 207 is unpublished and its TLS groups are unassigned, and its sizes are still changing, so code written now would be redone. The fake key encapsulation proves the swap for the price of a test.
@@ -20,6 +27,7 @@ Bigger sets give the strength that stricter policies ask for, and they cost litt
 
 - **Only 768/65 or 1024/87.** Smaller, but the smallest sets stay out of reach for peers that need them. Rejected.
 - **A runtime registry of trait objects.** More open, with a larger stack and heap cost. Rejected until a third-party algorithm is a real need.
+- **Offer HQC alone, or with X25519 or X448.** A lone HQC loses the lattice protection, and the classical pairings give no quantum protection if HQC breaks. Rejected.
 - **Implement HQC now, behind a flag.** Proves the swap, but the standard is not final and the reference code is not constant time. Rejected.
 
 ## Consequences
