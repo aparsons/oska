@@ -87,6 +87,22 @@ pub enum Symbol {
     /// ([`crate::intrinsics::Platform::imports`]), once the dynamic
     /// loader has bound it.
     Import(u16),
+    /// The embedded-asset manifest the file format appends right after
+    /// [`Module::rodata`] (ADR 0060, ticket #1178): its first byte, the
+    /// little-endian asset count that starts the manifest `elf.rs`,
+    /// `macho.rs` and `pe.rs` document. Empty (no assets embedded) when
+    /// the build embeds nothing; `std.rt`'s `embedded_read` never
+    /// reaches it then, since the checker never lets a program whose
+    /// build embeds nothing name an asset.
+    Embedded,
+    /// Right after the embedded-asset manifest's last byte: one past the
+    /// end of the whole manifest and payload. `std.rt`'s `embedded_read`
+    /// never reads at or past this address, however a stored length or
+    /// offset inside the manifest is corrupted (ticket #1178): it is the
+    /// one bound the generated code trusts, since the file format gives
+    /// it the same way it gives [`Symbol::Embedded`], not from a byte
+    /// the manifest itself carries.
+    EmbeddedEnd,
 }
 
 /// An integer type, as checked arithmetic sees it: its width in bits and

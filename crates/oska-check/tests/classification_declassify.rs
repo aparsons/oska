@@ -155,7 +155,13 @@ fn every_lower_call_is_an_audit_site() {
 #[test]
 fn an_unused_declassify_fails_the_release_check_only() {
     let src = "fn f(d: Declassify) {\n}";
-    let release = check_module_with(src, CheckOptions { release: true });
+    let release = check_module_with(
+        src,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    );
     let found: Vec<_> = release.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(found, ["E0296"]);
     assert_ok(src);
@@ -164,7 +170,13 @@ fn an_unused_declassify_fails_the_release_check_only() {
 #[test]
 fn a_used_declassify_passes_the_release_check() {
     let src = "fn f(d: Declassify, s: Classified<String, Internal>) -> String {\n    d.lower(s, Public)\n}";
-    let release = check_module_with(src, CheckOptions { release: true });
+    let release = check_module_with(
+        src,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    );
     assert!(release.diagnostics.is_empty(), "{:#?}", release.diagnostics);
 }
 

@@ -217,6 +217,12 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.block",
+        source: include_str!("std/block.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.deque",
         source: include_str!("std/deque.osk"),
         sink_literal: None,
@@ -281,6 +287,12 @@ pub static STD_MODULES: &[StdModule] = &[
         source: include_str!("std/mcp.osk"),
         sink_literal: None,
         written_in_oska: true,
+    },
+    StdModule {
+        path: "std.embedded",
+        source: include_str!("std/embedded.osk"),
+        sink_literal: None,
+        written_in_oska: false,
     },
 ];
 

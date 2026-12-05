@@ -35,6 +35,7 @@ mod crash;
 mod dependencies;
 mod dispatch;
 mod doc;
+mod embed;
 mod explain;
 mod fence;
 mod fix;
