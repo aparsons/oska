@@ -7,6 +7,8 @@ oskac - the Oska compiler
 
 USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
+    oskac lex --tables                     Print the lexer's keyword, operator
+                                           and literal tables as JSON
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
@@ -216,6 +218,7 @@ USAGE:
 | `--max-memory=<bytes>` | `run`, `profile` | Stop the program with `P0040` (exit code 101) before its values (texts, lists, structs, enum values, closures) take more than `<bytes>` bytes, net of those it let go of. The backends may stop at different points. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
 | `--main` | `profile` | Profile `main` with its real capabilities, within the `--grant` and run limits, instead of the tests. Not with `--filter`. Any other command given it is a usage error (exit code 2). See [`oskac profile`](#oskac-profile). |
 | `--compare` | `profile` | `oskac profile --compare <before> <after>` lists what changed between two saved profiles. See [`oskac profile`](#oskac-profile). |
+| `--tables` | `lex` | `oskac lex --tables` prints the lexer's keyword, operator and literal tables as JSON and takes no file. See [`oskac lex`](#oskac-lex). |
 | `--lib` | `new` | Lay out a library: `src/lib.osk` and no `main`. Any other command given it is a usage error (exit code 2). |
 | `--no-agent-files` | `new` | Leave out `AGENTS.md` and `CLAUDE.md`. Any other command given it is a usage error (exit code 2). |
 | `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. Any other command refuses the flag as a usage error (exit code 2). |
@@ -225,6 +228,8 @@ USAGE:
 ## `oskac lex`
 
 `oskac lex <file.osk>` prints the tokens of a source file, one per line, as `start..end` byte offsets and the token. It is a debugging aid, and the exact text of a token line is not a stable interface. With `--format=json`, a lexical error is printed as a diagnostic object on standard output. Exit code 0 on success, 1 on a lexical error.
+
+`oskac lex --tables` prints the lexer's own tables as JSON: `keywords`, `constants` (`true` and `false`), `operators`, `delimiters`, `separators` and `literals` (the comment prefix, the string quote and the escape characters). It takes no file, reads none and writes none. The editor grammars in `editors/` are generated from it, and CI fails when the committed copy in `editors/tables/` is stale: run `editors/generate-tables.py` to refresh it.
 
 ## `oskac parse`
 

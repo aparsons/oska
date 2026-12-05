@@ -274,6 +274,11 @@ impl Analysis<'_> {
                     Inst::Load { base, .. } | Inst::Store { base, .. } if is(&secret, *base) => {
                         return Err(leak("the address of a load or store"));
                     }
+                    Inst::AtomicAdd { base, .. } | Inst::AtomicCas { base, .. }
+                        if is(&secret, *base) =>
+                    {
+                        return Err(leak("the address of an atomic operation"));
+                    }
                     Inst::CallOnStack { stack, .. } if is(&secret, *stack) => {
                         return Err(leak("the address of the stack"));
                     }
@@ -302,7 +307,7 @@ impl Analysis<'_> {
                     // The second result of the call just before.
                     Inst::Second { .. } => last_call,
                     // A load's value is not followed through memory.
-                    Inst::Load { .. } => false,
+                    Inst::Load { .. } | Inst::AtomicAdd { .. } | Inst::AtomicCas { .. } => false,
                     Inst::Return(_) | Inst::ReturnPair { .. } => {
                         returns |= reads;
                         false

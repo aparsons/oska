@@ -200,6 +200,10 @@ _Avoid_: sensitive, private
 A secret value of a fixed-width unsigned integer type: `Secret<U8>`, `Secret<U32>` or `Secret<U64>`. Code may compute with it in constant time, but never branch on it, index with it, divide by it, shift by it, or order it.
 _Avoid_: constant-time int, CtU32
 
+**Cryptographic key**:
+A secret value of the prelude's key type, which can be neither copied nor shared and is wiped when it goes out of scope. Reading its bytes is an audit site, and so is a named copy. Decided in ADR 0063 and not built yet.
+_Avoid_: key bytes, secret buffer (for a private or symmetric key)
+
 **Constant time**:
 The property of code that no conditional branch or memory address depends on a secret value, and no secret is a divisor or a shift amount, so the path the code takes and the memory it touches do not reveal the secret. It holds for native code, not for the interpreter, and not for what the hardware does with the instructions.
 _Avoid_: timing-safe, side-channel free
@@ -522,6 +526,18 @@ _Avoid_: heap size, allocation size
 **Coverage**:
 The share of a program's lines that a test run executed, counted per function, with the lines that never ran listed. It is line coverage only: whether each side of a branch ran is a different measure and has no term yet. It describes one run, not how good the tests are. A **tracefile** is the LCOV file `--coverage-lcov` writes for other tools, in the format of the `geninfo` man page.
 _Avoid_: test coverage, code coverage (they suggest it grades the tests)
+
+**Algorithm policy**:
+A manifest-level list of the cryptographic algorithms a program may use, each with the date after which it warns and the date after which it fails. The default follows NIST IR 8547, and the `cnsa-2.0` profile follows CNSA 2.0. Decided in ADR 0061 and not built yet.
+_Avoid_: crypto config, cipher list
+
+**Crypto report**:
+The compiler's CycloneDX CBOM of every cryptographic algorithm and parameter set that a program can reach, each with its call site, its quantum status and the policy's verdict. Like the authority report, it is an output of the compiler, not a self-assessment. Decided in ADR 0062 and not built yet.
+_Avoid_: crypto inventory, CBOM (for the report as a whole)
+
+**Crypto baseline**:
+A saved crypto report that later reports are compared with. It is committed with the program, and updating it is how a new or changed algorithm is approved. Decided in ADR 0062 and not built yet.
+_Avoid_: crypto snapshot, authority baseline (a different file)
 
 ## Compliance
 
