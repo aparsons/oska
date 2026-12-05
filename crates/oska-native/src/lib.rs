@@ -84,10 +84,6 @@ pub mod codes {
     pub const NOT_A_SIGNING_KEY: &str = "E0396";
     /// `oskac release` on a program whose name cannot name a release.
     pub const BAD_RELEASE_NAME: &str = "E0397";
-    /// An embedded asset's file could not be read (ADR 0060, ticket
-    /// #1179): a build error, before the backend is called, never a
-    /// checker diagnostic.
-    pub const UNREADABLE_EMBEDDED_ASSET: &str = "E0442";
     /// The backend's own code would make a branch or a memory address
     /// depend on a secret (`constant_time.rs`): an internal error, a bug
     /// in the backend, never in the program.
@@ -96,10 +92,14 @@ pub mod codes {
     /// operation on a secret integer, without `--allow-variable-time`
     /// (ADR 0047): the engine decides how long it takes.
     pub const WASM_VARIABLE_TIME: &str = "E0438";
+    /// An embedded asset's file could not be read (ADR 0060, ticket
+    /// #1179): a build error, before the backend is called, never a
+    /// checker diagnostic.
+    pub const UNREADABLE_EMBEDDED_ASSET: &str = "E0442";
 
     /// The backend's own codes, in the order `docs/runtime.md` lists
     /// them. `E0371` is the interpreter's, shared.
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 11] = [
         UNSUPPORTED,
         UNWRITABLE_OUTPUT,
         PROCESS_FAULT,
@@ -110,6 +110,7 @@ pub mod codes {
         BAD_RELEASE_NAME,
         NOT_CONSTANT_TIME,
         WASM_VARIABLE_TIME,
+        UNREADABLE_EMBEDDED_ASSET,
     ];
 
     /// The `P`-codes native code panics with: the interpreter's.
