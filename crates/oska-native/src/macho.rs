@@ -149,6 +149,11 @@ struct Section {
 /// `__DATA_CONST` right after `__const`, the manifest and payload of
 /// `embeds` ([`encode_manifest`]): unchanged from before this ticket
 /// when `embeds` is empty.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument names a distinct, independent input (ADR 0060's `key_source` and \
+              `obscure_key` are the last two); a struct would only rename this list"
+)]
 pub fn write(
     machine: &Machine,
     text: &dyn Code,
@@ -157,9 +162,10 @@ pub fn write(
     imports: &[&str],
     embeds: &[Asset],
     key_source: Option<KeySource>,
+    obscure_key: Option<&[u8; 16]>,
 ) -> Vec<u8> {
     let page = machine.page;
-    let manifest = encode_manifest(embeds, key_source);
+    let manifest = encode_manifest(embeds, key_source, obscure_key);
     let commands = commands_size(imports.is_empty(), !embeds.is_empty());
     let header = 32 + commands;
     // The code, after the headers.

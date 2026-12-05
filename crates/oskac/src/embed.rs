@@ -257,6 +257,19 @@ pub fn read_key(key_source: &KeySource, base_dir: Option<&str>) -> Result<[u8; 1
     })
 }
 
+/// A fresh 16-byte key for `--embed-obscure` (ADR 0060, ticket #1182):
+/// generated once, here, at build time, from the host's secure random
+/// source, and compiled straight into the binary (`oska_native::Asset`,
+/// via [`crate::build`]) rather than read from anywhere outside it,
+/// unlike `--embed-encrypt`'s key. The message of the build error when
+/// the random source fails (never in practice).
+pub fn generate_obscure_key() -> Result<[u8; 16], String> {
+    let mut key = [0u8; 16];
+    oska_sys::fill_random(&mut key)
+        .map_err(|err| format!("cannot generate the key --embed-obscure compiles in: {err}"))?;
+    Ok(key)
+}
+
 /// `plaintexts` (each asset's name and bytes, as [`read_assets`] gives
 /// them), sealed with `key` under AES-128-GCM (ADR 0060, ticket #1181):
 /// `std.aes128gcm.seal`, the primitive ADR 0012 already specifies,

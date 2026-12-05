@@ -249,8 +249,10 @@ pub(crate) struct Flags {
     /// `--embed-compress`: `oskac build` compresses every embedded asset
     /// (ADR 0060, ticket #1172).
     pub(crate) embed_compress: bool,
-    /// `--embed-obscure`: `oskac build` runs every embedded asset through
-    /// AES-GCM with a key compiled into the binary (ADR 0060).
+    /// `--embed-obscure`: `oskac build` obscures every embedded asset
+    /// with a key compiled into the binary, raising the cost of a
+    /// casual scan; it composes with `--embed-encrypt` (ADR 0060,
+    /// ticket #1182).
     pub(crate) embed_obscure: bool,
 }
 

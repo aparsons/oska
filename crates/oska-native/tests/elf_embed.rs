@@ -62,8 +62,8 @@ fn read_only_segment(file: &[u8]) -> (&[u8], u64) {
 
 #[test]
 fn with_no_assets_the_file_is_unchanged_from_before_the_manifest() {
-    let with_embed = write(&MACHINE, &Fake { size: 16 }, b"rodata", 0, &[], None);
-    let also_with_embed = write(&MACHINE, &Fake { size: 16 }, b"rodata", 0, &[], None);
+    let with_embed = write(&MACHINE, &Fake { size: 16 }, b"rodata", 0, &[], None, None);
+    let also_with_embed = write(&MACHINE, &Fake { size: 16 }, b"rodata", 0, &[], None, None);
     assert_eq!(with_embed, also_with_embed);
     // The acceptance criterion this guards: an empty `assets` slice
     // appends nothing, so the read-only segment holds only the headers
@@ -84,6 +84,7 @@ fn one_embedded_asset_lands_in_the_read_only_segment() {
             bytes: b"hello, embedded world",
             ..Asset::default()
         }],
+        None,
         None,
     );
     let (segment, _) = read_only_segment(&file);
@@ -111,17 +112,18 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
             ..Asset::default()
         },
     ];
-    let file = write(&MACHINE, &Fake { size: 16 }, b"", 0, &assets, None);
+    let file = write(&MACHINE, &Fake { size: 16 }, b"", 0, &assets, None, None);
     let (segment, _) = read_only_segment(&file);
     let payload_at = find(segment, b"first").expect("payload should be in the segment");
     // Walk the manifest back from the payload to its header: the asset
     // count is a fixed amount before the first record, each record also
-    // carries a 12-byte nonce (all zero for this plain, unencrypted
-    // build), and one key-source record (a kind byte and a 4-byte
-    // length, empty for a plain build) follows the last asset record,
-    // before the payload.
-    let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12;
-    let manifest_at = payload_at - assets.iter().map(record_size).sum::<usize>() - 4 - (1 + 4);
+    // carries a 12-byte encrypt nonce and a 12-byte obscure nonce (both
+    // all zero for this plain build), one key-source record (a kind byte
+    // and a 4-byte length, empty for a plain build) follows the last
+    // asset record, and one obscure-key presence byte (0, with no key)
+    // follows that, before the payload.
+    let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12 + 12;
+    let manifest_at = payload_at - assets.iter().map(record_size).sum::<usize>() - 4 - (1 + 4) - 1;
     let manifest = &segment[manifest_at..];
     assert_eq!(
         u32::from_le_bytes(manifest[0..4].try_into().expect("4 bytes")),
@@ -145,7 +147,13 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
         assert_eq!(
             &manifest[at..at + 12],
             &[0u8; 12],
-            "a plain build's nonce is zero"
+            "a plain build's encrypt nonce is zero"
+        );
+        at += 12;
+        assert_eq!(
+            &manifest[at..at + 12],
+            &[0u8; 12],
+            "a plain build's obscure nonce is zero"
         );
         at += 12;
         offset += asset.bytes.len() as u64;
@@ -157,7 +165,11 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
     let key_name_len = u32::from_le_bytes(manifest[at..at + 4].try_into().expect("4 bytes"));
     assert_eq!(key_name_len, 0);
     at += 4;
-    // The payload follows the key-source record, with every asset's
+    // The obscure-key record follows the key-source record: a plain
+    // build has no obscure key either.
+    assert_eq!(manifest[at], 0, "a plain build has no obscure key");
+    at += 1;
+    // The payload follows the obscure-key record, with every asset's
     // bytes concatenated in order, each at the offset its record named.
     let payload = &manifest[at..];
     let mut expected = Vec::new();

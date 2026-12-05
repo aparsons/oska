@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `oskac build`'s embedded-asset flags (ADR 0060, spec #1162, tickets
-//! #1172, #1179 and #1181): `--embed <path>[=<name>]` (repeatable),
-//! `--embed-compress`, `--embed-encrypt=<key-source>` and
+//! #1172, #1179, #1181 and #1182): `--embed <path>[=<name>]`
+//! (repeatable), `--embed-compress`, `--embed-encrypt=<key-source>` and
 //! `--embed-obscure`, and `oska.toml`'s `[[embed]]` table. `--embed` and
 //! `[[embed]]` merge into one list and actually embed their assets
 //! (ticket #1179; see `native_embedded.rs` and `differential/embed.rs`
@@ -9,10 +9,13 @@
 //! seals every embedded asset with AES-128-GCM, the key read once at
 //! build time from the `env:<VAR>` or `file:<path>` key source named
 //! here, and reads it back the same way at run time, confined to that
-//! one name or path (ticket #1181). `--embed-compress` and
-//! `--embed-obscure` are not built yet (tickets #1180 and #1182): a
-//! build that gives either is a clear build error, never a silent build
-//! without the protection asked for.
+//! one name or path (ticket #1181). `--embed-obscure` also seals every
+//! asset with AES-128-GCM, but with a key generated at build time and
+//! compiled into the binary, never read from outside it; it composes
+//! with `--embed-encrypt`, obscure sealing first and encrypt sealing
+//! second (ticket #1182). `--embed-compress` is not built yet (ticket
+//! #1180): a build that gives it is a clear build error, never a silent
+//! build without the protection asked for.
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -398,28 +401,161 @@ fn embed_encrypt_belongs_to_build_alone() {
     assert_eq!(output.status.code(), Some(2));
 }
 
-// ---- `--embed-compress` and `--embed-obscure` -------------------------------------
+// ---- `--embed-compress` ------------------------------------------------------------
 
-/// Acceptance (ticket #1179): `--embed-compress` and `--embed-obscure`
-/// are not built yet, so a build asking for either is a clear build
-/// error (`E0390`), not a silent build without the protection asked for.
+/// Acceptance (ticket #1179): `--embed-compress` is not built yet
+/// (ticket #1180), so a build asking for it is a clear build error
+/// (`E0390`), not a silent build without the protection asked for.
 #[test]
-fn embed_compress_and_embed_obscure_are_not_built_yet() {
-    let dir = workspace("compress_obscure", &[("hello.osk", HELLO), ("a.txt", "hi")]);
+fn embed_compress_is_not_built_yet() {
+    let dir = workspace("compress", &[("hello.osk", HELLO), ("a.txt", "hi")]);
     let output = oskac(
+        &dir,
+        &["build", "hello.osk", "--embed", "a.txt", "--embed-compress"],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!hello_binary(&dir).exists());
+    assert!(stderr(&output).contains("E0390"), "{}", stderr(&output));
+}
+
+// ---- `--embed-obscure` -------------------------------------------------------------
+
+/// Acceptance criterion: `oskac build --embed asset.bin --embed-obscure`
+/// builds, and `std.embedded.read` returns the original bytes, with no
+/// externally supplied key.
+#[test]
+fn embed_obscure_alone_builds_and_round_trips() {
+    let dir = workspace(
+        "obscure_round_trip",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("secret.bin", "hello from disk, obscured"),
+        ],
+    );
+    let build = oskac(
         &dir,
         &[
             "build",
             "hello.osk",
             "--embed",
-            "a.txt",
-            "--embed-compress",
+            "secret.bin=greeting",
             "--embed-obscure",
         ],
     );
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello from disk, obscured\n"
+    );
+}
+
+/// Acceptance criterion: `--embed-obscure --embed-encrypt=env:MY_KEY`
+/// together apply both, obscure then the real encryption, and
+/// `std.embedded.read` still returns the original bytes.
+#[test]
+fn embed_obscure_and_embed_encrypt_compose_and_round_trip() {
+    let dir = workspace(
+        "obscure_and_encrypt_round_trip",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("secret.bin", "hello from disk, obscured and encrypted"),
+        ],
+    );
+    let build = Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args([
+            "build",
+            "hello.osk",
+            "--embed",
+            "secret.bin=greeting",
+            "--embed-obscure",
+            "--embed-encrypt=env:OSKA_BUILD_EMBED_TEST_KEY",
+        ])
+        .current_dir(&dir)
+        .env("OSKA_BUILD_EMBED_TEST_KEY", "sixteen byte key")
+        .output()
+        .expect("oskac should run");
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .env("OSKA_BUILD_EMBED_TEST_KEY", "sixteen byte key")
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello from disk, obscured and encrypted\n"
+    );
+}
+
+/// Attack test: a build with `--embed-obscure` whose stored ciphertext
+/// is corrupted after the build makes `std.embedded.read` return an
+/// `EmbeddedError`, never incorrect plaintext.
+#[test]
+fn a_corrupted_obscured_ciphertext_gives_embedded_error_never_wrong_plaintext() {
+    let dir = workspace(
+        "obscure_corrupted",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("secret.bin", "hello from disk, obscured"),
+        ],
+    );
+    let build = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "secret.bin=greeting",
+            "--embed-obscure",
+        ],
+    );
+    assert!(build.status.success(), "{}", stderr(&build));
+    let exe = hello_binary(&dir);
+    let mut bytes = std::fs::read(&exe).expect("should read the built executable");
+    // Locate the manifest by its (unencrypted) asset name "greeting",
+    // then walk the fixed-size fields that follow it (ADR 0060, ticket
+    // #1182's manifest layout: offset 8, length 8, encrypt nonce 12,
+    // obscure nonce 12, then the key-source record: a kind byte and a
+    // 4-byte length, both zero, no key source for this build) to the
+    // ciphertext itself, and flip one of its bits: never the
+    // name-length field, and never the manifest's own structure.
+    let header_at = find_all(&bytes, b"greeting")
+        .map(|name_at| name_at + "greeting".len())
+        .find(|&header_at| {
+            bytes.len() >= header_at + 8 && bytes[header_at..header_at + 8] == [0u8; 8]
+        })
+        .expect("the manifest's own `greeting` record should be in the file");
+    // 8 (offset) + 8 (length) + 12 (encrypt nonce) + 12 (obscure nonce)
+    // + 1 (key kind) + 4 (key name length, 0) + 1 (obscure-key presence
+    // byte) + 16 (the obscure key itself).
+    let ciphertext_at = header_at + 8 + 8 + 12 + 12 + 1 + 4 + 1 + 16;
+    bytes[ciphertext_at] ^= 0x01;
+    std::fs::write(&exe, &bytes).expect("should rewrite the executable");
+    let run = Command::new(&exe)
+        .current_dir(&dir)
+        .output()
+        .expect("the corrupted executable should still run, not crash");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_ne!(
+        stdout, "hello from disk, obscured\n",
+        "a corrupted ciphertext must never decode to the original plaintext"
+    );
+    assert!(
+        stdout.contains("embedded.corrupt"),
+        "a corrupted ciphertext should give `EmbeddedError`, not: {stdout:?}"
+    );
+}
+
+#[test]
+fn embed_obscure_belongs_to_build_alone() {
+    let dir = workspace("obscure_other_commands", &[("hello.osk", HELLO)]);
+    let output = oskac(&dir, &["run", "hello.osk", "--embed-obscure"]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(!hello_binary(&dir).exists());
-    assert!(stderr(&output).contains("E0390"), "{}", stderr(&output));
 }
 
 // ---- `[[embed]]` in `oska.toml` --------------------------------------------------

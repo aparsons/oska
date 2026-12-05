@@ -24,20 +24,29 @@ use crate::{aarch64, codes, elf, macho, pe, x86_64, NOWHERE};
 
 /// One asset the build embeds (ADR 0060, ticket #1178): the name
 /// `std.embedded.asset` names it by, and its bytes: the plaintext, or,
-/// when the build is encrypted (`--embed-encrypt`, ticket #1181), the
-/// ciphertext and its 16-byte AES-128-GCM tag, sealed by `oskac` at
-/// build time with the key `key_source` names. `nonce` is `None` for a
-/// plain build and `Some` for an encrypted one, every asset's own
-/// (ADR 0060: a key and a nonce must never repeat). Shared by every
-/// target's file format ([`elf::write`], [`macho::write`] and
+/// when the build is obscured (`--embed-obscure`, ticket #1182),
+/// encrypted (`--embed-encrypt`, ticket #1181), or both, the result of
+/// sealing it with AES-128-GCM under whichever of those keys apply, in
+/// that order (obscure first, so its key, compiled into the binary, is
+/// the inner layer; encrypt second, so its externally supplied key is
+/// the outer one `std.embedded.read` must undo first). `obscure_nonce`
+/// and `encrypt_nonce` are each `None` when their flag was not given,
+/// and `Some` with the nonce `seal` used for this asset otherwise, every
+/// asset's own (ADR 0060: a key and a nonce must never repeat). Shared
+/// by every target's file format ([`elf::write`], [`macho::write`] and
 /// [`pe::write`] each take this same shape).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Asset<'a> {
     pub name: &'a str,
     pub bytes: &'a [u8],
-    /// The 12-byte nonce `seal` used for this asset, when the build is
-    /// encrypted.
-    pub nonce: Option<[u8; 12]>,
+    /// The 12-byte nonce `seal` used to obscure this asset with the
+    /// key compiled into the binary (`--embed-obscure`), when the build
+    /// gave that flag.
+    pub obscure_nonce: Option<[u8; 12]>,
+    /// The 12-byte nonce `seal` used to encrypt this asset with
+    /// `key_source`'s key (`--embed-encrypt`), when the build gave that
+    /// flag.
+    pub encrypt_nonce: Option<[u8; 12]>,
 }
 
 /// Where an encrypted build's key comes from at run time (ADR 0060,
@@ -61,15 +70,26 @@ pub enum KeySource<'a> {
 /// The layout every platform's writer and `std.rt`'s `embedded_read`
 /// share: a 4-byte little-endian asset count, then, for each asset in
 /// order, its name's length (4 bytes), the name's UTF-8 bytes (no NUL),
-/// its offset into the payload (8 bytes), its length (8 bytes) and its
-/// 12-byte nonce (all zero for a plain build); then one key-source
+/// its offset into the payload (8 bytes), its length (8 bytes), its
+/// 12-byte encrypt nonce and its 12-byte obscure nonce (all zero for a
+/// build that gave the matching flag's opposite); then one key-source
 /// record, for the whole build, never per asset: a kind byte (0 for a
 /// plain build, 1 for `env:<VAR>`, 2 for `file:<path>`), the name's or
-/// path's length (4 bytes) and its UTF-8 bytes; then the payload, every
-/// asset's bytes concatenated in the same order, each at the offset its
-/// record names. Every integer is fixed-width little-endian; there is no
-/// padding between fields or records.
-pub(crate) fn encode_manifest(assets: &[Asset], key_source: Option<KeySource>) -> Vec<u8> {
+/// path's length (4 bytes) and its UTF-8 bytes; then one obscure-key
+/// record, also for the whole build: a presence byte (0 when the build
+/// did not give `--embed-obscure`, 1 otherwise), and, only when it is 1,
+/// the 16-byte key `--embed-obscure` compiled into the binary (ADR 0060,
+/// ticket #1182: there is no external source to record, unlike
+/// `--embed-encrypt`'s key source, so the key itself is what the
+/// manifest carries); then the payload, every asset's bytes
+/// concatenated in the same order, each at the offset its record names.
+/// Every integer is fixed-width little-endian; there is no padding
+/// between fields or records.
+pub(crate) fn encode_manifest(
+    assets: &[Asset],
+    key_source: Option<KeySource>,
+    obscure_key: Option<&[u8; 16]>,
+) -> Vec<u8> {
     if assets.is_empty() {
         return Vec::new();
     }
@@ -81,7 +101,8 @@ pub(crate) fn encode_manifest(assets: &[Asset], key_source: Option<KeySource>) -
         manifest.extend_from_slice(asset.name.as_bytes());
         manifest.extend_from_slice(&offset.to_le_bytes());
         manifest.extend_from_slice(&(asset.bytes.len() as u64).to_le_bytes());
-        manifest.extend_from_slice(&asset.nonce.unwrap_or([0; 12]));
+        manifest.extend_from_slice(&asset.encrypt_nonce.unwrap_or([0; 12]));
+        manifest.extend_from_slice(&asset.obscure_nonce.unwrap_or([0; 12]));
         offset += asset.bytes.len() as u64;
     }
     let (kind, name): (u8, &str) = match key_source {
@@ -92,6 +113,13 @@ pub(crate) fn encode_manifest(assets: &[Asset], key_source: Option<KeySource>) -
     manifest.push(kind);
     manifest.extend_from_slice(&(name.len() as u32).to_le_bytes());
     manifest.extend_from_slice(name.as_bytes());
+    match obscure_key {
+        None => manifest.push(0),
+        Some(key) => {
+            manifest.push(1);
+            manifest.extend_from_slice(key);
+        }
+    }
     for asset in assets {
         manifest.extend_from_slice(asset.bytes);
     }
@@ -257,6 +285,11 @@ impl Target {
     /// stack needs `stack` bytes, embedding `assets` (ADR 0060, ticket
     /// #1178; empty from every caller before this ticket, byte for byte
     /// as before).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument names a distinct, independent input (ADR 0060's `key_source` \
+                  and `obscure_key` are the last two); a struct would only rename this list"
+    )]
     pub(crate) fn file(
         self,
         text: &dyn Code,
@@ -265,6 +298,7 @@ impl Target {
         stack: u64,
         assets: &[Asset<'_>],
         key_source: Option<KeySource<'_>>,
+        obscure_key: Option<&[u8; 16]>,
     ) -> Vec<u8> {
         let elf = |e_machine, page| {
             elf::write(
@@ -274,6 +308,7 @@ impl Target {
                 data_size,
                 assets,
                 key_source,
+                obscure_key,
             )
         };
         match self {
@@ -296,6 +331,7 @@ impl Target {
                 data_size,
                 assets,
                 key_source,
+                obscure_key,
             ),
             Target::MacosX86_64 => self.macho(
                 &macho::Machine {
@@ -312,6 +348,7 @@ impl Target {
                 data_size,
                 assets,
                 key_source,
+                obscure_key,
             ),
             Target::WindowsX86_64 => {
                 let imports: Vec<pe::Import> = self
@@ -327,13 +364,25 @@ impl Target {
                 // below it, in the 64 KiB the loader reserves by.
                 let reserve = (stack + (1 << 20)).next_multiple_of(1 << 16);
                 pe::write(
-                    text, rodata, data_size, &imports, reserve, assets, key_source,
+                    text,
+                    rodata,
+                    data_size,
+                    &imports,
+                    reserve,
+                    assets,
+                    key_source,
+                    obscure_key,
                 )
             }
         }
     }
 
     /// A Mach-O for `machine`, importing this target's functions.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument names a distinct, independent input (ADR 0060's `key_source` \
+                  and `obscure_key` are the last two); a struct would only rename this list"
+    )]
     fn macho(
         self,
         machine: &macho::Machine,
@@ -342,10 +391,18 @@ impl Target {
         data_size: u32,
         assets: &[Asset<'_>],
         key_source: Option<KeySource<'_>>,
+        obscure_key: Option<&[u8; 16]>,
     ) -> Vec<u8> {
         let imports: Vec<&str> = self.platform().imports.iter().map(|i| i.symbol).collect();
         macho::write(
-            machine, text, rodata, data_size, &imports, assets, key_source,
+            machine,
+            text,
+            rodata,
+            data_size,
+            &imports,
+            assets,
+            key_source,
+            obscure_key,
         )
     }
 }

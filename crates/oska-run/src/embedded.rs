@@ -9,7 +9,7 @@
 
 use oska_syntax::Span;
 
-use crate::host::{EmbeddedEncryption, Host, KeySource};
+use crate::host::{EmbeddedEncryption, EmbeddedObscure, Host, KeySource};
 use crate::intrinsics::Intrinsic::Plain;
 use crate::intrinsics::{Args, Table};
 use crate::memory;
@@ -43,10 +43,13 @@ fn embedded_asset(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value
 }
 
 /// `embedded.read(handle)`: the host's bytes for `handle`'s name,
-/// decrypted when the build encrypted it (ADR 0060, ticket #1181), or
-/// `Err(EmbeddedError)` when the host has none, the key cannot be read
-/// through its confined capability, or the ciphertext or its tag was
-/// corrupted (never a panic, and never incorrect plaintext).
+/// decrypted when the build encrypted it (ADR 0060, ticket #1181),
+/// obscured when the build obscured it (ADR 0060, ticket #1182), or
+/// both, undone in the reverse of the order a build applies them
+/// (encrypt's outer layer first, obscure's inner layer second); or
+/// `Err(EmbeddedError)` when the host has none, a key cannot be read,
+/// or a ciphertext or its tag was corrupted at any layer (never a
+/// panic, and never incorrect plaintext).
 fn embedded_read(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
     let handle = args.swap_remove(0);
     let name = handle.fields()[0].as_str().to_string();
@@ -56,6 +59,13 @@ fn embedded_read(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Val
     let bytes = match host.embedded_asset_encryption(&name) {
         None => Some(bytes),
         Some(encryption) => decrypt(host, &encryption, &bytes),
+    };
+    let bytes = match bytes {
+        None => None,
+        Some(bytes) => match host.embedded_asset_obscure(&name) {
+            None => Some(bytes),
+            Some(obscure) => decrypt_obscure(&obscure, &bytes),
+        },
     };
     match bytes {
         Some(bytes) => {
@@ -75,6 +85,15 @@ fn embedded_read(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Val
 fn decrypt(host: &mut dyn Host, encryption: &EmbeddedEncryption, sealed: &[u8]) -> Option<Vec<u8>> {
     let key = read_key(host, &encryption.key_source)?;
     aes128gcm_open(&key, &encryption.nonce, sealed)
+}
+
+/// `sealed`, opened with `obscure.key` and `obscure.nonce` directly
+/// (ADR 0060, `--embed-obscure`, ticket #1182): the key is compiled
+/// into the binary, never read from anywhere outside it, unlike
+/// [`decrypt`]'s. `None` when the tag does not match: a corrupted
+/// ciphertext, tag, or manifest, never incorrect plaintext.
+fn decrypt_obscure(obscure: &EmbeddedObscure, sealed: &[u8]) -> Option<Vec<u8>> {
+    aes128gcm_open(&obscure.key, &obscure.nonce, sealed)
 }
 
 /// `key_source`'s key, read once, confined to exactly the one

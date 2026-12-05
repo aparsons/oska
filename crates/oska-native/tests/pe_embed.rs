@@ -71,6 +71,7 @@ fn with_no_assets_the_file_is_unchanged_from_before_the_manifest() {
         0x1_0000,
         &[],
         None,
+        None,
     );
     let also_with_embed = write(
         &Fake { size: 16 },
@@ -79,6 +80,7 @@ fn with_no_assets_the_file_is_unchanged_from_before_the_manifest() {
         &IMPORTS,
         0x1_0000,
         &[],
+        None,
         None,
     );
     assert_eq!(with_embed, also_with_embed);
@@ -102,6 +104,7 @@ fn one_embedded_asset_lands_in_rdata() {
             bytes: b"hello, embedded world",
             ..Asset::default()
         }],
+        None,
         None,
     );
     let (rdata, virtual_size) = rdata_section(&file);
@@ -138,17 +141,19 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
         0x1_0000,
         &assets,
         None,
+        None,
     );
     let (rdata, _) = rdata_section(&file);
     let manifest_at = find(rdata, b"first")
         .map(|payload_at| {
             // Walk the manifest back from the payload to its header: the
             // asset count is a fixed amount before the first record, each
-            // record also carries a 12-byte nonce, and one key-source
-            // record (a kind byte and a 4-byte length) follows the last
-            // asset record, before the payload.
-            let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12;
-            payload_at - assets.iter().map(record_size).sum::<usize>() - 4 - (1 + 4)
+            // record also carries a 12-byte encrypt nonce and a 12-byte
+            // obscure nonce, one key-source record (a kind byte and a
+            // 4-byte length) follows the last asset record, and one
+            // obscure-key presence byte follows that, before the payload.
+            let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12 + 12;
+            payload_at - assets.iter().map(record_size).sum::<usize>() - 4 - (1 + 4) - 1
         })
         .expect("payload should be in .rdata");
     let manifest = &rdata[manifest_at..];
@@ -174,7 +179,13 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
         assert_eq!(
             &manifest[at..at + 12],
             &[0u8; 12],
-            "a plain build's nonce is zero"
+            "a plain build's encrypt nonce is zero"
+        );
+        at += 12;
+        assert_eq!(
+            &manifest[at..at + 12],
+            &[0u8; 12],
+            "a plain build's obscure nonce is zero"
         );
         at += 12;
         offset += asset.bytes.len() as u64;
@@ -184,7 +195,9 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
     let key_name_len = u32::from_le_bytes(manifest[at..at + 4].try_into().expect("4 bytes"));
     assert_eq!(key_name_len, 0);
     at += 4;
-    // The payload follows the key-source record, with every asset's
+    assert_eq!(manifest[at], 0, "a plain build has no obscure key");
+    at += 1;
+    // The payload follows the obscure-key record, with every asset's
     // bytes concatenated in order, each at the offset its record named.
     let payload = &manifest[at..];
     let mut expected = Vec::new();
