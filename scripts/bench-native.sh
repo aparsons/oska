@@ -34,8 +34,11 @@
 #   store       `std.store` (spec #1043), native only, on a real directory,
 #               at 1k and 10k records: put (N puts into a new store),
 #               open (read a store of N records), scan (one query over N
-#               live records) and snapshot (one put and one snapshot of N
-#               records). The table has the per-record cost.
+#               live records), snapshot (one put and one snapshot of N
+#               records), grow (N puts over 100 keys, so the policy
+#               snapshots as the log grows) and open_grown (open the store
+#               that grow left: the open time must stay flat as N grows,
+#               #1087). The table has the per-record cost.
 #               OSKA_BENCH_ONLY=store runs only these, and
 #               OSKA_BENCH_STORE_PHASES="put open" only those phases.
 #               OSKA_BENCH_STORE_SIZES="1000 10000 100000" picks the sizes
@@ -278,6 +281,27 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             }
             Err(e) => io.println(e.message())?
         }
+    } else if PHASE == "grow" {
+        let r = store.open(read, dir, key, codec, |s: store.Store<Rec>| {
+            var st = s
+            for i in 0..N {
+                let k = i % 100
+                let _ = st.put("key {k}", Rec(id: i, tag: "record {i}"))
+            }
+            st.len()
+        })
+        match r {
+            Ok(n) => io.println("grow {n}")?
+            Err(e) => io.println(e.message())?
+        }
+    } else if PHASE == "open_grown" {
+        match store.read(read, key, codec) {
+            Ok(rd) => {
+                let n = rd.len()
+                io.println("open_grown {n}")?
+            }
+            Err(e) => io.println(e.message())?
+        }
     } else if PHASE == "scan" {
         match store.read(read, key, codec) {
             Ok(rd) => {
@@ -330,13 +354,15 @@ fresh_put() {
 store_phase() {
   local phase="$1" n="$2" exe
   exe=$(store_exe "$phase" "$n")
-  if [ "$phase" = put ]; then
+  if [ "$phase" = put ] || [ "$phase" = grow ]; then
     fresh_put "$exe" >"$work/store.expected" 2>&1
     runs="$store_runs" best "$work/store.expected" "store put $n" fresh_put "$exe"
   else
     local data="$work/store-data"
     mkdir -p "$data/data"
-    (cd "$data" && "$(store_exe put "$n")" >/dev/null 2>&1)
+    local build=put
+    [ "$phase" = open_grown ] && build=grow
+    (cd "$data" && "$(store_exe "$build" "$n")" >/dev/null 2>&1)
     cd "$data"
     "$exe" >"$work/store.expected" 2>&1
     runs="$store_runs" best "$work/store.expected" "store $phase $n" "$exe"
@@ -353,7 +379,7 @@ echo
 echo "| Workload | Records | CPU time | Wall time | CPU per record |"
 echo "| -------- | ------: | -------: | --------: | -------------: |"
 for n in ${OSKA_BENCH_STORE_SIZES:-1000 10000}; do
-  for phase in ${OSKA_BENCH_STORE_PHASES:-put open scan snapshot}; do
+  for phase in ${OSKA_BENCH_STORE_PHASES:-put open scan snapshot grow open_grown}; do
     result=$(store_phase "$phase" "$n")
     awk -v p="$phase" -v n="$n" -v c="${result% *}" -v w="${result#* }" \
       'BEGIN { printf "| %-8s | %7d | %5d ms | %6d ms | %11.1f us |\n", p, n, c, w, c * 1000 / n }'

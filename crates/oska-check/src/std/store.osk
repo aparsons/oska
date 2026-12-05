@@ -94,6 +94,14 @@ use std.json
 use std.sha2
 
 // The hash that the first record links to: 64 zeros.
+// The snapshot policy (spec #1045, ticket #1087): a commit takes a snapshot
+// by itself once this many records, or this many bytes of log lines, were
+// written since the last one. An open costs about a quarter of a
+// millisecond for each record it replays, so 1,000 records keep the replay
+// of the log's tail under about a quarter of a second, and 1 MiB does the
+// same for records that are larger than the usual few hundred bytes.
+const SNAPSHOT_AFTER_RECORDS: Int = 1000
+const SNAPSHOT_AFTER_BYTES: Int = 1048576
 const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
 
 // Why a store call failed. Each variant has a stable code (`code`), like the
@@ -423,6 +431,14 @@ struct State<T> {
     last: Untrusted<String>,
     opened: String,
     snapshot: Int,
+    // The records, and the bytes of their log lines, written since the last
+    // snapshot (or since the start, with none): what the snapshot policy
+    // counts. `after_records` and `after_bytes` are its limits; `0` turns
+    // the limit off.
+    since: Int,
+    since_bytes: Int,
+    after_records: Int,
+    after_bytes: Int,
 }
 
 // A snapshot that was read and checked: the live records and their labels
@@ -442,7 +458,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0)
+    State(index: Map.new(), labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES)
 }
 
 // A declared in-memory hash index (ticket #1092): the field's value, as
@@ -1352,6 +1368,8 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
         }
         state.seq = state.seq + 1
         state.head = c.id
+        state.since = state.since + 1
+        state.since_bytes = state.since_bytes + line.byte_len() + 1
         kept.push(line)
     }
     state.kept = "\n".join(kept)
@@ -1990,6 +2008,7 @@ impl<T> Store<T> {
         self.state.change_ordered(key, self.state.index.get(key), Some(value))
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
+        self.snapshot_by_policy()
         Ok(())
     }
 
@@ -2003,7 +2022,34 @@ impl<T> Store<T> {
         self.state.change_ordered(key, self.state.index.get(key), None)
         let _ = self.state.index.remove(key)
         let _ = self.state.labels.remove(key)
+        self.snapshot_by_policy()
         Ok(())
+    }
+
+    // The snapshot policy: after a commit, take a snapshot when the records
+    // or the bytes written since the last one reached their limit. It is
+    // `snapshot` in its safe order, so a crash at any step opens to a prefix
+    // of the acknowledged writes. The commit is already durable and
+    // acknowledged, so a snapshot that fails (the live records are over
+    // 8 MiB, or the disk refused) does not fail it: the store stays valid
+    // and the policy counts again from zero.
+    fn snapshot_by_policy(var self) {
+        let by_records = self.state.after_records > 0 && self.state.since >= self.state.after_records
+        let by_bytes = self.state.after_bytes > 0 && self.state.since_bytes >= self.state.after_bytes
+        if by_records || by_bytes {
+            self.state.since = 0
+            self.state.since_bytes = 0
+            let _ = self.snapshot()
+        }
+    }
+
+    // Set when the policy takes a snapshot: after `records` records or
+    // `bytes` bytes of log lines since the last one, whichever comes first.
+    // A limit of `0` turns that limit off. The default is 1,000 records or
+    // 1 MiB.
+    pub fn snapshot_after(var self, records: Int, bytes: Int) {
+        self.state.after_records = records
+        self.state.after_bytes = bytes
     }
 
     fn commit(var self, body: Untrusted<String>) -> Result<(), StoreError> {
@@ -2014,6 +2060,8 @@ impl<T> Store<T> {
         self.state.seq = self.state.seq + 1
         self.state.head = id
         self.state.last = "{id} {body}"
+        self.state.since = self.state.since + 1
+        self.state.since_bytes = self.state.since_bytes + id.byte_len() + body.byte_len() + 2
         Ok(())
     }
 
@@ -2032,6 +2080,8 @@ impl<T> Store<T> {
         if self.state.seq == 0 {
             return Ok(())
         }
+        self.state.since = 0
+        self.state.since_bytes = 0
         let text = snapshot_text(self.prk, self.codec, self.state)?
         let tmp = Path.new("snapshot.tmp")
         sync_io(self.dir.write(tmp, text))?

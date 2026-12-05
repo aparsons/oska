@@ -202,7 +202,9 @@ For ranges and order, declare an ordered index: `st.index_ordered_int("qty", |i:
 
 ## Snapshots
 
-A snapshot is explicit. The store never takes one by itself. Call `snapshot()` inside `store.open` when you want a faster open.
+A snapshot is taken by policy, and you can also call `snapshot()` inside `store.open` yourself.
+
+The policy: a `put` or `delete` takes a snapshot by itself once 1,000 records, or 1 MiB of log lines, were written since the last one, whichever comes first. It runs after the write is durable and acknowledged, in the order below, so a crash at any step opens to a prefix of the acknowledged writes. A snapshot that fails (the live records are over 8 MiB, or the disk refuses) does not fail the write: the store stays valid, the log keeps growing, and the count starts again from zero. `st.snapshot_after(records, bytes)` changes the limits for this `open`; `0` turns a limit off, so `st.snapshot_after(0, 0)` takes no automatic snapshot. The count starts from the records that the open replayed, so a program that opens often and writes a little still reaches the limit. The limits come from the open cost below: about a quarter of a millisecond a record, so the replay of the log after the snapshot stays under about a quarter of a second. `OSKA_BENCH_STORE_PHASES="grow open_grown"` measures it: 1,000, 3,000 and 10,000 puts over 100 keys, then an open, took 7 ms to open each time, where an open of the whole log takes 0.25 s per 1,000 records.
 
 `snapshot()` writes every live record, with its own label, to a sealed file `snapshot`. It writes `snapshot.tmp`, syncs it, renames it, and syncs the directory. Only then does it replace the log with the last record. The next open reads the snapshot and only the records after it. `Reader.opened()` says how a store opened: `snapshot`, `log`, or `log (the snapshot is damaged: ...)`.
 
@@ -228,7 +230,7 @@ Before spec #1043 a `put` cost about 0.65 ms and an open about 0.33 ms a record,
 What the figures say:
 
 - **A `put` costs about half a millisecond**, most of it the sync that makes the write durable. A program that writes in bursts gets 2,000 writes a second at most, and cannot batch them yet.
-- **An open costs about a quarter of a millisecond for each record in the log.** A snapshot makes it read only the records after the snapshot, but the snapshot itself is read whole and every live record goes into memory. An open of 100,000 records takes about half a minute. A program that opens often should snapshot, and a store of this size is near the end of what the store is for.
+- **An open costs about a quarter of a millisecond for each record in the log.** A snapshot makes it read only the records after the snapshot, but the snapshot itself is read whole and every live record goes into memory. An open of 100,000 records takes about half a minute. The policy snapshot (above) keeps the log's tail at most 1,000 records, and a store of this size is near the end of what the store is for.
 - **A scan reads every live record**, and there is no index. Its own cost is small next to the open.
 - **Memory** is the live records, as Oska values, plus the log text of the last open. Plan for a few times the size of the data.
 - **8 MiB at most** for one record, and for the snapshot of all live records together (`S0008`). A `put` or `snapshot` over that is refused before anything is written, because the store reads each of them with `json.parse`, which has that limit. A store whose live records are over 8 MiB cannot take a snapshot, so its open reads the whole log. Before this check a larger snapshot was written and then could not be read.
