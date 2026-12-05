@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Text marked `Confidential` stays confidential through a slice. `log_line`
+// takes plain `String`, which is `Public`, so passing the slice is `E0321`.
+
+fn log_line(line: String) -> Int {
+    line.len()
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let email: Classified<String, Confidential> = "ada@example.com"
+    let n = log_line(email.slice(0, 3))
+    io.println("{n}")
+}

@@ -134,6 +134,7 @@ pub const INTRINSICS: Table = &[
     ("Option.unwrap_or", Plain(option_unwrap_or)),
     ("Path.from", Plain(path_new)),
     ("Path.new", Plain(path_new)),
+    ("Declassify.lower", Plain(declassify_lower)),
     ("Random.next_int", Plain(random_next_int)),
     ("Random.secure_bytes", Plain(random_secure_bytes)),
     ("Result.is_ok", Plain(result_is_ok)),
@@ -614,6 +615,13 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// `Clock.now_millis(self)`.
 fn clock_now_millis(host: &mut dyn Host, _: &mut Args, _: Span) -> Result<Value, Panic> {
     Ok(Value::int(host.now_millis()))
+}
+
+/// `Declassify.lower(self, value, level)`: the value itself. A
+/// classification is a flag the checker tracks and erases (ADR 0029); the
+/// call exists to hold the capability and to be an audit site.
+fn declassify_lower(_: &mut dyn Host, args: &mut Args, _: Span) -> Result<Value, Panic> {
+    Ok(args.swap_remove(1))
 }
 
 /// `Random.next_int(self)`: from 0 up to, but excluding, 2^63.
