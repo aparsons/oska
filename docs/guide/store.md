@@ -176,19 +176,25 @@ Every key has a **revision**: the sequence number of the write that last changed
 - `next` is the cursor: the sequence number to pass as `seq` for the next page. While `more`, it is the revision of the page's last item. On the last page it is the store's last sequence number, so a poll that keeps `next` sees only what changed after it. A `seq` past the last sequence number gives an empty page.
 
 ```oska fragment
-var since = 0
-var more = true
-while more {
-    match notes.changes_since(since, 100) {
-        Ok(page) => {
-            for change in page.items {
-                // read or forget `change.key`
+fn changed_keys(notes: store.Store<Note>, after: Int) -> List<Untrusted<String>> {
+    var keys: List<Untrusted<String>> = []
+    var since = after
+    var more = true
+    while more {
+        match notes.changes_since(since, 100) {
+            Ok(page) => {
+                for change in page.items {
+                    keys.push(change.key)
+                }
+                since = page.next
+                more = page.more
             }
-            since = page.next
-            more = page.more
+            Err(_) => {
+                more = false
+            }
         }
-        Err(_) => { more = false }
     }
+    keys
 }
 ```
 
