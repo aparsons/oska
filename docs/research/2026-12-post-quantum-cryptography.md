@@ -76,6 +76,10 @@ Open questions:
 - Signature sizes, CMS/COSE/JOSE profiles and git/sigstore PQ signing were not verified here.
 - Should an unaudited hand-written ML-KEM be shipped as a default, or marked experimental until an external review? ADR 0012 declined an external audit.
 
+## Decisions taken
+
+Adam settled the open questions above on 2026-12-04, and ADRs 0061 to 0063 record them: the hybrid is on by default in TLS, the policy follows NIST IR 8547 with a `cnsa-2.0` profile, Oska signs with pure ML-DSA, the audit is a CBOM crypto report with a baseline, keys are a unique zero-on-drop type, and FIPS mode admits the hybrid.
+
 ## Sources
 
 1. https://csrc.nist.gov/pubs/fips/203/final

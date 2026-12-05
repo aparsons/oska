@@ -14,4 +14,4 @@ The guarantee is that a key is wiped at once and held by one owner, not wiped ev
 ## Consequences
 
 - A new ownership rule enters the language: a value that is moved, not copied. It reaches the checker, the interpreter and both native backends ([ADR 0014](0014-every-supported-platform-builds-and-runs-natively.md)), and the model in `formal/` must cover it first.
-- The rule is the largest piece of work in the post-quantum plan. ML-KEM and ML-DSA keys can use it only once it exists, and until then the first release holds its keys in `Secret<Bytes>` and lists that in the crypto report as a known gap.
+- The rule is the largest piece of work in the post-quantum plan, and ML-KEM and ML-DSA keys use the key type once it exists. Which release first has it is a question for the spec.
