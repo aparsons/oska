@@ -371,6 +371,27 @@ fn lock_cmpxchg_is_a_lock_prefix_then_rex_w_0f_b1_r() {
 }
 
 #[test]
+fn loading_the_thread_pointer_is_a_mov_from_fs_0() {
+    // MOV r64, r/m64 (REX.W + 8B /r) with the FS segment override (64) and
+    // ModRM mod 00 rm 100 with SIB 0x25 (no base, no index) and a zero disp32.
+    check(
+        "mov rax, fs:[0]",
+        |a| a.load_fs0(RAX),
+        &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0],
+    );
+    check(
+        "mov rbx, fs:[0]",
+        |a| a.load_fs0(RBX),
+        &[0x64, 0x48, 0x8b, 0x1c, 0x25, 0, 0, 0, 0],
+    );
+    check(
+        "mov r12, fs:[0]",
+        |a| a.load_fs0(R12),
+        &[0x64, 0x4c, 0x8b, 0x24, 0x25, 0, 0, 0, 0],
+    );
+}
+
+#[test]
 fn a_store_writes_the_low_bits() {
     // MOV r/m8, r8 (88 /r, with REX for sil and dil); MOV r/m16, r16
     // (66 89 /r); MOV r/m32, r32 (89 /r); MOV r/m64, r64 (REX.W + 89 /r).
