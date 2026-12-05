@@ -1,0 +1,8 @@
+$ oskac check main.osk --baseline=baseline.json
+exit: 0
+--- stdout
+fn send: HostConnect (host)
+fn main: Stdout (out)
+baseline: baseline.json
+  narrowed fn send: +HostConnect, -HostConnect<Internal>
+--- stderr

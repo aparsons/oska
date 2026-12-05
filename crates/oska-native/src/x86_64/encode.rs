@@ -314,6 +314,22 @@ impl Asm {
         }
     }
 
+    /// `lock xadd [mem], r`: add `r` to the 64-bit word at `mem` in one
+    /// step no other core can split, leaving the word's old value in `r`.
+    /// A `lock`ed instruction is also a full memory barrier.
+    pub fn lock_xadd(&mut self, mem: Mem, r: u8) {
+        self.put(&[0xf0]);
+        self.op_mem(true, &[0x0f, 0xc1], r, mem, false);
+    }
+
+    /// `lock cmpxchg [mem], r`: if the 64-bit word at `mem` is `rax`,
+    /// write `r` to it, else load it into `rax`; one step no other core
+    /// can split. Either way `rax` ends holding the word's old value.
+    pub fn lock_cmpxchg(&mut self, mem: Mem, r: u8) {
+        self.put(&[0xf0]);
+        self.op_mem(true, &[0x0f, 0xb1], r, mem, false);
+    }
+
     /// `lea dst, mem`.
     pub fn lea(&mut self, dst: u8, mem: Mem) {
         self.op_mem(true, &[0x8d], dst, mem, false);

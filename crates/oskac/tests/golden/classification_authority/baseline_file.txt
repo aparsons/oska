@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "oskac": "<version>",
+  "functions": [
+    {"name":"main","authority":["Stdout"],"pure":false},
+    {"name":"send","authority":["HostConnect<Internal>"],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": []
+}

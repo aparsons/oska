@@ -33,6 +33,8 @@ pub use target::Target;
 pub use wasm_program::Wasm32;
 
 mod aarch64;
+#[cfg(test)]
+mod atomic_tests;
 mod constant_time;
 mod elf;
 mod intrinsics;

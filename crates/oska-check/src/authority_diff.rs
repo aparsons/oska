@@ -389,7 +389,35 @@ fn unique_names(record: &AuthorityRecord) -> Result<(), String> {
 /// Whether the authority entry `old` covers `new`: they are equal, or
 /// both are built-in kinds and `old` can be attenuated into `new`.
 pub fn covers(old: &str, new: &str) -> bool {
-    old == new || coverage().get(old).is_some_and(|kinds| kinds.contains(new))
+    if old == new {
+        return true;
+    }
+    // A ceiling is part of the entry (`HostConnect<Internal>`, plain
+    // `HostConnect` for `Public`). An entry covers one whose ceiling is
+    // not higher, and whose kind it covers: raising a ceiling is a
+    // widening, and no attenuation raises one.
+    let (old_kind, old_level) = split_ceiling(old);
+    let (new_kind, new_level) = split_ceiling(new);
+    if old_level < new_level {
+        return false;
+    }
+    old_kind == new_kind
+        || coverage()
+            .get(old_kind)
+            .is_some_and(|kinds| kinds.contains(new_kind))
+}
+
+/// An entry's kind and its ceiling's position (0 for `Public`, or none
+/// written): `("HostConnect", 1)` for `HostConnect<Internal>`.
+fn split_ceiling(entry: &str) -> (&str, usize) {
+    entry
+        .strip_suffix('>')
+        .and_then(|rest| rest.split_once('<'))
+        .and_then(|(kind, level)| {
+            let at = crate::ty::CLASSES.iter().position(|(n, _)| *n == level)?;
+            Some((kind, at))
+        })
+        .unwrap_or((entry, 0))
 }
 
 /// Each built-in kind and the kinds it can be attenuated into,

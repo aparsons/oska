@@ -28,7 +28,11 @@ pub fn untrusted_without_trust_flag(ty: &Type, known: &dyn Fn(&str) -> bool) -> 
     }
     if let TypeKind::Path { segments, .. } = &arg.kind {
         match segments.as_slice() {
-            [name] if ty::carries_trust_flag(&name.name) || name.name == ty::UNTRUSTED => {
+            [name]
+                if ty::carries_trust_flag(&name.name)
+                    || name.name == ty::UNTRUSTED
+                    || name.name == ty::CLASSIFIED =>
+            {
                 return None
             }
             [name] if !known(&name.name) => return None,
@@ -43,6 +47,59 @@ pub fn untrusted_without_trust_flag(ty: &Type, known: &dyn Fn(&str) -> bool) -> 
          `List<Untrusted<String>>`",
         ty.span,
     ))
+}
+
+/// `E0341` for `ty` when it is `Classified<T, L>` and `T` is neither text
+/// nor `Bytes`, or `L` is not one of `Public`, `Internal`, `Confidential`
+/// and `Restricted`. Classification is a flag on text and bytes only (ADR
+/// 0029), like trust.
+fn classified_misuse(ty: &Type) -> Option<Diagnostic> {
+    let TypeKind::Path { args, .. } = &ty.kind else {
+        return None;
+    };
+    let flagged = |arg: &Type| match &arg.kind {
+        TypeKind::Path { segments, .. } => match segments.as_slice() {
+            [name] => {
+                ty::carries_trust_flag(&name.name)
+                    || name.name == ty::UNTRUSTED
+                    || name.name == ty::CLASSIFIED
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    match args.as_slice() {
+        [text, level] if flagged(text) && ty::class_written(level).is_some() => None,
+        _ => Some(Diagnostic::new(
+            codes::CLASSIFIED_MISUSE,
+            "`Classified<...>` marks text and bytes with one of four levels, as in \
+             `Classified<String, Confidential>` or `Classified<Bytes, Internal>`: \
+             the levels are `Public`, `Internal`, `Confidential` and `Restricted`, and \
+             other types carry no classification; for text inside a container, write \
+             it inside, as in `List<Classified<String, Internal>>`",
+            ty.span,
+        )),
+    }
+}
+
+/// `E0322` for `ty` when it is a capability with a ceiling, as
+/// `HostConnect<L>`, and `L` is not one of the four levels. The ceiling is
+/// written as a level and nothing else (ADR 0029).
+fn ceiling_misuse(ty: &Type) -> Option<Diagnostic> {
+    let TypeKind::Path { args, .. } = &ty.kind else {
+        return None;
+    };
+    match args.as_slice() {
+        [] => None,
+        [level] if ty::class_written(level).is_some() => None,
+        _ => Some(Diagnostic::new(
+            codes::CLASSIFIED_MISUSE,
+            "a ceiling is written as one of the four levels, as in \
+             `HostConnect<Internal>`: `Public`, `Internal`, `Confidential` or \
+             `Restricted`; leave it out for `Public`",
+            ty.span,
+        )),
+    }
 }
 
 /// The message of `E0357`, wherever a `Secret<Float>` is written or made.
@@ -240,8 +297,24 @@ impl Resolver<'_, '_> {
                         ty.span,
                     ));
                 }
-                for arg in args {
+                // The level in `Classified<String, Confidential>` is a name
+                // of the flag, not of a type.
+                let classified = matches!(segments.as_slice(), [i] if i.name == ty::CLASSIFIED);
+                // So is the ceiling in `HostConnect<Confidential>`.
+                let ceiling = matches!(segments.as_slice(), [i] if ty::carries_ceiling(&i.name));
+                if ceiling {
+                    if let Some(diagnostic) = ceiling_misuse(ty) {
+                        self.diagnostics.push(diagnostic);
+                    }
+                    return;
+                }
+                for arg in args.iter().take(if classified { 1 } else { usize::MAX }) {
                     self.ty(arg);
+                }
+                if classified {
+                    if let Some(diagnostic) = classified_misuse(ty) {
+                        self.diagnostics.push(diagnostic);
+                    }
                 }
             }
         }

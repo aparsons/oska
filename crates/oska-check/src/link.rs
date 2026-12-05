@@ -707,6 +707,7 @@ impl Linker {
     fn not_a_prelude_name(&mut self, ast: &Module, name: &str) {
         let in_prelude = prelude::PRIMITIVES.contains(&name)
             || name == ty::UNTRUSTED
+            || name == ty::CLASSIFIED
             || prelude::module()
                 .items
                 .iter()
@@ -1263,7 +1264,13 @@ impl Rewriter<'_> {
                 }
             }
             TypeKind::Path { segments, args } => {
-                for arg in args {
+                // The level in `Classified<String, Confidential>` is a
+                // name of the flag, not of a type.
+                let classified = matches!(segments.as_slice(), [i] if i.name == ty::CLASSIFIED);
+                for arg in args
+                    .iter_mut()
+                    .take(if classified { 1 } else { usize::MAX })
+                {
                     self.ty(arg);
                 }
                 match segments.as_mut_slice() {

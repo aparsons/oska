@@ -575,6 +575,30 @@ impl Emitter {
                 let mem = self.address(b, *offset);
                 self.asm.store(size(*width), mem, v);
             }
+            Inst::AtomicAdd { dst, base, src } => {
+                // `xadd` leaves the old value in its register operand, so
+                // the operand is a copy in `rcx`, not the temporary's own.
+                let b = self.read(*base, R10);
+                self.read_into(RCX, *src);
+                let mem = self.address(b, 0);
+                self.asm.lock_xadd(mem, RCX);
+                self.write(*dst, RCX);
+            }
+            Inst::AtomicCas {
+                dst,
+                base,
+                expected,
+                new,
+            } => {
+                // `cmpxchg` compares with `rax` and leaves the word's old
+                // value there. No temporary lives in `rax`.
+                let b = self.read(*base, R10);
+                self.read_into(RAX, *expected);
+                let n = self.read(*new, RCX);
+                let mem = self.address(b, 0);
+                self.asm.lock_cmpxchg(mem, n);
+                self.write(*dst, RAX);
+            }
             Inst::Call { dst, callee, args } => {
                 self.arguments(args);
                 let at = self.asm.call();
