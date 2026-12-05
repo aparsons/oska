@@ -45,6 +45,7 @@ mod json;
 mod lex;
 mod limits;
 mod lock;
+mod lsp;
 mod native;
 mod native_test;
 mod new;

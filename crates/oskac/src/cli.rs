@@ -140,6 +140,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,

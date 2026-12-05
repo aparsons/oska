@@ -141,6 +141,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,
@@ -579,6 +583,20 @@ On success it prints the files it wrote and exits with 0. With `--format=json` i
 - On Windows the running `oskac.exe` cannot be deleted, so it is moved into the temporary directory and listed under `pending`, with the path it was moved to: delete that file once `oskac` has exited.
 
 Then it removes `bin` and the Oska home if they are left empty, and it never touches `~/.config/oska`. With `--format=json` it prints `{"ok":true,"action":"uninstalled","removed":[...],"kept":[...],"pending":[...],"path_hint":null}`, where each `pending` entry is `{"path":"...","moved_to":"...","note":"..."}`. A refusal removes nothing and exits with 1, printing `{"ok":false,"error":"<code>","message":"..."}` with `--format=json`: `not_installed` (no receipt, or no Oska home) or `unsafe_path` (an entry outside the places the installer writes its kind, of a kind this platform's installer does not write, in a `.config/oska` directory, with `..`, or through a symlink, or a receipt it cannot read).
+
+## `oskac lsp`
+
+`oskac lsp` runs the language server: the Language Server Protocol, version 3.17, over standard input and output, for an editor or a coding agent. It takes no argument and no flag, and it answers until the client sends `shutdown` and `exit`, or closes its input. See the [language server guide](language-server.md) for what it answers and how to set up an editor.
+
+- It reads the files of the packages the client opened, and the client's unsaved text, and writes no file. It opens no network connection, starts no program and never runs the code it reads.
+- Standard output holds protocol messages and nothing else. Standard error may hold a short note.
+- `initializationOptions` of `{"diagnostics": false}` turns off the diagnostics the server publishes; every other answer stays.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The client sent `shutdown` and then `exit`, or closed the input. |
+| `1` | The client sent `exit` with no `shutdown` before it. |
+| `2` | A usage error: `oskac lsp` takes no argument. |
 
 ## `oskac cache`
 
