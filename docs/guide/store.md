@@ -89,7 +89,7 @@ Inside `body`, a `Store<T>` has these methods:
 - `len()` counts the live records.
 - `scan(query, budget)` gives the records that match a query. See [queries](#queries-and-scan-budgets).
 - `label(key)` gives the label of a record. See [labels](#labels-and-trust).
-- `snapshot()` writes a snapshot. See [snapshots](#snapshots).
+- `snapshot()` writes a snapshot, and `snapshot_compressed()` writes one with its records compressed. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
@@ -204,6 +204,8 @@ A snapshot is explicit. The store never takes one by itself. Call `snapshot()` i
 `snapshot()` writes every live record, with its own label, to a sealed file `snapshot`. It writes `snapshot.tmp`, syncs it, renames it, and syncs the directory. Only then does it replace the log with the last record. The next open reads the snapshot and only the records after it. `Reader.opened()` says how a store opened: `snapshot`, `log`, or `log (the snapshot is damaged: ...)`.
 
 A snapshot that does not check falls back to the whole log, if the log still starts at record 1. In that case `opened()` says so. If the front of the log was dropped, or the snapshot and the log do not agree, the open fails with `StoreError.Snapshot` (`S0005`) and shows nothing. A store whose log is empty (nothing was ever written) writes no snapshot.
+
+Compression is off unless a program asks for it. `snapshot_compressed()` writes the same snapshot with its records in compression units (ADR 0055, `std.block`). The records go in units of at most 64 KiB of text, a record over that in a unit of its own, and a unit holds records of one label only: the same classification and the same trust flag. A store has one writer at a time, so a unit never mixes writers either. Compression of data an attacker can influence next to a secret leaks the secret through the size, so a unit never mixes them. Each unit carries the size of its text inside the sealed snapshot, and opening decompresses it with that size as the bound and refuses a unit that gives any other size, so a damaged or forged file cannot make a decompression bomb: the snapshot is then damaged, as above. Only a snapshot is compressed, never the log. A store opens and reads the same with and without it, and a later `snapshot()` or `snapshot_compressed()` replaces either. `crates/oska-run/tests/store_compress_snapshot.rs` has the tests, with a forged size field.
 
 After a snapshot, the log holds only its last record, so the old records are gone from the file. Without a snapshot the log only grows: a `put` or a `delete` adds a line. Time travel is out of scope.
 

@@ -94,6 +94,7 @@
 // user code and run as Oska by both backends. The comment block directly
 // above a `pub` item is its description in the API reference.
 
+use std.block
 use std.chacha20poly1305
 use std.hkdf
 use std.json
@@ -1157,6 +1158,106 @@ fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead
     Ok(SnapHead(seq: seq, head: prev, content: content))
 }
 
+// A record of a snapshot with its label, before it is decoded.
+struct SnapItem {
+    record: json.Value,
+    label: Label,
+}
+
+// The records of a snapshot's opened content, each with its label. A plain
+// snapshot has a `records` list whose records carry their own labels. A
+// compressed one (ticket #1107) has `units`: each unit has one label for
+// all its records, the size of its text, and the text as a block of
+// `std.block`. The size is inside the seal, so it is authenticated, and it
+// is the bound that decompression gets: a block that gives more, or fewer,
+// bytes than the size is refused, so a damaged file is no decompression bomb.
+// `Err` is the reason the snapshot does not check.
+fn snapshot_items(content: json.Value) -> Result<List<SnapItem>, String> {
+    var items: List<SnapItem> = []
+    match content.list("units") {
+        Some(units) => {
+            for unit in units {
+                let label = match label_of(unit) {
+                    Some(l) => l
+                    None => {
+                        return Err("a label this version does not know")
+                    }
+                }
+                let size = match unit.int("size") {
+                    Some(n) => n
+                    None => {
+                        return Err("a unit without a size")
+                    }
+                }
+                if size < 0 {
+                    return Err("a unit with a size below zero")
+                }
+                let packed = match unit.text("block") {
+                    Some(t) => t
+                    None => {
+                        return Err("a unit without a block")
+                    }
+                }
+                let raw = match Bytes.from_hex(packed) {
+                    Some(b) => b
+                    None => {
+                        return Err("a unit block that is not hex")
+                    }
+                }
+                let unpacked = match block.decompress(raw, size) {
+                    Ok(b) => b
+                    Err(e) => {
+                        let code = e.code()
+                        return Err("a unit block that does not decompress ({code})")
+                    }
+                }
+                if unpacked.len() != size {
+                    return Err("a unit block that is not the size it says")
+                }
+                let text = match unpacked.to_text() {
+                    Some(t) => t
+                    None => {
+                        return Err("a unit that is not text")
+                    }
+                }
+                let parsed = match json.parse(text) {
+                    Ok(v) => v
+                    Err(_) => {
+                        return Err("a unit that is not JSON")
+                    }
+                }
+                let inside = match parsed.list("records") {
+                    Some(r) => r
+                    None => {
+                        return Err("a unit with no records")
+                    }
+                }
+                for record in inside {
+                    items.push(SnapItem(record: record, label: label))
+                }
+            }
+        }
+        None => {
+            let records = match content.list("records") {
+                Some(r) => r
+                None => {
+                    return Err("no records")
+                }
+            }
+            for record in records {
+                let label = match label_of(record) {
+                    Some(l) => l
+                    None => {
+                        return Err("a label this version does not know")
+                    }
+                }
+                items.push(SnapItem(record: record, label: label))
+            }
+        }
+    }
+    Ok(items)
+}
+
 fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Found<T> {
     let opened = match snapshot_head(text, prk) {
         Ok(h) => h
@@ -1167,26 +1268,22 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
     let seq = opened.seq
     let prev = opened.head
     let content = opened.content
-    let records = match content.list("records") {
-        Some(r) => r
-        None => {
-            return Found(snap: None, why: "no records")
+    let items = match snapshot_items(content) {
+        Ok(i) => i
+        Err(why) => {
+            return Found(snap: None, why: why)
         }
     }
     var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new())
-    for record in records {
+    for item in items {
+        let record = item.record
         let name = match record.text("key") {
             Some(k) => k
             None => {
                 return Found(snap: None, why: "a record without a key")
             }
         }
-        let written = match label_of(record) {
-            Some(l) => l
-            None => {
-                return Found(snap: None, why: "a label this version does not know")
-            }
-        }
+        let written = item.label
         let stored = match record.get("value") {
             Some(v) => v
             None => {
@@ -1618,10 +1715,28 @@ impl<T> Store<T> {
     // dropping its front is atomic and, after the directory sync, durable.
     // A store with no records writes nothing.
     pub fn snapshot(var self) -> Result<(), StoreError> {
+        self.write_snapshot(false)
+    }
+
+    // Write a snapshot as `snapshot` does, with its records compressed
+    // (ADR 0055, ticket #1107). Compression is off unless a program calls
+    // this. The records go in units of at most 64 KiB of text, each with one
+    // label (one classification and one trust flag), so a unit never mixes
+    // records of different trust or classification. A store has one writer
+    // at a time, under its lock, so a unit never mixes writers either. Each
+    // unit carries the size of its text inside the snapshot's seal, and
+    // opening refuses a unit that gives any other size. A store opens and
+    // reads the same with and without compression, and a later `snapshot`
+    // may be either kind. Only the snapshot is compressed, never the log.
+    pub fn snapshot_compressed(var self) -> Result<(), StoreError> {
+        self.write_snapshot(true)
+    }
+
+    fn write_snapshot(var self, compress: Bool) -> Result<(), StoreError> {
         if self.state.seq == 0 {
             return Ok(())
         }
-        let text = snapshot_text(self.prk, self.codec, self.state)?
+        let text = snapshot_text(self.prk, self.codec, self.state, compress)?
         let tmp = Path.new("snapshot.tmp")
         sync_io(self.dir.write(tmp, text))?
         sync_io(self.dir.restrict_to_file(tmp).sync())?
@@ -1635,9 +1750,86 @@ impl<T> Store<T> {
     }
 }
 
+// The most text, in bytes, that one compression unit holds (a record larger
+// than this is a unit of its own).
+const UNIT: Int = 65536
+
+// One compression unit: the label its records share, the size of their
+// text, and the text as a hex block.
+fn unit_of(label: Label, records: List<json.Value>) -> Result<json.Value, StoreError> {
+    let text = json.encode(json.Value.Object([json.Member(key: "records", value: json.Value.List(records))]))
+    let packed = match block.compress(text.to_bytes()) {
+        Some(b) => b
+        None => {
+            return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
+        }
+    }
+    Ok(json.Value.Object([
+        json.Member(key: "class", value: json.Value.Text(label.classification.name())),
+        json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
+        json.Member(key: "size", value: json.Value.Number(json.Number.from_int(text.byte_len()))),
+        json.Member(key: "block", value: json.Value.Text(packed.to_hex())),
+    ]))
+}
+
+// The units of `state`'s live records: for each label that occurs, its
+// records in units of at most `UNIT` bytes of text.
+fn units_of<T>(codec: Codec<T>, state: State<T>) -> Result<List<json.Value>, StoreError> {
+    var seen: List<Label> = []
+    for entry in state.index.entries() {
+        let label = match state.labels.get(entry.key) {
+            Some(l) => l
+            None => state.floor
+        }
+        var known = false
+        for other in seen {
+            if other.classification.rank() == label.classification.rank() && other.trust.rank() == label.trust.rank() {
+                known = true
+            }
+        }
+        if !known {
+            seen.push(label)
+        }
+    }
+    var units: List<json.Value> = []
+    for group in seen {
+        var batch: List<json.Value> = []
+        var used = 2
+        for entry in state.index.entries() {
+            let label = match state.labels.get(entry.key) {
+                Some(l) => l
+                None => state.floor
+            }
+            if label.classification.rank() != group.classification.rank() || label.trust.rank() != group.trust.rank() {
+                continue
+            }
+            let record = json.Value.Object([
+                json.Member(key: "key", value: json.Value.Text(entry.key)),
+                json.Member(key: "value", value: codec.encode(entry.value)),
+            ])
+            let n = json.encode(record).byte_len() + 1
+            if batch.len() > 0 && used + n > UNIT {
+                units.push(unit_of(group, batch)?)
+                batch = []
+                used = 2
+            }
+            batch.push(record)
+            used = used + n
+        }
+        if batch.len() > 0 {
+            units.push(unit_of(group, batch)?)
+        }
+    }
+    Ok(units)
+}
+
 // The text of the snapshot of `state`.
-fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<Untrusted<String>, StoreError> {
+fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>, compress: Bool) -> Result<Untrusted<String>, StoreError> {
     var records = []
+    if compress {
+        let units = units_of(codec, state)?
+        return sealed_snapshot(prk, state, json.Value.Object([json.Member(key: "units", value: json.Value.List(units))]))
+    }
     for entry in state.index.entries() {
         let label = match state.labels.get(entry.key) {
             Some(l) => l
@@ -1650,7 +1842,11 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
             json.Member(key: "value", value: codec.encode(entry.value)),
         ]))
     }
-    let content = json.Value.Object([json.Member(key: "records", value: json.Value.List(records))])
+    sealed_snapshot(prk, state, json.Value.Object([json.Member(key: "records", value: json.Value.List(records))]))
+}
+
+// A snapshot line for `content`, sealed under the snapshot's keys.
+fn sealed_snapshot<T>(prk: Secret<Bytes>, state: State<T>, content: json.Value) -> Result<Untrusted<String>, StoreError> {
     let text = json.encode(content)
     if text.byte_len() > json.MAX_LENGTH {
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
