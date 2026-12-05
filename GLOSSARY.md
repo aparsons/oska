@@ -236,6 +236,10 @@ _Avoid_: signing key, anchor
 One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments, and each segment has a sealed header. Decided in ADR 0054. Not built yet.
 _Avoid_: shard, chunk, log file (alone)
 
+**Read chunk**:
+The run of bytes of one store file (the log or the snapshot) that open reads at one time, 32 KiB, cut at its last line break so that it holds whole lines. Open replays a chunk's lines and drops the chunk before it reads the next, so its memory is a few chunks and the live records, not the file; a line longer than a chunk is read whole. It is a way of reading, not a part of the store on disk, and it is not a store segment. Built in ticket #1089 (ADR 0054's streaming replay).
+_Avoid_: segment, block, page
+
 **Offset index**:
 The in-memory map from each key of a store to its segment, offset, length and label, so that a value is read from disk when asked for and not held in memory. It is rebuilt on every open and never trusted from disk. Decided in ADR 0054. Not built yet.
 _Avoid_: key directory, persisted index

@@ -72,6 +72,7 @@ The crash invariant of spec #1045, a crash at any step leaves a store that opens
 | data sync before rename | temporary snapshot's `sync` removed | crash sweep |
 | snapshot durable before trim | trim moved before the snapshot | crash sweep |
 | log rewrite's data sync | `sync` in `rewrite` removed | crash sweep |
+| log cut back to its whole lines | `sync` in `rewrite_prefix` removed | `a_crash_while_recovering_from_a_torn_log_still_recovers_to_the_prefix` (`store_log`), a sweep of crashes in the recovery of a torn log; checked by hand, as the rows above, with a log under one read chunk (a sweep over a torn log longer than a chunk is not written: it would take the interpreter minutes) |
 
 Not caught: removing only the directory `sync` after the snapshot's rename. The trim's directory sync then covers both renames, and `CrashHost` keeps unsynced name changes in order (see below), so no crash shows the trim without the snapshot. A real file system may reorder them; the engine keeps the sync.
 
@@ -91,7 +92,7 @@ The prelude needs these confined capability methods (ADR 0008), each on the inte
    3. `rename` it over the snapshot's name (atomic). `SyncSnapshotFirst` is the rule that this comes after step 3.2: otherwise a crash leaves the new name with torn data.
    4. `sync` the directory, so the rename is durable.
    5. Only then remove the log's front.
-4. **Open**: read the snapshot if its checksum holds, then read the log from the record after it, in chunks that carry the chain from one to the next, and stop at the first record whose checksum or chain link fails. `VerifyChecksum` is this rule. The engine's chunk is 32 KiB of lines rather than two records (`CHUNK` in `store.osk`; `Chunk` in the model); it carries the chain and the next sequence number from one chunk to the next in the same way, and a line that fails its check ends the read with its typed error, as a chunk that ends early ends `ChunkScan` (ticket #1089).
+4. **Open**: read the snapshot if its checksum holds, then read the log from the record after it, in chunks that carry the chain from one to the next, and stop at the first record whose checksum or chain link fails. `VerifyChecksum` is this rule. The engine's read chunk (see the glossary) is 32 KiB of whole lines rather than two records (`CHUNK` in `store.osk`; `Chunk` in the model); it carries the chain and the next sequence number from one chunk to the next in the same way, and a line that fails its check ends the read with its typed error, as a chunk that ends early ends `ChunkScan` (ticket #1089).
 
 So the primitives are: `append`, file `sync`, `rename` inside one capability, directory `sync`, `remove_file`, and the exclusive lock that gives one writer. `append`, `rename` and `remove_file` are ticket #679; file `sync` and directory `sync` are #845; the lock is `DirWrite.with_lock(f)` (#846): scoped, because Oska has no destructors, it holds `.oska-lock` in the directory for the length of `f`, and a second lock fails with `L0001`.
 

@@ -140,9 +140,13 @@ fn log_len(host: &FakeHost) -> usize {
     host.file("data/log").expect("a log").len()
 }
 
-/// The limit of the memory tests: about the live records and a few chunks,
-/// a fifth of the smaller log.
+/// The limit of the memory tests: the live records and a few chunks, about
+/// half the smaller log.
 const LIMIT: u64 = 350_000;
+
+/// The snapshot test's: below the snapshot file's size, which the old open
+/// held as text and again as lines.
+const SNAPSHOT_LIMIT: u64 = 800_000;
 
 fn opened_fine(out: &RunOutcome) -> &str {
     assert!(
@@ -177,12 +181,14 @@ fn a_log_far_over_the_memory_limit_opens_and_a_longer_one_opens_under_the_same()
 
 #[test]
 fn a_snapshot_over_the_limit_opens_with_the_live_records_and_a_chunk() {
-    // 30 live records of 8,000 bytes, a snapshot of about 500,000 bytes, and
+    // 60 live records of 8,000 bytes, a snapshot of about 980,000 bytes, and
     // two records after it.
-    let mut host = world(30, 30, 8000, true, 2);
-    let out = under_limit(&mut host, SHOW, 500_000);
+    let mut host = world(60, 60, 8000, true, 2);
+    let file = host.file("data/snapshot").expect("a snapshot").len();
+    assert!(file > 960_000, "{file}");
+    let out = under_limit(&mut host, SHOW, SNAPSHOT_LIMIT);
     let said = opened_fine(&out);
-    assert!(said.starts_with("opened: snapshot, 32 records\n"), "{said}");
+    assert!(said.starts_with("opened: snapshot, 62 records\n"), "{said}");
     assert!(said.contains("k7: qty 7, 8000 bytes\n"), "{said}");
     assert!(said.contains("tail0: qty 0, 1 bytes\n"), "{said}");
     assert!(said.contains("tail2: -\n"), "{said}");
@@ -266,4 +272,143 @@ fn a_damaged_line_past_the_first_chunk_keeps_its_typed_error_and_line() {
     let mut host = FakeHost::from_world(host.world()).with_file("data/log", &damaged);
     let said = stdout(&mut host, SHOW);
     assert!(said.starts_with("S0002 10 "), "{said}");
+}
+
+// ---- edges of the chunk, of the text and of the files -------------------------------------
+
+/// Put records of the given text sizes under keys `k0`, `k1`, ..., then
+/// `after` small ones.
+fn sized(sizes: &[usize], after: usize) -> String {
+    let list = sizes
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let n = sizes.len();
+    format!(
+        r#"    let sizes = [{list}]
+    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        var st = s
+        st.snapshot_after(0, 0)
+        for i in 0..{n} {{
+            let _ = st.put("k{{i}}", Item(name: "x".repeat(sizes.at(i)), qty: i))
+        }}
+        for i in 0..{after} {{
+            let _ = st.put("tail{{i}}", Item(name: "t", qty: i))
+        }}
+        st.len()
+    }})
+    match r {{
+        Ok(n) => io.println("done {{n}}")?
+        Err(e) => io.println(e.message())?
+    }}"#
+    )
+}
+
+/// The index in the log of the `n`th line break (counted from 1).
+fn break_at(log: &str, n: usize) -> usize {
+    log.match_indices('\n').nth(n - 1).expect("a line break").0
+}
+
+/// A log of `lines` records, then three more, whose `lines`th line break
+/// is at byte `target` (the chunk's last byte is `CHUNK - 1`), made by
+/// sizing the last of the first records.
+fn log_with_break_at(target: usize, lines: usize) -> FakeHost {
+    let mut sizes = vec![1500; lines];
+    let mut trial = FakeHost::new().with_dir("data");
+    stdout(&mut trial, &sized(&sizes, 3));
+    let now = break_at(trial.file("data/log").expect("a log"), lines);
+    assert_eq!(
+        (target + now) % 2,
+        0,
+        "{now} to {target} is a whole number of characters"
+    );
+    // Each character of text is two bytes of the sealed line.
+    sizes[lines - 1] = (1500 + target / 2).checked_sub(now / 2).expect("a size");
+    let mut host = FakeHost::new().with_dir("data");
+    stdout(&mut host, &sized(&sizes, 3));
+    assert_eq!(
+        break_at(host.file("data/log").expect("a log"), lines),
+        target
+    );
+    host
+}
+
+#[test]
+fn a_line_that_ends_one_before_at_or_one_after_the_end_of_a_chunk_is_read_whole() {
+    // The line breaks that parity allows: a line is an odd number of bytes, so
+    // up to nine lines put a break at an odd byte, and the tenth, whose
+    // sequence number has two digits, makes it even.
+    for (target, lines) in [
+        (CHUNK - 1, 8),
+        (CHUNK + 1, 8),
+        (CHUNK, 10),
+        (CHUNK - 2, 10),
+        (CHUNK + 2, 10),
+    ] {
+        let mut host = log_with_break_at(target, lines);
+        let said = stdout(&mut host, SHOW);
+        let n = lines + 3;
+        assert!(
+            said.starts_with(&format!("opened: log, {n} records\n")),
+            "{target} {lines}: {said}"
+        );
+        assert!(said.contains("k0: qty 0, 1500 bytes\n"), "{said}");
+        assert!(said.contains("tail2: qty 2, 1 bytes\n"), "{said}");
+    }
+}
+
+#[test]
+fn a_log_with_crlf_line_ends_is_a_chain_error_at_its_first_line() {
+    let host = world(3, 3, 50, false, 0);
+    let log = host.file("data/log").expect("a log").replace('\n', "\r\n");
+    let mut host = FakeHost::from_world(host.world()).with_file("data/log", &log);
+    let said = stdout(&mut host, SHOW);
+    assert!(said.starts_with("S0002 1 "), "{said}");
+}
+
+#[test]
+fn an_empty_log_is_a_store_with_no_records_and_with_a_snapshot_it_is_a_disagreement() {
+    let mut host = FakeHost::new().with_dir("data").with_file("data/log", "");
+    let said = stdout(&mut host, SHOW);
+    assert!(said.starts_with("opened: log, 0 records\n"), "{said}");
+    // The same store opened for writing takes records.
+    let snapped = world(5, 5, 50, true, 1);
+    let mut with = FakeHost::from_world(snapped.world()).with_file("data/log", "");
+    let said = stdout(&mut with, SHOW);
+    assert!(
+        said.starts_with("S0005 1 ") && said.contains("the log has no records"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_snapshot_that_the_log_does_not_reach_is_a_disagreement() {
+    let snapped = world(30, 30, 50, true, 0);
+    let short = world(5, 5, 50, false, 0);
+    let mut host = FakeHost::from_world(snapped.world())
+        .with_file("data/log", short.file("data/log").expect("a log"));
+    let said = stdout(&mut host, SHOW);
+    assert!(
+        said.starts_with("S0005 1 ") && said.contains("which the log does not reach"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_torn_tail_that_is_not_utf8_is_dropped_as_torn_but_a_whole_line_that_is_not_utf8_fails() {
+    let host = world(3, 3, 50, false, 0);
+    let whole = host.file("data/log").expect("a log").to_string();
+    // Cut mid-character: a torn tail, with no line break after it.
+    let mut torn = whole.clone().into_bytes();
+    torn.extend_from_slice(&[0xe2, 0x82]);
+    let mut host = FakeHost::from_world(host.world()).with_file_bytes("data/log", &torn);
+    let said = stdout(&mut host, SHOW);
+    assert!(said.starts_with("opened: log, 3 records\n"), "{said}");
+    // The same bytes with a line break after them are a line, and the file
+    // is not text: the error of reading it whole.
+    torn.push(b'\n');
+    let mut host = FakeHost::from_world(host.world()).with_file_bytes("data/log", &torn);
+    let said = stdout(&mut host, SHOW);
+    assert!(said.starts_with("S0001 "), "{said}");
 }

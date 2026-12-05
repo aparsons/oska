@@ -1348,7 +1348,7 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
 }
 
 // A file read a chunk at a time and given line by line (spec #1045, ticket
-// #1089), so that the memory held is one chunk, its text and its lines, and
+// #1089), so that the memory held is a chunk as bytes, as text and as lines, and
 // never the file. Only whole lines are given: the bytes after the last line
 // break are not a line, and `torn` says there were some, once the end is
 // reached. A chunk ends at its last line break, so a character is never cut
@@ -1928,7 +1928,7 @@ fn snapshot_found<T>(opened: SnapHead, codec: Codec<T>) -> Found<T> {
 }
 
 // The snapshot read a chunk at a time, one line at a time, each record
-// decoded as its line is opened, so the memory held is a chunk and the live
+// decoded as its line is opened, so the memory held is a few chunks and the live
 // records, not the file's text and its opened content as well. `None` when
 // anything is wrong with it, or it cannot be read: the caller reads it whole
 // to say what. A snapshot that checks gives the same records here as there.
@@ -2314,7 +2314,10 @@ fn rewrite_prefix(read: DirRead, dir: DirWrite, kept: Int) -> Result<(), StoreEr
     sync_io(dir.write(tmp, ""))?
     if kept > 0 {
         var lines = lines_of(read, Path.new("log"), kept)
-        var batch: Untrusted<String> = ""
+        // The lines go out a read chunk's worth at a time. `append` takes
+        // text, not bytes, so the lines are copied as text.
+        var batch: List<Untrusted<String>> = []
+        var size = 0
         while true {
             let line = match lines.line()? {
                 Some(l) => l
@@ -2322,14 +2325,18 @@ fn rewrite_prefix(read: DirRead, dir: DirWrite, kept: Int) -> Result<(), StoreEr
                     break
                 }
             }
-            batch = "{batch}{line}\n"
-            if batch.byte_len() >= CHUNK {
-                sync_io(dir.append(tmp, batch))?
-                batch = ""
+            batch.push(line)
+            size = size + line.byte_len() + 1
+            if size >= CHUNK {
+                let text = "\n".join(batch)
+                sync_io(dir.append(tmp, "{text}\n"))?
+                batch = []
+                size = 0
             }
         }
         if batch.len() > 0 {
-            sync_io(dir.append(tmp, batch))?
+            let text = "\n".join(batch)
+            sync_io(dir.append(tmp, "{text}\n"))?
         }
     }
     sync_io(dir.restrict_to_file(tmp).sync())?
