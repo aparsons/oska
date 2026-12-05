@@ -237,8 +237,20 @@ How a store protects its records on disk, fixed when the store is created and sh
 _Avoid_: encryption setting, security level, plaintext flag
 
 **Revision**:
-The sequence number of the write that last changed one key of a store. A conditional write names the revision it expects and fails with a typed conflict if the key has changed since. Not built yet.
+The sequence number of the write that last changed one key of a store. A conditional write names the revision it expects and fails with a typed conflict if the key has changed since. A key with no record has revision 0. Built (`get_rev`, `put_if`, `delete_if`).
 _Avoid_: version number, etag
+
+**Change feed**:
+The keys of a store that changed after a sequence number, read a page at a time with `changes_since(seq, limit)`. Each key is listed once, at the revision of its last change, oldest first, with whether the change was a delete and its label. A page holds at most the limit and never more than 1000. The **cursor** is the page's `next`, the sequence number to ask after for the next page.
+_Avoid_: event stream, watch, subscription
+
+**Retained history**:
+What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0011`), never a partial answer. With the default retention policy it is the only history there is.
+_Avoid_: backlog, audit log
+
+**Tombstone**:
+The record that a `delete` writes. It hides the key from reads and shows in the change feed as a deleted change with a label that joins its own with the label of what it removed. The store keeps it until the next snapshot. It is not a soft delete in the schema, and not an erasure.
+_Avoid_: soft delete, erasure
 
 **Retention policy**:
 The rule a snapshot applies to decide which old versions of a record the store keeps. The default keeps only the current version, and a policy that keeps more is chosen when the store is created. Not built yet.

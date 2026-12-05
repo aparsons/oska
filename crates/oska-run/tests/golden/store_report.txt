@@ -76,4 +76,7 @@ store: corrupt log: line 1: format version 9, this version reads 1 to 2
 S0010
 store: conflict: expected revision 3, the key is at revision 7
 {"type":"urn:oska:store:S0010","title":"The key changed since it was read","detail":"store: conflict: expected revision 3, the key is at revision 7","code":"S0010","expected":3,"actual":7}
+S0011
+store: history too old: asked after 2, the store keeps changes after 6
+{"type":"urn:oska:store:S0011","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 2, the store keeps changes after 6","code":"S0011","requested":2,"retained":6}
 

@@ -88,12 +88,14 @@ Inside `body`, a `Store<T>` has these methods:
 - `delete(key)` removes the record under `key`.
 - `len()` counts the live records.
 - `scan(query, budget)` gives the records that match a query. See [queries](#queries-and-scan-budgets).
+- `get_rev(key)` gives a key's revision, and `put_if` and `delete_if` write only at a revision. See [revisions](#revisions-and-conditional-writes).
+- `changes_since(seq, limit)` lists the keys that changed after `seq`, a page at a time. See [changes since](#changes-since-a-sequence-number).
 - `label(key)` gives the label of a record. See [labels](#labels-and-trust).
 - `snapshot()` writes a snapshot. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
-A `Reader<T>` has `get`, `len`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
+A `Reader<T>` has `get`, `len`, `get_rev`, `changes_since`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
 
 A key is `Untrusted<String>`. A record's text fields are `Untrusted<String>` too.
 
@@ -142,7 +144,7 @@ A signed checkpoint would detect this. It is a later spec.
 
 ## Error codes
 
-Every `StoreError` has a stable code, `StoreError.code()`, so a program can choose what to do without reading text. `title()` is a short title of the kind. `message()` is one line of text, and `to_json()` is a problem document in the shape of RFC 9457: `type` (`urn:oska:store:` and the code), `title`, `detail` (the message), `code`, and `line`, `live`, `budget`, `expected` and `actual` where the error has them. No error holds a record's content, a key or a label: only line numbers, counts and fixed reasons. The `detail` of an `S0001` error holds the operating system's text, so treat it as untrusted.
+Every `StoreError` has a stable code, `StoreError.code()`, so a program can choose what to do without reading text. `title()` is a short title of the kind. `message()` is one line of text, and `to_json()` is a problem document in the shape of RFC 9457: `type` (`urn:oska:store:` and the code), `title`, `detail` (the message), `code`, and `line`, `live`, `budget`, `expected`, `actual`, `requested` and `retained` where the error has them. No error holds a record's content, a key or a label: only line numbers, counts and fixed reasons. The `detail` of an `S0001` error holds the operating system's text, so treat it as untrusted.
 
 | Code | Variant | Meaning | What to do |
 | --- | --- | --- | --- |
@@ -156,6 +158,7 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
 | `S0009` | `Format` | A record's header names a format version this version does not read. Nothing is read or repaired. | Update `oskac`, or leave the store. |
 | `S0010` | `Conflict` | A conditional write (`put_if`, `delete_if`) named a revision that the key no longer has. Nothing was written. `to_json` has `expected` and `actual`. | Read the key again and decide, then retry with the new revision. |
+| `S0011` | `TooOld` | `changes_since` was asked for changes after a sequence number older than the store retains: the sequence number its snapshot ends at. Nothing was read. `to_json` has `requested` and `retained`. | Start again from the store's current state (`scan`), then follow changes from `describe().sequence`. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -164,6 +167,51 @@ A new variant adds a row. A test fails when a variant has no code, when two shar
 Every key has a **revision**: the sequence number of the write that last changed it. `get_rev(key)` returns it, and `0` for a key with no record, whether it was never written or was deleted. A new `put` gives a new revision, so a key that is deleted and written again has a different one. The revision is rebuilt in memory while the log replays, and a snapshot records each live key's revision as a `rev` member of its record, so it survives a snapshot and a reopen. The log's format is unchanged. The snapshot gains that one optional member: a reader that predates it reads only the members it knows and ignores `rev`, and a snapshot with no `rev` (one written before revisions) is read with each record at the snapshot's own sequence number, which is a revision a conditional write can name.
 
 `put_if(key, value, expected)` and `delete_if(key, expected)` write only when the key is still at revision `expected`. `0` means "no record", so `put_if(key, value, 0)` creates a key and never replaces one, and `delete_if(key, 0)` on a key with no record returns `Ok` and writes nothing (no tombstone, no sequence number). Otherwise they return `Conflict` (`S0009`) with the revision you expected and the revision the key has, and write nothing. Read the revision with `get_rev`, decide, and write with it: a write by anyone else in between makes yours a `Conflict` instead of silently replacing theirs.
+
+## Changes since a sequence number
+
+`changes_since(seq, limit)` lists the keys that changed after sequence number `seq`, so a program that last looked at sequence `seq` can find what to read again. It is on a `Store` and on a `Reader`, and needs no capability beyond the one that reads the store. It gives a `store.Changes`:
+
+- `items` is a list of `store.Change`, oldest change first, never more than `limit` of them and never more than 1000, so a page can be smaller than the `limit` asked for (`more` says there is another). A `limit` of 0 or below gives an empty page, with `more` true when there is anything after `seq`. Each has `key`, `rev` (the revision of the key's last change), `deleted` (true when that last change was a delete) and `label`. A key is listed once, at its last change: a key written three times since `seq` is one item.
+- `more` is true when there are further changes after this page.
+- `next` is the cursor: the sequence number to pass as `seq` for the next page. While `more`, it is the revision of the page's last item (`seq` itself for an empty page). On the last page it is the store's last sequence number, so a poll that keeps `next` sees only what changed after it. A `seq` past the last sequence number gives an empty page.
+
+```oska fragment
+fn changed_keys(notes: store.Store<Note>, after: Int) -> List<Untrusted<String>> {
+    var keys: List<Untrusted<String>> = []
+    var since = after
+    var more = true
+    while more {
+        match notes.changes_since(since, 100) {
+            Ok(page) => {
+                for change in page.items {
+                    keys.push(change.key)
+                }
+                since = page.next
+                more = page.more
+            }
+            Err(_) => {
+                // `TooOld`: the deletes since `since` are gone. Start again from what is there.
+                keys = []
+                match notes.scan(store.Query.all(), 100000) {
+                    Ok(rows) => {
+                        for row in rows {
+                            keys.push(row.key)
+                        }
+                    }
+                    Err(_) => {}
+                }
+                more = false
+            }
+        }
+    }
+    keys
+}
+```
+
+**What older than the retained history means.** The store keeps revisions in memory, and only for live keys. It keeps a delete (a tombstone) only until the next snapshot, and a snapshot keeps no deletes. So the store can answer for every change after the sequence number its snapshot ends at (`describe().snapshot` after an open, `0` when it opened with no snapshot, and then every change since the log began is known). A `seq` below that number is `StoreError.TooOld(requested, retained)`, code `S0011`, and nothing is read: the answer would miss the keys deleted before the snapshot. `retained` is the number to ask after instead. A negative `seq` is below it too. A `seq` equal to it is answered. Taking a snapshot raises it to the store's last sequence number, in the same session and after a reopen, so call `changes_since` before a snapshot or keep `next`. On `TooOld`, read the current state with `scan` and follow changes from `describe().sequence`. With the default retention (only current versions) this is the whole rule; a longer retention (spec #1073) is a later ticket and moves `retained` back.
+
+**Labels.** Every item carries the label a read gives: the higher of the label of the record and the capability's. A deleted key carries the join of the label of its delete record and the label of the version it removed (and of an earlier delete of the same key), as the history rule of ADR 0056 says: a delete written at a lower label never shows lower than the data it removed. Only the trust flag can differ today, because every record is `public`: a trusted write that deletes an untrusted record shows `untrusted`. The result is a list of keys and labels, with no record's content.
 
 ## Labels and trust
 
