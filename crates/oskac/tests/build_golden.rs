@@ -359,6 +359,33 @@ fn the_same_program_builds_differently_with_and_without_embed() {
     );
 }
 
+/// Acceptance (ticket #1183, final integration): `oskac build` succeeds
+/// with every `--embed-*` flag combined in one build — `--embed-compress`,
+/// `--embed-encrypt=file:key.bin` and `--embed-obscure` together, the
+/// same golden-file pattern as `embed_with_flag`/`embed_with_flag.windows`
+/// (ticket #1179), with the Windows-suffix fallback (`golden_file`,
+/// #179).
+#[test]
+fn the_same_program_builds_with_every_embed_flag_combined() {
+    assert_golden(
+        "embed_with_combined_flags",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("greeting.txt", "hello from disk, protected"),
+            ("key.bin", "sixteen byte key"),
+        ],
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "greeting.txt=greeting",
+            "--embed-compress",
+            "--embed-encrypt=file:key.bin",
+            "--embed-obscure",
+        ],
+    );
+}
+
 // ---- The executable ------------------------------------------------------------
 
 /// A field of `bytes`, little-endian, at `at`.
