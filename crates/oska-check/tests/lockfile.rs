@@ -114,7 +114,7 @@ fn the_lockfile_bytes_are_golden() {
     // Given out of order: the file is sorted by URL.
     let text = Lockfile::new(vec![json, pure]).write();
     let expected = r#"{
-  "format": 1,
+  "format": 2,
   "packages": [
     {
       "url": "github.com/acme/abc",
@@ -146,7 +146,7 @@ fn the_lockfile_bytes_are_golden() {
 fn an_empty_lockfile_is_golden() {
     assert_eq!(
         Lockfile::new(vec![]).write(),
-        "{\n  \"format\": 1,\n  \"packages\": []\n}\n"
+        "{\n  \"format\": 2,\n  \"packages\": []\n}\n"
     );
 }
 
@@ -168,9 +168,22 @@ fn parse_code(text: &str) -> &'static str {
 
 #[test]
 fn another_format_is_e0427() {
-    assert_eq!(parse_code("{\"format\": 2, \"packages\": []}"), "E0427");
-    let d = Lockfile::parse("{\"format\": 2, \"packages\": []}").expect_err("format");
-    assert!(d.message.contains("format 2"), "{}", d.message);
+    assert_eq!(parse_code("{\"format\": 3, \"packages\": []}"), "E0427");
+    let d = Lockfile::parse("{\"format\": 3, \"packages\": []}").expect_err("format");
+    assert!(d.message.contains("format 3"), "{}", d.message);
+}
+
+#[test]
+fn a_format_1_lock_is_refused_and_the_message_says_to_write_it_again() {
+    // Format 1 had no `edition` (ADR 0042, amendment): no migration, so a
+    // format 1 lock is refused, however well formed.
+    let old = "{\n  \"format\": 1,\n  \"packages\": []\n}\n";
+    let d = Lockfile::parse(old).expect_err("format 1");
+    assert_eq!(d.code, "E0427");
+    assert!(d.message.contains("format 1"), "{}", d.message);
+    assert!(d.message.contains("format 2 only"), "{}", d.message);
+    assert!(d.message.contains("delete `oska.lock`"), "{}", d.message);
+    assert!(d.message.contains("`oskac check`"), "{}", d.message);
 }
 
 #[test]
@@ -182,9 +195,9 @@ fn text_that_is_not_a_lockfile_is_e0426() {
         "not json".to_string(),
         "[]".to_string(),
         "{\"packages\": []}".to_string(),
-        "{\"format\": 1}".to_string(),
-        "{\"format\": 1, \"packages\": [], \"extra\": 1}".to_string(),
-        "{\"format\": 1, \"packages\": []} trailing".to_string(),
+        "{\"format\": 2}".to_string(),
+        "{\"format\": 2, \"packages\": [], \"extra\": 1}".to_string(),
+        "{\"format\": 2, \"packages\": []} trailing".to_string(),
         good.replace(hash, "XYZ"),
         good.replace(hash, &hash.to_uppercase()),
         good.replace("\"version\": \"1.2.0\",", ""),
@@ -211,7 +224,7 @@ fn packages_out_of_order_or_twice_are_e0426() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let wrap = |body: String| format!("{{\n  \"format\": 1,\n  \"packages\": [\n{body}\n  ]\n}}\n");
+    let wrap = |body: String| format!("{{\n  \"format\": 2,\n  \"packages\": [\n{body}\n  ]\n}}\n");
     let unsorted = wrap(format!("{},\n{}", one(&b), one(&a)));
     assert_eq!(parse_code(&unsorted), "E0426");
     let twice = wrap(format!("{},\n{}", one(&a), one(&a)));

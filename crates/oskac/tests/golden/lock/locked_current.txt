@@ -9,7 +9,7 @@ fn pkg.text.strings.shared: pure [github.com/acme/text@1.2.0]
 --- stderr
 --- oska.lock
 {
-  "format": 1,
+  "format": 2,
   "packages": [
     {
       "url": "github.com/acme/text",

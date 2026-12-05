@@ -25,9 +25,9 @@ use crate::package_cache::{is_plain, CachedFile, PackageFiles};
 pub type Sha256 = fn(&[u8]) -> [u8; 32];
 
 /// The lockfile's format version.
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 
-/// The mode every listed file has (ADR 0042): format 1 has no other.
+/// The mode every listed file has (ADR 0042): format 2 has no other.
 pub const MODE: &str = "100644";
 
 /// The file name of the lockfile, beside `oska.toml`.
@@ -271,8 +271,8 @@ impl Lockfile {
                     codes::LOCKFILE_FORMAT,
                     format!(
                         "`{LOCKFILE_PATH}` has format {n}, and this `oskac` reads format \
-                         {FORMAT} only; use the `oskac` that wrote it, or delete the file to \
-                         write it again"
+                         {FORMAT} only; delete `{LOCKFILE_PATH}` and run `oskac check` (or `run`, \
+                         `test` or `build`) to write it again, or use the `oskac` that wrote it"
                     ),
                 ))
             }

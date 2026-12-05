@@ -122,7 +122,7 @@ A package is at `<cache>/v1/<url>/<version>/`. That directory holds `commit`, on
 
 ```text
 {
-  "format": 1,
+  "format": 2,
   "packages": [
     {
       "url": "github.com/acme/text",
@@ -141,7 +141,7 @@ A package is at `<cache>/v1/<url>/<version>/`. That directory holds `commit`, on
 - `sha256` is the SHA-256 of the canonical listing of the files of the package. The listing is the files sorted bytewise by path. For each file it holds the path, the mode, the length and the contents exactly as stored, so a line ending is never changed. The mode is `100644` for every file, so the hash is the same on Linux, macOS and Windows.
 - `authority` is the authority of the package alone, sorted, counted over its `pub` items.
 
-Each build checks the cached packages against `oska.lock`. A package whose contents or commit differ from its entry is `E0428`. A lockfile that is not valid is `E0426`, and one with another `format` is `E0427`. A package with no dependencies has no `oska.lock`.
+Each build checks the cached packages against `oska.lock`. A package whose contents or commit differ from its entry is `E0428`. A lockfile that is not valid is `E0426`, and one with another `format` is `E0427`: delete `oska.lock` and run `oskac check` to write it again. A lockfile from an earlier `oskac` is format 1, and format 2 added each package's `edition`. A package with no dependencies has no `oska.lock`.
 
 A command that finds no `oska.lock`, or one that does not match the graph, writes it. When it cannot, the error is `E0436`. Review the change and commit the file.
 
