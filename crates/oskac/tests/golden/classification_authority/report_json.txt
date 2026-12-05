@@ -1,0 +1,16 @@
+$ oskac check main.osk --format=json
+exit: 0
+--- stdout
+{
+  "diagnostics": [],
+  "functions": [
+    {"name":"send","authority":["HostConnect<Internal>"],"via":[{"param":"host","capabilities":["HostConnect<Internal>"]}],"pure":false},
+    {"name":"main","authority":["Stdout"],"via":[{"param":"out","capabilities":["Stdout"]}],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": [],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
+  "verdict": "ok"
+}
+--- stderr

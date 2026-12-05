@@ -36,6 +36,11 @@ const AUDITED: &[Audited] = &[
         method: "expose",
         kind: AuditKind::SecretExposure,
     },
+    Audited {
+        type_name: crate::builtins::DECLASSIFY,
+        method: "lower",
+        kind: AuditKind::Declassification,
+    },
 ];
 
 impl Body<'_, '_, '_> {

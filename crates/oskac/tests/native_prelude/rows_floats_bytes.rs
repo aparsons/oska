@@ -760,6 +760,13 @@ pub const ROWS: &[Row] = &[
 }"#,
     ),
     (
+        "HostConnect.restrict_classification",
+        Run::Main,
+        r#"fn main(io: Stdout, net: Net) -> Result<(), IoError> {
+    io.println(net.restrict_to("host.example", 4321).restrict_classification(Public).port().to_string())
+}"#,
+    ),
+    (
         "HostConnect.connect",
         Run::Main,
         r#"fn main(io: Stdout, net: Net) -> Result<(), IoError> {
