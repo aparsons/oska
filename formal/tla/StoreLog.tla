@@ -47,13 +47,13 @@
 (* renamed into place once the checkpoint covers it, so every dropped      *)
 (* version lies at or below the checkpoint. Hold, Redact and Erase wait    *)
 (* for a snapshot in progress (the writer's lock). Erase destroys the      *)
-(* keyring entry and then the erasure capability's copy of the key.        *)
+(* keyring entry's key and the erasure capability's copy of it.            *)
 (*                                                                         *)
 (* The model assumes dropping the log's front is atomic and durable (the   *)
 (* log is a sequence of files and the old one is removed with a directory  *)
 (* sync); store-log.md says so. Tampering with a file is not modelled: the *)
 (* attack tests of the engine cover it.                                    *)
-EXTENDS Naturals, Sequences
+EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
   MaxWrites,          \* the most records one run writes
@@ -65,7 +65,9 @@ CONSTANTS
   CheckpointAfterSync,\* TRUE: a checkpoint covers only records Sync made durable
   CheckVersion,       \* TRUE: open refuses a format version it does not know
   BatchAtomic,        \* TRUE: a batch is one record; FALSE: one record a write
-  SnapCheckpoint      \* TRUE: a snapshot is renamed only after the checkpoint covers it
+  SnapCheckpoint,     \* TRUE: a snapshot is renamed only after the checkpoint covers it
+  EraseDropsKey,      \* TRUE: erasure destroys the keyring entry's key and the capability's copy
+  DropOnlyExplicit    \* TRUE: a snapshot drops only the versions that retention chose
 
 VARIABLES
   written,     \* every record written, in order; the first logSync are durable
@@ -86,14 +88,15 @@ VARIABLES
   capKey,      \* the erasure capability still holds its state for the subject
   snapDrop,    \* the versions the snapshot being written drops (retention)
   dropped,     \* versions a renamed snapshot dropped
-  redacted     \* versions that a redaction replaced with their body hash
+  redacted,    \* versions that a redaction replaced with their body hash
+  erased       \* versions of the subject whose key an erasure destroyed
 
 vars == <<written, logSync, acked, base, phase, snapN, dataSynced,
           crashed, recovered, cpSeq, tampered, refused, hdr,
-          ring, ringKey, capKey, snapDrop, dropped, redacted>>
+          ring, ringKey, capKey, snapDrop, dropped, redacted, erased>>
 
 \* The history variables, for the actions that leave them alone.
-hist == <<ring, ringKey, capKey, snapDrop, dropped, redacted>>
+hist == <<ring, ringKey, capKey, snapDrop, dropped, redacted, erased>>
 
 Known == 1
 Unknown == 2
@@ -108,23 +111,31 @@ Gone(r) == [r EXCEPT !.gone = TRUE]
 New(l, k, left) == [lab |-> l, ok |-> TRUE, left |-> left, key |-> k, gone |-> FALSE]
 
 \* The highest sequence of a key in the first n records of a sequence of records.
-Rev(r, n, k) == LET S == {i \in 1 .. n : r[i].key = k} IN IF S = {} THEN 0 ELSE CHOOSE m \in S : \A j \in S : j <= m
+Rev(r, n, k) ==
+  LET S == {i \in 1 .. n : r[i].key = k}
+  IN IF S = {} THEN 0 ELSE CHOOSE m \in S : \A j \in S : j <= m
 
-\* A write that retention, a redaction or an erasure explicitly removed.
-Lost(i) ==
-  \/ i \in dropped
-  \/ i \in redacted
-  \/ (written[i].key = 1 /\ ring = "erased")
+\* A write that retention, a redaction or an erasure really removed: each
+\* action puts its versions in a marker set when it runs.
+Lost(i) == i \in dropped \/ i \in redacted \/ i \in erased
 
 \* What open found at sequence i is what was written, or, for a record that
 \* was explicitly removed, the same record with its body gone.
 Same(r, i) == r[i] = written[i] \/ (Lost(i) /\ r[i] = Gone(written[i]))
 
-\* Retention keeps the current version of each key and drops older ones
-\* among the first n records, except the held subject's.
-Superseded(n) ==
-  {i \in 1 .. n : /\ \E j \in i + 1 .. n : written[j].key = written[i].key
-                  /\ ~(written[i].key = 1 /\ ring = "held")}
+\* Retention that keeps the last `keep` versions of each key among the first n
+\* records drops the older ones, except the held subject's. The current
+\* version of a key is never dropped. keep = 1 keeps only the current one (the
+\* default of ADR 0056); keep = MaxWrites keeps everything.
+Superseded(n, keep) ==
+  {i \in 1 .. n :
+     /\ Cardinality({j \in i + 1 .. n : written[j].key = written[i].key}) >= keep
+     /\ ~(written[i].key = 1 /\ ring = "held")}
+
+\* What a snapshot that is renamed (or later) already promises: open must not
+\* take a store shorter than the snapshot, because the checkpoint covers it.
+SnapFloor == IF phase \in {"renamed", "durable", "truncated"} THEN snapN ELSE 0
+Floor == IF cpSeq > SnapFloor THEN cpSeq ELSE SnapFloor
 
 TypeOK ==
   /\ written \in Seq(Rec)
@@ -148,6 +159,7 @@ TypeOK ==
   /\ snapDrop \subseteq 1 .. MaxWrites
   /\ dropped \subseteq 1 .. MaxWrites
   /\ redacted \subseteq 1 .. MaxWrites
+  /\ erased \subseteq 1 .. MaxWrites
 
 Init ==
   /\ written = <<>>
@@ -169,6 +181,7 @@ Init ==
   /\ snapDrop = {}
   /\ dropped = {}
   /\ redacted = {}
+  /\ erased = {}
 
 Running == ~crashed /\ ~tampered
 
@@ -227,11 +240,10 @@ SnapTmp ==
   /\ logSync > 0
   /\ phase' = "tmp"
   /\ snapN' = logSync
-  /\ \E keepAll \in BOOLEAN :
-       snapDrop' = IF keepAll THEN {} ELSE Superseded(logSync)
+  /\ \E keep \in 1 .. MaxWrites : snapDrop' = Superseded(logSync, keep)
   /\ UNCHANGED <<written, logSync, acked, base, dataSynced, crashed,
                  recovered, cpSeq, tampered, refused, hdr,
-                 ring, ringKey, capKey, dropped, redacted>>
+                 ring, ringKey, capKey, dropped, redacted, erased>>
 
 SyncSnap ==
   /\ Running
@@ -250,7 +262,7 @@ Rename ==
   /\ dropped' = dropped \union snapDrop
   /\ UNCHANGED <<written, logSync, acked, base, snapN, dataSynced, crashed,
                  recovered, cpSeq, tampered, refused, hdr,
-                 ring, ringKey, capKey, snapDrop, redacted>>
+                 ring, ringKey, capKey, snapDrop, redacted, erased>>
 
 SyncDir ==
   /\ Running
@@ -294,7 +306,8 @@ Crash ==
        LET snap == IF ~useNew THEN <<>>
                    ELSE IF intact
                         THEN [i \in 1 .. snapN |->
-                                IF i \in snapDrop THEN Gone(written[i]) ELSE written[i]]
+                                IF i \in snapDrop \/ (~DropOnlyExplicit /\ i = snapN)
+                                THEN Gone(written[i]) ELSE written[i]]
                    ELSE IF VerifyChecksum THEN <<>>
                    ELSE [i \in 1 .. snapN |-> Torn]
        IN recovered' = Scan(snap, base + 1, k, torn)
@@ -332,7 +345,7 @@ AddSubject ==
   /\ ring' = "active" /\ ringKey' = TRUE /\ capKey' = TRUE
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, cpSeq, tampered, refused, hdr,
-                 snapDrop, dropped, redacted>>
+                 snapDrop, dropped, redacted, erased>>
 
 \* Legal hold: exempts the subject from retention, erasure and redaction.
 Hold ==
@@ -341,7 +354,7 @@ Hold ==
   /\ ring' = "held"
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, cpSeq, tampered, refused, hdr,
-                 ringKey, capKey, snapDrop, dropped, redacted>>
+                 ringKey, capKey, snapDrop, dropped, redacted, erased>>
 
 Release ==
   /\ Running /\ Idle
@@ -349,28 +362,29 @@ Release ==
   /\ ring' = "active"
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, cpSeq, tampered, refused, hdr,
-                 ringKey, capKey, snapDrop, dropped, redacted>>
+                 ringKey, capKey, snapDrop, dropped, redacted, erased>>
 
-\* Erasure, in the order of ADR 0057: the entry is erased and its wrapped key
-\* removed, then the capability drops its own copy. A held subject is refused.
-EraseEntry ==
+\* Erasure (ADR 0057): the keyring entry is erased and its wrapped key
+\* removed, and the erasure capability drops its own copy; the model takes the
+\* steps as one (a crash between them leaves the key unreadable all the same).
+\* A held subject is refused: the guard needs "active". Every version of the
+\* subject is then explicitly lost.
+Erase ==
   /\ Running /\ Idle
   /\ ring = "active"
-  /\ ring' = "erased" /\ ringKey' = FALSE
+  /\ ring' = "erased"
+  /\ ringKey' = ringKey /\ ~EraseDropsKey
+  /\ capKey' = capKey /\ ~EraseDropsKey
+  /\ erased' = {i \in 1 .. Len(written) : written[i].key = 1}
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, cpSeq, tampered, refused, hdr,
-                 capKey, snapDrop, dropped, redacted>>
-
-EraseCapability ==
-  /\ Running
-  /\ ring = "erased" /\ capKey
-  /\ capKey' = FALSE
-  /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
-                 crashed, recovered, cpSeq, tampered, refused, hdr,
-                 ring, ringKey, snapDrop, dropped, redacted>>
+                 snapDrop, dropped, redacted>>
 
 \* Redaction of one durable version replaces its body with its body hash. It
-\* needs the erasure capability and spares a held subject.
+\* needs the erasure capability (ADR 0057). The model keeps no state for the
+\* capability itself, only for its copy of a subject's key, so the action is
+\* that of a program that holds it; the checker enforces who may call it.
+\* It spares a held subject.
 Redact(i) ==
   /\ Running /\ Idle
   /\ i \in 1 .. logSync
@@ -378,13 +392,13 @@ Redact(i) ==
   /\ redacted' = redacted \union {i}
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, cpSeq, tampered, refused, hdr,
-                 ring, ringKey, capKey, snapDrop, dropped>>
+                 ring, ringKey, capKey, snapDrop, dropped, erased>>
 
 Done == (crashed \/ tampered) /\ UNCHANGED vars
 
 Next ==
   \/ \E l \in 0 .. MaxLabel, k \in 0 .. 1 : Put(l, k) \/ PutBatch(l, k)
-  \/ AddSubject \/ Hold \/ Release \/ EraseEntry \/ EraseCapability
+  \/ AddSubject \/ Hold \/ Release \/ Erase
   \/ \E i \in 1 .. MaxWrites : Redact(i)
   \/ WriteCheckpoint
   \/ Sync \/ Ack \/ SnapTmp \/ SyncSnap \/ Rename \/ SyncDir \/ Truncate
@@ -426,19 +440,23 @@ CrashMeetsCheckpoint ==
   crashed => Len(recovered) >= cpSeq
 
 \* An opened store that an attacker changed has every record up to the
-\* checkpoint, unchanged: a cut log or an older copy was refused.
+\* checkpoint, and up to a snapshot that was renamed into place, unchanged: a
+\* cut log or an older copy was refused. The checkpoint written first at the
+\* snapshot is what makes the second part hold.
 NoSilentRollback ==
   (tampered /\ ~refused) =>
-    /\ Len(recovered) >= cpSeq
-    /\ \A i \in 1 .. cpSeq : Same(recovered, i)
+    /\ Len(recovered) >= Floor
+    /\ \A i \in 1 .. Floor : Same(recovered, i)
 
-\* A write that was acknowledged and lies at or below the checkpoint is in a
+\* A write that was acknowledged and lies at or below the checkpoint (or the
+\* renamed snapshot) is in a
 \* store that opens after a crash or after an attacker's change that open
 \* did not refuse: the write is never lost below the checkpoint.
 AckedBelowCheckpoint ==
   (crashed \/ (tampered /\ ~refused)) =>
-    \A i \in 1 .. Min2(Min2(acked, cpSeq), Len(recovered)) :
-      Same(recovered, i)
+    /\ Len(recovered) >= Min2(acked, Floor)
+    /\ \A i \in 1 .. Min2(Min2(acked, Floor), Len(recovered)) :
+         Same(recovered, i)
 
 \* A store whose header holds a version open does not know is refused.
 KnownVersionOnly ==
@@ -449,7 +467,6 @@ KnownVersionOnly ==
 NoHalfBatch ==
   crashed =>
     (Len(recovered) = 0 \/ recovered[Len(recovered)].left = 0)
-
 
 \* A revision is never lost: the last sequence of each key among the
 \* acknowledged writes is still the key's revision after open (a removed
@@ -463,9 +480,9 @@ RevisionsKept ==
 \* written first, so open can check the snapshot against it and the chain.
 RetentionBelowCheckpoint == \A i \in dropped : i <= cpSeq
 
-\* An erased subject's wrapped key is never in the keyring, and a copy of the
-\* directory holds no way to read the subject.
-ErasedKeyGone == ring = "erased" => ~ringKey
+\* An erased subject's wrapped key is in neither the keyring nor the erasure
+\* capability's state, so a copy of the directory holds no way to read it.
+ErasedKeyGone == ring = "erased" => (~ringKey /\ ~capKey)
 
 \* A held subject is never erased, and a snapshot in progress never drops
 \* its versions.
