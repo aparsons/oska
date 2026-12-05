@@ -162,6 +162,58 @@ fn base_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
+/// Read every asset `embedding` names, from disk: each one's path, as
+/// given, relative to `base_dir` (the package directory, or the source
+/// file's own directory for a single-file build; the current directory
+/// when `base_dir` is `None` or empty), in `embedding.assets`' order.
+/// The message of the first one that cannot be read, naming it, or
+/// every asset's name and bytes otherwise: this is a build error
+/// (ticket #1179), reported the way the build that calls it reports one,
+/// never a checker diagnostic.
+pub fn read_assets(
+    embedding: &Embedding,
+    base_dir: Option<&str>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    embedding
+        .assets
+        .iter()
+        .map(|asset| {
+            let path = resolve_path(&asset.path, base_dir);
+            std::fs::read(&path)
+                .map(|bytes| (asset.name.clone(), bytes))
+                .map_err(|err| {
+                    format!("cannot read the embedded asset `{}`: {err}", path.display())
+                })
+        })
+        .collect()
+}
+
+/// Every asset's name, with its path resolved against `base_dir` as
+/// [`read_assets`] resolves it, but not read yet: what
+/// [`oska_run::RealHost::with_embedded_assets`] takes, for `oskac run`'s
+/// interpreter path (ticket #1179), which reads an asset's bytes lazily,
+/// only if `std.embedded.read` is actually called.
+pub fn asset_paths(
+    embedding: &Embedding,
+    base_dir: Option<&str>,
+) -> std::collections::BTreeMap<String, std::path::PathBuf> {
+    embedding
+        .assets
+        .iter()
+        .map(|asset| (asset.name.clone(), resolve_path(&asset.path, base_dir)))
+        .collect()
+}
+
+/// `path`, as an asset's path is given, resolved against `base_dir`:
+/// joined to it, or `path` itself when `base_dir` is `None` or empty
+/// (the current directory).
+fn resolve_path(path: &str, base_dir: Option<&str>) -> std::path::PathBuf {
+    match base_dir {
+        Some(dir) if !dir.is_empty() => std::path::Path::new(dir).join(path),
+        _ => std::path::PathBuf::from(path),
+    }
+}
+
 /// The `[[embed]]` entries of the package or file `path` names (the
 /// current directory with no `path`): empty for a single source file,
 /// which has no manifest, and empty when the manifest cannot be read or

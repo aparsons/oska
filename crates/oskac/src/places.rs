@@ -66,6 +66,23 @@ impl Places<'_> {
             Places::Package { locator, .. } => locator.module_of(span).map(str::to_string),
         }
     }
+
+    /// The directory an embedded asset's path, given relative to it, is
+    /// read from (ADR 0060, ticket #1179): the package directory, or the
+    /// source file's own directory, when it names one; `None` for a bare
+    /// file name (the current directory) or a report with no place.
+    pub(crate) fn base_dir(&self) -> Option<&str> {
+        match self {
+            Places::Located => None,
+            Places::File { path, .. } => {
+                let parent = std::path::Path::new(path).parent()?;
+                (!parent.as_os_str().is_empty())
+                    .then_some(parent)
+                    .and_then(std::path::Path::to_str)
+            }
+            Places::Package { dir, .. } => Some(dir),
+        }
+    }
 }
 
 /// `diagnostic`, located in a package in `dir`, with its path written

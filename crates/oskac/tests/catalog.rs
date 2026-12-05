@@ -61,10 +61,10 @@ use fence::{FenceLine, Fences};
 /// the resolution of the packages in one, `E0426` to `E0429` a lockfile and a cached package, `E0430` a widening in a cached package, `E0435` and `E0436` the lockfile that `--locked` refuses to change or that cannot be written, `E0437` a `--target wasm32` build that needs a refused capability, `E0438` a `--target wasm32` build that computes on a secret integer, `E0440` and `E0441` a build's `--embed`/`[[embed]]` manifest, which the catalog's examples check with no build flags, and
 /// `E0392` a fault in the native backend and `E0398` a bug in it, which no
 /// program is meant to reach.
-const UNREACHABLE: [&str; 29] = [
+const UNREACHABLE: [&str; 30] = [
     "E0170", "E0391", "E0392", "E0393", "E0394", "E0395", "E0396", "E0397", "E0398", "E0411",
     "E0417", "E0418", "E0419", "E0420", "E0421", "E0426", "E0427", "E0428", "E0429", "E0430",
-    "E0435", "E0436", "E0437", "E0438", "E0440", "E0441", "P0005", "P0047", "P0048",
+    "E0435", "E0436", "E0437", "E0438", "E0440", "E0441", "E0442", "P0005", "P0047", "P0048",
 ];
 
 /// How the meaning of a code with no example ends, after the reason why.

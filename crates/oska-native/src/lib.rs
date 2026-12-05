@@ -84,6 +84,10 @@ pub mod codes {
     pub const NOT_A_SIGNING_KEY: &str = "E0396";
     /// `oskac release` on a program whose name cannot name a release.
     pub const BAD_RELEASE_NAME: &str = "E0397";
+    /// An embedded asset's file could not be read (ADR 0060, ticket
+    /// #1179): a build error, before the backend is called, never a
+    /// checker diagnostic.
+    pub const UNREADABLE_EMBEDDED_ASSET: &str = "E0442";
     /// The backend's own code would make a branch or a memory address
     /// depend on a secret (`constant_time.rs`): an internal error, a bug
     /// in the backend, never in the program.

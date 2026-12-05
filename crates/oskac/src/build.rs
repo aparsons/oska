@@ -82,6 +82,12 @@ pub struct Options<'a> {
     pub target: TargetChoice,
     /// `--allow-variable-time`, for `--target wasm32` only (ADR 0047).
     pub allow_variable_time: bool,
+    /// The build's embedded assets (ADR 0060, ticket #1179): `--embed`
+    /// and `[[embed]]`, already merged and validated by
+    /// [`crate::embed::resolve`]. Empty for a build with none, which is
+    /// unaffected: the same executable, byte for byte, as before this
+    /// field existed.
+    pub embedding: &'a crate::embed::Embedding,
 }
 
 /// What to make of a program that checked: `oskac build`'s executables,
@@ -93,6 +99,21 @@ pub enum Goal<'a> {
 }
 
 impl Goal<'_> {
+    /// The names of the goal's embedded assets, for `CheckOptions`
+    /// (ADR 0060, ticket #1179): empty for `Release`, which takes no
+    /// embedding flags.
+    fn embedded_asset_names(self) -> Vec<String> {
+        match self {
+            Goal::Build(options) => options
+                .embedding
+                .assets
+                .iter()
+                .map(|asset| asset.name.clone())
+                .collect(),
+            Goal::Release(_) => Vec::new(),
+        }
+    }
+
     /// Make the goal of `program`, named `name`.
     fn make(
         self,
@@ -130,7 +151,14 @@ pub fn file(
         return ExitCode::FAILURE;
     };
     let cached = Cached::new(store, cache::file_sources(path, &src));
-    let report = oska_check::check_file(path, &src, oska_check::CheckOptions::default());
+    let report = oska_check::check_file(
+        path,
+        &src,
+        oska_check::CheckOptions {
+            embedded_assets: goal.embedded_asset_names(),
+            ..oska_check::CheckOptions::default()
+        },
+    );
     let places = Places::File { path, src: &src };
     let Some(program) = report
         .program
@@ -178,9 +206,51 @@ fn compile(
     json: bool,
     cached: &Cached,
 ) -> ExitCode {
+    if options.embedding.compress
+        || options.embedding.encrypt.is_some()
+        || options.embedding.obscure
+    {
+        return refuse(
+            &[not_yet_implemented(
+                "`--embed-compress`, `--embed-encrypt` and `--embed-obscure` are not built yet \
+                 (tickets #1180-#1182); build with `--embed` alone",
+            )],
+            json,
+            ExitCode::from(2),
+        );
+    }
     if options.target == TargetChoice::Wasm32 {
+        if !options.embedding.assets.is_empty() {
+            return refuse(
+                &[not_yet_implemented(
+                    "`oskac build --target wasm32` does not embed assets yet; build without \
+                     `--embed` for this target",
+                )],
+                json,
+                ExitCode::from(2),
+            );
+        }
         return compile_wasm32(program, places, name, options, json);
     }
+    let assets = match crate::embed::read_assets(options.embedding, places.base_dir()) {
+        Ok(assets) => assets,
+        Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
+    };
+    let native_assets: Vec<oska_native::Asset<'_>> = assets
+        .iter()
+        .map(|(name, bytes)| oska_native::Asset { name, bytes })
+        .collect();
+    // Only a build that embeds something feeds its assets into the cache
+    // key, so a build with none keys exactly as it always has.
+    let embed_cache_flags: Vec<String> = assets
+        .iter()
+        .map(|(name, bytes)| {
+            format!(
+                "{name}:{}",
+                crate::sha256::hex(&crate::sha256::digest(bytes))
+            )
+        })
+        .collect();
     let builds: Vec<(Target, String)> = match options.target {
         TargetChoice::One(target) => vec![(
             target,
@@ -207,14 +277,25 @@ fn compile(
     };
     let mut executables = Vec::with_capacity(builds.len());
     for (target, path) in builds {
-        match cached.native("build", target, json, &[], || {
-            oska_native::build_hooked(
-                program,
-                target,
-                places,
-                oska_check::limits::Limits::NONE,
-                crate::DNS_TEST_HOOKS,
-            )
+        match cached.native("build", target, json, &embed_cache_flags, || {
+            if native_assets.is_empty() {
+                oska_native::build_hooked(
+                    program,
+                    target,
+                    places,
+                    oska_check::limits::Limits::NONE,
+                    crate::DNS_TEST_HOOKS,
+                )
+            } else {
+                oska_native::build_embedded(
+                    program,
+                    target,
+                    places,
+                    oska_check::limits::Limits::NONE,
+                    crate::DNS_TEST_HOOKS,
+                    &native_assets,
+                )
+            }
         }) {
             Ok(bytes) => executables.push((path, bytes)),
             Err(refusal) => return refuse(&[places.locate(refusal)], json, ExitCode::from(2)),
@@ -335,6 +416,27 @@ pub(crate) fn write_executable(path: &str, bytes: &[u8]) -> std::io::Result<()> 
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
+}
+
+/// The refusal of an embedded asset's file that could not be read
+/// (`E0442`, ADR 0060, ticket #1179). `message` already names the file
+/// and the reason ([`crate::embed::read_assets`]).
+fn unreadable_asset(message: &str) -> Diagnostic {
+    Diagnostic::new(
+        oska_native::codes::UNREADABLE_EMBEDDED_ASSET,
+        message.to_string(),
+        Span { start: 0, end: 0 },
+    )
+}
+
+/// The refusal of a flag this build cannot honour yet (`E0390`), as the
+/// backend refuses anything else it cannot compile.
+fn not_yet_implemented(message: &str) -> Diagnostic {
+    Diagnostic::new(
+        oska_native::codes::UNSUPPORTED,
+        message.to_string(),
+        Span { start: 0, end: 0 },
+    )
 }
 
 /// The refusal of an output that could not be written (`E0391`). The
