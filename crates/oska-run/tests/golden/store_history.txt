@@ -1,8 +1,8 @@
 == every history error
 S0012
 The history capability does not cover the key
-store: history denied: the capability's key prefix is not a prefix of the key
-{"type":"urn:oska:store:S0012","title":"The history capability does not cover the key","detail":"store: history denied: the capability's key prefix is not a prefix of the key","code":"S0012"}
+store: history denied: the capability does not cover this key in this store
+{"type":"urn:oska:store:S0012","title":"The history capability does not cover the key","detail":"store: history denied: the capability does not cover this key in this store","code":"S0012"}
 S0013
 The store holds no version at the sequence
 store: no such version: no retained version was written at sequence 7

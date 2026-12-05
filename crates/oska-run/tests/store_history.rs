@@ -288,31 +288,119 @@ fn following_the_cursor_visits_every_version_once() {
 }
 
 #[test]
-fn a_huge_limit_is_capped_and_a_page_holds_at_most_a_thousand() {
+fn a_huge_limit_is_capped_and_a_key_written_over_and_over_keeps_its_newest_thousand() {
     let mut host = world();
     let steps = r#"        var n = 0
-        while n < 1005 {
+        while n < 1003 {
             let _ = st.put("a", item(n))
             n = n + 1
         }
         match st.history(hist, "a", 0, 9223372036854775807) {
             Ok(p) => {
                 lines.push(show("items", p.items.len()))
-                lines.push(show("next", p.next))
+                lines.push(show("newest", p.items.at(0).seq))
+                lines.push(show("oldest", p.items.at(p.items.len() - 1).seq))
                 lines.push(if p.more { "more" } else { "done" })
-                match st.history(hist, "a", p.next, 9223372036854775807) {
-                    Ok(q) => {
-                        lines.push(show("items", q.items.len()))
-                        lines.push(if q.more { "more" } else { "done" })
-                    }
-                    Err(e) => lines.push(e.message())
-                }
             }
             Err(e) => lines.push(e.message())
-        }"#;
+        }
+        lines.push(one(st.get_at(hist, "a", 3)))
+        lines.push(one(st.get_at(hist, "a", 4)))"#;
     assert_eq!(
         run_on(&mut host, &writer(steps)),
-        "items 1000\nnext 6\nmore\nitems 5\ndone\n"
+        "items 1000\nnewest 1003\noldest 4\ndone\nS0013 store: no such version: no retained version was written at sequence 3\n4 put - public untrusted 3\n"
+    );
+}
+
+#[test]
+fn the_versions_kept_per_key_can_be_lowered_and_the_oldest_go_first() {
+    let mut host = world();
+    let steps = r#"        st.keep_versions(3)
+        var n = 1
+        while n <= 7 {
+            let _ = st.put("a", item(n))
+            n = n + 1
+        }
+        let _ = st.put("b", item(1))
+        lines.push(page(st.history(hist, "a", 0, 10)))
+        lines.push(page(st.history(hist, "b", 0, 10)))
+        st.keep_versions(0)
+        let _ = st.put("a", item(8))
+        lines.push(page(st.history(hist, "a", 0, 10)))
+        st.keep_versions(5000)
+        let _ = st.put("a", item(9))
+        let _ = st.put("a", item(10))
+        lines.push(page(st.history(hist, "a", 0, 10)))"#;
+    assert_eq!(
+        run_on(&mut host, &writer(steps)),
+        "\
+[7 put - public untrusted 7 | 6 put - public untrusted 6 | 5 put - public untrusted 5] more=false next=0
+[8 put - public untrusted 1] more=false next=0
+[9 put - public untrusted 8] more=false next=0
+[11 put - public untrusted 10 | 10 put - public untrusted 9 | 9 put - public untrusted 8] more=false next=0
+"
+    );
+}
+
+#[test]
+fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
+    // Another store lives in /other, an empty directory is /empty: a capability
+    // over either is `Denied` for this store.
+    let mut host = FakeHost::new()
+        .with_dir("data")
+        .with_dir("other")
+        .with_dir("empty");
+    let write_other = r#"    let odir = fs.write_only().restrict_to("/other")
+    let r = store.open(read, odir, key, codec, |s: store.Store<Item>| {
+        var st = s
+        let _ = st.put("a", item(100))
+        0
+    })
+    match r {
+        Ok(_) => io.println("written")?
+        Err(e) => io.println(e.message())?
+    }"#;
+    assert_eq!(run_on(&mut host, write_other), "written\n");
+    let steps = r#"        let _ = st.put("a", item(1))
+        let other = store.History.new(fs.read_only().restrict_to("/other"), "")
+        let empty = store.History.new(fs.read_only().restrict_to("/empty"), "")
+        lines.push(page(st.history(hist, "a", 0, 10)))
+        lines.push(page(st.history(other, "a", 0, 10)))
+        lines.push(page(st.history(empty, "a", 0, 10)))
+        lines.push(one(st.get_at(other, "a", 1)))
+        lines.push(one(st.get_at(empty, "a", 1)))"#;
+    let body = writer(steps);
+    let denied =
+        "S0012 store: history denied: the capability does not cover this key in this store";
+    assert_eq!(
+        run_on(&mut host, &body),
+        format!(
+            "[1 put - public untrusted 1] more=false next=0\n{denied}\n{denied}\n{denied}\n{denied}\n"
+        )
+    );
+    // A reader of this store is held to the same rule.
+    let steps = r#"            let other = store.History.new(fs.read_only().restrict_to("/other"), "")
+            lines.push(page(st.history(hist, "a", 0, 10)))
+            lines.push(page(st.history(other, "a", 0, 10)))"#;
+    assert_eq!(
+        run_on(&mut host, &reader(steps)),
+        format!("[1 put - public untrusted 1] more=false next=0\n{denied}\n")
+    );
+}
+
+#[test]
+fn a_capability_still_reaches_the_store_after_a_snapshot_rewrote_its_log() {
+    let mut host = world();
+    let steps = format!(
+        "{LIFE}\n{}",
+        r#"        let _ = st.snapshot()
+        lines.push(page(st.history(hist, "b", 0, 10)))
+        let _ = st.put("c", item(1))
+        lines.push(page(st.history(hist, "c", 0, 10)))"#
+    );
+    assert_eq!(
+        run_on(&mut host, &writer(&steps)),
+        "[5 put - public untrusted 9] more=false next=0\n[6 put - public untrusted 1] more=false next=0\n"
     );
 }
 
@@ -340,13 +428,13 @@ fn a_capability_that_does_not_cover_the_key_is_a_typed_error_and_reads_nothing()
         run_on(&mut host, &writer(steps)),
         "\
 [2 put - public untrusted 2 | 1 put - public untrusted 1] more=false next=0
-S0012 store: history denied: the capability's key prefix is not a prefix of the key
-S0012 store: history denied: the capability's key prefix is not a prefix of the key
-S0012 store: history denied: the capability's key prefix is not a prefix of the key
+S0012 store: history denied: the capability does not cover this key in this store
+S0012 store: history denied: the capability does not cover this key in this store
+S0012 store: history denied: the capability does not cover this key in this store
 [2 put - public untrusted 2 | 1 put - public untrusted 1] more=false next=0
-S0012 store: history denied: the capability's key prefix is not a prefix of the key
-S0012 store: history denied: the capability's key prefix is not a prefix of the key
-{\"type\":\"urn:oska:store:S0012\",\"title\":\"The history capability does not cover the key\",\"detail\":\"store: history denied: the capability's key prefix is not a prefix of the key\",\"code\":\"S0012\"}
+S0012 store: history denied: the capability does not cover this key in this store
+S0012 store: history denied: the capability does not cover this key in this store
+{\"type\":\"urn:oska:store:S0012\",\"title\":\"The history capability does not cover the key\",\"detail\":\"store: history denied: the capability does not cover this key in this store\",\"code\":\"S0012\"}
 "
     );
 }
@@ -562,5 +650,76 @@ fn the_history_errors_print_as_the_golden_file_says() {
         out == expected,
         "differs from {}; rerun with UPDATE_GOLDEN=1 if intended\n{out}",
         golden.display()
+    );
+}
+
+/// A log written by `std.store` before ADR 0053 and before history (no
+/// `format` in the headers, no actor in the content): `put a`, `put b`,
+/// `delete a`, under the key "store key".
+const OLD_LOG: [&str; 3] = [
+    r#"68c1e4f98f068b9abb7d8b66d6360bc8a6bd6ef6f55f6e3a826f32df5d6529c9 {"seq":1,"prev":"0000000000000000000000000000000000000000000000000000000000000000","class":"public","trust":"untrusted"} eb44a2de5138a594200213e6363320e33d690589fa2ed539ae3e37026e16b524b3db8d47110652e8cfe84b42011e7310ec40675bd904296b92267490096b552c28994f8655f5560495da010c32d306"#,
+    r#"7133330b446b635e6b97ddfdff67793e20f4793fde09335c95a611c8c1f5d38d {"seq":2,"prev":"68c1e4f98f068b9abb7d8b66d6360bc8a6bd6ef6f55f6e3a826f32df5d6529c9","class":"public","trust":"untrusted"} 72ad7880ba12e6f7bf608a5405659fe2829be4f060ff77b67f35c38db021183eeb34307f7b76e76faa0c7f002166d63ee609740e8d578f8e2210179aec5d8eaeaa3d0af0d6436fe695d45b34b1ae10"#,
+    r#"542d8c314bc6ad6f183882baaf48040a4d7f8f0de774bc5452e9876d82e8e283 {"seq":3,"prev":"7133330b446b635e6b97ddfdff67793e20f4793fde09335c95a611c8c1f5d38d","class":"public","trust":"untrusted"} 74e7fd93ac0bc753235bb753f81cf6021a432374d6e7c15a9785fa54dda04a8809eed9165124e0600d4f2c7ed6a424d6f428df9a10"#,
+];
+
+fn run_old(host: &mut FakeHost, body: &str) -> String {
+    let source = program(body).replace("history key", "store key");
+    let out = run_differential(host, &source, &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+#[test]
+fn a_log_written_before_history_has_versions_with_no_actor_and_grows_with_one() {
+    // The optional actor needs no format version: a record without it reads
+    // as an empty actor, and a record with one is read by a reader that
+    // ignores members it does not know.
+    let mut host = FakeHost::new()
+        .with_dir("data")
+        .with_file("data/log", &format!("{}\n", OLD_LOG.join("\n")));
+    let steps = r#"        lines.push(page(st.history(hist, "a", 0, 10)))
+        lines.push(page(st.history(hist, "b", 0, 10)))
+        st.set_actor("zed")
+        let _ = st.put("b", item(5))
+        lines.push(page(st.history(hist, "b", 0, 10)))
+        let _ = st.snapshot()"#;
+    assert_eq!(
+        run_old(&mut host, &writer(steps)),
+        "\
+[3 delete - public untrusted - | 1 put - public untrusted 1] more=false next=0
+[2 put - public untrusted 2] more=false next=0
+[4 put zed public untrusted 5 | 2 put - public untrusted 2] more=false next=0
+"
+    );
+    // The snapshot has an actor for `b` only, and reads back, with the
+    // old records' empty actor where there was none.
+    let steps = r#"            lines.push(st.opened())
+            lines.push(page(st.history(hist, "b", 0, 10)))"#;
+    assert_eq!(
+        run_old(&mut host, &reader(steps)),
+        "snapshot\n[4 put zed public untrusted 5] more=false next=0\n"
+    );
+}
+
+#[test]
+fn a_snapshot_with_no_actor_reads_back_with_no_actor() {
+    // With no actor named, a snapshot has no `actor` member: it is the
+    // snapshot that was written before history.
+    let mut host = FakeHost::new()
+        .with_dir("data")
+        .with_file("data/log", &format!("{}\n", OLD_LOG.join("\n")));
+    run_old(
+        &mut host,
+        &writer("        let _ = st.put(\"c\", item(3))\n        let _ = st.snapshot()"),
+    );
+    let steps = r#"            lines.push(st.opened())
+            lines.push(page(st.history(hist, "c", 0, 10)))
+            lines.push(page(st.history(hist, "b", 0, 10)))"#;
+    assert_eq!(
+        run_old(&mut host, &reader(steps)),
+        "snapshot\n[4 put - public untrusted 3] more=false next=0\n[2 put - public untrusted 2] more=false next=0\n"
     );
 }

@@ -153,8 +153,9 @@ pub enum StoreError {
     // the oldest one the store keeps changes after (the sequence number its
     // snapshot ends at, `0` with no snapshot). Nothing was read.
     TooOld(Int, Int),
-    // `S0012`: the history capability does not cover the key (ADR 0056): its
-    // prefix is not a prefix of the key. Nothing was read. It holds no key.
+    // `S0012`: the history capability does not cover the key in this store (ADR
+    // 0056): its prefix is not a prefix of the key, or its directory is not
+    // this store's. Nothing was read. It holds no key.
     Denied,
     // `S0013`: `get_at` asked for a version that the store does not hold:
     // the sequence number asked. The key never had a write at that sequence
@@ -237,7 +238,7 @@ impl StoreError {
             StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
             StoreError.Conflict(expected, actual) => "expected revision {expected}, the key is at revision {actual}"
             StoreError.TooOld(requested, retained) => "asked after {requested}, the store keeps changes after {retained}"
-            StoreError.Denied => "the capability's key prefix is not a prefix of the key"
+            StoreError.Denied => "the capability does not cover this key in this store"
             StoreError.NoVersion(seq) => "no retained version was written at sequence {seq}"
         }
     }
@@ -283,8 +284,8 @@ impl StoreError {
     // (when the error is about a line), `live` and `budget` (for `Budget`),
     // `size` and `limit` (for `Limit`), `format` (for `Format`), `expected`
     // and `actual` (for `Conflict`), `requested` and `retained` (for
-    // `TooOld`), `seq` (for `NoVersion`). The detail of an `Io` error holds the operating system's
-    // text, so it is untrusted.
+    // `TooOld`), and `seq` (for `NoVersion`). The detail of an `Io` error
+    // holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
         var members = [
@@ -485,6 +486,8 @@ struct State<T> {
     revs: Map<Untrusted<String>, Int>,
     gone: Map<Untrusted<String>, Tomb>,
     versions: Map<Untrusted<String>, List<Version<T>>>,
+    keep: Int,
+    anchor: Untrusted<String>,
     retained: Int,
     floor: Label,
     seq: Int,
@@ -525,7 +528,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), versions: Map.new(), retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT)
+    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -743,8 +746,9 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
 // when none was), its label and, for a `put`, its value. The label is the
 // label as read: the join of the version's own label with the labels of
 // every later version of the key, a tombstone included, and of the
-// capability's (ADR 0056). It is computed when the version is read, so a
-// later write at a higher label raises it.
+// store's floor, the label of the capability that opened the store (ADR
+// 0056). The history capability has no label of its own. It is computed when
+// the version is read, so a later write at a higher label raises it.
 pub struct Version<T> {
     pub key: Untrusted<String>,
     pub seq: Int,
@@ -766,9 +770,11 @@ pub struct Versions<T> {
 // The history capability (ADR 0056, ADR 0008): the authority to read the
 // versions a store retains, apart from the capability that opened the store.
 // A program that can read the current record cannot read the past unless it
-// holds one. It holds a directory capability that reaches the store's
-// directory, and a key prefix: it reads only the keys that start with it.
-// `narrow` makes one that covers fewer keys, never more.
+// holds one. It holds a directory capability and a key prefix: it reads only
+// the keys that start with it, and only in the store whose directory it
+// reaches: a call checks that the log there starts with the same record as
+// the store that is asked, and is `Denied` otherwise. `narrow` makes one that
+// covers fewer keys, never more.
 pub cap struct History {
     dir: DirRead,
     prefix: Untrusted<String>,
@@ -787,37 +793,65 @@ impl History {
         let prefix = self.prefix
         History(dir: self.dir, prefix: "{prefix}{more}")
     }
+}
 
-    // `Ok` when this capability covers `key` and reaches a store directory,
-    // else `Denied` (`S0012`), reading nothing.
-    fn check(self, key: Untrusted<String>) -> Result<(), StoreError> {
-        if !key.starts_with(self.prefix) {
-            return Err(StoreError.Denied)
-        }
-        match self.dir.exists(Path.new("log")) {
-            Ok(_) => Ok(())
-            Err(e) => Err(StoreError.Io(e))
-        }
+// The hash that the first complete line of `text` starts with, or empty when
+// there is none (no log, or only a torn first line). It names the store: a
+// record's hash commits to its sealed content and the chain it starts.
+fn anchor_of(text: Untrusted<String>) -> Untrusted<String> {
+    let lines = text.split("\n")
+    if lines.len() < 2 {
+        return ""
+    }
+    line_id(lines.at(0))
+}
+
+fn line_id(line: Untrusted<String>) -> Untrusted<String> {
+    match line.split_once(" ") {
+        Some(p) => p.at(0)
+        None => ""
     }
 }
 
-// The most versions one page holds, whatever limit is asked for.
+// `Ok` when `grant` covers `key` and reaches the directory of the store
+// whose state this is, else `Denied` (`S0012`), reading nothing of the past.
+// The directory's log must start with the record that the store's log starts
+// with, so a capability over another or an empty directory is refused.
+fn allowed<T>(state: State<T>, grant: History, key: Untrusted<String>) -> Result<(), StoreError> {
+    if !key.starts_with(grant.prefix) {
+        return Err(StoreError.Denied)
+    }
+    let text = match read_log(grant.dir)? {
+        Some(t) => t
+        None => ""
+    }
+    if anchor_of(text) != state.anchor {
+        return Err(StoreError.Denied)
+    }
+    Ok(())
+}
+
+// The most versions of one key that the store keeps in memory, whatever the
+// retention policy: the newest ones. It bounds what a key written over and
+// over (and no snapshot taken) can hold. A page of history is bounded by it too.
 const MAX_VERSIONS: Int = 1000
 
-// `versions` with `v` as the newest version of its key.
-fn with_version<T>(versions: Map<Untrusted<String>, List<Version<T>>>, v: Version<T>) -> Map<Untrusted<String>, List<Version<T>>> {
-    var out = versions
-    match versions.get(v.key) {
-        Some(list) => {
-            var next = list
-            next.push(v)
-            out.put(v.key, next)
-        }
-        None => {
-            out.put(v.key, [v])
-        }
+// `list` with `v` added as the newest version, and only the newest `keep`
+// kept. The caller takes the list out of the map first, so it is not shared
+// and the push is in place.
+fn appended<T>(list: List<Version<T>>, v: Version<T>, keep: Int) -> List<Version<T>> {
+    var out = list
+    out.push(v)
+    if out.len() <= keep {
+        return out
     }
-    out
+    var newest: List<Version<T>> = []
+    var i = out.len() - keep
+    while i < out.len() {
+        newest.push(out.at(i))
+        i = i + 1
+    }
+    newest
 }
 
 // The newest version of each live key and nothing else: what the default
@@ -873,7 +907,7 @@ fn joined_versions<T>(list: List<Version<T>>) -> List<Version<T>> {
 // The versions of `key` newest first, labels joined, that are before `before`
 // (all when `before` is below 1), at most `limit` and never more than 1000.
 fn history_state<T>(state: State<T>, grant: History, key: Untrusted<String>, before: Int, limit: Int) -> Result<Versions<T>, StoreError> {
-    grant.check(key)?
+    allowed(state, grant, key)?
     var all: List<Version<T>> = []
     match state.versions.get(key) {
         Some(list) => {
@@ -905,7 +939,7 @@ fn history_state<T>(state: State<T>, grant: History, key: Untrusted<String>, bef
 
 // The version of `key` written at sequence number `seq`, labels joined.
 fn get_at_state<T>(state: State<T>, grant: History, key: Untrusted<String>, seq: Int) -> Result<Version<T>, StoreError> {
-    grant.check(key)?
+    allowed(state, grant, key)?
     match state.versions.get(key) {
         Some(list) => {
             for v in joined_versions(list) {
@@ -1245,6 +1279,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
     var first = 1
     if count > 1 {
         first = first_seq(lines.at(0))
+        state.anchor = line_id(lines.at(0))
     }
     match found.snap {
         Some(snap) => {
@@ -1326,7 +1361,8 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                     state.labels.put(c.name, higher(c.written, floor))
                     state.revs.put(c.name, state.seq + 1)
                     let _ = state.gone.remove(c.name)
-                    state.versions = with_version(state.versions, Version(key: c.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t)))
+                    let before = state.versions.remove(c.name).unwrap_or([])
+                    state.versions.put(c.name, appended(before, Version(key: c.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t)), state.keep))
                 }
                 None => {
                     return Err(content(number, "the value is not of the store's type"))
@@ -1338,7 +1374,8 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             let _ = state.labels.remove(c.name)
             let _ = state.revs.remove(c.name)
             state.gone.put(c.name, Tomb(seq: state.seq + 1, label: label))
-            state.versions = with_version(state.versions, Version(key: c.name, seq: state.seq + 1, op: "delete", actor: c.actor, label: higher(c.written, floor), value: None))
+            let before = state.versions.remove(c.name).unwrap_or([])
+            state.versions.put(c.name, appended(before, Version(key: c.name, seq: state.seq + 1, op: "delete", actor: c.actor, label: higher(c.written, floor), value: None), state.keep))
         }
         state.seq = state.seq + 1
         state.head = c.id
@@ -1901,11 +1938,12 @@ impl<T> Store<T> {
     // sequence number `before` (every one when `before` is below 1), at most
     // `limit` of them and never more than 1000 (a `limit` below 1 gives an
     // empty page). `grant` is the history capability, and a key it does not
-    // cover is `Denied` (`S0012`), reading nothing. Each version has its
+    // cover, or a directory that is not this store's, is `Denied` (`S0012`), reading nothing. Each version has its
     // revision (`seq`), its operation (`put`, or `delete` for a tombstone),
     // its actor and its label as read: the join of its own label with those of
-    // every later version of the key, a tombstone included, so a later write
-    // at a higher label is never shown lower for an older version (ADR 0056).
+    // every later version of the key, a tombstone included, and the store's
+    // floor (the label of the capability that opened it), so a later write at
+    // a higher label is never shown lower for an older version (ADR 0056).
     // `more` says that older versions remain and `next` is the `before` to ask
     // with for the next page (`before` itself for an empty page or when
     // nothing remains). What is retained follows the retention policy, which
@@ -1922,6 +1960,22 @@ impl<T> Store<T> {
     // it), or `Denied`.
     pub fn get_at(self, grant: History, key: Untrusted<String>, seq: Int) -> Result<Version<T>, StoreError> {
         get_at_state(self.state, grant, key, seq)
+    }
+
+    // Keep at most the newest `n` versions of each key in memory, from now
+    // on (`n` is at least 1 and at most 1000, the default): older ones are
+    // dropped as a version is added. The bound lasts for this open store and
+    // is not written to the files. A key that is written over and over with no
+    // snapshot is held to it.
+    pub fn keep_versions(var self, n: Int) {
+        var keep = n
+        if keep > MAX_VERSIONS {
+            keep = MAX_VERSIONS
+        }
+        if keep < 1 {
+            keep = 1
+        }
+        self.state.keep = keep
     }
 
     // Name the actor that later writes and deletes record (a user, an agent):
@@ -1961,7 +2015,8 @@ impl<T> Store<T> {
         self.state.labels.put(key, label)
         self.state.revs.put(key, self.state.seq)
         let _ = self.state.gone.remove(key)
-        self.state.versions = with_version(self.state.versions, Version(key: key, seq: self.state.seq, op: "put", actor: self.actor, label: label, value: Some(value)))
+        let before = self.state.versions.remove(key).unwrap_or([])
+        self.state.versions.put(key, appended(before, Version(key: key, seq: self.state.seq, op: "put", actor: self.actor, label: label, value: Some(value)), self.state.keep))
         Ok(())
     }
 
@@ -1976,7 +2031,8 @@ impl<T> Store<T> {
         let _ = self.state.labels.remove(key)
         let _ = self.state.revs.remove(key)
         self.state.gone.put(key, Tomb(seq: self.state.seq, label: tomb))
-        self.state.versions = with_version(self.state.versions, Version(key: key, seq: self.state.seq, op: "delete", actor: self.actor, label: label, value: None))
+        let before = self.state.versions.remove(key).unwrap_or([])
+        self.state.versions.put(key, appended(before, Version(key: key, seq: self.state.seq, op: "delete", actor: self.actor, label: label, value: None), self.state.keep))
         Ok(())
     }
 
@@ -2008,6 +2064,9 @@ impl<T> Store<T> {
         self.state.seq = self.state.seq + 1
         self.state.head = id
         self.state.last = "{id} {body}"
+        if self.state.anchor.len() == 0 {
+            self.state.anchor = id
+        }
         Ok(())
     }
 
@@ -2036,6 +2095,7 @@ impl<T> Store<T> {
             rewrite(self.dir, self.state.last)?
             self.state.first = self.state.seq
         }
+        self.state.anchor = line_id(self.state.last)
         // The deletes before the snapshot are no longer kept, here as after a reopen.
         self.state.gone = Map.new()
         self.state.retained = self.state.seq
@@ -2072,14 +2132,19 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
             Some(l) => l
             None => state.floor
         }
-        records.push(json.Value.Object([
+        var members = [
             json.Member(key: "key", value: json.Value.Text(entry.key)),
             json.Member(key: "class", value: json.Value.Text(label.classification.name())),
             json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
             json.Member(key: "rev", value: json.Value.Number(json.Number.from_int(revision(state, entry.key)))),
             json.Member(key: "value", value: codec.encode(entry.value)),
-            json.Member(key: "actor", value: json.Value.Text(current_actor(state, entry.key))),
-        ]))
+        ]
+        let actor = current_actor(state, entry.key)
+        // Only when there is one, so a store that names no actor writes the snapshot it always did.
+        if actor.len() > 0 {
+            members.push(json.Member(key: "actor", value: json.Value.Text(actor)))
+        }
+        records.push(json.Value.Object(members))
     }
     let content = json.Value.Object([json.Member(key: "records", value: json.Value.List(records))])
     let text = json.encode(content)
