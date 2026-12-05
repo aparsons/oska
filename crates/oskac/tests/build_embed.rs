@@ -431,7 +431,10 @@ fn embed_compress_alone_builds_and_round_trips() {
         .output()
         .expect("the built executable should run");
     assert!(run.status.success(), "{:?}", stderr(&run));
-    assert_eq!(String::from_utf8_lossy(&run.stdout), format!("{repeated}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("{repeated}\n")
+    );
 }
 
 /// Acceptance criterion: a build with no `--embed-compress` is
@@ -516,7 +519,10 @@ fn embed_compress_and_embed_obscure_compose_and_round_trip() {
         .output()
         .expect("the built executable should run");
     assert!(run.status.success(), "{:?}", stderr(&run));
-    assert_eq!(String::from_utf8_lossy(&run.stdout), format!("{repeated}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("{repeated}\n")
+    );
 }
 
 // ---- `--embed-obscure` -------------------------------------------------------------
