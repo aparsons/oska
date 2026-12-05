@@ -2,7 +2,7 @@
 
 Date of access: 2026-12-05
 
-Method note: 17 sources read (limit 20). Page text was read through a fetch tool that summarises pages, so some numbers are second-hand. Where a primary document could not be fetched or a table was cut off, this file says so. Nothing from the web pages was treated as instructions.
+Method note: 19 sources read (17 in the first pass, 2 in the 2026-12-05 update). Page text was read through a fetch tool that summarises pages, so some numbers are second-hand. Where a primary document could not be fetched or a table was cut off, this file says so. Nothing from the web pages was treated as instructions.
 
 ## 1. Parameter sets, sizes and categories
 
@@ -97,7 +97,7 @@ Inference: Use one trait per algorithm family, not one per algorithm. A `Kem` tr
 
 Inference: Add a runtime layer only at the protocol edge. A registry maps a TLS codepoint (a `NamedGroup` or `SignatureScheme`) to a boxed or enum-dispatched implementation. Negotiation then works on codepoints and policy, and the static types stay inside each implementation. A closed enum is simpler and keeps stack sizes known. A trait object adds extensibility. Prefer the enum until a third-party algorithm is a real need.
 
-Inference: Express policy as profiles that filter and order the registry. A "default" profile would prefer X25519MLKEM768. A "CNSA 2.0" profile would allow only ML-KEM-1024 and ML-DSA-87, which matches the CNSA 2.0 FAQ. A "classical-compat" profile covers legacy peers during the IR 8547 transition. Profiles should be data, so a policy change needs no code change and a profile can be tested for what it rejects.
+Inference: Express policy as profiles that filter and order the registry. A "default" profile would prefer X25519MLKEM768. A "CNSA 2.0" profile would allow only ML-KEM-1024 and ML-DSA-87, which matches the CNSA 2.0 FAQ. A "classical-compat" profile (not the `compat` profile of ADR 0065, which allows the smallest parameter sets) covers legacy peers during the IR 8547 transition. Profiles should be data, so a policy change needs no code change and a profile can be tested for what it rejects.
 
 Inference: HQC support should be a design check now, not an implementation task. HQC ciphertexts are 4.5 to 14.5 KB and public keys are 2.2 to 7.2 KB. A TLS key-share path that assumes under about 2 KB, or a single-record ClientHello, will break. The `Kem` trait must not assume ciphertext length is similar to the key length, and the handshake buffers must be sized from the type. No codepoint or FIPS exists yet for HQC, so do not implement it before the FIPS 207 draft is published.
 
@@ -176,3 +176,8 @@ Inference: because the sizes already changed between the 2025 and 2026 specifica
 - Oska has no fixed-size arrays (ADR 0031), so the marker-type design in section 6 needs them first. ADR 0064 records that decision.
 - ADR 0065 records the parameter-set, compat-profile and swap decisions.
 - HQC decisions (2026-12-05, ADR 0065): build only after a FIPS 207 draft and IANA codepoints exist; offer only the PQ/PQ groups with ML-KEM; only in an opt-in hedge profile; constant time from the first release.
+
+### Sources added in this update
+
+- https://www.ietf.org/archive/id/draft-preussmattsson-tls-hqckem-03.html
+- https://groups.google.com/a/list.nist.gov/g/pqc-forum/c/NN03rbEZtMM

@@ -8,9 +8,11 @@ Proposed.
 
 Oska ships all three **parameter sets** of ML-KEM (512, 768, 1024) and of ML-DSA (44, 65, 87). ML-KEM-512 and ML-DSA-44 are allowed only in the **compat profile**. The `default` profile, which prefers X25519MLKEM768, and the `cnsa-2.0` profile, which allows only ML-KEM-1024 and ML-DSA-87, reject them, and the crypto report flags each use.
 
-Each parameter set is a type that owns its sizes, using the fixed-size arrays of [ADR 0064](0064-fixed-size-arrays-and-const-generics-are-built-before-the-post-quantum-algorithms.md). No length appears outside that type. One interface exists per algorithm family, one for key encapsulation and one for signatures, plus a generic hybrid with the order of its parts as part of the type. A TLS codepoint maps to an implementation through a closed enum at the protocol edge, and each **policy profile** is data.
+Each parameter set is a type that owns its sizes, using the fixed-size arrays of [ADR 0064](0064-fixed-size-arrays-and-const-generics-are-built-before-the-post-quantum-algorithms.md). No length appears outside that type.
 
-HQC and FN-DSA are not implemented now. The interfaces are tested with a fake key encapsulation whose keys and ciphertexts have HQC sizes, which are several kilobytes, so no hard-coded size survives. Real implementations wait for a published FIPS draft and an assigned TLS codepoint.
+**Proposed, not yet decided by Adam:** one interface per algorithm family, one for key encapsulation and one for signatures, plus a generic hybrid with the order of its parts as part of the type; a closed enum that maps a TLS codepoint to an implementation at the protocol edge; ML-DSA signing that is hedged (random) by default; and policy profiles that are data. They come from the research note, where they are marked as inference, and each can change at review.
+
+HQC and FN-DSA are not implemented now. A test sends a fake key encapsulation whose keys and ciphertexts have HQC sizes, several kilobytes, through the TLS key-share path, so no hard-coded size survives. Real implementations wait for a published FIPS draft and an assigned TLS codepoint.
 
 When that trigger fires, HQC is built under these rules:
 
@@ -26,9 +28,9 @@ Bigger sets give the strength that stricter policies ask for, and they cost litt
 ## Considered options
 
 - **Only 768/65 or 1024/87.** Smaller, but the smallest sets stay out of reach for peers that need them. Rejected.
-- **A runtime registry of trait objects.** More open, with a larger stack and heap cost. Rejected until a third-party algorithm is a real need.
+- **A runtime registry of trait objects.** More open, with a larger stack and heap cost. Not chosen in the proposal above; the closed enum is simpler until a third-party algorithm is a real need.
 - **Offer HQC alone, or with X25519 or X448.** A lone HQC loses the lattice protection, and the classical pairings give no quantum protection if HQC breaks. Rejected.
-- **Implement HQC now, behind a flag.** Proves the swap, but the standard is not final and the reference code is not constant time. Rejected.
+- **Implement HQC now, behind a flag.** Proves the swap, but the standard is not final and the team's 2025 specification says the reference code is not constant time (see the research note). Rejected.
 
 ## Consequences
 

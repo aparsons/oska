@@ -514,7 +514,7 @@ One fixed choice of sizes and security strength within a post-quantum algorithm,
 _Avoid_: key size, security level, variant (for the set itself)
 
 **Policy profile**:
-A named, data-only list of the algorithms and parameter sets that a program may offer or accept, in order of preference. The `default`, `cnsa-2.0` and `compat` profiles are policy profiles. Not the **Profile** of `oskac profile`.
+A named list of the algorithms and parameter sets that a program may offer or accept, in order of preference. The `default`, `cnsa-2.0` and `compat` profiles are policy profiles, and a planned opt-in `hedge` profile would be the only one to offer HQC. Not the **Profile** of `oskac profile`.
 _Avoid_: cipher suite list, crypto config
 
 **Compat profile**:
