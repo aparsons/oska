@@ -220,9 +220,11 @@ fn changed_keys(notes: store.Store<Note>, after: Int) -> List<Untrusted<String>>
 A record type changes. A versioned codec says how, so a store written by an older program still reads, and a store written by a newer one is refused with a typed error instead of misread.
 
 ```oska fragment
-let codec = store.Codec.new(to_value, from_value).versioned(2, v2_schema(), [
-    store.Upcaster.direct(1, v1_schema()),
-])
+fn note_codec() -> store.Codec<Note> {
+    store.Codec.new(to_value, from_value).versioned(2, v2_schema(), [
+        store.Upcaster.direct(1, v1_schema()),
+    ])
+}
 ```
 
 **Where the tag lives.** `versioned(version, schema, upcasters)` makes every record the codec writes carry two members in its header: `schema`, the version (1 or more), and `fingerprint`, the SHA-256 in hex of that version's schema as JSON Schema (`Schema.to_value`, encoded; it includes descriptions, so a new description is a new fingerprint). The seal authenticates the header, so neither can be edited. A snapshot holds them once, in its sealed content, because it is written at the codec's version. Neither is a format change: records and snapshots with none are read as before, and the format version stays as ADR 0056 says. A record with no `schema` is version 0.
