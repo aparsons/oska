@@ -24,17 +24,24 @@ use crate::{aarch64, codes, elf, macho, pe, x86_64, NOWHERE};
 
 /// One asset the build embeds (ADR 0060, ticket #1178): the name
 /// `std.embedded.asset` names it by, and its bytes: the plaintext, or,
-/// when the build is obscured (`--embed-obscure`, ticket #1182),
-/// encrypted (`--embed-encrypt`, ticket #1181), or both, the result of
-/// sealing it with AES-128-GCM under whichever of those keys apply, in
-/// that order (obscure first, so its key, compiled into the binary, is
-/// the inner layer; encrypt second, so its externally supplied key is
+/// when the build is compressed (`--embed-compress`, ticket #1180),
+/// obscured (`--embed-obscure`, ticket #1182), encrypted
+/// (`--embed-encrypt`, ticket #1181), or any combination, the result of
+/// applying whichever of those apply, in that order (compress first,
+/// the innermost layer, cheapest to run on raw data; obscure next, so
+/// its key, compiled into the binary, is the inner layer of the two
+/// AES-128-GCM ones; encrypt last, so its externally supplied key is
 /// the outer one `std.embedded.read` must undo first). `obscure_nonce`
 /// and `encrypt_nonce` are each `None` when their flag was not given,
 /// and `Some` with the nonce `seal` used for this asset otherwise, every
-/// asset's own (ADR 0060: a key and a nonce must never repeat). Shared
-/// by every target's file format ([`elf::write`], [`macho::write`] and
-/// [`pe::write`] each take this same shape).
+/// asset's own (ADR 0060: a key and a nonce must never repeat).
+/// `compressed` is `true` only for an asset `std.block.compress` could
+/// actually shrink; `original_len` is this asset's length before
+/// compression, which `std.embedded.read` gives `std.block.decompress`
+/// as its bound (meaningless, and always written as `bytes.len()` by
+/// convention, when `compressed` is `false`). Shared by every target's
+/// file format ([`elf::write`], [`macho::write`] and [`pe::write`] each
+/// take this same shape).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Asset<'a> {
     pub name: &'a str,
@@ -47,6 +54,17 @@ pub struct Asset<'a> {
     /// `key_source`'s key (`--embed-encrypt`), when the build gave that
     /// flag.
     pub encrypt_nonce: Option<[u8; 12]>,
+    /// Whether `bytes` (before any obscuring or encrypting) is this
+    /// asset's `std.block` block, rather than its plaintext
+    /// (`--embed-compress`, ticket #1180): `false` when the build did
+    /// not give the flag, or when `std.block.compress` could not shrink
+    /// this particular asset, in which case `bytes` carries the
+    /// original bytes unchanged, still a valid, readable asset.
+    pub compressed: bool,
+    /// This asset's length before compression: `std.embedded.read`'s
+    /// bound for `std.block.decompress`, meaningful only when
+    /// `compressed` is `true`.
+    pub original_len: u64,
 }
 
 /// Where an encrypted build's key comes from at run time (ADR 0060,
@@ -72,19 +90,22 @@ pub enum KeySource<'a> {
 /// order, its name's length (4 bytes), the name's UTF-8 bytes (no NUL),
 /// its offset into the payload (8 bytes), its length (8 bytes), its
 /// 12-byte encrypt nonce and its 12-byte obscure nonce (all zero for a
-/// build that gave the matching flag's opposite); then one key-source
-/// record, for the whole build, never per asset: a kind byte (0 for a
-/// plain build, 1 for `env:<VAR>`, 2 for `file:<path>`), the name's or
-/// path's length (4 bytes) and its UTF-8 bytes; then one obscure-key
-/// record, also for the whole build: a presence byte (0 when the build
-/// did not give `--embed-obscure`, 1 otherwise), and, only when it is 1,
-/// the 16-byte key `--embed-obscure` compiled into the binary (ADR 0060,
-/// ticket #1182: there is no external source to record, unlike
-/// `--embed-encrypt`'s key source, so the key itself is what the
-/// manifest carries); then the payload, every asset's bytes
-/// concatenated in the same order, each at the offset its record names.
-/// Every integer is fixed-width little-endian; there is no padding
-/// between fields or records.
+/// build that gave the matching flag's opposite), a compressed-flag byte
+/// (`--embed-compress`, ticket #1180: 0 when this asset's stored bytes
+/// are not a `std.block` block, 1 when they are), and its 8-byte
+/// original length (meaningless, but still written, when the flag is
+/// 0); then one key-source record, for the whole build, never per
+/// asset: a kind byte (0 for a plain build, 1 for `env:<VAR>`, 2 for
+/// `file:<path>`), the name's or path's length (4 bytes) and its UTF-8
+/// bytes; then one obscure-key record, also for the whole build: a
+/// presence byte (0 when the build did not give `--embed-obscure`, 1
+/// otherwise), and, only when it is 1, the 16-byte key `--embed-obscure`
+/// compiled into the binary (ADR 0060, ticket #1182: there is no
+/// external source to record, unlike `--embed-encrypt`'s key source, so
+/// the key itself is what the manifest carries); then the payload,
+/// every asset's bytes concatenated in the same order, each at the
+/// offset its record names. Every integer is fixed-width little-endian;
+/// there is no padding between fields or records.
 pub(crate) fn encode_manifest(
     assets: &[Asset],
     key_source: Option<KeySource>,
@@ -103,6 +124,8 @@ pub(crate) fn encode_manifest(
         manifest.extend_from_slice(&(asset.bytes.len() as u64).to_le_bytes());
         manifest.extend_from_slice(&asset.encrypt_nonce.unwrap_or([0; 12]));
         manifest.extend_from_slice(&asset.obscure_nonce.unwrap_or([0; 12]));
+        manifest.push(u8::from(asset.compressed));
+        manifest.extend_from_slice(&asset.original_len.to_le_bytes());
         offset += asset.bytes.len() as u64;
     }
     let (kind, name): (u8, &str) = match key_source {

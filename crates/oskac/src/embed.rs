@@ -225,6 +225,111 @@ pub struct SealedAsset {
     pub nonce: [u8; 12],
 }
 
+/// One embedded asset, after `--embed-compress` (ADR 0060, ticket
+/// #1180): the name, the bytes to feed the next layer (`--embed-obscure`
+/// or `--embed-encrypt`, when either applies) or to embed directly
+/// otherwise, whether those bytes are `std.block.compress`'s output
+/// (`compressed`, `false` when the asset was not compressed, whether
+/// because the build did not ask for it or because compressing it did
+/// not shrink it), and the asset's own original length, which
+/// `std.embedded.read` gives `std.block.decompress` as its bound.
+pub struct CompressedAsset {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub compressed: bool,
+    pub original_len: usize,
+}
+
+/// `plaintexts` (each asset's name and bytes, as [`read_assets`] gives
+/// them), each compressed with `std.block.compress` (ADR 0060,
+/// `--embed-compress`, ticket #1180), the innermost layer, applied
+/// before `--embed-obscure` or `--embed-encrypt`: `oskac` is a plain
+/// Rust program, so it cannot call an Oska function directly; instead it
+/// runs a tiny Oska program, through the interpreter it already links
+/// (`oska-run`), that imports `std.block` and calls `compress` itself,
+/// the same way [`seal_assets`] does for `std.aes128gcm.seal`.
+///
+/// `std.block.compress` itself gives `None` only for input over its own
+/// 64 MiB limit, never for input it merely cannot shrink (its own
+/// contract: the result is "a little longer than the input" for data
+/// that does not repeat, never smaller). So an asset is stored raw, with
+/// `compressed: false`, whenever `compress` gives `None` *or* its result
+/// is not actually shorter than the asset itself: either way, every
+/// asset is always readable, even when compressing it would not have
+/// helped (the acceptance criterion that `--embed-compress` on
+/// incompressible input still produces a valid asset). The message of
+/// the first build error, naming the asset, when the interpreter
+/// running `compress` somehow fails (never in practice; this exists so
+/// a bug here is a build error, not a silently corrupted asset).
+pub fn compress_assets(plaintexts: &[(String, Vec<u8>)]) -> Result<Vec<CompressedAsset>, String> {
+    plaintexts
+        .iter()
+        .map(|(name, plaintext)| {
+            let compressed_bytes = compress_one(plaintext)
+                .ok_or_else(|| format!("cannot compress the embedded asset `{name}`"))?;
+            let shrunk = compressed_bytes.filter(|bytes| bytes.len() < plaintext.len());
+            match shrunk {
+                Some(bytes) => Ok(CompressedAsset {
+                    name: name.clone(),
+                    bytes,
+                    compressed: true,
+                    original_len: plaintext.len(),
+                }),
+                None => Ok(CompressedAsset {
+                    name: name.clone(),
+                    bytes: plaintext.clone(),
+                    compressed: false,
+                    original_len: plaintext.len(),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// `std.block.compress(data)`, run through the interpreter on a tiny
+/// synthetic Oska program: `data` is given to it as a hexadecimal
+/// command-line argument, and the compressed block (or nothing, when
+/// `compress` gives `None`) comes back as a hexadecimal line, or the
+/// literal line `NONE`, of its stdout. The outer `Option` is `None`
+/// only when the interpreter itself panics, refuses the program, or
+/// gives output this cannot decode (a build error); the inner `Option`
+/// is `std.block.compress`'s own `None`, for input it would not shrink.
+fn compress_one(data: &[u8]) -> Option<Option<Vec<u8>>> {
+    let args = ["oskac-embed-compress".to_string(), hex(data)];
+    let mut host = oska_run::FakeHost::new();
+    let outcome = oska_run::run(COMPRESS_SOURCE, &mut host, &args);
+    if outcome.exit_code != 0 {
+        return None;
+    }
+    let line = outcome.stdout.lines().next()?;
+    if line == "NONE" {
+        return Some(None);
+    }
+    Some(Some(unhex(line)?))
+}
+
+/// The tiny Oska program [`compress_one`] runs: `std.block.compress` on
+/// its one hexadecimal command-line argument (the program's own path is
+/// `args.get(0)`, so the data is `args.get(1)`), printing the compressed
+/// block as a hexadecimal line, or `NONE` when `compress` gives `None`.
+const COMPRESS_SOURCE: &str = r#"use std.block
+
+fn main(io: Stdout, args: Args) -> Result<(), IoError> {
+    let data_hex: Untrusted<String> = match args.get(1) {
+        Some(text) => text
+        None => ""
+    }
+    let data: Untrusted<Bytes> = match Bytes.from_hex(data_hex) {
+        Some(bytes) => bytes
+        None => Bytes.new()
+    }
+    match block.compress(data) {
+        Some(out) => io.println(out.to_hex())
+        None => io.println("NONE")
+    }
+}
+"#;
+
 /// `key_source`'s key, read once at build time by `oskac`, a plain Rust
 /// program, with no capability of its own (ADR 0060: only the *running*
 /// program reads it again through a confined one). `env:<VAR>` is read
@@ -578,5 +683,30 @@ mod tests {
         );
         // Two assets get two different nonces.
         assert_ne!(sealed[0].nonce, sealed[1].nonce);
+    }
+
+    #[test]
+    fn compressing_a_repetitive_asset_shrinks_it() {
+        let plaintext = b"abababababababababababababababababababababababababab".to_vec();
+        let plaintexts = vec![("a".to_string(), plaintext.clone())];
+        let compressed = super::compress_assets(&plaintexts).expect("should compress");
+        assert_eq!(compressed.len(), 1);
+        assert!(compressed[0].compressed);
+        assert!(compressed[0].bytes.len() < plaintext.len());
+        assert_eq!(compressed[0].original_len, plaintext.len());
+    }
+
+    #[test]
+    fn an_asset_compression_would_not_shrink_is_stored_raw() {
+        // Four bytes is below `std.block`'s shortest possible match
+        // (`MIN_MATCH`), so `compress` cannot shrink it no matter what
+        // it holds.
+        let plaintext = b"abcd".to_vec();
+        let plaintexts = vec![("a".to_string(), plaintext.clone())];
+        let compressed = super::compress_assets(&plaintexts).expect("should compress");
+        assert_eq!(compressed.len(), 1);
+        assert!(!compressed[0].compressed);
+        assert_eq!(compressed[0].bytes, plaintext);
+        assert_eq!(compressed[0].original_len, plaintext.len());
     }
 }

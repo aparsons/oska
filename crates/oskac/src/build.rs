@@ -206,16 +206,6 @@ fn compile(
     json: bool,
     cached: &Cached,
 ) -> ExitCode {
-    if options.embedding.compress {
-        return refuse(
-            &[not_yet_implemented(
-                "`--embed-compress` is not built yet (ticket #1180); build with `--embed`, \
-                 `--embed-encrypt` and `--embed-obscure` alone",
-            )],
-            json,
-            ExitCode::from(2),
-        );
-    }
     if options.target == TargetChoice::Wasm32 {
         if !options.embedding.assets.is_empty() {
             return refuse(
@@ -233,11 +223,38 @@ fn compile(
         Ok(assets) => assets,
         Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
     };
+    // `--embed-compress` (ADR 0060, ticket #1180): `std.block.compress`
+    // is the innermost layer, applied to the raw plaintext before
+    // `--embed-obscure` or `--embed-encrypt` seal anything, since it is
+    // cheapest to run on the data before either adds its own overhead.
+    // An asset `compress` cannot shrink is stored raw (`compressed:
+    // false`), so every asset is still readable.
+    let compressed: Vec<crate::embed::CompressedAsset> = if options.embedding.compress {
+        match crate::embed::compress_assets(&assets) {
+            Ok(compressed) => compressed,
+            Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
+        }
+    } else {
+        assets
+            .iter()
+            .map(|(name, bytes)| crate::embed::CompressedAsset {
+                name: name.clone(),
+                bytes: bytes.clone(),
+                compressed: false,
+                original_len: bytes.len(),
+            })
+            .collect()
+    };
+    let after_compress: Vec<(String, Vec<u8>)> = compressed
+        .iter()
+        .map(|asset| (asset.name.clone(), asset.bytes.clone()))
+        .collect();
     // `--embed-obscure` (ADR 0060, ticket #1182): a fresh key, generated
     // here and compiled straight into the binary, seals every asset
-    // first — the inner layer, when `--embed-encrypt` also applies, so
-    // its externally supplied key ends up sealing the obscured
-    // ciphertext rather than the plaintext itself.
+    // next — the inner layer of the two encryption flags, when
+    // `--embed-encrypt` also applies, so its externally supplied key
+    // ends up sealing the obscured ciphertext rather than the plaintext
+    // (or compressed) bytes directly.
     let obscure_key: Option<[u8; 16]> = if options.embedding.obscure {
         match crate::embed::generate_obscure_key() {
             Ok(key) => Some(key),
@@ -248,7 +265,7 @@ fn compile(
     };
     let obscured: Option<Vec<crate::embed::SealedAsset>> = match &obscure_key {
         None => None,
-        Some(key) => match crate::embed::seal_assets(&assets, key) {
+        Some(key) => match crate::embed::seal_assets(&after_compress, key) {
             Ok(sealed) => Some(sealed),
             Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
         },
@@ -257,7 +274,7 @@ fn compile(
     // ciphertext when `--embed-obscure` applied, the plaintext
     // otherwise.
     let after_obscure: Vec<(String, Vec<u8>)> = match &obscured {
-        None => assets.clone(),
+        None => after_compress.clone(),
         Some(sealed) => sealed
             .iter()
             .map(|asset| (asset.name.clone(), asset.sealed.clone()))
@@ -292,22 +309,24 @@ fn compile(
             }
         }
     };
-    let native_assets: Vec<oska_native::Asset<'_>> = assets
+    let native_assets: Vec<oska_native::Asset<'_>> = compressed
         .iter()
         .enumerate()
-        .map(|(i, (name, plaintext))| {
+        .map(|(i, asset)| {
             let obscure_nonce = obscured.as_ref().map(|sealed| sealed[i].nonce);
             let encrypt_nonce = encrypted.as_ref().map(|sealed| sealed[i].nonce);
             let bytes: &[u8] = match (&encrypted, &obscured) {
                 (Some(sealed), _) => sealed[i].sealed.as_slice(),
                 (None, Some(sealed)) => sealed[i].sealed.as_slice(),
-                (None, None) => plaintext.as_slice(),
+                (None, None) => asset.bytes.as_slice(),
             };
             oska_native::Asset {
-                name,
+                name: &asset.name,
                 bytes,
                 obscure_nonce,
                 encrypt_nonce,
+                compressed: asset.compressed,
+                original_len: asset.original_len as u64,
             }
         })
         .collect();
@@ -340,6 +359,13 @@ fn compile(
             )
         })
         .collect();
+    if options.embedding.compress {
+        // `--embed-compress` changes the bytes the backend writes for
+        // the same plaintext (compressed, or raw with its own flag bit,
+        // per asset), so the flag itself must join the cache key, not
+        // only the plaintext's digest above.
+        embed_cache_flags.push("compress:true".to_string());
+    }
     if let Some(key) = &obscure_key {
         embed_cache_flags.push(format!(
             "obscure:{}",
