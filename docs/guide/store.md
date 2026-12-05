@@ -127,10 +127,10 @@ A signed checkpoint would detect this. It is a later spec.
 `store.describe(read, key, codec)` says what a store is, with the same capability and key as a read, and no more authority. `Reader.describe()` and `Store.describe()` give the same answer for a store that is already open. The answer is a `store.Description`, and `to_json()` gives it as JSON:
 
 ```json
-{"format":1,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
+{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
 ```
 
-`format` is the log's format version. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `false` until a signed checkpoint exists, so a program that must not run on a store that can be cut back can refuse on it.
+`format` is the format version of the newest record: `2` for a record with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2. A header that names a version above the one this build reads is `S0009`. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `false` until a signed checkpoint exists, so a program that must not run on a store that can be cut back can refuse on it.
 
 `store.verify(read, key)` checks every file of the store and writes nothing. It checks each line's hash, its link to the line before, its sequence number and its seal, and the snapshot's hash, seal and link to the log. It needs the store key, because a seal is checked with the key, and it shows no record's content. Run it on a copy of a backup. Damage is not an `Err`: it is the report, a `store.Report`, with `to_json()`:
 
@@ -154,6 +154,7 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0006` | `Budget` | A scan was refused: the store holds more live records than the row budget. | Raise the budget, or narrow the work. |
 | `S0007` | `Seal` | The store could not seal a record. It has not happened with a key that opened a record. | Report it. |
 | `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
+| `S0009` | `Format` | A record's header names a format version this version does not read. Nothing is read or repaired. | Update `oskac`, or leave the store. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 

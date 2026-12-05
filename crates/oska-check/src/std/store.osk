@@ -5,7 +5,8 @@
 // A store is a directory with one file, `log`: an append-only log of
 // records, one per line. Each line is the SHA-256 of the rest of the line
 // in hex, a space, the record's header, a space, and its seal. The header is
-// canonical JSON (`std.json`) in the clear: the sequence number, the hash of
+// canonical JSON (`std.json`) in the clear: the format version (`2`; a record
+// with none is version 1, as before ADR 0053), the sequence number, the hash of
 // the previous line (64 zeros for the first), the record's label (its
 // classification, `public` until ADR 0029 is built, and its trust flag).
 // The seal is hex: a 12-byte nonce and the ChaCha20-Poly1305 sealing of the
@@ -93,6 +94,11 @@ use std.hkdf
 use std.json
 use std.sha2
 
+// The newest format version, the one a record is written in. A record whose
+// header has no `format` is version 1, as every record was before ADR 0053;
+// a header that names a version above this one is `Format` (`S0009`).
+const FORMAT: Int = 2
+
 // The hash that the first record links to: 64 zeros.
 const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
 
@@ -134,10 +140,13 @@ pub enum StoreError {
     // record is read with `json.parse`). The write is refused, so nothing
     // that was written is ever unreadable.
     Limit(Int, Int),
+    // `S0009`: a record's header names a format version this version does
+    // not read: the line and the version. Nothing is read or repaired.
+    Format(Int, Int),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0008`, one for each variant.
+    // The error's stable code: `S0001` to `S0009`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -148,6 +157,7 @@ impl StoreError {
             StoreError.Budget(_, _) => "S0006"
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
+            StoreError.Format(_, _) => "S0009"
         }
     }
 
@@ -163,6 +173,7 @@ impl StoreError {
             StoreError.Budget(_, _) => "A scan is over its budget"
             StoreError.Seal(_) => "A record cannot be sealed"
             StoreError.Limit(_, _) => "A record or snapshot is too large"
+            StoreError.Format(_, _) => "The store's format version is not known"
         }
     }
 
@@ -173,6 +184,7 @@ impl StoreError {
             StoreError.WrongKey(line) => line
             StoreError.Content(line, _) => line
             StoreError.Snapshot(line, _) => line
+            StoreError.Format(line, _) => line
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -193,6 +205,7 @@ impl StoreError {
             StoreError.Budget(live, budget) => "{live} live records, budget {budget}"
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
+            StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
         }
     }
 
@@ -218,7 +231,7 @@ impl StoreError {
 
     // The error as a problem document (RFC 9457): `type` (`urn:oska:store:`
     // and the code), `title`, `detail` (the message), `code`, and `line`
-    // (when the error is about a line), `live` and `budget` (for `Budget`), `size` and `limit` (for `Limit`). The detail of an `Io`
+    // (when the error is about a line), `live` and `budget` (for `Budget`), `size` and `limit` (for `Limit`), `format` (for `Format`). The detail of an `Io`
     // error holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
@@ -239,6 +252,9 @@ impl StoreError {
             StoreError.Limit(size, limit) => {
                 members.push(number("size", size))
                 members.push(number("limit", limit))
+            }
+            StoreError.Format(_, version) => {
+                members.push(number("format", version))
             }
             _ => {}
         }
@@ -413,6 +429,7 @@ struct State<T> {
     last: Untrusted<String>,
     opened: String,
     snapshot: Int,
+    format: Int,
 }
 
 // A snapshot that was read and checked: the live records and their labels
@@ -432,7 +449,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0)
+    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -578,6 +595,7 @@ fn header_of(seq: Int, prev: Untrusted<String>, label: Label) -> Untrusted<Strin
     let class = label.classification.name()
     let trust = label.trust.name()
     json.encode(json.Value.Object([
+        json.Member(key: "format", value: json.Value.Number(json.Number.from_int(FORMAT))),
         json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(seq))),
         json.Member(key: "prev", value: json.Value.Text(prev)),
         json.Member(key: "class", value: json.Value.Text(class)),
@@ -640,6 +658,41 @@ fn label_of(head: json.Value) -> Option<Label> {
     let c = Classification.parse(head.text("class")?)?
     let t = Trust.parse(head.text("trust")?)?
     Some(Label(classification: c, trust: t))
+}
+
+// The format version in a record's header: 1 when it names none, and an
+// error for a version this one does not read. A header that is not a whole
+// number of a known version is refused the same way.
+fn format_of(head: json.Value, line: Int) -> Result<Int, StoreError> {
+    match head.get("format") {
+        None => Ok(1)
+        Some(_) => {
+            match head.int("format") {
+                Some(v) => {
+                    if v >= 1 && v <= FORMAT {
+                        Ok(v)
+                    } else {
+                        Err(StoreError.Format(line, v))
+                    }
+                }
+                None => Err(StoreError.Format(line, 0))
+            }
+        }
+    }
+}
+
+// The format version of the record whose text after its hash is `body`.
+fn line_format(body: Untrusted<String>, line: Int) -> Result<Int, StoreError> {
+    let halves = match body.split_once(" ") {
+        Some(p) => p
+        None => {
+            return Err(chain(line, "no seal"))
+        }
+    }
+    match json.parse(halves.at(0)) {
+        Ok(head) => format_of(head, line)
+        Err(_) => Err(chain(line, "the header is not JSON"))
+    }
 }
 
 fn chain(line: Int, why: String) -> StoreError {
@@ -707,6 +760,7 @@ struct Checked {
     put: Bool,
     stored: json.Value,
     written: Label,
+    format: Int,
 }
 
 fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
@@ -736,6 +790,7 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
     if head.int("seq") != Some(seq) {
         return Err(chain(number, "the sequence number is not the next one"))
     }
+    let format = format_of(head, number)?
     match prev {
         Some(p) => {
             if head.text("prev") != Some(p) {
@@ -771,9 +826,9 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a put without a value"))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -833,6 +888,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             for entry in snap.labels.entries() {
                 state.labels.put(entry.key, higher(entry.value, floor))
             }
+            state.format = line_format(parts.at(1), at + 1)?
             state.seq = ends
             state.head = snap.head
             state.first = first
@@ -878,6 +934,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
         }
         state.seq = state.seq + 1
         state.head = c.id
+        state.format = c.format
         kept.push(line)
     }
     state.kept = "\n".join(kept)
@@ -1093,7 +1150,8 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
 // What a store is: the answer of `describe`. No record's content, key or
 // label is in it.
 pub struct Description {
-    // The log's format version. `1` is the only one so far.
+    // The format version of the newest record: `1` for a record written
+    // before ADR 0053, `2` for one with a version in its header.
     pub format: Int,
     // The sequence number of the last record, `0` for a store with none.
     pub sequence: Int,
@@ -1126,7 +1184,7 @@ impl Description {
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: 1, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: false)
+    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: false)
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
