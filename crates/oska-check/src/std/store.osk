@@ -134,10 +134,14 @@ pub enum StoreError {
     // record is read with `json.parse`). The write is refused, so nothing
     // that was written is ever unreadable.
     Limit(Int, Int),
+    // `S0009`: a conditional write named a revision that the key no longer
+    // has: the revision the caller expected and the revision the key has
+    // (`0` for a key with no record). Nothing was written.
+    Conflict(Int, Int),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0008`, one for each variant.
+    // The error's stable code: `S0001` to `S0009`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -148,6 +152,7 @@ impl StoreError {
             StoreError.Budget(_, _) => "S0006"
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
+            StoreError.Conflict(_, _) => "S0009"
         }
     }
 
@@ -163,6 +168,7 @@ impl StoreError {
             StoreError.Budget(_, _) => "A scan is over its budget"
             StoreError.Seal(_) => "A record cannot be sealed"
             StoreError.Limit(_, _) => "A record or snapshot is too large"
+            StoreError.Conflict(_, _) => "The key changed since it was read"
         }
     }
 
@@ -177,6 +183,7 @@ impl StoreError {
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
             StoreError.Limit(_, _) => 0
+            StoreError.Conflict(_, _) => 0
         }
     }
 
@@ -193,6 +200,7 @@ impl StoreError {
             StoreError.Budget(live, budget) => "{live} live records, budget {budget}"
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
+            StoreError.Conflict(expected, actual) => "expected revision {expected}, the key is at revision {actual}"
         }
     }
 
@@ -212,13 +220,17 @@ impl StoreError {
                 let why = self.reason()
                 "store: too large to read back: {why}"
             }
+            StoreError.Conflict(_, _) => {
+                let why = self.reason()
+                "store: conflict: {why}"
+            }
             _ => damaged(self.line(), self.reason())
         }
     }
 
     // The error as a problem document (RFC 9457): `type` (`urn:oska:store:`
     // and the code), `title`, `detail` (the message), `code`, and `line`
-    // (when the error is about a line), `live` and `budget` (for `Budget`), `size` and `limit` (for `Limit`). The detail of an `Io`
+    // (when the error is about a line), `live` and `budget` (for `Budget`), `size` and `limit` (for `Limit`), `expected` and `actual` (for `Conflict`). The detail of an `Io`
     // error holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
@@ -239,6 +251,10 @@ impl StoreError {
             StoreError.Limit(size, limit) => {
                 members.push(number("size", size))
                 members.push(number("limit", limit))
+            }
+            StoreError.Conflict(expected, actual) => {
+                members.push(number("expected", expected))
+                members.push(number("actual", actual))
             }
             _ => {}
         }
@@ -403,6 +419,7 @@ impl<T> Codec<T> {
 struct State<T> {
     index: Map<Untrusted<String>, T>,
     labels: Map<Untrusted<String>, Label>,
+    revs: Map<Untrusted<String>, Int>,
     floor: Label,
     seq: Int,
     head: Untrusted<String>,
@@ -422,6 +439,7 @@ struct Snap<T> {
     head: Untrusted<String>,
     index: Map<Untrusted<String>, T>,
     labels: Map<Untrusted<String>, Label>,
+    revs: Map<Untrusted<String>, Int>,
 }
 
 // What looking for the snapshot found: the snapshot, or the reason it is
@@ -432,7 +450,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0)
+    State(index: Map.new(), labels: Map.new(), revs: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -830,6 +848,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                 return Err(disagree(at + 1, "the record is not the one the snapshot ends at"))
             }
             state.index = snap.index
+            state.revs = snap.revs
             for entry in snap.labels.entries() {
                 state.labels.put(entry.key, higher(entry.value, floor))
             }
@@ -867,6 +886,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                 Some(t) => {
                     state.index.put(c.name, t)
                     state.labels.put(c.name, higher(c.written, floor))
+                    state.revs.put(c.name, state.seq + 1)
                 }
                 None => {
                     return Err(content(number, "the value is not of the store's type"))
@@ -875,6 +895,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
         } else {
             let _ = state.index.remove(c.name)
             let _ = state.labels.remove(c.name)
+            let _ = state.revs.remove(c.name)
         }
         state.seq = state.seq + 1
         state.head = c.id
@@ -1006,7 +1027,7 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             return Found(snap: None, why: "no records")
         }
     }
-    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new())
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new())
     for record in records {
         let name = match record.text("key") {
             Some(k) => k
@@ -1030,6 +1051,12 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             Some(t) => {
                 snap.index.put(name, t)
                 snap.labels.put(name, written)
+                // A snapshot from before revisions has none: its records are as of its own sequence number.
+                let rev = match record.int("rev") {
+                    Some(r) => r
+                    None => seq
+                }
+                snap.revs.put(name, rev)
             }
             None => {
                 return Found(snap: None, why: "a value that is not of the store's type")
@@ -1336,6 +1363,14 @@ impl<T> Reader<T> {
         self.state.opened
     }
 
+    // The revision of the record under `key`: the sequence number of the
+    // write that last changed it, which is `0` for a key with no record,
+    // whether it was never written or was deleted. It survives a snapshot
+    // and a reopen.
+    pub fn get_rev(self, key: Untrusted<String>) -> Int {
+        revision(self.state, key)
+    }
+
     // The label of the record under `key`: the higher of the label it was
     // written with and the capability's. `None` if there is no record.
     pub fn label(self, key: Untrusted<String>) -> Option<Label> {
@@ -1364,6 +1399,11 @@ impl<T> Store<T> {
     // What the store is, as `describe` gives it.
     pub fn describe(self) -> Description {
         describe_state(self.state)
+    }
+
+    // The revision of the record under `key`, as `Reader.get_rev` gives it.
+    pub fn get_rev(self, key: Untrusted<String>) -> Int {
+        revision(self.state, key)
     }
 
     // The label of the record under `key`, as `Reader.label` gives it.
@@ -1399,6 +1439,7 @@ impl<T> Store<T> {
         self.commit(body)?
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
+        self.state.revs.put(key, self.state.seq)
         Ok(())
     }
 
@@ -1410,7 +1451,28 @@ impl<T> Store<T> {
         self.commit(body)?
         let _ = self.state.index.remove(key)
         let _ = self.state.labels.remove(key)
+        let _ = self.state.revs.remove(key)
         Ok(())
+    }
+
+    // `put`, if the key is still at revision `expected` (`0` for a key with
+    // no record, so `put_if(key, value, 0)` creates and never replaces).
+    // Otherwise `Conflict` with the revision expected and the one the key
+    // has, and nothing is written.
+    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<(), StoreError> {
+        expect_revision(self.state, key, expected)?
+        self.put(key, value)
+    }
+
+    // `delete`, if the key is still at revision `expected`, as `put_if`.
+    // Deleting a key with no record at `expected` of `0` is already done:
+    // it returns `Ok` and writes nothing, so it takes no sequence number.
+    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
+        expect_revision(self.state, key, expected)?
+        if expected == 0 {
+            return Ok(())
+        }
+        self.delete(key)
     }
 
     fn commit(var self, body: Untrusted<String>) -> Result<(), StoreError> {
@@ -1453,6 +1515,25 @@ impl<T> Store<T> {
     }
 }
 
+// The revision of `key` in `state`: the sequence number of the write that
+// last changed it, `0` for a key with no record.
+fn revision<T>(state: State<T>, key: Untrusted<String>) -> Int {
+    match state.revs.get(key) {
+        Some(r) => r
+        None => 0
+    }
+}
+
+// `Ok` when `key` is at revision `expected` in `state`, else `Conflict` with
+// both revisions.
+fn expect_revision<T>(state: State<T>, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
+    let actual = revision(state, key)
+    if actual != expected {
+        return Err(StoreError.Conflict(expected, actual))
+    }
+    Ok(())
+}
+
 // The text of the snapshot of `state`.
 fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<Untrusted<String>, StoreError> {
     var records = []
@@ -1465,6 +1546,7 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
             json.Member(key: "key", value: json.Value.Text(entry.key)),
             json.Member(key: "class", value: json.Value.Text(label.classification.name())),
             json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
+            json.Member(key: "rev", value: json.Value.Number(json.Number.from_int(revision(state, entry.key)))),
             json.Member(key: "value", value: codec.encode(entry.value)),
         ]))
     }
