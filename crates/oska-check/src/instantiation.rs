@@ -283,6 +283,7 @@ fn names(module: &Module) -> HashMap<GenericKey, String> {
     };
     for item in &module.items {
         match &item.kind {
+            ItemKind::Error => {}
             ItemKind::Fn(f) => add(&mut names, &f.generics, &format!("`{}`", f.name.name)),
             ItemKind::Impl(imp) => {
                 let type_name = authority::type_name(&imp.target);

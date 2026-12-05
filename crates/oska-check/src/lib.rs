@@ -944,6 +944,12 @@ pub fn check_module_with(src: &str, options: CheckOptions) -> CheckReport {
     }
 }
 
+/// Check a tree that a tool holds, parsed or built by hand from `src`.
+/// A tree with an error node is refused with `E0180` and has no program.
+pub fn check_tree(src: &str, module: &Module, options: CheckOptions) -> CheckReport {
+    check_parsed(src, module, options, link::Modules::default(), false)
+}
+
 /// Check `module`, parsed from `src`, whose spans are offsets into `src`:
 /// one source file, or the module that joins a package's modules
 /// (`link.rs`), whose `modules` say which module each part of `src` is.
@@ -990,6 +996,25 @@ fn check_source(
     modules: link::Modules,
     toolchain_rt: bool,
 ) -> CheckReport {
+    // ADR 0066: an error node never reaches build, run or test. Every one
+    // of them takes its program from this report, and a report with a
+    // diagnostic has none, so this is the one place that keeps it out.
+    let error_nodes = module.error_nodes();
+    if !error_nodes.is_empty() {
+        return CheckReport {
+            diagnostics: error_nodes
+                .into_iter()
+                .map(|span| {
+                    Diagnostic::new(
+                        "E0180",
+                        "this text is an error node: the parser could not read it, so the program cannot be built or run",
+                        span,
+                    )
+                })
+                .collect(),
+            ..CheckReport::default()
+        };
+    }
     let mut diagnostics = Vec::new();
     if !toolchain_rt {
         toolchain::module(src, &mut diagnostics);

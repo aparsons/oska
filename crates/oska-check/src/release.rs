@@ -39,6 +39,7 @@ struct Walk<'d> {
 impl Walk<'_> {
     fn item(&mut self, item: &Item) {
         match &item.kind {
+            ItemKind::Error => {}
             ItemKind::Fn(f) => self.function(f),
             ItemKind::Const(c) => self.expr(&c.value),
             ItemKind::Test(t) => self.block(&t.body),

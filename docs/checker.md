@@ -205,10 +205,11 @@ The lexer and the parser report these. A syntax error is the only diagnostic of 
 | `E0164` | `pub use`. A re-export is not defined. | Remove `pub`. | machine |
 | `E0165` | `#[integration]` on an item other than a `test`. | None. | — |
 | `E0170` | `#[capability]` on an item other than a `struct`, in the prelude. In user code the attribute is `E0132` instead: no program can reach this code, so it has no example. | Remove the attribute. | machine |
+| `E0180` | A tree with an error node: text the parser could not read, kept in the tree so tools can read the rest of a broken file. No tool that builds or runs code takes such a tree (ADR 0066). The parser makes no error node yet, so it has no example. | None: fix the syntax error that made the node. | — |
 
 ### Syntax examples
 
-Each code has a program that fails with exactly that code and the same program fixed. `E0170` has no example: the checker reports it only for the prelude, and user code gets `E0132` instead, so no program can reach it.
+Each code has a program that fails with exactly that code and the same program fixed. `E0170` has no example: the checker reports it only for the prelude, and user code gets `E0132` instead, so no program can reach it. `E0180` has no example: the parser makes no error node yet.
 
 #### `E0001`
 

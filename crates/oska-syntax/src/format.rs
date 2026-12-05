@@ -622,6 +622,9 @@ impl Printer<'_> {
             Visibility::Public => parts.push(text("pub ")),
         }
         parts.push(match &item.kind {
+            // `format_source` parses without recovery, so no error node
+            // gets here; if one did, its text stays as written.
+            ItemKind::Error => text(&self.src[item.span.start..item.span.end]),
             ItemKind::Fn(decl) => self.fn_decl(decl),
             ItemKind::Use(decl) => {
                 let path: Vec<&str> = decl.path.iter().map(|i| i.name.as_str()).collect();

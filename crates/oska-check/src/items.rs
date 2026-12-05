@@ -501,6 +501,7 @@ impl Items {
     ) {
         for item in items {
             match &item.kind {
+                ItemKind::Error => {}
                 ItemKind::Fn(f) => {
                     let mut sig = Lower::in_scope(decls, in_prelude).signature(f, &[], None);
                     sig.follows_trust = follows_trust(item);

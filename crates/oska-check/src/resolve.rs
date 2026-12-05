@@ -113,6 +113,7 @@ fn resolve(module: &Module, decls: &Decls, see_all: bool, diagnostics: &mut Vec<
     };
     for item in &module.items {
         match &item.kind {
+            ItemKind::Error => {}
             ItemKind::Fn(f) => resolver.function(f),
             ItemKind::Const(c) => resolver.ty(&c.ty),
             ItemKind::Struct(s) => {

@@ -120,6 +120,7 @@ pub fn module(src: &str, module: &Module, decls: &Decls, items: &Items, out: &mu
     for item in &module.items {
         out.module = out.modules.at(item.span.start).to_string();
         match &item.kind {
+            ItemKind::Error => {}
             ItemKind::Fn(f) => {
                 out.function = FnOrTest::Fn(out.modules.function_name(
                     item.span.start,

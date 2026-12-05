@@ -199,6 +199,7 @@ fn type_decls(items: &Items) -> std::collections::BTreeMap<String, TypeDecl> {
 /// type).
 fn declaration(src: &str, item: &ItemKind) -> Option<(DeclarationKind, String)> {
     match item {
+        ItemKind::Error => None,
         ItemKind::Struct(s) => Some((DeclarationKind::Struct, s.name.name.clone())),
         ItemKind::Enum(e) => Some((DeclarationKind::Enum, e.name.name.clone())),
         ItemKind::Trait(t) => Some((DeclarationKind::Trait, t.name.name.clone())),

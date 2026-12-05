@@ -352,8 +352,25 @@ impl Item {
     }
 }
 
+impl Module {
+    /// The span of every error node in the tree, in source order. A tree
+    /// with one is not a program: ADR 0066 says no error node reaches
+    /// build, run or test, and `oska-check` refuses such a tree.
+    pub fn error_nodes(&self) -> Vec<Span> {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::Error))
+            .map(|item| item.span)
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemKind {
+    /// Text the parser could not read as an item: an **error node**. It
+    /// holds no syntax; the item's span covers the text. Only a parse
+    /// that recovers makes one, and no tool that runs code takes it.
+    Error,
     Fn(FnDecl),
     Use(UseDecl),
     Const(ConstDecl),

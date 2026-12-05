@@ -86,8 +86,55 @@ use crate::{
     join, lex_from, resolve_escape, Diagnostic, Edit, Keyword, Punct, Span, Token, TokenKind,
 };
 
+/// What a parse gives back: the tree, and every syntax error found.
+///
+/// The parser does not recover yet (spec #1222, ticket #1228): after the
+/// first error `module` has no items and `errors` holds that one error.
+/// Later tickets make it keep going and mark what it cannot read with
+/// error nodes (`ItemKind::Error`). A tree with an error node is not a
+/// program (ADR 0066): `oska-check` refuses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parse {
+    pub module: Module,
+    pub errors: Vec<Diagnostic>,
+}
+
+impl Parse {
+    /// The tree when it holds no syntax error and no error node.
+    pub fn into_result(self) -> Result<Module, Diagnostic> {
+        match self.errors.into_iter().next() {
+            Some(first) => Err(first),
+            None => Ok(self.module),
+        }
+    }
+}
+
+/// Parse a whole source file as [`parse_module`] does, and return the
+/// tree with every syntax error, in place of the first one only.
+pub fn parse_module_recovering(src: &str) -> Parse {
+    let whole = Span {
+        start: 0,
+        end: src.len(),
+    };
+    match module(src, Mode::User) {
+        Ok(module) => Parse {
+            module,
+            errors: Vec::new(),
+        },
+        Err(err) => Parse {
+            module: Module {
+                items: Vec::new(),
+                span: whole,
+            },
+            errors: vec![err],
+        },
+    }
+}
+
 /// Parse a whole source file: a sequence of items separated by line
-/// breaks. Stops at the first error.
+/// breaks. Stops at the first error, and so never returns a tree with an
+/// error node: it is [`parse_module_recovering`] for a caller that wants
+/// a program or nothing.
 pub fn parse_module(src: &str) -> Result<Module, Diagnostic> {
     module(src, Mode::User)
 }

@@ -111,6 +111,7 @@ fn examples_parse() {
             .items
             .iter()
             .map(|item| match &item.kind {
+                ItemKind::Error => String::new(),
                 ItemKind::Fn(decl) => decl.name.name.clone(),
                 ItemKind::Use(decl) => {
                     let path: Vec<_> = decl.path.iter().map(|s| s.name.as_str()).collect();

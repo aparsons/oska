@@ -587,6 +587,7 @@ pub fn declared_names(module: &Module) -> impl Iterator<Item = &str> {
 /// The name of the function, type, trait or constant `item` declares.
 fn item_name(item: &Item) -> Option<&Ident> {
     match &item.kind {
+        ItemKind::Error => None,
         ItemKind::Fn(f) => Some(&f.name),
         ItemKind::Struct(s) => Some(&s.name),
         ItemKind::Enum(e) => Some(&e.name),
@@ -598,6 +599,7 @@ fn item_name(item: &Item) -> Option<&Ident> {
 
 fn item_name_mut(item: &mut Item) -> Option<&mut Ident> {
     match &mut item.kind {
+        ItemKind::Error => None,
         ItemKind::Fn(f) => Some(&mut f.name),
         ItemKind::Struct(s) => Some(&mut s.name),
         ItemKind::Enum(e) => Some(&mut e.name),
@@ -1147,6 +1149,7 @@ impl Rewriter<'_> {
             name.name = key_in(module, &name.name, self.linker.plain_entry);
         }
         match &mut item.kind {
+            ItemKind::Error => {}
             ItemKind::Fn(f) => self.function(f),
             ItemKind::Struct(s) => {
                 let mark = self.enter(&mut s.generics);

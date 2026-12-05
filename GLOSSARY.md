@@ -454,6 +454,10 @@ _Avoid_: updater daemon, auto-updater
 `oskac check --release`: the stricter check a program must pass before it ships. Besides every ordinary error, it rejects code that is fine while working but must not ship, such as `dbg`, `todo()` and unused authority.
 _Avoid_: lint, warning (Oska has neither)
 
+**Error node**:
+A node of the syntax tree for text the parser could not read, such as a broken item. It lets a tool read the rest of a broken file. It is never part of a program: `oskac build`, `oskac run` and `oskac test` refuse a tree that holds one (ADR 0066, `E0180`).
+_Avoid_: bad node, hole, placeholder
+
 **Fix applicability**:
 How safe a diagnostic's fix is to apply without a person reading it: `machine` when it is certainly right, `maybe` when it is a guess at what was meant, such as the closest name to an unknown one, and `placeholders` when the program checks afterwards but code is left to write, such as `todo()` arms. It is set by the code and the situation the fix is offered in, and the code catalog records the rule.
 _Avoid_: confidence, safety level

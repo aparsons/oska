@@ -235,6 +235,7 @@ fn list<T>(items: &[T], f: impl Fn(&T) -> Json) -> Json {
 
 fn item(item: &Item) -> Json {
     match &item.kind {
+        ItemKind::Error => item_node("ErrorItem", item).done(),
         ItemKind::Fn(decl) => fn_item(item, decl),
         ItemKind::Use(decl) => use_item(item, decl),
         ItemKind::Const(decl) => const_item(item, decl),

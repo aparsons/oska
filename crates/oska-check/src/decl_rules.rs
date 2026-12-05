@@ -104,6 +104,7 @@ fn scope_confined(item: &Item, diagnostics: &mut Vec<Diagnostic>) {
     const RETURNED: &str = "be returned from a function";
     const STORED: &str = "be stored in a field";
     let positions: Vec<(&Type, &str)> = match &item.kind {
+        ItemKind::Error => Vec::new(),
         ItemKind::Fn(f) => f.return_type.iter().map(|t| (t, RETURNED)).collect(),
         ItemKind::Impl(imp) => returns(&imp.methods)
             .into_iter()
@@ -173,6 +174,7 @@ fn holds_scope(ty: &Type) -> bool {
 fn capitalization(item: &Item, diagnostics: &mut Vec<Diagnostic>) {
     let mut names = Names::default();
     match &item.kind {
+        ItemKind::Error => {}
         ItemKind::Fn(f) => names.function(f),
         ItemKind::Struct(s) => {
             names.upper(&s.name, "type");
