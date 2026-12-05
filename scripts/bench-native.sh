@@ -32,13 +32,14 @@
 #   site        the site generator building the documentation site
 #               (`site/build.osk`, run from the repository root)
 #   store       `std.store` (spec #1043), native only, on a real directory,
-#               at 1k, 10k and 100k records: put (N puts into a new store),
+#               at 1k and 10k records: put (N puts into a new store),
 #               open (read a store of N records), scan (one query over N
 #               live records) and snapshot (one put and one snapshot of N
 #               records). The table has the per-record cost.
 #               OSKA_BENCH_ONLY=store runs only these, and
 #               OSKA_BENCH_STORE_PHASES="put open" only those phases.
-#               OSKA_BENCH_STORE_SIZES="1000 10000" picks the sizes and
+#               OSKA_BENCH_STORE_SIZES="1000 10000 100000" picks the sizes
+#               (100k takes about 20 minutes, more than a CI job has) and
 #               OSKA_BENCH_STORE_RUNS=3 the runs (the stores are slow to
 #               build, so the default is 3, or `runs` when that is less).
 
@@ -351,7 +352,7 @@ echo "std.store, native, best CPU time of $store_runs runs (spec #1043):"
 echo
 echo "| Workload | Records | CPU time | Wall time | CPU per record |"
 echo "| -------- | ------: | -------: | --------: | -------------: |"
-for n in ${OSKA_BENCH_STORE_SIZES:-1000 10000 100000}; do
+for n in ${OSKA_BENCH_STORE_SIZES:-1000 10000}; do
   for phase in ${OSKA_BENCH_STORE_PHASES:-put open scan snapshot}; do
     result=$(store_phase "$phase" "$n")
     awk -v p="$phase" -v n="$n" -v c="${result% *}" -v w="${result#* }" \

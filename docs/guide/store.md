@@ -207,7 +207,7 @@ After a snapshot, the log holds only its last record, so the old records are gon
 
 ## Limits and when to leave
 
-The store is for small data that one program owns: settings, notes, a work queue, an agent's memory. It reads the whole log when it opens and keeps every live record in memory, so it gets slower and larger in proportion to the number of records. Measure on your own machine with `scripts/bench-native.sh` (`OSKA_BENCH_ONLY=store` runs only the store workloads).
+The store is for small data that one program owns: settings, notes, a work queue, an agent's memory. It reads the whole log when it opens and keeps every live record in memory, so it gets slower and larger in proportion to the number of records. Measure on your own machine with `scripts/bench-native.sh` (`OSKA_BENCH_ONLY=store` runs only the store workloads, and `OSKA_BENCH_STORE_SIZES="1000 10000 100000"` adds the 100,000-record rows, which take about 20 minutes).
 
 These figures are from one x86_64 Linux machine with 4 cores, a native executable, a small record (an integer and one short text), and the best CPU time of 2 runs. They are a guide, not a promise:
 
