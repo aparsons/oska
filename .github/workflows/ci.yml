@@ -104,9 +104,14 @@ jobs:
       # with the same oskac, reuses the executable. Its key holds the oskac
       # executable's hash and every input, so a compiler change misses.
       OSKA_CACHE_DIR: ${{ github.workspace }}/target/oska-cache
-    # Normally 3 to 5 minutes; a hung test (once a 64 KiB pipe deadlock on
-    # arm64) must turn red long before GitHub's six-hour default.
-    timeout-minutes: 30
+    # A hung test (once a 64 KiB pipe deadlock on arm64) must turn red long
+    # before GitHub's six-hour default. `rest-1` is the slowest shard (about
+    # 20 minutes on a good day, 28 with a cold cache), and at 30 it was
+    # cancelled in 5 of 15 non-green runs on main (docs/research/2026-12-ci-review.md),
+    # so every shard of this job gets 45 (the workflow guard wants a whole
+    # number, so no per-shard value). test-shard.sh prints the slowest cargo
+    # runs, and the one in progress when it is stopped, at the end of every shard.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -289,6 +294,9 @@ jobs:
       # with the same oskac, reuses the executable. Its key holds the oskac
       # executable's hash and every input, so a compiler change misses.
       OSKA_CACHE_DIR: ${{ github.workspace }}/target/oska-cache
+    # The `rest` shard was cancelled at this limit in three runs on main (the
+    # slowest macOS job runs about 40 minutes, queue not counted). 60 is the
+    # workflow guard's ceiling (spec #208), so the fix is a smaller shard (#716).
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
