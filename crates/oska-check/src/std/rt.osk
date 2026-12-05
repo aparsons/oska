@@ -15,6 +15,7 @@
 // Every argument and result is an `Int` (a 64-bit word). A system call
 // returns the operating system's raw result: a negative value is `-errno`.
 
+use std.aes128gcm
 use std.dns
 use std.embedded.{EmbeddedError}
 
@@ -5486,10 +5487,12 @@ fn embedded_corrupt() -> EmbeddedError {
 }
 
 // `std.embedded`'s `read`: `name`'s bytes, decoded from the manifest the
-// build's file format carries (ticket #1178). Scans every entry, so
-// that, once it has found the matching one, the address right after the
-// last entry is the payload's start, from which the entry's `offset`
-// counts.
+// build's file format carries (ticket #1178), decrypted when
+// `--embed-encrypt` sealed it (ticket #1181). Scans every asset record,
+// so that, once it has found the matching one, the address right after
+// the last record is the key-source record's start, and right after
+// that one is the payload's start, from which the found record's
+// `offset` counts.
 pub fn embedded_read(name: String) -> Result<Bytes, EmbeddedError> {
     let start = rt_mem_embedded()
     let end = rt_mem_embedded_end()
@@ -5501,6 +5504,7 @@ pub fn embedded_read(name: String) -> Result<Bytes, EmbeddedError> {
     var found = false
     var found_offset = 0
     var found_length = 0
+    var found_nonce_at = 0
     var i = 0
     while i < count {
         if !embedded_within(at, 4, start, end) {
@@ -5511,26 +5515,96 @@ pub fn embedded_read(name: String) -> Result<Bytes, EmbeddedError> {
         if !embedded_within(name_at, name_len, start, end) {
             return Err(embedded_corrupt())
         }
+        // 8 (offset) + 8 (length) + 12 (nonce).
         let header_at = rt_mem_add(name_at, name_len)
-        if !embedded_within(header_at, 16, start, end) {
+        if !embedded_within(header_at, 28, start, end) {
             return Err(embedded_corrupt())
         }
         if embedded_name_eq(name_at, name_len, name) {
             found = true
             found_offset = rt_mem_load64(header_at)
             found_length = rt_mem_load64(rt_mem_add(header_at, 8))
+            found_nonce_at = rt_mem_add(header_at, 16)
         }
-        at = rt_mem_add(header_at, 16)
+        at = rt_mem_add(header_at, 28)
         i = i + 1
     }
     if !found || found_offset < 0 || found_length < 0 {
         return Err(embedded_corrupt())
     }
-    let payload_at = rt_mem_add(at, found_offset)
+    // The key-source record: a kind byte (0 for a plain build, 1 for
+    // `env:<VAR>`, 2 for `file:<path>`), its name's or path's length
+    // (4 bytes), then its UTF-8 bytes.
+    if !embedded_within(at, 5, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let key_kind = rt_mem_load8(at)
+    let key_name_len = rt_mem_load32(rt_mem_add(at, 1))
+    let key_name_at = rt_mem_add(at, 5)
+    if key_name_len < 0 || !embedded_within(key_name_at, key_name_len, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let payload_at = rt_mem_add(rt_mem_add(key_name_at, key_name_len), found_offset)
     if !embedded_within(payload_at, found_length, start, end) {
         return Err(embedded_corrupt())
     }
-    Ok(rt_mem_as_bytes(bytes_copy_of(payload_at, found_length)))
+    let blob = rt_mem_as_bytes(bytes_copy_of(payload_at, found_length))
+    if key_kind == 0 {
+        return Ok(blob)
+    }
+    let key_name = bytes_to_text(rt_mem_as_bytes(bytes_copy_of(key_name_at, key_name_len)))
+    match key_name {
+        Some(key_name) => embedded_decrypt(key_kind, key_name, found_nonce_at, blob)
+        None => Err(embedded_corrupt())
+    }
+}
+
+// `blob` (the ciphertext and its 16-byte tag), opened with the key named
+// by `key_kind` and `key_name` (1 for `env:<VAR>`, 2 for `file:<path>`,
+// ADR 0060) and the 12-byte nonce at `nonce_at`: `EmbeddedError` when
+// the key cannot be read, is not exactly 16 bytes, or the tag does not
+// match (a corrupted ciphertext, tag, or manifest after the build),
+// never incorrect plaintext.
+fn embedded_decrypt(key_kind: Int, key_name: String, nonce_at: Int, blob: Bytes) -> Result<Bytes, EmbeddedError> {
+    match embedded_key(key_kind, key_name) {
+        Some(key) => {
+            if key.len() != 16 {
+                return Err(embedded_corrupt())
+            }
+            let nonce = rt_mem_as_bytes(bytes_copy_of(nonce_at, 12))
+            match aes128gcm.open(Secret.new(key), nonce, Bytes.new(), blob) {
+                Some(plain) => Ok(plain.expose())
+                None => Err(embedded_corrupt())
+            }
+        }
+        None => Err(embedded_corrupt())
+    }
+}
+
+// The `--embed-encrypt` key the build named (ADR 0060, ticket #1181):
+// read once, at run time, confined to exactly the one environment
+// variable (`key_kind` 1) or file (`key_kind` 2) the manifest names,
+// with no user-facing capability: `std.embedded.read` is the only
+// caller, and it never exposes `key_name` or the key itself to the
+// program that called it. Confined the same way `Env.get` and a
+// `FileRead` restricted with `restrict_to_file` are: an environment
+// lookup by this one name alone, or a file opened by this one path
+// alone, its parent directory walked with no symlink followed.
+fn embedded_key(key_kind: Int, key_name: String) -> Option<Bytes> {
+    if key_kind == 1 {
+        let found = env_lookup(key_name)
+        if found == 0 {
+            return None
+        }
+        Some(cstr_text(found).to_bytes())
+    } else if key_kind == 2 {
+        match file_read_bytes(fs_restrict_to_file(0, key_name)) {
+            Ok(bytes) => Some(bytes)
+            Err(_) => None
+        }
+    } else {
+        None
+    }
 }
 
 // ---- Scopes and tasks ------------------------------------------------------

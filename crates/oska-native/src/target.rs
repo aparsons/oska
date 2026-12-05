@@ -23,14 +23,79 @@ use crate::ir::{Module, Symbol};
 use crate::{aarch64, codes, elf, macho, pe, x86_64, NOWHERE};
 
 /// One asset the build embeds (ADR 0060, ticket #1178): the name
-/// `std.embedded.asset` names it by, and its bytes, plain, with no
-/// compression or encryption yet. Shared by every target's file format
-/// ([`elf::write`], [`macho::write`] and [`pe::write`] each take their
-/// own `Asset` the same shape, and this one converts to each).
-#[derive(Debug, Clone, Copy)]
+/// `std.embedded.asset` names it by, and its bytes: the plaintext, or,
+/// when the build is encrypted (`--embed-encrypt`, ticket #1181), the
+/// ciphertext and its 16-byte AES-128-GCM tag, sealed by `oskac` at
+/// build time with the key `key_source` names. `nonce` is `None` for a
+/// plain build and `Some` for an encrypted one, every asset's own
+/// (ADR 0060: a key and a nonce must never repeat). Shared by every
+/// target's file format ([`elf::write`], [`macho::write`] and
+/// [`pe::write`] each take this same shape).
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Asset<'a> {
     pub name: &'a str,
     pub bytes: &'a [u8],
+    /// The 12-byte nonce `seal` used for this asset, when the build is
+    /// encrypted.
+    pub nonce: Option<[u8; 12]>,
+}
+
+/// Where an encrypted build's key comes from at run time (ADR 0060,
+/// ticket #1181): recorded in the manifest so `std.embedded.read` can
+/// read the same key again, through a capability confined to exactly
+/// this one name or path. The key's own bytes are never recorded: only
+/// which environment variable or file names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource<'a> {
+    /// `env:<VAR>`: the one named environment variable.
+    Env(&'a str),
+    /// `file:<path>`: the one named file.
+    File(&'a str),
+}
+
+/// The embedded-asset manifest and payload appended to the read-only
+/// region, right after the ordinary read-only data: empty when `assets`
+/// is empty, so a build with none appends nothing and the file is
+/// unchanged (tickets #1174-#1176's acceptance criterion).
+///
+/// The layout every platform's writer and `std.rt`'s `embedded_read`
+/// share: a 4-byte little-endian asset count, then, for each asset in
+/// order, its name's length (4 bytes), the name's UTF-8 bytes (no NUL),
+/// its offset into the payload (8 bytes), its length (8 bytes) and its
+/// 12-byte nonce (all zero for a plain build); then one key-source
+/// record, for the whole build, never per asset: a kind byte (0 for a
+/// plain build, 1 for `env:<VAR>`, 2 for `file:<path>`), the name's or
+/// path's length (4 bytes) and its UTF-8 bytes; then the payload, every
+/// asset's bytes concatenated in the same order, each at the offset its
+/// record names. Every integer is fixed-width little-endian; there is no
+/// padding between fields or records.
+pub(crate) fn encode_manifest(assets: &[Asset], key_source: Option<KeySource>) -> Vec<u8> {
+    if assets.is_empty() {
+        return Vec::new();
+    }
+    let mut manifest = Vec::new();
+    manifest.extend_from_slice(&(assets.len() as u32).to_le_bytes());
+    let mut offset = 0u64;
+    for asset in assets {
+        manifest.extend_from_slice(&(asset.name.len() as u32).to_le_bytes());
+        manifest.extend_from_slice(asset.name.as_bytes());
+        manifest.extend_from_slice(&offset.to_le_bytes());
+        manifest.extend_from_slice(&(asset.bytes.len() as u64).to_le_bytes());
+        manifest.extend_from_slice(&asset.nonce.unwrap_or([0; 12]));
+        offset += asset.bytes.len() as u64;
+    }
+    let (kind, name): (u8, &str) = match key_source {
+        None => (0, ""),
+        Some(KeySource::Env(name)) => (1, name),
+        Some(KeySource::File(name)) => (2, name),
+    };
+    manifest.push(kind);
+    manifest.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    manifest.extend_from_slice(name.as_bytes());
+    for asset in assets {
+        manifest.extend_from_slice(asset.bytes);
+    }
+    manifest
 }
 
 /// A target platform the backend compiles for.
@@ -199,21 +264,16 @@ impl Target {
         data_size: u32,
         stack: u64,
         assets: &[Asset<'_>],
+        key_source: Option<KeySource<'_>>,
     ) -> Vec<u8> {
         let elf = |e_machine, page| {
-            let assets: Vec<elf::Asset> = assets
-                .iter()
-                .map(|a| elf::Asset {
-                    name: a.name,
-                    bytes: a.bytes,
-                })
-                .collect();
             elf::write(
                 &elf::Machine { e_machine, page },
                 text,
                 rodata,
                 data_size,
-                &assets,
+                assets,
+                key_source,
             )
         };
         match self {
@@ -235,6 +295,7 @@ impl Target {
                 rodata,
                 data_size,
                 assets,
+                key_source,
             ),
             Target::MacosX86_64 => self.macho(
                 &macho::Machine {
@@ -250,6 +311,7 @@ impl Target {
                 rodata,
                 data_size,
                 assets,
+                key_source,
             ),
             Target::WindowsX86_64 => {
                 let imports: Vec<pe::Import> = self
@@ -264,14 +326,9 @@ impl Target {
                 // The program's stack, and 1 MiB for Windows' own use
                 // below it, in the 64 KiB the loader reserves by.
                 let reserve = (stack + (1 << 20)).next_multiple_of(1 << 16);
-                let assets: Vec<pe::Asset> = assets
-                    .iter()
-                    .map(|a| pe::Asset {
-                        name: a.name,
-                        bytes: a.bytes,
-                    })
-                    .collect();
-                pe::write(text, rodata, data_size, &imports, reserve, &assets)
+                pe::write(
+                    text, rodata, data_size, &imports, reserve, assets, key_source,
+                )
             }
         }
     }
@@ -284,16 +341,12 @@ impl Target {
         rodata: &[u8],
         data_size: u32,
         assets: &[Asset<'_>],
+        key_source: Option<KeySource<'_>>,
     ) -> Vec<u8> {
         let imports: Vec<&str> = self.platform().imports.iter().map(|i| i.symbol).collect();
-        let assets: Vec<macho::Asset> = assets
-            .iter()
-            .map(|a| macho::Asset {
-                name: a.name,
-                bytes: a.bytes,
-            })
-            .collect();
-        macho::write(machine, text, rodata, data_size, &imports, &assets)
+        macho::write(
+            machine, text, rodata, data_size, &imports, assets, key_source,
+        )
     }
 }
 

@@ -63,8 +63,24 @@ fn rdata_section(file: &[u8]) -> (&[u8], u32) {
 
 #[test]
 fn with_no_assets_the_file_is_unchanged_from_before_the_manifest() {
-    let with_embed = write(&Fake { size: 16 }, b"rodata", 0, &IMPORTS, 0x1_0000, &[]);
-    let also_with_embed = write(&Fake { size: 16 }, b"rodata", 0, &IMPORTS, 0x1_0000, &[]);
+    let with_embed = write(
+        &Fake { size: 16 },
+        b"rodata",
+        0,
+        &IMPORTS,
+        0x1_0000,
+        &[],
+        None,
+    );
+    let also_with_embed = write(
+        &Fake { size: 16 },
+        b"rodata",
+        0,
+        &IMPORTS,
+        0x1_0000,
+        &[],
+        None,
+    );
     assert_eq!(with_embed, also_with_embed);
     // The acceptance criterion this guards: an empty `assets` slice
     // appends nothing, so `.rdata` holds only the read-only data and
@@ -84,7 +100,9 @@ fn one_embedded_asset_lands_in_rdata() {
         &[Asset {
             name: "greeting.txt",
             bytes: b"hello, embedded world",
+            ..Asset::default()
         }],
+        None,
     );
     let (rdata, virtual_size) = rdata_section(&file);
     assert_eq!(rdata.len() as u32, virtual_size.next_multiple_of(0x200));
@@ -104,22 +122,33 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
         Asset {
             name: "a",
             bytes: b"first",
+            ..Asset::default()
         },
         Asset {
             name: "bb",
             bytes: b"second-asset",
+            ..Asset::default()
         },
     ];
-    let file = write(&Fake { size: 16 }, b"", 0, &IMPORTS, 0x1_0000, &assets);
+    let file = write(
+        &Fake { size: 16 },
+        b"",
+        0,
+        &IMPORTS,
+        0x1_0000,
+        &assets,
+        None,
+    );
     let (rdata, _) = rdata_section(&file);
     let manifest_at = find(rdata, b"first")
         .map(|payload_at| {
             // Walk the manifest back from the payload to its header: the
-            // asset count is a fixed amount before the first record, and
-            // this layout has no padding, so the manifest's start is
-            // exactly `payload_at` minus every record's size.
-            let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8;
-            payload_at - assets.iter().map(record_size).sum::<usize>() - 4
+            // asset count is a fixed amount before the first record, each
+            // record also carries a 12-byte nonce, and one key-source
+            // record (a kind byte and a 4-byte length) follows the last
+            // asset record, before the payload.
+            let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12;
+            payload_at - assets.iter().map(record_size).sum::<usize>() - 4 - (1 + 4)
         })
         .expect("payload should be in .rdata");
     let manifest = &rdata[manifest_at..];
@@ -142,10 +171,21 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
         let record_len = u64::from_le_bytes(manifest[at..at + 8].try_into().expect("8 bytes"));
         assert_eq!(record_len, asset.bytes.len() as u64);
         at += 8;
+        assert_eq!(
+            &manifest[at..at + 12],
+            &[0u8; 12],
+            "a plain build's nonce is zero"
+        );
+        at += 12;
         offset += asset.bytes.len() as u64;
     }
-    // The payload follows the last record, with every asset's bytes
-    // concatenated in order, each at the offset its record named.
+    assert_eq!(manifest[at], 0, "a plain build has no key source");
+    at += 1;
+    let key_name_len = u32::from_le_bytes(manifest[at..at + 4].try_into().expect("4 bytes"));
+    assert_eq!(key_name_len, 0);
+    at += 4;
+    // The payload follows the key-source record, with every asset's
+    // bytes concatenated in order, each at the offset its record named.
     let payload = &manifest[at..];
     let mut expected = Vec::new();
     for asset in &assets {

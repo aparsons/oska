@@ -106,7 +106,9 @@ fn run_with_asset(dir: &Path, bytes: &[u8]) -> String {
         &[Asset {
             name: "greeting",
             bytes,
+            ..Asset::default()
         }],
+        None,
     )
     .unwrap_or_else(|d| panic!("the program builds: {}: {}", d.code, d.message));
     let exe = dir.join(format!("program{}", host_target().suffix()));
@@ -162,7 +164,9 @@ fn a_corrupted_manifest_gives_embedded_error_never_a_crash() {
         &[Asset {
             name: "greeting",
             bytes: b"hello from the build",
+            ..Asset::default()
         }],
+        None,
     )
     .unwrap_or_else(|d| panic!("the program builds: {}: {}", d.code, d.message));
     // Find the asset's bytes in the file and corrupt the manifest entry

@@ -115,8 +115,24 @@ fn data_const(file: &[u8]) -> Segment {
 
 #[test]
 fn with_no_assets_the_file_is_unchanged_from_before_the_manifest() {
-    let with_embed = write(&MACHINE, &Fake { size: 16 }, b"rodata", 0, &IMPORTS, &[]);
-    let also_with_embed = write(&MACHINE, &Fake { size: 16 }, b"rodata", 0, &IMPORTS, &[]);
+    let with_embed = write(
+        &MACHINE,
+        &Fake { size: 16 },
+        b"rodata",
+        0,
+        &IMPORTS,
+        &[],
+        None,
+    );
+    let also_with_embed = write(
+        &MACHINE,
+        &Fake { size: 16 },
+        b"rodata",
+        0,
+        &IMPORTS,
+        &[],
+        None,
+    );
     assert_eq!(with_embed, also_with_embed);
     // The acceptance criterion this guards: an empty `assets` slice
     // appends nothing, so `__DATA_CONST` holds only `__got` and
@@ -137,7 +153,9 @@ fn one_embedded_asset_lands_in_a_new_embed_section() {
         &[Asset {
             name: "greeting.txt",
             bytes: b"hello, embedded world",
+            ..Asset::default()
         }],
+        None,
     );
     let data_const = data_const(&file);
     let embed = data_const
@@ -155,7 +173,15 @@ fn one_embedded_asset_lands_in_a_new_embed_section() {
 
 #[test]
 fn embedding_leaves_got_and_const_at_the_same_offset_and_size() {
-    let without = write(&MACHINE, &Fake { size: 16 }, b"rodata", 0, &IMPORTS, &[]);
+    let without = write(
+        &MACHINE,
+        &Fake { size: 16 },
+        b"rodata",
+        0,
+        &IMPORTS,
+        &[],
+        None,
+    );
     let with = write(
         &MACHINE,
         &Fake { size: 16 },
@@ -165,7 +191,9 @@ fn embedding_leaves_got_and_const_at_the_same_offset_and_size() {
         &[Asset {
             name: "x",
             bytes: b"some bytes",
+            ..Asset::default()
         }],
+        None,
     );
     let without_const = data_const(&without);
     let with_const = data_const(&with);
@@ -205,7 +233,9 @@ fn the_signature_is_recomputed_over_the_grown_file() {
         &[Asset {
             name: "x",
             bytes: b"some bytes",
+            ..Asset::default()
         }],
+        None,
     );
     let ncmds = u32::from_le_bytes(file[16..20].try_into().expect("4 bytes"));
     let mut at = 32usize;
