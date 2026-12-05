@@ -141,7 +141,8 @@ pub enum StoreError {
     // that was written is ever unreadable.
     Limit(Int, Int),
     // `S0009`: a record's header names a format version this version does
-    // not read: the line and the version. Nothing is read or repaired.
+    // not read: the line and the version (`0` when the header's value is
+    // not a whole number). Nothing is read or repaired.
     Format(Int, Int),
 }
 
@@ -231,7 +232,8 @@ impl StoreError {
 
     // The error as a problem document (RFC 9457): `type` (`urn:oska:store:`
     // and the code), `title`, `detail` (the message), `code`, and `line`
-    // (when the error is about a line), `live` and `budget` (for `Budget`), `size` and `limit` (for `Limit`), `format` (for `Format`). The detail of an `Io`
+    // (when the error is about a line), `live` and `budget` (for `Budget`),
+    // `size` and `limit` (for `Limit`), `format` (for `Format`). The detail of an `Io`
     // error holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
