@@ -6,6 +6,8 @@ oskac - the Oska compiler
 
 USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
+    oskac lex --tables                     Print the lexer's keyword, operator
+                                           and literal tables as JSON
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
@@ -224,6 +226,9 @@ pub(crate) struct Flags {
     /// `--no-identify`: `oskac self check` does not compare this binary with
     /// the release's signed checksums.
     pub(crate) no_identify: bool,
+    /// `--tables`: `oskac lex` prints the lexer's keyword, operator and
+    /// literal tables as JSON instead of a file's tokens.
+    pub(crate) tables: bool,
     /// `--allow-downgrade`: `oskac self update --version X` may install an
     /// older release.
     pub(crate) allow_downgrade: bool,
@@ -394,6 +399,7 @@ impl CommandLine {
                 "--no-agent-files" => line.flags.no_agent_files = true,
                 "--update" => line.flags.update = true,
                 "--no-identify" => line.flags.no_identify = true,
+                "--tables" => line.flags.tables = true,
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
@@ -500,6 +506,7 @@ mod tests {
                 no_agent_files: false,
                 update: false,
                 no_identify: false,
+                tables: false,
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,
