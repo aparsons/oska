@@ -460,7 +460,9 @@ struct State<T> {
     seq: Int,
     head: Untrusted<String>,
     torn: Bool,
-    kept: Untrusted<String>,
+    // How many bytes of the log are whole lines that checked: what a torn
+    // tail is cut back to.
+    kept: Int,
     fresh: Bool,
     first: Int,
     last: Untrusted<String>,
@@ -496,7 +498,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT)
+    State(index: Map.new(), labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT)
 }
 
 // A declared in-memory hash index (ticket #1092): the field's value, as
@@ -1345,19 +1347,128 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
     }
 }
 
-// Read the log text into a state. `lenient` is not a mode: the torn last
-// line is always dropped and reported in `torn`. With a snapshot, the
-// records up to its own are not read: the line it ends at must hash to the
-// snapshot's `head`, and the records after it are checked as always. A log
-// that starts after record 1 (its front was dropped after a snapshot) needs
-// the snapshot, and without it the open fails.
-fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>) -> Result<State<T>, StoreError> {
+// A file read a chunk at a time and given line by line (spec #1045, ticket
+// #1089), so that the memory held is one chunk, its text and its lines, and
+// never the file. Only whole lines are given: the bytes after the last line
+// break are not a line, and `torn` says there were some, once the end is
+// reached. A chunk ends at its last line break, so a character is never cut
+// in two, and the next chunk starts at the first byte after it; a line
+// longer than a chunk makes the chunk twice as long until the line fits.
+// `size` is what the file held when it was opened: a record appended since
+// is not read, as a reader sees the records that were acknowledged when it
+// opened.
+cap struct Lines {
+    read: DirRead,
+    path: Path,
+    size: Int,
+    at: Int,
+    lines: List<Untrusted<String>>,
+    next: Int,
+    done: Bool,
+    torn: Bool,
+}
+
+// Bytes read at a time. The StoreLog model reads two records at a time
+// (`Chunk`); the carry of the chain from one chunk to the next is the same.
+const CHUNK: Int = 32768
+
+// The file at `path`, from its first byte to `size`, as lines.
+fn lines_of(read: DirRead, path: Path, size: Int) -> Lines {
+    Lines(read: read, path: path, size: size, at: 0, lines: [], next: 0, done: false, torn: false)
+}
+
+// The whole file at `path`, as lines.
+fn open_lines(read: DirRead, path: Path) -> Result<Lines, StoreError> {
+    match read.metadata(path) {
+        Ok(meta) => Ok(lines_of(read, path, meta.size))
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+impl Lines {
+    // The next line, without its line break, or `None` at the end.
+    fn line(var self) -> Result<Option<Untrusted<String>>, StoreError> {
+        while self.next >= self.lines.len() {
+            if self.done {
+                return Ok(None)
+            }
+            self.lines = []
+            self.next = 0
+            self.fill()?
+        }
+        let line = self.lines.at(self.next)
+        self.next = self.next + 1
+        Ok(Some(line))
+    }
+
+    // Read the next chunk's lines, or reach the end.
+    fn fill(var self) -> Result<(), StoreError> {
+        var want = CHUNK
+        while true {
+            let left = self.size - self.at
+            if left <= 0 {
+                self.done = true
+                return Ok(())
+            }
+            let len = if want < left { want } else { left }
+            let bytes = match self.read.read_bytes_at(self.path, self.at, len) {
+                Ok(b) => b
+                Err(e) => {
+                    return Err(StoreError.Io(e))
+                }
+            }
+            var last = len - 1
+            while last >= 0 && bytes.at(last).to_int() != 10 {
+                last = last - 1
+            }
+            if last < 0 {
+                if len == left {
+                    self.done = true
+                    self.torn = true
+                    return Ok(())
+                }
+                want = want * 2
+                continue
+            }
+            let text = match bytes.slice(0, last).to_text() {
+                Some(t) => t
+                None => {
+                    return Err(self.unreadable())
+                }
+            }
+            self.lines = text.split("\n")
+            self.at = self.at + last + 1
+            if self.at >= self.size {
+                self.done = true
+            }
+            return Ok(())
+        }
+        Ok(())
+    }
+
+    // The error for a chunk that is not text: the one reading the whole file
+    // as text gives.
+    fn unreadable(self) -> StoreError {
+        match self.read.read_to_string(self.path) {
+            Err(e) => StoreError.Io(e)
+            Ok(_) => content(0, "the file is not text")
+        }
+    }
+}
+
+// Read the log, line by line, into a state. `lenient` is not a mode: the
+// torn last line is always dropped and reported in `torn`. With a snapshot,
+// the records up to its own are not read: the line it ends at must hash to
+// the snapshot's `head`, and the records after it are checked as always. A
+// log that starts after record 1 (its front was dropped after a snapshot)
+// needs the snapshot, and without it the open fails. What a whole-text read
+// would find first is found first: a snapshot's disagreement with the log's
+// start is found at its first line, and one with its end, which needs every
+// line, at the end.
+fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>) -> Result<State<T>, StoreError> {
+    var lines = log
     var state: State<T> = empty_state(floor)
     state.fresh = false
-    let lines = text.split("\n")
-    let count = lines.len()
-    var n = 0
-    var kept = []
     let why = found.why
     if why.len() > 0 {
         if found.line > 0 {
@@ -1368,73 +1479,78 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
         }
     }
     var first = 1
-    if count > 1 {
-        first = first_seq(lines.at(0))
-    }
-    match found.snap {
-        Some(snap) => {
-            let ends = snap.seq
-            if count < 2 {
-                return Err(disagree(1, "the log has no records, and the snapshot ends at record {ends}"))
-            }
-            if first < 1 {
-                return Err(chain(1, "the first record does not read"))
-            }
-            if first > ends {
-                return Err(disagree(1, "the log starts at record {first}, after the record {ends} that the snapshot ends at"))
-            }
-            let at = ends - first
-            if at > count - 2 {
-                return Err(disagree(1, "the snapshot ends at record {ends}, which the log does not reach"))
-            }
-            let line = lines.at(at)
-            let parts = match line.split_once(" ") {
-                Some(p) => p
-                None => {
-                    return Err(chain(at + 1, "no hash"))
-                }
-            }
-            if hash(parts.at(1)) != parts.at(0) {
-                return Err(chain(at + 1, "the hash does not match the record"))
-            }
-            if parts.at(0) != snap.head {
-                return Err(disagree(at + 1, "the record is not the one the snapshot ends at"))
-            }
-            state.index = snap.index
-            for entry in snap.labels.entries() {
-                state.labels.put(entry.key, higher(entry.value, floor))
-            }
-            state.format = line_format(parts.at(1), at + 1)?
-            state.seq = ends
-            state.head = snap.head
-            state.first = first
-            state.opened = "snapshot"
-            state.snapshot = ends
-            while n <= at {
-                kept.push(lines.at(n))
-                n = n + 1
+    // The log's line (counted from 0) that the snapshot ends at.
+    var at = 0
+    var snapped = false
+    var n = 0
+    while true {
+        let line = match lines.line()? {
+            Some(l) => l
+            None => {
+                break
             }
         }
-        None => {
-            if first > 1 {
-                if found.line > 0 {
-                    return Err(StoreError.SnapshotLine(found.line, why))
-                }
-                let reason = if why.len() > 0 { "damaged: {why}" } else { "missing" }
-                return Err(disagree(1, "the log starts at record {first} and the snapshot is {reason}"))
-            }
-        }
-    }
-    while n < count {
-        let line = lines.at(n)
         let number = n + 1
-        n = n + 1
-        if n == count {
-            // The text after the last line break: nothing, or a torn write.
-            if line.len() > 0 {
-                state.torn = true
+        if n == 0 {
+            first = first_seq(line)
+            match found.snap {
+                Some(snap) => {
+                    let ends = snap.seq
+                    if first < 1 {
+                        return Err(chain(1, "the first record does not read"))
+                    }
+                    if first > ends {
+                        return Err(disagree(1, "the log starts at record {first}, after the record {ends} that the snapshot ends at"))
+                    }
+                    at = ends - first
+                    snapped = true
+                }
+                None => {
+                    if first > 1 {
+                        if found.line > 0 {
+                            return Err(StoreError.SnapshotLine(found.line, why))
+                        }
+                        let reason = if why.len() > 0 { "damaged: {why}" } else { "missing" }
+                        return Err(disagree(1, "the log starts at record {first} and the snapshot is {reason}"))
+                    }
+                }
             }
-            break
+        }
+        n = n + 1
+        state.kept = state.kept + line.byte_len() + 1
+        state.last = line
+        if snapped && n <= at {
+            continue
+        }
+        if snapped && n == at + 1 {
+            match found.snap {
+                Some(snap) => {
+                    let parts = match line.split_once(" ") {
+                        Some(p) => p
+                        None => {
+                            return Err(chain(at + 1, "no hash"))
+                        }
+                    }
+                    if hash(parts.at(1)) != parts.at(0) {
+                        return Err(chain(at + 1, "the hash does not match the record"))
+                    }
+                    if parts.at(0) != snap.head {
+                        return Err(disagree(at + 1, "the record is not the one the snapshot ends at"))
+                    }
+                    state.index = snap.index
+                    for entry in snap.labels.entries() {
+                        state.labels.put(entry.key, higher(entry.value, floor))
+                    }
+                    state.format = line_format(parts.at(1), at + 1)?
+                    state.seq = snap.seq
+                    state.head = snap.head
+                    state.first = first
+                    state.opened = "snapshot"
+                    state.snapshot = snap.seq
+                }
+                None => {}
+            }
+            continue
         }
         let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
         if c.put {
@@ -1456,16 +1572,33 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
         state.since = state.since + 1
         state.since_bytes = state.since_bytes + line.byte_len() + 1
         state.format = c.format
-        kept.push(line)
     }
-    state.kept = "\n".join(kept)
-    if kept.len() > 0 {
-        state.last = kept.at(kept.len() - 1)
+    match found.snap {
+        Some(snap) => {
+            let ends = snap.seq
+            if n == 0 {
+                return Err(disagree(1, "the log has no records, and the snapshot ends at record {ends}"))
+            }
+            if n <= at {
+                return Err(disagree(1, "the snapshot ends at record {ends}, which the log does not reach"))
+            }
+        }
+        None => {}
     }
+    state.torn = lines.torn
     Ok(state)
 }
 
-// The log's text, and whether the file is there.
+// Whether the log file is there.
+fn log_present(read: DirRead) -> Result<Bool, StoreError> {
+    match read.exists(Path.new("log")) {
+        Ok(p) => Ok(p)
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+// The log's text, and whether the file is there. `verify` reads the log
+// whole; `open` reads it in chunks.
 fn read_log(read: DirRead) -> Result<Option<Untrusted<String>>, StoreError> {
     let present = match read.exists(Path.new("log")) {
         Ok(p) => p
@@ -1496,6 +1629,15 @@ fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
     }
     if !present {
         return Ok(Found(snap: None, why: "", line: 0))
+    }
+    // Read in chunks when it checks. A snapshot that does not is read again
+    // whole and found damaged by the same code `verify` uses, so that what is
+    // said of it, and at which line, does not depend on how it was read.
+    match stream_snapshot(read, prk, codec) {
+        Some(found) => {
+            return Ok(found)
+        }
+        None => {}
     }
     let text = match read.read_to_string(Path.new("snapshot")) {
         Ok(t) => t
@@ -1583,6 +1725,12 @@ fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead
     if lines.at(1).len() > 0 {
         return Err(snap_bad(0, "it is cut short"))
     }
+    one_line(first, prk)
+}
+
+// A snapshot of one line, from before format 3: its first line, which holds
+// every record, opened.
+fn one_line(first: SnapLine, prk: Secret<Bytes>) -> Result<SnapHead, SnapBad> {
     let head = first.header
     let seq = match head.int("seq") {
         Some(n) => n
@@ -1650,35 +1798,7 @@ fn many_lines(lines: List<Untrusted<String>>, first: SnapLine, total: Int, prk: 
     var body = json.Value.Null
     while n <= total {
         let line = if n == 1 { first } else { snap_line(lines.at(n - 1), n)? }
-        let h = line.header
-        let version = match h.int("format") {
-            Some(v) => v
-            None => 0
-        }
-        if version < 3 || version > FORMAT {
-            return Err(snap_bad(n, "the format version is not one this version reads"))
-        }
-        if h.int("seq") != Some(seq) {
-            return Err(snap_bad(n, "the sequence number is not the snapshot's"))
-        }
-        if h.text("prev") != Some(prev) {
-            return Err(snap_bad(n, "the link to the log is not the snapshot's"))
-        }
-        if h.int("line") != Some(n) {
-            return Err(snap_bad(n, "the line is not in its place"))
-        }
-        if h.int("lines") != Some(total) {
-            return Err(snap_bad(n, "the number of lines is not the snapshot's"))
-        }
-        if h.text("link") != Some(link) {
-            return Err(snap_bad(n, "the link to the line before is broken"))
-        }
-        let content = match unseal(prk, seq, "snapshot line key {n}", line.header_text, line.seal_text) {
-            Some(v) => v
-            None => {
-                return Err(snap_bad(n, "it does not open: the key is wrong or the seal was changed"))
-            }
-        }
+        let content = open_snapshot_line(line, n, total, seq, prev, link, prk)?
         if n == 1 {
             body = content
         } else {
@@ -1687,6 +1807,45 @@ fn many_lines(lines: List<Untrusted<String>>, first: SnapLine, total: Int, prk: 
         link = hash(lines.at(n - 1))
         n = n + 1
     }
+    check_records(body, total)?
+    Ok(SnapHead(seq: seq, head: prev, content: json.Value.Object([json.Member(key: "records", value: json.Value.List(records))]), base: 2))
+}
+
+// Snapshot line `n` of `total`, checked against the snapshot's sequence
+// number `seq`, its link to the log `prev` and the hash `link` of the line
+// before, and opened.
+fn open_snapshot_line(line: SnapLine, n: Int, total: Int, seq: Int, prev: Untrusted<String>, link: Untrusted<String>, prk: Secret<Bytes>) -> Result<json.Value, SnapBad> {
+    let h = line.header
+    let version = match h.int("format") {
+        Some(v) => v
+        None => 0
+    }
+    if version < 3 || version > FORMAT {
+        return Err(snap_bad(n, "the format version is not one this version reads"))
+    }
+    if h.int("seq") != Some(seq) {
+        return Err(snap_bad(n, "the sequence number is not the snapshot's"))
+    }
+    if h.text("prev") != Some(prev) {
+        return Err(snap_bad(n, "the link to the log is not the snapshot's"))
+    }
+    if h.int("line") != Some(n) {
+        return Err(snap_bad(n, "the line is not in its place"))
+    }
+    if h.int("lines") != Some(total) {
+        return Err(snap_bad(n, "the number of lines is not the snapshot's"))
+    }
+    if h.text("link") != Some(link) {
+        return Err(snap_bad(n, "the link to the line before is broken"))
+    }
+    match unseal(prk, seq, "snapshot line key {n}", line.header_text, line.seal_text) {
+        Some(v) => Ok(v)
+        None => Err(snap_bad(n, "it does not open: the key is wrong or the seal was changed"))
+    }
+}
+
+// The first line's content says how many records follow.
+fn check_records(body: json.Value, total: Int) -> Result<(), SnapBad> {
     match body.int("records") {
         Some(k) => {
             if k != total - 1 {
@@ -1697,18 +1856,51 @@ fn many_lines(lines: List<Untrusted<String>>, first: SnapLine, total: Int, prk: 
             return Err(snap_bad(1, "no number of records"))
         }
     }
-    Ok(SnapHead(seq: seq, head: prev, content: json.Value.Object([json.Member(key: "records", value: json.Value.List(records))]), base: 2))
+    Ok(())
 }
 
 fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Found<T> {
-    let opened = match snapshot_head(text, prk) {
-        Ok(h) => h
-        Err(bad) => {
-            return Found(snap: None, why: bad.why, line: bad.line)
+    match snapshot_head(text, prk) {
+        Ok(opened) => snapshot_found(opened, codec)
+        Err(bad) => Found(snap: None, why: bad.why, line: bad.line)
+    }
+}
+
+// A record of a snapshot, decoded: its key, its label and its value.
+struct Decoded<T> {
+    name: Untrusted<String>,
+    written: Label,
+    value: T,
+}
+
+// The record `record` of a snapshot, or what is wrong with it.
+fn decode_record<T>(record: json.Value, codec: Codec<T>) -> Result<Decoded<T>, SnapBad> {
+    let name = match record.text("key") {
+        Some(k) => k
+        None => {
+            return Err(snap_bad(0, "a record without a key"))
         }
     }
-    let seq = opened.seq
-    let prev = opened.head
+    let written = match label_of(record) {
+        Some(l) => l
+        None => {
+            return Err(snap_bad(0, "a label this version does not know"))
+        }
+    }
+    let stored = match record.get("value") {
+        Some(v) => v
+        None => {
+            return Err(snap_bad(0, "a record without a value"))
+        }
+    }
+    match codec.decode(stored) {
+        Some(t) => Ok(Decoded(name: name, written: written, value: t))
+        None => Err(snap_bad(0, "a value that is not of the store's type"))
+    }
+}
+
+// A snapshot's opened content, its records decoded.
+fn snapshot_found<T>(opened: SnapHead, codec: Codec<T>) -> Found<T> {
     let content = opened.content
     let records = match content.list("records") {
         Some(r) => r
@@ -1716,34 +1908,16 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             return Found(snap: None, why: "no records", line: 0)
         }
     }
-    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new())
+    var snap: Snap<T> = Snap(seq: opened.seq, head: opened.head, index: Map.new(), labels: Map.new())
     var at = opened.base
     for record in records {
-        let name = match record.text("key") {
-            Some(k) => k
-            None => {
-                return Found(snap: None, why: "a record without a key", line: at)
+        match decode_record(record, codec) {
+            Ok(d) => {
+                snap.index.put(d.name, d.value)
+                snap.labels.put(d.name, d.written)
             }
-        }
-        let written = match label_of(record) {
-            Some(l) => l
-            None => {
-                return Found(snap: None, why: "a label this version does not know", line: at)
-            }
-        }
-        let stored = match record.get("value") {
-            Some(v) => v
-            None => {
-                return Found(snap: None, why: "a record without a value", line: at)
-            }
-        }
-        match codec.decode(stored) {
-            Some(t) => {
-                snap.index.put(name, t)
-                snap.labels.put(name, written)
-            }
-            None => {
-                return Found(snap: None, why: "a value that is not of the store's type", line: at)
+            Err(bad) => {
+                return Found(snap: None, why: bad.why, line: at)
             }
         }
         if at > 0 {
@@ -1753,17 +1927,134 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
     Found(snap: Some(snap), why: "", line: 0)
 }
 
+// The snapshot read a chunk at a time, one line at a time, each record
+// decoded as its line is opened, so the memory held is a chunk and the live
+// records, not the file's text and its opened content as well. `None` when
+// anything is wrong with it, or it cannot be read: the caller reads it whole
+// to say what. A snapshot that checks gives the same records here as there.
+fn stream_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Option<Found<T>> {
+    var lines = match open_lines(read, Path.new("snapshot")) {
+        Ok(l) => l
+        Err(_) => {
+            return None
+        }
+    }
+    var text = match lines.line() {
+        Ok(Some(l)) => l
+        _ => {
+            return None
+        }
+    }
+    let first = match snap_line(text, 1) {
+        Ok(l) => l
+        Err(_) => {
+            return None
+        }
+    }
+    let total = match first.header.int("lines") {
+        Some(t) => t
+        None => {
+            // A snapshot of one line, from before format 3.
+            match lines.line() {
+                Ok(None) => {}
+                _ => {
+                    return None
+                }
+            }
+            if lines.torn {
+                return None
+            }
+            return match one_line(first, prk) {
+                Ok(opened) => Some(snapshot_found(opened, codec))
+                Err(_) => None
+            }
+        }
+    }
+    let seq = match first.header.int("seq") {
+        Some(n) => n
+        None => {
+            return None
+        }
+    }
+    let prev = match first.header.text("prev") {
+        Some(p) => p
+        None => {
+            return None
+        }
+    }
+    if total < 1 || seq < 1 {
+        return None
+    }
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new())
+    var link: Untrusted<String> = FIRST
+    var n = 1
+    while n <= total {
+        if n > 1 {
+            text = match lines.line() {
+                Ok(Some(l)) => l
+                _ => {
+                    return None
+                }
+            }
+        }
+        let line = if n == 1 { first } else {
+            match snap_line(text, n) {
+                Ok(l) => l
+                Err(_) => {
+                    return None
+                }
+            }
+        }
+        let content = match open_snapshot_line(line, n, total, seq, prev, link, prk) {
+            Ok(c) => c
+            Err(_) => {
+                return None
+            }
+        }
+        if n == 1 {
+            match check_records(content, total) {
+                Ok(_) => {}
+                Err(_) => {
+                    return None
+                }
+            }
+        } else {
+            match decode_record(content, codec) {
+                Ok(d) => {
+                    snap.index.put(d.name, d.value)
+                    snap.labels.put(d.name, d.written)
+                }
+                Err(_) => {
+                    return None
+                }
+            }
+        }
+        link = hash(text)
+        n = n + 1
+    }
+    match lines.line() {
+        Ok(None) => {}
+        _ => {
+            return None
+        }
+    }
+    if lines.torn {
+        return None
+    }
+    Some(Found(snap: Some(snap), why: "", line: 0))
+}
+
 // What the files say, through the snapshot when it checks.
 fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
     let found = find_snapshot(read, prk, codec, floor)?
-    match read_log(read)? {
-        Some(text) => replay(text, prk, codec, floor, found)
-        None => {
-            if found.snap.is_some() || found.why.len() > 0 {
-                return Err(StoreError.Snapshot(0, "the log is missing, and a snapshot is there"))
-            }
-            Ok(empty_state(floor))
+    if log_present(read)? {
+        let log = open_lines(read, Path.new("log"))?
+        replay(log, prk, codec, floor, found)
+    } else {
+        if found.snap.is_some() || found.why.len() > 0 {
+            return Err(StoreError.Snapshot(0, "the log is missing, and a snapshot is there"))
         }
+        Ok(empty_state(floor))
     }
 }
 
@@ -1794,7 +2085,7 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
     let locked = dir.with_lock(|locked: DirWrite| {
         let state = recover(read, prk, codec, floor)?
         if state.fresh || state.torn {
-            rewrite(locked, state.kept)?
+            rewrite_prefix(read, locked, state.kept)?
         }
         Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state)))
     })
@@ -2014,9 +2305,39 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
     Ok(report)
 }
 
-// Replace the log with `kept` through a temporary file, so a crash leaves
-// the old log or the new one: write, sync the data, rename, sync the
-// directory.
+// Replace the log with its first `kept` bytes, which end at a line break (or
+// with an empty log when `kept` is `0`), through a temporary file, so a crash
+// leaves the old log or the new one: write, sync the data, rename, sync the
+// directory. The bytes are copied a chunk at a time.
+fn rewrite_prefix(read: DirRead, dir: DirWrite, kept: Int) -> Result<(), StoreError> {
+    let tmp = Path.new("log.tmp")
+    sync_io(dir.write(tmp, ""))?
+    if kept > 0 {
+        var lines = lines_of(read, Path.new("log"), kept)
+        var batch: Untrusted<String> = ""
+        while true {
+            let line = match lines.line()? {
+                Some(l) => l
+                None => {
+                    break
+                }
+            }
+            batch = "{batch}{line}\n"
+            if batch.byte_len() >= CHUNK {
+                sync_io(dir.append(tmp, batch))?
+                batch = ""
+            }
+        }
+        if batch.len() > 0 {
+            sync_io(dir.append(tmp, batch))?
+        }
+    }
+    sync_io(dir.restrict_to_file(tmp).sync())?
+    sync_io(dir.rename(tmp, Path.new("log")))?
+    sync_io(dir.sync())
+}
+
+// Replace the log with the text `kept`, which is the last record, as above.
 fn rewrite(dir: DirWrite, kept: Untrusted<String>) -> Result<(), StoreError> {
     let text = if kept.len() == 0 { "{kept}" } else { "{kept}\n" }
     let tmp = Path.new("log.tmp")

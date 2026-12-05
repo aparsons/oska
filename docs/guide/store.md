@@ -216,7 +216,7 @@ After a snapshot, the log holds only its last record, so the old records are gon
 
 ## Limits and when to leave
 
-The store is for small data that one program owns: settings, notes, a work queue, an agent's memory. It reads the whole log when it opens and keeps every live record in memory, so it gets slower and larger in proportion to the number of records. Measure on your own machine with `scripts/bench-native.sh` (`OSKA_BENCH_ONLY=store` runs only the store workloads, and `OSKA_BENCH_STORE_SIZES="1000 10000 100000"` adds the 100,000-record rows, which take about 20 minutes).
+The store is for small data that one program owns: settings, notes, a work queue, an agent's memory. It reads the log and the snapshot in chunks when it opens, and keeps every live record in memory, so it gets slower and larger in proportion to the number of records. Measure on your own machine with `scripts/bench-native.sh` (`OSKA_BENCH_ONLY=store` runs only the store workloads, and `OSKA_BENCH_STORE_SIZES="1000 10000 100000"` adds the 100,000-record rows, which take about 20 minutes).
 
 These figures are from one x86_64 Linux machine with 4 cores, a native executable, a small record (an integer and one short text), and the best CPU time of 2 runs. They are a guide, not a promise:
 
@@ -232,9 +232,9 @@ Before spec #1043 a `put` cost about 0.65 ms and an open about 0.33 ms a record,
 What the figures say:
 
 - **A `put` costs about half a millisecond**, most of it the sync that makes the write durable. A program that writes in bursts gets 2,000 writes a second at most, and cannot batch them yet.
-- **An open costs about a quarter of a millisecond for each record in the log.** A snapshot makes it read only the records after the snapshot, but the snapshot itself is read whole and every live record goes into memory. An open of 100,000 records takes about half a minute. The policy snapshot (above) keeps the log's tail at most 1,000 records, and a store of this size is near the end of what the store is for.
+- **An open costs about a quarter of a millisecond for each record in the log.** A snapshot makes it check only the records after the snapshot, but the snapshot itself is read in full and every live record goes into memory. An open of 100,000 records takes about half a minute. The policy snapshot (above) keeps the log's tail at most 1,000 records, and a store of this size is near the end of what the store is for.
 - **A scan reads every live record**, and there is no index. Its own cost is small next to the open.
-- **Memory** is the live records, as Oska values, plus the log text of the last open. Plan for a few times the size of the data.
+- **Memory** is the live records, as Oska values, plus about one chunk of the file being read (32 KiB, or a whole line when a line is longer). `open` reads the log and the snapshot in chunks and replays each line as it comes, so the length of the log does not add to it. Plan for a few times the size of the live data, not of the log. A reader that opens while a writer takes a snapshot may get an error (usually `S0001`, the file it was reading was replaced); open again.
 - **8 MiB at most** for one record, and for each line of the snapshot (`S0008`). A `put` or `snapshot` over that is refused before anything is written, because the store reads each of them with `json.parse`, which has that limit. The snapshot is many lines, so the live records together may be larger than that; one record is still limited. Before format 3 the limit held for the snapshot of all live records together.
 - **One writer.** A second writer fails with `S0001` and `L0001`. Many readers can read at once. A store is not a queue between programs.
 - **No replication, no transactions across records, no batch.** A crash keeps every acknowledged write, but not a group of writes as one.
