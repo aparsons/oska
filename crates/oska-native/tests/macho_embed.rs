@@ -123,6 +123,7 @@ fn with_no_assets_the_file_is_unchanged_from_before_the_manifest() {
         &IMPORTS,
         &[],
         None,
+        None,
     );
     let also_with_embed = write(
         &MACHINE,
@@ -131,6 +132,7 @@ fn with_no_assets_the_file_is_unchanged_from_before_the_manifest() {
         0,
         &IMPORTS,
         &[],
+        None,
         None,
     );
     assert_eq!(with_embed, also_with_embed);
@@ -155,6 +157,7 @@ fn one_embedded_asset_lands_in_a_new_embed_section() {
             bytes: b"hello, embedded world",
             ..Asset::default()
         }],
+        None,
         None,
     );
     let data_const = data_const(&file);
@@ -181,6 +184,7 @@ fn embedding_leaves_got_and_const_at_the_same_offset_and_size() {
         &IMPORTS,
         &[],
         None,
+        None,
     );
     let with = write(
         &MACHINE,
@@ -193,6 +197,7 @@ fn embedding_leaves_got_and_const_at_the_same_offset_and_size() {
             bytes: b"some bytes",
             ..Asset::default()
         }],
+        None,
         None,
     );
     let without_const = data_const(&without);
@@ -235,6 +240,7 @@ fn the_signature_is_recomputed_over_the_grown_file() {
             bytes: b"some bytes",
             ..Asset::default()
         }],
+        None,
         None,
     );
     let ncmds = u32::from_le_bytes(file[16..20].try_into().expect("4 bytes"));

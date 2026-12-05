@@ -68,9 +68,10 @@ pub fn write(
     data_size: u32,
     assets: &[Asset],
     key_source: Option<KeySource>,
+    obscure_key: Option<&[u8; 16]>,
 ) -> Vec<u8> {
     let page = machine.page;
-    let manifest = encode_manifest(assets, key_source);
+    let manifest = encode_manifest(assets, key_source, obscure_key);
     let read_only = Segment {
         offset: 0,
         vaddr: 0,
