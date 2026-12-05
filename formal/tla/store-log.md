@@ -101,7 +101,7 @@ So the primitives are: `append`, file `sync`, `rename` inside one capability, di
 | --- | --- | --- |
 | 1 Write a record | `FileWrite.append(text)` | #679 |
 | 2 Acknowledge: `sync` the log | `FileWrite.sync()` | #845 |
-| 3.1 Snapshot to a temporary file | `FileWrite.write_bytes(bytes)` or `DirWrite.write_bytes(path, bytes)` | existing |
+| 3.1 Snapshot to a temporary file, a line at a time (`SnapLine`) | `DirWrite.write(path, text)` for the first line, then `FileWrite.append(text)` for each of the others (`std.store` does this, #1088) | existing, #679 |
 | 3.2 `sync` the temporary file | `FileWrite.sync()` | #845 |
 | 3.3 `rename` over the snapshot's name | `DirWrite.rename(from, to)` | #679 |
 | 3.4 `sync` the directory | `DirWrite.sync()` | #845 |

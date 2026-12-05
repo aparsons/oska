@@ -5,7 +5,7 @@
 // A store is a directory with one file, `log`: an append-only log of
 // records, one per line. Each line is the SHA-256 of the rest of the line
 // in hex, a space, the record's header, a space, and its seal. The header is
-// canonical JSON (`std.json`) in the clear: the format version (`2`; a record
+// canonical JSON (`std.json`) in the clear: the format version (`3`; a record
 // with none is version 1, as before ADR 0053), the sequence number, the hash of
 // the previous line (64 zeros for the first), the record's label (its
 // classification, `public` until ADR 0029 is built, and its trust flag).
@@ -38,9 +38,13 @@
 // a signed checkpoint, which is a later spec.
 //
 // Snapshots (spec #842, ticket #851). `Store.snapshot` writes the live
-// records, each with its own label, as one sealed line in `snapshot`, under
-// keys of their own (the snapshot's sequence number is a record's, so the
-// purpose names differ). The order is the one in `formal/tla/store-log.md`:
+// records, each with its own label, as many lines in `snapshot` (spec #1045,
+// ticket #1088, format 3): a first line that says how many lines there are,
+// then one line for each live record, each sealed on its own under keys of
+// its own and naming the hash of the line before it, so the snapshot can be
+// checked one line at a time and a damaged line is found by its number
+// (`S0011`). A snapshot of one sealed line, from before format 3, is still
+// read. The order is the one in `formal/tla/store-log.md`:
 // write `snapshot.tmp`, sync it, rename it, sync the directory, and only
 // then drop the log's front, by replacing `log` with its last record
 // through a temporary file and a rename (atomic; durable after the directory
@@ -106,7 +110,10 @@ const SNAPSHOT_AFTER_BYTES: Int = 1048576
 // The newest format version, the one a record is written in. A record whose
 // header has no `format` is version 1, as every record was before ADR 0053;
 // a header that names a version above this one is `Format` (`S0009`).
-const FORMAT: Int = 2
+// Version 3 is the snapshot written as many lines (spec #1045, ticket
+// #1088): a new snapshot's lines name it, and a one-line snapshot, which has
+// no `lines` in its header, is still read.
+const FORMAT: Int = 3
 
 // The hash that the first record links to: 64 zeros.
 const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -156,10 +163,14 @@ pub enum StoreError {
     // `S0010`: an indexed scan named an index that was not declared: the
     // name.
     NoIndex(String),
+    // `S0011`: a line of the snapshot is damaged: the snapshot's line (the
+    // first is `1`) and the reason. The snapshot is many lines, each sealed
+    // on its own, and this names the first that does not check.
+    SnapshotLine(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0010`, one for each variant.
+    // The error's stable code: `S0001` to `S0011`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -172,6 +183,7 @@ impl StoreError {
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
             StoreError.NoIndex(_) => "S0010"
+            StoreError.SnapshotLine(_, _) => "S0011"
         }
     }
 
@@ -189,6 +201,7 @@ impl StoreError {
             StoreError.Limit(_, _) => "A record or snapshot is too large"
             StoreError.Format(_, _) => "The store's format version is not known"
             StoreError.NoIndex(_) => "An index was not declared"
+            StoreError.SnapshotLine(_, _) => "A snapshot line is damaged"
         }
     }
 
@@ -200,6 +213,7 @@ impl StoreError {
             StoreError.Content(line, _) => line
             StoreError.Snapshot(line, _) => line
             StoreError.Format(line, _) => line
+            StoreError.SnapshotLine(line, _) => line
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -223,6 +237,7 @@ impl StoreError {
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
             StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
             StoreError.NoIndex(name) => "no index named {name}"
+            StoreError.SnapshotLine(_, why) => why
         }
     }
 
@@ -243,6 +258,7 @@ impl StoreError {
                 "store: too large to read back: {why}"
             }
             StoreError.NoIndex(name) => "store: no index named {name}"
+            StoreError.SnapshotLine(line, why) => "store: corrupt snapshot: line {line}: {why}"
             _ => damaged(self.line(), self.reason())
         }
     }
@@ -475,6 +491,8 @@ struct Snap<T> {
 struct Found<T> {
     snap: Option<Snap<T>>,
     why: String,
+    // The snapshot's line that does not check, or `0` for none.
+    line: Int,
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
@@ -1342,7 +1360,12 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
     var kept = []
     let why = found.why
     if why.len() > 0 {
-        state.opened = "log (the snapshot is damaged: {why})"
+        if found.line > 0 {
+            let at = found.line
+            state.opened = "log (the snapshot is damaged: line {at}: {why})"
+        } else {
+            state.opened = "log (the snapshot is damaged: {why})"
+        }
     }
     var first = 1
     if count > 1 {
@@ -1394,6 +1417,9 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
         }
         None => {
             if first > 1 {
+                if found.line > 0 {
+                    return Err(StoreError.SnapshotLine(found.line, why))
+                }
                 let reason = if why.len() > 0 { "damaged: {why}" } else { "missing" }
                 return Err(disagree(1, "the log starts at record {first} and the snapshot is {reason}"))
             }
@@ -1456,11 +1482,11 @@ fn read_log(read: DirRead) -> Result<Option<Untrusted<String>>, StoreError> {
     }
 }
 
-// The snapshot, if it is there and checks: its text is one line, the
-// SHA-256 of the rest, a space, and a header and a seal as a record has
-// them, under keys of its own. The seal holds every live record with its
-// own label, so a snapshot lowers no label. A snapshot that does not check
-// is not an error here: `why` says why, and the replay decides.
+// The snapshot, if it is there and checks. It is many lines, each sealed on
+// its own (spec #1045, ticket #1088); a snapshot of one line, from before
+// format 3, is read as it was. A snapshot that does not check is not an
+// error here: `why` and `line` say why and where (`line` is `0` for no
+// line), and the replay decides.
 fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<Found<T>, StoreError> {
     let present = match read.exists(Path.new("snapshot")) {
         Ok(p) => p
@@ -1469,84 +1495,214 @@ fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
         }
     }
     if !present {
-        return Ok(Found(snap: None, why: ""))
+        return Ok(Found(snap: None, why: "", line: 0))
     }
     let text = match read.read_to_string(Path.new("snapshot")) {
         Ok(t) => t
         Err(_) => {
-            return Ok(Found(snap: None, why: "it cannot be read"))
+            return Ok(Found(snap: None, why: "it cannot be read", line: 0))
         }
     }
     Ok(parse_snapshot(text, prk, codec, floor))
 }
 
 // A snapshot's text, checked down to its seal: its sequence number, the hash
-// of the log line it ends at, and its opened content. `Err` is the reason it
-// does not check. Needs no codec, so `verify` uses it too.
+// of the log line it ends at, and its opened content, always an object with
+// a list `records`. `base` is the snapshot line of the first record, `0` for
+// a snapshot of one line (the record's place is then unknown). Needs no
+// codec, so `verify` uses it too.
 struct SnapHead {
     seq: Int,
     head: Untrusted<String>,
     content: json.Value,
+    base: Int,
 }
 
-fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead, String> {
-    let lines = text.split("\n")
-    if lines.len() != 2 {
-        return Err("it is not one line")
-    }
-    if lines.at(1).len() > 0 {
-        return Err("it is cut short")
-    }
-    let parts = match lines.at(0).split_once(" ") {
+// Why a snapshot does not check, and at which of its lines (`0` for none).
+struct SnapBad {
+    line: Int,
+    why: String,
+}
+
+fn snap_bad(line: Int, why: String) -> SnapBad {
+    SnapBad(line: line, why: why)
+}
+
+// One snapshot line, checked down to its header: the hash of the rest of
+// the line, the header as JSON, and the seal that follows it.
+struct SnapLine {
+    id: Untrusted<String>,
+    header_text: Untrusted<String>,
+    seal_text: Untrusted<String>,
+    header: json.Value,
+}
+
+fn snap_line(line: Untrusted<String>, number: Int) -> Result<SnapLine, SnapBad> {
+    let parts = match line.split_once(" ") {
         Some(p) => p
         None => {
-            return Err("no hash")
+            return Err(snap_bad(number, "no hash"))
         }
     }
     if hash(parts.at(1)) != parts.at(0) {
-        return Err("the hash does not match the snapshot")
+        return Err(snap_bad(number, "the hash does not match the snapshot"))
     }
     let halves = match parts.at(1).split_once(" ") {
         Some(p) => p
         None => {
-            return Err("no seal")
+            return Err(snap_bad(number, "no seal"))
         }
     }
-    let head = match json.parse(halves.at(0)) {
+    let header = match json.parse(halves.at(0)) {
         Ok(v) => v
         Err(_) => {
-            return Err("the header is not JSON")
+            return Err(snap_bad(number, "the header is not JSON"))
         }
     }
+    Ok(SnapLine(id: parts.at(0), header_text: halves.at(0), seal_text: halves.at(1), header: header))
+}
+
+fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead, SnapBad> {
+    let lines = text.split("\n")
+    let count = lines.len()
+    // A snapshot of one line is two pieces of text, the line and the empty
+    // text after its line break; anything longer is many lines.
+    let many = count > 2
+    let first = snap_line(lines.at(0), if many { 1 } else { 0 })?
+    match first.header.int("lines") {
+        Some(total) => {
+            return many_lines(lines, first, total, prk)
+        }
+        None => {}
+    }
+    if count != 2 {
+        return Err(snap_bad(0, "it is not one line"))
+    }
+    if lines.at(1).len() > 0 {
+        return Err(snap_bad(0, "it is cut short"))
+    }
+    let head = first.header
     let seq = match head.int("seq") {
         Some(n) => n
         None => {
-            return Err("no sequence number")
+            return Err(snap_bad(0, "no sequence number"))
         }
     }
     let prev = match head.text("prev") {
         Some(p) => p
         None => {
-            return Err("no link to the log")
+            return Err(snap_bad(0, "no link to the log"))
         }
     }
     if seq < 1 {
-        return Err("the sequence number is not a record's")
+        return Err(snap_bad(0, "the sequence number is not a record's"))
     }
-    let content = match unseal(prk, seq, "snapshot key", halves.at(0), halves.at(1)) {
+    let content = match unseal(prk, seq, "snapshot key", first.header_text, first.seal_text) {
         Some(v) => v
         None => {
-            return Err("it does not open: the key is wrong or the seal was changed")
+            return Err(snap_bad(0, "it does not open: the key is wrong or the seal was changed"))
         }
     }
-    Ok(SnapHead(seq: seq, head: prev, content: content))
+    Ok(SnapHead(seq: seq, head: prev, content: content, base: 0))
+}
+
+// The lines of a snapshot of many lines: the first says how many there are
+// (`total`) and how many records follow, and holds no record. Each line
+// carries its own number, the total, the hash of the line before it and the
+// snapshot's sequence number and link to the log in its header, which the
+// seal authenticates, so a line cannot be moved, dropped or taken from
+// another snapshot without the check failing at that line.
+fn many_lines(lines: List<Untrusted<String>>, first: SnapLine, total: Int, prk: Secret<Bytes>) -> Result<SnapHead, SnapBad> {
+    let count = lines.len()
+    if total < 1 {
+        return Err(snap_bad(1, "it says it has no lines"))
+    }
+    let seq = match first.header.int("seq") {
+        Some(n) => n
+        None => {
+            return Err(snap_bad(1, "no sequence number"))
+        }
+    }
+    let prev = match first.header.text("prev") {
+        Some(p) => p
+        None => {
+            return Err(snap_bad(1, "no link to the log"))
+        }
+    }
+    if seq < 1 {
+        return Err(snap_bad(1, "the sequence number is not a record's"))
+    }
+    if lines.at(count - 1).len() > 0 {
+        return Err(snap_bad(count, "it is cut short"))
+    }
+    let present = count - 1
+    if present < total {
+        return Err(snap_bad(present + 1, "the snapshot ends before its last line"))
+    }
+    if present > total {
+        return Err(snap_bad(total + 1, "there is a line after the last one"))
+    }
+    var records = []
+    var link: Untrusted<String> = FIRST
+    var n = 1
+    var body = json.Value.Null
+    while n <= total {
+        let line = if n == 1 { first } else { snap_line(lines.at(n - 1), n)? }
+        let h = line.header
+        let version = match h.int("format") {
+            Some(v) => v
+            None => 0
+        }
+        if version < 3 || version > FORMAT {
+            return Err(snap_bad(n, "the format version is not one this version reads"))
+        }
+        if h.int("seq") != Some(seq) {
+            return Err(snap_bad(n, "the sequence number is not the snapshot's"))
+        }
+        if h.text("prev") != Some(prev) {
+            return Err(snap_bad(n, "the link to the log is not the snapshot's"))
+        }
+        if h.int("line") != Some(n) {
+            return Err(snap_bad(n, "the line is not in its place"))
+        }
+        if h.int("lines") != Some(total) {
+            return Err(snap_bad(n, "the number of lines is not the snapshot's"))
+        }
+        if h.text("link") != Some(link) {
+            return Err(snap_bad(n, "the link to the line before is broken"))
+        }
+        let content = match unseal(prk, seq, "snapshot line key {n}", line.header_text, line.seal_text) {
+            Some(v) => v
+            None => {
+                return Err(snap_bad(n, "it does not open: the key is wrong or the seal was changed"))
+            }
+        }
+        if n == 1 {
+            body = content
+        } else {
+            records.push(content)
+        }
+        link = hash(lines.at(n - 1))
+        n = n + 1
+    }
+    match body.int("records") {
+        Some(k) => {
+            if k != total - 1 {
+                return Err(snap_bad(1, "the number of records is not the number of lines"))
+            }
+        }
+        None => {
+            return Err(snap_bad(1, "no number of records"))
+        }
+    }
+    Ok(SnapHead(seq: seq, head: prev, content: json.Value.Object([json.Member(key: "records", value: json.Value.List(records))]), base: 2))
 }
 
 fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Found<T> {
     let opened = match snapshot_head(text, prk) {
         Ok(h) => h
-        Err(why) => {
-            return Found(snap: None, why: why)
+        Err(bad) => {
+            return Found(snap: None, why: bad.why, line: bad.line)
         }
     }
     let seq = opened.seq
@@ -1555,27 +1711,28 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
     let records = match content.list("records") {
         Some(r) => r
         None => {
-            return Found(snap: None, why: "no records")
+            return Found(snap: None, why: "no records", line: 0)
         }
     }
     var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new())
+    var at = opened.base
     for record in records {
         let name = match record.text("key") {
             Some(k) => k
             None => {
-                return Found(snap: None, why: "a record without a key")
+                return Found(snap: None, why: "a record without a key", line: at)
             }
         }
         let written = match label_of(record) {
             Some(l) => l
             None => {
-                return Found(snap: None, why: "a label this version does not know")
+                return Found(snap: None, why: "a label this version does not know", line: at)
             }
         }
         let stored = match record.get("value") {
             Some(v) => v
             None => {
-                return Found(snap: None, why: "a record without a value")
+                return Found(snap: None, why: "a record without a value", line: at)
             }
         }
         match codec.decode(stored) {
@@ -1584,11 +1741,14 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
                 snap.labels.put(name, written)
             }
             None => {
-                return Found(snap: None, why: "a value that is not of the store's type")
+                return Found(snap: None, why: "a value that is not of the store's type", line: at)
             }
         }
+        if at > 0 {
+            at = at + 1
+        }
     }
-    Found(snap: Some(snap), why: "")
+    Found(snap: Some(snap), why: "", line: 0)
 }
 
 // What the files say, through the snapshot when it checks.
@@ -1770,10 +1930,17 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
                 ends = h.seq
                 ends_at = h.head
             }
-            Err(why) => {
-                report.snapshot = "damaged: {why}"
+            Err(bad) => {
+                let why = bad.why
                 has_snapshot = false
-                report = damage(report, 0, "S0005", "the snapshot is damaged: {why}")
+                if bad.line > 0 {
+                    let at = bad.line
+                    report.snapshot = "damaged: line {at}: {why}"
+                    report = damage(report, 0, "S0011", "the snapshot is damaged at line {at}: {why}")
+                } else {
+                    report.snapshot = "damaged: {why}"
+                    report = damage(report, 0, "S0005", "the snapshot is damaged: {why}")
+                }
             }
         }
     }
@@ -2143,10 +2310,8 @@ impl<T> Store<T> {
         }
         self.state.since = 0
         self.state.since_bytes = 0
-        let text = snapshot_text(self.prk, self.codec, self.state)?
         let tmp = Path.new("snapshot.tmp")
-        sync_io(self.dir.write(tmp, text))?
-        sync_io(self.dir.restrict_to_file(tmp).sync())?
+        write_snapshot(self.dir, tmp, self.prk, self.codec, self.state)?
         sync_io(self.dir.rename(tmp, Path.new("snapshot")))?
         sync_io(self.dir.sync())?
         if self.state.first < self.state.seq {
@@ -2157,33 +2322,59 @@ impl<T> Store<T> {
     }
 }
 
-// The text of the snapshot of `state`.
-fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<Untrusted<String>, StoreError> {
-    var records = []
-    for entry in state.index.entries() {
+// Write the snapshot of `state` to `tmp` as many lines, then sync the file's
+// data after the last one (`SyncAfterLines` in the model). The first line
+// holds no record and says how many lines there are; each of the others
+// holds one live record and is sealed on its own, so the snapshot can be
+// read and checked one line at a time, and a damaged line is found by its
+// number. Each line names the one before it, so a dropped, moved or
+// repeated line fails.
+fn write_snapshot<T>(dir: DirWrite, tmp: Path, prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<(), StoreError> {
+    let entries = state.index.entries()
+    let total = entries.len() + 1
+    let first = snapshot_line(prk, state, 1, total, FIRST, json.Value.Object([number("records", total - 1)]))?
+    sync_io(dir.write(tmp, "{first}\n"))?
+    let file = dir.restrict_to_file(tmp)
+    var link = hash(first)
+    var n = 2
+    for entry in entries {
         let label = match state.labels.get(entry.key) {
             Some(l) => l
             None => state.floor
         }
-        records.push(json.Value.Object([
+        let record = json.Value.Object([
             json.Member(key: "key", value: json.Value.Text(entry.key)),
             json.Member(key: "class", value: json.Value.Text(label.classification.name())),
             json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
             json.Member(key: "value", value: codec.encode(entry.value)),
-        ]))
+        ])
+        let line = snapshot_line(prk, state, n, total, link, record)?
+        sync_io(file.append("{line}\n"))?
+        link = hash(line)
+        n = n + 1
     }
-    let content = json.Value.Object([json.Member(key: "records", value: json.Value.List(records))])
+    sync_io(file.sync())
+}
+
+// Line `n` of `total` of the snapshot of `state`: the hash of the rest, a
+// header and a seal as a record has them, under keys of their own for each
+// line. `link` is the hash of the line before, `FIRST` for the first.
+fn snapshot_line<T>(prk: Secret<Bytes>, state: State<T>, n: Int, total: Int, link: Untrusted<String>, content: json.Value) -> Result<Untrusted<String>, StoreError> {
     let text = json.encode(content)
     if text.byte_len() > json.MAX_LENGTH {
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
     }
     let plain = Secret.new(copied(text.to_bytes()))
     let header = json.encode(json.Value.Object([
+        json.Member(key: "format", value: json.Value.Number(json.Number.from_int(FORMAT))),
         json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(state.seq))),
         json.Member(key: "prev", value: json.Value.Text(state.head)),
         json.Member(key: "kind", value: json.Value.Text("snapshot")),
+        json.Member(key: "line", value: json.Value.Number(json.Number.from_int(n))),
+        json.Member(key: "lines", value: json.Value.Number(json.Number.from_int(total))),
+        json.Member(key: "link", value: json.Value.Text(link)),
     ]))
-    let body = seal(prk, state.seq, "snapshot key", "snapshot nonce", header, plain)?
+    let body = seal(prk, state.seq, "snapshot line key {n}", "snapshot line nonce {n}", header, plain)?
     let id = hash(body)
-    Ok("{id} {body}\n")
+    Ok("{id} {body}")
 }
