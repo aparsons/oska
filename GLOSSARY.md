@@ -252,6 +252,18 @@ _Avoid_: event stream, watch, subscription
 What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0011`), never a partial answer. With the default retention policy it is the only history there is.
 _Avoid_: backlog, audit log
 
+**Schema version**:
+The number a versioned store codec writes in every record's header (`schema`), 1 or more; a record with none is version 0. A record of an older version is read through upcasters, one for each version up to the codec's; one that cannot be read is the typed error `Schema` (`S0014`). It is not the store's format version, which belongs to the files and not to the record type.
+_Avoid_: migration number, revision (a revision is a sequence number)
+
+**Upcaster**:
+A declared step from one schema version to the next, given as the schema the old version was written with and either a function from the old JSON to the new, or no function (`Upcaster.direct`) when the change is compatible by Avro's rules, which the store checks when it opens (`Incompatible`, `S0015`). A read applies them in order, and nothing is rewritten on disk.
+_Avoid_: migration, converter, adapter
+
+**Schema fingerprint**:
+The SHA-256 of a schema's structure (kinds, field names and order, which fields are required, string choices) with its descriptions left out, written in the header beside the schema version. A record whose fingerprint is not the one of its version's schema is refused, because the schema changed and the version did not.
+_Avoid_: schema hash, checksum
+
 **Tombstone**:
 The record that a `delete` writes. It hides the key from reads and shows in the change feed as a deleted change with a label that joins its own with the label of what it removed. The store keeps it until the next snapshot. It is not a soft delete in the schema, and not an erasure.
 _Avoid_: soft delete, erasure

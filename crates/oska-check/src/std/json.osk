@@ -439,6 +439,24 @@ impl Schema {
         Value.Object(members)
     }
 
+    // The same schema with every description removed, in lists and objects
+    // too: its structure (kinds, field names, which fields are required,
+    // string choices) and nothing else.
+    pub fn bare(self) -> Schema {
+        let kind = match self.kind {
+            Kind.List(items) => Kind.List(items.bare())
+            Kind.Object(fields) => {
+                var out: List<Field> = []
+                for field in fields {
+                    out.push(Field(name: field.name, schema: field.schema.bare(), required: field.required))
+                }
+                Kind.Object(out)
+            }
+            _ => self.kind
+        }
+        Schema(kind: kind, description: "")
+    }
+
     // `Ok` when a reader that expects this schema can read every value that
     // `writer` accepts, or the first reason it cannot, with its path. These
     // are Avro's resolution rules for a new reader and old data: a field
@@ -447,6 +465,11 @@ impl Schema {
     // `number`, but not the reverse; a string with choices may gain choices,
     // not lose them; any other change of kind is incompatible. Lists and
     // nested objects follow the same rules. Descriptions are not compared.
+    // The rules are about the schemas only: a reader that validates a value
+    // with `validate` against the new schema would still reject a member
+    // the new schema does not name, so a dropped field is ignored only by
+    // a reader that reads members by name, as `std.store`'s `from_value`
+    // does.
     pub fn resolves(self, writer: Schema) -> Result<(), String> {
         self.resolve_at(writer, "$")
     }

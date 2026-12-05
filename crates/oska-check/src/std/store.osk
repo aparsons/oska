@@ -276,7 +276,11 @@ impl StoreError {
             StoreError.Schema(_, _, _) => {
                 let why = self.reason()
                 let line = self.line()
-                "store: unreadable schema: line {line}: {why}"
+                if line == 0 {
+                    "store: unreadable schema: {why}"
+                } else {
+                    "store: unreadable schema: line {line}: {why}"
+                }
             }
             StoreError.Incompatible(_, _) => {
                 let why = self.reason()
@@ -537,10 +541,45 @@ impl<T> Codec<T> {
     }
 }
 
-// The fingerprint of a schema: the SHA-256 of its JSON Schema as encoded,
-// in hex. It covers descriptions, so changing one changes it.
+// The fingerprint of a schema: the SHA-256 of its structure as JSON Schema
+// as encoded, in hex: kinds, field names and their order, which fields are
+// required, string choices. Descriptions are left out (`Schema.bare`), so
+// rewording one never locks a record.
 fn fingerprint(schema: json.Schema) -> Untrusted<String> {
-    hash(json.encode(schema.to_value()))
+    hash(json.encode(schema.bare().to_value()))
+}
+
+// The schema version and fingerprint that a header, or a snapshot's sealed
+// content, names: the version is `0` when it names none.
+struct Tag {
+    version: Int,
+    print: Untrusted<String>,
+}
+
+// `Ok` of the tag in `source`, or the reason it does not read: a version
+// that is not a whole number of 1 or more.
+fn tag_of(source: json.Value) -> Result<Tag, String> {
+    let version = match source.get("schema") {
+        None => 0
+        Some(_) => {
+            match source.int("schema") {
+                Some(n) => {
+                    if n < 1 {
+                        return Err("the schema version is not 1 or more")
+                    }
+                    n
+                }
+                None => {
+                    return Err("the schema version is not a whole number")
+                }
+            }
+        }
+    }
+    let print = match source.text("fingerprint") {
+        Some(f) => f
+        None => ""
+    }
+    Ok(Tag(version: version, print: print))
 }
 
 fn find_upcaster(upcasters: List<Upcaster>, from: Int) -> Option<Upcaster> {
@@ -590,7 +629,10 @@ fn check_codec<T>(codec: Codec<T>) -> Result<(), StoreError> {
                         }
                     }
                 }
-                None => {}
+                None => {
+                    let gap = u.from + 1
+                    return Err(StoreError.Incompatible(u.from, "a gap: there is no upcaster from version {gap}, so the next schema is not known"))
+                }
             }
         }
     }
@@ -1164,25 +1206,11 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         return Err(chain(number, "the sequence number is not the next one"))
     }
     let format = format_of(head, number)?
-    let schema = match head.get("schema") {
-        None => 0
-        Some(_) => {
-            match head.int("schema") {
-                Some(n) => {
-                    if n < 1 {
-                        return Err(content(number, "the schema version is not 1 or more"))
-                    }
-                    n
-                }
-                None => {
-                    return Err(content(number, "the schema version is not a whole number"))
-                }
-            }
+    let tag = match tag_of(head) {
+        Ok(t) => t
+        Err(why) => {
+            return Err(content(number, why))
         }
-    }
-    let print = match head.text("fingerprint") {
-        Some(f) => f
-        None => ""
     }
     match prev {
         Some(p) => {
@@ -1219,9 +1247,9 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a put without a value"))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, schema: schema, print: print))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, schema: tag.version, print: tag.print))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, schema: schema, print: print))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, schema: tag.version, print: tag.print))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -1457,20 +1485,11 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             return Ok(Found(snap: None, why: "no records"))
         }
     }
-    let tag = match content.get("schema") {
-        None => 0
-        Some(_) => {
-            match content.int("schema") {
-                Some(n) => n
-                None => {
-                    return Ok(Found(snap: None, why: "the schema version is not a whole number"))
-                }
-            }
+    let tag = match tag_of(content) {
+        Ok(t) => t
+        Err(why) => {
+            return Ok(Found(snap: None, why: why))
         }
-    }
-    let print = match content.text("fingerprint") {
-        Some(f) => f
-        None => ""
     }
     var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new())
     for record in records {
@@ -1494,7 +1513,7 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
         }
         // A value that is not of the store's type is a damaged snapshot; a
         // schema version that cannot be read is the typed error.
-        match read_value(codec, tag, print, stored, 0) {
+        match read_value(codec, tag.version, tag.print, stored, 0) {
             Ok(t) => {
                 snap.index.put(name, t)
                 snap.labels.put(name, written)
