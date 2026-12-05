@@ -259,7 +259,7 @@ impl Body<'_, '_> {
 /// holds a directory or file.
 fn capability_text(name: &str) -> Option<String> {
     let access = match name {
-        "Stdin" | "Stdout" | "Stderr" | "Env" | "Clock" | "Random" | "Budget" => {
+        "Stdin" | "Stdout" | "Stderr" | "Env" | "Clock" | "Random" | "Declassify" | "Budget" => {
             return Some(format!("<{name}>"))
         }
         "Fs" => "ReadWrite",

@@ -209,15 +209,15 @@ The property of code that no conditional branch or memory address depends on a s
 _Avoid_: timing-safe, side-channel free
 
 **Classification**:
-A flag on text and bytes that says how far the data may travel: `Public`, `Internal`, `Confidential` or `Restricted`, in that order. Decided in ADR 0029 and not built yet; it is separate from an untrusted value and from a secret value, and a value can have any combination.
+A flag on text and bytes that says how far the data may travel: `Public`, `Internal`, `Confidential` or `Restricted`, in that order. Decided in ADR 0029 and built; it is separate from an untrusted value and from a secret value, and a value can have any combination.
 _Avoid_: sensitivity level, label, tainted, sensitive
 
 **Ceiling**:
-The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening. Decided in ADR 0029 and not built yet.
+The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening, shown in the authority report as `HostConnect<Internal>`. Decided in ADR 0029.
 _Avoid_: clearance, limit
 
 **Declassification**:
-Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and not built yet.
+Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and built.
 _Avoid_: downgrade, unclassify, redact
 
 **Store**:
@@ -261,7 +261,7 @@ The capability that holds the key that wraps the subject keys, and so the right 
 _Avoid_: delete permission, admin key
 
 **Record label**:
-The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
+The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag and the classification (ADR 0029).
 _Avoid_: row security, policy, tag
 
 **Approval**:

@@ -10,7 +10,7 @@ use oska_syntax::{Applicability, Diagnostic, Edit, Span};
 use crate::codes;
 use crate::collect::Decls;
 use crate::items::{FnSig, Items, Lower, Receiver, TraitInfo};
-use crate::ty::{Trust, Ty};
+use crate::ty::{Label, Trust, Ty};
 
 pub fn module(
     src: &str,
@@ -274,13 +274,20 @@ impl Trusting {
         }
     }
 
-    fn allows(self, impl_trust: Trust, trait_trust: Trust) -> bool {
-        let widened = |from: Trust, to: Trust| from == Trust::Trusted && to == Trust::Untrusted;
-        impl_trust == trait_trust
+    /// Whether the impl's flags may stand for the trait's: each of the
+    /// trust and the classification is equal, or differs in the direction
+    /// that `self` allows.
+    fn allows(self, impl_label: Label, trait_label: Label) -> bool {
+        let widened = |from: Label, to: Label| {
+            (from.trust == to.trust
+                || (from.trust == Trust::Trusted && to.trust == Trust::Untrusted))
+                && from.class.join(to.class) == to.class
+        };
+        impl_label == trait_label
             || match self {
                 Trusting::Exact => false,
-                Trusting::Returned => widened(impl_trust, trait_trust),
-                Trusting::Accepted => widened(trait_trust, impl_trust),
+                Trusting::Returned => widened(impl_label, trait_label),
+                Trusting::Accepted => widened(trait_label, impl_label),
             }
     }
 }
