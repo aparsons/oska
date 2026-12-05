@@ -146,3 +146,134 @@ fn main(io: Stdout) -> Result<(), IoError> {
     let outcome = assert_same(&case);
     assert_eq!(outcome.stdout, "hello\ngoodbye\n");
 }
+
+// ---- Final integration (ticket #1183): every `--embed-compress` /
+// `--embed-encrypt` / `--embed-obscure` combination ------------------------
+
+/// A 16-byte AES-128 key for `--embed-encrypt=file:key.bin`, exactly as
+/// `crates/oskac/tests/build_embed.rs`'s own round-trip tests use.
+const ENCRYPT_KEY: &str = "sixteen byte key";
+
+/// Compressible content: repetitive enough that `--embed-compress`
+/// (`std.block`) actually shrinks it, so every combination below
+/// exercises compression's real decode path, not its incompressible
+/// fallback (already covered by `build_embed.rs`'s
+/// `embed_compress_falls_back_to_raw_for_incompressible_input`).
+fn combo_greeting() -> String {
+    "hello from oska.toml, embedded and protected! ".repeat(20)
+}
+
+/// A package with `greeting.txt` embedded, built with `flags` (any
+/// combination of `--embed-compress`, `--embed-encrypt=file:key.bin` and
+/// `--embed-obscure`): `--embed-encrypt` and `--embed-obscure` are
+/// build-only flags (`crates/oskac/src/cli.rs`), so `oskac run
+/// --interpret` never sees `flags`, and the interpreted side always
+/// reads `greeting.txt`'s plain bytes straight from the manifest
+/// (ticket #1178); on the native side `oskac build` compresses,
+/// encrypts and/or obscures the asset as `flags` says, and the compiled
+/// program's own `std.embedded.read` undoes exactly that, so the two
+/// backends' only task here is to still agree on the plain result
+/// (ADR 0060's parity gate).
+///
+/// A combination that includes `--embed-encrypt=file:key.bin` needs the
+/// key file twice: once at `app/key.bin`, where `oskac build` resolves
+/// `file:<path>` against the package directory
+/// (`crates/oskac/src/places.rs`'s `base_dir`), and once at the case's
+/// own top level, which is the compiled executable's working directory
+/// at run time (`differential::native`'s `native_dir`) — the manifest
+/// records `key.bin` literally, and the running program reads it again,
+/// relative to its own working directory, confined by
+/// `fs_restrict_to_file` (`crates/oska-check/src/std/rt.osk`'s
+/// `embedded_key`).
+fn combo_case(name: &str, flags: &[&str]) -> Case {
+    let case = Case::package(
+        name,
+        &[
+            ("oska.toml", MANIFEST),
+            ("src/main.osk", READS_GREETING),
+            ("greeting.txt", &combo_greeting()),
+        ],
+    )
+    .with_build_flags(flags);
+    if flags.iter().any(|flag| flag.starts_with("--embed-encrypt")) {
+        case.with_file("app/key.bin", ENCRYPT_KEY)
+            .with_file("key.bin", ENCRYPT_KEY)
+    } else {
+        case
+    }
+}
+
+/// `--embed-compress` alone matches on both backends.
+#[test]
+fn embed_compress_alone_matches_on_both_backends() {
+    let case = combo_case("embed_combo_compress", &["--embed-compress"]);
+    let outcome = assert_same(&case);
+    assert_eq!(outcome.stdout, format!("{}\n", combo_greeting()));
+}
+
+/// `--embed-encrypt=file:key.bin` alone matches on both backends.
+#[test]
+fn embed_encrypt_alone_matches_on_both_backends() {
+    let case = combo_case("embed_combo_encrypt", &["--embed-encrypt=file:key.bin"]);
+    let outcome = assert_same(&case);
+    assert_eq!(outcome.stdout, format!("{}\n", combo_greeting()));
+}
+
+/// `--embed-obscure` alone matches on both backends.
+#[test]
+fn embed_obscure_alone_matches_on_both_backends() {
+    let case = combo_case("embed_combo_obscure", &["--embed-obscure"]);
+    let outcome = assert_same(&case);
+    assert_eq!(outcome.stdout, format!("{}\n", combo_greeting()));
+}
+
+/// `--embed-compress --embed-encrypt=file:key.bin` together match on
+/// both backends.
+#[test]
+fn embed_compress_and_encrypt_match_on_both_backends() {
+    let case = combo_case(
+        "embed_combo_compress_encrypt",
+        &["--embed-compress", "--embed-encrypt=file:key.bin"],
+    );
+    let outcome = assert_same(&case);
+    assert_eq!(outcome.stdout, format!("{}\n", combo_greeting()));
+}
+
+/// `--embed-compress --embed-obscure` together match on both backends.
+#[test]
+fn embed_compress_and_obscure_match_on_both_backends() {
+    let case = combo_case(
+        "embed_combo_compress_obscure",
+        &["--embed-compress", "--embed-obscure"],
+    );
+    let outcome = assert_same(&case);
+    assert_eq!(outcome.stdout, format!("{}\n", combo_greeting()));
+}
+
+/// `--embed-encrypt=file:key.bin --embed-obscure` together match on both
+/// backends.
+#[test]
+fn embed_encrypt_and_obscure_match_on_both_backends() {
+    let case = combo_case(
+        "embed_combo_encrypt_obscure",
+        &["--embed-encrypt=file:key.bin", "--embed-obscure"],
+    );
+    let outcome = assert_same(&case);
+    assert_eq!(outcome.stdout, format!("{}\n", combo_greeting()));
+}
+
+/// All three flags together still match on both backends: the complete
+/// composition the spec and ADR 0060 require.
+#[test]
+fn embed_compress_encrypt_and_obscure_together_match_on_both_backends() {
+    let case = combo_case(
+        "embed_combo_all_three",
+        &[
+            "--embed-compress",
+            "--embed-encrypt=file:key.bin",
+            "--embed-obscure",
+        ],
+    );
+    let outcome = assert_same(&case);
+    assert_eq!(outcome.stdout, format!("{}\n", combo_greeting()));
+}
