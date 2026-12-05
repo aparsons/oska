@@ -118,11 +118,12 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
     // Walk the manifest back from the payload to its header: the asset
     // count is a fixed amount before the first record, each record also
     // carries a 12-byte encrypt nonce and a 12-byte obscure nonce (both
-    // all zero for this plain build), one key-source record (a kind byte
-    // and a 4-byte length, empty for a plain build) follows the last
-    // asset record, and one obscure-key presence byte (0, with no key)
-    // follows that, before the payload.
-    let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12 + 12;
+    // all zero for this plain build) and a compressed-flag byte plus an
+    // 8-byte original length (0 and 0 for this plain build), one
+    // key-source record (a kind byte and a 4-byte length, empty for a
+    // plain build) follows the last asset record, and one obscure-key
+    // presence byte (0, with no key) follows that, before the payload.
+    let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12 + 12 + 1 + 8;
     let manifest_at = payload_at - assets.iter().map(record_size).sum::<usize>() - 4 - (1 + 4) - 1;
     let manifest = &segment[manifest_at..];
     assert_eq!(
@@ -156,6 +157,12 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
             "a plain build's obscure nonce is zero"
         );
         at += 12;
+        assert_eq!(
+            manifest[at], 0,
+            "a plain build's asset is never marked compressed"
+        );
+        at += 1;
+        at += 8;
         offset += asset.bytes.len() as u64;
     }
     // The key-source record follows the last asset record: a plain

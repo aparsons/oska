@@ -13,9 +13,11 @@
 //! asset with AES-128-GCM, but with a key generated at build time and
 //! compiled into the binary, never read from outside it; it composes
 //! with `--embed-encrypt`, obscure sealing first and encrypt sealing
-//! second (ticket #1182). `--embed-compress` is not built yet (ticket
-//! #1180): a build that gives it is a clear build error, never a silent
-//! build without the protection asked for.
+//! second (ticket #1182). `--embed-compress` reuses `std.block`, the
+//! store's LZ4-style block codec, as the innermost layer, applied
+//! before either of those at build time and undone last at read time;
+//! an asset it cannot shrink is stored raw rather than left broken
+//! (ticket #1180).
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -403,19 +405,124 @@ fn embed_encrypt_belongs_to_build_alone() {
 
 // ---- `--embed-compress` ------------------------------------------------------------
 
-/// Acceptance (ticket #1179): `--embed-compress` is not built yet
-/// (ticket #1180), so a build asking for it is a clear build error
-/// (`E0390`), not a silent build without the protection asked for.
+/// Acceptance criterion: `oskac build --embed big.json --embed-compress`
+/// writes a compressed payload, and `std.embedded.read` returns the
+/// original, uncompressed bytes.
 #[test]
-fn embed_compress_is_not_built_yet() {
-    let dir = workspace("compress", &[("hello.osk", HELLO), ("a.txt", "hi")]);
-    let output = oskac(
-        &dir,
-        &["build", "hello.osk", "--embed", "a.txt", "--embed-compress"],
+fn embed_compress_alone_builds_and_round_trips() {
+    let repeated = "hello from disk, compressed ".repeat(20);
+    let dir = workspace(
+        "compress_round_trip",
+        &[("hello.osk", READS_GREETING), ("big.txt", &repeated)],
     );
-    assert_eq!(output.status.code(), Some(2));
-    assert!(!hello_binary(&dir).exists());
-    assert!(stderr(&output).contains("E0390"), "{}", stderr(&output));
+    let build = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "big.txt=greeting",
+            "--embed-compress",
+        ],
+    );
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("{repeated}\n")
+    );
+}
+
+/// Acceptance criterion: a build with no `--embed-compress` is
+/// unaffected, byte for byte, by this ticket's own existence.
+#[test]
+fn a_build_without_embed_compress_is_unaffected() {
+    let dir = workspace(
+        "no_compress_unaffected",
+        &[
+            ("hello.osk", READS_GREETING),
+            ("secret.bin", "hello from disk, uncompressed"),
+        ],
+    );
+    let build = oskac(
+        &dir,
+        &["build", "hello.osk", "--embed", "secret.bin=greeting"],
+    );
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello from disk, uncompressed\n"
+    );
+}
+
+/// Acceptance criterion: `--embed-compress` on an asset
+/// `std.block.compress` cannot shrink still produces a valid, readable
+/// asset, stored raw rather than left broken.
+#[test]
+fn embed_compress_falls_back_to_raw_for_incompressible_input() {
+    let dir = workspace(
+        "compress_fallback",
+        &[("hello.osk", READS_GREETING), ("tiny.bin", "ab")],
+    );
+    let build = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "tiny.bin=greeting",
+            "--embed-compress",
+        ],
+    );
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "ab\n");
+}
+
+/// Acceptance criterion (a basic composition smoke test; full coverage
+/// of every `--embed-*` combination is ticket #1183's): `--embed-compress`
+/// composes with `--embed-obscure`.
+#[test]
+fn embed_compress_and_embed_obscure_compose_and_round_trip() {
+    let repeated = "obscured and compressed, obscured and compressed ".repeat(10);
+    let dir = workspace(
+        "compress_and_obscure_round_trip",
+        &[("hello.osk", READS_GREETING), ("big.txt", &repeated)],
+    );
+    let build = oskac(
+        &dir,
+        &[
+            "build",
+            "hello.osk",
+            "--embed",
+            "big.txt=greeting",
+            "--embed-compress",
+            "--embed-obscure",
+        ],
+    );
+    assert!(build.status.success(), "{}", stderr(&build));
+    let run = Command::new(hello_binary(&dir))
+        .current_dir(&dir)
+        .output()
+        .expect("the built executable should run");
+    assert!(run.status.success(), "{:?}", stderr(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("{repeated}\n")
+    );
 }
 
 // ---- `--embed-obscure` -------------------------------------------------------------

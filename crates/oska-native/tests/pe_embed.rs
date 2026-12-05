@@ -149,10 +149,11 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
             // Walk the manifest back from the payload to its header: the
             // asset count is a fixed amount before the first record, each
             // record also carries a 12-byte encrypt nonce and a 12-byte
-            // obscure nonce, one key-source record (a kind byte and a
+            // obscure nonce plus a compressed-flag byte and an 8-byte
+            // original length, one key-source record (a kind byte and a
             // 4-byte length) follows the last asset record, and one
             // obscure-key presence byte follows that, before the payload.
-            let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12 + 12;
+            let record_size = |asset: &Asset| 4 + asset.name.len() + 8 + 8 + 12 + 12 + 1 + 8;
             payload_at - assets.iter().map(record_size).sum::<usize>() - 4 - (1 + 4) - 1
         })
         .expect("payload should be in .rdata");
@@ -188,6 +189,12 @@ fn the_manifest_names_every_asset_with_its_offset_and_length() {
             "a plain build's obscure nonce is zero"
         );
         at += 12;
+        assert_eq!(
+            manifest[at], 0,
+            "a plain build's asset is never marked compressed"
+        );
+        at += 1;
+        at += 8;
         offset += asset.bytes.len() as u64;
     }
     assert_eq!(manifest[at], 0, "a plain build has no key source");

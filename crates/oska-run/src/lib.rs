@@ -73,8 +73,8 @@ mod value;
 
 pub use crash_fs::{explore, Crash, CrashHost, CrashRecording, Event as CrashEvent, Tears};
 pub use host::{
-    DirLock, EmbeddedEncryption, EmbeddedObscure, FakeHost, FakeWorld, Host, KeySource, Output,
-    RealHost, RootHandle, FAKE_SEED,
+    DirLock, EmbeddedCompress, EmbeddedEncryption, EmbeddedObscure, FakeHost, FakeWorld, Host,
+    KeySource, Output, RealHost, RootHandle, FAKE_SEED,
 };
 pub use interp::MAX_CALL_DEPTH;
 pub use oska_check::limits::Limits;

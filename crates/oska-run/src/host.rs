@@ -71,6 +71,21 @@ pub struct EmbeddedObscure {
     pub key: [u8; 16],
 }
 
+/// An embedded asset's compression (ADR 0060, `--embed-compress`, ticket
+/// #1180): present only for an asset the build actually compressed (a
+/// build can give `--embed-compress` and still store some assets raw,
+/// when `std.block.compress` found nothing to shrink), in which case
+/// [`Host::embedded_asset`] gives the compressed block, and
+/// `std.embedded.read` decompresses it, bounded by `original_len`, the
+/// one length `std.block.decompress` needs that nothing else in the
+/// manifest already carries. Compression is the innermost layer (cheapest
+/// on raw data): applied first at build time, before obscuring or
+/// encrypting, and undone last at read time, after both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddedCompress {
+    pub original_len: u64,
+}
+
 /// The operating system, as the interpreter sees it.
 ///
 /// A host is `Send` because the interpreter runs on a thread of its own,
@@ -137,6 +152,22 @@ pub trait Host: Send {
     /// natively, never `oskac run`'s interpreter), answers `None` for
     /// every name.
     fn embedded_asset_obscure(&mut self, name: &str) -> Option<EmbeddedObscure> {
+        let _ = name;
+        None
+    }
+
+    /// `name`'s compression (ADR 0060, `--embed-compress`, ticket #1180):
+    /// `None` for an asset the build stored raw (no `--embed-compress`,
+    /// or the asset did not shrink), in which case
+    /// [`Host::embedded_asset`]'s bytes (after undoing
+    /// [`Host::embedded_asset_encryption`] and
+    /// [`Host::embedded_asset_obscure`], when those also apply) are the
+    /// original bytes themselves; `Some` names the original length
+    /// `std.embedded.read` decompresses to. A host that embeds nothing
+    /// compressed, such as [`RealHost`] today (`--embed-compress` is
+    /// `oskac build`'s alone, which compiles natively, never `oskac
+    /// run`'s interpreter), answers `None` for every name.
+    fn embedded_asset_compress(&mut self, name: &str) -> Option<EmbeddedCompress> {
         let _ = name;
         None
     }
@@ -1146,6 +1177,9 @@ pub struct FakeHost {
     /// Every embedded asset's obscuring (ADR 0060, ticket #1182), by
     /// name, for one [`FakeHost::with_obscured_embedded_asset`] made.
     embedded_obscure: BTreeMap<String, EmbeddedObscure>,
+    /// Every embedded asset's compression (ADR 0060, ticket #1180), by
+    /// name, for one [`FakeHost::with_compressed_embedded_asset`] made.
+    embedded_compress: BTreeMap<String, EmbeddedCompress>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     /// The files only their owner may use (mode `0o600`); every other
     /// file has mode `0o644`.
@@ -1192,6 +1226,7 @@ impl Default for FakeHost {
             embedded_assets: BTreeMap::new(),
             embedded_encryption: BTreeMap::new(),
             embedded_obscure: BTreeMap::new(),
+            embedded_compress: BTreeMap::new(),
             files: BTreeMap::new(),
             private: BTreeSet::new(),
             dirs: BTreeSet::new(),
@@ -1305,6 +1340,34 @@ impl FakeHost {
     pub fn with_embedded_obscuring(mut self, name: &str, nonce: [u8; 12], key: [u8; 16]) -> Self {
         self.embedded_obscure
             .insert(name.to_string(), EmbeddedObscure { nonce, key });
+        self
+    }
+
+    /// The host with embedded asset `name` set to `compressed` (a
+    /// `std.block` block), as if a build with `--embed-compress` had
+    /// compressed it (ADR 0060, ticket #1180): `std.embedded.read`
+    /// decompresses it, bounded by `original_len`.
+    pub fn with_compressed_embedded_asset(
+        mut self,
+        name: &str,
+        compressed: impl Into<Vec<u8>>,
+        original_len: u64,
+    ) -> Self {
+        self.embedded_assets
+            .insert(name.to_string(), compressed.into());
+        self.embedded_compress
+            .insert(name.to_string(), EmbeddedCompress { original_len });
+        self
+    }
+
+    /// The host with `name`'s compression set to `original_len`, without
+    /// touching its stored bytes: the other half of
+    /// [`FakeHost::with_embedded_asset_bytes`], for composing
+    /// `--embed-compress` with `--embed-encrypt` and/or `--embed-obscure`
+    /// in one test.
+    pub fn with_embedded_compression(mut self, name: &str, original_len: u64) -> Self {
+        self.embedded_compress
+            .insert(name.to_string(), EmbeddedCompress { original_len });
         self
     }
 
@@ -1764,6 +1827,10 @@ impl Host for FakeHost {
 
     fn embedded_asset_obscure(&mut self, name: &str) -> Option<EmbeddedObscure> {
         self.embedded_obscure.get(name).cloned()
+    }
+
+    fn embedded_asset_compress(&mut self, name: &str) -> Option<EmbeddedCompress> {
+        self.embedded_compress.get(name).copied()
     }
 
     fn now_millis(&mut self) -> i128 {

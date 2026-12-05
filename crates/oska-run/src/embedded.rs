@@ -9,7 +9,7 @@
 
 use oska_syntax::Span;
 
-use crate::host::{EmbeddedEncryption, EmbeddedObscure, Host, KeySource};
+use crate::host::{EmbeddedCompress, EmbeddedEncryption, EmbeddedObscure, Host, KeySource};
 use crate::intrinsics::Intrinsic::Plain;
 use crate::intrinsics::{Args, Table};
 use crate::memory;
@@ -44,12 +44,14 @@ fn embedded_asset(_: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value
 
 /// `embedded.read(handle)`: the host's bytes for `handle`'s name,
 /// decrypted when the build encrypted it (ADR 0060, ticket #1181),
-/// obscured when the build obscured it (ADR 0060, ticket #1182), or
-/// both, undone in the reverse of the order a build applies them
-/// (encrypt's outer layer first, obscure's inner layer second); or
-/// `Err(EmbeddedError)` when the host has none, a key cannot be read,
-/// or a ciphertext or its tag was corrupted at any layer (never a
-/// panic, and never incorrect plaintext).
+/// obscured when the build obscured it (ADR 0060, ticket #1182),
+/// decompressed when the build compressed it (ADR 0060, ticket #1180),
+/// or any combination, undone in the reverse of the order a build
+/// applies them (encrypt's outer layer first, then obscure's, then
+/// compress's innermost layer last); or `Err(EmbeddedError)` when the
+/// host has none, a key cannot be read, a ciphertext or its tag was
+/// corrupted at any layer, or a compressed block is itself corrupted
+/// (never a panic, and never incorrect plaintext).
 fn embedded_read(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Value, Panic> {
     let handle = args.swap_remove(0);
     let name = handle.fields()[0].as_str().to_string();
@@ -65,6 +67,13 @@ fn embedded_read(host: &mut dyn Host, args: &mut Args, span: Span) -> Result<Val
         Some(bytes) => match host.embedded_asset_obscure(&name) {
             None => Some(bytes),
             Some(obscure) => decrypt_obscure(&obscure, &bytes),
+        },
+    };
+    let bytes = match bytes {
+        None => None,
+        Some(bytes) => match host.embedded_asset_compress(&name) {
+            None => Some(bytes),
+            Some(compress) => decompress(&compress, &bytes),
         },
     };
     match bytes {
@@ -94,6 +103,39 @@ fn decrypt(host: &mut dyn Host, encryption: &EmbeddedEncryption, sealed: &[u8]) 
 /// ciphertext, tag, or manifest, never incorrect plaintext.
 fn decrypt_obscure(obscure: &EmbeddedObscure, sealed: &[u8]) -> Option<Vec<u8>> {
     aes128gcm_open(&obscure.key, &obscure.nonce, sealed)
+}
+
+/// `block` (a `std.block` block), decompressed to at most
+/// `compress.original_len` bytes (ADR 0060, `--embed-compress`, ticket
+/// #1180): `None` when the block is malformed or claims more than that
+/// bound, which `std.block.decompress` itself refuses before any memory
+/// is spent on it, never out-of-bounds UB or a panic.
+fn decompress(compress: &EmbeddedCompress, block: &[u8]) -> Option<Vec<u8>> {
+    block_decompress(block, compress.original_len)
+}
+
+/// `std.block.decompress(block, bound)`, run through the interpreter on
+/// a tiny synthetic Oska program, the same way [`aes128gcm_open`] runs
+/// `std.aes128gcm.open`: `block` is given as a hexadecimal command-line
+/// argument and `bound` as a decimal one, and the decompressed bytes
+/// come back as a hexadecimal line of its stdout, or `None` for
+/// `Error`, whichever variant.
+fn block_decompress(block: &[u8], bound: u64) -> Option<Vec<u8>> {
+    let args = [
+        "std-embedded-read".to_string(),
+        hex(block),
+        bound.to_string(),
+    ];
+    let mut host = crate::host::FakeHost::new();
+    let outcome = crate::run(DECOMPRESS_SOURCE, &mut host, &args);
+    if outcome.exit_code != 0 {
+        return None;
+    }
+    let line = outcome.stdout.lines().next()?;
+    if line == "ERR" {
+        return None;
+    }
+    unhex(line)
 }
 
 /// `key_source`'s key, read once, confined to exactly the one
@@ -188,6 +230,37 @@ fn main(io: Stdout, args: Args) -> Result<(), IoError> {
     match aes128gcm.open(key, nonce, Bytes.new(), sealed) {
         Some(plain) => io.println(plain.expose().to_hex())
         None => io.println("ERR")
+    }
+}
+"#;
+
+/// The tiny Oska program [`block_decompress`] runs: `std.block.decompress`
+/// on its hexadecimal block and decimal bound (the program's own path is
+/// `args.get(0)`, so the block is `args.get(1)` and the bound
+/// `args.get(2)`), printing the decompressed bytes as a hexadecimal
+/// line, or `ERR` when `decompress` gives `Err`.
+const DECOMPRESS_SOURCE: &str = r#"use std.block
+
+fn main(io: Stdout, args: Args) -> Result<(), IoError> {
+    let block_hex: Untrusted<String> = match args.get(1) {
+        Some(text) => text
+        None => ""
+    }
+    let bound_text: Untrusted<String> = match args.get(2) {
+        Some(text) => text
+        None => "0"
+    }
+    let data: Untrusted<Bytes> = match Bytes.from_hex(block_hex) {
+        Some(bytes) => bytes
+        None => Bytes.new()
+    }
+    let bound = match bound_text.parse_int() {
+        Some(n) => n
+        None => 0
+    }
+    match block.decompress(data, bound) {
+        Ok(bytes) => io.println(bytes.to_hex())
+        Err(_) => io.println("ERR")
     }
 }
 "#;
