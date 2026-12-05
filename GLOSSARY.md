@@ -232,6 +232,14 @@ _Avoid_: save point, backup, anchor
 The capability that holds the signing key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
 _Avoid_: signing key, anchor
 
+**Store segment**:
+One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments, and each segment has a sealed header. Decided in ADR 0054. Not built yet.
+_Avoid_: shard, chunk, log file (alone)
+
+**Offset index**:
+The in-memory map from each key of a store to its segment, offset, length and label, so that a value is read from disk when asked for and not held in memory. It is rebuilt on every open and never trusted from disk. Decided in ADR 0054. Not built yet.
+_Avoid_: key directory, persisted index
+
 **Store mode**:
 How a store protects its records on disk, fixed when the store is created and shown by `describe` and in the authority report. Sealed (the default) encrypts and authenticates each record with the store key. Authenticated writes records in the clear and makes the log tamper-evident with the hash chain and a keyed tag. Plain writes records in the clear and relies on the hash chain and the checkpoint. Authenticated and Plain stores accept only `Public` records. Not built yet.
 _Avoid_: encryption setting, security level, plaintext flag
