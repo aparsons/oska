@@ -138,10 +138,15 @@ pub enum StoreError {
     // has: the revision the caller expected and the revision the key has
     // (`0` for a key with no record). Nothing was written.
     Conflict(Int, Int),
+    // `S0010`: `changes_since` was asked for changes after a sequence number
+    // that the store no longer holds the changes of: the number asked and
+    // the oldest one the store keeps changes after (the sequence number its
+    // snapshot ends at, `0` with no snapshot). Nothing was read.
+    TooOld(Int, Int),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0009`, one for each variant.
+    // The error's stable code: `S0001` to `S0010`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -153,6 +158,7 @@ impl StoreError {
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
             StoreError.Conflict(_, _) => "S0009"
+            StoreError.TooOld(_, _) => "S0010"
         }
     }
 
@@ -169,6 +175,7 @@ impl StoreError {
             StoreError.Seal(_) => "A record cannot be sealed"
             StoreError.Limit(_, _) => "A record or snapshot is too large"
             StoreError.Conflict(_, _) => "The key changed since it was read"
+            StoreError.TooOld(_, _) => "The sequence is older than the retained history"
         }
     }
 
@@ -184,6 +191,7 @@ impl StoreError {
             StoreError.Seal(_) => 0
             StoreError.Limit(_, _) => 0
             StoreError.Conflict(_, _) => 0
+            StoreError.TooOld(_, _) => 0
         }
     }
 
@@ -201,6 +209,7 @@ impl StoreError {
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
             StoreError.Conflict(expected, actual) => "expected revision {expected}, the key is at revision {actual}"
+            StoreError.TooOld(requested, retained) => "asked after {requested}, the store keeps changes after {retained}"
         }
     }
 
@@ -224,13 +233,17 @@ impl StoreError {
                 let why = self.reason()
                 "store: conflict: {why}"
             }
+            StoreError.TooOld(_, _) => {
+                let why = self.reason()
+                "store: history too old: {why}"
+            }
             _ => damaged(self.line(), self.reason())
         }
     }
 
     // The error as a problem document (RFC 9457): `type` (`urn:oska:store:`
     // and the code), `title`, `detail` (the message), `code`, and `line`
-    // (when the error is about a line), `live` and `budget` (for `Budget`), `size` and `limit` (for `Limit`), `expected` and `actual` (for `Conflict`). The detail of an `Io`
+    // (when the error is about a line), `live` and `budget` (for `Budget`), `size` and `limit` (for `Limit`), `expected` and `actual` (for `Conflict`), `requested` and `retained` (for `TooOld`). The detail of an `Io`
     // error holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
@@ -255,6 +268,10 @@ impl StoreError {
             StoreError.Conflict(expected, actual) => {
                 members.push(number("expected", expected))
                 members.push(number("actual", actual))
+            }
+            StoreError.TooOld(requested, retained) => {
+                members.push(number("requested", requested))
+                members.push(number("retained", retained))
             }
             _ => {}
         }
@@ -420,6 +437,8 @@ struct State<T> {
     index: Map<Untrusted<String>, T>,
     labels: Map<Untrusted<String>, Label>,
     revs: Map<Untrusted<String>, Int>,
+    gone: Map<Untrusted<String>, Tomb>,
+    retained: Int,
     floor: Label,
     seq: Int,
     head: Untrusted<String>,
@@ -442,6 +461,13 @@ struct Snap<T> {
     revs: Map<Untrusted<String>, Int>,
 }
 
+// A key that was deleted after the snapshot (or since the log began): the
+// sequence number of the delete and its label. A snapshot drops them.
+struct Tomb {
+    seq: Int,
+    label: Label,
+}
+
 // What looking for the snapshot found: the snapshot, or the reason it is
 // damaged (`why` is empty when it is missing or good).
 struct Found<T> {
@@ -450,7 +476,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), revs: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0)
+    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -537,6 +563,89 @@ fn scan_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Result<List<R
         }
     }
     Ok(rows)
+}
+
+// A key that changed: its key, the revision of its last change (the
+// sequence number of the write or the delete), whether that change was a
+// delete, and its label, which is the higher of the label of that record
+// and the capability's.
+pub struct Change {
+    pub key: Untrusted<String>,
+    pub rev: Int,
+    pub deleted: Bool,
+    pub label: Label,
+}
+
+// A page of changes, oldest first: at most the limit asked for. `more` is
+// true when there are further changes, and `next` is the sequence number to
+// ask after for the next page.
+pub struct Changes {
+    pub items: List<Change>,
+    pub next: Int,
+    pub more: Bool,
+}
+
+// `change` placed in `found`, which is in order of revision and holds at most
+// `room` items: the `room` oldest changes seen so far.
+fn keep_oldest(found: List<Change>, change: Change, room: Int) -> List<Change> {
+    if found.len() >= room {
+        if change.rev > found.at(found.len() - 1).rev {
+            return found
+        }
+    }
+    var out = []
+    var placed = false
+    for item in found {
+        if !placed && change.rev < item.rev {
+            out.push(change)
+            placed = true
+        }
+        if out.len() < room {
+            out.push(item)
+        }
+    }
+    if !placed && out.len() < room {
+        out.push(change)
+    }
+    out
+}
+
+fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, StoreError> {
+    if seq < state.retained {
+        return Err(StoreError.TooOld(seq, state.retained))
+    }
+    var size = limit
+    if size < 1 {
+        size = 1
+    }
+    var found = []
+    var total = 0
+    for entry in state.revs.entries() {
+        if entry.value > seq {
+            let label = match state.labels.get(entry.key) {
+                Some(l) => l
+                None => state.floor
+            }
+            found = keep_oldest(found, Change(key: entry.key, rev: entry.value, deleted: false, label: label), size + 1)
+            total = total + 1
+        }
+    }
+    for entry in state.gone.entries() {
+        if entry.value.seq > seq {
+            found = keep_oldest(found, Change(key: entry.key, rev: entry.value.seq, deleted: true, label: entry.value.label), size + 1)
+            total = total + 1
+        }
+    }
+    if total > size {
+        var items = []
+        for item in found {
+            if items.len() < size {
+                items.push(item)
+            }
+        }
+        return Ok(Changes(items: items, next: items.at(size - 1).rev, more: true))
+    }
+    Ok(Changes(items: found, next: state.seq, more: false))
 }
 
 // A store open for writing. It exists only inside the body of `open`,
@@ -857,6 +966,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             state.first = first
             state.opened = "snapshot"
             state.snapshot = ends
+            state.retained = ends
             while n <= at {
                 kept.push(lines.at(n))
                 n = n + 1
@@ -887,6 +997,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                     state.index.put(c.name, t)
                     state.labels.put(c.name, higher(c.written, floor))
                     state.revs.put(c.name, state.seq + 1)
+                    let _ = state.gone.remove(c.name)
                 }
                 None => {
                     return Err(content(number, "the value is not of the store's type"))
@@ -896,6 +1007,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             let _ = state.index.remove(c.name)
             let _ = state.labels.remove(c.name)
             let _ = state.revs.remove(c.name)
+            state.gone.put(c.name, Tomb(seq: state.seq + 1, label: higher(c.written, floor)))
         }
         state.seq = state.seq + 1
         state.head = c.id
@@ -1377,6 +1489,11 @@ impl<T> Reader<T> {
         self.state.labels.get(key)
     }
 
+    // The keys that changed after sequence number `seq`, as `Store.changes_since` gives them.
+    pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
+        changes_state(self.state, seq, limit)
+    }
+
     // The live records that `query` matches, each with its label. It fails
     // with `Budget`, reading nothing, when the store holds more live
     // records than `budget`.
@@ -1411,6 +1528,21 @@ impl<T> Store<T> {
         self.state.labels.get(key)
     }
 
+    // The keys that changed after sequence number `seq`, at most `limit` of
+    // them (a `limit` below 1 is read as 1), oldest change first. A key is
+    // listed once, at the revision of its last change, whether that change
+    // was a write or a delete (`deleted`), and each item carries its label
+    // as a read gives it (a delete has the label of its record). `more` says
+    // that there are further changes, and `next` is the sequence number to
+    // ask after for the next page: the revision of the page's last item
+    // while `more`, else the store's last sequence number. A `seq` after the
+    // last one gives an empty page. A `seq` below the sequence number the
+    // snapshot ends at is `TooOld` (`S0010`), because the deletes before the
+    // snapshot are not kept, so the answer would miss them.
+    pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
+        changes_state(self.state, seq, limit)
+    }
+
     // The live records that `query` matches, as `Reader.scan` gives them.
     pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
         scan_state(self.state, query, budget)
@@ -1440,6 +1572,7 @@ impl<T> Store<T> {
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
         self.state.revs.put(key, self.state.seq)
+        let _ = self.state.gone.remove(key)
         Ok(())
     }
 
@@ -1452,6 +1585,7 @@ impl<T> Store<T> {
         let _ = self.state.index.remove(key)
         let _ = self.state.labels.remove(key)
         let _ = self.state.revs.remove(key)
+        self.state.gone.put(key, Tomb(seq: self.state.seq, label: label))
         Ok(())
     }
 
@@ -1511,6 +1645,9 @@ impl<T> Store<T> {
             rewrite(self.dir, self.state.last)?
             self.state.first = self.state.seq
         }
+        // The deletes before the snapshot are no longer kept, here as after a reopen.
+        self.state.gone = Map.new()
+        self.state.retained = self.state.seq
         Ok(())
     }
 }

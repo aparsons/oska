@@ -1,0 +1,9 @@
+== every too old
+S0010
+The sequence is older than the retained history
+store: history too old: asked after 2, the store keeps changes after 6
+{"type":"urn:oska:store:S0010","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 2, the store keeps changes after 6","code":"S0010","requested":2,"retained":6}
+S0010
+The sequence is older than the retained history
+store: history too old: asked after 0, the store keeps changes after 1
+{"type":"urn:oska:store:S0010","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 0, the store keeps changes after 1","code":"S0010","requested":0,"retained":1}
