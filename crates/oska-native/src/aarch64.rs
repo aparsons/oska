@@ -115,8 +115,16 @@ pub struct Fixup {
 /// Select and encode `module`'s instructions. Fails only when the code is
 /// too large for a branch to reach.
 pub fn emit(module: &Module) -> Result<Text, String> {
+    emit_with(module, false)
+}
+
+/// [`emit`], with the atomic instructions as the ARMv8.1 single
+/// instructions when `lse`, and as the ARMv8.0 loops that run on every
+/// core when not.
+pub(crate) fn emit_with(module: &Module, lse: bool) -> Result<Text, String> {
     let mut emitter = Emitter {
         extra_args: module.extra_args,
+        lse,
         ..Emitter::default()
     };
     let mut starts = Vec::with_capacity(module.functions.len());
@@ -169,6 +177,8 @@ const B: u32 = 0x1400_0000;
 const B_COND: u32 = 0x5400_0000;
 const CBZ: u32 = 0xb400_0000;
 const CBNZ: u32 = 0xb500_0000;
+/// `cbnz` of a 32-bit register: the status of a `stlxr`.
+const CBNZ_W: u32 = 0x3500_0000;
 const RET: u32 = 0xd65f_03c0;
 const SVC_0: u32 = 0xd400_0001;
 /// `stp x29, x30, [sp, #-16]!`
@@ -209,6 +219,12 @@ struct Emitter {
     jumps: Vec<(usize, u32, Jump)>,
     /// [`Module::extra_args`].
     extra_args: u32,
+    /// Whether the atomic instructions use the ARMv8.1 single
+    /// instructions (`ldaddal`, `casal`) in place of the ARMv8.0
+    /// `ldaxr`/`stlxr` loops that run on every aarch64 core. Off until the
+    /// startup flag that chooses between them exists (ADR 0046, the native
+    /// threads note).
+    lse: bool,
     /// For each function emitted, the words each of its instructions
     /// became (`trace`).
     #[cfg(test)]
@@ -613,6 +629,48 @@ impl Emitter {
                 let v = self.read(*src, X10);
                 self.memory(*width, false, v, b, *offset);
             }
+            Inst::AtomicAdd { dst, base, src } => {
+                let b = self.read(*base, X9);
+                let v = self.read(*src, X10);
+                if self.lse {
+                    self.put(ldaddal(v, X11, b));
+                } else {
+                    // `old = [b]` (acquire); `new = old + v`; store it
+                    // (release) if nobody wrote the word since, else go
+                    // back to the load.
+                    self.put(ldaxr(X11, b));
+                    self.put(reg3(0x8b00_0000, X16, X11, v));
+                    self.put(stlxr(X17, X16, b));
+                    self.put(CBNZ_W | (-3_i32 as u32 & 0x7_ffff) << 5 | X17);
+                }
+                self.write(*dst, X11);
+            }
+            Inst::AtomicCas {
+                dst,
+                base,
+                expected,
+                new,
+            } => {
+                let b = self.read(*base, X9);
+                let e = self.read(*expected, X10);
+                let n = self.read(*new, X11);
+                if self.lse {
+                    // `casal` compares `[b]` with its first register and
+                    // leaves the old value there.
+                    self.mov(X16, e);
+                    self.put(casal(X16, n, b));
+                } else {
+                    // `old = [b]`; if it is not `expected`, done; else
+                    // store `new` if nobody wrote the word since, and
+                    // retry the load if somebody did.
+                    self.put(ldaxr(X16, b));
+                    self.put(cmp(X16, e));
+                    self.put(B_COND | 3 << 5 | NE);
+                    self.put(stlxr(X17, n, b));
+                    self.put(CBNZ_W | (-4_i32 as u32 & 0x7_ffff) << 5 | X17);
+                }
+                self.write(*dst, X16);
+            }
             Inst::Call { dst, callee, args } => {
                 self.arguments(args);
                 self.calls.push((self.words.len(), *callee));
@@ -928,6 +986,31 @@ fn fmov_to_double(fd: u32, rn: u32) -> u32 {
 /// `fcmp d<fn>, d<fm>`.
 fn fcmp(fn_: u32, fm: u32) -> u32 {
     0x1e60_2000 | fm << 16 | fn_ << 5
+}
+
+/// `ldaxr xt, [xn]`: load the word with acquire ordering and mark the
+/// address for the `stlxr` that follows.
+fn ldaxr(rt: u32, rn: u32) -> u32 {
+    0xc85f_fc00 | rn << 5 | rt
+}
+
+/// `stlxr ws, xt, [xn]`: store `xt` with release ordering if nothing
+/// wrote the word since the `ldaxr`, and put 0 in `ws` if it did, else 1.
+fn stlxr(rs: u32, rt: u32, rn: u32) -> u32 {
+    0xc800_fc00 | rs << 16 | rn << 5 | rt
+}
+
+/// `ldaddal xs, xt, [xn]` (ARMv8.1): `xt` = the word, and the word becomes
+/// itself plus `xs`, in one step, with acquire and release ordering.
+fn ldaddal(rs: u32, rt: u32, rn: u32) -> u32 {
+    0xf8e0_0000 | rs << 16 | rn << 5 | rt
+}
+
+/// `casal xs, xt, [xn]` (ARMv8.1): compare the word with `xs`, write `xt`
+/// to it if they are equal, and put the word's old value in `xs`, in one
+/// step, with acquire and release ordering.
+fn casal(rs: u32, rt: u32, rn: u32) -> u32 {
+    0xc8e0_fc00 | rs << 16 | rn << 5 | rt
 }
 
 /// `cmp rn, rm`.

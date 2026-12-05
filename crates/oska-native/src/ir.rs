@@ -316,6 +316,27 @@ pub enum Inst {
         offset: u32,
         src: Temp,
     },
+    /// `dst =` the 64-bit word at address `base`, and the word becomes
+    /// that value plus `src`, wrapping, as one step no other thread can
+    /// split. Every thread sees the writes before it as done and the
+    /// writes after it as not (sequentially consistent). `base` is 8-byte
+    /// aligned. Atomic reference counts and the claim of a task use it
+    /// (ADR 0046).
+    AtomicAdd {
+        dst: Temp,
+        base: Temp,
+        src: Temp,
+    },
+    /// `dst =` the 64-bit word at address `base`, and if that is `expected`
+    /// the word becomes `new`, as one step no other thread can split, with
+    /// the ordering of [`Inst::AtomicAdd`]. So `dst == expected` says the
+    /// swap happened. `base` is 8-byte aligned.
+    AtomicCas {
+        dst: Temp,
+        base: Temp,
+        expected: Temp,
+        new: Temp,
+    },
     /// `dst = callee(args...)`. At most [`MAX_ARGS`] arguments.
     Call {
         dst: Temp,
@@ -460,6 +481,8 @@ impl Inst {
             | Inst::ArithImm { dst, .. }
             | Inst::Compare { dst, .. }
             | Inst::Load { dst, .. }
+            | Inst::AtomicAdd { dst, .. }
+            | Inst::AtomicCas { dst, .. }
             | Inst::Call { dst, .. }
             | Inst::CallIndirect { dst, .. }
             | Inst::Syscall { dst, .. }
@@ -513,6 +536,22 @@ impl Inst {
                 each(base);
                 each(src);
             }
+            Inst::AtomicAdd { dst, base, src } => {
+                each(dst);
+                each(base);
+                each(src);
+            }
+            Inst::AtomicCas {
+                dst,
+                base,
+                expected,
+                new,
+            } => {
+                each(dst);
+                each(base);
+                each(expected);
+                each(new);
+            }
             Inst::Call { dst, args, .. }
             | Inst::Syscall { dst, args, .. }
             | Inst::LibCall { dst, args, .. } => {
@@ -552,7 +591,15 @@ impl Inst {
             | Inst::CompareImm { lhs, .. }
             | Inst::ArithImm { lhs, .. } => vec![*lhs],
             Inst::Load { base, .. } => vec![*base],
-            Inst::Store { base, src, .. } => vec![*base, *src],
+            Inst::Store { base, src, .. } | Inst::AtomicAdd { base, src, .. } => {
+                vec![*base, *src]
+            }
+            Inst::AtomicCas {
+                base,
+                expected,
+                new,
+                ..
+            } => vec![*base, *expected, *new],
             Inst::Call { args, .. } | Inst::Syscall { args, .. } | Inst::LibCall { args, .. } => {
                 args.clone()
             }
