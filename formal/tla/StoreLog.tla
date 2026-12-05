@@ -36,6 +36,15 @@
 (* whole or not at all; without it, two records, and a crash may keep      *)
 (* only the first (NoHalfBatch).                                           *)
 (*                                                                         *)
+(* The store mode (ADR 0055, spec #1072) is fixed at create: "sealed" or   *)
+(* "plain" (Authenticated differs from Plain only by a keyed tag, which    *)
+(* the engine tests cover; for what a record may be it is the same line).  *)
+(* A plaintext store holds only Public records: with GuardPublic a put of  *)
+(* a higher label writes nothing (MayPut). The file is in the clear, so    *)
+(* Tamper may edit a record's label; open reads a label above Public in a  *)
+(* plaintext store as corrupt (CheckPlainLabel). PlainPublicOnly is the    *)
+(* invariant.                                                              *)
+(*                                                                         *)
 (* The model assumes dropping the log's front is atomic and durable (the   *)
 (* log is a sequence of files and the old one is removed with a directory  *)
 (* sync); store-log.md says so. Tampering with a file is not modelled: the *)
@@ -51,7 +60,9 @@ CONSTANTS
   CheckCheckpoint,    \* TRUE: open refuses a store shorter than its checkpoint
   CheckpointAfterSync,\* TRUE: a checkpoint covers only records Sync made durable
   CheckVersion,       \* TRUE: open refuses a format version it does not know
-  BatchAtomic         \* TRUE: a batch is one record; FALSE: one record a write
+  BatchAtomic,        \* TRUE: a batch is one record; FALSE: one record a write
+  GuardPublic,        \* TRUE: a plaintext store refuses a put above Public
+  CheckPlainLabel     \* TRUE: open reads a plaintext record above Public as corrupt
 
 VARIABLES
   written,     \* every record written, in order; the first logSync are durable
@@ -66,11 +77,13 @@ VARIABLES
   cpSeq,       \* the sequence of the latest signed checkpoint
   tampered,    \* an attacker changed the directory and the store opened
   refused,     \* open refused the store
-  hdr          \* the format version in the header that open read
+  hdr,         \* the format version in the header that open read
+  mode         \* the store mode, fixed at create: "sealed" or "plain"
 
 vars == <<written, logSync, acked, base, phase, snapN, dataSynced,
-          crashed, recovered, cpSeq, tampered, refused, hdr>>
+          crashed, recovered, cpSeq, tampered, refused, hdr, mode>>
 
+Public == 0
 Known == 1
 Unknown == 2
 
@@ -96,6 +109,7 @@ TypeOK ==
   /\ tampered \in BOOLEAN
   /\ refused \in BOOLEAN
   /\ hdr \in {Known, Unknown}
+  /\ mode \in {"sealed", "plain"}
 
 Init ==
   /\ written = <<>>
@@ -111,20 +125,27 @@ Init ==
   /\ tampered = FALSE
   /\ refused = FALSE
   /\ hdr = Known
+  /\ mode \in {"sealed", "plain"}
 
 Running == ~crashed /\ ~tampered
 
+\* A plaintext store takes only Public records (ADR 0055): with GuardPublic a
+\* put of a higher label is a typed error and writes nothing.
+MayPut(l) == mode = "sealed" \/ l = Public \/ ~GuardPublic
+
 Put(l) ==
   /\ Running
+  /\ MayPut(l)
   /\ Len(written) < MaxWrites
   /\ written' = Append(written, [lab |-> l, ok |-> TRUE, left |-> 0])
   /\ UNCHANGED <<logSync, acked, base, phase, snapN, dataSynced, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 \* A batch of two writes: one append. With BatchAtomic it is one record,
 \* which a crash tears whole or keeps whole; without, two records.
 PutBatch(l) ==
   /\ Running
+  /\ MayPut(l)
   /\ IF BatchAtomic
        THEN /\ Len(written) < MaxWrites
             /\ written' = Append(written, [lab |-> l, ok |-> TRUE, left |-> 0])
@@ -132,7 +153,7 @@ PutBatch(l) ==
             /\ written' = Append(Append(written, [lab |-> l, ok |-> TRUE, left |-> 1]),
                                   [lab |-> l, ok |-> TRUE, left |-> 0])
   /\ UNCHANGED <<logSync, acked, base, phase, snapN, dataSynced, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 \* Sign the sequence and keep it outside the directory. It covers only
 \* records a sync made durable (CheckpointAfterSync); without that rule the
@@ -142,21 +163,21 @@ WriteCheckpoint ==
   /\ cpSeq < IF CheckpointAfterSync THEN logSync ELSE Len(written)
   /\ cpSeq' = IF CheckpointAfterSync THEN logSync ELSE Len(written)
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
-                 crashed, recovered, tampered, refused, hdr>>
+                 crashed, recovered, tampered, refused, hdr, mode>>
 
 Sync ==
   /\ Running
   /\ logSync < Len(written)
   /\ logSync' = Len(written)
   /\ UNCHANGED <<written, acked, base, phase, snapN, dataSynced, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 Ack ==
   /\ Running
   /\ acked < IF AckAfterSync THEN logSync ELSE Len(written)
   /\ acked' = acked + 1
   /\ UNCHANGED <<written, logSync, base, phase, snapN, dataSynced, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 SnapTmp ==
   /\ Running
@@ -165,7 +186,7 @@ SnapTmp ==
   /\ phase' = "tmp"
   /\ snapN' = logSync
   /\ UNCHANGED <<written, logSync, acked, base, dataSynced, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 SyncSnap ==
   /\ Running
@@ -173,7 +194,7 @@ SyncSnap ==
   /\ ~dataSynced
   /\ dataSynced' = TRUE
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 Rename ==
   /\ Running
@@ -181,14 +202,14 @@ Rename ==
   /\ dataSynced \/ ~SyncSnapshotFirst
   /\ phase' = "renamed"
   /\ UNCHANGED <<written, logSync, acked, base, snapN, dataSynced, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 SyncDir ==
   /\ Running
   /\ phase = "renamed"
   /\ phase' = "durable"
   /\ UNCHANGED <<written, logSync, acked, base, snapN, dataSynced, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 Truncate ==
   /\ Running
@@ -196,7 +217,7 @@ Truncate ==
   /\ phase' = "truncated"
   /\ base' = snapN
   /\ UNCHANGED <<written, logSync, acked, snapN, dataSynced, crashed,
-                 recovered, cpSeq, tampered, refused, hdr>>
+                 recovered, cpSeq, tampered, refused, hdr, mode>>
 
 \* What open finds. snap is the snapshot's records (empty when it is absent
 \* or refused). It reads the log file's records base+1 .. k, the next one
@@ -229,22 +250,31 @@ Crash ==
        IN recovered' = Scan(snap, base + 1, k, torn)
   /\ crashed' = TRUE
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
-                 cpSeq, tampered, refused, hdr>>
+                 cpSeq, tampered, refused, hdr, mode>>
 
 \* The attacker's open: the directory holds the first k records of the
 \* chain (a cut log, or an older copy put back), and a header version v.
-\* Open refuses it when it is shorter than the checkpoint, or the version is
-\* unknown, each only if the check is on.
+\* In a plaintext store the attacker may also edit the label of record j
+\* (j = 0: none) to l, since the line is in the clear. Open refuses it when
+\* it is shorter than the checkpoint, the version is unknown, or a
+\* plaintext record names a label above Public, each only if the check is on.
 Tamper ==
   /\ Running
   /\ \E k \in 0 .. Len(written), v \in {Known, Unknown} :
-       LET no == (CheckCheckpoint /\ k < cpSeq) \/ (CheckVersion /\ v = Unknown)
-       IN /\ refused' = no
-          /\ recovered' = IF no THEN <<>> ELSE SubSeq(written, 1, k)
+     \E j \in 0 .. k, l \in 0 .. MaxLabel :
+       LET forge == mode = "plain" /\ j > 0
+           no == (CheckCheckpoint /\ k < cpSeq) \/ (CheckVersion /\ v = Unknown)
+                 \/ (CheckPlainLabel /\ forge /\ l > Public)
+           pre == SubSeq(written, 1, k)
+       IN /\ (forge \/ (j = 0 /\ l = Public))
+          /\ refused' = no
+          /\ recovered' = IF no THEN <<>>
+                           ELSE IF forge THEN [pre EXCEPT ![j].lab = l]
+                           ELSE pre
           /\ hdr' = v
   /\ tampered' = TRUE
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
-                 crashed, cpSeq>>
+                 crashed, cpSeq, mode>>
 
 Done == (crashed \/ tampered) /\ UNCHANGED vars
 
@@ -312,5 +342,12 @@ KnownVersionOnly ==
 NoHalfBatch ==
   crashed =>
     (Len(recovered) = 0 \/ recovered[Len(recovered)].left = 0)
+
+\* A plaintext store never holds a record above Public, written or opened.
+PlainPublicOnly ==
+  mode = "plain" =>
+    /\ \A i \in 1 .. Len(written) : written[i].lab = Public
+    /\ ((crashed \/ (tampered /\ ~refused)) =>
+         \A i \in 1 .. Len(recovered) : recovered[i].lab = Public)
 
 =============================================================================
