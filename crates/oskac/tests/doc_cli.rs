@@ -304,7 +304,8 @@ fn the_modules_are_listed_in_order_and_std_rt_is_left_out() {
             "std.sorted",
             "std.store",
             "std.regex",
-            "std.time"
+            "std.time",
+            "std.block"
         ]
     );
     assert!(items.iter().all(|i| !field(i, "name").starts_with("rt_")));
