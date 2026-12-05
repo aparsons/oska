@@ -153,9 +153,14 @@ mkfix "$work/f5" 0 "$code" "$all" "1 test_(ubuntu) in_progress -"
 gate "$work/f5"
 verdict "check.sh fails on a pending check" 1 "PENDING  test (ubuntu)"
 
-mkfix "$work/f6" 0 "$code" "$all" "1 macos_(a) completed skipped"
+mkfix "$work/f6" 0 "$code" "$all" "1 musl_(a) completed skipped"
 gate "$work/f6"
-verdict "a skipped macos check fails when the change is not docs only" 1 "SKIPPED  macos (a)"
+verdict "a skipped musl check fails when the change is not docs only" 1 "SKIPPED  musl (a)"
+
+mkfix "$work/f6b" 0 "$code" "$all" "1 macos_(a) completed skipped
+2 cross-build-compare completed skipped"
+gate "$work/f6b"
+verdict "skipped macos and cross-build checks pass: no pull request runs them" 0 ""
 
 mkfix "$work/f7" 0 "$docs" "$docsall" "1 macos_(a) completed skipped
 2 musl_(a) completed skipped"
@@ -171,8 +176,8 @@ mkfix "$work/f9" 0 "$code" "$all" "1 test_(ubuntu) completed failure
 gate "$work/f9"
 verdict "a re-run that passed clears an earlier failure" 0 ""
 
-mkfix "$work/f10" 0 "$code" "$all" "1 macos_(a) completed success
-2 macos_(a) completed skipped"
+mkfix "$work/f10" 0 "$code" "$all" "1 musl_(a) completed success
+2 musl_(a) completed skipped"
 gate "$work/f10"
 verdict "a later skipped run does not hide a passed run of the same check" 0 ""
 
@@ -196,8 +201,8 @@ fi
 # More than one page of files: the second page counts, and an item on it
 # that needs a workflow is seen (a docs-only first page, a code file on page 2).
 many=$(for i in $(seq 1 100); do printf 'docs/agents/f%s.md\n' "$i"; done; printf 'crates/a/late.rs\n')
-mkfix "$work/f13" 0 "$many" "$docsall" "1 macos_(a) completed skipped"
+mkfix "$work/f13" 0 "$many" "$docsall" "1 musl_(a) completed skipped"
 gate "$work/f13"
-verdict "check.sh reads every page of changed files" 1 "SKIPPED  macos (a)"
+verdict "check.sh reads every page of changed files" 1 "SKIPPED  musl (a)"
 
 exit "$fail"

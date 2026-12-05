@@ -13,10 +13,13 @@
 #   PENDING   a check on the head commit has not finished;
 #   FAILED    a check failed, was cancelled, timed out or needs action. Only
 #             the latest run of a check counts, so a re-run can clear it;
-#   SKIPPED   a check was skipped and nothing excuses it. A skip is excused
-#             only for a job that ci.yml gates on the `changes` job (macos,
-#             musl, cross-build, wasm) when the PR changes only files no
-#             test reads (scripts/ci-changes/docs-only.sh);
+#   SKIPPED   a check was skipped and nothing excuses it. Two skips are
+#             excused: macos and cross-build jobs, which ci.yml runs only on
+#             main, spec/** and dispatch, never for a pull request (#711);
+#             and musl, wasm and gate jobs when the PR changes only files no
+#             test reads (scripts/ci-changes/docs-only.sh). A ticket's `test`
+#             skip is covered by the push run of the same commit, whose
+#             passed checks replace the skipped ones;
 #   STALE     the head commit lacks current base: the base branch has
 #             commits the head does not contain (merge the base, run again).
 # Exit 0 when none applies. Expected workflows come from expected.py, read
@@ -120,7 +123,8 @@ import json, re, sys
 
 checks = json.load(open(sys.argv[1]))
 docs_only = sys.argv[2] == "true"
-gated = re.compile(r"^(macos|musl|cross-build|wasm)\b")
+by_design = re.compile(r"^(macos|cross-build)\b")  # never run for a pull request
+gated = re.compile(r"^(musl|wasm|gate)\b")  # skipped for a docs-only change
 latest = {}
 for c in sorted(checks, key=lambda c: c["id"]):
     prev = latest.get(c["name"])
@@ -136,7 +140,7 @@ for name in sorted(latest):
     elif c["conclusion"] in ("success", "neutral"):
         pass
     elif c["conclusion"] == "skipped":
-        if docs_only and gated.match(name):
+        if by_design.match(name) or (docs_only and gated.match(name)):
             pass
         else:
             print(f"SKIPPED  {clean}: skipped and not excused")
