@@ -155,3 +155,23 @@ Inference: Phased plan:
 15. https://csrc.nist.gov/Projects/post-quantum-cryptography/post-quantum-cryptography-standardization
 16. https://pages.nist.gov/ACVP/
 17. https://github.com/C2SP/wycheproof
+
+## Update 2026-12-05: HQC status and fit with Oska
+
+Date of access: 2026-12-05. Sources for this section were read through a fetch tool, and the last part of the IETF draft came back only as a summary.
+
+### HQC status
+
+- FIPS 207 is still not published, not even as an initial public draft. The editor's note in the IETF draft says so. [HQC-KEM for TLS 1.3, draft 03](https://www.ietf.org/archive/id/draft-preussmattsson-tls-hqckem-03.html)
+- That draft (Informational, published 2026-10-20, expires 2027-04-23) requests nine TLS Supported Groups from IANA, all marked TBD. No numeric codepoint exists. The page does not say whether the TLS workgroup adopted it. [draft 03](https://www.ietf.org/archive/id/draft-preussmattsson-tls-hqckem-03.html)
+- The groups are HQCKEM128, 192 and 256, the hybrids HQCKEM192X25519 and HQCKEM256X448, and the PQ/PQ groups HQCKEM192MLKEM768 and HQCKEM256MLKEM1024, with two PQ/PQ/T groups. The draft recommends PQ/PQ over PQ/T for strong protection against a quantum attacker. [draft 03](https://www.ietf.org/archive/id/draft-preussmattsson-tls-hqckem-03.html)
+- Sizes in that draft (client share, server share): HQCKEM128 2241 and 4433, HQCKEM192 4514 and 8978, HQCKEM256 7237 and 14421 bytes. They differ from the 2025 specification sizes in section 4. The draft is based on the HQC specification of 2026-10-12 and says its sizes must be re-verified once FIPS 207 is published. [draft 03](https://www.ietf.org/archive/id/draft-preussmattsson-tls-hqckem-03.html)
+- The draft's open items include the parameter set names and the decapsulation key format (a 32-byte seed). [draft 03](https://www.ietf.org/archive/id/draft-preussmattsson-tls-hqckem-03.html)
+- NIST said in 2025 that it expects the name HQC-KEM. [NIST pqc-forum thread](https://groups.google.com/a/list.nist.gov/g/pqc-forum/c/NN03rbEZtMM)
+
+Inference: because the sizes already changed between the 2025 and 2026 specifications, an HQC implementation written now would be redone. The right step is a design check with a fake KEM of HQC size.
+
+### Fit with Oska (Inference)
+
+- Oska has no fixed-size arrays (ADR 0031), so the marker-type design in section 6 needs them first. ADR 0064 records that decision.
+- ADR 0065 records the parameter-set, compat-profile and swap decisions.
