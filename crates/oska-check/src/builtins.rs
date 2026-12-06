@@ -99,11 +99,18 @@ pub const DISPLAY_TO_STRING: TraitMethod = TraitMethod {
 pub fn capabilities() -> &'static [&'static str] {
     static CAPABILITIES: OnceLock<Vec<&'static str>> = OnceLock::new();
     CAPABILITIES.get_or_init(|| {
-        prelude::all_items()
+        prelude::capability_items()
             .filter(|item| item.attributes.iter().any(|a| a.name.name == "capability"))
             .filter_map(prelude::item_name)
             .collect()
     })
+}
+
+/// How many `std` modules this process has parsed so far: a check parses
+/// only the ones it needs, and a test holds it to that.
+#[doc(hidden)]
+pub fn parsed_std_modules() -> usize {
+    prelude::parsed_std_modules()
 }
 
 /// Whether the type named `name` is a built-in capability.
