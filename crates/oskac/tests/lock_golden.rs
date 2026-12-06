@@ -188,6 +188,24 @@ fn ci_makes_locked_the_default_and_an_empty_ci_does_not() {
 }
 
 #[test]
+fn a_format_1_lockfile_is_refused_with_e0427_and_left_alone() {
+    let work = workspace("format-1", "app", true);
+    let lock = work.join("app/oska.lock");
+    let text = std::fs::read_to_string(&lock).expect("lock");
+    let old = text.replace("\"format\": 2", "\"format\": 1");
+    assert_ne!(old, text, "the fixture is format 2");
+    std::fs::write(&lock, &old).expect("write a format 1 lock");
+    let transcript = transcript(&work, &["check", "app"], Ci::Unset);
+    assert_golden("format_1", &transcript);
+    assert!(transcript.contains("E0427"), "{transcript}");
+    assert_eq!(
+        std::fs::read_to_string(&lock).expect("lock"),
+        old,
+        "a refused lock is not rewritten"
+    );
+}
+
+#[test]
 fn a_cached_package_that_is_not_the_locked_one_is_refused() {
     let work = workspace("tampered", "app", true);
     let lock = work.join("app/oska.lock");
