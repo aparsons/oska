@@ -639,7 +639,14 @@ impl Dir {
         if refusal::joined(from) == refusal::joined(to) {
             return Ok(());
         }
-        rename_to(&handle, to_dir, &plain_name(to_last.as_ref())?)
+        // The directory the file moves into, opened again with the right to
+        // add files to it, which a rename into it needs; the handle that
+        // walking gave only lets a directory be listed and walked.
+        let target = Dir {
+            handle: open_at(to_dir, &[], Open::DIRECTORY_SYNC)
+                .map_err(|error| refusal::at(&refusal::joined(to), error))?,
+        };
+        rename_to(&handle, &target, &plain_name(to_last.as_ref())?)
             .map_err(|error| refusal::at(&refusal::joined(from), error))
     }
 
@@ -790,8 +797,9 @@ impl Open {
         share: nt::FILE_SHARE_ALL,
     };
 
-    /// A directory, to flush: as [`Open::DIRECTORY`], with the right to
-    /// add files and subdirectories, which `FlushFileBuffers` needs.
+    /// A directory, to flush or to move a file into: as [`Open::DIRECTORY`],
+    /// with the right to add files and subdirectories, which
+    /// `FlushFileBuffers` and a rename into it need.
     const DIRECTORY_SYNC: Open = Open {
         access: nt::DIRECTORY | nt::FILE_GENERIC_WRITE,
         disposition: nt::FILE_OPEN,
@@ -1086,6 +1094,12 @@ fn rename_to(handle: &OwnedHandle, to_dir: &Dir, name: &[u16]) -> io::Result<()>
     for unit in name {
         bytes.extend_from_slice(&unit.to_ne_bytes());
     }
+    // The system checks the length against the size of the whole
+    // structure, which holds one name unit and is padded to a multiple of
+    // 8 (24 bytes), so a one-character name is shorter than it. Pad to
+    // that size, whatever the name's length.
+    let padded = bytes.len().max(24).div_ceil(8).saturating_mul(8);
+    bytes.resize(padded, 0);
     // `u64`s, so the structure is aligned as the system expects.
     let words: Vec<u64> = bytes
         .chunks(8)

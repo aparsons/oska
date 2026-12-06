@@ -102,6 +102,14 @@ fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
 }"#,
     ),
     (
+        "Declassify.lower",
+        Run::Main,
+        r#"fn main(io: Stdout, declass: Declassify) -> Result<(), IoError> {
+    let email: Classified<String, Confidential> = "ada@example.com"
+    io.println(declass.lower(email, Public))
+}"#,
+    ),
+    (
         "Random.secure_bytes",
         Run::Main,
         r#"fn main(io: Stdout, random: Random) -> Result<(), IoError> {

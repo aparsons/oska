@@ -1,0 +1,13 @@
+$ oskac check main.osk --baseline=baseline.json
+exit: 3
+--- stdout
+fn release: Declassify (declass)
+fn main: Stdout (out), Declassify (declass)
+main.osk:2:5: audit: lower (bytes 89..117)
+baseline: baseline.json
+  widened fn main: +Declassify
+  widened fn release: +Declassify
+  became impure fn release
+  new audit site fn release: lower +1
+--- stderr
+error: authority widened against the baseline baseline.json: a function gained authority or became impure, an audit site was added, or the program reaches a new kind; approving this means updating the baseline, a change for the user to review

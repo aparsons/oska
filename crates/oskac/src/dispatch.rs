@@ -101,7 +101,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
-    if let Some(error) = line.filter_error {
+    if let Some(error) = line.usage_error {
         if flags.json {
             outln!(
                 "{{\"ok\":false,\"error\":\"usage\",\"message\":\"{}\"}}",
@@ -245,6 +245,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         ["check", stdin::DASH] => stdin::check(flags, gate),
         ["run", stdin::DASH] => stdin::run(flags, run, &line.program_args),
+        ["lex"] if flags.tables => lex::tables(),
+        ["lex", _] if flags.tables => {
+            eprint!("{USAGE}");
+            ExitCode::from(2)
+        }
         ["lex", path] => lex::command(path, flags),
         ["parse", path] => parse::command(path, flags),
         ["check", rest @ ..] if rest.len() <= 1 => on_target(

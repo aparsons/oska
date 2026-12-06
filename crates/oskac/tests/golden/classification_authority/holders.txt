@@ -1,0 +1,7 @@
+$ oskac check main.osk
+exit: 0
+--- stdout
+fn release: Declassify (declass)
+fn main: Stdout (out), Declassify (declass)
+main.osk:2:5: audit: lower (bytes 89..117)
+--- stderr

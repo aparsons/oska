@@ -133,6 +133,10 @@ impl Body<'_, '_> {
                     Some(&value) => return Ok(value),
                     None => return Err(self.refuse(span, &format!("`{name}`"))),
                 },
+                Some(Prelude::Argument(index)) => match args.get(index) {
+                    Some(&value) => return Ok(value),
+                    None => return Err(self.refuse(span, &format!("`{name}`"))),
+                },
                 Some(prelude) => self.prelude_call(name, prelude, &args, ret, span)?,
                 // Called on a value, not a place: `mutating_call` handles
                 // a place, and only a place can be `var`.
@@ -252,7 +256,7 @@ impl Body<'_, '_> {
                 };
                 self.byte_read(bytes, offset, width, big, secret, span)?
             }
-            Prelude::Identity | Prelude::Mutating(..) => {
+            Prelude::Identity | Prelude::Argument(_) | Prelude::Mutating(..) => {
                 return Err(self.refuse(span, &format!("`{name}`")))
             }
         })

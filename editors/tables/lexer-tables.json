@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "keywords": ["fn", "let", "var", "if", "else", "match", "return", "unsafe", "cap", "requires", "ensures", "implies", "scope", "struct", "enum", "trait", "impl", "pub", "use", "test", "self", "for", "in", "while", "break", "continue", "const"],
+  "constants": ["true", "false"],
+  "operators": ["..", "?", "->", "=>", "+", "-", "*", "/", "%", "=", "==", "!", "!=", "<", "<=", ">", ">=", "&&", "||", "|", "&", "^", "~"],
+  "delimiters": ["(", ")", "{", "}", "[", "]"],
+  "separators": [",", ".", ":", "#", "@"],
+  "literals": {"comment": "//", "string": "\"", "escapes": ["n", "t", "r", "0", "\\", "\"", "{", "}"]}
+}
