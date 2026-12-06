@@ -166,6 +166,8 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.NoVersion(7),
         store.StoreError.Schema(4, 3, "newer than the codec's version 2"),
         store.StoreError.Incompatible(1, "$.note: a required field that the old schema does not have"),
+        store.StoreError.Redacted(5),
+        store.StoreError.Erased(6),
     ]
     for e in errors {
         io.println(e.code())?
