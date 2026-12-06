@@ -167,6 +167,10 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0015` | `Incompatible` | The codec's schema versions break the compatibility rules. It is raised when the store opens, before any record is read. `to_json` has `from`. | Make the change compatible, or write the upcaster as a function. |
 | `S0016` | `Redacted` | A version was asked for (`get_at`, `diff`, `restore`) whose body was redacted: it keeps its sequence number, key and label and has no body. Nothing was written. `to_json` has `seq`. Not raised until ticket #1120 (redaction) lands. | Read another version, or do without the body. |
 | `S0017` | `Erased` | As `Redacted`, for a version whose subject was erased. It is not undone. `to_json` has `seq`. Not raised until ticket #1122 (erasure) lands. | Read another version, or do without the body. |
+| `S0018` | `NotSealed` | `subjects_allowed` was asked of a mode other than `sealed`, or `put_subject` of a store that is not sealed. Nothing was written. | Use a sealed store, or keep the record without a subject. |
+| `S0019` | `Locked` | A subject's records cannot be opened or written: the store or reader has no erasure capability, or the capability does not hold the key that wraps the subject's key (it is lost, or another store's). Nothing was read. | Give the erasure capability that holds the key, or accept that the data is lost. |
+| `S0020` | `SubjectErased` | The subject was erased: its key is destroyed. Its records cannot be read and none can be written for it. Not undone. | Nothing. |
+| `S0021` | `Keyring` | The keyring or the erasure capability's state cannot be used (damaged, an unknown version, a subject with no entry, a subject on hold). `to_json` has no extra member. | Restore the file from a copy, or stop. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -403,6 +407,50 @@ The crash model, `formal/tla/StoreLog.tla`, and its design note, `formal/tla/sto
 - The test filesystem keeps unsynced writes in program order. A real filesystem may keep a later write and lose an earlier one. The chain check makes that harmless in the model.
 - Bit rot and a file that someone edits on purpose are not in the model.
 - A crash is a point between two steps, never inside one `append`. A torn write is a choice of the test filesystem.
+
+## Subject keys and the erasure capability
+
+A sealed store can seal one subject's records under a key of that subject alone, so that destroying the key erases the records from the store and from every copy of it (ADR 0056, ADR 0057). `put_subject(erasure, random, subject, key, value)` writes such a record (`random` makes the subject's key when it has none; the capability and the random source are arguments of the call, not held by the store, so a program that only opens a store gains no authority), `get_subject(key)` reads it, and `destroy_subject(erasure, subject)` destroys the subject's key. Records that name no subject are unchanged.
+
+```
+let erasure = store.Erasure.new(keys_read, keys_home)
+store.open_with(read, dir, key, codec, erasure, |s: store.Store<Item>| {
+    var st = s
+    let _ = st.put_subject(erasure, random, "alice", "profile/alice", item)
+    let _ = st.get_subject("profile/alice")   // Ok(Some(item))
+})
+```
+
+**How it works.** Each subject has a random 256-bit key. The keys sit in `keyring.osk` in the store's directory, each wrapped with ChaCha20-Poly1305 under a key that HKDF-SHA-256 derives from the **wrapping key**, the store's identifier, the subject, the key version and a random salt of that subject. The wrapping key and the salts are held by the **erasure capability** (`store.Erasure`) in a directory of its own, in the file `erasure.state`. That directory must not be the store's. The wrapping key is never written to the store's directory, never derived from the store key, and never in a message, an error or a record. A subject's value is sealed under its key inside the record's ordinary seal, so the chain, the labels and `verify` work without any subject key. A snapshot keeps the value sealed the same way, and a snapshot that is written after an erasure leaves the subject's records out.
+
+**What needs the capability.** `put_subject` and `destroy_subject` take the erasure capability as an argument, and a subject's records open only for a store or reader that was given it when it opened (`open_with`, `read_with`). A program that only reads or writes ordinary records, or holds the history capability, can do none of it: `get_subject` is `Locked` (`S0019`) for it, and a capability that does not hold the subject's key (a lost or another one) makes `put_subject` `Locked` the same way. A program that holds the erasure capability cannot read the past: it is not the history capability. `get` of a subject's key returns nothing. A subject's records have no `history` or `get_at` yet; `get_rev`, `put_if`, `delete` and labels work as for any key.
+
+**Sealed stores only.** Only a sealed store encrypts a body, so only it can hold subject keys. `subjects_allowed(mode)` gives `NotSealed` (`S0018`) for every other mode, and `put_subject` asks it of the store's mode. The sealed mode is the only one that exists so far; the plain and authenticated modes of spec #1072 will make that refusal reachable from `open`.
+
+**What is not there yet.** Read this before you rely on it.
+
+- **The keyring is not covered by the log or the checkpoint.** A change to it writes no log record, and nothing hashes it into the chain. A person who can write to the store's directory can delete an `erased` entry, or put an older keyring back, and the store does not notice. Putting an old keyring back does not bring an erased subject back, because the salt is gone from the capability's state, but deleting the `erased` entry makes the subject read as `Locked` instead of `Erased`. Covering the keyring is spec #1073's later tickets (#1122 and the checkpoint, #1078).
+- **`destroy_subject` takes any erasure capability and writes no log record.** It records no actor and no reason code, and it checks no hold. Anyone who can build a `store.Erasure` over the directory (and has the store open for writing) can call it. #1122 puts the record, the actor, the reason and the hold check on top of it. The capability cannot yet be narrowed to a set of subjects.
+- **The `NotSealed` refusal is only reachable through `subjects_allowed(mode)`.** Every store is sealed today, so `put_subject` never refuses on its own mode. The other modes, and the refusal from `open`, come with #1072.
+
+**What the capability's file protects.** `erasure.state` holds the wrapping key in the clear, as hex, so it is written like a private key: mode `0600` on Linux and macOS (the temporary file too; a temporary file that others can read is refused), and on Windows the access list of the directory that holds it, which must be one only the owner can read. Every change to it takes the lock of that directory, so two stores that use one capability keep each other's salts and the wrapping key. The key is held as a `Secret` in the program and wiped when dropped; the text that is read from and written to the file (hex in a string) cannot be cleared by the language, so a key stays in that memory until it is reused. Putting a subject's record over a key that already holds plain versions is refused with `Conflict` (`S0010`, expected revision `0`), because `history` and `get_at` would still show those versions: pick a new key. `history`, `get_at` and `changes_since` never carry a subject's value; `changes_since` lists the key and its revision.
+
+**Erasing.** `destroy_subject` is the primitive that erasure (#1122) is built on. It sets the keyring entry to `erased` and removes the wrapped key, writes the keyring (write a new file, sync, rename), and only then drops the capability's salt for the subject. The wrapping key stays, because it wraps other subjects. From then on the subject's records read as `SubjectErased` (`S0020`), and a second call says so too. It does not yet write the log record with the actor and a reason code, hold or release a subject, or put the keyring under the checkpoint: those come with #1122 and #1078, and until then a keyring put back from an older copy is not detected as such (it only fails to unwrap, see below).
+
+**Erasure is only as strong as the destruction of the wrapping key and of the other copies.** These copies exist, and the guide says it in the same words everywhere:
+
+- The erasure capability's own directory (`erasure.state`): the wrapping key and the salts. Erasing a subject drops its salt there. A salt is needed to unwrap a subject's key, so an old copy of the store's directory, with its old keyring, does not unwrap an erased subject even when the wrapping key is still held.
+- An operator's backup of that directory. A backup of it taken before the erasure, together with an old keyring, still unwraps the subject: erasure cannot reach it. Decide whether to keep one before the first subject is written. A backup of the wrapping key is a copy that erasure cannot reach.
+- A backup or copy of the store's directory. It holds the ciphertext and the wrapped keys and not the wrapping key, so on its own it reads nothing, with or without the store key. This is the design: destroy the key and every copy of the directory erases with it.
+- A program's memory and anything it wrote elsewhere. A program that read a record before the erasure may still hold it.
+- Freed blocks. Oska does not overwrite freed blocks of a disk. Only a destroyed key erases them.
+- Metadata stays: the key, the label, the sequence number and the time of an erased subject's records.
+
+**A lost wrapping key loses the data, on purpose.** If the capability's directory is lost, every subject sealed under it is unreadable in the store and in every backup, and nothing recovers it. The store still opens, the chain still verifies, and records with no subject stay readable. A program that opens with a new capability gets `Locked` for every old subject, and the first `put_subject` of a new subject makes a new wrapping key.
+
+**Format version.** Subject records do not change the format version, which stays 2. A record of a subject has no `value` in its sealed content: it has `subject`, `kver` and `sealed`, and a snapshot's record has the same members. A build before this change refuses such a record (`S0004`, "a put without a value") or treats the snapshot as damaged (falling back to the log, or `S0005`), so it never reads one wrongly (ADR 0053 asks for a new version only when a reader would misread a file). The keyring file has a format version of its own, `1`.
+
+**Errors.** `S0018` to `S0021` (see the table above). None holds a key.
 
 ## Platforms
 
