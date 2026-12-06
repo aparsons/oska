@@ -119,8 +119,12 @@ A method that declares `var self`. It can change its receiver in place, and can 
 _Avoid_: inout, mut ref
 
 **Prelude**:
-The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities. A type that a program declares itself shadows a prelude name in that program (ADR 0052). It holds no function that does I/O, and the manifest's `edition` key versions it.
+The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the capabilities that `main` takes for common work. A type that a program declares itself shadows a prelude name in that program (ADR 0052). `Budget`, `Sched`, `Spawn`, `TestContext` and the approval types are not in it: they are in `std.budget`, `std.sched`, `std.proc`, `std.test` and `std.approval`. It holds no function that does I/O, and the manifest's `edition` key versions it.
 _Avoid_: stdlib (for this subset), builtins, ambient names
+
+**Edition**:
+The version of the prelude that a package is written for, a year in a string such as `"2026"`, set by the `edition` key of the manifest. A manifest without the key means the current edition. A change that can alter what existing code means ships in a new edition. An edition `oskac` does not know is `E0439`, and the lockfile records the edition of each package.
+_Avoid_: release, language version, prelude version
 
 **Checked program**:
 A program the checker has accepted, with every name, method call, and conversion already resolved, and every expression and slot typed. Both the interpreter and the native backend run only checked programs.
@@ -305,7 +309,7 @@ A set of modules published together from one git repository and named by its URL
 _Avoid_: crate, library (for this concept)
 
 **Manifest**:
-The file in which a package states its identity, its direct dependencies, and the authority approved for each one.
+The file in which a package states its identity, its edition, its direct dependencies, and the authority approved for each one.
 _Avoid_: package file, config
 
 **Package cache**:
@@ -313,7 +317,7 @@ A local directory that holds fetched packages, keyed by package URL and version 
 _Avoid_: vendor directory, registry
 
 **Lockfile**:
-The record of the exact version, commit, content hash and computed authority of every package in the dependency graph.
+The record of the exact version, edition, commit, content hash and computed authority of every package in the dependency graph.
 
 **Direct dependency**:
 A package named in the manifest. Only direct dependencies need authority approval.
