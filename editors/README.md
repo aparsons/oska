@@ -18,3 +18,18 @@ tables, and `generate-tables.py` writes everything the grammars take from it.
 - npm packages are pinned by hash in `vscode/package-lock.json` and installed
   with `npm ci --ignore-scripts` (ADR 0067). Nothing in `crates/` depends on
   this directory.
+
+## tree-sitter
+
+`tree-sitter/` is a token-level grammar for Helix, Zed and Neovim, made for
+highlighting: `grammar.js` (generated from `grammar.template.js` and the lexer's
+tables), the generated parser source in `src/` (committed), and
+`queries/highlights.scm`. It does not parse expressions or declarations; names
+after `fn`, `struct`, `enum` and `trait` are found from adjacent tokens.
+
+The CLI is a binary release asset. The npm package that wraps it downloads it
+without a hash, so `tree-sitter/install-cli.sh` downloads the asset itself and
+runs it only when its SHA-256 equals the one in `tree-sitter/cli-sha256.txt`.
+`tree-sitter/test/corpus.mjs` parses every `.osk` file of the repository, checks
+there is no error node, and checks that every keyword, constant, string and
+number token of `oskac lex` is captured by a highlight query.

@@ -6,8 +6,8 @@ The lexer is the one source of truth. `oskac lex --tables` prints its keyword,
 operator and literal tables as JSON. This script saves them as
 `tables/lexer-tables.json`, derives `tables/grammar-tables.json` (the
 regular-expression alternations the grammars embed) and fills the TextMate
-template into `vscode/syntaxes/oska.tmLanguage.json`. All three outputs are
-committed.
+template into `vscode/syntaxes/oska.tmLanguage.json`, and fills the tree-sitter template into
+`tree-sitter/grammar.js`. All four outputs are committed.
 
     editors/generate-tables.py            write the two files
     editors/generate-tables.py --check    change nothing; exit 1 if either file
@@ -17,7 +17,7 @@ committed.
 
 `--oskac PATH` names the `oskac` to run (default: `target/debug/oskac` in the
 repository when it exists, else `oskac` on PATH). The script reads the
-template and writes only its three outputs.
+templates and writes only its four outputs.
 """
 
 import argparse
@@ -34,6 +34,9 @@ GRAMMAR_TABLES = os.path.join(TABLES, "grammar-tables.json")
 SYNTAXES = os.path.join(HERE, "vscode", "syntaxes")
 TEXTMATE_TEMPLATE = os.path.join(SYNTAXES, "oska.tmLanguage.template.json")
 TEXTMATE_GRAMMAR = os.path.join(SYNTAXES, "oska.tmLanguage.json")
+TREE_SITTER = os.path.join(HERE, "tree-sitter")
+TREE_SITTER_TEMPLATE = os.path.join(TREE_SITTER, "grammar.template.js")
+TREE_SITTER_GRAMMAR = os.path.join(TREE_SITTER, "grammar.js")
 
 SECTIONS = ("keywords", "constants", "operators", "delimiters", "separators")
 
@@ -118,6 +121,21 @@ def textmate(tables):
     return fill(template, names)
 
 
+def tree_sitter(tables):
+    """grammar.js: the template with each `/*@name@*/ []` replaced by the
+    lexer's list. tree-sitter generate then makes src/ from it."""
+    with open(TREE_SITTER_TEMPLATE, encoding="utf-8") as handle:
+        text = handle.read()
+    for name in SECTIONS:
+        marker = "/*@" + name + "@*/ []"
+        if marker not in text:
+            sys.exit(f"tree-sitter template: no marker for {name}")
+        text = text.replace(marker, json.dumps(tables[name]))
+    if "/*@" in text:
+        sys.exit("tree-sitter template: an unfilled marker")
+    return text
+
+
 def render(value):
     return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
 
@@ -147,6 +165,7 @@ def main():
         LEXER_TABLES: text,
         GRAMMAR_TABLES: render(derive(tables)),
         TEXTMATE_GRAMMAR: render(textmate(tables)),
+        TREE_SITTER_GRAMMAR: tree_sitter(tables),
     }
 
     stale = []
