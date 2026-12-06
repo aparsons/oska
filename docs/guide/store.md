@@ -311,7 +311,7 @@ let one = st.get_at(grant, "notes/a", 12)          // the version written at seq
 
 `redact(erasure, key, seq, reason)` takes the body of one older version out of what the store reads and out of the live files (ADR 0056). It is a method of `Store` and needs the erasure capability (`store.Erasure`, ADR 0057), which is a different authority from the history capability: reading the past does not let a program redact it, and redacting does not let it read. A `Reader` has no `redact`. `reason` is a `store.RedactReason`: `SubjectRequest`, `Legal`, `Mistake` or `Other`, a fixed code (`subject_request`, `legal`, `mistake`, `other`) and never free text, so the reason cannot carry the data that was removed.
 
-```oska fragment
+```
 st.set_actor("erin")
 st.redact(erasure, "notes/a", 12, store.RedactReason.SubjectRequest)?
 ```
