@@ -91,12 +91,13 @@ Inside `body`, a `Store<T>` has these methods:
 - `get_rev(key)` gives a key's revision, and `put_if` and `delete_if` write only at a revision. See [revisions](#revisions-and-conditional-writes).
 - `changes_since(seq, limit)` lists the keys that changed after `seq`, a page at a time. See [changes since](#changes-since-a-sequence-number).
 - `history(grant, key, before, limit)` and `get_at(grant, key, seq)` read the retained versions of a key, with a `store.History` capability. `set_actor(name)` names who writes. See [history](#history).
+- `diff(grant, key, from, to)` puts two versions side by side, and `restore(grant, key, seq)` and `restore_if(grant, key, seq, expected)` write an old version as a new write. See [diff and restore](#diff-and-restore).
 - `label(key)` gives the label of a record. See [labels](#labels-and-trust).
 - `snapshot()` writes a snapshot. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
-A `Reader<T>` has `get`, `len`, `get_rev`, `changes_since`, `history`, `get_at`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
+A `Reader<T>` has `get`, `len`, `get_rev`, `changes_since`, `history`, `get_at`, `diff`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
 
 A key is `Untrusted<String>`. A record's text fields are `Untrusted<String>` too.
 
@@ -164,6 +165,8 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0013` | `NoVersion` | `get_at` asked for a version that the store does not hold: the key had no write at that sequence number, or a snapshot dropped it. `to_json` has `seq`. | Use `history` to see which versions are retained. |
 | `S0014` | `Schema` | A record's schema version cannot be read: the codec has no upcaster from it, it is newer than the codec's, the codec declares none, or the record's fingerprint is not the one of that version's schema. Nothing is read or repaired. `to_json` has `schema`, the version in the header. | Update the program, add the upcaster, or fix the schema that changed without a new version. |
 | `S0015` | `Incompatible` | The codec's schema versions break the compatibility rules. It is raised when the store opens, before any record is read. `to_json` has `from`. | Make the change compatible, or write the upcaster as a function. |
+| `S0016` | `Redacted` | A version was asked for (`get_at`, `diff`, `restore`) whose body was redacted: it keeps its sequence number, key and label and has no body. Nothing was written. `to_json` has `seq`. Not raised until ticket #1120 (redaction) lands. | Read another version, or do without the body. |
+| `S0017` | `Erased` | As `Redacted`, for a version whose subject was erased. It is not undone. `to_json` has `seq`. Not raised until ticket #1122 (erasure) lands. | Read another version, or do without the body. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -286,6 +289,18 @@ let one = st.get_at(grant, "notes/a", 12)          // the version written at seq
 **No format version for the actor.** The actor is an optional member of the sealed content of a record, and an optional member `actor` of a snapshot's record, written only when one was named. The readers ignore a member they do not know, and read a record or snapshot with none as an empty actor, so a log or snapshot written before history opens as it did and `format` stays 2 (ADR 0053 asks for a new version only when a reader would misread a file). A store that names no actor writes the bytes it always did. A store that does, read by a version of `oskac` from before history, reads without the actor. A test opens a log written before this change and one snapshot without an actor.
 
 **What is retained, and where it is kept.** Versions are kept in memory while the store is open and are rebuilt when it opens: from the log after the last snapshot, and from the snapshot for the rest. The log's line format does not change (the actor is an optional member of the sealed content), and a snapshot's records gain an optional `actor`. Retention is applied at a snapshot, and the default policy keeps only the current version of each live key. So with the default policy, after a snapshot (in the same session or after a reopen) `history` of a live key gives one version, the current one, with its actor, and a deleted key has none: its tombstone goes with its older versions, as `changes_since` already says. Before the first snapshot every version since the log began is there. A policy that keeps more (the last k versions, the last M sequence numbers, a rule per classification) is a later ticket of spec #1073 and would keep those versions in the snapshot.
+
+## Diff and restore
+
+`diff(grant, key, from, to)` gives the two versions written at sequence numbers `from` and `to`, side by side: a `Diff` with `from` and `to`, each a `Version` as `get_at` gives it. **Labels apply to both sides.** Each side has its label as read, the join with every later version of the key, so the older side is never shown below its class, whichever order you ask in. The store does not compare the values, because a stored type need not be comparable: compare `from.value` and `to.value` in your own program. The errors are `get_at`'s for the first side that fails (`Denied`, `NoVersion`, and `Redacted` or `Erased` for a version with no body). `diff` is on a `Store` and on a `Reader`.
+
+`restore(grant, key, seq)` writes the version that was written at `seq` again, **as a new write**: it gets a new sequence number, the old version stays in the log and in history, and nothing is rewritten. A tombstone restores as a delete. The new write carries the label of the version as read (its own label joined with every later version of the key) and never less than the label that a `put` through this store gets, so **a restore never lowers a label**. If an old trusted value was overwritten by an untrusted one, restoring the old value writes it untrusted: the restore is a decision of the program that holds the capabilities, not a way to wash a label. The actor is the store's own (`set_actor`), not the one who wrote the old version. `restore` needs two capabilities: the history capability that covers the key (else `Denied`) and this open store, which writes. A `Reader` has no `restore`.
+
+`restore_if(grant, key, seq, expected)` is `restore` that writes only when the key is still at revision `expected` (`0` for a key with no record), as `put_if`; otherwise `Conflict` (`S0010`) and nothing is written. **Prefer it.** A restore usually follows a look at the current record, and a plain `restore` would silently replace a write that someone made after that look. Read `get_rev`, decide, and restore with the revision. `restore` is for a program that owns the key and wants the old version back whatever is there.
+
+**Redacted and erased versions.** The error type has `Redacted` (`S0016`, a version whose body was redacted) and `Erased` (`S0017`, a version whose subject was erased), and `get_at`, `diff` and `restore` are meant to return them and write nothing. **Nothing raises them yet.** No version can be redacted or erased until ticket #1120 (redaction) and ticket #1122 (erasure) land, so today `restore` of such a version cannot happen. Those tickets add the check and the tests, and complete the acceptance line "a restore of a redacted or erased version returns a typed error" of ticket #1117.
+
+**Restore under a store floor.** `restore` never writes below the store's floor, because it joins with the label a `put` through the store gets. Only the trust flag can differ today (every class is `public`, and the floor is the lowest label), so the tests pin the trust flag only; a floor above `public` is not expressible yet.
 
 ## Labels and trust
 

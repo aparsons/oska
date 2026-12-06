@@ -172,10 +172,17 @@ pub enum StoreError {
     // (`Schema.resolves`): the version an upcaster is from and the reason.
     // Raised when the store opens, before any record is read.
     Incompatible(Int, String),
+    // `S0016`: a version was asked for whose body was redacted (ADR 0056): the
+    // sequence number. The version keeps its sequence number, key and label,
+    // and has no body to read, restore or diff. Nothing was written.
+    Redacted(Int),
+    // `S0017`: a version was asked for whose subject was erased (ADR 0057): the
+    // sequence number. As `Redacted`, and not undone. Nothing was written.
+    Erased(Int),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0015`, one for each variant.
+    // The error's stable code: `S0001` to `S0017`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -193,6 +200,8 @@ impl StoreError {
             StoreError.NoVersion(_) => "S0013"
             StoreError.Schema(_, _, _) => "S0014"
             StoreError.Incompatible(_, _) => "S0015"
+            StoreError.Redacted(_) => "S0016"
+            StoreError.Erased(_) => "S0017"
         }
     }
 
@@ -215,6 +224,8 @@ impl StoreError {
             StoreError.NoVersion(_) => "The store holds no version at the sequence"
             StoreError.Schema(_, _, _) => "A record's schema version cannot be read"
             StoreError.Incompatible(_, _) => "The codec's schema versions are not compatible"
+            StoreError.Redacted(_) => "The version's body was redacted"
+            StoreError.Erased(_) => "The version's subject was erased"
         }
     }
 
@@ -236,6 +247,8 @@ impl StoreError {
             StoreError.TooOld(_, _) => 0
             StoreError.Denied => 0
             StoreError.NoVersion(_) => 0
+            StoreError.Redacted(_) => 0
+            StoreError.Erased(_) => 0
         }
     }
 
@@ -262,6 +275,8 @@ impl StoreError {
                 let to = from + 1
                 "version {from} to {to}: {why}"
             }
+            StoreError.Redacted(seq) => "the body of the version at sequence {seq} was redacted"
+            StoreError.Erased(seq) => "the subject of the version at sequence {seq} was erased"
         }
     }
 
@@ -310,6 +325,14 @@ impl StoreError {
                 let why = self.reason()
                 "store: incompatible schema: {why}"
             }
+            StoreError.Redacted(_) => {
+                let why = self.reason()
+                "store: redacted: {why}"
+            }
+            StoreError.Erased(_) => {
+                let why = self.reason()
+                "store: erased: {why}"
+            }
             _ => damaged(self.line(), self.reason())
         }
     }
@@ -319,9 +342,9 @@ impl StoreError {
     // (when the error is about a line), `live` and `budget` (for `Budget`),
     // `size` and `limit` (for `Limit`), `format` (for `Format`), `expected`
     // and `actual` (for `Conflict`), `requested` and `retained` (for
-    // `TooOld`), `seq` (for `NoVersion`), `schema` (for `Schema`: the version in the
-    // header) and `from` (for `Incompatible`: the version of the upcaster). The
-    // detail of an `Io` error holds the operating system's text, so it is
+    // `TooOld`), `seq` (for `NoVersion`, `Redacted` and `Erased`), `schema`
+    // (for `Schema`: the version in the header) and `from` (for
+    // `Incompatible`: the version of the upcaster). The detail of an `Io` error holds the operating system's text, so it is
     // untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
@@ -355,6 +378,12 @@ impl StoreError {
                 members.push(number("retained", retained))
             }
             StoreError.NoVersion(seq) => {
+                members.push(number("seq", seq))
+            }
+            StoreError.Redacted(seq) => {
+                members.push(number("seq", seq))
+            }
+            StoreError.Erased(seq) => {
                 members.push(number("seq", seq))
             }
             StoreError.Schema(_, tag, _) => {
@@ -1002,6 +1031,19 @@ pub struct Versions<T> {
     pub more: Bool,
 }
 
+// Two versions of one key side by side, as `diff` gives them: `from` and
+// `to`, each as `get_at` gives it, so each carries its label as read (the
+// join with the labels of every later version, ADR 0056). A diff is not more
+// readable than its two sides: a side that history does not give is the error
+// `get_at` gives. The store does not compare the values, because a stored type
+// need not be comparable; compare `from.value` and `to.value` where the type
+// is known.
+pub struct Diff<T> {
+    pub key: Untrusted<String>,
+    pub from: Version<T>,
+    pub to: Version<T>,
+}
+
 // The history capability (ADR 0056, ADR 0008): the authority to read the
 // versions a store retains, apart from the capability that opened the store.
 // A program that can read the current record cannot read the past unless it
@@ -1186,6 +1228,13 @@ fn get_at_state<T>(state: State<T>, grant: History, key: Untrusted<String>, seq:
         None => {}
     }
     Err(StoreError.NoVersion(seq))
+}
+
+// The two versions of `key` at `from` and `to`, each with its joined label.
+fn diff_state<T>(state: State<T>, grant: History, key: Untrusted<String>, from: Int, to: Int) -> Result<Diff<T>, StoreError> {
+    let a = get_at_state(state, grant, key, from)?
+    let b = get_at_state(state, grant, key, to)?
+    Ok(Diff(key: key, from: a, to: b))
 }
 
 // A store open for writing. It exists only inside the body of `open`,
@@ -2139,6 +2188,15 @@ impl<T> Reader<T> {
         get_at_state(self.state, grant, key, seq)
     }
 
+    // The versions of `key` written at sequence numbers `from` and `to`, side
+    // by side. Each side has the label `get_at` gives (joined with every later
+    // version), so a diff never shows the older side below its class. The
+    // errors are `get_at`'s, for the first side that fails (`Denied`,
+    // `NoVersion`, and `Redacted` or `Erased` for a version that has no body).
+    pub fn diff(self, grant: History, key: Untrusted<String>, from: Int, to: Int) -> Result<Diff<T>, StoreError> {
+        diff_state(self.state, grant, key, from, to)
+    }
+
     // The live records that `query` matches, each with its label. It fails
     // with `Budget`, reading nothing, when the store holds more live
     // records than `budget`.
@@ -2219,6 +2277,45 @@ impl<T> Store<T> {
         get_at_state(self.state, grant, key, seq)
     }
 
+    // The versions of `key` written at sequence numbers `from` and `to`, side
+    // by side. Each side has the label `get_at` gives (joined with every later
+    // version), so a diff never shows the older side below its class. The
+    // errors are `get_at`'s, for the first side that fails (`Denied`,
+    // `NoVersion`, and `Redacted` or `Erased` for a version that has no body).
+    pub fn diff(self, grant: History, key: Untrusted<String>, from: Int, to: Int) -> Result<Diff<T>, StoreError> {
+        diff_state(self.state, grant, key, from, to)
+    }
+
+    // Write the version of `key` that was written at sequence number `seq`
+    // again, as a new write at a new sequence number: nothing is rewritten and
+    // the old version stays in the log (ADR 0056). A tombstone restores as a
+    // delete. The new write has the label of the version as read (the join of
+    // its own with every later version of the key) and never less than the
+    // label a `put` through this store gets, so a restore never lowers a
+    // label: an old public value written before a secret one comes back as
+    // secret. `grant` is the history capability, and this store's own
+    // capability writes. Errors: `Denied` and `NoVersion` as `get_at`, and
+    // `Redacted` (`S0016`) or `Erased` (`S0017`) for a version that has no
+    // body. Nothing is written for an error.
+    pub fn restore(var self, grant: History, key: Untrusted<String>, seq: Int) -> Result<(), StoreError> {
+        let v = get_at_state(self.state, grant, key, seq)?
+        let label = higher(v.label, self.new_label())
+        match v.value {
+            Some(value) => self.put_labeled(key, value, label)
+            None => self.delete_labeled(key, label)
+        }
+    }
+
+    // `restore`, if the key is still at revision `expected` (`0` for a key
+    // with no record), as `put_if`: otherwise `Conflict` and nothing is
+    // written. Read `get_rev`, look at the old version, and restore with the
+    // revision, so a write by anyone else in between is not silently lost.
+    pub fn restore_if(var self, grant: History, key: Untrusted<String>, seq: Int, expected: Int) -> Result<(), StoreError> {
+        let _ = get_at_state(self.state, grant, key, seq)?
+        expect_revision(self.state, key, expected)?
+        self.restore(grant, key, seq)
+    }
+
     // Keep at most the newest `n` versions of each key in memory, from now
     // on (`n` is at least 1 and at most 1000, the default): older ones are
     // dropped as a version is added. The bound lasts for this open store and
@@ -2266,6 +2363,11 @@ impl<T> Store<T> {
     // returns `Ok`: the write is acknowledged and survives a crash.
     pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
         let label = self.new_label()
+        self.put_labeled(key, value, label)
+    }
+
+    // `put` with the label the caller chose, which is never lower than `new_label`.
+    fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<(), StoreError> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         self.commit(body)?
         self.state.index.put(key, value)
@@ -2281,6 +2383,11 @@ impl<T> Store<T> {
     // `delete` record. Acknowledged as `put` is.
     pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
         let label = self.new_label()
+        self.delete_labeled(key, label)
+    }
+
+    // `delete` with the label the caller chose, which is never lower than `new_label`.
+    fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<(), StoreError> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor, self.codec)?
         self.commit(body)?
         let _ = self.state.index.remove(key)
