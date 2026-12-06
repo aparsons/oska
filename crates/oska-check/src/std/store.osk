@@ -1290,24 +1290,25 @@ pub fn subjects_allowed(mode: String) -> Result<(), StoreError> {
 
 // The erasure capability (ADR 0057, ADR 0008): the authority over the keys
 // that wrap subject keys. It holds a directory outside the store's, one to
-// read and one to write (they reach the same directory), and a source of
-// random bytes. A program that holds it can write records for a subject and
+// read and one to write (they reach the same directory). It holds no source of
+// random bytes: a call that makes a key (`put_subject`) is given one, so a
+// program that only opens a store gains no authority. A program that holds it
+// can write records for a subject and
 // destroy a subject's keys; a program that holds only the capability that
 // opened the store, or the history capability, can do neither, and cannot
 // read a subject's records.
 pub cap struct Erasure {
     look: DirRead,
     home: DirWrite,
-    random: Random,
 }
 
 impl Erasure {
     // The erasure capability that keeps its state in the directory that
-    // `look` and `home` reach, and draws keys from `random`. The directory
+    // `look` and `home` reach. The directory
     // must not be the store's directory, or a copy of the store would hold the
     // wrapping key (the guide says where to keep it).
-    pub fn new(look: DirRead, home: DirWrite, random: Random) -> Erasure {
-        Erasure(look: look, home: home, random: random)
+    pub fn new(look: DirRead, home: DirWrite) -> Erasure {
+        Erasure(look: look, home: home)
     }
 }
 
@@ -1776,7 +1777,7 @@ struct Unlocked {
 // untrusted text. The capability's state is written before the keyring and
 // the keyring before the record, so a crash leaves a key that no record uses,
 // never a record with no key.
-fn subject_key(grant: Erasure, dir: DirWrite, current: Option<Keyring>, subject: Untrusted<String>, create: Bool) -> Result<Unlocked, StoreError> {
+fn subject_key(grant: Erasure, dir: DirWrite, current: Option<Keyring>, random: Random, subject: Untrusted<String>, create: Bool) -> Result<Unlocked, StoreError> {
     let ring = match current {
         Some(r) => r
         None => Keyring(id: "", entries: [])
@@ -1798,14 +1799,14 @@ fn subject_key(grant: Erasure, dir: DirWrite, current: Option<Keyring>, subject:
             }
             let wrapping = match held.wrapping {
                 Some(w) => w
-                None => grant.random.secure_bytes(32)
+                None => random.secure_bytes(32)
             }
             var id = ring.id
             if id.len() == 0 {
-                id = reveal(grant.random.secure_bytes(16)).to_hex()
+                id = reveal(random.secure_bytes(16)).to_hex()
             }
-            let sk = grant.random.secure_bytes(32)
-            let salt = reveal(grant.random.secure_bytes(32)).to_hex()
+            let sk = random.secure_bytes(32)
+            let salt = reveal(random.secure_bytes(32)).to_hex()
             let wrapped = wrap_key(wrapping, id, subject, KEY_VERSION, salt, sk)?
             var salts = held.salts
             salts.push(Salt(store: id, subject: subject, kver: KEY_VERSION, salt: salt))
@@ -1845,7 +1846,6 @@ pub cap struct Store<T> {
     actor: Untrusted<String>,
     mode: String,
     ring: Option<Keyring>,
-    erasure: Option<Erasure>,
 }
 
 // A store open for reading.
@@ -2575,7 +2575,7 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
         if state.fresh || state.torn {
             rewrite(locked, state.kept)?
         }
-        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring, erasure: None)))
+        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
     })
     match locked {
         Ok(inner) => inner
@@ -2597,7 +2597,7 @@ pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: 
         if state.fresh || state.torn {
             rewrite(locked, state.kept)?
         }
-        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring, erasure: Some(erasure))))
+        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
     })
     match locked {
         Ok(inner) => inner
@@ -3013,7 +3013,8 @@ impl<T> Store<T> {
         higher(Label(classification: Classification.Public, trust: self.codec.trust), self.state.floor)
     }
 
-    // Write `value` under `key` for `subject`, replacing a record that was
+    // Write `value` under `key` for `subject` (`random` makes its key when the
+    // subject has none), replacing a record that was
     // there (ADR 0057). The value is sealed under the subject's own key, which
     // is made, wrapped and kept in the keyring when the subject has none, so
     // `get` does not return it: `get_subject` does, and only for a program that
@@ -3024,15 +3025,9 @@ impl<T> Store<T> {
     // that cannot be used. Nothing is written for an error. A subject's records
     // have no history yet (`history`, `get_at`), and `put_if` and the label
     // work as for any key.
-    pub fn put_subject(var self, subject: Untrusted<String>, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+    pub fn put_subject(var self, grant: Erasure, random: Random, subject: Untrusted<String>, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
         subjects_allowed(self.mode)?
-        let grant = match self.erasure {
-            Some(g) => g
-            None => {
-                return Err(StoreError.Locked)
-            }
-        }
-        let unlocked = subject_key(grant, self.dir, self.ring, subject, true)?
+        let unlocked = subject_key(grant, self.dir, self.ring, random, subject, true)?
         self.ring = Some(unlocked.ring)
         let sk = unlocked.key
         let label = self.new_label()
@@ -3085,13 +3080,7 @@ impl<T> Store<T> {
     // needs is gone. A second call is `Erased` too (and drops a salt that a
     // crash left). `Locked` with no erasure capability, `Keyring` (`S0021`)
     // for a subject with no entry or on hold.
-    pub fn destroy_subject(var self, subject: Untrusted<String>) -> Result<(), StoreError> {
-        let grant = match self.erasure {
-            Some(g) => g
-            None => {
-                return Err(StoreError.Locked)
-            }
-        }
+    pub fn destroy_subject(var self, grant: Erasure, subject: Untrusted<String>) -> Result<(), StoreError> {
         let ring = match self.ring {
             Some(r) => r
             None => {

@@ -97,7 +97,7 @@ fn main(io: Stdout, fs: Fs, random: Random) -> Result<(), IoError> {{
     let codec = store.Codec.new(to_value, from_value)
     let kread = fs.read_only().restrict_to("/{keys}")
     let khome = fs.write_only().restrict_to("/{keys}")
-    let erasure = store.Erasure.new(kread, khome, random)
+    let erasure = store.Erasure.new(kread, khome)
 {body}
     Ok(())
 }}
@@ -198,8 +198,8 @@ fn world() -> FakeHost {
 }
 
 /// Alice's record `a1` and bob's `b1`, a plain record `p`.
-const WRITE: &str = r#"        lines.push(done(st.put_subject("alice", "a1", item(7))))
-        lines.push(done(st.put_subject("bob", "b1", item(8))))
+const WRITE: &str = r#"        lines.push(done(st.put_subject(erasure, random, "alice", "a1", item(7))))
+        lines.push(done(st.put_subject(erasure, random, "bob", "b1", item(8))))
         lines.push(done(st.put("p", item(9))))"#;
 
 const READ: &str = r#"            lines.push(shown(st.get_subject("a1")))
@@ -245,10 +245,12 @@ fn a_subjects_records_open_with_the_capability_and_fail_without_it() {
         run_on(&mut host, &reader_without(plain)),
         format!("{locked}\n{locked}\np 9\n")
     );
-    let write = r#"        lines.push(done(st.put_subject("alice", "a2", item(1))))
+    let write = r#"        lines.push(done(st.put_subject(erasure, random, "alice", "a2", item(1))))
         lines.push(shown(st.get_subject("a1")))"#;
+    // The writer opened without the capability, and given one over another directory (no key for alice).
+    let mut other = world_from(&host).with_dir("elsewhere");
     assert_eq!(
-        run_on(&mut host, &writer_without(write)),
+        run_in(&mut other, "elsewhere", &writer_without(write)),
         format!("{locked}\n{locked}\n")
     );
     // The refused write left nothing behind.
@@ -299,12 +301,12 @@ fn an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyrin
     let old_log = text_of(&host, "data/log");
     let old_state = text_of(&host, "keys/erasure.state");
 
-    let erase = r#"        lines.push(done(st.destroy_subject("alice")))
+    let erase = r#"        lines.push(done(st.destroy_subject(erasure, "alice")))
         lines.push(shown(st.get_subject("a1")))
         lines.push(shown(st.get_subject("b1")))
-        lines.push(done(st.destroy_subject("alice")))
-        lines.push(done(st.destroy_subject("nobody")))
-        lines.push(done(st.put_subject("alice", "a3", item(1))))"#;
+        lines.push(done(st.destroy_subject(erasure, "alice")))
+        lines.push(done(st.destroy_subject(erasure, "nobody")))
+        lines.push(done(st.put_subject(erasure, random, "alice", "a3", item(1))))"#;
     let erased = "S0020 store: subject erased: the subject's key was destroyed";
     assert_eq!(
         run_on(&mut host, &writer(erase)),
@@ -422,7 +424,7 @@ fn the_wrapping_key_and_the_subject_keys_never_reach_the_store_directory_or_a_pr
     printed.push_str(&run_on(
         &mut host,
         &writer(
-            r#"        lines.push(done(st.destroy_subject("alice")))
+            r#"        lines.push(done(st.destroy_subject(erasure, "alice")))
         lines.push(shown(st.get_subject("a1")))
         lines.push(shown(st.get_subject("b1")))"#,
         ),
@@ -475,7 +477,7 @@ fn a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone() {
     let mut host = world();
     assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
     let snap = r#"        lines.push(done(st.snapshot()))
-        lines.push(done(st.put_subject("alice", "a2", item(5))))"#;
+        lines.push(done(st.put_subject(erasure, random, "alice", "a2", item(5))))"#;
     assert_eq!(run_on(&mut host, &writer(snap)), "ok\nok\n");
     // The snapshot is there, and holds no value in the clear.
     let snapshot = text_of(&host, "data/snapshot");
@@ -496,7 +498,7 @@ fn a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone() {
     assert_eq!(
         run_on(
             &mut host,
-            &writer("        lines.push(done(st.destroy_subject(\"alice\")))")
+            &writer("        lines.push(done(st.destroy_subject(erasure, \"alice\")))")
         ),
         "ok\n"
     );
@@ -585,7 +587,7 @@ fn a_keyring_that_does_not_read_is_a_typed_error_and_nothing_is_opened() {
 #[test]
 fn a_subjects_record_has_a_revision_a_label_and_can_be_deleted_like_any_key() {
     let mut host = world();
-    let steps = r#"        lines.push(done(st.put_subject("alice", "a1", item(1))))
+    let steps = r#"        lines.push(done(st.put_subject(erasure, random, "alice", "a1", item(1))))
         let r1 = st.get_rev("a1")
         lines.push("rev {r1}")
         lines.push(done(st.put_if("a1", item(2), 99)))
@@ -593,7 +595,7 @@ fn a_subjects_record_has_a_revision_a_label_and_can_be_deleted_like_any_key() {
         lines.push(shown(st.get_subject("a1")))
         let r2 = st.get_rev("a1")
         lines.push("rev {r2}")
-        lines.push(done(st.put_subject("alice", "a1", item(3))))
+        lines.push(done(st.put_subject(erasure, random, "alice", "a1", item(3))))
         lines.push(shown(st.get_subject("a1")))
         lines.push(done(st.put("a1", item(4))))
         lines.push(shown(st.get_subject("a1")))

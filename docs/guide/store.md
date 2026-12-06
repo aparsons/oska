@@ -395,20 +395,20 @@ The crash model, `formal/tla/StoreLog.tla`, and its design note, `formal/tla/sto
 
 ## Subject keys and the erasure capability
 
-A sealed store can seal one subject's records under a key of that subject alone, so that destroying the key erases the records from the store and from every copy of it (ADR 0056, ADR 0057). `put_subject(subject, key, value)` writes such a record, `get_subject(key)` reads it, and `destroy_subject(subject)` destroys the subject's key. Records that name no subject are unchanged.
+A sealed store can seal one subject's records under a key of that subject alone, so that destroying the key erases the records from the store and from every copy of it (ADR 0056, ADR 0057). `put_subject(erasure, random, subject, key, value)` writes such a record (`random` makes the subject's key when it has none; the capability and the random source are arguments of the call, not held by the store, so a program that only opens a store gains no authority), `get_subject(key)` reads it, and `destroy_subject(erasure, subject)` destroys the subject's key. Records that name no subject are unchanged.
 
 ```
-let erasure = store.Erasure.new(keys_read, keys_home, random)
+let erasure = store.Erasure.new(keys_read, keys_home)
 store.open_with(read, dir, key, codec, erasure, |s: store.Store<Item>| {
     var st = s
-    let _ = st.put_subject("alice", "profile/alice", item)
+    let _ = st.put_subject(erasure, random, "alice", "profile/alice", item)
     let _ = st.get_subject("profile/alice")   // Ok(Some(item))
 })
 ```
 
 **How it works.** Each subject has a random 256-bit key. The keys sit in `keyring.osk` in the store's directory, each wrapped with ChaCha20-Poly1305 under a key that HKDF-SHA-256 derives from the **wrapping key**, the store's identifier, the subject, the key version and a random salt of that subject. The wrapping key and the salts are held by the **erasure capability** (`store.Erasure`) in a directory of its own, in the file `erasure.state`. That directory must not be the store's. The wrapping key is never written to the store's directory, never derived from the store key, and never in a message, an error or a record. A subject's value is sealed under its key inside the record's ordinary seal, so the chain, the labels and `verify` work without any subject key. A snapshot keeps the value sealed the same way, and a snapshot that is written after an erasure leaves the subject's records out.
 
-**What needs the capability.** `put_subject`, `get_subject` of an opened subject, and `destroy_subject` need the erasure capability (`open_with`, `read_with`). A program that only reads or writes ordinary records, or holds the history capability, can do none of it: `get_subject` is `Locked` (`S0019`) for it, and a store opened with `open` refuses `put_subject` the same way. A program that holds the erasure capability cannot read the past: it is not the history capability. `get` of a subject's key returns nothing. A subject's records have no `history` or `get_at` yet; `get_rev`, `put_if`, `delete` and labels work as for any key.
+**What needs the capability.** `put_subject` and `destroy_subject` take the erasure capability as an argument, and a subject's records open only for a store or reader that was given it when it opened (`open_with`, `read_with`). A program that only reads or writes ordinary records, or holds the history capability, can do none of it: `get_subject` is `Locked` (`S0019`) for it, and a capability that does not hold the subject's key (a lost or another one) makes `put_subject` `Locked` the same way. A program that holds the erasure capability cannot read the past: it is not the history capability. `get` of a subject's key returns nothing. A subject's records have no `history` or `get_at` yet; `get_rev`, `put_if`, `delete` and labels work as for any key.
 
 **Sealed stores only.** Only a sealed store encrypts a body, so only it can hold subject keys. `subjects_allowed(mode)` gives `NotSealed` (`S0018`) for every other mode, and `put_subject` asks it of the store's mode. The sealed mode is the only one that exists so far; the plain and authenticated modes of spec #1072 will make that refusal reachable from `open`.
 
