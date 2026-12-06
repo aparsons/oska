@@ -168,6 +168,7 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.Incompatible(1, "$.note: a required field that the old schema does not have"),
         store.StoreError.Redacted(5),
         store.StoreError.Erased(6),
+        store.StoreError.NotRedactable(7, "a tombstone has no body"),
         store.StoreError.NotSealed,
         store.StoreError.Locked,
         store.StoreError.SubjectErased,

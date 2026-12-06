@@ -305,7 +305,7 @@ The rule a snapshot applies to decide which old versions of a record the store k
 _Avoid_: expiry, TTL, history setting
 
 **Redaction**:
-Replacing the body of one stored version with its hash, so the chain and the checkpoint stay valid while the data is gone. It is not a delete, which writes a tombstone and keeps the earlier versions. Not built yet.
+Taking one older version's body out of what the store reads, with `redact` and the erasure capability. The redaction is itself a record in the log with its actor and a reason code, so the chain stays valid; the version keeps its sequence number, key and label and reads as `Redacted`. The sealed body leaves the live files at the next snapshot, and stays in earlier backups and freed blocks. It is not a delete, which writes a tombstone and keeps the earlier versions.
 _Avoid_: scrub, wipe
 
 **Subject key**:

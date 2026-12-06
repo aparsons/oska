@@ -139,10 +139,10 @@ A signed checkpoint would detect this. It is a later spec.
 `store.verify(read, key)` checks every file of the store and writes nothing. It checks each line's hash, its link to the line before, its sequence number and its seal, and the snapshot's hash, seal and link to the log. It needs the store key, because a seal is checked with the key, and it shows no record's content. Run it on a copy of a backup. Damage is not an `Err`: it is the report, a `store.Report`, with `to_json()`:
 
 ```json
-{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the hash does not match the record"}
+{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the hash does not match the record","redacted":0}
 ```
 
-`ok` is `false` when any file does not check. `lines` counts the log lines that checked before the first bad one, and `bad_seq` is the sequence number of that bad record, with its `code` and `why`. `torn` is `true` for a last line that is cut short, which is not damage: opening for writing cuts it off. `snapshot` is `none`, `good`, or `damaged:` and the reason. `verify` repairs nothing and does not look at a value's type, because it takes no codec; `store.read` finds that. A file that cannot be read at all is an `Err` (`S0001`).
+`ok` is `false` when any file does not check. `lines` counts the log lines that checked before the first bad one, and `bad_seq` is the sequence number of that bad record, with its `code` and `why`. `torn` is `true` for a last line that is cut short, which is not damage: opening for writing cuts it off. `snapshot` is `none`, `good`, or `damaged:` and the reason. `redacted` is the number of redaction records in the log (see [Redaction](#redaction)): a redaction is a record of the chain that checks like any other, so it is counted, never reported as damage. `verify` repairs nothing and does not look at a value's type, because it takes no codec; `store.read` finds that. A file that cannot be read at all is an `Err` (`S0001`).
 
 ## Error codes
 
@@ -165,12 +165,13 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0013` | `NoVersion` | `get_at` asked for a version that the store does not hold: the key had no write at that sequence number, or a snapshot dropped it. `to_json` has `seq`. | Use `history` to see which versions are retained. |
 | `S0014` | `Schema` | A record's schema version cannot be read: the codec has no upcaster from it, it is newer than the codec's, the codec declares none, or the record's fingerprint is not the one of that version's schema. Nothing is read or repaired. `to_json` has `schema`, the version in the header. | Update the program, add the upcaster, or fix the schema that changed without a new version. |
 | `S0015` | `Incompatible` | The codec's schema versions break the compatibility rules. It is raised when the store opens, before any record is read. `to_json` has `from`. | Make the change compatible, or write the upcaster as a function. |
-| `S0016` | `Redacted` | A version was asked for (`get_at`, `diff`, `restore`) whose body was redacted: it keeps its sequence number, key and label and has no body. Nothing was written. `to_json` has `seq`. Not raised until ticket #1120 (redaction) lands. | Read another version, or do without the body. |
+| `S0016` | `Redacted` | A version was asked for (`get_at`, `diff`, `restore`) whose body was redacted: it keeps its sequence number, key and label and has no body. Nothing was written. `to_json` has `seq`. | Read another version, or do without the body. |
 | `S0017` | `Erased` | As `Redacted`, for a version whose subject was erased. It is not undone. `to_json` has `seq`. Not raised until ticket #1122 (erasure) lands. | Read another version, or do without the body. |
 | `S0018` | `NotSealed` | `subjects_allowed` was asked of a mode other than `sealed`, or `put_subject` of a store that is not sealed. Nothing was written. | Use a sealed store, or keep the record without a subject. |
 | `S0019` | `Locked` | A subject's records cannot be opened or written: the store or reader has no erasure capability, or the capability does not hold the key that wraps the subject's key (it is lost, or another store's). Nothing was read. | Give the erasure capability that holds the key, or accept that the data is lost. |
 | `S0020` | `SubjectErased` | The subject was erased: its key is destroyed. Its records cannot be read and none can be written for it. Not undone. | Nothing. |
 | `S0021` | `Keyring` | The keyring or the erasure capability's state cannot be used (damaged, an unknown version, a subject with no entry, a subject on hold). `to_json` has no extra member. | Restore the file from a copy, or stop. |
+| `S0022` | `NotRedactable` | `redact` was refused: the version is the key's current one, a tombstone, or already redacted. `to_json` has `seq`. Nothing was written. | Delete or overwrite the key first, or leave it. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -302,9 +303,32 @@ let one = st.get_at(grant, "notes/a", 12)          // the version written at seq
 
 `restore_if(grant, key, seq, expected)` is `restore` that writes only when the key is still at revision `expected` (`0` for a key with no record), as `put_if`; otherwise `Conflict` (`S0010`) and nothing is written. **Prefer it.** A restore usually follows a look at the current record, and a plain `restore` would silently replace a write that someone made after that look. Read `get_rev`, decide, and restore with the revision. `restore` is for a program that owns the key and wants the old version back whatever is there.
 
-**Redacted and erased versions.** The error type has `Redacted` (`S0016`, a version whose body was redacted) and `Erased` (`S0017`, a version whose subject was erased), and `get_at`, `diff` and `restore` are meant to return them and write nothing. **Nothing raises them yet.** No version can be redacted or erased until ticket #1120 (redaction) and ticket #1122 (erasure) land, so today `restore` of such a version cannot happen. Those tickets add the check and the tests, and complete the acceptance line "a restore of a redacted or erased version returns a typed error" of ticket #1117.
+**Redacted and erased versions.** `get_at`, `diff` and `restore` (and `restore_if`) of a redacted version return `Redacted` (`S0016`) and write nothing; see [Redaction](#redaction). `Erased` (`S0017`, a version whose subject was erased) is raised by ticket #1122 (erasure), which is not built yet.
 
 **Restore under a store floor.** `restore` never writes below the store's floor, because it joins with the label a `put` through the store gets. Only the trust flag can differ today (every class is `public`, and the floor is the lowest label), so the tests pin the trust flag only; a floor above `public` is not expressible yet.
+
+## Redaction
+
+`redact(erasure, key, seq, reason)` takes the body of one older version out of what the store reads (ADR 0056). It is a method of `Store` and needs the erasure capability (`store.Erasure`, ADR 0057), which is a different authority from the history capability: reading the past does not let a program redact it, and redacting does not let it read. A `Reader` has no `redact`. `reason` is a `store.RedactReason`: `SubjectRequest`, `Legal`, `Mistake` or `Other`, a fixed code (`subject_request`, `legal`, `mistake`, `other`) and never free text, so the reason cannot carry the data that was removed.
+
+```
+st.set_actor("erin")
+st.redact(erasure, "notes/a", 12, store.RedactReason.SubjectRequest)?
+```
+
+**What it does.** The version keeps its sequence number, key, operation, actor and label. `history` lists it with `redacted` true and no value. `get_at`, `diff` and `restore` (and `restore_if`) of it are `Redacted` (`S0016`, with `seq`), and nothing is written. The key's current value, its revision and `changes_since` are unchanged.
+
+**It is a chain event with its actor.** A redaction appends one record to the log: the operation `redact`, the key, the target sequence number, the reason's code and the actor of the store (`set_actor`), sealed like any record. It takes a sequence number, so it extends the chain and shows in `describe().sequence`. `redactions()` on a `Store` or `Reader` lists the redactions in the log since the last snapshot (`seq`, `key`, `target`, `reason`, `actor`; no body). `verify` counts them in `redacted` and does not call them damage.
+
+**What cannot be redacted.** The key's current version (delete or overwrite the key, then redact the older version), a tombstone (it has no body) and a version that is already redacted are `NotRedactable` (`S0022`). A sequence number the key has no retained version at is `NoVersion` (`S0013`). Nothing is written for an error.
+
+**Old bytes.** The version's own line in the log is not rewritten: its hash is the hash of its sealed text, and the next record links to it, so rewriting it would break the chain. The sealed body leaves the file at the next `snapshot`, which drops the front of the log and keeps no older version. **Redaction does not remove bytes from an earlier backup, and the file system does not overwrite freed blocks**, so a copy of the store taken before the snapshot, and the blocks of the old log, still hold the sealed body, which opens with the store key. Only subject keys (#1121) make data unreadable in a backup. Call `snapshot` after a redaction if the live files must lose the body.
+
+**Until the snapshot, the redaction is a log tail.** The hash chain does not show a log cut at a line break (see "Crashes and damage"), so a log without its last record, the redaction, opens and shows the version again. A snapshot after the redaction makes it permanent in the live files, because the snapshot holds no old version. The signed checkpoint (a later ticket) closes this gap.
+
+**A crash.** A redaction is one appended and synced record. A crash before the sync leaves a store without it (or a torn last line, which open drops), and after it a store with it; a snapshot after it has the steps of any snapshot. `crates/oska-run/tests/store_redaction.rs` crashes a run of puts, a redaction and a snapshot at every step, and recovery opens, verifies and never shows a version whose redaction was acknowledged. Redacting again after a crash is safe: it succeeds or says the version is already redacted or gone.
+
+**No format version.** The record is a new operation in the sealed content, and the line format and the hash are unchanged, so `format` stays 2 (ADR 0053 asks for a new version only when a reader would misread a file; a build before this change refuses the record with `S0004`, "an unknown operation", and never reads it wrongly). A store with no redaction is byte for byte what it was, and a store that was written before redaction opens as before. The chain verifies without the key, as before: a redaction record is an ordinary line to it.
 
 ## Labels and trust
 
