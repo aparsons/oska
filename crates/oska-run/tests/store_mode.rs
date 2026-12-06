@@ -140,13 +140,11 @@ fn a_new_store_is_sealed_and_its_header_names_the_mode() {
 }
 
 #[test]
-fn asking_for_plaintext_modes_is_refused_and_writes_nothing() {
-    for mode in ["Authenticated", "Plain"] {
-        let mut host = FakeHost::new().with_dir("data");
-        let out = stdout(&mut host, &put_in(mode));
-        assert!(out.contains("\"code\":\"S0010\""), "{mode}: {out}");
-        assert_eq!(log(&host), None, "{mode}: nothing is written");
-    }
+fn asking_for_plain_is_refused_and_writes_nothing() {
+    let mut host = FakeHost::new().with_dir("data");
+    let out = stdout(&mut host, &put_in("Plain"));
+    assert!(out.contains("\"code\":\"S0010\""), "{out}");
+    assert_eq!(log(&host), None, "nothing is written");
 }
 
 #[test]
@@ -169,16 +167,20 @@ fn a_mode_this_version_does_not_know_is_refused_with_a_typed_error() {
 }
 
 #[test]
-fn a_plaintext_mode_in_a_header_is_refused_and_a_mode_that_is_not_a_name_too() {
-    for to in [
-        "\"mode\":\"plain\"",
-        "\"mode\":\"authenticated\"",
-        "\"mode\":7",
-    ] {
+fn plain_in_a_header_is_refused_and_a_mode_that_is_not_a_name_too() {
+    for to in ["\"mode\":\"plain\"", "\"mode\":7"] {
         let mut host = world_with_mode(to);
         let out = stdout(&mut host, DESCRIBE);
         assert!(out.contains("\"code\":\"S0010\""), "{to}: {out}");
     }
+}
+
+#[test]
+fn authenticated_in_the_header_of_a_sealed_record_is_a_corrupt_log() {
+    // The seal is hex, not the clear JSON an Authenticated record has.
+    let mut host = world_with_mode("\"mode\":\"authenticated\"");
+    let out = stdout(&mut host, DESCRIBE);
+    assert!(out.contains("\"code\":\"S0002\""), "{out}");
 }
 
 #[test]

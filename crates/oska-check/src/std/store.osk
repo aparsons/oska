@@ -16,9 +16,25 @@
 // breaks it, and checking the chain needs no key.
 //
 // Mode (ADR 0055). Each header names the store's mode (`sealed`; a header
-// with none is sealed). This version builds only Sealed: a header that names
-// another mode, or a name it does not know, is `Mode` (`S0010`), refused
-// before the record is opened.
+// with none is sealed). This version builds Sealed and Authenticated: a
+// header that names another mode, or a name it does not know, is `Mode`
+// (`S0010`), refused before the record is opened. A log has one mode: a
+// record that names another than the one before it is `Mode` too.
+//
+// Authenticated (ADR 0055, ticket #1104). The record's content follows its
+// header in the clear, as JSON, in place of the seal. Nothing is secret, so
+// the store accepts only `Public` records: a `put` above `Public` is `Class`
+// (`S0011`) and writes nothing, and a header whose class is not `public` is
+// a corrupt log (`S0002`), so an editor cannot raise a label on the file.
+// The chain is rebuilt easily by someone with no key, so every `TAG_EVERY`
+// records, and when `open` ends, the store appends a tag record: an entry of
+// the chain whose content is `{"op":"tag","tag":...}`, the HMAC-SHA-256
+// (`std.hmac`) under a key from the store key of the sequence number and the
+// hash of the record before. A tag that does not match is `WrongKey`
+// (`S0003`): the key is wrong or the log was edited and its chain rebuilt.
+// An edit before the last tag is found there; the records after it (at most
+// `TAG_EVERY`, more only after a crash) are covered by the next tag. The
+// store key is only ever handed to HKDF, so it never reaches the directory.
 //
 // Sealing. The store key is a `Secret<Bytes>` that the caller gives to
 // `open` and `read`, and that is never written. Each record has its own
@@ -96,6 +112,7 @@
 
 use std.chacha20poly1305
 use std.hkdf
+use std.hmac
 use std.json
 use std.sha2
 
@@ -103,6 +120,10 @@ use std.sha2
 // header has no `format` is version 1, as every record was before ADR 0053;
 // a header that names a version above this one is `Format` (`S0009`).
 const FORMAT: Int = 2
+
+// Records between two tags of an Authenticated store: the window in which an
+// edit that rebuilds the chain goes unseen until the next tag.
+const TAG_EVERY: Int = 64
 
 // The hash that the first record links to: 64 zeros.
 const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -154,10 +175,14 @@ pub enum StoreError {
     // names a mode this version does not know, a mode that is not built
     // yet, or a mode that is not the one the program asked for.
     Mode(Int, String),
+    // `S0011`: a record above `Public` was refused by a store whose mode
+    // keeps records in the clear: the line (`0` for a `put` or `delete`) and
+    // the reason. Nothing is written.
+    Class(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0010`, one for each variant.
+    // The error's stable code: `S0001` to `S0011`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -170,6 +195,7 @@ impl StoreError {
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
             StoreError.Mode(_, _) => "S0010"
+            StoreError.Class(_, _) => "S0011"
         }
     }
 
@@ -187,6 +213,7 @@ impl StoreError {
             StoreError.Limit(_, _) => "A record or snapshot is too large"
             StoreError.Format(_, _) => "The store's format version is not known"
             StoreError.Mode(_, _) => "The store's mode cannot be used"
+            StoreError.Class(_, _) => "A record is above Public in a store that keeps records in the clear"
         }
     }
 
@@ -199,6 +226,7 @@ impl StoreError {
             StoreError.Snapshot(line, _) => line
             StoreError.Format(line, _) => line
             StoreError.Mode(line, _) => line
+            StoreError.Class(line, _) => line
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -221,6 +249,7 @@ impl StoreError {
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
             StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
             StoreError.Mode(_, why) => why
+            StoreError.Class(_, why) => why
         }
     }
 
@@ -241,6 +270,10 @@ impl StoreError {
                 "store: too large to read back: {why}"
             }
             StoreError.Mode(0, _) => {
+                let why = self.reason()
+                "store: {why}"
+            }
+            StoreError.Class(0, _) => {
                 let why = self.reason()
                 "store: {why}"
             }
@@ -310,8 +343,8 @@ pub enum Classification {
 // How a store protects its records on disk, fixed when the store is created
 // and written in every record's header (ADR 0055). `Sealed` is the default:
 // each record is sealed under the store key. `Authenticated` and `Plain` are
-// the plaintext modes. This version builds only `Sealed`: a program that
-// asks for another mode, or a file whose header names one, gets `Mode`
+// the plaintext modes. This version builds `Sealed` and `Authenticated`: a
+// program that asks for `Plain`, or a file whose header names it, gets `Mode`
 // (`S0010`), so no program gets a plaintext store by accident.
 pub enum StoreMode {
     Sealed,
@@ -346,8 +379,27 @@ impl StoreMode {
     fn built(self) -> Bool {
         match self {
             StoreMode.Sealed => true
-            StoreMode.Authenticated => false
+            StoreMode.Authenticated => true
             StoreMode.Plain => false
+        }
+    }
+
+    // Whether the mode has the keyed tags: a tag record every `TAG_EVERY`
+    // records and when `open` ends.
+    fn keyed(self) -> Bool {
+        match self {
+            StoreMode.Sealed => false
+            StoreMode.Authenticated => true
+            StoreMode.Plain => false
+        }
+    }
+
+    // Whether the mode keeps records in the clear, and so only `Public` ones.
+    fn plaintext(self) -> Bool {
+        match self {
+            StoreMode.Sealed => false
+            StoreMode.Authenticated => true
+            StoreMode.Plain => true
         }
     }
 }
@@ -496,6 +548,7 @@ struct State<T> {
     snapshot: Int,
     format: Int,
     mode: StoreMode,
+    since: Int,
 }
 
 // A snapshot that was read and checked: the live records and their labels
@@ -515,7 +568,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, mode: StoreMode.Sealed)
+    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, mode: StoreMode.Sealed, since: 0)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -657,12 +710,12 @@ fn derive(prk: Secret<Bytes>, seq: Int, purpose: String) -> Option<Secret<Bytes>
     hkdf.expand(prk, "{purpose} {seq}".to_bytes(), 32)
 }
 
-fn header_of(seq: Int, prev: Untrusted<String>, label: Label) -> Untrusted<String> {
+fn header_of(seq: Int, prev: Untrusted<String>, label: Label, mode: StoreMode) -> Untrusted<String> {
     let class = label.classification.name()
     let trust = label.trust.name()
     json.encode(json.Value.Object([
         json.Member(key: "format", value: json.Value.Number(json.Number.from_int(FORMAT))),
-        json.Member(key: "mode", value: json.Value.Text(StoreMode.Sealed.name())),
+        json.Member(key: "mode", value: json.Value.Text(mode.name())),
         json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(seq))),
         json.Member(key: "prev", value: json.Value.Text(prev)),
         json.Member(key: "class", value: json.Value.Text(class)),
@@ -700,7 +753,10 @@ fn seal(prk: Secret<Bytes>, seq: Int, key_purpose: String, nonce_purpose: String
 }
 
 // The line's text after its hash: the header, a space, and the seal.
-fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>) -> Result<Untrusted<String>, StoreError> {
+fn body_of(prk: Secret<Bytes>, mode: StoreMode, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>) -> Result<Untrusted<String>, StoreError> {
+    if mode.plaintext() && label.classification.rank() > 0 {
+        return Err(StoreError.Class(0, "a record above public cannot be written to a store that keeps records in the clear"))
+    }
     var members = [
         json.Member(key: "op", value: json.Value.Text(op)),
         json.Member(key: "key", value: json.Value.Text(name)),
@@ -715,8 +771,66 @@ fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, 
     if text.byte_len() > json.MAX_LENGTH {
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
     }
+    if mode.plaintext() {
+        // In the clear, after the header; nothing is secret in this mode.
+        let header = header_of(seq, prev, label, mode)
+        return Ok("{header} {text}")
+    }
     let plain = Secret.new(copied(text.to_bytes()))
-    seal(prk, seq, "key", "nonce", header_of(seq, prev, label), plain)
+    seal(prk, seq, "key", "nonce", header_of(seq, prev, label, mode), plain)
+}
+
+// What a tag covers: the sequence number of the tag record and the hash of
+// the record before it, which is the chain's head and so every record before.
+fn tag_message(seq: Int, prev: Untrusted<String>) -> Untrusted<Bytes> {
+    "oska.store.tag {seq} {prev}".to_bytes()
+}
+
+// The text after the hash of the tag record `seq`, which follows the record
+// whose line hashes to `prev`: the header and the clear content, an `op` of
+// `tag` and the HMAC-SHA-256 of `tag_message` as hex. The tag key is derived
+// from the store key and `seq`, and the tag is public.
+fn tag_body(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>) -> Result<Untrusted<String>, StoreError> {
+    let key = match derive(prk, seq, "tag key") {
+        Some(k) => k
+        None => {
+            return Err(StoreError.Seal("no tag key"))
+        }
+    }
+    let tag = reveal(hmac.sha256(key, tag_message(seq, prev))).to_hex()
+    let text = json.encode(json.Value.Object([
+        json.Member(key: "op", value: json.Value.Text("tag")),
+        json.Member(key: "tag", value: json.Value.Text(tag)),
+    ]))
+    let label = Label(classification: Classification.Public, trust: Trust.Trusted)
+    let header = header_of(seq, prev, label, StoreMode.Authenticated)
+    Ok("{header} {text}")
+}
+
+// Whether the tag record `seq`, whose header links to `prev`, carries the
+// right tag in `content`: `false` for a wrong key, a changed record, or a
+// tag that is missing or not hex.
+fn tag_holds(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, content: json.Value) -> Bool {
+    let key = match derive(prk, seq, "tag key") {
+        Some(k) => k
+        None => {
+            return false
+        }
+    }
+    let raw = match content.text("tag") {
+        Some(t) => {
+            match Bytes.from_hex(t) {
+                Some(b) => b
+                None => {
+                    return false
+                }
+            }
+        }
+        None => {
+            return false
+        }
+    }
+    hmac.verify_sha256(key, tag_message(seq, prev), raw)
 }
 
 // The label in an authenticated header, or `None` if it is missing or names
@@ -868,9 +982,10 @@ struct Checked {
     written: Label,
     format: Int,
     mode: StoreMode,
+    tag: Bool,
 }
 
-fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
+fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>, mode_name: String) -> Result<Checked, StoreError> {
     let parts = match line.split_once(" ") {
         Some(p) => p
         None => {
@@ -899,6 +1014,9 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
     }
     let format = format_of(head, number)?
     let mode = mode_of(head, number)?
+    if mode_name.len() > 0 && mode.name() != mode_name {
+        return Err(StoreError.Mode(number, "the mode changes inside the log"))
+    }
     match prev {
         Some(p) => {
             if head.text("prev") != Some(p) {
@@ -907,18 +1025,48 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         }
         None => {}
     }
-    let value = match unseal(prk, seq, "key", header, halves.at(1)) {
-        Some(v) => v
-        None => {
-            return Err(StoreError.WrongKey(number))
+    let value = if mode.plaintext() {
+        match json.parse(halves.at(1)) {
+            Ok(v) => v
+            Err(_) => {
+                return Err(chain(number, "the content is not JSON"))
+            }
+        }
+    } else {
+        match unseal(prk, seq, "key", header, halves.at(1)) {
+            Some(v) => v
+            None => {
+                return Err(StoreError.WrongKey(number))
+            }
         }
     }
-    // The header is authenticated now, so its label is the writer's.
+    // In a sealed store the header is authenticated now, so its label is the
+    // writer's. In a plaintext store it is only text, and a label that is not
+    // `public` is an edit: such a store never holds one.
     let written = match label_of(head) {
         Some(l) => l
         None => {
+            if mode.plaintext() {
+                return Err(chain(number, "the label is above public in a store that keeps records in the clear"))
+            }
             return Err(content(number, "the label is not one this version knows"))
         }
+    }
+    if mode.plaintext() && written.classification.rank() > 0 {
+        return Err(chain(number, "the label is above public in a store that keeps records in the clear"))
+    }
+    let op = value.text("op")
+    if op == Some("tag") && mode.keyed() {
+        let linked = match head.text("prev") {
+            Some(p) => p
+            None => {
+                return Err(chain(number, "no link to the record before"))
+            }
+        }
+        if !tag_holds(prk, seq, linked, value) {
+            return Err(StoreError.WrongKey(number))
+        }
+        return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, mode: mode, tag: true))
     }
     let name = match value.text("key") {
         Some(k) => k
@@ -926,7 +1074,6 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
             return Err(content(number, "no key"))
         }
     }
-    let op = value.text("op")
     if op == Some("put") {
         let stored = match value.get("value") {
             Some(v) => v
@@ -934,9 +1081,9 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a put without a value"))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, mode: mode))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, mode: mode, tag: false))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, mode: mode))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, mode: mode, tag: false))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -1026,8 +1173,11 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             }
             break
         }
-        let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
-        if c.put {
+        let expected = if state.seq > 0 { state.mode.name() } else { "" }
+        let c = check_line(line, number, state.seq + 1, Some(state.head), prk, expected)?
+        if c.tag {
+            state.since = 0
+        } else if c.put {
             match codec.decode(c.stored) {
                 Some(t) => {
                     state.index.put(c.name, t)
@@ -1037,9 +1187,11 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                     return Err(content(number, "the value is not of the store's type"))
                 }
             }
+            state.since = state.since + 1
         } else {
             let _ = state.index.remove(c.name)
             let _ = state.labels.remove(c.name)
+            state.since = state.since + 1
         }
         state.seq = state.seq + 1
         state.head = c.id
@@ -1242,32 +1394,103 @@ pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Rea
 // After an `Err` from `put` or `delete`, drop the store and open it again:
 // the log may or may not hold the record.
 pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
-    let floor = capability_label()
-    let prk = schedule(key)
-    let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor)?
-        if state.fresh || state.torn {
-            rewrite(locked, state.kept)?
+    open_with_mode(read, dir, key, codec, StoreMode.Sealed, body)
+}
+
+// Append the tag that closes a session of an Authenticated store: the last
+// record in the log is tagged unless it already is a tag, or unless it is
+// record `opened_at` or before, which this session did not write (so a log
+// is never tagged by a session that wrote nothing, and a tail that no tag
+// covers is not vouched for by one that only read it).
+fn close_tag(dir: DirWrite, read: DirRead, prk: Secret<Bytes>, opened_at: Int) -> Result<(), StoreError> {
+    let text = match read_log(read)? {
+        Some(t) => t
+        None => {
+            return Ok(())
         }
-        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state)))
-    })
-    match locked {
-        Ok(inner) => inner
-        Err(e) => Err(StoreError.Io(e))
     }
+    let lines = text.split("\n")
+    let count = lines.len()
+    if count < 2 {
+        return Ok(())
+    }
+    let number = count - 1
+    let line = lines.at(count - 2)
+    let parts = match line.split_once(" ") {
+        Some(p) => p
+        None => {
+            return Err(chain(number, "no hash"))
+        }
+    }
+    let head = line_head(parts.at(1), number)?
+    let halves = match parts.at(1).split_once(" ") {
+        Some(p) => p
+        None => {
+            return Err(chain(number, "no seal"))
+        }
+    }
+    let seq = match head.int("seq") {
+        Some(n) => n
+        None => {
+            return Err(chain(number, "the sequence number does not read"))
+        }
+    }
+    if seq <= opened_at {
+        return Ok(())
+    }
+    let last = match json.parse(halves.at(1)) {
+        Ok(v) => v
+        Err(_) => {
+            return Err(chain(number, "the content is not JSON"))
+        }
+    }
+    if last.text("op") == Some("tag") {
+        return Ok(())
+    }
+    let body = tag_body(prk, seq + 1, parts.at(0))?
+    let file = dir.restrict_to_file(Path.new("log"))
+    let id = hash(body)
+    sync_io(file.append("{id} {body}\n"))?
+    sync_io(file.sync())
 }
 
 // Open the store as `open` does, for a program that names the mode the store
-// must have. A store that is not there yet is created in `mode`; one that
-// is must already be in it. This version builds only `Sealed`, so another
-// mode is `Mode` (`S0010`) and nothing is written: a plaintext store is never
-// the result of a default. `open` is this call with `Sealed`.
+// must have. A store with no records yet is created in `mode`; one that has
+// some must already be in it, or the open is `Mode` (`S0010`). This version
+// builds `Sealed` and `Authenticated`; `Plain` is `Mode` too, and nothing is
+// written: a plaintext store is never the result of a default. `open` is
+// this call with `Sealed`. An Authenticated store ends the session with a
+// tag over the chain when the session wrote.
 pub fn open_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, mode: StoreMode, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
     if !mode.built() {
         let name = mode.name()
         return Err(StoreError.Mode(0, "the {name} mode is not built in this version"))
     }
-    open(read, dir, key, codec, body)
+    let floor = capability_label()
+    let prk = schedule(key)
+    let locked = dir.with_lock(|locked: DirWrite| {
+        var state = recover(read, prk, codec, floor)?
+        if state.seq == 0 {
+            state.mode = mode
+        } else if state.mode.name() != mode.name() {
+            let have = state.mode.name()
+            let want = mode.name()
+            return Err(StoreError.Mode(0, "the store is {have}, and the program asked for {want}"))
+        }
+        if state.fresh || state.torn {
+            rewrite(locked, state.kept)?
+        }
+        let opened_at = state.seq
+        let result = body(Store(dir: locked, prk: prk, codec: codec, state: state))
+        if mode.keyed() {
+            close_tag(locked, read, prk, opened_at)?
+        }
+        Ok(result)
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
 }
 
 // What a store is: the answer of `describe`. No record's content, key or
@@ -1284,8 +1507,8 @@ pub struct Description {
     // without one (it is missing or damaged: `Reader.opened` says which).
     pub snapshot: Int,
     // How the records are kept, as the store mode's name (ADR 0055):
-    // `sealed` is the only mode this version builds, every record sealed
-    // under the store key.
+    // `sealed` (every record sealed under the store key) or `authenticated`
+    // (records in the clear, with a keyed tag every 64 records and at close).
     pub mode: String,
     // Whether a signed checkpoint guards the log against being cut back.
     // Always `false` until checkpoints exist (a later spec).
@@ -1429,6 +1652,7 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
         prev = Some(FIRST)
     }
     var at_id = ""
+    var mode_name = ""
     var n = 0
     var broken = false
     while n < count {
@@ -1442,8 +1666,9 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
             break
         }
         let seq = first + number - 1
-        match check_line(line, number, seq, prev, prk) {
+        match check_line(line, number, seq, prev, prk, mode_name) {
             Ok(c) => {
+                mode_name = c.mode.name()
                 prev = Some(c.id)
                 report.lines = number
                 if has_snapshot && seq == ends {
@@ -1577,10 +1802,11 @@ impl<T> Store<T> {
     // returns `Ok`: the write is acknowledged and survives a crash.
     pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
         let label = self.new_label()
-        let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)))?
+        let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)))?
         self.commit(body)?
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
+        self.tick()?
         Ok(())
     }
 
@@ -1588,10 +1814,25 @@ impl<T> Store<T> {
     // `delete` record. Acknowledged as `put` is.
     pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
         let label = self.new_label()
-        let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None)?
+        let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "delete", key, None)?
         self.commit(body)?
         let _ = self.state.index.remove(key)
         let _ = self.state.labels.remove(key)
+        self.tick()?
+        Ok(())
+    }
+
+    // Count a record written; an Authenticated store appends its tag when
+    // `TAG_EVERY` records have none.
+    fn tick(var self) -> Result<(), StoreError> {
+        if self.state.mode.keyed() {
+            self.state.since = self.state.since + 1
+            if self.state.since >= TAG_EVERY {
+                let body = tag_body(self.prk, self.state.seq + 1, self.state.head)?
+                self.commit(body)?
+                self.state.since = 0
+            }
+        }
         Ok(())
     }
 
