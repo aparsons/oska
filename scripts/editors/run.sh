@@ -24,3 +24,37 @@ fi
 # pins them (by hash), with no install scripts.
 (cd "$here/vscode" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error)
 node "$here/vscode/test/corpus.mjs" "$oskac" "$root"
+
+# The tree-sitter grammar (ticket #1240): the committed parser source is what
+# the pinned CLI makes from grammar.js, and the grammar and its highlight
+# queries agree with the lexer on every .osk file. The CLI is a binary
+# release asset, run only when its SHA-256 equals the pinned one.
+ts_dir=$here/tree-sitter
+set +e
+ts=$("$ts_dir/install-cli.sh" "$root/target/editors-tools")
+status=$?
+set -e
+if [ "$status" -eq 3 ]; then
+  if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
+    echo "scripts/editors/run.sh: CI must run the tree-sitter grammar" >&2
+    exit 1
+  fi
+  echo "scripts/editors/run.sh: no tree-sitter CLI for this platform; skipped the tree-sitter grammar" >&2
+  exit 0
+elif [ "$status" -ne 0 ]; then
+  exit "$status"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# The parser's compiled library goes to a private directory, not the user's cache.
+export TREE_SITTER_LIBDIR=$work/lib
+mkdir -p "$work/gen" "$work/lib"
+cp "$ts_dir/grammar.js" "$ts_dir/tree-sitter.json" "$work/gen/"
+(cd "$work/gen" && "$ts" generate >/dev/null 2>&1)
+if ! diff -r "$work/gen/src" "$ts_dir/src" >/dev/null; then
+  echo "scripts/editors/run.sh: editors/tree-sitter/src is stale: run \`tree-sitter generate\` there (editors/tree-sitter/install-cli.sh installs the pinned CLI) and commit the result" >&2
+  diff -r "$work/gen/src" "$ts_dir/src" | head -20 >&2
+  exit 1
+fi
+node "$ts_dir/test/corpus.mjs" "$oskac" "$ts" "$root"
