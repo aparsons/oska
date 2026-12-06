@@ -15,6 +15,27 @@
 // one before makes the log a chain: a changed, removed or reordered record
 // breaks it, and checking the chain needs no key.
 //
+// Mode (ADR 0055). Each header names the store's mode (`sealed`; a header
+// with none is sealed). This version builds Sealed and Authenticated: a
+// header that names another mode, or a name it does not know, is `Mode`
+// (`S0010`), refused before the record is opened. A log has one mode: a
+// record that names another than the one before it is `Mode` too.
+//
+// Authenticated (ADR 0055, ticket #1104). The record's content follows its
+// header in the clear, as JSON, in place of the seal. Nothing is secret, so
+// the store accepts only `Public` records: a `put` above `Public` is `Class`
+// (`S0011`) and writes nothing, and a header whose class is not `public` is
+// a corrupt log (`S0002`), so an editor cannot raise a label on the file.
+// The chain is rebuilt easily by someone with no key, so every `TAG_EVERY`
+// records, and when `open` ends, the store appends a tag record: an entry of
+// the chain whose content is `{"op":"tag","tag":...}`, the HMAC-SHA-256
+// (`std.hmac`) under a key from the store key of the sequence number and the
+// hash of the record before. A tag that does not match is `WrongKey`
+// (`S0003`): the key is wrong or the log was edited and its chain rebuilt.
+// An edit before the last tag is found there; the records after it (at most
+// `TAG_EVERY`, more only after a crash) are covered by the next tag. The
+// store key is only ever handed to HKDF, so it never reaches the directory.
+//
 // Sealing. The store key is a `Secret<Bytes>` that the caller gives to
 // `open` and `read`, and that is never written. Each record has its own
 // key and nonce key, which HKDF-SHA-256 derives from the store key and the
@@ -89,8 +110,10 @@
 // user code and run as Oska by both backends. The comment block directly
 // above a `pub` item is its description in the API reference.
 
+use std.block
 use std.chacha20poly1305
 use std.hkdf
+use std.hmac
 use std.json
 use std.sha2
 
@@ -98,6 +121,10 @@ use std.sha2
 // header has no `format` is version 1, as every record was before ADR 0053;
 // a header that names a version above this one is `Format` (`S0009`).
 const FORMAT: Int = 2
+
+// Records between two tags of an Authenticated store: the window in which an
+// edit that rebuilds the chain goes unseen until the next tag.
+const TAG_EVERY: Int = 64
 
 // The hash that the first record links to: 64 zeros.
 const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -144,10 +171,19 @@ pub enum StoreError {
     // not read: the line and the version (`0` when the header's value is
     // not a whole number). Nothing is read or repaired.
     Format(Int, Int),
+    // `S0010`: the store's mode is not one this version can use: the line
+    // (`0` when the program asked for it) and the reason. A header that
+    // names a mode this version does not know, a mode that is not built
+    // yet, or a mode that is not the one the program asked for.
+    Mode(Int, String),
+    // `S0011`: a record above `Public` was refused by a store whose mode
+    // keeps records in the clear: the line (`0` for a `put` or `delete`) and
+    // the reason. Nothing is written.
+    Class(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0009`, one for each variant.
+    // The error's stable code: `S0001` to `S0011`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -159,6 +195,8 @@ impl StoreError {
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
+            StoreError.Mode(_, _) => "S0010"
+            StoreError.Class(_, _) => "S0011"
         }
     }
 
@@ -175,6 +213,8 @@ impl StoreError {
             StoreError.Seal(_) => "A record cannot be sealed"
             StoreError.Limit(_, _) => "A record or snapshot is too large"
             StoreError.Format(_, _) => "The store's format version is not known"
+            StoreError.Mode(_, _) => "The store's mode cannot be used"
+            StoreError.Class(_, _) => "A record is above Public in a store that keeps records in the clear"
         }
     }
 
@@ -186,6 +226,8 @@ impl StoreError {
             StoreError.Content(line, _) => line
             StoreError.Snapshot(line, _) => line
             StoreError.Format(line, _) => line
+            StoreError.Mode(line, _) => line
+            StoreError.Class(line, _) => line
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -207,6 +249,8 @@ impl StoreError {
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
             StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
+            StoreError.Mode(_, why) => why
+            StoreError.Class(_, why) => why
         }
     }
 
@@ -225,6 +269,14 @@ impl StoreError {
             StoreError.Limit(_, _) => {
                 let why = self.reason()
                 "store: too large to read back: {why}"
+            }
+            StoreError.Mode(0, _) => {
+                let why = self.reason()
+                "store: {why}"
+            }
+            StoreError.Class(0, _) => {
+                let why = self.reason()
+                "store: {why}"
             }
             _ => damaged(self.line(), self.reason())
         }
@@ -287,6 +339,70 @@ pub enum Trust {
 // built; a later level is a new variant, ranked above the ones before it.
 pub enum Classification {
     Public,
+}
+
+// How a store protects its records on disk, fixed when the store is created
+// and written in every record's header (ADR 0055). `Sealed` is the default:
+// each record is sealed under the store key. `Authenticated` and `Plain` are
+// the plaintext modes. This version builds `Sealed` and `Authenticated`: a
+// program that asks for `Plain`, or a file whose header names it, gets `Mode`
+// (`S0010`), so no program gets a plaintext store by accident.
+pub enum StoreMode {
+    Sealed,
+    Authenticated,
+    Plain,
+}
+
+impl StoreMode {
+    // The name written to the header and shown by `describe`.
+    pub fn name(self) -> String {
+        match self {
+            StoreMode.Sealed => "sealed"
+            StoreMode.Authenticated => "authenticated"
+            StoreMode.Plain => "plain"
+        }
+    }
+
+    // The mode named `text`, or `None` for a name this version does not know.
+    fn parse(text: Untrusted<String>) -> Option<StoreMode> {
+        if text == "sealed" {
+            Some(StoreMode.Sealed)
+        } else if text == "authenticated" {
+            Some(StoreMode.Authenticated)
+        } else if text == "plain" {
+            Some(StoreMode.Plain)
+        } else {
+            None
+        }
+    }
+
+    // Whether this version can write and read the mode.
+    fn built(self) -> Bool {
+        match self {
+            StoreMode.Sealed => true
+            StoreMode.Authenticated => true
+            StoreMode.Plain => false
+        }
+    }
+
+    // Whether the mode has the keyed tags: a tag record every `TAG_EVERY`
+    // records and when `open` ends.
+    fn keyed(self) -> Bool {
+        match self {
+            StoreMode.Sealed => false
+            StoreMode.Authenticated => true
+            StoreMode.Plain => false
+        }
+    }
+
+    // Whether the mode keeps records in the clear, and so only `Public` ones.
+    fn plaintext(self) -> Bool {
+        match self {
+            StoreMode.Sealed => false
+            StoreMode.Authenticated => true
+            StoreMode.Plain => true
+        }
+    }
 }
 
 impl Classification {
@@ -432,6 +548,8 @@ struct State<T> {
     opened: String,
     snapshot: Int,
     format: Int,
+    mode: StoreMode,
+    since: Int,
 }
 
 // A snapshot that was read and checked: the live records and their labels
@@ -451,7 +569,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT)
+    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, mode: StoreMode.Sealed, since: 0)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -593,11 +711,12 @@ fn derive(prk: Secret<Bytes>, seq: Int, purpose: String) -> Option<Secret<Bytes>
     hkdf.expand(prk, "{purpose} {seq}".to_bytes(), 32)
 }
 
-fn header_of(seq: Int, prev: Untrusted<String>, label: Label) -> Untrusted<String> {
+fn header_of(seq: Int, prev: Untrusted<String>, label: Label, mode: StoreMode) -> Untrusted<String> {
     let class = label.classification.name()
     let trust = label.trust.name()
     json.encode(json.Value.Object([
         json.Member(key: "format", value: json.Value.Number(json.Number.from_int(FORMAT))),
+        json.Member(key: "mode", value: json.Value.Text(mode.name())),
         json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(seq))),
         json.Member(key: "prev", value: json.Value.Text(prev)),
         json.Member(key: "class", value: json.Value.Text(class)),
@@ -635,7 +754,10 @@ fn seal(prk: Secret<Bytes>, seq: Int, key_purpose: String, nonce_purpose: String
 }
 
 // The line's text after its hash: the header, a space, and the seal.
-fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>) -> Result<Untrusted<String>, StoreError> {
+fn body_of(prk: Secret<Bytes>, mode: StoreMode, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>) -> Result<Untrusted<String>, StoreError> {
+    if mode.plaintext() && label.classification.rank() > 0 {
+        return Err(StoreError.Class(0, "a record above public cannot be written to a store that keeps records in the clear"))
+    }
     var members = [
         json.Member(key: "op", value: json.Value.Text(op)),
         json.Member(key: "key", value: json.Value.Text(name)),
@@ -650,8 +772,66 @@ fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, 
     if text.byte_len() > json.MAX_LENGTH {
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
     }
+    if mode.plaintext() {
+        // In the clear, after the header; nothing is secret in this mode.
+        let header = header_of(seq, prev, label, mode)
+        return Ok("{header} {text}")
+    }
     let plain = Secret.new(copied(text.to_bytes()))
-    seal(prk, seq, "key", "nonce", header_of(seq, prev, label), plain)
+    seal(prk, seq, "key", "nonce", header_of(seq, prev, label, mode), plain)
+}
+
+// What a tag covers: the sequence number of the tag record and the hash of
+// the record before it, which is the chain's head and so every record before.
+fn tag_message(seq: Int, prev: Untrusted<String>) -> Untrusted<Bytes> {
+    "oska.store.tag {seq} {prev}".to_bytes()
+}
+
+// The text after the hash of the tag record `seq`, which follows the record
+// whose line hashes to `prev`: the header and the clear content, an `op` of
+// `tag` and the HMAC-SHA-256 of `tag_message` as hex. The tag key is derived
+// from the store key and `seq`, and the tag is public.
+fn tag_body(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>) -> Result<Untrusted<String>, StoreError> {
+    let key = match derive(prk, seq, "tag key") {
+        Some(k) => k
+        None => {
+            return Err(StoreError.Seal("no tag key"))
+        }
+    }
+    let tag = reveal(hmac.sha256(key, tag_message(seq, prev))).to_hex()
+    let text = json.encode(json.Value.Object([
+        json.Member(key: "op", value: json.Value.Text("tag")),
+        json.Member(key: "tag", value: json.Value.Text(tag)),
+    ]))
+    let label = Label(classification: Classification.Public, trust: Trust.Trusted)
+    let header = header_of(seq, prev, label, StoreMode.Authenticated)
+    Ok("{header} {text}")
+}
+
+// Whether the tag record `seq`, whose header links to `prev`, carries the
+// right tag in `content`: `false` for a wrong key, a changed record, or a
+// tag that is missing or not hex.
+fn tag_holds(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, content: json.Value) -> Bool {
+    let key = match derive(prk, seq, "tag key") {
+        Some(k) => k
+        None => {
+            return false
+        }
+    }
+    let raw = match content.text("tag") {
+        Some(t) => {
+            match Bytes.from_hex(t) {
+                Some(b) => b
+                None => {
+                    return false
+                }
+            }
+        }
+        None => {
+            return false
+        }
+    }
+    hmac.verify_sha256(key, tag_message(seq, prev), raw)
 }
 
 // The label in an authenticated header, or `None` if it is missing or names
@@ -683,8 +863,37 @@ fn format_of(head: json.Value, line: Int) -> Result<Int, StoreError> {
     }
 }
 
-// The format version of the record whose text after its hash is `body`.
-fn line_format(body: Untrusted<String>, line: Int) -> Result<Int, StoreError> {
+// The mode in a record's header: sealed when it names none (every record
+// before ADR 0055). A name this version does not know, a value that is not
+// text, and a mode that is not built yet are refused with `Mode`, before the
+// record is opened.
+fn mode_of(head: json.Value, line: Int) -> Result<StoreMode, StoreError> {
+    match head.get("mode") {
+        None => Ok(StoreMode.Sealed)
+        Some(_) => {
+            let named = match head.text("mode") {
+                Some(t) => t
+                None => {
+                    return Err(StoreError.Mode(line, "the mode is not a name"))
+                }
+            }
+            match StoreMode.parse(named) {
+                Some(m) => {
+                    if m.built() {
+                        Ok(m)
+                    } else {
+                        let name = m.name()
+                        Err(StoreError.Mode(line, "the {name} mode is not built in this version"))
+                    }
+                }
+                None => Err(StoreError.Mode(line, "the mode is not one this version knows"))
+            }
+        }
+    }
+}
+
+// The header of the record whose text after its hash is `body`.
+fn line_head(body: Untrusted<String>, line: Int) -> Result<json.Value, StoreError> {
     let halves = match body.split_once(" ") {
         Some(p) => p
         None => {
@@ -692,9 +901,19 @@ fn line_format(body: Untrusted<String>, line: Int) -> Result<Int, StoreError> {
         }
     }
     match json.parse(halves.at(0)) {
-        Ok(head) => format_of(head, line)
+        Ok(head) => Ok(head)
         Err(_) => Err(chain(line, "the header is not JSON"))
     }
+}
+
+// The format version of the record whose text after its hash is `body`.
+fn line_format(body: Untrusted<String>, line: Int) -> Result<Int, StoreError> {
+    format_of(line_head(body, line)?, line)
+}
+
+// The mode of the record whose text after its hash is `body`.
+fn line_mode(body: Untrusted<String>, line: Int) -> Result<StoreMode, StoreError> {
+    mode_of(line_head(body, line)?, line)
 }
 
 fn chain(line: Int, why: String) -> StoreError {
@@ -763,9 +982,11 @@ struct Checked {
     stored: json.Value,
     written: Label,
     format: Int,
+    mode: StoreMode,
+    tag: Bool,
 }
 
-fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
+fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>, mode_name: String) -> Result<Checked, StoreError> {
     let parts = match line.split_once(" ") {
         Some(p) => p
         None => {
@@ -793,6 +1014,10 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         return Err(chain(number, "the sequence number is not the next one"))
     }
     let format = format_of(head, number)?
+    let mode = mode_of(head, number)?
+    if mode_name.len() > 0 && mode.name() != mode_name {
+        return Err(StoreError.Mode(number, "the mode changes inside the log"))
+    }
     match prev {
         Some(p) => {
             if head.text("prev") != Some(p) {
@@ -801,18 +1026,48 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         }
         None => {}
     }
-    let value = match unseal(prk, seq, "key", header, halves.at(1)) {
-        Some(v) => v
-        None => {
-            return Err(StoreError.WrongKey(number))
+    let value = if mode.plaintext() {
+        match json.parse(halves.at(1)) {
+            Ok(v) => v
+            Err(_) => {
+                return Err(chain(number, "the content is not JSON"))
+            }
+        }
+    } else {
+        match unseal(prk, seq, "key", header, halves.at(1)) {
+            Some(v) => v
+            None => {
+                return Err(StoreError.WrongKey(number))
+            }
         }
     }
-    // The header is authenticated now, so its label is the writer's.
+    // In a sealed store the header is authenticated now, so its label is the
+    // writer's. In a plaintext store it is only text, and a label that is not
+    // `public` is an edit: such a store never holds one.
     let written = match label_of(head) {
         Some(l) => l
         None => {
+            if mode.plaintext() {
+                return Err(chain(number, "the label is above public in a store that keeps records in the clear"))
+            }
             return Err(content(number, "the label is not one this version knows"))
         }
+    }
+    if mode.plaintext() && written.classification.rank() > 0 {
+        return Err(chain(number, "the label is above public in a store that keeps records in the clear"))
+    }
+    let op = value.text("op")
+    if op == Some("tag") && mode.keyed() {
+        let linked = match head.text("prev") {
+            Some(p) => p
+            None => {
+                return Err(chain(number, "no link to the record before"))
+            }
+        }
+        if !tag_holds(prk, seq, linked, value) {
+            return Err(StoreError.WrongKey(number))
+        }
+        return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, mode: mode, tag: true))
     }
     let name = match value.text("key") {
         Some(k) => k
@@ -820,7 +1075,6 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
             return Err(content(number, "no key"))
         }
     }
-    let op = value.text("op")
     if op == Some("put") {
         let stored = match value.get("value") {
             Some(v) => v
@@ -828,9 +1082,9 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a put without a value"))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, mode: mode, tag: false))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, mode: mode, tag: false))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -891,6 +1145,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                 state.labels.put(entry.key, higher(entry.value, floor))
             }
             state.format = line_format(parts.at(1), at + 1)?
+            state.mode = line_mode(parts.at(1), at + 1)?
             state.seq = ends
             state.head = snap.head
             state.first = first
@@ -919,8 +1174,11 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             }
             break
         }
-        let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
-        if c.put {
+        let expected = if state.seq > 0 { state.mode.name() } else { "" }
+        let c = check_line(line, number, state.seq + 1, Some(state.head), prk, expected)?
+        if c.tag {
+            state.since = 0
+        } else if c.put {
             match codec.decode(c.stored) {
                 Some(t) => {
                     state.index.put(c.name, t)
@@ -930,13 +1188,16 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                     return Err(content(number, "the value is not of the store's type"))
                 }
             }
+            state.since = state.since + 1
         } else {
             let _ = state.index.remove(c.name)
             let _ = state.labels.remove(c.name)
+            state.since = state.since + 1
         }
         state.seq = state.seq + 1
         state.head = c.id
         state.format = c.format
+        state.mode = c.mode
         kept.push(line)
     }
     state.kept = "\n".join(kept)
@@ -1049,6 +1310,106 @@ fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead
     Ok(SnapHead(seq: seq, head: prev, content: content))
 }
 
+// A record of a snapshot with its label, before it is decoded.
+struct SnapItem {
+    record: json.Value,
+    label: Label,
+}
+
+// The records of a snapshot's opened content, each with its label. A plain
+// snapshot has a `records` list whose records carry their own labels. A
+// compressed one (ticket #1107) has `units`: each unit has one label for
+// all its records, the size of its text, and the text as a block of
+// `std.block`. The size is inside the seal, so it is authenticated, and it
+// is the bound that decompression gets: a block that gives more, or fewer,
+// bytes than the size is refused, so a damaged file is no decompression bomb.
+// `Err` is the reason the snapshot does not check.
+fn snapshot_items(content: json.Value) -> Result<List<SnapItem>, String> {
+    var items: List<SnapItem> = []
+    match content.list("units") {
+        Some(units) => {
+            for unit in units {
+                let label = match label_of(unit) {
+                    Some(l) => l
+                    None => {
+                        return Err("a label this version does not know")
+                    }
+                }
+                let size = match unit.int("size") {
+                    Some(n) => n
+                    None => {
+                        return Err("a unit without a size")
+                    }
+                }
+                if size < 0 {
+                    return Err("a unit with a size below zero")
+                }
+                let packed = match unit.text("block") {
+                    Some(t) => t
+                    None => {
+                        return Err("a unit without a block")
+                    }
+                }
+                let raw = match Bytes.from_hex(packed) {
+                    Some(b) => b
+                    None => {
+                        return Err("a unit block that is not hex")
+                    }
+                }
+                let unpacked = match block.decompress(raw, size) {
+                    Ok(b) => b
+                    Err(e) => {
+                        let code = e.code()
+                        return Err("a unit block that does not decompress ({code})")
+                    }
+                }
+                if unpacked.len() != size {
+                    return Err("a unit block that is not the size it says")
+                }
+                let text = match unpacked.to_text() {
+                    Some(t) => t
+                    None => {
+                        return Err("a unit that is not text")
+                    }
+                }
+                let parsed = match json.parse(text) {
+                    Ok(v) => v
+                    Err(_) => {
+                        return Err("a unit that is not JSON")
+                    }
+                }
+                let inside = match parsed.list("records") {
+                    Some(r) => r
+                    None => {
+                        return Err("a unit with no records")
+                    }
+                }
+                for record in inside {
+                    items.push(SnapItem(record: record, label: label))
+                }
+            }
+        }
+        None => {
+            let records = match content.list("records") {
+                Some(r) => r
+                None => {
+                    return Err("no records")
+                }
+            }
+            for record in records {
+                let label = match label_of(record) {
+                    Some(l) => l
+                    None => {
+                        return Err("a label this version does not know")
+                    }
+                }
+                items.push(SnapItem(record: record, label: label))
+            }
+        }
+    }
+    Ok(items)
+}
+
 fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Found<T> {
     let opened = match snapshot_head(text, prk) {
         Ok(h) => h
@@ -1059,26 +1420,22 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
     let seq = opened.seq
     let prev = opened.head
     let content = opened.content
-    let records = match content.list("records") {
-        Some(r) => r
-        None => {
-            return Found(snap: None, why: "no records")
+    let items = match snapshot_items(content) {
+        Ok(i) => i
+        Err(why) => {
+            return Found(snap: None, why: why)
         }
     }
     var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new())
-    for record in records {
+    for item in items {
+        let record = item.record
         let name = match record.text("key") {
             Some(k) => k
             None => {
                 return Found(snap: None, why: "a record without a key")
             }
         }
-        let written = match label_of(record) {
-            Some(l) => l
-            None => {
-                return Found(snap: None, why: "a label this version does not know")
-            }
-        }
+        let written = item.label
         let stored = match record.get("value") {
             Some(v) => v
             None => {
@@ -1134,14 +1491,98 @@ pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Rea
 // After an `Err` from `put` or `delete`, drop the store and open it again:
 // the log may or may not hold the record.
 pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    open_with_mode(read, dir, key, codec, StoreMode.Sealed, body)
+}
+
+// Append the tag that closes a session of an Authenticated store: the last
+// record in the log is tagged unless it already is a tag, or unless it is
+// record `opened_at` or before, which this session did not write (so a log
+// is never tagged by a session that wrote nothing, and a tail that no tag
+// covers is not vouched for by one that only read it).
+fn close_tag(dir: DirWrite, read: DirRead, prk: Secret<Bytes>, opened_at: Int) -> Result<(), StoreError> {
+    let text = match read_log(read)? {
+        Some(t) => t
+        None => {
+            return Ok(())
+        }
+    }
+    let lines = text.split("\n")
+    let count = lines.len()
+    if count < 2 {
+        return Ok(())
+    }
+    let number = count - 1
+    let line = lines.at(count - 2)
+    let parts = match line.split_once(" ") {
+        Some(p) => p
+        None => {
+            return Err(chain(number, "no hash"))
+        }
+    }
+    let head = line_head(parts.at(1), number)?
+    let halves = match parts.at(1).split_once(" ") {
+        Some(p) => p
+        None => {
+            return Err(chain(number, "no seal"))
+        }
+    }
+    let seq = match head.int("seq") {
+        Some(n) => n
+        None => {
+            return Err(chain(number, "the sequence number does not read"))
+        }
+    }
+    if seq <= opened_at {
+        return Ok(())
+    }
+    let last = match json.parse(halves.at(1)) {
+        Ok(v) => v
+        Err(_) => {
+            return Err(chain(number, "the content is not JSON"))
+        }
+    }
+    if last.text("op") == Some("tag") {
+        return Ok(())
+    }
+    let body = tag_body(prk, seq + 1, parts.at(0))?
+    let file = dir.restrict_to_file(Path.new("log"))
+    let id = hash(body)
+    sync_io(file.append("{id} {body}\n"))?
+    sync_io(file.sync())
+}
+
+// Open the store as `open` does, for a program that names the mode the store
+// must have. A store with no records yet is created in `mode`; one that has
+// some must already be in it, or the open is `Mode` (`S0010`). This version
+// builds `Sealed` and `Authenticated`; `Plain` is `Mode` too, and nothing is
+// written: a plaintext store is never the result of a default. `open` is
+// this call with `Sealed`. An Authenticated store ends the session with a
+// tag over the chain when the session wrote.
+pub fn open_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, mode: StoreMode, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    if !mode.built() {
+        let name = mode.name()
+        return Err(StoreError.Mode(0, "the {name} mode is not built in this version"))
+    }
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor)?
+        var state = recover(read, prk, codec, floor)?
+        if state.seq == 0 {
+            state.mode = mode
+        } else if state.mode.name() != mode.name() {
+            let have = state.mode.name()
+            let want = mode.name()
+            return Err(StoreError.Mode(0, "the store is {have}, and the program asked for {want}"))
+        }
         if state.fresh || state.torn {
             rewrite(locked, state.kept)?
         }
-        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state)))
+        let opened_at = state.seq
+        let result = body(Store(dir: locked, prk: prk, codec: codec, state: state))
+        if mode.keyed() {
+            close_tag(locked, read, prk, opened_at)?
+        }
+        Ok(result)
     })
     match locked {
         Ok(inner) => inner
@@ -1162,8 +1603,9 @@ pub struct Description {
     // The sequence number the snapshot ends at, `0` when the store opened
     // without one (it is missing or damaged: `Reader.opened` says which).
     pub snapshot: Int,
-    // How the records are kept: `sealed` is the only mode so far, every
-    // record sealed under the store key.
+    // How the records are kept, as the store mode's name (ADR 0055):
+    // `sealed` (every record sealed under the store key) or `authenticated`
+    // (records in the clear, with a keyed tag every 64 records and at close).
     pub mode: String,
     // Whether a signed checkpoint guards the log against being cut back.
     // Always `false` until checkpoints exist (a later spec).
@@ -1186,7 +1628,7 @@ impl Description {
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: false)
+    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: state.mode.name(), rollback_protection: false)
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
@@ -1307,6 +1749,7 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
         prev = Some(FIRST)
     }
     var at_id = ""
+    var mode_name = ""
     var n = 0
     var broken = false
     while n < count {
@@ -1320,8 +1763,9 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
             break
         }
         let seq = first + number - 1
-        match check_line(line, number, seq, prev, prk) {
+        match check_line(line, number, seq, prev, prk, mode_name) {
             Ok(c) => {
+                mode_name = c.mode.name()
                 prev = Some(c.id)
                 report.lines = number
                 if has_snapshot && seq == ends {
@@ -1455,10 +1899,11 @@ impl<T> Store<T> {
     // returns `Ok`: the write is acknowledged and survives a crash.
     pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
         let label = self.new_label()
-        let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)))?
+        let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)))?
         self.commit(body)?
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
+        self.tick()?
         Ok(())
     }
 
@@ -1466,10 +1911,25 @@ impl<T> Store<T> {
     // `delete` record. Acknowledged as `put` is.
     pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
         let label = self.new_label()
-        let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None)?
+        let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "delete", key, None)?
         self.commit(body)?
         let _ = self.state.index.remove(key)
         let _ = self.state.labels.remove(key)
+        self.tick()?
+        Ok(())
+    }
+
+    // Count a record written; an Authenticated store appends its tag when
+    // `TAG_EVERY` records have none.
+    fn tick(var self) -> Result<(), StoreError> {
+        if self.state.mode.keyed() {
+            self.state.since = self.state.since + 1
+            if self.state.since >= TAG_EVERY {
+                let body = tag_body(self.prk, self.state.seq + 1, self.state.head)?
+                self.commit(body)?
+                self.state.since = 0
+            }
+        }
         Ok(())
     }
 
@@ -1496,10 +1956,28 @@ impl<T> Store<T> {
     // dropping its front is atomic and, after the directory sync, durable.
     // A store with no records writes nothing.
     pub fn snapshot(var self) -> Result<(), StoreError> {
+        self.write_snapshot(false)
+    }
+
+    // Write a snapshot as `snapshot` does, with its records compressed
+    // (ADR 0055, ticket #1107). Compression is off unless a program calls
+    // this. The records go in units of at most 64 KiB of text, each with one
+    // label (one classification and one trust flag), so a unit never mixes
+    // records of different trust or classification. A store has one writer
+    // at a time, under its lock, so a unit never mixes writers either. Each
+    // unit carries the size of its text inside the snapshot's seal, and
+    // opening refuses a unit that gives any other size. A store opens and
+    // reads the same with and without compression, and a later `snapshot`
+    // may be either kind. Only the snapshot is compressed, never the log.
+    pub fn snapshot_compressed(var self) -> Result<(), StoreError> {
+        self.write_snapshot(true)
+    }
+
+    fn write_snapshot(var self, compress: Bool) -> Result<(), StoreError> {
         if self.state.seq == 0 {
             return Ok(())
         }
-        let text = snapshot_text(self.prk, self.codec, self.state)?
+        let text = snapshot_text(self.prk, self.codec, self.state, compress)?
         let tmp = Path.new("snapshot.tmp")
         sync_io(self.dir.write(tmp, text))?
         sync_io(self.dir.restrict_to_file(tmp).sync())?
@@ -1513,9 +1991,86 @@ impl<T> Store<T> {
     }
 }
 
+// The most text, in bytes, that one compression unit holds (a record larger
+// than this is a unit of its own).
+const UNIT: Int = 65536
+
+// One compression unit: the label its records share, the size of their
+// text, and the text as a hex block.
+fn unit_of(label: Label, records: List<json.Value>) -> Result<json.Value, StoreError> {
+    let text = json.encode(json.Value.Object([json.Member(key: "records", value: json.Value.List(records))]))
+    let packed = match block.compress(text.to_bytes()) {
+        Some(b) => b
+        None => {
+            return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
+        }
+    }
+    Ok(json.Value.Object([
+        json.Member(key: "class", value: json.Value.Text(label.classification.name())),
+        json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
+        json.Member(key: "size", value: json.Value.Number(json.Number.from_int(text.byte_len()))),
+        json.Member(key: "block", value: json.Value.Text(packed.to_hex())),
+    ]))
+}
+
+// The units of `state`'s live records: for each label that occurs, its
+// records in units of at most `UNIT` bytes of text.
+fn units_of<T>(codec: Codec<T>, state: State<T>) -> Result<List<json.Value>, StoreError> {
+    var seen: List<Label> = []
+    for entry in state.index.entries() {
+        let label = match state.labels.get(entry.key) {
+            Some(l) => l
+            None => state.floor
+        }
+        var known = false
+        for other in seen {
+            if other.classification.rank() == label.classification.rank() && other.trust.rank() == label.trust.rank() {
+                known = true
+            }
+        }
+        if !known {
+            seen.push(label)
+        }
+    }
+    var units: List<json.Value> = []
+    for group in seen {
+        var batch: List<json.Value> = []
+        var used = 2
+        for entry in state.index.entries() {
+            let label = match state.labels.get(entry.key) {
+                Some(l) => l
+                None => state.floor
+            }
+            if label.classification.rank() != group.classification.rank() || label.trust.rank() != group.trust.rank() {
+                continue
+            }
+            let record = json.Value.Object([
+                json.Member(key: "key", value: json.Value.Text(entry.key)),
+                json.Member(key: "value", value: codec.encode(entry.value)),
+            ])
+            let n = json.encode(record).byte_len() + 1
+            if batch.len() > 0 && used + n > UNIT {
+                units.push(unit_of(group, batch)?)
+                batch = []
+                used = 2
+            }
+            batch.push(record)
+            used = used + n
+        }
+        if batch.len() > 0 {
+            units.push(unit_of(group, batch)?)
+        }
+    }
+    Ok(units)
+}
+
 // The text of the snapshot of `state`.
-fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<Untrusted<String>, StoreError> {
+fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>, compress: Bool) -> Result<Untrusted<String>, StoreError> {
     var records = []
+    if compress {
+        let units = units_of(codec, state)?
+        return sealed_snapshot(prk, state, json.Value.Object([json.Member(key: "units", value: json.Value.List(units))]))
+    }
     for entry in state.index.entries() {
         let label = match state.labels.get(entry.key) {
             Some(l) => l
@@ -1528,7 +2083,11 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
             json.Member(key: "value", value: codec.encode(entry.value)),
         ]))
     }
-    let content = json.Value.Object([json.Member(key: "records", value: json.Value.List(records))])
+    sealed_snapshot(prk, state, json.Value.Object([json.Member(key: "records", value: json.Value.List(records))]))
+}
+
+// A snapshot line for `content`, sealed under the snapshot's keys.
+fn sealed_snapshot<T>(prk: Secret<Bytes>, state: State<T>, content: json.Value) -> Result<Untrusted<String>, StoreError> {
     let text = json.encode(content)
     if text.byte_len() > json.MAX_LENGTH {
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))

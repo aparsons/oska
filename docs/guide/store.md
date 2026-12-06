@@ -89,7 +89,7 @@ Inside `body`, a `Store<T>` has these methods:
 - `len()` counts the live records.
 - `scan(query, budget)` gives the records that match a query. See [queries](#queries-and-scan-budgets).
 - `label(key)` gives the label of a record. See [labels](#labels-and-trust).
-- `snapshot()` writes a snapshot. See [snapshots](#snapshots).
+- `snapshot()` writes a snapshot, and `snapshot_compressed()` writes one with its records compressed. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
@@ -130,7 +130,7 @@ A signed checkpoint would detect this. It is a later spec.
 {"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
 ```
 
-`format` is the format version of the newest record: `2` for a record with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2. A header that names a version above the one this build reads, below 1, or that is not a whole number is `S0009`; the error reports `0` as the version when the header's value is not a whole number. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `false` until a signed checkpoint exists, so a program that must not run on a store that can be cut back can refuse on it.
+`format` is the format version of the newest record: `2` for a record with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2. A header that names a version above the one this build reads, below 1, or that is not a whole number is `S0009`; the error reports `0` as the version when the header's value is not a whole number. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is the store's mode, written in every record's header (ADR 0055): `sealed` or `authenticated`. A store is Sealed unless the program asks for another mode with `store.open_with_mode(read, dir, key, codec, store.StoreMode.Authenticated, body)`; the mode is fixed by the first record, and a store opened in another mode than it has, a header that names `Plain` (not built yet) or a mode this version does not know, or a log whose records change mode is `S0010` and nothing is written. `store.open` is `Sealed`. A header with no `mode` is sealed. The authority report (`oskac check`) names the mode a program asks for: an `audit` line `store_mode_sealed`, `store_mode_authenticated` or `store_mode_plain` at each call of `store.open_with_mode` with a literal mode, and `store_mode_computed` when the mode is not a literal, so a reviewer finds every store with no confidentiality. A call of `store.open` asks for nothing, is Sealed, and has no line. `rollback_protection` is `false` until a signed checkpoint exists, so a program that must not run on a store that can be cut back can refuse on it.
 
 `store.verify(read, key)` checks every file of the store and writes nothing. It checks each line's hash, its link to the line before, its sequence number and its seal, and the snapshot's hash, seal and link to the log. It needs the store key, because a seal is checked with the key, and it shows no record's content. Run it on a copy of a backup. Damage is not an `Err`: it is the report, a `store.Report`, with `to_json()`:
 
@@ -155,8 +155,16 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0007` | `Seal` | The store could not seal a record. It has not happened with a key that opened a record. | Report it. |
 | `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
 | `S0009` | `Format` | A record's header names a format version this version does not read. Nothing is read or repaired. | Update `oskac`, or leave the store. |
+| `S0010` | `Mode` | A header names a store mode this version does not know or does not build, or the program asked for such a mode. Nothing is written. | Update `oskac`, or ask for `Sealed`. |
+| `S0011` | `Class` | A `put` or `delete` of a record above `Public` into a store that keeps records in the clear. Nothing is written. | Keep the record in a Sealed store. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
+
+## Authenticated mode
+
+An Authenticated store keeps its records in the clear, so other tools can read the file, and it has no confidentiality. It holds only `Public` records: a `put` of a higher classification is `S0011` and writes nothing, and a header in the file whose class is not `public` is a corrupt log (`S0002`), so an editor cannot raise a label.
+
+The hash chain needs no key, so someone who edits the file can rebuild it. A keyed tag stops that: every 64 records, and when `store.open_with_mode` ends a session that wrote, the store appends a tag record, the HMAC-SHA-256 under the store key of the hash of the record before it. A tag that does not match is `S0003`: the key is wrong, or the file was edited and its chain rebuilt. An edit with a rebuilt chain is found when the next tag is checked, so the records after the last tag are the window in which an edit goes unseen: at most 64, and more only after a crash that skipped the closing tag. A cut at a line break is not found (that needs a signed checkpoint). The store key is never written to the directory. A snapshot of an Authenticated store is still sealed under the store key.
 
 ## Labels and trust
 
@@ -203,6 +211,8 @@ A snapshot is explicit. The store never takes one by itself. Call `snapshot()` i
 `snapshot()` writes every live record, with its own label, to a sealed file `snapshot`. It writes `snapshot.tmp`, syncs it, renames it, and syncs the directory. Only then does it replace the log with the last record. The next open reads the snapshot and only the records after it. `Reader.opened()` says how a store opened: `snapshot`, `log`, or `log (the snapshot is damaged: ...)`.
 
 A snapshot that does not check falls back to the whole log, if the log still starts at record 1. In that case `opened()` says so. If the front of the log was dropped, or the snapshot and the log do not agree, the open fails with `StoreError.Snapshot` (`S0005`) and shows nothing. A store whose log is empty (nothing was ever written) writes no snapshot.
+
+Compression is off unless a program asks for it. `snapshot_compressed()` writes the same snapshot with its records in compression units (ADR 0055, `std.block`). The records go in units of at most 64 KiB of text, a record over that in a unit of its own, and a unit holds records of one label only: the same classification and the same trust flag. A store has one writer at a time, so a unit never mixes writers either. Compression of data an attacker can influence next to a secret leaks the secret through the size, so a unit never mixes them. Each unit carries the size of its text inside the sealed snapshot, and opening decompresses it with that size as the bound and refuses a unit that gives any other size, so a damaged or forged file cannot make a decompression bomb: the snapshot is then damaged, as above. Only a snapshot is compressed, never the log. A store opens and reads the same with and without it, and a later `snapshot()` or `snapshot_compressed()` replaces either. `crates/oska-run/tests/store_compress_snapshot.rs` has the tests, with a forged size field.
 
 After a snapshot, the log holds only its last record, so the old records are gone from the file. Without a snapshot the log only grows: a `put` or a `delete` adds a line. Time travel is out of scope.
 

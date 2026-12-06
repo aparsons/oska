@@ -331,6 +331,19 @@ pub enum AuditKind {
     /// capability: that task runs in spawn order, not in parallel. A note
     /// for the author; nothing is refused.
     OrderedScope,
+    /// A call of `store.open_with_mode` with the literal mode `Sealed`:
+    /// the records are sealed under the store key (ADR 0055).
+    StoreModeSealed,
+    /// A call of `store.open_with_mode` with the literal mode
+    /// `Authenticated`: records in the clear, tamper-evident, no
+    /// confidentiality.
+    StoreModeAuthenticated,
+    /// A call of `store.open_with_mode` with the literal mode `Plain`:
+    /// records in the clear, no key, no confidentiality.
+    StoreModePlain,
+    /// A call of `store.open_with_mode` whose mode is not a literal, so the
+    /// report cannot say what it is; `describe` says at run time.
+    StoreModeComputed,
 }
 
 impl AuditKind {
@@ -343,6 +356,10 @@ impl AuditKind {
             AuditKind::Declassification => "lower",
             AuditKind::SchedScope => "scope_sched",
             AuditKind::OrderedScope => "scope_in_order",
+            AuditKind::StoreModeSealed => "store_mode_sealed",
+            AuditKind::StoreModeAuthenticated => "store_mode_authenticated",
+            AuditKind::StoreModePlain => "store_mode_plain",
+            AuditKind::StoreModeComputed => "store_mode_computed",
         }
     }
 }

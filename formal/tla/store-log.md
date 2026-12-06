@@ -14,6 +14,8 @@ Design note for `std.store` (ADR 0040, spec #842). `StoreLog.tla` is the model, 
 | `StoreLogCheckpointEarly` | a checkpoint covers a record before its sync (broken on purpose) | as `StoreLog` | fails: `CrashMeetsCheckpoint` violated in a 4-state trace |
 | `StoreLogTornBatch` | a batch is two records with no wrapper (broken on purpose) | as `StoreLog` | fails: `NoHalfBatch` violated in a 4-state trace |
 | `StoreLogNoVersionCheck` | open accepts a header version it does not know (broken on purpose) | as `StoreLog` | fails: `KnownVersionOnly` violated in a 2-state trace |
+| `StoreLogPlainConfidential` | a plaintext store takes a put above `Public` (broken on purpose) | as `StoreLog` | fails: `PlainPublicOnly` violated |
+| `StoreLogPlainForgedLabel` | open accepts a raised label in a plaintext file (broken on purpose) | as `StoreLog` | fails: `PlainPublicOnly` violated |
 
 The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that starts with `\* expect-violation: NAME` passes the step only when TLC finds `NAME` violated.
 
@@ -30,6 +32,7 @@ The broken models follow the rule in `docs/agents/formal.md`: a `.cfg` that star
 | `NoSilentRollback` | invariant | a store that an attacker cut or rolled back, and that open did not refuse, holds every record up to the checkpoint, unchanged |
 | `AckedBelowCheckpoint` | invariant | an acknowledged write at or below the checkpoint comes back unchanged after a crash or an unrefused tamper |
 | `KnownVersionOnly` | invariant | a store whose header holds an unknown format version is refused |
+| `PlainPublicOnly` | invariant | a plaintext store (Authenticated or Plain, ADR 0055) never holds a record above `Public`, written or opened: a put of a higher label writes nothing, and an edited label in the file is read as corrupt |
 | `NoHalfBatch` | invariant | a crash never leaves half a batch |
 
 ## The checkpoint, the batch and the format version (ADR 0053, spec #1044)
