@@ -342,9 +342,9 @@ impl StoreError {
     // (when the error is about a line), `live` and `budget` (for `Budget`),
     // `size` and `limit` (for `Limit`), `format` (for `Format`), `expected`
     // and `actual` (for `Conflict`), `requested` and `retained` (for
-    // `TooOld`), `seq` (for `NoVersion`, `Redacted` and `Erased`), `schema` (for `Schema`: the version in the
-    // header) and `from` (for `Incompatible`: the version of the upcaster). The
-    // detail of an `Io` error holds the operating system's text, so it is
+    // `TooOld`), `seq` (for `NoVersion`, `Redacted` and `Erased`), `schema`
+    // (for `Schema`: the version in the header) and `from` (for
+    // `Incompatible`: the version of the upcaster). The detail of an `Io` error holds the operating system's text, so it is
     // untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()

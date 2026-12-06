@@ -165,8 +165,8 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0013` | `NoVersion` | `get_at` asked for a version that the store does not hold: the key had no write at that sequence number, or a snapshot dropped it. `to_json` has `seq`. | Use `history` to see which versions are retained. |
 | `S0014` | `Schema` | A record's schema version cannot be read: the codec has no upcaster from it, it is newer than the codec's, the codec declares none, or the record's fingerprint is not the one of that version's schema. Nothing is read or repaired. `to_json` has `schema`, the version in the header. | Update the program, add the upcaster, or fix the schema that changed without a new version. |
 | `S0015` | `Incompatible` | The codec's schema versions break the compatibility rules. It is raised when the store opens, before any record is read. `to_json` has `from`. | Make the change compatible, or write the upcaster as a function. |
-| `S0016` | `Redacted` | A version was asked for (`get_at`, `diff`, `restore`) whose body was redacted: it keeps its sequence number, key and label and has no body. Nothing was written. `to_json` has `seq`. Not raised yet: redaction is a later ticket of spec #1073. | Read another version, or do without the body. |
-| `S0017` | `Erased` | As `Redacted`, for a version whose subject was erased. It is not undone. `to_json` has `seq`. Not raised yet: erasure is a later ticket of spec #1073. | Read another version, or do without the body. |
+| `S0016` | `Redacted` | A version was asked for (`get_at`, `diff`, `restore`) whose body was redacted: it keeps its sequence number, key and label and has no body. Nothing was written. `to_json` has `seq`. Not raised until ticket #1120 (redaction) lands. | Read another version, or do without the body. |
+| `S0017` | `Erased` | As `Redacted`, for a version whose subject was erased. It is not undone. `to_json` has `seq`. Not raised until ticket #1122 (erasure) lands. | Read another version, or do without the body. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -298,7 +298,9 @@ let one = st.get_at(grant, "notes/a", 12)          // the version written at seq
 
 `restore_if(grant, key, seq, expected)` is `restore` that writes only when the key is still at revision `expected` (`0` for a key with no record), as `put_if`; otherwise `Conflict` (`S0010`) and nothing is written. **Prefer it.** A restore usually follows a look at the current record, and a plain `restore` would silently replace a write that someone made after that look. Read `get_rev`, decide, and restore with the revision. `restore` is for a program that owns the key and wants the old version back whatever is there.
 
-**Redacted and erased versions.** A version whose body was redacted is `Redacted` (`S0016`) and one whose subject was erased is `Erased` (`S0017`), from `get_at`, `diff` and `restore`, and nothing is written. The variants and codes exist now; nothing raises them until redaction and erasure are built (spec #1073).
+**Redacted and erased versions.** The error type has `Redacted` (`S0016`, a version whose body was redacted) and `Erased` (`S0017`, a version whose subject was erased), and `get_at`, `diff` and `restore` are meant to return them and write nothing. **Nothing raises them yet.** No version can be redacted or erased until ticket #1120 (redaction) and ticket #1122 (erasure) land, so today `restore` of such a version cannot happen. Those tickets add the check and the tests, and complete the acceptance line "a restore of a redacted or erased version returns a typed error" of ticket #1117.
+
+**Restore under a store floor.** `restore` never writes below the store's floor, because it joins with the label a `put` through the store gets. Only the trust flag can differ today (every class is `public`, and the floor is the lowest label), so the tests pin the trust flag only; a floor above `public` is not expressible yet.
 
 ## Labels and trust
 

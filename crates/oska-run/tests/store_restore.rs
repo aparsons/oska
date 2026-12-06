@@ -387,6 +387,32 @@ S0012 store: history denied: the capability does not cover this key in this stor
 }
 
 #[test]
+fn a_later_untrusted_write_changes_the_label_of_both_sides_of_a_diff_in_either_order() {
+    // Versions 1 and 2 are trusted and read so. Then an untrusted write (3)
+    // lands: both older sides now read untrusted, whichever way round.
+    let mut host = world();
+    run_on(
+        &mut host,
+        &writer_with(
+            "vcodec",
+            "        let _ = st.put(\"a\", item(1))\n        let _ = st.put(\"a\", item(2))",
+        ),
+    );
+    let steps = r#"        lines.push(diff(st.diff(hist, "a", 1, 2)))
+        let _ = st.put("a", item(3))
+        lines.push(diff(st.diff(hist, "a", 1, 2)))
+        lines.push(diff(st.diff(hist, "a", 2, 1)))"#;
+    assert_eq!(
+        run_on(&mut host, &writer(steps)),
+        "\
+1 put - public trusted 1 -> 2 put - public trusted 2
+1 put - public untrusted 1 -> 2 put - public untrusted 2
+2 put - public untrusted 2 -> 1 put - public untrusted 1
+"
+    );
+}
+
+#[test]
 fn a_diff_of_a_delete_and_a_put_differs_and_a_reader_can_diff() {
     let mut host = world();
     run_on(&mut host, &writer(LIFE));
