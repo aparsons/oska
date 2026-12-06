@@ -162,6 +162,10 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.Format(1, 9),
         store.StoreError.Conflict(3, 7),
         store.StoreError.TooOld(2, 6),
+        store.StoreError.Denied,
+        store.StoreError.NoVersion(7),
+        store.StoreError.Schema(4, 3, "newer than the codec's version 2"),
+        store.StoreError.Incompatible(1, "$.note: a required field that the old schema does not have"),
     ]
     for e in errors {
         io.println(e.code())?

@@ -742,3 +742,54 @@ fn a_store_written_before_schema_versions_opens_and_reads_through_version_zero()
         assert!(out.starts_with("S0014 "), "{name}: {out}");
     }
 }
+
+#[test]
+fn history_shows_old_versions_upcast_with_their_actor_and_new_ones_beside_them() {
+    let mut host = world();
+    let out = run_on(
+        &mut host,
+        r#"    let r = store.open(read, dir, key, v1(), |s: store.Store<Item>| {
+        var st = s
+        st.set_actor("alice")
+        let _ = st.put("a", item("a", 1))
+        "ok"
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }"#,
+    );
+    assert_eq!(out, "ok\n");
+    let out = run_on(
+        &mut host,
+        r#"    let hist = store.History.new(read, "")
+    let r = store.open(read, dir, key, v2_function(), |s: store.Store<Item>| {
+        var st = s
+        st.set_actor("bob")
+        let _ = st.put("a", item("a", 2))
+        match st.history(hist, "a", 0, 10) {
+            Ok(p) => {
+                var lines: List<Untrusted<String>> = []
+                for v in p.items {
+                    let actor = v.actor
+                    let seq = v.seq
+                    match v.value {
+                        Some(i) => {
+                            let text = show(i)
+                            lines.push("{seq} {actor} {text}")
+                        }
+                        None => lines.push("{seq} {actor} -")
+                    }
+                }
+                "\n".join(lines)
+            }
+            Err(e) => e.message()
+        }
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }"#,
+    );
+    assert_eq!(out, "2 bob a 2 new\n1 alice a 1 upcast\n");
+}

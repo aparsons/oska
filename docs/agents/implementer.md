@@ -102,7 +102,7 @@ The loop orchestrator reviews each ticket PR on two axes (Standards and Spec) wh
 - Fix review findings on the same branch (`ticket/<number>-<slug>`) and push. Do not open a second PR.
 - A ticket PR merges only when CI is green and every finding is fixed or deferred to a filed issue that links the PR.
 - The orchestrator files the issue for a deferred finding (you do, when told to). The issue links the PR.
-- Before merging a ticket PR, run `scripts/expected-workflows/check.sh <pr>` (from the PR's branch if it changes a workflow, once CI has had time to start). It lists every workflow with a `pull_request` trigger whose `branches`, `paths` and `paths-ignore` match the PR, and confirms each reported checks in `gh pr checks`. A missing workflow is a failure, not a pass: GitHub creates no jobs for a workflow file it cannot parse (PR #329). `scripts/check.sh` also runs actionlint on the workflow files to catch that locally.
+- Before merging a ticket PR, run `scripts/expected-workflows/check.sh <pr>` (from the PR's branch if it changes a workflow, once CI has had time to start). It reads GitHub over REST, so it runs in a cloud session. It lists every workflow with a `pull_request` trigger whose `branches`, `paths` and `paths-ignore` match the PR, and confirms each reported. It also fails on a pending, failed, cancelled or unexcused skipped check, and when the head lacks current base (`STALE`). A missing workflow is a failure, not a pass: GitHub creates no jobs for a workflow file it cannot parse (PR #329). `scripts/check.sh` also runs actionlint on the workflow files to catch that locally.
 
 ## Reading CI failures
 

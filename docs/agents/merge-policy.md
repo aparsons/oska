@@ -13,8 +13,8 @@ Adam set this policy on 2026-11-18: agents merge code when it is complete and te
 ## Merge only when every condition is true
 
 1. The pull request is not a draft, and it has no merge conflict.
-2. `scripts/expected-workflows/check.sh <pr>` passes. Every workflow that must report did report.
-3. Every check on the head commit passed. A pending, failed, cancelled, or missing check stops the merge. A skipped check counts as passed only for a job that `ci.yml` gates on the `changes` job (macOS, musl, cross-build) when that job reports `docs_only` true; any other skipped check stops the merge.
+2. `scripts/expected-workflows/check.sh <pr>` passes. Every workflow that must report did report, and the head commit contains current base: if the base branch has commits the head lacks, the script prints `STALE`. Merge the base into the head, wait for CI, and check again (a head that was green against an older `main` is how a compile error stayed on `main` for hours on 2026-12-03). The script reads GitHub over REST, so it runs in a cloud session.
+3. Every check on the head commit passed. A pending, failed, cancelled, or missing check stops the merge. A skipped check counts as passed in two cases: a macOS or cross-build job (`ci.yml` never runs them for a pull request, spec #711; dispatch them when the change is platform code), and a musl, wasm or gate job when `changes` reports `docs_only` true. Any other skipped check stops the merge, unless the push run of the same commit passed it (a `ticket/**` pull request is checked by its push run). `scripts/expected-workflows/check.sh` applies this rule.
 4. The full `scripts/check.sh` passed on the head commit, on CI or locally with a pass stamp.
 5. `diff-review` ran on the final diff. Each finding is fixed, or deferred to a filed issue that links the pull request ("Follow-ups from the PR #<pr> review (#<spec>)").
 6. The acceptance criteria of every linked ticket are met. The Spec axis of `diff-review` reports nothing missing.
@@ -46,6 +46,6 @@ Stop at "ready for review" and tell Adam why when the pull request:
 4. Post one comment on the pull request: the conditions you checked and the SHA. Mark it as written by an AI agent.
 5. Close the merged tickets as `docs/agents/issue-tracker.md` says.
 
-Do not use `gh pr merge --auto`. When the base branch has no required status checks, GitHub merges at once, with no check. Spec branches never have required checks.
+Do not use `gh pr merge --auto`. When the base branch has no required status checks, GitHub merges at once, with no check. Spec branches never have required checks. `main` has none yet either; spec #1211 (ticket #1213) asks Adam for a ruleset on `main` that requires the `test`, `musl` and `lint` checks and an up-to-date branch. Until it exists, conditions 2 and 3 are the only gate.
 
 If a condition fails, do not merge. Fix the cause and check again, at most 2 times. Then stop and report the failing condition.
