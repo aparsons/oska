@@ -877,7 +877,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0360` | A name declared by an imported `std` module but not exported by it, written unqualified; or something private to a `std` module written in Oska, such as `std.json`, used from a program: an item, a field, or a struct with private fields, built or matched. Spans the name, or the constructor or pattern. | None: the module keeps it private. | — |
 | `E0400` | `oska.toml` is malformed: a table header with no `]`, a key with no `=`, no value after `=`, a string that is not closed or has an unknown escape (`\u` and `\U` take exactly 4 and 8 hex digits), text after a value, a carriage return not followed by a line feed, a byte-order mark, or text that is not UTF-8. Spans the offending text; the manifest's path, line and column are in the report. A byte-order mark, or a bare carriage return, is reported alone. | Remove a byte-order mark. | machine |
 | `E0401` | `oska.toml` uses TOML outside the strict subset (tables, single-line strings, arrays of strings, comments). The message names the feature: dotted keys, dates, multiline strings, inline tables, arrays of tables, quoted keys, integers, floats, booleans, or nested arrays. Spans the unsupported text. | None. | — |
-| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version` and `oska`), `[dependencies]` and `[approved]`. A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
+| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version`, `oska` and `edition`), `[dependencies]` and `[approved]`. A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
 | `E0404` | `oska.toml` has no `[package]` table (spans the start of the file), or `[package]` has no `name` or no `version` (spans the table's name). | None. | — |
 | `E0405` | A value of the wrong kind: in `[package]`, `name`, `version` or `oska` given as an array; a dependency that is an array, not a string; an approval that is a string, not an array of kinds; in `[package]`, a `name` that is not snake_case, or a `version` or `oska` that is not semver (`MAJOR.MINOR.PATCH`, with an optional `-prerelease` and `+build`). Spans the value. | None. | — |
 | `E0406` | A key written twice in `[package]`, an alias written twice in `[dependencies]` or in `[approved]`, or a table written twice. Spans the second one's name. | None. | — |
@@ -896,13 +896,14 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0420` | A requirement no cached version satisfies: a package requires `url@version`, minimal version selection picks exactly that version, and it is not in the package cache. The message names the package, the version, who requires it and where the package should be (`<cache>/v1/<url>/<version>/`). It is not `E0417`, which is for a package the build reads and finds missing. A package cache needs a directory on disk, so it has no example. | None: fill the cache with the package at that version or newer, or lower the minimum version in `oska.toml` to one the cache has. | — |
 | `E0421` | A cached package whose own `oska.toml` names another version than the directory it is in, so the cache is wrong, not the requirement. A package cache needs a directory on disk, so it has no example. | None: refill the cache with the package as it is at its tag. | — |
 | `E0426` | An `oska.lock` that is not a lockfile (ADR 0042): not JSON, a missing, repeated or unknown key, a `commit` or `sha256` that is not lowercase hex of the right length, an `authority` that is not sorted, or packages not sorted bytewise by URL or listed twice. A lockfile is a file on disk and is written by `oskac`, so it has no example. | None: `oskac` writes the file, so delete it and run the command again. | — |
-| `E0427` | An `oska.lock` whose `format` is not 1. The message names the format it found. A lockfile is a file on disk, so it has no example. | None: use the `oskac` that wrote the file, or delete it to write it again. | — |
+| `E0427` | An `oska.lock` whose `format` is not 2. The message names the format it found. An `oska.lock` written by an `oskac` before the `edition` key is format 1. A lockfile is a file on disk, so it has no example. | None: delete `oska.lock`, then run `oskac check` to write it again, or use the `oskac` that wrote the file. | — |
 | `E0428` | A cached package that is not the one `oska.lock` locks: the SHA-256 of its canonical listing differs (the message names the package, its version, and both hashes), or it was fetched at another commit (both commits are named). The package changed after it was locked, or the cache was tampered with. A cache and a lockfile are files on disk, so it has no example. | None: refill the cache with the locked package, or delete `oska.lock` and review the new contents before locking them. | — |
 | `E0429` | A cached package whose files have no canonical listing (ADR 0042): a path that is not relative with `/` segments, or that holds an empty or `.` or `..` segment, a NUL, a backslash or a colon, or one path listed twice. The reader refuses these first (`E0418`), so this is a second line of defence. A cache is a directory on disk, so it has no example. | None: refill the cache with the package as it is at its tag. | — |
 | `E0430` | A package below an approved dependency has authority that the dependency's `[approved]` array does not cover (ADR 0041, ADR 0042). A package's authority is counted over its `pub` items alone, and the approval of a direct dependency covers the union over every package reachable from it, each kind covered by a kind it can be attenuated into, so a widening anywhere below it fails `check`, `run`, `test` and `build` until it is approved. The message names the package, the kinds and the path of aliases from the direct dependency to it (`json -> text`), and spans the alias in `[approved]`. It needs packages in a package cache, which a documentation example cannot hold, so it has no example. | None: review the package, then add the kinds to the dependency's `[approved]` array, or pin a version that does not need them. | — |
 | `E0435` | `oska.lock` would change and `--locked` refuses any change (ADR 0042). `--locked` is the default when `CI` is set and not empty. The message says what changes (the file is missing, or which packages are added, removed or changed) and how to write it. A lockfile is a file on disk, so it has no example. | None: run the command without `--locked` and with `CI` unset to write `oska.lock`, review the change, and commit it. | — |
 | `E0436` | `oska.lock` cannot be written: the package directory is read-only or the file cannot be replaced. The message names the operating system's reason. A directory on disk cannot be made read-only in a documentation example, so it has no example. | None: make the package directory writable, or give `--locked` and commit a current `oska.lock`. | — |
 | `E0437` | `oskac build --target wasm32` refuses a program that can reach, from `main`, a capability that WASI 0.1 cannot honour: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` or `Sched`, and with them the TLS client and `std.http` (ADR 0047). The message names the capability, the call or parameter that needs it and the function that has it. Code that is linked but never reached does not count, and no flag lifts it. It needs a `--target`, so it has no example. | None: remove the call, or build for a native platform; the table in the [CLI reference](guide/cli-reference.md#the-wasm32-refused-set) gives each capability's fix, and [Building for WebAssembly](guide/wasm32.md) explains the target. | — |
+| `E0439` | `edition` in `[package]` is not an edition `oskac` knows (ADR 0052): it is not a four-digit year in a string, or it is a year that has no edition. Spans the value. The message names the editions this `oskac` knows and says that leaving `edition` out means the current one. An `edition` written as an array is `E0405`, and one written twice is `E0406`. A lockfile that names an unknown edition for a package is `E0426`. | None: use a known edition, or leave `edition` out. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -3029,6 +3030,28 @@ json = "github.com/acme/json@1.2.0"
 
 [approved]
 json = []
+==> src/main.osk <==
+fn main() {}
+```
+
+#### `E0439`
+
+```oska error=E0439 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2999"
+==> src/main.osk <==
+fn main() {}
+```
+
+```oska fixed=E0439 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2026"
 ==> src/main.osk <==
 fn main() {}
 ```
