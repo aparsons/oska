@@ -118,7 +118,7 @@ A package is at `<cache>/v1/<url>/<version>/`. That directory holds `commit`, on
 
 ### The lockfile `oska.lock`
 
-`oska.lock` is beside `oska.toml`. `oskac` writes it and you never edit it. It is JSON with `"format": 1` and one entry for each package in the graph, sorted bytewise by URL. The package itself is not listed. It has one key per line, two-space indent, LF line endings and a final newline, so it is the same on every platform and changes only when the graph changes:
+`oska.lock` is beside `oska.toml`. `oskac` writes it and you never edit it. It is JSON with `"format": 2` and one entry for each package in the graph, sorted bytewise by URL. The package itself is not listed. It has one key per line, two-space indent, LF line endings and a final newline, so it is the same on every platform and changes only when the graph changes:
 
 ```text
 {
