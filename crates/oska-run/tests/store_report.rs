@@ -160,6 +160,19 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.Seal("no record key"),
         store.StoreError.Limit(9000000, 8388608),
         store.StoreError.Format(1, 9),
+        store.StoreError.Conflict(3, 7),
+        store.StoreError.TooOld(2, 6),
+        store.StoreError.Denied,
+        store.StoreError.NoVersion(7),
+        store.StoreError.Schema(4, 3, "newer than the codec's version 2"),
+        store.StoreError.Incompatible(1, "$.note: a required field that the old schema does not have"),
+        store.StoreError.Redacted(5),
+        store.StoreError.Erased(6),
+        store.StoreError.NotRedactable(7, "a tombstone has no body"),
+        store.StoreError.NotSealed,
+        store.StoreError.Locked,
+        store.StoreError.SubjectErased,
+        store.StoreError.Keyring("the keyring is not JSON"),
     ]
     for e in errors {
         io.println(e.code())?

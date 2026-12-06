@@ -1,0 +1,17 @@
+== every subject key error
+S0018
+Subject keys need a sealed store
+store: subject keys refused: only a sealed store holds subject keys
+{"type":"urn:oska:store:S0018","title":"Subject keys need a sealed store","detail":"store: subject keys refused: only a sealed store holds subject keys","code":"S0018"}
+S0019
+The subject's records cannot be opened
+store: subject locked: the erasure capability does not hold the key for this subject
+{"type":"urn:oska:store:S0019","title":"The subject's records cannot be opened","detail":"store: subject locked: the erasure capability does not hold the key for this subject","code":"S0019"}
+S0020
+The subject was erased
+store: subject erased: the subject's key was destroyed
+{"type":"urn:oska:store:S0020","title":"The subject was erased","detail":"store: subject erased: the subject's key was destroyed","code":"S0020"}
+S0021
+The keyring cannot be used
+store: keyring: the keyring is not JSON
+{"type":"urn:oska:store:S0021","title":"The keyring cannot be used","detail":"store: keyring: the keyring is not JSON","code":"S0021"}

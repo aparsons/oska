@@ -1,0 +1,9 @@
+== the redacted and erased errors
+S0016
+The version's body was redacted
+store: redacted: the body of the version at sequence 5 was redacted
+{"type":"urn:oska:store:S0016","title":"The version's body was redacted","detail":"store: redacted: the body of the version at sequence 5 was redacted","code":"S0016","seq":5}
+S0017
+The version's subject was erased
+store: erased: the subject of the version at sequence 6 was erased
+{"type":"urn:oska:store:S0017","title":"The version's subject was erased","detail":"store: erased: the subject of the version at sequence 6 was erased","code":"S0017","seq":6}
