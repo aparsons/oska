@@ -28,6 +28,7 @@
 //!
 //! Only the first two protections were mutated and observed. The others are
 //! checked by the tests that read the files (the wrapping key, the clear value).
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -511,10 +512,7 @@ fn a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone() {
         ),
         "ok\n"
     );
-    assert_eq!(
-        run_on(&mut host, &reader(steps)),
-        format!("none\nnone\nqty 8\n")
-    );
+    assert_eq!(run_on(&mut host, &reader(steps)), "none\nnone\nqty 8\n");
 }
 
 #[test]
