@@ -761,7 +761,18 @@ impl<'a> Parser<'a> {
                 self.peek_span(),
             ));
         }
-        let name = self.expect_ident(what)?;
+        // `test` is a keyword, and `std.test` is a module (ADR 0052): a path
+        // names it after its first segment, as in `use std.test.{TestContext}`.
+        let name = if !path.is_empty() && self.at_kw(Keyword::Test) {
+            let span = self.peek_span();
+            self.bump();
+            Ident {
+                name: "test".to_string(),
+                span,
+            }
+        } else {
+            self.expect_ident(what)?
+        };
         if matches!(self.peek(), Some(TokenKind::Ident(word)) if word == "as") {
             let start = self.peek_span();
             self.bump();

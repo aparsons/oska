@@ -11,7 +11,7 @@ pub fn convert_args(image: Untrusted<String>) -> List<Untrusted<String>> {
 
 // Makes the thumbnail of `image` by running `convert`, and returns its exit
 // status.
-pub fn make_thumbnail(spawn: Spawn, image: Untrusted<String>) -> Result<Int, proc.ProcError> {
+pub fn make_thumbnail(spawn: proc.Spawn, image: Untrusted<String>) -> Result<Int, proc.ProcError> {
     let output = proc.run(spawn, "convert", convert_args(image))?
     Ok(output.status())
 }

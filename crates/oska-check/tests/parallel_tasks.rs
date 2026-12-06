@@ -30,7 +30,7 @@ fn a_scope_with_no_sched_that_spawns_a_task_with_a_capability_runs_in_order() {
 
 #[test]
 fn a_scope_that_holds_a_sched_is_named() {
-    let src = "fn run(io: Stdout, sched: Sched) {\n    scope(sched) |s| {\n        let a = s.spawn(|| io.println(\"x\"))\n        let _ = a.join()\n    }\n}\n";
+    let src = "use std.sched.{Sched}\nfn run(io: Stdout, sched: Sched) {\n    scope(sched) |s| {\n        let a = s.spawn(|| io.println(\"x\"))\n        let _ = a.join()\n    }\n}\n";
     assert_eq!(kinds(src), [("run".into(), AuditKind::SchedScope)]);
 }
 

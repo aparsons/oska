@@ -23,3 +23,27 @@ Each new prelude type name made a program that declared the same name fail with 
 - Programs, docs and tests that name the moved types bare need a `use` line. A migration spec covers them.
 - The edition key needs a manifest parser change and an `oska.lock` rule: the lockfile records the edition of each package.
 - [ADR 0028](0028-a-map-iterates-in-insertion-order-with-a-fixed-unseeded-hash.md), [ADR 0032](0032-set-and-deque-are-values-written-in-oska-with-no-literals.md) and [ADR 0033](0033-sortedmap-and-sortedset-are-sorted-lists-with-binary-search-and-a-b-tree-waits.md) say that a declared `Map`, `Entry`, `Set`, `Deque`, `SortedMap` or `SortedSet` is `E0202`. This ADR replaces that sentence.
+
+## Addendum: the std module of each moved type
+
+Chosen in #1062. A program writes `use std.<module>`, then names the type. One module holds each type.
+
+| Type | Module | Why |
+|---|---|---|
+| `Budget`, `Reservation`, `Allowance`, `Spending`, `OverBudget` | `std.budget` | They are one API: `reserve` returns `Reservation` or `OverBudget`, `remaining` returns `Allowance`, `spent` returns `Spending`. Not `std.llm`: a budget is not specific to models, and `std.llm` (not built yet) would import `std.budget`, so the name `std.llm` stays free for the client. |
+| `Spawn` | `std.proc` | `std.proc` already takes `Spawn` in `run`, and nothing else uses the capability. |
+| `Sched` | `std.sched` | It will hold channels and `select`; it has no relation to a process. |
+| `TestContext` | `std.test` | It is the type of `t`. A program rarely names it, because `t` is built in, but a test helper that takes `t` writes `use std.test`. |
+| `Approver`, `Approval`, `ApprovalRequest`, `ApprovalError` | `std.approval` | Approval is not specific to models or tests. A test reads `ApprovalRequest` through `t.approvals_asked()`. |
+
+No cycle. The imports between these modules, and from the rest of std, are:
+
+- `std.test` imports `std.budget` (`t.budget`) and `std.approval` (`t.approver`, `ApprovalRequest`).
+- `std.approval` imports nothing from std: its parts, `Stdin` and `Stderr`, stay bare.
+- `std.budget`, `std.sched` and `std.proc` import nothing from std.
+- `std.rt` imports `std.approval`, for `ApprovalError`; no module in this list imports `std.rt`.
+- `std.llm`, when built, imports `std.budget`, and nothing in this list imports `std.llm`.
+
+`TestContext` has no `sched` field yet, so `std.test` does not import `std.sched`. When `t.sched` is added, `std.test` imports `std.sched`, which imports nothing, so the graph stays acyclic.
+
+The glossary names (`Budget`, `Reservation`, `Approval`, `Approver`, `Seeded scheduler`) are the type names, which do not change. Tickets #1063 and #1064 add the modules and move the declarations from `prelude.osk` to the modules above.

@@ -30,7 +30,7 @@ pub const TASK: &str = "Task";
 /// The prelude's `Bytes`, a packed buffer laid out by each backend.
 pub const BYTES: &str = "Bytes";
 
-/// The prelude's `Approver`, a `cap struct` of `Stdin` and `Stderr`:
+/// `std.approval`'s `Approver`, a `cap struct` of `Stdin` and `Stderr`:
 /// `t.approver` is one, which each backend builds for a test.
 pub const APPROVER: &str = "Approver";
 
@@ -39,10 +39,10 @@ pub const APPROVER: &str = "Approver";
 pub const DECLASSIFY: &str = "Declassify";
 pub const CLASS_LEVEL: &str = "ClassLevel";
 
-/// The prelude's `Sched`, which `t.sched` is.
+/// `std.sched`'s `Sched`, which `t.sched` is.
 pub const SCHED: &str = "Sched";
 
-/// The prelude's `Approval`: each backend keeps whether it was used in
+/// `std.approval`'s `Approval`: each backend keeps whether it was used in
 /// its runtime, and `dbg` shows `<approval>`.
 pub const APPROVAL: &str = "Approval";
 
@@ -94,14 +94,12 @@ pub const DISPLAY_TO_STRING: TraitMethod = TraitMethod {
     method: "to_string",
 };
 
-/// The name of every built-in capability, the prelude's structs marked
-/// `#[capability]`, in declaration order.
+/// The name of every built-in capability, the structs of the prelude and
+/// the `std` modules marked `#[capability]`, in declaration order.
 pub fn capabilities() -> &'static [&'static str] {
     static CAPABILITIES: OnceLock<Vec<&'static str>> = OnceLock::new();
     CAPABILITIES.get_or_init(|| {
-        prelude::module()
-            .items
-            .iter()
+        prelude::all_items()
             .filter(|item| item.attributes.iter().any(|a| a.name.name == "capability"))
             .filter_map(prelude::item_name)
             .collect()
@@ -111,6 +109,13 @@ pub fn capabilities() -> &'static [&'static str] {
 /// Whether the type named `name` is a built-in capability.
 pub fn is_capability(name: &str) -> bool {
     capabilities().contains(&name)
+}
+
+/// The `std` modules written in Oska whose `pub` names are prelude names,
+/// each with those names: `("std.map", ["Map", "Entry"])`. A program
+/// writes them with no `use`.
+pub fn prelude_std_names() -> &'static [(&'static str, &'static [&'static str])] {
+    prelude::PRELUDE_STD
 }
 
 /// The path of every `std` module a program can import, such as
@@ -130,7 +135,7 @@ pub fn std_module_of(path: &str) -> Option<&'static str> {
     })
 }
 
-/// The type of each field of the prelude's `TestContext`, `t` in a test,
+/// The type of each field of `std.test`'s `TestContext`, `t` in a test,
 /// in declaration order: its built-in capabilities, such as `Fs`, and
 /// the [`APPROVER`] `t.approver`.
 pub fn test_context_fields() -> &'static [&'static str] {
@@ -140,14 +145,16 @@ pub fn test_context_fields() -> &'static [&'static str] {
             clippy::expect_used,
             reason = "the prelude is compiled in and declares `TestContext`, so it is never untrusted input"
         )]
-        let decl = prelude::module()
+        let decl = prelude::std_module("std.test")
+            .expect("`std.test` exists")
+            .module()
             .items
             .iter()
             .find_map(|item| match &item.kind {
                 ItemKind::Struct(s) if s.name.name == TEST_CONTEXT => Some(s),
                 _ => None,
             })
-            .expect("the prelude declares `TestContext`");
+            .expect("`std.test` declares `TestContext`");
         field_types(&decl.fields)
             .into_iter()
             .map(|ty| match &ty.kind {
