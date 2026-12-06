@@ -15,19 +15,29 @@
 //! golden file `tests/golden/store_subject_keys.txt`; regenerate it with
 //! `UPDATE_GOLDEN=1 cargo test -p oska-run --test store_subject_keys`.
 //!
-//! The key property is that removing a protection makes its test fail. It was
-//! checked by hand for each protection: break it in
-//! `crates/oska-check/src/std/store.osk`, run
+//! The key property is that removing a protection makes its test fail. Each
+//! was checked by hand: break it in `crates/oska-check/src/std/store.osk`, run
 //! `cargo test -p oska-run --test store_subject_keys`, see the named test
 //! fail, restore.
 //!
-//! | Protection in `store.osk` | Mutation | Test that failed (observed) |
+//! | Protection in `store.osk` | Mutation | Tests that failed (observed) |
 //! | --- | --- | --- |
+//! | store bound into the wrapping key, its authenticated data and the salt lookup | the store removed from all three | `an_entry_moved_to_another_subject_or_store_does_not_unwrap`, `a_keyring_that_does_not_read_...` |
+//! | subject bound into the same three | the subject removed from all three | `an_entry_moved_...`, `an_erased_subject_is_unreadable_...`, `a_snapshot_keeps_...`, `a_subjects_records_open_...` |
+//! | the authenticated data of the wrapped key alone | store and subject removed from `wrap_aad` only | none: the derived wrapping key and the salt lookup bind the same fields, so the data is defence in depth that no test sees alone |
 //! | erasure drops the capability's salt | `destroy_subject` keeps the salt | `an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring` |
-//! | erasure removes the wrapped key | the entry keeps `wrapped` | `an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring` (the keyring file still holds it) |
+//! | erasure removes the wrapped key | the entry keeps `wrapped` | the same test (the keyring file still holds it) |
+//! | a snapshot drops an erased subject's records | the snapshot keeps them | `a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone` |
+//! | a subject is locked without the capability | `get_subject` of a locked record gives `Ok(None)` | `a_subjects_records_open_with_the_capability_and_fail_without_it` and several more |
+//! | the wrapping key is held apart | `erasure.state` written to the store's directory | `the_wrapping_key_and_the_subject_keys_never_reach_the_store_directory_or_a_printed_line` and several more |
+//! | the capability's file is private | written with `write`, not `write_private_bytes` | `the_capability_state_is_private_and_a_state_others_can_read_is_never_filled` |
+//! | a subject is named once in a keyring | the duplicate check removed | `a_keyring_or_capability_state_that_names_a_subject_twice_is_refused` |
+//! | no subject record over plain versions | the refusal removed | `a_subject_record_is_refused_over_a_key_with_plain_versions_and_history_shows_no_subject_value` |
 //!
-//! Only the first two protections were mutated and observed. The others are
-//! checked by the tests that read the files (the wrapping key, the clear value).
+//! The capability's lock was not mutated mechanically (the language cannot
+//! drop one `with_lock` without a rewrite). Its test holds the directory's lock
+//! from outside and needs `L0001`, which a store that takes no lock would not
+//! give.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![expect(
     clippy::expect_used,
@@ -420,13 +430,19 @@ fn everything_a_copy_of_the_store_holds(host: &FakeHost, printed: &str) -> Strin
 #[test]
 fn the_wrapping_key_and_the_subject_keys_never_reach_the_store_directory_or_a_printed_line() {
     let mut host = world();
-    let mut printed = run_fixed(&mut host, &writer(WRITE));
+    let with_snapshot = format!("{WRITE}\n        lines.push(done(st.snapshot()))");
+    let mut printed = run_fixed(&mut host, &writer(&with_snapshot));
+    assert!(
+        host.file("data/snapshot").is_some(),
+        "the snapshot is written"
+    );
     printed.push_str(&run_on(
         &mut host,
         &writer(
             r#"        lines.push(done(st.destroy_subject(erasure, "alice")))
         lines.push(shown(st.get_subject("a1")))
-        lines.push(shown(st.get_subject("b1")))"#,
+        lines.push(shown(st.get_subject("b1")))
+        lines.push(done(st.snapshot()))"#,
         ),
     ));
     printed.push_str(&run_on(&mut host, &reader_without(READ)));
@@ -445,18 +461,19 @@ fn the_wrapping_key_and_the_subject_keys_never_reach_the_store_directory_or_a_pr
         "the wrapping key is in the store directory or a line"
     );
     assert!(
+        held.contains("--- snapshot") && held.contains("--- keyring.osk"),
+        "the scan covers the snapshot and the keyring"
+    );
+    assert!(
         !host.files_under("data").contains_key("erasure.state"),
         "the capability's state is in the store directory"
     );
-    // The test host's generator is fixed, so the keys made in a run are its
-    // first bytes: none of them, as a run of 32 bytes in hex, is in a file of
-    // the store or a printed line (the wrapping key is the first 32).
+    // The wrapping key is taken from the capability's file above. The test
+    // host's generator is fixed, so every key a run draws is a window of its
+    // first bytes: no 32-byte window, in hex, is in a file of the store or a
+    // printed line, whatever the order of the draws (what the capability's own
+    // file holds is skipped).
     let stream = fixed_bytes(4096);
-    assert_eq!(
-        hex(&stream[..32]),
-        wrapping,
-        "the wrapping key is the first draw"
-    );
     for at in 0..stream.len() - 32 {
         let candidate = hex(&stream[at..at + 32]);
         if state.contains(&candidate) {
@@ -642,5 +659,204 @@ fn the_subject_key_errors_print_as_the_golden_file_says() {
         out == expected,
         "differs from {}; rerun with UPDATE_GOLDEN=1 if intended\n{out}",
         golden.display()
+    );
+}
+
+#[test]
+fn the_capability_state_is_private_and_a_state_others_can_read_is_never_filled() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    // Mode 0600 whatever the umask allows; the keyring holds no secret and is an ordinary file.
+    assert_eq!(host.file_mode("keys/erasure.state"), Some(0o600));
+    assert_eq!(host.file_mode("data/keyring.osk"), Some(0o644));
+    // A temporary file that others can read is refused, never written with a key.
+    let mut leftover = world().with_file("keys/erasure.state.tmp", "someone else's file");
+    let out = run_fixed(
+        &mut leftover,
+        &writer(
+            r#"        lines.push(done(st.put_subject(erasure, random, "alice", "a1", item(1))))"#,
+        ),
+    );
+    assert!(out.starts_with("S0001 "), "{out}");
+    assert!(!out.contains("someone"), "{out}");
+    assert_eq!(
+        leftover.file("keys/erasure.state.tmp"),
+        Some("someone else's file")
+    );
+    assert!(leftover.file("keys/erasure.state").is_none());
+}
+
+#[test]
+fn two_stores_share_a_capability_and_neither_loses_a_salt_or_the_wrapping_key() {
+    let mut host = world().with_dir("data2");
+    // The first store makes the wrapping key; the second, over another directory, adds its salt to the same state.
+    assert_eq!(
+        run_fixed(
+            &mut host,
+            &writer(
+                r#"        lines.push(done(st.put_subject(erasure, random, "alice", "a1", item(1))))"#
+            )
+        ),
+        "ok\n"
+    );
+    let first = text_of(&host, "keys/erasure.state");
+    let wrapping = first
+        .split("\"wrapping\":\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("a wrapping key")
+        .to_string();
+    let second = program(
+        "keys",
+        &writer(
+            "        lines.push(done(st.put_subject(erasure, random, \"bob\", \"b1\", item(2))))",
+        )
+        .replace("/data", "/data2"),
+    );
+    let out = run(&second, &mut host, &["prog.osk".to_string()]);
+    assert_eq!(out.stdout, "ok\n", "{out:?}");
+    let both = text_of(&host, "keys/erasure.state");
+    assert!(both.contains(&wrapping), "the wrapping key was overwritten");
+    assert_eq!(both.matches("\"subject\":\"").count(), 2, "{both}");
+    // Both stores still read.
+    assert_eq!(
+        run_on(
+            &mut host,
+            &reader(r#"            lines.push(shown(st.get_subject("a1")))"#)
+        ),
+        "qty 1\n"
+    );
+    // A writer takes the capability's lock: while another holds it, the write is refused, and nothing changes.
+    let held_lock = r#"    let r = khome.with_lock(|l: DirWrite| {
+        store.open_with(read, dir, key, codec, erasure, |s: store.Store<Item>| {
+            var st = s
+            done(st.put_subject(erasure, random, "carol", "c1", item(3)))
+        })
+    })
+    match r {
+        Ok(Ok(text)) => io.println(text)?
+        Ok(Err(e)) => io.println(e.message())?
+        Err(e) => {
+            let why = e.to_string()
+            io.println("lock: {why}")?
+        }
+    }"#;
+    let before = text_of(&host, "keys/erasure.state");
+    let out = run_fixed(&mut host, held_lock);
+    assert!(out.contains("L0001"), "{out}");
+    assert_eq!(text_of(&host, "keys/erasure.state"), before);
+}
+
+#[test]
+fn a_subject_record_is_refused_over_a_key_with_plain_versions_and_history_shows_no_subject_value() {
+    let mut host = world();
+    let steps = r#"        lines.push(done(st.put("p1", item(1))))
+        lines.push(done(st.put_subject(erasure, random, "alice", "p1", item(2))))
+        lines.push(done(st.put("gone", item(3))))
+        lines.push(done(st.delete("gone")))
+        lines.push(done(st.put_subject(erasure, random, "alice", "gone", item(4))))
+        lines.push(done(st.put_subject(erasure, random, "alice", "s1", item(5))))
+        lines.push(done(st.put_subject(erasure, random, "alice", "s1", item(6))))"#;
+    assert_eq!(
+        run_fixed(&mut host, &writer(steps)),
+        "ok\nS0010 store: conflict: expected revision 0, the key is at revision 1\nok\nok\nS0010 store: conflict: expected revision 0, the key is at revision 2\nok\nok\n"
+    );
+    let read = r#"        let hist = store.History.new(read, "")
+        match st.history(hist, "s1", 0, 10) {
+            Ok(page) => {
+                var n = 0
+                for v in page.items {
+                    if v.value.is_some() {
+                        n = n + 1
+                    }
+                }
+                lines.push("history values {n}")
+            }
+            Err(e) => lines.push(failed(e))
+        }
+        match st.get_at(hist, "s1", 6) {
+            Ok(v) => {
+                if v.value.is_some() {
+                    lines.push("get_at value")
+                } else {
+                    lines.push("get_at no value")
+                }
+            }
+            Err(e) => lines.push(failed(e))
+        }
+        match st.changes_since(0, 100) {
+            Ok(c) => {
+                var seen = false
+                for item in c.items {
+                    if item.key == "s1" {
+                        seen = true
+                    }
+                }
+                if seen {
+                    lines.push("changes list s1")
+                } else {
+                    lines.push("changes omit s1")
+                }
+            }
+            Err(e) => lines.push(failed(e))
+        }"#;
+    let out = run_on(&mut host, &writer(read));
+    assert!(!out.contains("get_at value"), "{out}");
+    assert!(out.contains("history values 0"), "{out}");
+}
+
+#[test]
+fn a_keyring_or_capability_state_that_names_a_subject_twice_is_refused() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let ring = text_of(&host, "data/keyring.osk");
+    let entry = ring
+        .split("\"entries\":[")
+        .nth(1)
+        .and_then(|r| r.split("},{").next())
+        .expect("an entry")
+        .to_string()
+        + "}";
+    let twice = ring.replacen("\"entries\":[", &format!("\"entries\":[{entry},"), 1);
+    let mut doubled = world_from(&host).with_file("data/keyring.osk", &twice);
+    assert_eq!(
+        run_on(&mut doubled, &reader(READ)),
+        "store: keyring: the keyring names a subject twice\n"
+    );
+}
+
+#[test]
+fn an_entry_moved_to_another_subject_or_store_does_not_unwrap() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let ring = text_of(&host, "data/keyring.osk");
+    let wrapped = |subject: &str| -> String {
+        ring.split(&format!(
+            "\"subject\":\"{subject}\",\"kver\":1,\"wrapped\":\""
+        ))
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("an entry")
+        .to_string()
+    };
+    let (alice, bob) = (wrapped("alice"), wrapped("bob"));
+    // Alice's wrapped key under bob's name and the other way round.
+    let swapped = ring
+        .replace(&alice, "@@")
+        .replace(&bob, &alice)
+        .replace("@@", &bob);
+    assert_ne!(swapped, ring);
+    let locked = "S0019 store: subject locked: the erasure capability does not hold the key for this subject";
+    let mut moved = world_from(&host).with_file("data/keyring.osk", &swapped);
+    assert_eq!(
+        run_on(&mut moved, &reader(READ)),
+        format!("{locked}\n{locked}\nnone\n")
+    );
+    // The whole keyring under another store's identifier.
+    let other = ring.replacen("\"store\":\"", "\"store\":\"11", 1);
+    let mut foreign = world_from(&host).with_file("data/keyring.osk", &other);
+    assert_eq!(
+        run_on(&mut foreign, &reader(READ)),
+        format!("{locked}\n{locked}\nnone\n")
     );
 }

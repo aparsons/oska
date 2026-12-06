@@ -1822,8 +1822,17 @@ impl Host for FakeHost {
         if from_path == to_path {
             return Ok(());
         }
+        // A rename moves the file as it is, its permissions with it: a private
+        // file stays private under its new name, and one it replaced is gone.
+        let private = self.private.remove(&from_path);
         let bytes = self.take_file(&from_path, root, from)?;
-        self.put_file(to_path, &bytes)
+        self.put_file(to_path.clone(), &bytes)?;
+        if private {
+            self.private.insert(to_path);
+        } else {
+            self.private.remove(&to_path);
+        }
+        Ok(())
     }
 
     fn net_connect(&mut self, host: &str, port: i128) -> io::Result<oska_sys::NetStream> {

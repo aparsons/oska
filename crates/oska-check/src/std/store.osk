@@ -1374,9 +1374,19 @@ fn keyring_error(why: String) -> StoreError {
 // Replace the file `name` in `dir` as a whole, through a temporary file: write,
 // sync the data, rename, sync the directory, so a crash leaves the old file or
 // the new one.
-fn write_whole(dir: DirWrite, name: String, text: Untrusted<String>) -> Result<(), StoreError> {
+//
+// `private` is for a file that holds a key (the erasure capability's state): the
+// temporary file and so the file are made with mode `0o600` on Linux and macOS
+// (`FileWrite.write_private_bytes`), and a temporary file that others can read
+// is refused. The text is built in memory as a string, which the language
+// cannot clear; the key itself is held as a `Secret` until it is written.
+fn write_whole(dir: DirWrite, name: String, text: Untrusted<String>, private: Bool) -> Result<(), StoreError> {
     let tmp = Path.new("{name}.tmp")
-    sync_io(dir.write(tmp, text))?
+    if private {
+        sync_io(dir.restrict_to_file(tmp).write_private_bytes(text.to_bytes()))?
+    } else {
+        sync_io(dir.write(tmp, text))?
+    }
     sync_io(dir.restrict_to_file(tmp).sync())?
     sync_io(dir.rename(tmp, Path.new(name)))?
     sync_io(dir.sync())
@@ -1440,12 +1450,17 @@ fn parse_keyring(text: Untrusted<String>) -> Result<Keyring, StoreError> {
             return Err(keyring_error("the keyring has no entries"))
         }
     }
-    var entries = []
+    var entries: List<Slot> = []
     for item in items {
         let subject = match item.text("subject") {
             Some(s) => s
             None => {
                 return Err(keyring_error("an entry without a subject"))
+            }
+        }
+        for seen in entries {
+            if seen.subject == subject {
+                return Err(keyring_error("the keyring names a subject twice"))
             }
         }
         let kver = match item.int("kver") {
@@ -1555,7 +1570,7 @@ fn read_held(grant: Erasure) -> Result<Held, StoreError> {
             return Err(keyring_error("the erasure capability's state has no salts"))
         }
     }
-    var salts = []
+    var salts: List<Salt> = []
     for item in items {
         let store = match item.text("store") {
             Some(s) => s
@@ -1579,6 +1594,11 @@ fn read_held(grant: Erasure) -> Result<Held, StoreError> {
             Some(s) => s
             None => {
                 return Err(keyring_error("a salt without a salt"))
+            }
+        }
+        for seen in salts {
+            if seen.store == store && seen.subject == subject && seen.kver == kver {
+                return Err(keyring_error("the erasure capability's state names a salt twice"))
             }
         }
         salts.push(Salt(store: store, subject: subject, kver: kver, salt: salt))
@@ -1607,12 +1627,24 @@ fn find_salt(held: Held, store: Untrusted<String>, subject: Untrusted<String>, k
 // The key that wraps one subject's key: HKDF-SHA-256 of the wrapping key,
 // with the store, the subject, the key version and the subject's salt.
 fn wrapping_for(wrapping: Secret<Bytes>, store: Untrusted<String>, subject: Untrusted<String>, kver: Int, salt: Untrusted<String>) -> Option<Secret<Bytes>> {
-    let info = "oska.store.wrap {store} {kver} {salt} {subject}"
+    let a = sized(store)
+    let b = sized(salt)
+    let c = sized(subject)
+    let info = "oska.store.wrap {kver} {a}{b}{c}"
     hkdf.expand(wrapping, info.to_bytes(), 32)
 }
 
 fn wrap_aad(store: Untrusted<String>, subject: Untrusted<String>, kver: Int) -> Untrusted<String> {
-    "{store} {kver} {subject}"
+    let a = sized(store)
+    let b = sized(subject)
+    "oska.store.wrapped {kver} {a}{b}"
+}
+
+// `text` with its length in bytes before it, so that two fields side by side
+// never read as another split of the same bytes.
+fn sized(text: Untrusted<String>) -> Untrusted<String> {
+    let n = text.byte_len()
+    "{n}:{text}"
 }
 
 // The subject key `sk`, wrapped, as hex. The key that wraps it is unique to
@@ -1688,8 +1720,9 @@ fn no_subjects(read: DirRead) -> Result<Subjects, StoreError> {
 // The authenticated data of a subject's sealed value: the sequence number, the
 // key version, the subject and the record's key.
 fn subject_aad(seq: Int, name: Untrusted<String>, subject: Untrusted<String>, kver: Int) -> Untrusted<String> {
-    let n = subject.byte_len()
-    "oska.subject {seq} {kver} {n}:{subject}{name}"
+    let a = sized(subject)
+    let b = sized(name)
+    "oska.subject {seq} {kver} {a}{b}"
 }
 
 // `plain` sealed under the subject key `sk`, as hex: a nonce from the content
@@ -1797,26 +1830,65 @@ fn subject_key(grant: Erasure, dir: DirWrite, current: Option<Keyring>, random: 
             if !create {
                 return Err(StoreError.Locked)
             }
-            let wrapping = match held.wrapping {
-                Some(w) => w
-                None => random.secure_bytes(32)
-            }
-            var id = ring.id
-            if id.len() == 0 {
-                id = reveal(random.secure_bytes(16)).to_hex()
-            }
-            let sk = random.secure_bytes(32)
-            let salt = reveal(random.secure_bytes(32)).to_hex()
-            let wrapped = wrap_key(wrapping, id, subject, KEY_VERSION, salt, sk)?
-            var salts = held.salts
-            salts.push(Salt(store: id, subject: subject, kver: KEY_VERSION, salt: salt))
-            write_whole(grant.home, "erasure.state", held_text(Held(wrapping: Some(wrapping), salts: salts)))?
-            var entries = ring.entries
-            entries.push(Slot(subject: subject, kver: KEY_VERSION, wrapped: wrapped, state: "active"))
-            let next = Keyring(id: id, entries: entries)
-            write_whole(dir, "keyring.osk", keyring_text(next))?
-            Ok(Unlocked(key: sk, ring: next))
+            create_subject(grant, dir, ring, random, subject)
         }
+    }
+}
+
+// Make a subject's key, wrap it and write it. The capability's state is read,
+// changed and written under the lock of the capability's directory, which every
+// store that uses the capability takes, so two stores cannot lose a salt or
+// overwrite the wrapping key. A second writer gets `Io` with `L0001`.
+fn create_subject(grant: Erasure, dir: DirWrite, ring: Keyring, random: Random, subject: Untrusted<String>) -> Result<Unlocked, StoreError> {
+    let locked = grant.home.with_lock(|home: DirWrite| {
+        let held = read_held(grant)?
+        let wrapping = match held.wrapping {
+            Some(w) => w
+            None => random.secure_bytes(32)
+        }
+        var id = ring.id
+        if id.len() == 0 {
+            id = reveal(random.secure_bytes(16)).to_hex()
+        }
+        let sk = random.secure_bytes(32)
+        let salt = reveal(random.secure_bytes(32)).to_hex()
+        let wrapped = wrap_key(wrapping, id, subject, KEY_VERSION, salt, sk)?
+        var salts = held.salts
+        salts.push(Salt(store: id, subject: subject, kver: KEY_VERSION, salt: salt))
+        write_whole(home, "erasure.state", held_text(Held(wrapping: Some(wrapping), salts: salts)), true)?
+        var entries = ring.entries
+        entries.push(Slot(subject: subject, kver: KEY_VERSION, wrapped: wrapped, state: "active"))
+        let next = Keyring(id: id, entries: entries)
+        write_whole(dir, "keyring.osk", keyring_text(next), false)?
+        Ok(Unlocked(key: sk, ring: next))
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+// Drop the salt of `subject` in the store `store` from the capability's state,
+// under the capability's lock and from the state as it is now, so a salt that
+// another store added in the meantime is kept. Nothing is written when there
+// is no such salt.
+fn drop_salt(grant: Erasure, store: Untrusted<String>, subject: Untrusted<String>) -> Result<(), StoreError> {
+    let locked = grant.home.with_lock(|home: DirWrite| {
+        let now = read_held(grant)?
+        var kept = []
+        for s in now.salts {
+            if !(s.store == store && s.subject == subject) {
+                kept.push(s)
+            }
+        }
+        if kept.len() == now.salts.len() {
+            return Ok(())
+        }
+        write_whole(home, "erasure.state", held_text(Held(wrapping: now.wrapping, salts: kept)), true)
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
     }
 }
 
@@ -3027,6 +3099,12 @@ impl<T> Store<T> {
     // work as for any key.
     pub fn put_subject(var self, grant: Erasure, random: Random, subject: Untrusted<String>, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
         subjects_allowed(self.mode)?
+        // A key that has plain versions keeps them readable through `history` and `get_at`, so a subject's record cannot be put over it: the key would look erasable and not be.
+        for v in self.state.versions.get(key).unwrap_or([]) {
+            if v.value.is_some() {
+                return Err(StoreError.Conflict(0, v.seq))
+            }
+        }
         let unlocked = subject_key(grant, self.dir, self.ring, random, subject, true)?
         self.ring = Some(unlocked.ring)
         let sk = unlocked.key
@@ -3106,7 +3184,7 @@ impl<T> Store<T> {
                 }
             }
             let next = Keyring(id: ring.id, entries: entries)
-            write_whole(self.dir, "keyring.osk", keyring_text(next))?
+            write_whole(self.dir, "keyring.osk", keyring_text(next), false)?
             self.ring = Some(next)
             for found in self.state.subjects.entries() {
                 if found.value.subject == subject {
@@ -3114,16 +3192,7 @@ impl<T> Store<T> {
                 }
             }
         }
-        let held = read_held(grant)?
-        var salts = []
-        for s in held.salts {
-            if !(s.store == ring.id && s.subject == subject) {
-                salts.push(s)
-            }
-        }
-        if salts.len() != held.salts.len() {
-            write_whole(grant.home, "erasure.state", held_text(Held(wrapping: held.wrapping, salts: salts)))?
-        }
+        drop_salt(grant, ring.id, subject)?
         if entry.state == "erased" {
             return Err(StoreError.Erased)
         }
