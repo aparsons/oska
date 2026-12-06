@@ -172,10 +172,27 @@ pub enum StoreError {
     // (`Schema.resolves`): the version an upcaster is from and the reason.
     // Raised when the store opens, before any record is read.
     Incompatible(Int, String),
+    // `S0018`: a subject key was asked of a store that is not sealed (ADR
+    // 0056, ADR 0057): only a sealed store encrypts a record's body, so no key
+    // can erase it in another mode. Nothing was written.
+    NotSealed,
+    // `S0019`: a subject's records cannot be opened: the store has no erasure
+    // capability, or the capability does not hold the key that wrapped the
+    // subject's key (it is lost, or it is another store's), or the keyring
+    // has no entry for the subject. Nothing was read or written. It holds no
+    // key.
+    Locked,
+    // `S0020`: the subject was erased: its key is destroyed, so its records
+    // cannot be read, and none can be written for it. It is not undone.
+    Erased,
+    // `S0021`: the keyring, or the erasure capability's state, cannot be
+    // used: the reason (damaged, not this store's, no such subject, a
+    // subject on hold). Nothing was read or changed. It holds no key.
+    Keyring(String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0015`, one for each variant.
+    // The error's stable code: `S0001` to `S0015` and `S0018` to `S0021`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -193,6 +210,10 @@ impl StoreError {
             StoreError.NoVersion(_) => "S0013"
             StoreError.Schema(_, _, _) => "S0014"
             StoreError.Incompatible(_, _) => "S0015"
+            StoreError.NotSealed => "S0018"
+            StoreError.Locked => "S0019"
+            StoreError.Erased => "S0020"
+            StoreError.Keyring(_) => "S0021"
         }
     }
 
@@ -215,6 +236,10 @@ impl StoreError {
             StoreError.NoVersion(_) => "The store holds no version at the sequence"
             StoreError.Schema(_, _, _) => "A record's schema version cannot be read"
             StoreError.Incompatible(_, _) => "The codec's schema versions are not compatible"
+            StoreError.NotSealed => "Subject keys need a sealed store"
+            StoreError.Locked => "The subject's records cannot be opened"
+            StoreError.Erased => "The subject was erased"
+            StoreError.Keyring(_) => "The keyring cannot be used"
         }
     }
 
@@ -236,6 +261,10 @@ impl StoreError {
             StoreError.TooOld(_, _) => 0
             StoreError.Denied => 0
             StoreError.NoVersion(_) => 0
+            StoreError.NotSealed => 0
+            StoreError.Locked => 0
+            StoreError.Erased => 0
+            StoreError.Keyring(_) => 0
         }
     }
 
@@ -262,6 +291,10 @@ impl StoreError {
                 let to = from + 1
                 "version {from} to {to}: {why}"
             }
+            StoreError.NotSealed => "only a sealed store holds subject keys"
+            StoreError.Locked => "the erasure capability does not hold the key for this subject"
+            StoreError.Erased => "the subject's key was destroyed"
+            StoreError.Keyring(why) => why
         }
     }
 
@@ -309,6 +342,22 @@ impl StoreError {
             StoreError.Incompatible(_, _) => {
                 let why = self.reason()
                 "store: incompatible schema: {why}"
+            }
+            StoreError.NotSealed => {
+                let why = self.reason()
+                "store: subject keys refused: {why}"
+            }
+            StoreError.Locked => {
+                let why = self.reason()
+                "store: subject locked: {why}"
+            }
+            StoreError.Erased => {
+                let why = self.reason()
+                "store: subject erased: {why}"
+            }
+            StoreError.Keyring(_) => {
+                let why = self.reason()
+                "store: keyring: {why}"
             }
             _ => damaged(self.line(), self.reason())
         }
@@ -720,6 +769,7 @@ struct State<T> {
     labels: Map<Untrusted<String>, Label>,
     revs: Map<Untrusted<String>, Int>,
     gone: Map<Untrusted<String>, Tomb>,
+    subjects: Map<Untrusted<String>, SubRec<T>>,
     versions: Map<Untrusted<String>, List<Version<T>>>,
     keep: Int,
     anchor: Untrusted<String>,
@@ -746,6 +796,7 @@ struct Snap<T> {
     labels: Map<Untrusted<String>, Label>,
     revs: Map<Untrusted<String>, Int>,
     actors: Map<Untrusted<String>, Untrusted<String>>,
+    subjects: Map<Untrusted<String>, SubRec<T>>,
 }
 
 // A key that was deleted after the snapshot (or since the log began): the
@@ -763,7 +814,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT)
+    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), subjects: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -1188,6 +1239,602 @@ fn get_at_state<T>(state: State<T>, grant: History, key: Untrusted<String>, seq:
     Err(StoreError.NoVersion(seq))
 }
 
+// Subject keys (ADR 0056, ADR 0057, spec #1073, ticket #1121).
+//
+// In a sealed store, a record may name a subject. Its value is sealed a
+// second time, under a random key of the subject's own, inside the record's
+// ordinary seal. The record's content then has no `value`: it has `subject`
+// (the subject identifier), `kver` (the key version, `1`) and `sealed` (the
+// value, sealed under the subject key, as hex). The chain, the header and the
+// label are as for any record, so the chain verifies without a subject key.
+//
+// The subject keys sit in `keyring.osk`, beside the log: one JSON line with
+// the format version, a store identifier (random) and one entry for each
+// subject: its identifier, the key version, the subject key wrapped, and a
+// state (`active`, `held` or `erased`). A key is wrapped with
+// ChaCha20-Poly1305 under a key that HKDF-SHA-256 derives from the wrapping
+// key, the store identifier, the subject, the key version and a random salt of
+// that subject; the authenticated data names the store identifier, the subject
+// and the key version, so an entry moved to another subject or store does not
+// unwrap. The keyring is replaced through a temporary file and a `rename`.
+//
+// The wrapping key is held by the erasure capability (`Erasure`), in a
+// directory of its own that the host gives to that capability alone, never in
+// the store's directory and never derived from the store key. That directory
+// holds one file, `erasure.state`: the wrapping key and, for each subject, its
+// salt. A subject's wrapped key cannot be unwrapped without that salt either,
+// so erasing a subject (dropping the entry's key, then its salt) leaves a copy
+// of the old keyring unreadable even to a holder of the wrapping key who has
+// no copy of the capability's state from before the erasure.
+//
+// A subject key is unwrapped only while records are sealed or opened: the
+// `Subjects` of a call are on its stack, and `State`, a `Reader` and an error
+// hold none. No key, wrapped or not, is in a message or a record's header.
+
+// The keyring file's format version.
+const KEYRING_FORMAT: Int = 1
+
+// The key version this version writes.
+const KEY_VERSION: Int = 1
+
+// Whether a store of `mode` may hold subject keys (ADR 0057): only a `sealed`
+// store may, because only a sealed store encrypts a record's body, so no key
+// can erase it in another mode. Any other mode is `NotSealed` (`S0018`).
+// `describe` gives the mode of a store.
+pub fn subjects_allowed(mode: String) -> Result<(), StoreError> {
+    if mode == "sealed" {
+        return Ok(())
+    }
+    Err(StoreError.NotSealed)
+}
+
+// The erasure capability (ADR 0057, ADR 0008): the authority over the keys
+// that wrap subject keys. It holds a directory outside the store's, one to
+// read and one to write (they reach the same directory), and a source of
+// random bytes. A program that holds it can write records for a subject and
+// destroy a subject's keys; a program that holds only the capability that
+// opened the store, or the history capability, can do neither, and cannot
+// read a subject's records.
+pub cap struct Erasure {
+    look: DirRead,
+    home: DirWrite,
+    random: Random,
+}
+
+impl Erasure {
+    // The erasure capability that keeps its state in the directory that
+    // `look` and `home` reach, and draws keys from `random`. The directory
+    // must not be the store's directory, or a copy of the store would hold the
+    // wrapping key (the guide says where to keep it).
+    pub fn new(look: DirRead, home: DirWrite, random: Random) -> Erasure {
+        Erasure(look: look, home: home, random: random)
+    }
+}
+
+// A subject's salt in a store, as the capability keeps it.
+struct Salt {
+    store: Untrusted<String>,
+    subject: Untrusted<String>,
+    kver: Int,
+    salt: Untrusted<String>,
+}
+
+// What the capability's directory holds: the wrapping key (none when the
+// state is missing, as when it was lost) and the salts.
+struct Held {
+    wrapping: Option<Secret<Bytes>>,
+    salts: List<Salt>,
+}
+
+// One subject's entry in the keyring. `wrapped` is empty once `state` is
+// `erased`.
+struct Slot {
+    subject: Untrusted<String>,
+    kver: Int,
+    wrapped: Untrusted<String>,
+    state: String,
+}
+
+struct Keyring {
+    id: Untrusted<String>,
+    entries: List<Slot>,
+}
+
+// What a call can do for a subject.
+enum Access {
+    Open(Secret<Bytes>),
+    Locked,
+    Erased,
+}
+
+// The subjects a call can open, by identifier. Only the stack of the call
+// holds it.
+struct Subjects {
+    names: List<Untrusted<String>>,
+    access: List<Access>,
+}
+
+// A subject's live record in a state: the sealed value as it is in the log
+// (a snapshot writes it back unchanged, so it needs no key), and the value
+// when it opened. `why` is `0` when it did, `1` when the subject is locked and
+// `2` when it was erased.
+struct SubRec<T> {
+    subject: Untrusted<String>,
+    kver: Int,
+    sealed: Untrusted<String>,
+    value: Option<T>,
+    why: Int,
+}
+
+fn keyring_error(why: String) -> StoreError {
+    StoreError.Keyring(why)
+}
+
+// Replace the file `name` in `dir` as a whole, through a temporary file: write,
+// sync the data, rename, sync the directory, so a crash leaves the old file or
+// the new one.
+fn write_whole(dir: DirWrite, name: String, text: Untrusted<String>) -> Result<(), StoreError> {
+    let tmp = Path.new("{name}.tmp")
+    sync_io(dir.write(tmp, text))?
+    sync_io(dir.restrict_to_file(tmp).sync())?
+    sync_io(dir.rename(tmp, Path.new(name)))?
+    sync_io(dir.sync())
+}
+
+// The text of the file `name`, or `None` when it is not there.
+fn read_whole(read: DirRead, name: String) -> Result<Option<Untrusted<String>>, StoreError> {
+    let present = match read.exists(Path.new(name)) {
+        Ok(p) => p
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    if !present {
+        return Ok(None)
+    }
+    match read.read_to_string(Path.new(name)) {
+        Ok(text) => Ok(Some(text))
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+fn keyring_text(ring: Keyring) -> Untrusted<String> {
+    var entries = []
+    for e in ring.entries {
+        entries.push(json.Value.Object([
+            json.Member(key: "subject", value: json.Value.Text(e.subject)),
+            number("kver", e.kver),
+            json.Member(key: "wrapped", value: json.Value.Text(e.wrapped)),
+            json.Member(key: "state", value: json.Value.Text(e.state)),
+        ]))
+    }
+    let doc = json.Value.Object([
+        number("format", KEYRING_FORMAT),
+        json.Member(key: "store", value: json.Value.Text(ring.id)),
+        json.Member(key: "entries", value: json.Value.List(entries)),
+    ])
+    let line = json.encode(doc)
+    "{line}\n"
+}
+
+fn parse_keyring(text: Untrusted<String>) -> Result<Keyring, StoreError> {
+    let doc = match json.parse(text) {
+        Ok(v) => v
+        Err(_) => {
+            return Err(keyring_error("the keyring is not JSON"))
+        }
+    }
+    if doc.int("format") != Some(KEYRING_FORMAT) {
+        return Err(keyring_error("the keyring's format version is not one this version reads"))
+    }
+    let id = match doc.text("store") {
+        Some(i) => i
+        None => {
+            return Err(keyring_error("the keyring names no store"))
+        }
+    }
+    let items = match doc.list("entries") {
+        Some(l) => l
+        None => {
+            return Err(keyring_error("the keyring has no entries"))
+        }
+    }
+    var entries = []
+    for item in items {
+        let subject = match item.text("subject") {
+            Some(s) => s
+            None => {
+                return Err(keyring_error("an entry without a subject"))
+            }
+        }
+        let kver = match item.int("kver") {
+            Some(k) => k
+            None => {
+                return Err(keyring_error("an entry without a key version"))
+            }
+        }
+        let wrapped = match item.text("wrapped") {
+            Some(w) => w
+            None => {
+                return Err(keyring_error("an entry without a wrapped key"))
+            }
+        }
+        let state = match item.text("state") {
+            Some(s) => s
+            None => {
+                return Err(keyring_error("an entry without a state"))
+            }
+        }
+        if state == "active" || state == "held" {
+            if state == "held" {
+                entries.push(Slot(subject: subject, kver: kver, wrapped: wrapped, state: "held"))
+            } else {
+                entries.push(Slot(subject: subject, kver: kver, wrapped: wrapped, state: "active"))
+            }
+        } else if state == "erased" {
+            entries.push(Slot(subject: subject, kver: kver, wrapped: "", state: "erased"))
+        } else {
+            return Err(keyring_error("an entry with a state this version does not know"))
+        }
+    }
+    Ok(Keyring(id: id, entries: entries))
+}
+
+// The keyring in the directory `read` reaches, or `None` when there is none.
+fn read_keyring(read: DirRead) -> Result<Option<Keyring>, StoreError> {
+    match read_whole(read, "keyring.osk")? {
+        Some(text) => {
+            let ring = parse_keyring(text)?
+            Ok(Some(ring))
+        }
+        None => Ok(None)
+    }
+}
+
+fn held_text(held: Held) -> Untrusted<String> {
+    var salts = []
+    for s in held.salts {
+        salts.push(json.Value.Object([
+            json.Member(key: "store", value: json.Value.Text(s.store)),
+            json.Member(key: "subject", value: json.Value.Text(s.subject)),
+            number("kver", s.kver),
+            json.Member(key: "salt", value: json.Value.Text(s.salt)),
+        ]))
+    }
+    var members = [number("format", KEYRING_FORMAT)]
+    match held.wrapping {
+        Some(w) => {
+            members.push(json.Member(key: "wrapping", value: json.Value.Text(reveal(w).to_hex())))
+        }
+        None => {}
+    }
+    members.push(json.Member(key: "salts", value: json.Value.List(salts)))
+    let line = json.encode(json.Value.Object(members))
+    "{line}\n"
+}
+
+// What the capability's directory holds. A missing file is a capability with
+// no wrapping key and no salts, which is what a lost one looks like.
+fn read_held(grant: Erasure) -> Result<Held, StoreError> {
+    let text = match read_whole(grant.look, "erasure.state")? {
+        Some(t) => t
+        None => {
+            return Ok(Held(wrapping: None, salts: []))
+        }
+    }
+    let doc = match json.parse(text) {
+        Ok(v) => v
+        Err(_) => {
+            return Err(keyring_error("the erasure capability's state is not JSON"))
+        }
+    }
+    if doc.int("format") != Some(KEYRING_FORMAT) {
+        return Err(keyring_error("the erasure capability's state is not a format version this version reads"))
+    }
+    var wrapping: Option<Secret<Bytes>> = None
+    match doc.text("wrapping") {
+        Some(hex) => {
+            match Bytes.from_hex(hex) {
+                Some(raw) => {
+                    if raw.len() != 32 {
+                        return Err(keyring_error("the wrapping key is not 32 bytes"))
+                    }
+                    wrapping = Some(Secret.new(copied(raw)))
+                }
+                None => {
+                    return Err(keyring_error("the wrapping key is not hex"))
+                }
+            }
+        }
+        None => {}
+    }
+    let items = match doc.list("salts") {
+        Some(l) => l
+        None => {
+            return Err(keyring_error("the erasure capability's state has no salts"))
+        }
+    }
+    var salts = []
+    for item in items {
+        let store = match item.text("store") {
+            Some(s) => s
+            None => {
+                return Err(keyring_error("a salt without a store"))
+            }
+        }
+        let subject = match item.text("subject") {
+            Some(s) => s
+            None => {
+                return Err(keyring_error("a salt without a subject"))
+            }
+        }
+        let kver = match item.int("kver") {
+            Some(k) => k
+            None => {
+                return Err(keyring_error("a salt without a key version"))
+            }
+        }
+        let salt = match item.text("salt") {
+            Some(s) => s
+            None => {
+                return Err(keyring_error("a salt without a salt"))
+            }
+        }
+        salts.push(Salt(store: store, subject: subject, kver: kver, salt: salt))
+    }
+    Ok(Held(wrapping: wrapping, salts: salts))
+}
+
+fn find_entry(ring: Keyring, subject: Untrusted<String>) -> Option<Slot> {
+    for e in ring.entries {
+        if e.subject == subject {
+            return Some(e)
+        }
+    }
+    None
+}
+
+fn find_salt(held: Held, store: Untrusted<String>, subject: Untrusted<String>, kver: Int) -> Option<Untrusted<String>> {
+    for s in held.salts {
+        if s.store == store && s.subject == subject && s.kver == kver {
+            return Some(s.salt)
+        }
+    }
+    None
+}
+
+// The key that wraps one subject's key: HKDF-SHA-256 of the wrapping key,
+// with the store, the subject, the key version and the subject's salt.
+fn wrapping_for(wrapping: Secret<Bytes>, store: Untrusted<String>, subject: Untrusted<String>, kver: Int, salt: Untrusted<String>) -> Option<Secret<Bytes>> {
+    let info = "oska.store.wrap {store} {kver} {salt} {subject}"
+    hkdf.expand(wrapping, info.to_bytes(), 32)
+}
+
+fn wrap_aad(store: Untrusted<String>, subject: Untrusted<String>, kver: Int) -> Untrusted<String> {
+    "{store} {kver} {subject}"
+}
+
+// The subject key `sk`, wrapped, as hex. The key that wraps it is unique to
+// the salt, so the fixed nonce is never reused with it.
+fn wrap_key(wrapping: Secret<Bytes>, store: Untrusted<String>, subject: Untrusted<String>, kver: Int, salt: Untrusted<String>, sk: Secret<Bytes>) -> Result<Untrusted<String>, StoreError> {
+    let wk = match wrapping_for(wrapping, store, subject, kver, salt) {
+        Some(k) => k
+        None => {
+            return Err(StoreError.Seal("no wrapping key"))
+        }
+    }
+    let aad = wrap_aad(store, subject, kver)
+    match chacha20poly1305.seal(wk, Bytes.zeroed(12), copied(aad.to_bytes()), sk) {
+        Some(c) => Ok(reveal(c).to_hex())
+        None => Err(StoreError.Seal("the subject key does not wrap"))
+    }
+}
+
+// The subject key of `entry`, or `None` when this capability cannot unwrap it:
+// no wrapping key, no salt, the wrong wrapping key, or an entry that was moved.
+fn unwrapped(store: Untrusted<String>, entry: Slot, held: Held) -> Option<Secret<Bytes>> {
+    let wrapping = held.wrapping?
+    let salt = find_salt(held, store, entry.subject, entry.kver)?
+    let wk = wrapping_for(wrapping, store, entry.subject, entry.kver, salt)?
+    let raw = Bytes.from_hex(entry.wrapped)?
+    let aad = wrap_aad(store, entry.subject, entry.kver)
+    chacha20poly1305.open(wk, Bytes.zeroed(12), aad.to_bytes(), raw)
+}
+
+// What the keyring in `read` and the capability `erasure` (when the call has
+// one) give for each subject.
+fn subjects_of(read: DirRead, erasure: Option<Erasure>) -> Result<Subjects, StoreError> {
+    var names: List<Untrusted<String>> = []
+    var access: List<Access> = []
+    let ring = match read_keyring(read)? {
+        Some(r) => r
+        None => {
+            return Ok(Subjects(names: names, access: access))
+        }
+    }
+    var held = Held(wrapping: None, salts: [])
+    match erasure {
+        Some(grant) => {
+            held = read_held(grant)?
+        }
+        None => {}
+    }
+    for e in ring.entries {
+        if e.state == "erased" {
+            names.push(e.subject)
+            access.push(Access.Erased)
+        } else {
+            match unwrapped(ring.id, e, held) {
+                Some(k) => {
+                    names.push(e.subject)
+                    access.push(Access.Open(k))
+                }
+                None => {
+                    names.push(e.subject)
+                    access.push(Access.Locked)
+                }
+            }
+        }
+    }
+    Ok(Subjects(names: names, access: access))
+}
+
+// A call that has no subjects: every subject record is locked or erased.
+fn no_subjects(read: DirRead) -> Result<Subjects, StoreError> {
+    subjects_of(read, None)
+}
+
+// The authenticated data of a subject's sealed value: the sequence number, the
+// key version, the subject and the record's key.
+fn subject_aad(seq: Int, name: Untrusted<String>, subject: Untrusted<String>, kver: Int) -> Untrusted<String> {
+    let n = subject.byte_len()
+    "oska.subject {seq} {kver} {n}:{subject}{name}"
+}
+
+// `plain` sealed under the subject key `sk`, as hex: a nonce from the content
+// and a key of the record, both from HKDF of `sk` and the sequence number.
+fn seal_inner(sk: Secret<Bytes>, seq: Int, aad: Untrusted<String>, plain: Secret<Bytes>) -> Result<Untrusted<String>, StoreError> {
+    let enc = match hkdf.expand(sk, "oska.subject.key {seq}".to_bytes(), 32) {
+        Some(k) => k
+        None => {
+            return Err(StoreError.Seal("no subject record key"))
+        }
+    }
+    let nonce_key = match hkdf.expand(sk, "oska.subject.nonce {seq}".to_bytes(), 32) {
+        Some(k) => k
+        None => {
+            return Err(StoreError.Seal("no subject record key"))
+        }
+    }
+    var material = nonce_key
+    material.append(plain)
+    let nonce = reveal(sha2.sha256_secret(material).slice(0, 12))
+    let sealed = match chacha20poly1305.seal(enc, nonce, copied(aad.to_bytes()), plain) {
+        Some(s) => reveal(s)
+        None => {
+            return Err(StoreError.Seal("the subject's record does not seal"))
+        }
+    }
+    let nonce_hex = nonce.to_hex()
+    let sealed_hex = sealed.to_hex()
+    Ok("{nonce_hex}{sealed_hex}")
+}
+
+// The JSON that `seal_inner` sealed, or `None` when `sk` is not its key or
+// anything it names was changed.
+fn open_inner(sk: Secret<Bytes>, seq: Int, aad: Untrusted<String>, sealed_hex: Untrusted<String>) -> Option<json.Value> {
+    let raw = Bytes.from_hex(sealed_hex)?
+    if raw.len() < 12 {
+        return None
+    }
+    let enc = hkdf.expand(sk, "oska.subject.key {seq}".to_bytes(), 32)?
+    let plain = chacha20poly1305.open(enc, raw.slice(0, 12), aad.to_bytes(), raw.slice(12, raw.len()))?
+    let text = reveal(plain).to_text()?
+    match json.parse(text) {
+        Ok(v) => Some(v)
+        Err(_) => None
+    }
+}
+
+// A subject's record as a state keeps it: opened when the subject's key is
+// open, else locked or erased. A record that names an open subject but does
+// not open under its key is `WrongKey`: it was changed.
+fn resolve<T>(subjects: Subjects, codec: Codec<T>, schema: Int, print: Untrusted<String>, name: Untrusted<String>, subject: Untrusted<String>, kver: Int, seq: Int, sealed: Untrusted<String>, line: Int) -> Result<SubRec<T>, StoreError> {
+    var access = Access.Locked
+    var at = 0
+    while at < subjects.names.len() {
+        if subjects.names.at(at) == subject {
+            access = subjects.access.at(at)
+        }
+        at = at + 1
+    }
+    match access {
+        Access.Open(sk) => {
+            let stored = match open_inner(sk, seq, subject_aad(seq, name, subject, kver), sealed) {
+                Some(v) => v
+                None => {
+                    return Err(StoreError.WrongKey(line))
+                }
+            }
+            let t = read_value(codec, schema, print, stored, line)?
+            Ok(SubRec(subject: subject, kver: kver, sealed: sealed, value: Some(t), why: 0))
+        }
+        Access.Locked => Ok(SubRec(subject: subject, kver: kver, sealed: sealed, value: None, why: 1))
+        Access.Erased => Ok(SubRec(subject: subject, kver: kver, sealed: "", value: None, why: 2))
+    }
+}
+
+// A subject's key, unwrapped, and the keyring as it is now.
+struct Unlocked {
+    key: Secret<Bytes>,
+    ring: Keyring,
+}
+
+// The key of `subject`, unwrapped; made, wrapped and written when the subject
+// has none and `create` is set. It is a function of its own, not a method of
+// `Store`, so that the key is not marked untrusted by the record type's
+// untrusted text. The capability's state is written before the keyring and
+// the keyring before the record, so a crash leaves a key that no record uses,
+// never a record with no key.
+fn subject_key(grant: Erasure, dir: DirWrite, current: Option<Keyring>, subject: Untrusted<String>, create: Bool) -> Result<Unlocked, StoreError> {
+    let ring = match current {
+        Some(r) => r
+        None => Keyring(id: "", entries: [])
+    }
+    let held = read_held(grant)?
+    match find_entry(ring, subject) {
+        Some(e) => {
+            if e.state == "erased" {
+                return Err(StoreError.Erased)
+            }
+            match unwrapped(ring.id, e, held) {
+                Some(k) => Ok(Unlocked(key: k, ring: ring))
+                None => Err(StoreError.Locked)
+            }
+        }
+        None => {
+            if !create {
+                return Err(StoreError.Locked)
+            }
+            let wrapping = match held.wrapping {
+                Some(w) => w
+                None => grant.random.secure_bytes(32)
+            }
+            var id = ring.id
+            if id.len() == 0 {
+                id = reveal(grant.random.secure_bytes(16)).to_hex()
+            }
+            let sk = grant.random.secure_bytes(32)
+            let salt = reveal(grant.random.secure_bytes(32)).to_hex()
+            let wrapped = wrap_key(wrapping, id, subject, KEY_VERSION, salt, sk)?
+            var salts = held.salts
+            salts.push(Salt(store: id, subject: subject, kver: KEY_VERSION, salt: salt))
+            write_whole(grant.home, "erasure.state", held_text(Held(wrapping: Some(wrapping), salts: salts)))?
+            var entries = ring.entries
+            entries.push(Slot(subject: subject, kver: KEY_VERSION, wrapped: wrapped, state: "active"))
+            let next = Keyring(id: id, entries: entries)
+            write_whole(dir, "keyring.osk", keyring_text(next))?
+            Ok(Unlocked(key: sk, ring: next))
+        }
+    }
+}
+
+// The subject record under `key` as `get_subject` gives it.
+fn subject_read<T>(state: State<T>, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+    match state.subjects.get(key) {
+        Some(r) => {
+            if r.why == 2 {
+                return Err(StoreError.Erased)
+            }
+            if r.why == 1 {
+                return Err(StoreError.Locked)
+            }
+            Ok(r.value)
+        }
+        None => Ok(None)
+    }
+}
+
 // A store open for writing. It exists only inside the body of `open`,
 // which holds the lock.
 pub cap struct Store<T> {
@@ -1196,6 +1843,9 @@ pub cap struct Store<T> {
     codec: Codec<T>,
     state: State<T>,
     actor: Untrusted<String>,
+    mode: String,
+    ring: Option<Keyring>,
+    erasure: Option<Erasure>,
 }
 
 // A store open for reading.
@@ -1427,6 +2077,9 @@ struct Checked {
     actor: Untrusted<String>,
     schema: Int,
     print: Untrusted<String>,
+    subject: Untrusted<String>,
+    kver: Int,
+    sealed: Untrusted<String>,
 }
 
 fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
@@ -1499,12 +2152,31 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         let stored = match value.get("value") {
             Some(v) => v
             None => {
-                return Err(content(number, "a put without a value"))
+                // A subject's record has no `value`: it has the value sealed under the subject's key (ADR 0057).
+                let subject = match value.text("subject") {
+                    Some(s) => s
+                    None => {
+                        return Err(content(number, "a put without a value"))
+                    }
+                }
+                let kver = match value.int("kver") {
+                    Some(k) => k
+                    None => {
+                        return Err(content(number, "a subject's record without a key version"))
+                    }
+                }
+                let sealed = match value.text("sealed") {
+                    Some(h) => h
+                    None => {
+                        return Err(content(number, "a subject's record without a sealed value"))
+                    }
+                }
+                return Ok(Checked(id: parts.at(0), name: name, put: true, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: subject, kver: kver, sealed: sealed))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: ""))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: ""))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -1516,7 +2188,7 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
 // snapshot's `head`, and the records after it are checked as always. A log
 // that starts after record 1 (its front was dropped after a snapshot) needs
 // the snapshot, and without it the open fails.
-fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>) -> Result<State<T>, StoreError> {
+fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>, subjects: Subjects) -> Result<State<T>, StoreError> {
     var state: State<T> = empty_state(floor)
     state.fresh = false
     let lines = text.split("\n")
@@ -1562,6 +2234,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                 return Err(disagree(at + 1, "the record is not the one the snapshot ends at"))
             }
             state.index = snap.index
+            state.subjects = snap.subjects
             state.revs = snap.revs
             for entry in snap.labels.entries() {
                 state.labels.put(entry.key, higher(entry.value, floor))
@@ -1605,8 +2278,16 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             break
         }
         let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
-        if c.put {
+        if c.put && c.subject.len() > 0 {
+            let rec = resolve(subjects, codec, c.schema, c.print, c.name, c.subject, c.kver, state.seq + 1, c.sealed, number)?
+            let _ = state.index.remove(c.name)
+            state.subjects.put(c.name, rec)
+            state.labels.put(c.name, higher(c.written, floor))
+            state.revs.put(c.name, state.seq + 1)
+            let _ = state.gone.remove(c.name)
+        } else if c.put {
             let t = read_value(codec, c.schema, c.print, c.stored, number)?
+            let _ = state.subjects.remove(c.name)
             state.index.put(c.name, t)
             state.labels.put(c.name, higher(c.written, floor))
             state.revs.put(c.name, state.seq + 1)
@@ -1615,6 +2296,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             state.versions.put(c.name, appended(before, Version(key: c.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t)), state.keep))
         } else {
             let _ = state.index.remove(c.name)
+            let _ = state.subjects.remove(c.name)
             let label = tomb_label(state, c.name, higher(c.written, floor))
             let _ = state.labels.remove(c.name)
             let _ = state.revs.remove(c.name)
@@ -1656,7 +2338,7 @@ fn read_log(read: DirRead) -> Result<Option<Untrusted<String>>, StoreError> {
 // them, under keys of its own. The seal holds every live record with its
 // own label, so a snapshot lowers no label. A snapshot that does not check
 // is not an error here: `why` says why, and the replay decides.
-fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<Found<T>, StoreError> {
+fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, subjects: Subjects) -> Result<Found<T>, StoreError> {
     let present = match read.exists(Path.new("snapshot")) {
         Ok(p) => p
         Err(e) => {
@@ -1672,7 +2354,7 @@ fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
             return Ok(Found(snap: None, why: "it cannot be read"))
         }
     }
-    parse_snapshot(text, prk, codec, floor)
+    parse_snapshot(text, prk, codec, floor, subjects)
 }
 
 // A snapshot's text, checked down to its seal: its sequence number, the hash
@@ -1737,7 +2419,7 @@ fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead
     Ok(SnapHead(seq: seq, head: prev, content: content))
 }
 
-fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<Found<T>, StoreError> {
+fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, subjects: Subjects) -> Result<Found<T>, StoreError> {
     let opened = match snapshot_head(text, prk) {
         Ok(h) => h
         Err(why) => {
@@ -1759,7 +2441,7 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             return Ok(Found(snap: None, why: why))
         }
     }
-    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new())
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new())
     for record in records {
         let name = match record.text("key") {
             Some(k) => k
@@ -1776,7 +2458,35 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
         let stored = match record.get("value") {
             Some(v) => v
             None => {
-                return Ok(Found(snap: None, why: "a record without a value"))
+                // A subject's record: the value sealed under the subject's key, kept as it was written (ADR 0057).
+                let subject = match record.text("subject") {
+                    Some(s) => s
+                    None => {
+                        return Ok(Found(snap: None, why: "a record without a value"))
+                    }
+                }
+                let kver = record.int("kver")
+                let sealed = record.text("sealed")
+                let rev = record.int("rev")
+                if kver.is_none() || sealed.is_none() || rev.is_none() {
+                    return Ok(Found(snap: None, why: "a subject's record without its key version, sealed value or revision"))
+                }
+                let rec = match resolve(subjects, codec, tag.version, tag.print, name, subject, kver.unwrap_or(0), rev.unwrap_or(0), sealed.unwrap_or(""), 0) {
+                    Ok(r) => r
+                    Err(StoreError.WrongKey(_)) => {
+                        return Ok(Found(snap: None, why: "a subject's record that does not open"))
+                    }
+                    Err(StoreError.Content(_, _)) => {
+                        return Ok(Found(snap: None, why: "a value that is not of the store's type"))
+                    }
+                    Err(e) => {
+                        return Err(e)
+                    }
+                }
+                snap.subjects.put(name, rec)
+                snap.labels.put(name, written)
+                snap.revs.put(name, rev.unwrap_or(0))
+                continue
             }
         }
         // A value that is not of the store's type is a damaged snapshot; a
@@ -1810,11 +2520,11 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
 }
 
 // What the files say, through the snapshot when it checks.
-fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
+fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, subjects: Subjects) -> Result<State<T>, StoreError> {
     check_codec(codec)?
-    let found = find_snapshot(read, prk, codec, floor)?
+    let found = find_snapshot(read, prk, codec, floor, subjects)?
     match read_log(read)? {
-        Some(text) => replay(text, prk, codec, floor, found)
+        Some(text) => replay(text, prk, codec, floor, found, subjects)
         None => {
             if found.snap.is_some() || found.why.len() > 0 {
                 return Err(StoreError.Snapshot(0, "the log is missing, and a snapshot is there"))
@@ -1824,8 +2534,9 @@ fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) 
     }
 }
 
-fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Result<State<T>, StoreError> {
-    recover(read, prk, codec, capability_label())
+fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, erasure: Option<Erasure>) -> Result<State<T>, StoreError> {
+    let subjects = subjects_of(read, erasure)?
+    recover(read, prk, codec, capability_label(), subjects)
 }
 
 // Open the store in the directory `read` reaches, for reading only. A torn
@@ -1833,7 +2544,16 @@ fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Result<State<T
 // an error (`S0002` to `S0005`). A reader never writes, takes no lock, and sees the records
 // that were acknowledged when it opened.
 pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Reader<T>, StoreError> {
-    let state = load(read, schedule(key), codec)?
+    let state = load(read, schedule(key), codec, None)?
+    Ok(Reader(state: state))
+}
+
+// `read`, with the erasure capability, so that the records of the subjects it
+// holds the keys of open (`Reader.get_subject`). Without one, a subject's
+// records do not open: `get_subject` is `Locked` (`S0019`), or `Erased`
+// (`S0020`) for a subject whose key was destroyed.
+pub fn read_with<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, erasure: Erasure) -> Result<Reader<T>, StoreError> {
+    let state = load(read, schedule(key), codec, Some(erasure))?
     Ok(Reader(state: state))
 }
 
@@ -1849,11 +2569,35 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor)?
+        let subjects = subjects_of(read, None)?
+        let ring = read_keyring(read)?
+        let state = recover(read, prk, codec, floor, subjects)?
         if state.fresh || state.torn {
             rewrite(locked, state.kept)?
         }
-        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "")))
+        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring, erasure: None)))
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+// `open`, with the erasure capability (ADR 0057): the store can then open the
+// records of the subjects whose keys the capability holds, write records for
+// a subject (`put_subject`) and destroy a subject's keys (`destroy_subject`).
+// Without it a store cannot do any of these.
+pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, erasure: Erasure, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    let floor = capability_label()
+    let prk = schedule(key)
+    let locked = dir.with_lock(|locked: DirWrite| {
+        let subjects = subjects_of(read, Some(erasure))?
+        let ring = read_keyring(read)?
+        let state = recover(read, prk, codec, floor, subjects)?
+        if state.fresh || state.torn {
+            rewrite(locked, state.kept)?
+        }
+        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring, erasure: Some(erasure))))
     })
     match locked {
         Ok(inner) => inner
@@ -1898,14 +2642,14 @@ impl Description {
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: false)
+    Description(format: state.format, sequence: state.seq, records: state.index.len() + state.subjects.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: false)
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
 // same directory capability and store key, a reader's authority and nothing
 // more. A damaged store is an error, as for `read`; `verify` says where.
 pub fn describe<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Description, StoreError> {
-    let state = load(read, schedule(key), codec)?
+    let state = load(read, schedule(key), codec, None)?
     Ok(describe_state(state))
 }
 
@@ -2084,6 +2828,14 @@ fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
 }
 
 impl<T> Reader<T> {
+    // The value of the subject's record under `key`, as `Store.get_subject`
+    // gives it: `Ok(None)` for a key with no subject record, `Locked`
+    // (`S0019`) when the reader was not given the erasure capability that holds
+    // the subject's key (`read_with`), `Erased` (`S0020`) for an erased subject.
+    pub fn get_subject(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+        subject_read(self.state, key)
+    }
+
     // The record under `key`, or `None`.
     pub fn get(self, key: Untrusted<String>) -> Option<T> {
         self.state.index.get(key)
@@ -2261,6 +3013,134 @@ impl<T> Store<T> {
         higher(Label(classification: Classification.Public, trust: self.codec.trust), self.state.floor)
     }
 
+    // Write `value` under `key` for `subject`, replacing a record that was
+    // there (ADR 0057). The value is sealed under the subject's own key, which
+    // is made, wrapped and kept in the keyring when the subject has none, so
+    // `get` does not return it: `get_subject` does, and only for a program that
+    // holds the erasure capability (`open_with`). It is `NotSealed` (`S0018`)
+    // in a store that is not sealed, `Locked` (`S0019`) with no erasure
+    // capability or without the key that wraps the subject's key, `Erased`
+    // (`S0020`) for an erased subject and `Keyring` (`S0021`) for a keyring
+    // that cannot be used. Nothing is written for an error. A subject's records
+    // have no history yet (`history`, `get_at`), and `put_if` and the label
+    // work as for any key.
+    pub fn put_subject(var self, subject: Untrusted<String>, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+        subjects_allowed(self.mode)?
+        let grant = match self.erasure {
+            Some(g) => g
+            None => {
+                return Err(StoreError.Locked)
+            }
+        }
+        let unlocked = subject_key(grant, self.dir, self.ring, subject, true)?
+        self.ring = Some(unlocked.ring)
+        let sk = unlocked.key
+        let label = self.new_label()
+        let seq = self.state.seq + 1
+        let text = json.encode(self.codec.encode(value))
+        if text.byte_len() > json.MAX_LENGTH {
+            return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
+        }
+        let sealed = seal_inner(sk, seq, subject_aad(seq, key, subject, KEY_VERSION), Secret.new(copied(text.to_bytes())))?
+        var members = [
+            json.Member(key: "op", value: json.Value.Text("put")),
+            json.Member(key: "key", value: json.Value.Text(key)),
+            json.Member(key: "subject", value: json.Value.Text(subject)),
+            number("kver", KEY_VERSION),
+            json.Member(key: "sealed", value: json.Value.Text(sealed)),
+        ]
+        if self.actor.len() > 0 {
+            members.push(json.Member(key: "actor", value: json.Value.Text(self.actor)))
+        }
+        let content_text = json.encode(json.Value.Object(members))
+        if content_text.byte_len() > json.MAX_LENGTH {
+            return Err(StoreError.Limit(content_text.byte_len(), json.MAX_LENGTH))
+        }
+        let body = seal(self.prk, seq, "key", "nonce", header_of(seq, self.state.head, label, self.codec), Secret.new(copied(content_text.to_bytes())))?
+        self.commit(body)?
+        let _ = self.state.index.remove(key)
+        self.state.subjects.put(key, SubRec(subject: subject, kver: KEY_VERSION, sealed: sealed, value: Some(value), why: 0))
+        self.state.labels.put(key, label)
+        self.state.revs.put(key, self.state.seq)
+        let _ = self.state.gone.remove(key)
+        Ok(())
+    }
+
+    // The value of the subject's record under `key`: `Ok(None)` for a key with
+    // no subject record, `Locked` (`S0019`) when the store has no erasure
+    // capability that holds the subject's key, `Erased` (`S0020`) for an
+    // erased subject.
+    pub fn get_subject(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+        subject_read(self.state, key)
+    }
+
+    // Destroy `subject`'s key: the primitive that erasure is built on (ADR
+    // 0057, ticket #1122 adds the log record, the reason code and the hold
+    // check on top of it). It sets the keyring entry to `erased` and removes
+    // the wrapped key, writes the keyring (sync, rename), and only then drops
+    // the erasure capability's salt for the subject and writes its state. The
+    // wrapping key stays: it wraps other subjects. From then on the subject's
+    // records read as `Erased` (`S0020`) in this store and in a copy of it, and
+    // a copy of the old keyring does not unwrap the key, because the salt it
+    // needs is gone. A second call is `Erased` too (and drops a salt that a
+    // crash left). `Locked` with no erasure capability, `Keyring` (`S0021`)
+    // for a subject with no entry or on hold.
+    pub fn destroy_subject(var self, subject: Untrusted<String>) -> Result<(), StoreError> {
+        let grant = match self.erasure {
+            Some(g) => g
+            None => {
+                return Err(StoreError.Locked)
+            }
+        }
+        let ring = match self.ring {
+            Some(r) => r
+            None => {
+                return Err(keyring_error("the store has no keyring"))
+            }
+        }
+        let entry = match find_entry(ring, subject) {
+            Some(e) => e
+            None => {
+                return Err(keyring_error("the keyring has no such subject"))
+            }
+        }
+        if entry.state == "held" {
+            return Err(keyring_error("the subject is on hold"))
+        }
+        if entry.state == "active" {
+            var entries = []
+            for e in ring.entries {
+                if e.subject == subject {
+                    entries.push(Slot(subject: e.subject, kver: e.kver, wrapped: "", state: "erased"))
+                } else {
+                    entries.push(e)
+                }
+            }
+            let next = Keyring(id: ring.id, entries: entries)
+            write_whole(self.dir, "keyring.osk", keyring_text(next))?
+            self.ring = Some(next)
+            for found in self.state.subjects.entries() {
+                if found.value.subject == subject {
+                    self.state.subjects.put(found.key, SubRec(subject: subject, kver: found.value.kver, sealed: "", value: None, why: 2))
+                }
+            }
+        }
+        let held = read_held(grant)?
+        var salts = []
+        for s in held.salts {
+            if !(s.store == ring.id && s.subject == subject) {
+                salts.push(s)
+            }
+        }
+        if salts.len() != held.salts.len() {
+            write_whole(grant.home, "erasure.state", held_text(Held(wrapping: held.wrapping, salts: salts)))?
+        }
+        if entry.state == "erased" {
+            return Err(StoreError.Erased)
+        }
+        Ok(())
+    }
+
     // Write `value` under `key`, replacing a record that was there. It
     // appends the record to the log and syncs the file, and only then
     // returns `Ok`: the write is acknowledged and survives a crash.
@@ -2268,6 +3148,7 @@ impl<T> Store<T> {
         let label = self.new_label()
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         self.commit(body)?
+        let _ = self.state.subjects.remove(key)
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
         self.state.revs.put(key, self.state.seq)
@@ -2284,6 +3165,7 @@ impl<T> Store<T> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor, self.codec)?
         self.commit(body)?
         let _ = self.state.index.remove(key)
+        let _ = self.state.subjects.remove(key)
         let tomb = tomb_label(self.state, key, label)
         let _ = self.state.labels.remove(key)
         let _ = self.state.revs.remove(key)
@@ -2402,6 +3284,24 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
             members.push(json.Member(key: "actor", value: json.Value.Text(actor)))
         }
         records.push(json.Value.Object(members))
+    }
+    // A subject's record is written as it is in the log: its value stays sealed under the subject's key, so a snapshot holds no value that erasure cannot reach (ADR 0057). An erased subject's record is dropped.
+    for entry in state.subjects.entries() {
+        if entry.value.why != 2 {
+            let label = match state.labels.get(entry.key) {
+                Some(l) => l
+                None => state.floor
+            }
+            records.push(json.Value.Object([
+                json.Member(key: "key", value: json.Value.Text(entry.key)),
+                json.Member(key: "class", value: json.Value.Text(label.classification.name())),
+                json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
+                json.Member(key: "rev", value: json.Value.Number(json.Number.from_int(revision(state, entry.key)))),
+                json.Member(key: "subject", value: json.Value.Text(entry.value.subject)),
+                number("kver", entry.value.kver),
+                json.Member(key: "sealed", value: json.Value.Text(entry.value.sealed)),
+            ]))
+        }
     }
     var members = [json.Member(key: "records", value: json.Value.List(records))]
     if codec.tagged {

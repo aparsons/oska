@@ -268,6 +268,18 @@ _Avoid_: schema hash, checksum
 The authority to read the past of a store's keys with `history` and `get_at`, apart from the capability that opened the store: `store.History`, made from a directory capability and a key prefix. It narrows by prefix and works only in the store whose directory it reaches; anything else is the typed error `Denied` (`S0012`). It has no label of its own.
 _Avoid_: audit capability, read-history flag
 
+**Erasure capability**:
+The authority that holds the wrapping key of a store's subject keys, in a directory of its own outside the store's: `store.Erasure`. Writing a subject's records and destroying a subject's key need it; reading the past does not give it, and it does not give the past. Apart from the history capability and the checkpoint capability (ADR 0057).
+_Avoid_: key manager, delete capability
+
+**Subject key**:
+A random key that seals one subject's records in a sealed store. It is kept in the keyring wrapped under the wrapping key and is unwrapped only in memory; destroying it erases the subject's records from the store and from every copy of it (`put_subject`, `destroy_subject`).
+_Avoid_: user key, record key
+
+**Wrapping key**:
+The random 256-bit key, held by the erasure capability and never in the store's directory, from which each subject key's wrapping key is derived. Erasure is only as strong as the destruction of it and of every copy of the capability's directory.
+_Avoid_: master key, store key (that is another key)
+
 **Version**:
 One write or delete of a key that history still holds: its revision (the sequence number), its operation (`put`, or `delete` for a tombstone), its actor and its label as read, which is joined with the labels of every later version of the key and the store's floor, and for a put its value.
 _Avoid_: revision (that is the number), snapshot, record

@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `std.store`'s subject keys (spec #1073, ticket #1121, ADR 0056, ADR 0057):
+//! in a sealed store a record may name a subject, and its value is sealed
+//! under a random key of that subject's own. The keys sit in `keyring.osk`
+//! beside the log, wrapped under a key that the erasure capability holds in a
+//! directory of its own, outside the store's. Destroying a subject's key (the
+//! primitive that erasure, #1122, is built on) makes its records unreadable in
+//! the store and in a backup of it.
+//!
+//! The attack tests are the point of the file: an attacker with the store key
+//! and a backup copy of the keyring reads nothing of an erased subject, and
+//! the wrapping key and the subject keys never reach the store's directory or
+//! a printed line. Each program runs on the interpreter and natively
+//! (`common/mod.rs`) and must print the same. The printed errors are the
+//! golden file `tests/golden/store_subject_keys.txt`; regenerate it with
+//! `UPDATE_GOLDEN=1 cargo test -p oska-run --test store_subject_keys`.
+//!
+//! The key property is that removing a protection makes its test fail. It was
+//! checked by hand for each protection: break it in
+//! `crates/oska-check/src/std/store.osk`, run
+//! `cargo test -p oska-run --test store_subject_keys`, see the named test
+//! fail, restore.
+//!
+//! | Protection in `store.osk` | Mutation | Test that failed (observed) |
+//! | --- | --- | --- |
+//! | erasure drops the capability's salt | `destroy_subject` keeps the salt | `an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring` |
+//! | erasure removes the wrapped key | the entry keeps `wrapped` | `an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring` (the keyring file still holds it) |
+//!
+//! Only the first two protections were mutated and observed. The others are
+//! checked by the tests that read the files (the wrapping key, the clear value).
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+
+mod common;
+
+use common::run_differential;
+use oska_run::{run, FakeHost, FAKE_SEED};
+use std::path::Path;
+
+/// The record type, its codec, and `main` with `io`, `read` and `dir` on
+/// `/data`, the capability's directory `{keys}`, `erasure` over it, and
+/// `key`; `body` runs inside it.
+fn program(keys: &str, body: &str) -> String {
+    format!(
+        r#"use std.json
+use std.store
+
+struct Item {{ name: Untrusted<String>, qty: Int }}
+
+fn to_value(item: Item) -> json.Value {{
+    json.Value.Object([
+        json.Member(key: "name", value: json.Value.Text(item.name)),
+        json.Member(key: "qty", value: json.Value.Number(json.Number.from_int(item.qty))),
+    ])
+}}
+
+fn from_value(v: json.Value) -> Option<Item> {{
+    let name = v.text("name")?
+    let qty = v.int("qty")?
+    Some(Item(name: name, qty: qty))
+}}
+
+fn item(qty: Int) -> Item {{
+    Item(name: "TOPSECRETVALUE", qty: qty)
+}}
+
+fn failed(e: store.StoreError) -> Untrusted<String> {{
+    let code = e.code()
+    let message = e.message()
+    "{{code}} {{message}}"
+}}
+
+/// `qty n`, `none`, or the error's code and message.
+fn shown(result: Result<Option<Item>, store.StoreError>) -> Untrusted<String> {{
+    match result {{
+        Ok(Some(i)) => "qty {{i.qty}}"
+        Ok(None) => "none"
+        Err(e) => failed(e)
+    }}
+}}
+
+/// `ok`, or the error's code and message.
+fn done(result: Result<(), store.StoreError>) -> Untrusted<String> {{
+    match result {{
+        Ok(()) => "ok"
+        Err(e) => failed(e)
+    }}
+}}
+
+fn main(io: Stdout, fs: Fs, random: Random) -> Result<(), IoError> {{
+    let read = fs.read_only().restrict_to("/data")
+    let dir = fs.write_only().restrict_to("/data")
+    let key = Secret.new("subject store key".to_bytes())
+    let codec = store.Codec.new(to_value, from_value)
+    let kread = fs.read_only().restrict_to("/{keys}")
+    let khome = fs.write_only().restrict_to("/{keys}")
+    let erasure = store.Erasure.new(kread, khome, random)
+{body}
+    Ok(())
+}}
+"#
+    )
+}
+
+/// Run `steps` in a writer on `/data` that holds the erasure capability; the
+/// lines pushed are printed.
+fn writer(steps: &str) -> String {
+    format!(
+        r#"    let r = store.open_with(read, dir, key, codec, erasure, |s: store.Store<Item>| {{
+        var st = s
+        var lines: List<Untrusted<String>> = []
+{steps}
+        "\n".join(lines)
+    }})
+    match r {{
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }}"#
+    )
+}
+
+/// The same with no erasure capability.
+fn writer_without(steps: &str) -> String {
+    format!(
+        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        var st = s
+        var lines: List<Untrusted<String>> = []
+{steps}
+        "\n".join(lines)
+    }})
+    match r {{
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }}"#
+    )
+}
+
+/// Run `steps` in a reader that holds the erasure capability.
+fn reader(steps: &str) -> String {
+    format!(
+        r#"    match store.read_with(read, key, codec, erasure) {{
+        Ok(st) => {{
+            var lines: List<Untrusted<String>> = []
+{steps}
+            io.println("\n".join(lines))?
+        }}
+        Err(e) => io.println(e.message())?
+    }}"#
+    )
+}
+
+/// Run `steps` in a reader with no erasure capability.
+fn reader_without(steps: &str) -> String {
+    format!(
+        r#"    match store.read(read, key, codec) {{
+        Ok(st) => {{
+            var lines: List<Untrusted<String>> = []
+{steps}
+            io.println("\n".join(lines))?
+        }}
+        Err(e) => io.println(e.message())?
+    }}"#
+    )
+}
+
+fn run_in(host: &mut FakeHost, keys: &str, body: &str) -> String {
+    let out = run_differential(host, &program(keys, body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    format!("{}{}", out.stdout, out.stderr)
+}
+
+/// Run on the interpreter only. A step that makes a subject's key draws it
+/// from the generator, which is fixed on the test host and seeded by the OS in
+/// a native run, so the two would write different keys and the differential
+/// comparison of the files would fail. Every other step is deterministic and
+/// runs on both.
+fn run_fixed(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program("keys", body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    format!("{}{}", out.stdout, out.stderr)
+}
+
+fn run_on(host: &mut FakeHost, body: &str) -> String {
+    run_in(host, "keys", body)
+}
+
+fn world() -> FakeHost {
+    FakeHost::new().with_dir("data").with_dir("keys")
+}
+
+/// Alice's record `a1` and bob's `b1`, a plain record `p`.
+const WRITE: &str = r#"        lines.push(done(st.put_subject("alice", "a1", item(7))))
+        lines.push(done(st.put_subject("bob", "b1", item(8))))
+        lines.push(done(st.put("p", item(9))))"#;
+
+const READ: &str = r#"            lines.push(shown(st.get_subject("a1")))
+            lines.push(shown(st.get_subject("b1")))
+            lines.push(shown(st.get_subject("p")))"#;
+
+fn text_of(host: &FakeHost, path: &str) -> String {
+    host.file(path)
+        .unwrap_or_else(|| panic!("{path} should exist"))
+        .to_string()
+}
+
+#[test]
+fn a_subjects_records_open_with_the_capability_and_fail_without_it() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let steps = r#"        lines.push(shown(st.get_subject("a1")))
+        lines.push(shown(st.get_subject("b1")))
+        lines.push(shown(st.get_subject("p")))
+        lines.push(shown(st.get_subject("nothing")))
+        let plain = match st.get("a1") {
+            Some(_) => "a1 plain"
+            None => "a1 not plain"
+        }
+        lines.push(plain)"#;
+    // A writer that holds the capability reads a subject's records back after a reopen.
+    assert_eq!(
+        run_on(&mut host, &writer(steps)),
+        "qty 7\nqty 8\nnone\nnone\na1 not plain\n"
+    );
+    // A reader that holds it too.
+    assert_eq!(run_on(&mut host, &reader(READ)), "qty 7\nqty 8\nnone\n");
+    // Without it, a reader and a writer are refused, and the plain record still reads.
+    let locked = "S0019 store: subject locked: the erasure capability does not hold the key for this subject";
+    let plain = r#"            lines.push(shown(st.get_subject("a1")))
+            lines.push(shown(st.get_subject("b1")))
+            let p = match st.get("p") {
+                Some(i) => "p {i.qty}"
+                None => "p none"
+            }
+            lines.push(p)"#;
+    assert_eq!(
+        run_on(&mut host, &reader_without(plain)),
+        format!("{locked}\n{locked}\np 9\n")
+    );
+    let write = r#"        lines.push(done(st.put_subject("alice", "a2", item(1))))
+        lines.push(shown(st.get_subject("a1")))"#;
+    assert_eq!(
+        run_on(&mut host, &writer_without(write)),
+        format!("{locked}\n{locked}\n")
+    );
+    // The refused write left nothing behind.
+    assert_eq!(
+        run_on(
+            &mut host,
+            &reader(r#"            lines.push(shown(st.get_subject("a2")))"#)
+        ),
+        "none\n"
+    );
+}
+
+#[test]
+fn a_plaintext_store_refuses_subject_keys_with_a_typed_error() {
+    // Only the sealed mode exists in `std.store` so far (#1072 adds the others), and
+    // `put_subject` asks `subjects_allowed` of its store's mode; the question is
+    // answered for each mode by name here.
+    let mut host = world();
+    let out = run_on(
+        &mut host,
+        r#"    for mode in ["sealed", "authenticated", "plain", "other"] {
+        match store.subjects_allowed(mode) {
+            Ok(()) => io.println("{mode}: allowed")?
+            Err(e) => {
+                let code = e.code()
+                let message = e.message()
+                io.println("{mode}: {code} {message}")?
+            }
+        }
+    }"#,
+    );
+    assert_eq!(
+        out,
+        "sealed: allowed\n\
+         authenticated: S0018 store: subject keys refused: only a sealed store holds subject keys\n\
+         plain: S0018 store: subject keys refused: only a sealed store holds subject keys\n\
+         other: S0018 store: subject keys refused: only a sealed store holds subject keys\n"
+    );
+}
+
+#[test]
+fn an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    // What an attacker keeps: the whole store directory, and the capability's
+    // directory from before the erasure is NOT among it (that is the limit the guide names).
+    let old_ring = text_of(&host, "data/keyring.osk");
+    let old_log = text_of(&host, "data/log");
+    let old_state = text_of(&host, "keys/erasure.state");
+
+    let erase = r#"        lines.push(done(st.destroy_subject("alice")))
+        lines.push(shown(st.get_subject("a1")))
+        lines.push(shown(st.get_subject("b1")))
+        lines.push(done(st.destroy_subject("alice")))
+        lines.push(done(st.destroy_subject("nobody")))
+        lines.push(done(st.put_subject("alice", "a3", item(1))))"#;
+    let erased = "S0020 store: subject erased: the subject's key was destroyed";
+    assert_eq!(
+        run_on(&mut host, &writer(erase)),
+        format!(
+            "ok\n{erased}\nqty 8\n{erased}\nS0021 store: keyring: the keyring has no such subject\n{erased}\n"
+        )
+    );
+    // The keyring no longer holds the wrapped key.
+    let ring = text_of(&host, "data/keyring.osk");
+    assert!(ring.contains("\"state\":\"erased\""), "{ring}");
+    assert_ne!(ring, old_ring);
+    let old_wrapped = old_ring
+        .split("\"subject\":\"alice\",\"kver\":1,\"wrapped\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the old keyring holds alice's wrapped key");
+    assert!(
+        !old_wrapped.is_empty() && !ring.contains(old_wrapped),
+        "the wrapped key is still in the keyring"
+    );
+    // After a reopen the subject is still erased and the other is not.
+    assert_eq!(
+        run_on(&mut host, &reader(READ)),
+        format!("{erased}\nqty 8\nnone\n")
+    );
+
+    // The attack: put the old keyring back. The attacker has the store key and
+    // the old keyring, and the live capability (wrapping key) is the one it
+    // would need if only the keyring entry had been destroyed.
+    let mut attacked = world_from(&host).with_file("data/keyring.osk", &old_ring);
+    let locked = "S0019 store: subject locked: the erasure capability does not hold the key for this subject";
+    // 1. With the live capability: the salt that the entry needed is gone.
+    assert_eq!(
+        run_on(&mut attacked, &reader(READ)),
+        format!("{locked}\nqty 8\nnone\n")
+    );
+    // 2. With no capability at all.
+    assert_eq!(
+        run_on(
+            &mut attacked,
+            &reader_without(
+                READ.replace("lines.push(shown(st.get_subject(\"p\")))", "")
+                    .as_str()
+            )
+        ),
+        format!("{locked}\n{locked}\n")
+    );
+    // 3. With a capability of the attacker's own (another directory, so another wrapping key).
+    let mut own = world_from(&attacked).with_dir("mine");
+    assert_eq!(
+        run_in(&mut own, "mine", &reader(READ)),
+        format!("{locked}\n{locked}\nnone\n")
+    );
+    // 4. The old log and old keyring together change nothing.
+    let mut whole = world_from(&host)
+        .with_file("data/keyring.osk", &old_ring)
+        .with_file("data/log", &old_log);
+    assert_eq!(
+        run_on(&mut whole, &reader(READ)),
+        format!("{locked}\nqty 8\nnone\n")
+    );
+
+    // The limit, stated: a copy of the capability's own directory from before
+    // the erasure, with the old keyring, still unwraps the subject. Erasure is
+    // only as strong as the destruction of every copy of that state.
+    let mut copy = world_from(&host)
+        .with_file("data/keyring.osk", &old_ring)
+        .with_file("keys/erasure.state", &old_state);
+    assert_eq!(run_on(&mut copy, &reader(READ)), "qty 7\nqty 8\nnone\n");
+}
+
+/// A new world with the files of `host`'s `data` and `keys` directories.
+fn world_from(host: &FakeHost) -> FakeHost {
+    let mut next = world();
+    for dir in ["data", "keys"] {
+        for (path, text) in host.files_under(dir) {
+            next = next.with_file(&format!("{dir}/{path}"), &text);
+        }
+    }
+    next
+}
+
+/// The first `len` bytes the test host's generator gives.
+fn fixed_bytes(len: usize) -> Vec<u8> {
+    let mut state = FAKE_SEED;
+    let mut bytes = Vec::new();
+    while bytes.len() < len {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        bytes.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The text of every file under `/data` and the lines the program printed.
+fn everything_a_copy_of_the_store_holds(host: &FakeHost, printed: &str) -> String {
+    let mut all = String::from(printed);
+    for (path, text) in host.files_under("data") {
+        all.push_str(&format!("\n--- {path}\n{text}"));
+    }
+    all
+}
+
+#[test]
+fn the_wrapping_key_and_the_subject_keys_never_reach_the_store_directory_or_a_printed_line() {
+    let mut host = world();
+    let mut printed = run_fixed(&mut host, &writer(WRITE));
+    printed.push_str(&run_on(
+        &mut host,
+        &writer(
+            r#"        lines.push(done(st.destroy_subject("alice")))
+        lines.push(shown(st.get_subject("a1")))
+        lines.push(shown(st.get_subject("b1")))"#,
+        ),
+    ));
+    printed.push_str(&run_on(&mut host, &reader_without(READ)));
+
+    // The wrapping key is in the capability's directory, and only there.
+    let state = text_of(&host, "keys/erasure.state");
+    let wrapping = state
+        .split("\"wrapping\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the capability's state holds the wrapping key");
+    assert_eq!(wrapping.len(), 64, "{state}");
+    let held = everything_a_copy_of_the_store_holds(&host, &printed);
+    assert!(
+        !held.contains(wrapping),
+        "the wrapping key is in the store directory or a line"
+    );
+    assert!(
+        !host.files_under("data").contains_key("erasure.state"),
+        "the capability's state is in the store directory"
+    );
+    // The test host's generator is fixed, so the keys made in a run are its
+    // first bytes: none of them, as a run of 32 bytes in hex, is in a file of
+    // the store or a printed line (the wrapping key is the first 32).
+    let stream = fixed_bytes(4096);
+    assert_eq!(
+        hex(&stream[..32]),
+        wrapping,
+        "the wrapping key is the first draw"
+    );
+    for at in 0..stream.len() - 32 {
+        let candidate = hex(&stream[at..at + 32]);
+        if state.contains(&candidate) {
+            continue;
+        }
+        assert!(
+            !held.contains(&candidate),
+            "key material of the host's generator at byte {at} is in the store directory or a line"
+        );
+    }
+    // The subject keys are unwrapped only in memory: the keyring's `wrapped`
+    // is longer than a key (nonce-less AEAD: key plus tag) and the value is not in the clear.
+    assert!(!held.contains("TOPSECRETVALUE"), "a value is in the clear");
+}
+
+#[test]
+fn a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let snap = r#"        lines.push(done(st.snapshot()))
+        lines.push(done(st.put_subject("alice", "a2", item(5))))"#;
+    assert_eq!(run_on(&mut host, &writer(snap)), "ok\nok\n");
+    // The snapshot is there, and holds no value in the clear.
+    let snapshot = text_of(&host, "data/snapshot");
+    assert!(!snapshot.contains("TOPSECRETVALUE"));
+    let steps = r#"            lines.push(shown(st.get_subject("a1")))
+            lines.push(shown(st.get_subject("a2")))
+            lines.push(shown(st.get_subject("b1")))"#;
+    assert_eq!(run_on(&mut host, &reader(steps)), "qty 7\nqty 5\nqty 8\n");
+    // A snapshot written by a writer that cannot open the subjects is refused
+    // as locked would be; a reader without the capability sees them locked.
+    let locked = "S0019 store: subject locked: the erasure capability does not hold the key for this subject";
+    assert_eq!(
+        run_on(&mut host, &reader_without(steps)),
+        format!("{locked}\n{locked}\n{locked}\n")
+    );
+    // Erase alice after the snapshot: her record in the snapshot and in the log are gone.
+    let erased = "S0020 store: subject erased: the subject's key was destroyed";
+    assert_eq!(
+        run_on(
+            &mut host,
+            &writer("        lines.push(done(st.destroy_subject(\"alice\")))")
+        ),
+        "ok\n"
+    );
+    assert_eq!(
+        run_on(&mut host, &reader(steps)),
+        format!("{erased}\n{erased}\nqty 8\n")
+    );
+    // A snapshot after the erasure drops her records altogether; bob's stay.
+    assert_eq!(
+        run_on(
+            &mut host,
+            &writer("        lines.push(done(st.snapshot()))")
+        ),
+        "ok\n"
+    );
+    assert_eq!(
+        run_on(&mut host, &reader(steps)),
+        format!("none\nnone\nqty 8\n")
+    );
+}
+
+#[test]
+fn a_lost_wrapping_key_loses_the_subjects_and_leaves_the_rest_of_the_store_open() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    // The capability's directory is gone: another one is given.
+    let mut lost = world_from(&host).with_dir("elsewhere");
+    let locked = "S0019 store: subject locked: the erasure capability does not hold the key for this subject";
+    let steps = r#"            lines.push(shown(st.get_subject("a1")))
+            lines.push(shown(st.get_subject("b1")))
+            let p = match st.get("p") {
+                Some(i) => "p {i.qty}"
+                None => "p none"
+            }
+            lines.push(p)"#;
+    assert_eq!(
+        run_in(&mut lost, "elsewhere", &reader(steps)),
+        format!("{locked}\n{locked}\np 9\n")
+    );
+    // The chain still verifies without any of it.
+    let out = run_on(
+        &mut host,
+        r#"    match store.verify(read, key) {
+        Ok(report) => {
+            if report.ok {
+                io.println("ok")?
+            } else {
+                io.println("damaged")?
+            }
+        }
+        Err(e) => io.println(e.message())?
+    }"#,
+    );
+    assert_eq!(out, "ok\n");
+}
+
+#[test]
+fn a_keyring_that_does_not_read_is_a_typed_error_and_nothing_is_opened() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let ring = text_of(&host, "data/keyring.osk");
+    for (damaged, why) in [
+        ("not json\n".to_string(), "the keyring is not JSON"),
+        (
+            ring.replace("\"state\":\"active\"", "\"state\":\"gone\""),
+            "an entry with a state this version does not know",
+        ),
+        (
+            ring.replace("\"format\":1", "\"format\":9"),
+            "the keyring's format version is not one this version reads",
+        ),
+    ] {
+        let mut host = world_from(&host).with_file("data/keyring.osk", &damaged);
+        assert_eq!(
+            run_on(&mut host, &reader(READ)),
+            format!("store: keyring: {why}\n")
+        );
+    }
+    // A keyring from another store: its wrapped keys do not unwrap under this one's identifier.
+    let other_id = ring.replacen("\"store\":\"", "\"store\":\"00", 1);
+    let mut host = world_from(&host).with_file("data/keyring.osk", &other_id);
+    let locked = "S0019 store: subject locked: the erasure capability does not hold the key for this subject";
+    assert_eq!(
+        run_on(&mut host, &reader(READ)),
+        format!("{locked}\n{locked}\nnone\n")
+    );
+}
+
+#[test]
+fn a_subjects_record_has_a_revision_a_label_and_can_be_deleted_like_any_key() {
+    let mut host = world();
+    let steps = r#"        lines.push(done(st.put_subject("alice", "a1", item(1))))
+        let r1 = st.get_rev("a1")
+        lines.push("rev {r1}")
+        lines.push(done(st.put_if("a1", item(2), 99)))
+        lines.push(done(st.delete("a1")))
+        lines.push(shown(st.get_subject("a1")))
+        let r2 = st.get_rev("a1")
+        lines.push("rev {r2}")
+        lines.push(done(st.put_subject("alice", "a1", item(3))))
+        lines.push(shown(st.get_subject("a1")))
+        lines.push(done(st.put("a1", item(4))))
+        lines.push(shown(st.get_subject("a1")))
+        let plain = match st.get("a1") {
+            Some(i) => "plain {i.qty}"
+            None => "none"
+        }
+        lines.push(plain)
+        let n = st.describe().records
+        lines.push("records {n}")"#;
+    assert_eq!(
+        run_fixed(&mut host, &writer(steps)),
+        "ok\nrev 1\nS0010 store: conflict: expected revision 99, the key is at revision 1\nok\nnone\nrev 0\nok\nqty 3\nok\nnone\nplain 4\nrecords 1\n"
+    );
+}
+
+#[test]
+fn the_subject_key_errors_print_as_the_golden_file_says() {
+    let mut out = String::new();
+    let mut host = world();
+    let printed = run_on(
+        &mut host,
+        r#"    let errors = [
+        store.StoreError.NotSealed,
+        store.StoreError.Locked,
+        store.StoreError.Erased,
+        store.StoreError.Keyring("the keyring is not JSON"),
+    ]
+    for e in errors {
+        io.println(e.code())?
+        io.println(e.title())?
+        io.println(e.message())?
+        io.println(json.encode(e.to_json()))?
+    }"#,
+    );
+    out.push_str("== every subject key error\n");
+    out.push_str(&printed);
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/store_subject_keys.txt");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &out).expect("should write the golden file");
+    }
+    let expected = std::fs::read_to_string(&golden).expect("golden file should exist");
+    assert!(
+        out == expected,
+        "differs from {}; rerun with UPDATE_GOLDEN=1 if intended\n{out}",
+        golden.display()
+    );
+}
