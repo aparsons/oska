@@ -249,8 +249,20 @@ The keys of a store that changed after a sequence number, read a page at a time 
 _Avoid_: event stream, watch, subscription
 
 **Retained history**:
-What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0011`), never a partial answer. With the default retention policy it is the only history there is.
+What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0011`), never a partial answer. With the default retention policy it is the only history there is. `history` and `get_at` read the versions a snapshot keeps (the current version of each live key by default), through the history capability.
 _Avoid_: backlog, audit log
+
+**History capability**:
+The authority to read the past of a store's keys with `history` and `get_at`, apart from the capability that opened the store: `store.History`, made from a directory capability and a key prefix. It narrows by prefix and works only in the store whose directory it reaches; anything else is the typed error `Denied` (`S0012`). It has no label of its own.
+_Avoid_: audit capability, read-history flag
+
+**Version**:
+One write or delete of a key that history still holds: its revision (the sequence number), its operation (`put`, or `delete` for a tombstone), its actor and its label as read, which is joined with the labels of every later version of the key and the store's floor, and for a put its value.
+_Avoid_: revision (that is the number), snapshot, record
+
+**Actor**:
+The name a program gives with `set_actor` for who writes: a user or an agent. It is sealed in the record and shown in a version. The store does not check it, so it is only as true as the program that opened the store.
+_Avoid_: author, user id
 
 **Tombstone**:
 The record that a `delete` writes. It hides the key from reads and shows in the change feed as a deleted change with a label that joins its own with the label of what it removed. The store keeps it until the next snapshot. It is not a soft delete in the schema, and not an erasure.

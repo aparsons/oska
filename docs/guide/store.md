@@ -90,12 +90,13 @@ Inside `body`, a `Store<T>` has these methods:
 - `scan(query, budget)` gives the records that match a query. See [queries](#queries-and-scan-budgets).
 - `get_rev(key)` gives a key's revision, and `put_if` and `delete_if` write only at a revision. See [revisions](#revisions-and-conditional-writes).
 - `changes_since(seq, limit)` lists the keys that changed after `seq`, a page at a time. See [changes since](#changes-since-a-sequence-number).
+- `history(grant, key, before, limit)` and `get_at(grant, key, seq)` read the retained versions of a key, with a `store.History` capability. `set_actor(name)` names who writes. See [history](#history).
 - `label(key)` gives the label of a record. See [labels](#labels-and-trust).
 - `snapshot()` writes a snapshot. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
-A `Reader<T>` has `get`, `len`, `get_rev`, `changes_since`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
+A `Reader<T>` has `get`, `len`, `get_rev`, `changes_since`, `history`, `get_at`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
 
 A key is `Untrusted<String>`. A record's text fields are `Untrusted<String>` too.
 
@@ -159,6 +160,8 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0009` | `Format` | A record's header names a format version this version does not read. Nothing is read or repaired. | Update `oskac`, or leave the store. |
 | `S0010` | `Conflict` | A conditional write (`put_if`, `delete_if`) named a revision that the key no longer has. Nothing was written. `to_json` has `expected` and `actual`. | Read the key again and decide, then retry with the new revision. |
 | `S0011` | `TooOld` | `changes_since` was asked for changes after a sequence number older than the store retains: the sequence number its snapshot ends at. Nothing was read. `to_json` has `requested` and `retained`. | Start again from the store's current state (`scan`), then follow changes from `describe().sequence`. |
+| `S0012` | `Denied` | `history` or `get_at` was called with a history capability whose key prefix is not a prefix of the key. Nothing was read. | Ask for a capability that covers the key, or do not read it. |
+| `S0013` | `NoVersion` | `get_at` asked for a version that the store does not hold: the key had no write at that sequence number, or a snapshot dropped it. `to_json` has `seq`. | Use `history` to see which versions are retained. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -212,6 +215,32 @@ fn changed_keys(notes: store.Store<Note>, after: Int) -> List<Untrusted<String>>
 **What older than the retained history means.** The store keeps revisions in memory, and only for live keys. It keeps a delete (a tombstone) only until the next snapshot, and a snapshot keeps no deletes. So the store can answer for every change after the sequence number its snapshot ends at (`describe().snapshot` after an open, `0` when it opened with no snapshot, and then every change since the log began is known). A `seq` below that number is `StoreError.TooOld(requested, retained)`, code `S0011`, and nothing is read: the answer would miss the keys deleted before the snapshot. `retained` is the number to ask after instead. A negative `seq` is below it too. A `seq` equal to it is answered. Taking a snapshot raises it to the store's last sequence number, in the same session and after a reopen, so call `changes_since` before a snapshot or keep `next`. On `TooOld`, read the current state with `scan` and follow changes from `describe().sequence`. With the default retention (only current versions) this is the whole rule; a longer retention (spec #1073) is a later ticket and moves `retained` back.
 
 **Labels.** Every item carries the label a read gives: the higher of the label of the record and the capability's. A deleted key carries the join of the label of its delete record and the label of the version it removed (and of an earlier delete of the same key), as the history rule of ADR 0056 says: a delete written at a lower label never shows lower than the data it removed. Only the trust flag can differ today, because every record is `public`: a trusted write that deletes an untrusted record shows `untrusted`. The result is a list of keys and labels, with no record's content.
+
+## History
+
+`history` and `get_at` read the versions of a key that the store still holds. A version is a write or a delete (a tombstone): the sequence number of the change (its revision, `seq`), the operation (`put` or `delete`), the actor, the label and, for a `put`, the value. They are on a `Store` and on a `Reader`.
+
+```
+let grant = store.History.new(read, "notes/")      // may read the past of keys that start with notes/
+let page = st.history(grant, "notes/a", 0, 50)     // newest first
+let one = st.get_at(grant, "notes/a", 12)          // the version written at sequence 12
+```
+
+**It needs its own capability.** A program that can read the current record cannot read the past. `store.History.new(dir, prefix)` makes the capability from a directory capability that reaches the store, and a key prefix (empty for every key). `narrow(more)` makes one that covers fewer keys, never more. A key the prefix does not cover is `Denied` (`S0012`) and nothing is read. The capability is also tied to the store: a call reads the first record of the log in the capability's directory and compares its hash with the first record of the store it is called on, so a capability over another store's directory, or over an empty or other directory, is `Denied` too. (The comparison reads the log file once per call; history is not a hot path.) A call without the capability does not check at all. The capability is a line in the authority report like any other.
+
+**Bounded, with a cursor.** `history(grant, key, before, limit)` gives at most `limit` versions, never more than 1000, newest first, that were written before sequence number `before` (`before` of 0 or below means from the newest). A `limit` below 1 is an empty page. `more` says that older versions remain, and `next` is the `before` to ask with for the next page. `get_at` finds the version written at exactly that sequence number, else `NoVersion` (`S0013`).
+
+**A delete is a version.** `delete` writes a tombstone and keeps the earlier versions. Three different things are easy to confuse. A **tombstone** is the version a `delete` writes, and history shows it. A **soft delete** is a field in your own record, such as `deleted: true`, that your program reads; to the store it is a normal write. An **erasure** removes data so that it cannot be read again; `delete` is not one (erasure is a later ticket of spec #1073). Do not assume that a `delete` removes anything from history.
+
+**Labels join across versions.** A version's label as read is the join of its own label, the labels of every later version of the same key (a tombstone included) and the store's floor, the label of the capability that opened the store: the trust flag is untrusted if any of them is untrusted, and the classification is the highest. The history capability has no label of its own and adds nothing to the join. The join is computed when the version is read and never stored, so a later write at a higher label raises the label of every older version. A downgrade never shows older data below its class. The newest version has only its own label and the floor. Only `public` exists until data classification (ADR 0029) is built, and the floor is always the lowest label, so today the tests exercise the join through the trust flag; the classification and the floor are the same code with a higher rank.
+
+**Actor.** `set_actor(name)` names who the later writes and deletes of this open store are by (a user, an agent). It is written inside the sealed record, so the file shows nothing, and a version carries it. A store that names no actor writes the records it always did, and its versions have an empty actor. The store does not check the name: it is whatever the program says, so the program that opens the store is responsible for it.
+
+**A bound in memory.** Whatever the retention policy, the store keeps at most the newest 1000 versions of each key in memory, so a key that is written over and over with no snapshot cannot grow without limit; the oldest go first. `keep_versions(n)` lowers the bound for the open store (1 to 1000; it is not written to the files). The number of keys is not bounded: the live keys are already all in memory, and a deleted key's versions stay only until the next snapshot or reopen. There is no total budget yet.
+
+**No format version for the actor.** The actor is an optional member of the sealed content of a record, and an optional member `actor` of a snapshot's record, written only when one was named. The readers ignore a member they do not know, and read a record or snapshot with none as an empty actor, so a log or snapshot written before history opens as it did and `format` stays 2 (ADR 0053 asks for a new version only when a reader would misread a file). A store that names no actor writes the bytes it always did. A store that does, read by a version of `oskac` from before history, reads without the actor. A test opens a log written before this change and one snapshot without an actor.
+
+**What is retained, and where it is kept.** Versions are kept in memory while the store is open and are rebuilt when it opens: from the log after the last snapshot, and from the snapshot for the rest. The log's line format does not change (the actor is an optional member of the sealed content), and a snapshot's records gain an optional `actor`. Retention is applied at a snapshot, and the default policy keeps only the current version of each live key. So with the default policy, after a snapshot (in the same session or after a reopen) `history` of a live key gives one version, the current one, with its actor, and a deleted key has none: its tombstone goes with its older versions, as `changes_since` already says. Before the first snapshot every version since the log began is there. A policy that keeps more (the last k versions, the last M sequence numbers, a rule per classification) is a later ticket of spec #1073 and would keep those versions in the snapshot.
 
 ## Labels and trust
 
