@@ -194,7 +194,10 @@ impl Body<'_, '_> {
             self.stmt(stmt)?;
         }
         let value = match value {
-            Some(value) => self.expr(value)?,
+            Some(value) => {
+                self.cover(value.span.start);
+                self.expr(value)?
+            }
             None => self.constant(0),
         };
         self.close_scope(height)?;

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "oska",
+      "camelcase": "Oska",
+      "title": "Oska",
+      "scope": "source.oska",
+      "file-types": ["osk"],
+      "injection-regex": "^oska$",
+      "highlights": "queries/highlights.scm",
+      "class-name": "TreeSitterOska"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "Apache-2.0",
+    "description": "Oska grammar for tree-sitter (highlighting)",
+    "links": { "repository": "https://github.com/aparsons/oska" }
+  }
+}

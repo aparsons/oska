@@ -1,0 +1,76 @@
+== empty store
+{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"ok":true,"lines":0,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
+
+== three writes and a delete
+{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
+
+== after a snapshot
+{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
+{"ok":true,"lines":1,"torn":false,"snapshot":"good","bad_seq":0,"code":"","why":""}
+
+== a torn last line
+{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"ok":true,"lines":2,"torn":true,"snapshot":"none","bad_seq":0,"code":"","why":""}
+
+== a changed record
+{"type":"urn:oska:store:S0002","title":"The log's chain is broken","detail":"store: corrupt log: line 2: the hash does not match the record","code":"S0002","line":2}
+{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the hash does not match the record"}
+
+== a forged seal
+{"type":"urn:oska:store:S0003","title":"A record does not open","detail":"store: corrupt log: line 3: the record does not open: the key is wrong or the seal was changed","code":"S0003","line":3}
+{"ok":false,"lines":2,"torn":false,"snapshot":"none","bad_seq":3,"code":"S0003","why":"the record does not open: the key is wrong or the seal was changed"}
+
+== a removed record
+{"type":"urn:oska:store:S0002","title":"The log's chain is broken","detail":"store: corrupt log: line 2: the sequence number is not the next one","code":"S0002","line":2}
+{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the sequence number is not the next one"}
+
+== the wrong key
+{"type":"urn:oska:store:S0003","title":"A record does not open","detail":"store: corrupt log: line 1: the record does not open: the key is wrong or the seal was changed","code":"S0003","line":1}
+{"ok":false,"lines":0,"torn":false,"snapshot":"none","bad_seq":1,"code":"S0003","why":"the record does not open: the key is wrong or the seal was changed"}
+
+== a codec that refuses
+{"type":"urn:oska:store:S0004","title":"A record's content is not readable","detail":"store: corrupt log: line 1: the value is not of the store's type","code":"S0004","line":1}
+{"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
+
+== a scan over its budget
+{"type":"urn:oska:store:S0006","title":"A scan is over its budget","detail":"store: scan over budget: 1 live records, budget 0","code":"S0006","live":1,"budget":0}
+
+== a missing directory
+S0001
+
+== a snapshot and no log
+{"type":"urn:oska:store:S0005","title":"The log and the snapshot disagree","detail":"store: corrupt log: the log is missing, and a snapshot is there","code":"S0005"}
+{"ok":false,"lines":0,"torn":false,"snapshot":"good","bad_seq":0,"code":"S0005","why":"the log is missing, and a snapshot is there"}
+
+== a damaged snapshot
+{"type":"urn:oska:store:S0005","title":"The log and the snapshot disagree","detail":"store: corrupt log: line 1: the log starts at record 4 and the snapshot is damaged: the hash does not match the snapshot","code":"S0005","line":1}
+{"ok":false,"lines":1,"torn":false,"snapshot":"damaged: the hash does not match the snapshot","bad_seq":0,"code":"S0005","why":"the snapshot is damaged: the hash does not match the snapshot"}
+
+== every error
+S0002
+store: corrupt log: line 2: the hash does not match the record
+{"type":"urn:oska:store:S0002","title":"The log's chain is broken","detail":"store: corrupt log: line 2: the hash does not match the record","code":"S0002","line":2}
+S0003
+store: corrupt log: line 3: the record does not open: the key is wrong or the seal was changed
+{"type":"urn:oska:store:S0003","title":"A record does not open","detail":"store: corrupt log: line 3: the record does not open: the key is wrong or the seal was changed","code":"S0003","line":3}
+S0004
+store: corrupt log: line 4: an unknown operation
+{"type":"urn:oska:store:S0004","title":"A record's content is not readable","detail":"store: corrupt log: line 4: an unknown operation","code":"S0004","line":4}
+S0005
+store: corrupt log: the log is missing, and a snapshot is there
+{"type":"urn:oska:store:S0005","title":"The log and the snapshot disagree","detail":"store: corrupt log: the log is missing, and a snapshot is there","code":"S0005"}
+S0006
+store: scan over budget: 12 live records, budget 10
+{"type":"urn:oska:store:S0006","title":"A scan is over its budget","detail":"store: scan over budget: 12 live records, budget 10","code":"S0006","live":12,"budget":10}
+S0007
+store: corrupt log: no record key
+{"type":"urn:oska:store:S0007","title":"A record cannot be sealed","detail":"store: corrupt log: no record key","code":"S0007"}
+S0008
+store: too large to read back: 9000000 bytes, limit 8388608
+{"type":"urn:oska:store:S0008","title":"A record or snapshot is too large","detail":"store: too large to read back: 9000000 bytes, limit 8388608","code":"S0008","size":9000000,"limit":8388608}
+S0009
+store: corrupt log: line 1: format version 9, this version reads 1 to 2
+{"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 2","code":"S0009","line":1,"format":9}
+

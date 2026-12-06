@@ -344,13 +344,23 @@ impl HostConnect {
     pub fn name(self) -> String
     // The port this capability is confined to.
     pub fn port(self) -> Int
+    // This capability with a lower ceiling (ADR 0029). Every capability
+    // that reaches a host has a ceiling, `Public` unless `main`'s
+    // authority says otherwise: a send of text or bytes above it is
+    // refused (`E0328`). `level` is written out, as in
+    // `host.restrict_classification(Internal)`, and is never above the
+    // ceiling this capability has (`E0329`): no call raises a ceiling.
+    // It gives back a `HostConnect` that reaches the same host; its
+    // connections have the same ceiling.
+    pub fn restrict_classification(self, level: ClassLevel) -> HostConnect
     // Send `message` as one UDP datagram to the host and port this
     // capability is confined to, and wait for one datagram back, at most
     // 5 seconds: for `std.dns`. The host must be an IPv4 or IPv6 literal:
     // a name is not resolved here. A datagram from anywhere else is
     // ignored, and so is one whose first two bytes (a DNS transaction id)
     // are not the message's own. What comes back is from outside the program, so it is
-    // untrusted.
+    // untrusted. The message is a send: bytes above this capability's ceiling
+    // are refused (`E0328`).
     pub fn exchange_datagram(self, message: Bytes) -> Result<Untrusted<Bytes>, IoError>
 }
 
@@ -620,6 +630,37 @@ impl Random {
     // random source. A test's `t.random` gives the same bytes on every run.
     // A negative `n` panics (`P0042`), as `Bytes.zeroed` does.
     pub fn secure_bytes(self, n: Int) -> Secret<Bytes>
+}
+
+// ---- Declassification -----------------------------------------------------
+
+// The four classifications as a value, written where `Declassify.lower`
+// names the level to lower to: `Public`, `Internal`, `Confidential` or
+// `Restricted` (ADR 0029). They are the names of the levels of
+// `Classified<String, ...>`. Only `lower` takes one.
+pub enum ClassLevel {
+    Public,
+    Internal,
+    Confidential,
+    Restricted,
+}
+
+// Authority to lower a classification (ADR 0029). `main` can ask for one
+// and pass it down like any other capability; only code that holds it can
+// call `lower`, and each call is an audit site that `oskac check` lists in
+// `audit`. A `Declassify` that nothing uses is an error under
+// `--release` (`E0296`). It has no state, so every copy is the same.
+#[capability]
+pub struct Declassify { handle: Int }
+
+impl Declassify {
+    // `value` at the classification `level`, which is written out: one of
+    // the four names, as in `declass.lower(email, Public)`. The text or
+    // bytes are not changed. `value` is text or bytes, or a list, map,
+    // option, struct or other type that holds them, and every text and
+    // byte value in it is lowered. Its trust is not changed: untrusted
+    // text stays untrusted.
+    pub fn lower<T>(self, value: T, level: ClassLevel) -> T
 }
 
 // ---- Core types --------------------------------------------------------

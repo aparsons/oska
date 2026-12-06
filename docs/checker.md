@@ -20,6 +20,8 @@ Type and trait names in signatures and declarations are resolved, declarations a
 
 Text carries a trust flag (ADR 0006). `Untrusted<String>` is untrusted text; plain `String` is trusted. Text from outside the program is untrusted: `DirRead.read_to_string`, `FileRead.read_to_string`, `Stdin.read_line`, `Env.get`, and `Args.get` return it. Trusted text may be used wherever untrusted text is accepted, so a data position such as `Stdout.println` or `Path.from` takes both; untrusted text is never accepted where trusted `String` is required (`E0300`). A validator vouches for text it has checked with `.assume_trusted()`, which returns trusted `String`; each call is a trust assertion, listed in the report's `audit` array. `Bytes` carries the same flag: `DirRead.read_bytes`, `FileRead.read_bytes` and `Connection.receive_bytes` return `Untrusted<Bytes>`, the byte writes (`write_bytes`, `send_bytes`) take it, untrusted bytes are never accepted where trusted `Bytes` is required (`E0300`), and `.assume_trusted()` on them returns trusted `Bytes` and is listed in `audit` too. Every `Bytes` operation follows trust: bytes or text it gives are untrusted when its receiver or a `Bytes` or `String` argument is, so `to_text()` of untrusted bytes is `Option<Untrusted<String>>` and `to_bytes()` of untrusted text is `Untrusted<Bytes>`; a mutating method that adds untrusted bytes makes its receiver untrusted; the integers and `Bool`s it gives are trusted. `Untrusted<...>` marks text and bytes only (`E0320`).
 
+Text and bytes carry a second flag, a classification (ADR 0029): `Public < Internal < Confidential < Restricted`, written `Classified<String, Confidential>` or `Classified<Bytes, Internal>`. Plain `String` is `Public`. The flag is independent of trust, so `Untrusted<Classified<String, Confidential>>` is both. A value flows into a slot of the same or a higher classification, never a lower one (`E0321`). Every prelude text or byte operation gives its result the highest classification of its inputs, a list, map, struct, option or generic keeps the flag of what it holds, and interpolation joins the holes. The `Int` and `Bool` results of inspecting classified text (`len`, `contains`, `parse_int`) are unclassified, so an implicit flow such as `if name.contains("x") { ... }` is not tracked, and neither are timing or termination channels. Classification is erased after checking, so both backends behave the same. A sink has a ceiling, `Public` by default: `Stdout.println`, `Stderr.println`, `dbg` and the prompt of a `std.llm` `Model` (`Model.ask`, instructions and data) refuse text or bytes above it (`E0323`); `Model.restrict_classification(Public)` attenuates a ceiling and a higher level would raise it (`E0330`). `std.llm` checks but has no runtime yet (`E0371`). A `HostConnect` and its connections have a ceiling too: `Connection.send` and `send_bytes`, and `HostConnect.exchange_datagram` for its message, refuse text or bytes above it (`E0328`). It is part of the capability's type, `HostConnect<Internal>`, `Public` when not written; a capability flows into a slot of the same or a lower ceiling, never a higher one, and `host.restrict_classification(Internal)` lowers it, never raises it (`E0329`). Only code that holds a `Declassify` capability lowers a classification: `main` takes `declass: Declassify` like any capability and passes it down, and `declass.lower(value, Public)` returns the value at the level written (`Public`, `Internal`, `Confidential`, `Restricted`, or `ClassLevel.Public`), lowering every text and byte value in it, with its trust unchanged. A function that was not handed one has no `declass` to call (`E0221`), and a capability cannot be made in code. Every `lower` call is an audit site of kind `lower` in the report's `audit` array, and `oskac audit` lists each one. A `Declassify` that nothing uses is `E0296` under `--release` (ADR 0016). `lower` is the identity at run time, so both backends print the same. The authority report names a ceiling above `Public` in the capability's entry (`HostConnect<Internal>`, plain `HostConnect` for `Public`) and lists each function that holds `Declassify`; the authority baseline records both. Raising a ceiling, or a function newly holding `Declassify`, is a widening that `oskac check --baseline` refuses (exit 3) until a reviewer approves it with `--update-baseline`; lowering a ceiling is a narrowing. A manifest `[approved]` list may name `HostConnect<Internal>` too. The report is evidence for a self-assessment (ADR 0017), not a certification. `Classified<...>` marks text and bytes only (`E0322`).
+
 `Env.secret` returns a `Secret<String>`, which code cannot construct itself, nor make with `Secret.new` (`E0271`). A secret cannot be interpolated, nor can a value that holds one (`E0350`). It is not `Eq`, so `==` and `!=` on one are errors (`E0351`); compare it with `.constant_time_eq(text)`, which takes trusted or untrusted text, or with another secret through `.constant_time_eq_secret(other)`, which exposes neither. It is not `Display`, so it cannot be printed (`E0352`). `.to_bytes()` gives its UTF-8 encoding as a `Secret<Bytes>`, such as an HMAC key, and is not an exposure. The only way to read its value is `.expose()`, which returns trusted text; each call is a secret exposure, listed in the report's `audit` array.
 
 Secret integers (`Secret<U8>`, `Secret<U32>`, `Secret<U64>`), `Secret<Bool>` and `Secret<Bytes>` are made with `Secret.new(value)`, which is not an audit site: adding secrecy never weakens a guarantee. `Secret.new` makes these five types only (`E0223` for any other, `E0357` for a `Float`: `Secret<Float>` is refused everywhere, because float arithmetic is not constant-time on common hardware). `expose()` is the only way out of any secret, and every call is listed in `audit`. On secret integers `+`, `-` and `*` wrap, and `& | ^ ~ << >>`, `rotl` and `rotr` work as on the public type; a public operand of the same type, a literal included, joins to a secret result. A shift or rotation amount must be public (`E0355`). Secret integers widen with `to_u32` and `to_u64` and narrow with `wrapping_to_u8` and `wrapping_to_u32`; there is no checked narrowing, which would panic on a secret. `ct_eq` compares two secret integers into a `Secret<Bool>`, which combines with `and`, `or`, `xor` and `not`, and `c.ct_select(a, b)` picks `a` when `c` holds and `b` otherwise, between two secret integers, `Secret<Bool>`s or `Secret<Bytes>`; it evaluates both (`E0223` for any other type). `Secret<Bytes>` has a public `len`, and `at`, `slice` and the 32- and 64-bit endian reads at public offsets, with secret results; `push`, `append` and the endian pushes take secrets; it compares with `constant_time_eq(bytes)`, which takes trusted or untrusted bytes, and `constant_time_eq_secret(other)`. Like `Bytes`'s, its operations follow trust: a secret of untrusted bytes gives untrusted results. No value of a secret can decide a branch (`E0353`), a memory address (`E0354`), a variable-time instruction or a panic (`E0355`), or an ordering (`E0356`), so no operation on a secret takes a path, reads memory, or panics depending on its value. The rules follow the types, so they hold through a generic function's result, a closure, a struct field, and a `List` element.
@@ -109,6 +111,7 @@ A `std.*` module is a file `crates/oska-check/src/std/<name>.osk`, registered in
 | `std.proc` | `Spawn`, `run`, `Output` (`status`, `stdout`), `ProcError` | None |
 | `std.budget` | `Budget` (`limit`, `remaining`, `spent`, `reserve`), `Reservation` (`debit`, `release`), `Allowance`, `Spending`, `OverBudget` | None |
 | `std.sched` | `Sched` | None |
+| `std.llm` | `Model` (`ask`, `restrict_classification`), `connect`, `LlmError` | None |
 | `std.html` | `Html` (`raw`, `concat`, `render`), `text`, `TrustedHtml` (`new`) | None |
 | `std.sha2` | `sha256`, `sha384`, `sha512`, `sha256_secret`, `Sha256`, `Sha512`, `Sha256Secret` (each `new`, `update`, `finish`) | None |
 | `std.dns` | `resolve`, `Exchange` (`query_id`, `datagram`, `stream`), `NetExchange` (`new`, `on_port`), `Config` (`new`), `load_config`, `build_query`, `parse_response`, `Answer`, `DnsError`, `parse_ip`, `Ip`, `parse_hosts`, `lookup_hosts`, `HostsEntry`, `parse_resolv_conf`, `ResolvConf`, `candidates`, `valid_name`, and the constants `TYPE_A`, `TYPE_AAAA` and `MAX_CONFIG_BYTES` | None |
@@ -853,6 +856,14 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0311` | A sink literal whose tag no `std.*` module provides, such as `sqll"..."`. Spans the tag. | Replace the tag with the single closest known tag, when one is close enough. | maybe |
 | `E0312` | A name that the module does not export, in a `use` brace group (`use std.sql.{Query}`) or a qualified path (`sql.Query`). Spans the name. | Replace the name with the single closest export, when one is close enough. | maybe |
 | `E0320` | `Untrusted<T>` where `T` is neither text nor `Bytes`, such as `Untrusted<Int>`, `Untrusted<List<String>>`, `Untrusted<List<U8>>`, or `Untrusted<T>` for a generic `T`. Trust is a flag on text and bytes only; every other type is trusted. Text inside a container is written inside it, as in `List<Untrusted<String>>`. Checked in signatures, declarations, and type annotations in bodies. Spans the `Untrusted<...>` type. | None. | — |
+| `E0321` | Classified text flowing into a lower classification, such as a `Classified<String, Confidential>` passed where `String` (`Public`) is required, or a `Classified<String, Restricted>` where `Classified<String, Internal>` is. Reported instead of `E0220` when classification is the only difference. Like `E0300`, the rule is part of type compatibility, so it holds on every route: through a slice or any other prelude text or byte operation, a list, a map, a struct field, a generic's result and string interpolation, all of which give the highest classification of their inputs. The message names the value and both classifications. A classification flows up, never down. Spans the expression. | None. | — |
+| `E0322` | `Classified<T, L>` where `T` is neither text nor `Bytes`, or `L` is not `Public`, `Internal`, `Confidential` or `Restricted`, or an argument is missing. Classification is a flag on text and bytes only; text inside a container is written inside it, as in `List<Classified<String, Internal>>`. Spans the `Classified<...>` type. | None. | — |
+| `E0323` | Text or bytes above `Public` passed to a sink: `Stdout.println`, `Stderr.println` (the log path) `dbg`, or a prompt of `std.llm`'s `Model.ask` (its instructions and its data). Each sink has a ceiling (ADR 0029), `Public` by default, and code cannot raise it. The argument may be a value, a string that interpolates classified text, or a list, struct or option that holds it; the message names the value, its classification, the sink and the ceiling. An `Int` or `Bool` made by inspecting classified text is unclassified and may be printed. Spans the argument. | None. | — |
+| `E0325` | `declass.lower(value, level)` where `level` is not written out as one of `Public`, `Internal`, `Confidential`, `Restricted` or `ClassLevel.Public` and so on, such as a variable of type `ClassLevel`. The checker lowers the type by the level, so it must see it. Spans the level. | None. | — |
+| `E0326` | `declass.lower(value, level)` where `value` holds no text or bytes, such as an `Int`: there is no classification to lower. Spans the value. | None. | — |
+| `E0328` | Text or bytes above the ceiling of a connection, passed to `Connection.send`, `send_bytes` or `HostConnect.exchange_datagram`. A `HostConnect` and the connections it opens have a ceiling (ADR 0029), `Public` unless the capability's type says more, as in `HostConnect<Internal>`; code cannot raise it. The argument may be a value, a string that interpolates classified text, or a list, struct or option that holds it; the message names the value, its classification and the ceiling. Text read from a connection is still untrusted. Spans the argument. | None. | — |
+| `E0329` | `restrict_classification` misused: the level is not written out (`host.restrict_classification(Internal)`), or it is above the ceiling the capability has. Attenuation only lowers a ceiling, and no call raises one. Spans the call, or the level. | None. | — |
+| `E0330` | `restrict_classification` on a `std.llm` `Model` with a level above `Public`. A ceiling is `Public` unless the authority baseline raises it, and attenuation only keeps or lowers it, so a higher level would raise it (ADR 0029). The level is written out, as `Public` or `ClassLevel.Public`. Spans the level. | None. | — |
 | `E0340` | A module's export written unqualified, such as `Db` after a plain `use std.sql`, which imports only the module. Spans the name. | Qualify it with the module's name: `sql.Db`. | maybe |
 | `E0341` | Text where a sink literal type is required, such as a `String`, an `Untrusted<String>`, a string literal, or an interpolated string passed to `Db.query` as query text. Only a `sql"..."` literal makes an `SqlLiteral`, so SQL can't be built from text. Reported instead of `E0220`. Spans the expression. | None. | — |
 | `E0350` | A `Secret` interpolated into a string, such as `"Bearer {key}"`, or a value that holds one anywhere inside, such as a `List<Secret<String>>`, an `Option<Secret<String>>`, or a struct with a `Secret` field. Spans the hole, braces included. | None. | — |
@@ -2406,6 +2417,131 @@ fn count(n: Untrusted<Int>) {}
 
 ```oska fixed=E0320
 fn count(n: Int) {}
+```
+
+#### `E0321`
+
+```oska error=E0321
+fn log_line(line: String) {}
+
+fn show(email: Classified<String, Confidential>) {
+    log_line(email)
+}
+```
+
+```oska fixed=E0321
+fn log_line(line: Classified<String, Confidential>) {}
+
+fn show(email: Classified<String, Confidential>) {
+    log_line(email)
+}
+```
+
+#### `E0322`
+
+```oska error=E0322
+fn count(n: Classified<Int, Internal>) {}
+```
+
+```oska fixed=E0322
+fn count(n: Int) {}
+```
+
+#### `E0323`
+
+```oska error=E0323
+fn show(io: Stdout, email: Classified<String, Confidential>) -> Result<(), IoError> {
+    io.println(email)
+}
+```
+
+```oska fixed=E0323
+fn show(io: Stdout, email: Classified<String, Confidential>) -> Result<(), IoError> {
+    let n = email.len()
+    io.println("{n} characters")
+}
+```
+
+#### `E0325`
+
+```oska error=E0325
+fn show(declass: Declassify, email: Classified<String, Confidential>, level: ClassLevel) -> String {
+    declass.lower(email, level)
+}
+```
+
+```oska fixed=E0325
+fn show(declass: Declassify, email: Classified<String, Confidential>, level: ClassLevel) -> String {
+    declass.lower(email, Public)
+}
+```
+
+#### `E0326`
+
+```oska error=E0326
+fn show(declass: Declassify, n: Int) -> Int {
+    declass.lower(n, Public)
+}
+```
+
+```oska fixed=E0326
+fn show(declass: Declassify, n: Int) -> Int {
+    n
+}
+```
+
+#### `E0328`
+
+```oska error=E0328
+fn leak(host: HostConnect, email: Classified<String, Confidential>) {
+    match host.connect() {
+        Ok(c) => { let _ = c.send(email) }
+        Err(_) => {}
+    }
+}
+```
+
+```oska fixed=E0328
+fn leak(host: HostConnect<Confidential>, email: Classified<String, Confidential>) {
+    match host.connect() {
+        Ok(c) => { let _ = c.send(email) }
+        Err(_) => {}
+    }
+}
+```
+
+#### `E0329`
+
+```oska error=E0329
+fn narrow(host: HostConnect) -> HostConnect {
+    host.restrict_classification(Confidential)
+}
+```
+
+```oska fixed=E0329
+fn narrow(host: HostConnect<Confidential>) -> HostConnect<Internal> {
+    host.restrict_classification(Internal)
+}
+```
+
+#### `E0330`
+
+```oska error=E0330
+use std.budget.{Budget}
+use std.llm
+
+fn ask(model: llm.Model, budget: Budget) -> Result<Untrusted<String>, llm.LlmError> {
+    model.restrict_classification(Confidential).ask(budget, "Say hello", "hi")
+}
+```
+
+```oska fixed=E0330
+use std.budget.{Budget}
+use std.llm
+
+fn ask(model: llm.Model, budget: Budget) -> Result<Untrusted<String>, llm.LlmError> {
+    model.restrict_classification(Public).ask(budget, "Say hello", "hi")
+}
 ```
 
 #### `E0340`

@@ -231,6 +231,87 @@ oskac test app.osk --integration
 
 `#[integration]` is the only attribute in the language, and it is allowed only on `test` items.
 
+## Coverage
+
+`--coverage` reports which lines of your program the tests ran. It is line coverage only: it does not say whether each side of a branch ran, and it describes one run, not how good the tests are. It works the same natively and with `--interpret`.
+
+```oska
+fn covered(n: Int) -> Int {
+    let doubled = n * 2
+    if doubled > 10 {
+        doubled
+    } else {
+        0
+    }
+}
+
+fn never_called() -> Int {
+    let a = 1
+    a + 2
+}
+
+test "calls covered" {
+    t.assert_eq(covered(1), 0)
+}
+```
+
+```sh
+oskac test main.osk --coverage
+```
+
+The text report ends with a `coverage:` summary: for each function, how many of its lines ran, the percentage, and the lines that never ran, then the same for each file, then a total. A function no test calls shows 0 lines run, and a test that panics keeps the lines it ran before it stopped.
+
+```text
+test calls covered ... ok
+
+1 tests: 1 passed, 0 failed, 0 skipped
+
+coverage:
+  covered (main.osk): 3/4 lines run (75%); never ran: 4
+  never_called (main.osk): 0/2 lines run (0%); never ran: 11-12
+  files:
+    main.osk: 3/6 lines run (50%)
+  total: 3/6 lines run (50%)
+```
+
+With `--format=json` the report gains a `"coverage"` object before `"diagnostics"`. Each function has its `name`, `file`, `lines_run`, `lines_total`, `never_ran` and `lines`, one `{"line","hits"}` for each line that counts, `files` has a `file`, `lines_run` and `lines_total` for each file, and `total` has `lines_run` and `lines_total`:
+
+```text
+"coverage":{"functions":[{"name":"covered","file":"main.osk","lines_run":3,"lines_total":4,"never_ran":[4],"lines":[{"line":2,"hits":1},{"line":3,"hits":1},{"line":4,"hits":0},{"line":6,"hits":1}]},{"name":"never_called","file":"main.osk","lines_run":0,"lines_total":2,"never_ran":[11,12],"lines":[{"line":11,"hits":0},{"line":12,"hits":0}]}],"files":[{"file":"main.osk","lines_run":3,"lines_total":6}],"total":{"lines_run":3,"lines_total":6}}
+```
+
+`--coverage-lcov=<path>` counts the same lines (it implies `--coverage`) and also writes an LCOV tracefile to `<path>`, for tools such as `genhtml` and coverage services. For each file it holds a record in the format of the `geninfo` man page: `TN:`, `SF:` with the file's path, an `FN:<line>,<name>` and `FNDA:<count>,<name>` for each function, `FNF:` and `FNH:`, a `DA:<line>,<count>` for each line, `LH:` and `LF:`, then `end_of_record`.
+
+```text
+TN:
+SF:main.osk
+FN:2,covered
+FN:11,never_called
+FNDA:1,covered
+FNDA:0,never_called
+FNF:2
+FNH:1
+DA:2,1
+DA:3,1
+DA:4,0
+DA:6,1
+DA:11,0
+DA:12,0
+LH:3
+LF:6
+end_of_record
+```
+
+The rules:
+
+- `--filter` counts only the tests that ran, so a filtered run reports the lines those tests covered.
+- An `#[integration]` test counts only with `--integration`; a skipped test counts nothing.
+- Functions of `std` are left out, so the total is your program's lines.
+- Coverage changes no test's result or output: the pass and fail lines, the exit code and what a test prints are the same with and without the flag. The report only gains the summary, or the JSON object. Without the flag no counter is added.
+- A program the checker refuses gives its diagnostics and no summary. A path `oskac` cannot write for `--coverage-lcov`, or an empty one, is a usage error (exit code 2). With `--filter`, the report says how many tests it left out (`2 filtered out` in the text, `"filtered"` in the JSON), and a filter that matches no test is an error that writes no tracefile.
+
+The counters cost a little: on the repository's test corpus a native run with `--coverage` took about 1.1 to 1.6 times as long as one without, a difference of hundredths of a second, and the build took the same time within noise.
+
 ## Output, `dbg`, and isolation
 
 What a test writes to standard error, including `dbg`, goes to the real standard error as it happens, with each line prefixed by the test's name in brackets, such as `[gets it wrong] [dbg] 4`. A runaway recursion fails only the test that caused it (`P0021`).
