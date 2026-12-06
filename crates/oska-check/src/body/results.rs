@@ -104,7 +104,12 @@ impl Body<'_, '_, '_> {
     ) -> Option<Option<Callee>> {
         match self.infer.flow(from, to) {
             Ok(()) => return Some(None),
-            Err(lost @ (Mismatch::CapLost | Mismatch::ScopeLost | Mismatch::TrustLost)) => {
+            Err(
+                lost @ (Mismatch::CapLost
+                | Mismatch::ScopeLost
+                | Mismatch::TrustLost
+                | Mismatch::ClassLost),
+            ) => {
                 self.mismatch(lost, from, to, span);
                 return None;
             }

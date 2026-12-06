@@ -95,5 +95,40 @@ else
   bad "coverage plan: each linux target runs exactly once" "targets differ, or run more than once ($count lines, $all targets)"
 fi
 
+# Timing (spec #1211): a shard prints its slowest cargo test runs, keeps a
+# failing run's exit status, and names the run it was in when it was stopped.
+# A stub cargo stands in for the real one.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/cargo" <<'STUB'
+#!/bin/sh
+case "$*" in
+  *oska-sys*) sleep 1 ;;
+  *oska-eval*) exit 101 ;;
+  *oska-check*) kill -TERM "$PPID"; sleep 1 ;;
+esac
+STUB
+chmod +x "$tmp/cargo"
+out=$(PATH="$tmp:$PATH" OSKA_SHARD_LINES=$'oska-sys lib\noska-run lib' scripts/test-shard.sh linux rest-1 2>&1) || true
+if printf '%s\n' "$out" | grep -q 'Slowest cargo test runs of linux rest-1:' && printf '%s\n' "$out" | grep -q -- '-p oska-sys --lib'; then
+  ok "a shard prints its slowest cargo test runs"
+else
+  bad "a shard prints its slowest cargo test runs" "$out"
+fi
+rc=0
+out=$(PATH="$tmp:$PATH" OSKA_SHARD_LINES='oska-eval lib' scripts/test-shard.sh linux rest-1 2>&1) || rc=$?
+if [ "$rc" -eq 101 ] && printf '%s\n' "$out" | grep -q 'Slowest cargo test runs'; then
+  ok "a failing run keeps its exit status and still prints the timings"
+else
+  bad "a failing run keeps its exit status" "rc=$rc $out"
+fi
+rc=0
+out=$(PATH="$tmp:$PATH" OSKA_SHARD_LINES='oska-check lib' scripts/test-shard.sh linux rest-1 2>&1) || rc=$?
+if [ "$rc" -eq 143 ] && printf '%s\n' "$out" | grep -q 'Stopped while running (after [0-9]*s): -p oska-check --lib'; then
+  ok "a stopped shard names the run it was in"
+else
+  bad "a stopped shard names the run it was in" "rc=$rc $out"
+fi
+
 printf '\n%s passed, %s failed\n' "$passed" "$failures"
 [ "$failures" -eq 0 ]

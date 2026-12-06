@@ -1,5 +1,7 @@
 # TLS, git and crypto are written in Oska
 
+- **Amended by:** [ADR 0061](0061-tls-offers-ml-kem-by-default-and-the-algorithm-policy-follows-nist-ir-8547.md), which offers the X25519MLKEM768 hybrid first in the TLS client and adds ML-KEM and ML-DSA, with no external audit either.
+
 ## Decision
 
 The package manager fetches dependencies with a TLS client and a git client that are written in Oska, crypto primitives included. They are built after the native backend ([ADR 0011](0011-oska-generates-native-code-itself.md)) and after these language features:

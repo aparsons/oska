@@ -1,0 +1,11 @@
+{
+  "name": "oska-editor-tools",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Test tooling for the Oska editor grammars. Not published. Pinned by hash in package-lock.json (ADR 0067).",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.0"
+  }
+}

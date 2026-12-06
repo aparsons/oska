@@ -1,5 +1,5 @@
 $ oskac audit app --format=json
 exit: 0
 --- stdout
-{"dependencies":[{"package":"github.com/acme/text","version":"1.2.0","authority":[],"approvals":[{"alias":"text","approved":[],"covers":true}]}]}
+{"dependencies":[{"package":"github.com/acme/text","version":"1.2.0","authority":[],"approvals":[{"alias":"text","approved":[],"covers":true}]}],"declassifications":[]}
 --- stderr

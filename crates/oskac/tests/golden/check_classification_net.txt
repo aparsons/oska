@@ -1,0 +1,3 @@
+crates/oskac/tests/fixtures/classification_net.osk:8:25: error[E0328]: `email` is `Internal`, above `Public`, the ceiling of this connection's host capability: a send accepts only text and bytes up to the ceiling, and code cannot raise its own; send a `Public` value, or lower this one with a `Declassify` that `main` passes down (bytes 349..354)
+fn main: Stdout (io), Net (net)
+  crates/oskac/tests/fixtures/classification_net.osk:7:11: Net -> HostConnect: restrict_to "host.example:443" (bytes 276..312)
