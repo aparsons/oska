@@ -404,10 +404,10 @@ impl StoreError {
     // (when the error is about a line), `live` and `budget` (for `Budget`),
     // `size` and `limit` (for `Limit`), `format` (for `Format`), `expected`
     // and `actual` (for `Conflict`), `requested` and `retained` (for
-    // `TooOld`), `seq` (for `NoVersion`, `Redacted`, `Erased` and `NotRedactable`), `schema`
-    // (for `Schema`: the version in the header) and `from` (for
-    // `Incompatible`: the version of the upcaster). The detail of an `Io` error holds the operating system's text, so it is
-    // untrusted.
+    // `TooOld`), `seq` (for `NoVersion`, `Redacted`, `Erased` and
+    // `NotRedactable`), `schema` (for `Schema`: the version in the header) and
+    // `from` (for `Incompatible`: the version of the upcaster). The detail of
+    // an `Io` error holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
         var members = [
@@ -895,6 +895,8 @@ struct Snap<T> {
     revs: Map<Untrusted<String>, Int>,
     actors: Map<Untrusted<String>, Untrusted<String>>,
     subjects: Map<Untrusted<String>, SubRec<T>>,
+    redactions: List<Redaction>,
+    marks: List<Version<T>>,
 }
 
 // A key that was deleted after the snapshot (or since the log began): the
@@ -1255,20 +1257,43 @@ fn appended<T>(list: List<Version<T>>, v: Version<T>, keep: Int) -> List<Version
     newest
 }
 
-// The newest version of each live key and nothing else: what the default
-// retention keeps at a snapshot. A deleted key has no live version, so its
-// tombstone goes with its older versions.
+// The newest version of each live key, and the redacted versions of every
+// key as marks, and nothing else: what the default retention keeps at a
+// snapshot. A deleted key has no live version, so its tombstone goes with its
+// older versions. A redacted version stays, with no body, so that it still
+// reads as `Redacted` and its redaction is in the snapshot.
 fn current_versions<T>(state: State<T>) -> Map<Untrusted<String>, List<Version<T>>> {
     var out: Map<Untrusted<String>, List<Version<T>>> = Map.new()
-    for entry in state.index.entries() {
-        match state.versions.get(entry.key) {
-            Some(list) => {
-                if list.len() > 0 {
-                    out.put(entry.key, [list.at(list.len() - 1)])
-                }
+    for entry in state.versions.entries() {
+        var kept: List<Version<T>> = []
+        for v in entry.value {
+            if v.redacted {
+                kept.push(v)
             }
-            None => {}
         }
+        if state.index.get(entry.key).is_some() && entry.value.len() > 0 {
+            kept.push(entry.value.at(entry.value.len() - 1))
+        }
+        if kept.len() > 0 {
+            out.put(entry.key, kept)
+        }
+    }
+    out
+}
+
+// `list` with the redacted version `mark` put in its place by sequence number.
+fn with_mark<T>(list: List<Version<T>>, mark: Version<T>) -> List<Version<T>> {
+    var out: List<Version<T>> = []
+    var placed = false
+    for v in list {
+        if !placed && v.seq > mark.seq {
+            out.push(mark)
+            placed = true
+        }
+        out.push(v)
+    }
+    if !placed {
+        out.push(mark)
     }
     out
 }
@@ -1287,17 +1312,27 @@ fn redacted_in<T>(list: List<Version<T>>, seq: Int) -> List<Version<T>> {
     out
 }
 
-// The code of the reason in a redaction record's content (checked already).
-fn reason_of(content: json.Value) -> String {
-    match content.text("reason") {
-        Some(r) => {
-            match RedactReason.parse(r) {
-                Some(known) => known.code()
-                None => "other"
+// `Ok` when the version at `seq` in `list` (the versions of one key, oldest
+// first) may be redacted, else the error `redact` gives: `NoVersion` for a
+// sequence number the list has no version at, `NotRedactable` for the key's
+// current version, a tombstone or a version that is already redacted. Replay
+// applies the same rule, so a log cannot redact what `redact` refuses.
+fn redactable<T>(list: List<Version<T>>, seq: Int) -> Result<(), StoreError> {
+    for v in list {
+        if v.seq == seq {
+            if v.redacted {
+                return Err(StoreError.NotRedactable(seq, "the version is already redacted"))
             }
+            if v.value.is_none() {
+                return Err(StoreError.NotRedactable(seq, "a tombstone has no body"))
+            }
+            if list.at(list.len() - 1).seq == seq {
+                return Err(StoreError.NotRedactable(seq, "the key's current version cannot be redacted; delete or overwrite the key first"))
+            }
+            return Ok(())
         }
-        None => "other"
     }
+    Err(StoreError.NoVersion(seq))
 }
 
 // The actor of the current version of `key`, or empty.
@@ -2305,6 +2340,7 @@ struct Checked {
     kver: Int,
     sealed: Untrusted<String>,
     target: Int,
+    reason: String,
 }
 
 fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
@@ -2396,12 +2432,12 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                         return Err(content(number, "a subject's record without a sealed value"))
                     }
                 }
-                return Ok(Checked(id: parts.at(0), name: name, put: true, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: subject, kver: kver, sealed: sealed, target: 0))
+                return Ok(Checked(id: parts.at(0), name: name, put: true, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: subject, kver: kver, sealed: sealed, target: 0, reason: ""))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: ""))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: ""))
     } else if op == Some("redact") {
         // A redaction (ADR 0056): the version it names is before this record, and its reason is a code this version knows. It has no body.
         let target = match value.int("target") {
@@ -2417,10 +2453,16 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
             Some(r) => RedactReason.parse(r)
             None => None
         }
-        if known.is_none() {
-            return Err(content(number, "a redaction with no reason this version knows"))
+        let why = match known {
+            Some(r) => r.code()
+            None => {
+                return Err(content(number, "a redaction with no reason this version knows"))
+            }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: target))
+        if actor.len() == 0 {
+            return Err(content(number, "a redaction with no actor"))
+        }
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: target, reason: why))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -2491,6 +2533,12 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                 }
                 state.versions.put(entry.key, [Version(key: entry.key, seq: revision(state, entry.key), op: "put", actor: actor, label: higher(snap.labels.get(entry.key).unwrap_or(floor), floor), value: Some(entry.value), redacted: false)])
             }
+            // The redactions the snapshot kept, and the redacted versions as marks among the key's versions (oldest first).
+            state.redactions = snap.redactions
+            for mark in snap.marks {
+                let before = state.versions.remove(mark.key).unwrap_or([])
+                state.versions.put(mark.key, with_mark(before, mark))
+            }
             state.format = line_format(parts.at(1), at + 1)?
             state.seq = ends
             state.head = snap.head
@@ -2539,10 +2587,16 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             let before = state.versions.remove(c.name).unwrap_or([])
             state.versions.put(c.name, appended(before, Version(key: c.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t), redacted: false), state.keep))
         } else if c.target > 0 {
-            // A redaction changes no key's value or revision: it marks one older version (ADR 0056). A version that retention already dropped is not there to mark.
+            // A redaction changes no key's value or revision: it marks one older version (ADR 0056). It must name a retained version of the same key that `redact` would accept, else the log is not one this store wrote.
             let before = state.versions.remove(c.name).unwrap_or([])
+            match redactable(before, c.target) {
+                Ok(_) => {}
+                Err(_) => {
+                    return Err(content(number, "a redaction of a version that is not a retained, redactable version of its key"))
+                }
+            }
             state.versions.put(c.name, redacted_in(before, c.target))
-            state.redactions.push(Redaction(seq: state.seq + 1, key: c.name, target: c.target, reason: reason_of(c.stored), actor: c.actor))
+            state.redactions.push(Redaction(seq: state.seq + 1, key: c.name, target: c.target, reason: c.reason, actor: c.actor))
         } else {
             let _ = state.index.remove(c.name)
             let _ = state.subjects.remove(c.name)
@@ -2690,7 +2744,7 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             return Ok(Found(snap: None, why: why))
         }
     }
-    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new())
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new(), redactions: [], marks: [])
     for record in records {
         let name = match record.text("key") {
             Some(k) => k
@@ -2764,6 +2818,44 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
                 return Err(e)
             }
         }
+    }
+    // The redactions the store has made (ADR 0056), each with the redacted version's mark when the store still had it.
+    match content.list("redactions") {
+        Some(items) => {
+            for item in items {
+                let at = item.int("seq")
+                let key = item.text("key")
+                let target = item.int("target")
+                let known = match item.text("reason") {
+                    Some(r) => RedactReason.parse(r)
+                    None => None
+                }
+                if at.is_none() || key.is_none() || target.is_none() || known.is_none() {
+                    return Ok(Found(snap: None, why: "a redaction that does not read"))
+                }
+                let actor = item.text("actor").unwrap_or("")
+                let name = key.unwrap_or("")
+                let code = match known {
+                    Some(r) => r.code()
+                    None => "other"
+                }
+                snap.redactions.push(Redaction(seq: at.unwrap_or(0), key: name, target: target.unwrap_or(0), reason: code, actor: actor))
+                match item.text("op") {
+                    Some(written_op) => {
+                        let op = if written_op == "delete" { "delete" } else { "put" }
+                        let label = match label_of(item) {
+                            Some(l) => l
+                            None => {
+                                return Ok(Found(snap: None, why: "a redaction with a label this version does not know"))
+                            }
+                        }
+                        snap.marks.push(Version(key: name, seq: target.unwrap_or(0), op: op, actor: item.text("vactor").unwrap_or(""), label: label, value: None, redacted: true))
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
     }
     Ok(Found(snap: Some(snap), why: ""))
 }
@@ -2986,6 +3078,7 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
                 report.snapshot = "good"
                 ends = h.seq
                 ends_at = h.head
+                report.redacted = h.content.list("redactions").unwrap_or([]).len()
             }
             Err(why) => {
                 report.snapshot = "damaged: {why}"
@@ -3034,7 +3127,8 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
             Ok(c) => {
                 prev = Some(c.id)
                 report.lines = number
-                if c.target > 0 {
+                // The snapshot counts the redactions up to its own record.
+                if c.target > 0 && !(has_snapshot && seq <= ends) {
                     report.redacted = report.redacted + 1
                 }
                 if has_snapshot && seq == ends {
@@ -3136,10 +3230,10 @@ impl<T> Reader<T> {
         changes_state(self.state, seq, limit)
     }
 
-    // The redactions in the log since the last snapshot, oldest first: each
-    // is a record of the chain with its sequence number, key, the version it
-    // redacted, the reason's code and the actor (ADR 0056). It needs no
-    // capability and holds no body. A snapshot drops them with the log's front.
+    // Every redaction of the store, oldest first: each is a record of the
+    // chain with its sequence number, key, the version it redacted, the reason's
+    // code and the actor (ADR 0056). It needs no capability and holds no body.
+    // A snapshot keeps them, as an optional member of its content.
     pub fn redactions(self) -> List<Redaction> {
         self.state.redactions
     }
@@ -3217,10 +3311,10 @@ impl<T> Store<T> {
         changes_state(self.state, seq, limit)
     }
 
-    // The redactions in the log since the last snapshot, oldest first: each
-    // is a record of the chain with its sequence number, key, the version it
-    // redacted, the reason's code and the actor (ADR 0056). It needs no
-    // capability and holds no body. A snapshot drops them with the log's front.
+    // Every redaction of the store, oldest first: each is a record of the
+    // chain with its sequence number, key, the version it redacted, the reason's
+    // code and the actor (ADR 0056). It needs no capability and holds no body.
+    // A snapshot keeps them, as an optional member of its content.
     pub fn redactions(self) -> List<Redaction> {
         self.state.redactions
     }
@@ -3513,66 +3607,51 @@ impl<T> Store<T> {
     }
 
     // Redact the version of `key` written at sequence number `seq` (ADR 0056):
-    // its body is gone from what the store reads, and the chain shows that it
-    // happened. It appends one record to the log (the operation `redact`, the
-    // key, the target sequence number, the reason's code and the actor of this
-    // store) and syncs it, and then marks the version in memory. The version
-    // keeps its sequence number, key, operation, actor and label, `history`
-    // lists it with `redacted` true, and `get_at`, `diff` and `restore` of it
-    // are `Redacted` (`S0016`). It needs the erasure capability, which is
-    // separate from the history capability (ADR 0057), and no other.
+    // its body is gone from what the store reads and from the live files, and
+    // the chain shows that it happened. It appends one record to the log (the
+    // operation `redact`, the key, the target sequence number, the reason's
+    // code and the actor of this store, which must be named with `set_actor`),
+    // syncs it, marks the version, and then takes a `snapshot`, which drops the
+    // log's front, where the version's sealed body was. So `Ok` means the body
+    // is no longer in `log` or `snapshot`. The snapshot has the effect of any
+    // snapshot: versions other than each live key's current one go, except
+    // redacted ones, which stay as marks. The version keeps its sequence
+    // number, key, operation, actor and label, `history` lists it with
+    // `redacted` true, and `get_at`, `diff` and `restore` of it are `Redacted`
+    // (`S0016`). It needs the erasure capability, which is separate from the
+    // history capability (ADR 0057), and no other.
     //
-    // The version's own line is not rewritten: its hash is the hash of its
-    // sealed text, and the next record links to it. Its sealed body leaves the
-    // file at the next `snapshot`, which drops the log's front, and not
-    // before; an earlier backup, and a block that the file system freed, keep
-    // the old bytes. Errors: `NoVersion` (`S0013`) for a sequence number the
-    // key has no retained version at, `NotRedactable` (`S0022`) for the key's
-    // current version (delete or overwrite the key first, then redact the
-    // older version), a tombstone or a version that is already redacted, and
-    // `Keyring` (`S0021`) for an erasure capability whose state cannot be
-    // used. Nothing is written for an error.
+    // An earlier backup and a block that the file system freed keep the old
+    // bytes. Errors: `NoVersion` (`S0013`) for a sequence number the key has no
+    // retained version at, `NotRedactable` (`S0022`) for the key's current
+    // version (delete or overwrite the key first, then redact the older
+    // version), a tombstone, a version that is already redacted, or a store
+    // with no actor, and `Keyring` (`S0021`) for an erasure capability whose
+    // state cannot be used. Nothing is written for these. If the snapshot
+    // fails (`Io`, `Limit`), the redaction is written and marked but the body
+    // may still be in the files: call `snapshot` again.
     pub fn redact(var self, grant: Erasure, key: Untrusted<String>, seq: Int, reason: RedactReason) -> Result<(), StoreError> {
         let _held = read_held(grant)?
-        let list = self.state.versions.get(key).unwrap_or([])
-        var found: Option<Version<T>> = None
-        for v in list {
-            if v.seq == seq {
-                found = Some(v)
-            }
-        }
-        let v = match found {
-            Some(v) => v
-            None => {
-                return Err(StoreError.NoVersion(seq))
-            }
-        }
-        if v.redacted {
-            return Err(StoreError.NotRedactable(seq, "the version is already redacted"))
-        }
-        if v.value.is_none() {
-            return Err(StoreError.NotRedactable(seq, "a tombstone has no body"))
-        }
-        if list.at(list.len() - 1).seq == seq {
-            return Err(StoreError.NotRedactable(seq, "the key's current version cannot be redacted; delete or overwrite the key first"))
+        redactable(self.state.versions.get(key).unwrap_or([]), seq)?
+        if self.actor.len() == 0 {
+            return Err(StoreError.NotRedactable(seq, "a redaction names its actor: call set_actor first"))
         }
         let at = self.state.seq + 1
-        var members = [
+        let members = [
             json.Member(key: "op", value: json.Value.Text("redact")),
             json.Member(key: "key", value: json.Value.Text(key)),
             number("target", seq),
             json.Member(key: "reason", value: json.Value.Text(reason.code())),
+            json.Member(key: "actor", value: json.Value.Text(self.actor)),
         ]
-        if self.actor.len() > 0 {
-            members.push(json.Member(key: "actor", value: json.Value.Text(self.actor)))
-        }
         let text = json.encode(json.Value.Object(members))
         let body = seal(self.prk, at, "key", "nonce", header_of(at, self.state.head, self.new_label(), self.codec), Secret.new(copied(text.to_bytes())))?
         self.commit(body)?
         let before = self.state.versions.remove(key).unwrap_or([])
         self.state.versions.put(key, redacted_in(before, seq))
         self.state.redactions.push(Redaction(seq: self.state.seq, key: key, target: seq, reason: reason.code(), actor: self.actor))
-        Ok(())
+        // The sealed body is still in the log until a snapshot drops the log's front, so the redaction takes the snapshot itself: `Ok` means the body has left the live files.
+        self.snapshot()
     }
 
     fn commit(var self, body: Untrusted<String>) -> Result<(), StoreError> {
@@ -3617,7 +3696,6 @@ impl<T> Store<T> {
         self.state.anchor = line_id(self.state.last)
         // The deletes before the snapshot are no longer kept, here as after a reopen.
         self.state.gone = Map.new()
-        self.state.redactions = []
         self.state.retained = self.state.seq
         // Retention (ADR 0056): the default keeps each live key's current version. Older versions and tombstones go, as they do after a reopen.
         self.state.versions = current_versions(self.state)
@@ -3685,6 +3763,33 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
         }
     }
     var members = [json.Member(key: "records", value: json.Value.List(records))]
+    // The redactions, with the redacted version's operation, actor and label (the version has no body), written only when there are some, so a store that never redacted writes the snapshot it always did.
+    if state.redactions.len() > 0 {
+        var items = []
+        for r in state.redactions {
+            var item = [
+                number("seq", r.seq),
+                json.Member(key: "key", value: json.Value.Text(r.key)),
+                number("target", r.target),
+                json.Member(key: "reason", value: json.Value.Text(r.reason)),
+            ]
+            if r.actor.len() > 0 {
+                item.push(json.Member(key: "actor", value: json.Value.Text(r.actor)))
+            }
+            for v in state.versions.get(r.key).unwrap_or([]) {
+                if v.seq == r.target && v.redacted {
+                    item.push(json.Member(key: "op", value: json.Value.Text(v.op)))
+                    item.push(json.Member(key: "class", value: json.Value.Text(v.label.classification.name())))
+                    item.push(json.Member(key: "trust", value: json.Value.Text(v.label.trust.name())))
+                    if v.actor.len() > 0 {
+                        item.push(json.Member(key: "vactor", value: json.Value.Text(v.actor)))
+                    }
+                }
+            }
+            items.push(json.Value.Object(item))
+        }
+        members.push(json.Member(key: "redactions", value: json.Value.List(items)))
+    }
     if codec.tagged {
         members.push(json.Member(key: "schema", value: json.Value.Number(json.Number.from_int(codec.version))))
         members.push(json.Member(key: "fingerprint", value: json.Value.Text(fingerprint(codec.schema))))

@@ -6,8 +6,9 @@
 //! version keeps its sequence number, key and label and reads as `Redacted`
 //! (`S0016`) from `get_at`, `diff` and `restore`. `verify` counts redactions
 //! and does not call them damage. The version's own line is not rewritten (its
-//! hash is linked to by the next record); its sealed body leaves the file at the
-//! next snapshot. Each program runs on the interpreter and natively
+//! hash is linked to by the next record); `redact` takes the snapshot itself,
+//! which drops the log's front, so the sealed body is gone from the live files
+//! when it returns. Each program runs on the interpreter and natively
 //! (`common/mod.rs`) and must print the same, except the crash sweeps, which
 //! run on the interpreter over `oska_run::CrashHost`. The printed errors are the
 //! golden file `tests/golden/store_redaction.txt`; regenerate it with
@@ -205,10 +206,8 @@ fn a_redacted_version_is_unreadable_and_the_chain_verifies() {
     let steps = format!(
         "{LIFE}\n{REDACT_1}\n{}",
         r#"        lines.push(one(st.get_at(hist, "a", 1)))
-        lines.push(one(st.get_at(hist, "a", 2)))
-        lines.push(diff(st.diff(hist, "a", 1, 2)))
-        lines.push(diff(st.diff(hist, "a", 2, 1)))
-        lines.push(diff(st.diff(hist, "a", 2, 3)))
+        lines.push(diff(st.diff(hist, "a", 1, 3)))
+        lines.push(diff(st.diff(hist, "a", 3, 1)))
         lines.push(unit(st.restore(hist, "a", 1)))
         lines.push(unit(st.restore_if(hist, "a", 1, 3)))
         lines.push(show("revision", st.get_rev("a")))
@@ -219,21 +218,20 @@ fn a_redacted_version_is_unreadable_and_the_chain_verifies() {
         "\
 ok
 S0016 store: redacted: the body of the version at sequence 1 was redacted
-2 put bob 2
 S0016 store: redacted: the body of the version at sequence 1 was redacted
 S0016 store: redacted: the body of the version at sequence 1 was redacted
-2 put bob 2 -> 3 put carol 3
 S0016 store: redacted: the body of the version at sequence 1 was redacted
 S0016 store: redacted: the body of the version at sequence 1 was redacted
 revision 3
-[3 put carol 3 | 2 put bob 2 | 1 put alice redacted]
+[3 put carol 3 | 1 put alice redacted]
 "
     );
-    // The redaction is the sixth record, and nothing was written for the refused restores.
+    // The redaction is the fifth record, and nothing was written for the refused restores.
     let steps = r#"        lines.push(show("sequence", st.describe().sequence))"#;
     assert_eq!(run_on(&mut host, &reader(steps)), "sequence 5\n");
-    // After a reopen the version is still redacted, and the chain verifies with the redaction counted, not as damage.
+    // After a reopen the version is still redacted for every reader, and the chain verifies with the redaction counted, not as damage.
     let steps = r#"            lines.push(one(st.get_at(hist, "a", 1)))
+            lines.push(diff(st.diff(hist, "a", 3, 1)))
             lines.push(page(st.history(hist, "a", 0, 10)))
             lines.push(redactions(st.redactions()))
             lines.push(report(read, key))"#;
@@ -242,22 +240,23 @@ revision 3
         out,
         "\
 S0016 store: redacted: the body of the version at sequence 1 was redacted
-[3 put carol 3 | 2 put bob 2 | 1 put alice redacted]
+S0016 store: redacted: the body of the version at sequence 1 was redacted
+[3 put carol 3 | 1 put alice redacted]
 [5 a 1 subject_request erin]
-{\"ok\":true,\"lines\":5,\"torn\":false,\"snapshot\":\"none\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":1}
+{\"ok\":true,\"lines\":1,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":1}
 "
     );
     // The key's current value, its revision and the change feed are those of a store with no redaction.
     let steps = r#"            lines.push(show("a", st.get("a").unwrap_or(item(0)).qty))
             lines.push(show("revision", st.get_rev("a")))
             lines.push(show("b", st.get("b").unwrap_or(item(0)).qty))
-            match st.changes_since(0, 10) {
+            match st.changes_since(5, 10) {
                 Ok(c) => lines.push(show("changes", c.items.len()))
                 Err(e) => lines.push(failed(e))
             }"#;
     assert_eq!(
         run_on(&mut host, &reader(steps)),
-        "a 3\nrevision 3\nb 9\nchanges 2\n"
+        "a 3\nrevision 3\nb 9\nchanges 0\n"
     );
 }
 
@@ -268,29 +267,46 @@ fn a_redaction_is_a_record_of_the_chain_with_its_actor_and_reason() {
         "{LIFE}\n{}",
         r#"        st.set_actor("erin")
         lines.push(unit(st.redact(erasure, "a", 1, store.RedactReason.SubjectRequest)))
+        st.set_actor("alice")
+        let _ = st.put("a", item(4))
         st.set_actor("frank")
-        lines.push(unit(st.redact(erasure, "a", 2, store.RedactReason.Legal)))
-        st.set_actor("")
-        lines.push(unit(st.redact(erasure, "b", 4, store.RedactReason.Mistake)))
+        lines.push(unit(st.redact(erasure, "a", 3, store.RedactReason.Legal)))
         lines.push(redactions(st.redactions()))
         lines.push(show("sequence", st.describe().sequence))"#
     );
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
-        "\
-ok
-ok
-S0022 store: not redactable: the version at sequence 4: the key's current version cannot be redacted; delete or overwrite the key first
-[5 a 1 subject_request erin | 6 a 2 legal frank]
-sequence 6
-"
+        "ok\nok\n[5 a 1 subject_request erin | 7 a 3 legal frank]\nsequence 7\n"
     );
-    assert_eq!(host.file("data/log").expect("log").lines().count(), 6);
-    // The same list after a reopen, read from the log's records.
-    let steps = r#"            lines.push(redactions(st.redactions()))"#;
+    // Each redaction took a snapshot: the log holds only its last record, the second redaction.
+    assert_eq!(host.file("data/log").expect("log").lines().count(), 1);
+    // The same list after a reopen: the snapshot kept it, and the log's record after the snapshot would add to it.
+    let steps = r#"            lines.push(redactions(st.redactions()))
+            lines.push(page(st.history(hist, "a", 0, 10)))
+            lines.push(report(read, key))"#;
     assert_eq!(
         run_on(&mut host, &reader(steps)),
-        "[5 a 1 subject_request erin | 6 a 2 legal frank]\n"
+        "\
+[5 a 1 subject_request erin | 7 a 3 legal frank]
+[6 put alice 4 | 3 put carol redacted | 1 put alice redacted]
+{\"ok\":true,\"lines\":1,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":2}
+"
+    );
+    // A redaction after the snapshot is a log record the snapshot does not hold, and both are counted once.
+    let steps = r#"        st.set_actor("gina")
+        let _ = st.put("a", item(5))
+        let _ = st.put("a", item(6))
+        lines.push(unit(st.redact(erasure, "a", 6, store.RedactReason.Mistake)))
+        lines.push(redactions(st.redactions()))"#;
+    assert_eq!(
+        run_on(&mut host, &writer(steps)),
+        "ok\n[5 a 1 subject_request erin | 7 a 3 legal frank | 10 a 6 mistake gina]\n"
+    );
+    let steps = r#"            lines.push(redactions(st.redactions()))
+            lines.push(report(read, key))"#;
+    assert_eq!(
+        run_on(&mut host, &reader(steps)),
+        "[5 a 1 subject_request erin | 7 a 3 legal frank | 10 a 6 mistake gina]\n{\"ok\":true,\"lines\":1,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":3}\n"
     );
 }
 
@@ -299,15 +315,17 @@ fn what_cannot_be_redacted_is_refused_and_writes_nothing() {
     let mut host = world();
     let steps = format!(
         "{LIFE}\n{}",
-        r#"        let _ = st.delete("b")
+        r#"        st.set_actor("erin")
+        let _ = st.delete("b")
         lines.push(unit(st.redact(erasure, "a", 3, store.RedactReason.Other)))
         lines.push(unit(st.redact(erasure, "a", 99, store.RedactReason.Other)))
         lines.push(unit(st.redact(erasure, "a", 4, store.RedactReason.Other)))
         lines.push(unit(st.redact(erasure, "zzz", 1, store.RedactReason.Other)))
         lines.push(unit(st.redact(erasure, "b", 5, store.RedactReason.Other)))
+        lines.push(unit(st.redact(erasure, "a", 1, store.RedactReason.Other)))
+        lines.push(unit(st.redact(erasure, "a", 1, store.RedactReason.Other)))
         lines.push(unit(st.redact(erasure, "b", 4, store.RedactReason.Other)))
-        lines.push(unit(st.redact(erasure, "a", 1, store.RedactReason.Other)))
-        lines.push(unit(st.redact(erasure, "a", 1, store.RedactReason.Other)))
+        lines.push(page(st.history(hist, "b", 0, 10)))
         lines.push(show("sequence", st.describe().sequence))"#
     );
     assert_eq!(
@@ -319,9 +337,31 @@ S0013 store: no such version: no retained version was written at sequence 4
 S0013 store: no such version: no retained version was written at sequence 1
 S0022 store: not redactable: the version at sequence 5: a tombstone has no body
 ok
-ok
 S0022 store: not redactable: the version at sequence 1: the version is already redacted
-sequence 7
+S0013 store: no such version: no retained version was written at sequence 4
+[]
+sequence 6
+"
+    );
+}
+
+#[test]
+fn a_redaction_names_its_actor() {
+    let mut host = world();
+    let steps = r#"        let _ = st.put("a", item(1))
+        let _ = st.put("a", item(2))
+        lines.push(unit(st.redact(erasure, "a", 1, store.RedactReason.Other)))
+        lines.push(show("sequence", st.describe().sequence))
+        lines.push(page(st.history(hist, "a", 0, 10)))
+        st.set_actor("erin")
+        lines.push(unit(st.redact(erasure, "a", 1, store.RedactReason.Other)))"#;
+    assert_eq!(
+        run_on(&mut host, &writer(steps)),
+        "\
+S0022 store: not redactable: the version at sequence 1: a redaction names its actor: call set_actor first
+sequence 2
+[2 put - 2 | 1 put - 1]
+ok
 "
     );
 }
@@ -364,26 +404,24 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
 }
 
 #[test]
-fn a_snapshot_takes_the_redacted_body_out_of_the_files_and_a_backup_keeps_it() {
+fn redact_takes_the_body_out_of_the_live_files_and_a_backup_keeps_it() {
     let mut host = world();
-    let steps = format!("{LIFE}\n{REDACT_1}");
-    assert_eq!(run_on(&mut host, &writer(&steps)), "ok\n");
-    // Before the snapshot, the version's own line is still in the log, unchanged: the next record links to it.
+    assert_eq!(run_on(&mut host, &writer(LIFE)), "\n");
+    // Before the redaction the version's own line is in the log, and the next record links to it.
     let log = host.file("data/log").expect("log").to_string();
     let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(lines.len(), 5);
+    assert_eq!(lines.len(), 4);
     let first = lines[0].to_string();
     let backup = FakeHost::from_world(host.world());
-    let steps = r#"        lines.push(unit(st.snapshot()))
-        lines.push(page(st.history(hist, "a", 0, 10)))"#;
-    assert_eq!(run_on(&mut host, &writer(steps)), "ok\n[3 put carol 3]\n");
-    // After it the log has only its last record, which is the redaction, and no file has the old line.
+    assert_eq!(run_on(&mut host, &writer(REDACT_1)), "ok\n");
+    // When redact returned the log has only its last record, the redaction, and no file has the old line.
     let log = host.file("data/log").expect("log").to_string();
     assert_eq!(log.lines().count(), 1);
     assert!(log.lines().all(|l| l != first));
     let snapshot = host.file("data/snapshot").expect("snapshot").to_string();
     assert!(!snapshot.contains(&first));
-    // The store verifies and the redaction record is counted.
+    assert!(!log.contains(&first));
+    // The store verifies and the redaction is counted.
     let steps = "            lines.push(report(read, key))";
     assert_eq!(
         run_on(&mut host, &reader(steps)),
@@ -406,42 +444,138 @@ fn a_store_that_never_redacted_verifies_with_none_redacted() {
 }
 
 #[test]
-fn a_redacted_version_of_a_deleted_key_keeps_its_place() {
+fn a_redacted_version_of_a_deleted_key_stays_as_a_mark() {
     let mut host = world();
     let steps = r#"        st.set_actor("alice")
         let _ = st.put("a", item(1))
         let _ = st.delete("a")
         lines.push(unit(st.redact(erasure, "a", 1, store.RedactReason.Mistake)))
         lines.push(page(st.history(hist, "a", 0, 10)))
-        lines.push(one(st.get_at(hist, "a", 1)))
-        lines.push(one(st.get_at(hist, "a", 2)))"#;
+        lines.push(one(st.get_at(hist, "a", 1)))"#;
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
 ok
-[2 delete alice - | 1 put alice redacted]
+[1 put alice redacted]
 S0016 store: redacted: the body of the version at sequence 1 was redacted
-2 delete alice -
 "
     );
 }
 
-/// Replace `n`-th (1-based) line of the log, rehashing nothing.
-fn forged_log(host: &FakeHost) -> String {
-    host.file("data/log").expect("log").to_string()
-}
-
 #[test]
-fn a_cut_that_removes_the_redaction_record_is_the_known_gap_of_a_log_with_no_checkpoint() {
-    // The hash chain does not show a log cut at a line break (the guide, "Crashes and damage"): a log without its last record, the redaction, opens and shows the version again. A snapshot after the redaction makes it permanent.
+fn a_log_without_its_redaction_record_is_refused_not_read_as_unredacted() {
+    // The redaction took a snapshot, so the log holds only the record the snapshot ends at. A log with that record removed no longer reaches the snapshot, and the open says so.
     let mut host = world();
     let steps = format!("{LIFE}\n{REDACT_1}");
     assert_eq!(run_on(&mut host, &writer(&steps)), "ok\n");
-    let log = forged_log(&host);
-    let cut: Vec<&str> = log.lines().take(4).collect();
-    let mut old = world().with_file("data/log", &format!("{}\n", cut.join("\n")));
+    let mut cut = FakeHost::from_world(host.world()).with_file("data/log", "");
     let steps = r#"            lines.push(one(st.get_at(hist, "a", 1)))"#;
-    assert_eq!(run_on(&mut old, &reader(steps)), "1 put alice 1\n");
+    let out = run_on(&mut cut, &reader(steps));
+    assert!(out.starts_with("store:") && !out.contains("1 put"), "{out}");
+}
+
+/// Oska source that appends a redaction record forged with the store key (what
+/// a log that this store did not write could hold) to the log of a store with
+/// three records: it redacts `target` of `key` as `actor` (no actor member when
+/// empty). It is sealed the way the store seals a record, so only the rules of
+/// replay stand in the way.
+fn forged_redaction(key: &str, target: i64, actor: &str) -> String {
+    let actor_member = if actor.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"
+    content.push(json.Member(key: "actor", value: json.Value.Text("{actor}")))"#
+        )
+    };
+    format!(
+        r#"    let log = match read.read_to_string(Path.new("log")) {{
+        Ok(t) => t
+        Err(_) => ""
+    }}
+    let lines = log.split("\n")
+    let last = lines.at(lines.len() - 2)
+    let prev = match last.split_once(" ") {{
+        Some(p) => p.at(0)
+        None => ""
+    }}
+    let prk = hkdf.extract(Secret.new("oska.store.v1".to_bytes()), key)
+    let enc = match hkdf.expand(prk, "key 4".to_bytes(), 32) {{
+        Some(k) => k
+        None => key
+    }}
+    let header = json.encode(json.Value.Object([
+        json.Member(key: "format", value: json.Value.Number(json.Number.from_int(2))),
+        json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(4))),
+        json.Member(key: "prev", value: json.Value.Text(prev)),
+        json.Member(key: "class", value: json.Value.Text("public")),
+        json.Member(key: "trust", value: json.Value.Text("untrusted")),
+    ]))
+    var content = [
+        json.Member(key: "op", value: json.Value.Text("redact")),
+        json.Member(key: "key", value: json.Value.Text("{key}")),
+        json.Member(key: "target", value: json.Value.Number(json.Number.from_int({target}))),
+        json.Member(key: "reason", value: json.Value.Text("legal")),
+    ]{actor_member}
+    let text = json.encode(json.Value.Object(content))
+    let nonce = "forgednonce1".to_bytes()
+    let nonce_hex = nonce.to_hex()
+    match chacha20poly1305.seal(enc, nonce, header.to_bytes(), Secret.new(copied(text.to_bytes()))) {{
+        Some(sealed) => {{
+            let sealed_hex = sealed.expose().to_hex()
+            let body = "{{header}} {{nonce_hex}}{{sealed_hex}}"
+            let id = sha2.sha256(body.to_bytes()).to_hex()
+            let _ = dir.restrict_to_file(Path.new("log")).append("{{id}} {{body}}\n")
+        }}
+        None => {{}}
+    }}"#
+    )
+}
+
+#[test]
+fn a_log_that_redacts_what_redact_would_refuse_is_content_not_a_redaction() {
+    // The forged record is sealed with the right key and chains correctly, so only the rules of replay stand in the way: the target is a version of another key, the key's current version, a version that is not there, or the record names no actor.
+    let cases = [
+        ("b", 1, "erin", "a version of another key"),
+        ("a", 3, "erin", "the key's current version"),
+        ("a", 9, "erin", "a version that is not there"),
+        ("a", 2, "", "no actor"),
+        ("a", 1, "erin", "a redaction that is allowed"),
+    ];
+    for (key, target, actor, what) in cases {
+        let mut host = world();
+        let steps = r#"        let _ = st.put("a", item(1))
+        let _ = st.put("b", item(2))
+        let _ = st.put("a", item(3))"#;
+        run_on(&mut host, &writer(steps));
+        // The record is the fourth; the forging program imports what it needs.
+        let body = forged_redaction(key, target, actor);
+        let src = program(&body).replace(
+            "use std.store\n",
+            "use std.store\nuse std.hkdf\nuse std.chacha20poly1305\nuse std.sha2\n\nfn copied(data: Untrusted<Bytes>) -> Bytes {\n    var out = Bytes.new()\n    for i in 0..data.len() {\n        out.push(data.at(i))\n    }\n    out\n}\n",
+        );
+        let out = run(&src, &mut host, &["prog.osk".to_string()]);
+        assert!(
+            out.diagnostics.is_empty() && out.panic.is_none(),
+            "{what}: {out:#?}"
+        );
+        assert_eq!(
+            host.file("data/log").expect("log").lines().count(),
+            4,
+            "{what}: the forged record was appended"
+        );
+        let steps = r#"            lines.push(one(st.get_at(hist, "a", 1)))"#;
+        let out = run_on(&mut host, &reader(steps));
+        if what == "a redaction that is allowed" {
+            // The same forged record, when `redact` would accept it, reads as a redaction.
+            assert!(out.starts_with("S0016"), "{what}: {out}");
+        } else {
+            assert!(
+                out.starts_with("store: ") && out.contains("line 4"),
+                "{what}: {out}"
+            );
+        }
+    }
 }
 
 #[test]
