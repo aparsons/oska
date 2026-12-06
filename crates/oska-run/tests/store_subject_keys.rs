@@ -638,7 +638,7 @@ fn the_subject_key_errors_print_as_the_golden_file_says() {
         r#"    let errors = [
         store.StoreError.NotSealed,
         store.StoreError.Locked,
-        store.StoreError.Erased,
+        store.StoreError.SubjectErased,
         store.StoreError.Keyring("the keyring is not JSON"),
     ]
     for e in errors {

@@ -284,6 +284,14 @@ _Avoid_: master key, store key (that is another key)
 One write or delete of a key that history still holds: its revision (the sequence number), its operation (`put`, or `delete` for a tombstone), its actor and its label as read, which is joined with the labels of every later version of the key and the store's floor, and for a put its value.
 _Avoid_: revision (that is the number), snapshot, record
 
+**Restore**:
+Writing an old version of a key again as a new write, with `restore` or `restore_if` (the latter only if the key is still at a revision). The old version stays. The new write has the joined label of the version as read and never a lower one. A redacted or erased version cannot be restored (`Redacted`, `Erased`).
+_Avoid_: rollback, undo, revert
+
+**Diff**:
+Two versions of one key side by side, each with the label it reads with (joined with every later version). The store does not compare their values.
+_Avoid_: patch, delta
+
 **Actor**:
 The name a program gives with `set_actor` for who writes: a user or an agent. It is sealed in the record and shown in a version. The store does not check it, so it is only as true as the program that opened the store.
 _Avoid_: author, user id

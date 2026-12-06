@@ -184,15 +184,22 @@ pub enum StoreError {
     Locked,
     // `S0020`: the subject was erased: its key is destroyed, so its records
     // cannot be read, and none can be written for it. It is not undone.
-    Erased,
+    SubjectErased,
     // `S0021`: the keyring, or the erasure capability's state, cannot be
     // used: the reason (damaged, not this store's, no such subject, a
     // subject on hold). Nothing was read or changed. It holds no key.
     Keyring(String),
+    // `S0016`: a version was asked for whose body was redacted (ADR 0056): the
+    // sequence number. The version keeps its sequence number, key and label,
+    // and has no body to read, restore or diff. Nothing was written.
+    Redacted(Int),
+    // `S0017`: a version was asked for whose subject was erased (ADR 0057): the
+    // sequence number. As `Redacted`, and not undone. Nothing was written.
+    Erased(Int),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0015` and `S0018` to `S0021`, one for each variant.
+    // The error's stable code: `S0001` to `S0021`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -212,8 +219,10 @@ impl StoreError {
             StoreError.Incompatible(_, _) => "S0015"
             StoreError.NotSealed => "S0018"
             StoreError.Locked => "S0019"
-            StoreError.Erased => "S0020"
+            StoreError.SubjectErased => "S0020"
             StoreError.Keyring(_) => "S0021"
+            StoreError.Redacted(_) => "S0016"
+            StoreError.Erased(_) => "S0017"
         }
     }
 
@@ -238,8 +247,10 @@ impl StoreError {
             StoreError.Incompatible(_, _) => "The codec's schema versions are not compatible"
             StoreError.NotSealed => "Subject keys need a sealed store"
             StoreError.Locked => "The subject's records cannot be opened"
-            StoreError.Erased => "The subject was erased"
+            StoreError.SubjectErased => "The subject was erased"
             StoreError.Keyring(_) => "The keyring cannot be used"
+            StoreError.Redacted(_) => "The version's body was redacted"
+            StoreError.Erased(_) => "The version's subject was erased"
         }
     }
 
@@ -263,8 +274,10 @@ impl StoreError {
             StoreError.NoVersion(_) => 0
             StoreError.NotSealed => 0
             StoreError.Locked => 0
-            StoreError.Erased => 0
+            StoreError.SubjectErased => 0
             StoreError.Keyring(_) => 0
+            StoreError.Redacted(_) => 0
+            StoreError.Erased(_) => 0
         }
     }
 
@@ -293,8 +306,10 @@ impl StoreError {
             }
             StoreError.NotSealed => "only a sealed store holds subject keys"
             StoreError.Locked => "the erasure capability does not hold the key for this subject"
-            StoreError.Erased => "the subject's key was destroyed"
+            StoreError.SubjectErased => "the subject's key was destroyed"
             StoreError.Keyring(why) => why
+            StoreError.Redacted(seq) => "the body of the version at sequence {seq} was redacted"
+            StoreError.Erased(seq) => "the subject of the version at sequence {seq} was erased"
         }
     }
 
@@ -351,13 +366,21 @@ impl StoreError {
                 let why = self.reason()
                 "store: subject locked: {why}"
             }
-            StoreError.Erased => {
+            StoreError.SubjectErased => {
                 let why = self.reason()
                 "store: subject erased: {why}"
             }
             StoreError.Keyring(_) => {
                 let why = self.reason()
                 "store: keyring: {why}"
+            }
+            StoreError.Redacted(_) => {
+                let why = self.reason()
+                "store: redacted: {why}"
+            }
+            StoreError.Erased(_) => {
+                let why = self.reason()
+                "store: erased: {why}"
             }
             _ => damaged(self.line(), self.reason())
         }
@@ -368,9 +391,9 @@ impl StoreError {
     // (when the error is about a line), `live` and `budget` (for `Budget`),
     // `size` and `limit` (for `Limit`), `format` (for `Format`), `expected`
     // and `actual` (for `Conflict`), `requested` and `retained` (for
-    // `TooOld`), `seq` (for `NoVersion`), `schema` (for `Schema`: the version in the
-    // header) and `from` (for `Incompatible`: the version of the upcaster). The
-    // detail of an `Io` error holds the operating system's text, so it is
+    // `TooOld`), `seq` (for `NoVersion`, `Redacted` and `Erased`), `schema`
+    // (for `Schema`: the version in the header) and `from` (for
+    // `Incompatible`: the version of the upcaster). The detail of an `Io` error holds the operating system's text, so it is
     // untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
@@ -404,6 +427,12 @@ impl StoreError {
                 members.push(number("retained", retained))
             }
             StoreError.NoVersion(seq) => {
+                members.push(number("seq", seq))
+            }
+            StoreError.Redacted(seq) => {
+                members.push(number("seq", seq))
+            }
+            StoreError.Erased(seq) => {
                 members.push(number("seq", seq))
             }
             StoreError.Schema(_, tag, _) => {
@@ -1051,6 +1080,19 @@ pub struct Versions<T> {
     pub items: List<Version<T>>,
     pub next: Int,
     pub more: Bool,
+}
+
+// Two versions of one key side by side, as `diff` gives them: `from` and
+// `to`, each as `get_at` gives it, so each carries its label as read (the
+// join with the labels of every later version, ADR 0056). A diff is not more
+// readable than its two sides: a side that history does not give is the error
+// `get_at` gives. The store does not compare the values, because a stored type
+// need not be comparable; compare `from.value` and `to.value` where the type
+// is known.
+pub struct Diff<T> {
+    pub key: Untrusted<String>,
+    pub from: Version<T>,
+    pub to: Version<T>,
 }
 
 // The history capability (ADR 0056, ADR 0008): the authority to read the
@@ -1819,7 +1861,7 @@ fn subject_key(grant: Erasure, dir: DirWrite, current: Option<Keyring>, random: 
     match find_entry(ring, subject) {
         Some(e) => {
             if e.state == "erased" {
-                return Err(StoreError.Erased)
+                return Err(StoreError.SubjectErased)
             }
             match unwrapped(ring.id, e, held) {
                 Some(k) => Ok(Unlocked(key: k, ring: ring))
@@ -1897,7 +1939,7 @@ fn subject_read<T>(state: State<T>, key: Untrusted<String>) -> Result<Option<T>,
     match state.subjects.get(key) {
         Some(r) => {
             if r.why == 2 {
-                return Err(StoreError.Erased)
+                return Err(StoreError.SubjectErased)
             }
             if r.why == 1 {
                 return Err(StoreError.Locked)
@@ -1906,6 +1948,13 @@ fn subject_read<T>(state: State<T>, key: Untrusted<String>) -> Result<Option<T>,
         }
         None => Ok(None)
     }
+}
+
+// The two versions of `key` at `from` and `to`, each with its joined label.
+fn diff_state<T>(state: State<T>, grant: History, key: Untrusted<String>, from: Int, to: Int) -> Result<Diff<T>, StoreError> {
+    let a = get_at_state(state, grant, key, from)?
+    let b = get_at_state(state, grant, key, to)?
+    Ok(Diff(key: key, from: a, to: b))
 }
 
 // A store open for writing. It exists only inside the body of `open`,
@@ -2622,7 +2671,7 @@ pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Rea
 
 // `read`, with the erasure capability, so that the records of the subjects it
 // holds the keys of open (`Reader.get_subject`). Without one, a subject's
-// records do not open: `get_subject` is `Locked` (`S0019`), or `Erased`
+// records do not open: `get_subject` is `Locked` (`S0019`), or `SubjectErased`
 // (`S0020`) for a subject whose key was destroyed.
 pub fn read_with<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, erasure: Erasure) -> Result<Reader<T>, StoreError> {
     let state = load(read, schedule(key), codec, Some(erasure))?
@@ -2903,7 +2952,7 @@ impl<T> Reader<T> {
     // The value of the subject's record under `key`, as `Store.get_subject`
     // gives it: `Ok(None)` for a key with no subject record, `Locked`
     // (`S0019`) when the reader was not given the erasure capability that holds
-    // the subject's key (`read_with`), `Erased` (`S0020`) for an erased subject.
+    // the subject's key (`read_with`), `SubjectErased` (`S0020`) for an erased subject.
     pub fn get_subject(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
         subject_read(self.state, key)
     }
@@ -2961,6 +3010,15 @@ impl<T> Reader<T> {
     // The version of `key` written at sequence number `seq`, as `Store.get_at` gives it.
     pub fn get_at(self, grant: History, key: Untrusted<String>, seq: Int) -> Result<Version<T>, StoreError> {
         get_at_state(self.state, grant, key, seq)
+    }
+
+    // The versions of `key` written at sequence numbers `from` and `to`, side
+    // by side. Each side has the label `get_at` gives (joined with every later
+    // version), so a diff never shows the older side below its class. The
+    // errors are `get_at`'s, for the first side that fails (`Denied`,
+    // `NoVersion`, and `Redacted` or `Erased` for a version that has no body).
+    pub fn diff(self, grant: History, key: Untrusted<String>, from: Int, to: Int) -> Result<Diff<T>, StoreError> {
+        diff_state(self.state, grant, key, from, to)
     }
 
     // The live records that `query` matches, each with its label. It fails
@@ -3043,6 +3101,45 @@ impl<T> Store<T> {
         get_at_state(self.state, grant, key, seq)
     }
 
+    // The versions of `key` written at sequence numbers `from` and `to`, side
+    // by side. Each side has the label `get_at` gives (joined with every later
+    // version), so a diff never shows the older side below its class. The
+    // errors are `get_at`'s, for the first side that fails (`Denied`,
+    // `NoVersion`, and `Redacted` or `Erased` for a version that has no body).
+    pub fn diff(self, grant: History, key: Untrusted<String>, from: Int, to: Int) -> Result<Diff<T>, StoreError> {
+        diff_state(self.state, grant, key, from, to)
+    }
+
+    // Write the version of `key` that was written at sequence number `seq`
+    // again, as a new write at a new sequence number: nothing is rewritten and
+    // the old version stays in the log (ADR 0056). A tombstone restores as a
+    // delete. The new write has the label of the version as read (the join of
+    // its own with every later version of the key) and never less than the
+    // label a `put` through this store gets, so a restore never lowers a
+    // label: an old public value written before a secret one comes back as
+    // secret. `grant` is the history capability, and this store's own
+    // capability writes. Errors: `Denied` and `NoVersion` as `get_at`, and
+    // `Redacted` (`S0016`) or `Erased` (`S0017`) for a version that has no
+    // body. Nothing is written for an error.
+    pub fn restore(var self, grant: History, key: Untrusted<String>, seq: Int) -> Result<(), StoreError> {
+        let v = get_at_state(self.state, grant, key, seq)?
+        let label = higher(v.label, self.new_label())
+        match v.value {
+            Some(value) => self.put_labeled(key, value, label)
+            None => self.delete_labeled(key, label)
+        }
+    }
+
+    // `restore`, if the key is still at revision `expected` (`0` for a key
+    // with no record), as `put_if`: otherwise `Conflict` and nothing is
+    // written. Read `get_rev`, look at the old version, and restore with the
+    // revision, so a write by anyone else in between is not silently lost.
+    pub fn restore_if(var self, grant: History, key: Untrusted<String>, seq: Int, expected: Int) -> Result<(), StoreError> {
+        let _ = get_at_state(self.state, grant, key, seq)?
+        expect_revision(self.state, key, expected)?
+        self.restore(grant, key, seq)
+    }
+
     // Keep at most the newest `n` versions of each key in memory, from now
     // on (`n` is at least 1 and at most 1000, the default): older ones are
     // dropped as a version is added. The bound lasts for this open store and
@@ -3092,7 +3189,7 @@ impl<T> Store<T> {
     // `get` does not return it: `get_subject` does, and only for a program that
     // holds the erasure capability (`open_with`). It is `NotSealed` (`S0018`)
     // in a store that is not sealed, `Locked` (`S0019`) with no erasure
-    // capability or without the key that wraps the subject's key, `Erased`
+    // capability or without the key that wraps the subject's key, `SubjectErased`
     // (`S0020`) for an erased subject and `Keyring` (`S0021`) for a keyring
     // that cannot be used. Nothing is written for an error. A subject's records
     // have no history yet (`history`, `get_at`), and `put_if` and the label
@@ -3141,7 +3238,7 @@ impl<T> Store<T> {
 
     // The value of the subject's record under `key`: `Ok(None)` for a key with
     // no subject record, `Locked` (`S0019`) when the store has no erasure
-    // capability that holds the subject's key, `Erased` (`S0020`) for an
+    // capability that holds the subject's key, `SubjectErased` (`S0020`) for an
     // erased subject.
     pub fn get_subject(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
         subject_read(self.state, key)
@@ -3153,9 +3250,9 @@ impl<T> Store<T> {
     // the wrapped key, writes the keyring (sync, rename), and only then drops
     // the erasure capability's salt for the subject and writes its state. The
     // wrapping key stays: it wraps other subjects. From then on the subject's
-    // records read as `Erased` (`S0020`) in this store and in a copy of it, and
+    // records read as `SubjectErased` (`S0020`) in this store and in a copy of it, and
     // a copy of the old keyring does not unwrap the key, because the salt it
-    // needs is gone. A second call is `Erased` too (and drops a salt that a
+    // needs is gone. A second call is `SubjectErased` too (and drops a salt that a
     // crash left). `Locked` with no erasure capability, `Keyring` (`S0021`)
     // for a subject with no entry or on hold.
     pub fn destroy_subject(var self, grant: Erasure, subject: Untrusted<String>) -> Result<(), StoreError> {
@@ -3194,7 +3291,7 @@ impl<T> Store<T> {
         }
         drop_salt(grant, ring.id, subject)?
         if entry.state == "erased" {
-            return Err(StoreError.Erased)
+            return Err(StoreError.SubjectErased)
         }
         Ok(())
     }
@@ -3204,6 +3301,11 @@ impl<T> Store<T> {
     // returns `Ok`: the write is acknowledged and survives a crash.
     pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
         let label = self.new_label()
+        self.put_labeled(key, value, label)
+    }
+
+    // `put` with the label the caller chose, which is never lower than `new_label`.
+    fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<(), StoreError> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         self.commit(body)?
         let _ = self.state.subjects.remove(key)
@@ -3220,6 +3322,11 @@ impl<T> Store<T> {
     // `delete` record. Acknowledged as `put` is.
     pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
         let label = self.new_label()
+        self.delete_labeled(key, label)
+    }
+
+    // `delete` with the label the caller chose, which is never lower than `new_label`.
+    fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<(), StoreError> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor, self.codec)?
         self.commit(body)?
         let _ = self.state.index.remove(key)
