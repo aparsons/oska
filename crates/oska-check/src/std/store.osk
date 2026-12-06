@@ -161,10 +161,21 @@ pub enum StoreError {
     // the sequence number asked. The key never had a write at that sequence
     // number, or retention dropped it at a snapshot.
     NoVersion(Int),
+    // `S0014`: a record's schema version cannot be read: the line, the
+    // version in its header (`0` for a record with none) and the reason:
+    // the codec has no upcaster from that version, the version is newer
+    // than the codec's, the codec declares none, or the schema of the
+    // version is not the one the record was written with (its fingerprint
+    // differs). Nothing is read or repaired.
+    Schema(Int, Int, String),
+    // `S0015`: the codec's schema versions break the compatibility rules
+    // (`Schema.resolves`): the version an upcaster is from and the reason.
+    // Raised when the store opens, before any record is read.
+    Incompatible(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0013`, one for each variant.
+    // The error's stable code: `S0001` to `S0015`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -180,6 +191,8 @@ impl StoreError {
             StoreError.TooOld(_, _) => "S0011"
             StoreError.Denied => "S0012"
             StoreError.NoVersion(_) => "S0013"
+            StoreError.Schema(_, _, _) => "S0014"
+            StoreError.Incompatible(_, _) => "S0015"
         }
     }
 
@@ -200,6 +213,8 @@ impl StoreError {
             StoreError.TooOld(_, _) => "The sequence is older than the retained history"
             StoreError.Denied => "The history capability does not cover the key"
             StoreError.NoVersion(_) => "The store holds no version at the sequence"
+            StoreError.Schema(_, _, _) => "A record's schema version cannot be read"
+            StoreError.Incompatible(_, _) => "The codec's schema versions are not compatible"
         }
     }
 
@@ -211,6 +226,8 @@ impl StoreError {
             StoreError.Content(line, _) => line
             StoreError.Snapshot(line, _) => line
             StoreError.Format(line, _) => line
+            StoreError.Schema(line, _, _) => line
+            StoreError.Incompatible(_, _) => 0
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -240,6 +257,11 @@ impl StoreError {
             StoreError.TooOld(requested, retained) => "asked after {requested}, the store keeps changes after {retained}"
             StoreError.Denied => "the capability does not cover this key in this store"
             StoreError.NoVersion(seq) => "no retained version was written at sequence {seq}"
+            StoreError.Schema(_, tag, why) => "schema version {tag}: {why}"
+            StoreError.Incompatible(from, why) => {
+                let to = from + 1
+                "version {from} to {to}: {why}"
+            }
         }
     }
 
@@ -275,6 +297,19 @@ impl StoreError {
                 let why = self.reason()
                 "store: no such version: {why}"
             }
+            StoreError.Schema(_, _, _) => {
+                let why = self.reason()
+                let line = self.line()
+                if line == 0 {
+                    "store: unreadable schema: {why}"
+                } else {
+                    "store: unreadable schema: line {line}: {why}"
+                }
+            }
+            StoreError.Incompatible(_, _) => {
+                let why = self.reason()
+                "store: incompatible schema: {why}"
+            }
             _ => damaged(self.line(), self.reason())
         }
     }
@@ -284,8 +319,10 @@ impl StoreError {
     // (when the error is about a line), `live` and `budget` (for `Budget`),
     // `size` and `limit` (for `Limit`), `format` (for `Format`), `expected`
     // and `actual` (for `Conflict`), `requested` and `retained` (for
-    // `TooOld`), and `seq` (for `NoVersion`). The detail of an `Io` error
-    // holds the operating system's text, so it is untrusted.
+    // `TooOld`), `seq` (for `NoVersion`), `schema` (for `Schema`: the version in the
+    // header) and `from` (for `Incompatible`: the version of the upcaster). The
+    // detail of an `Io` error holds the operating system's text, so it is
+    // untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
         var members = [
@@ -319,6 +356,12 @@ impl StoreError {
             }
             StoreError.NoVersion(seq) => {
                 members.push(number("seq", seq))
+            }
+            StoreError.Schema(_, tag, _) => {
+                members.push(number("schema", tag))
+            }
+            StoreError.Incompatible(from, _) => {
+                members.push(number("from", from))
             }
             _ => {}
         }
@@ -448,6 +491,46 @@ pub struct Codec<T> {
     to_value: fn(T) -> json.Value,
     from_value: fn(json.Value) -> Option<T>,
     trust: Trust,
+    tagged: Bool,
+    version: Int,
+    schema: json.Schema,
+    upcasters: List<Upcaster>,
+}
+
+// How records written under an older schema version are read under the
+// codec's: `from` is the version of the records it reads, `schema` is the
+// schema they were written with, and `step` makes the JSON of version `from`
+// into the JSON of version `from + 1`. `direct` marks an upcaster that
+// changes nothing, so the checker of the store proves it by the
+// compatibility rules instead.
+pub struct Upcaster {
+    from: Int,
+    schema: json.Schema,
+    step: fn(json.Value) -> Option<json.Value>,
+    direct: Bool,
+}
+
+fn unchanged(value: json.Value) -> Option<json.Value> {
+    Some(value)
+}
+
+impl Upcaster {
+    // An upcaster from version `from`, whose records were written with
+    // `schema`. `step` gives the JSON of the next version, or `None` for a
+    // value it cannot upgrade (the read then fails with `Content`).
+    // Version `0` is a record with no schema version, written before the
+    // codec was versioned.
+    pub fn new(from: Int, schema: json.Schema, step: fn(json.Value) -> Option<json.Value>) -> Upcaster {
+        Upcaster(from: from, schema: schema, step: step, direct: false)
+    }
+
+    // An upcaster that changes nothing: the old JSON is read as the next
+    // version. It is allowed only when the next schema reads everything the
+    // old one wrote (`Schema.resolves`), which the store checks when it
+    // opens (`Incompatible`, `S0015`).
+    pub fn direct(from: Int, schema: json.Schema) -> Upcaster {
+        Upcaster(from: from, schema: schema, step: unchanged, direct: true)
+    }
 }
 
 impl<T> Codec<T> {
@@ -466,14 +549,166 @@ impl<T> Codec<T> {
     // A codec from `to_value` and `from_value`. `from_value` gives `None`
     // for JSON that is not a `T`. Its records are labelled `untrusted`.
     pub fn new(to_value: fn(T) -> json.Value, from_value: fn(json.Value) -> Option<T>) -> Codec<T> {
-        Codec(to_value: to_value, from_value: from_value, trust: Trust.Untrusted)
+        Codec(to_value: to_value, from_value: from_value, trust: Trust.Untrusted, tagged: false, version: 0, schema: json.Schema.object([]), upcasters: [])
     }
 
     // A codec whose `from_value` validates every text it returns, so its
     // records are labelled `trusted`. Use it only when that is true: the
     // label says so to every reader.
     pub fn validated(to_value: fn(T) -> json.Value, from_value: fn(json.Value) -> Option<T>) -> Codec<T> {
-        Codec(to_value: to_value, from_value: from_value, trust: Trust.Trusted)
+        Codec(to_value: to_value, from_value: from_value, trust: Trust.Trusted, tagged: false, version: 0, schema: json.Schema.object([]), upcasters: [])
+    }
+
+    // The same codec with a schema version: every record it writes carries
+    // `version` and the fingerprint of `schema` in its header, and a record
+    // of an older version is read through `upcasters`, one for each version
+    // below `version` that the store may hold, applied in order. `version`
+    // is 1 or more. `to_value` must write what `schema` describes.
+    pub fn versioned(self, version: Int, schema: json.Schema, upcasters: List<Upcaster>) -> Codec<T> {
+        Codec(to_value: self.to_value, from_value: self.from_value, trust: self.trust, tagged: true, version: version, schema: schema, upcasters: upcasters)
+    }
+}
+
+// The fingerprint of a schema: the SHA-256 of its structure as JSON Schema
+// as encoded, in hex: kinds, field names and their order, which fields are
+// required, string choices. Descriptions are left out (`Schema.bare`), so
+// rewording one never locks a record.
+fn fingerprint(schema: json.Schema) -> Untrusted<String> {
+    hash(json.encode(schema.bare().to_value()))
+}
+
+// The schema version and fingerprint that a header, or a snapshot's sealed
+// content, names: the version is `0` when it names none.
+struct Tag {
+    version: Int,
+    print: Untrusted<String>,
+}
+
+// `Ok` of the tag in `source`, or the reason it does not read: a version
+// that is not a whole number of 1 or more.
+fn tag_of(source: json.Value) -> Result<Tag, String> {
+    let version = match source.get("schema") {
+        None => 0
+        Some(_) => {
+            match source.int("schema") {
+                Some(n) => {
+                    if n < 1 {
+                        return Err("the schema version is not 1 or more")
+                    }
+                    n
+                }
+                None => {
+                    return Err("the schema version is not a whole number")
+                }
+            }
+        }
+    }
+    let print = match source.text("fingerprint") {
+        Some(f) => f
+        None => ""
+    }
+    Ok(Tag(version: version, print: print))
+}
+
+fn find_upcaster(upcasters: List<Upcaster>, from: Int) -> Option<Upcaster> {
+    for u in upcasters {
+        if u.from == from {
+            return Some(u)
+        }
+    }
+    None
+}
+
+// `Ok` when the codec's schema versions follow the rules: each upcaster is
+// from a version below the codec's, no two are from the same version, and
+// a `direct` one reads into the schema of the next version by Avro's rules.
+fn check_codec<T>(codec: Codec<T>) -> Result<(), StoreError> {
+    if !codec.tagged {
+        return Ok(())
+    }
+    if codec.version < 1 {
+        return Err(StoreError.Incompatible(codec.version, "the version is not 1 or more"))
+    }
+    var seen: List<Int> = []
+    for u in codec.upcasters {
+        if u.from < 0 || u.from >= codec.version {
+            return Err(StoreError.Incompatible(u.from, "an upcaster is from a version of 0 up to below the codec's {codec.version}"))
+        }
+        for before in seen {
+            if before == u.from {
+                return Err(StoreError.Incompatible(u.from, "two upcasters are from this version"))
+            }
+        }
+        seen.push(u.from)
+        if u.direct {
+            var next = Some(codec.schema)
+            if u.from + 1 < codec.version {
+                next = match find_upcaster(codec.upcasters, u.from + 1) {
+                    Some(n) => Some(n.schema)
+                    None => None
+                }
+            }
+            match next {
+                Some(reader) => {
+                    match reader.resolves(u.schema) {
+                        Ok(_) => {}
+                        Err(why) => {
+                            return Err(StoreError.Incompatible(u.from, why))
+                        }
+                    }
+                }
+                None => {
+                    let gap = u.from + 1
+                    return Err(StoreError.Incompatible(u.from, "a gap: there is no upcaster from version {gap}, so the next schema is not known"))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// A record's value as the codec's type. `tag` is the schema version in the
+// record's header (`0` for none) and `print` its fingerprint. A record of
+// the codec's own version is read as it is; an older one goes through the
+// upcasters, from its own version up; anything else is `Schema` (`S0014`).
+fn read_value<T>(codec: Codec<T>, tag: Int, print: Untrusted<String>, stored: json.Value, line: Int) -> Result<T, StoreError> {
+    if !codec.tagged {
+        if tag != 0 {
+            return Err(StoreError.Schema(line, tag, "the record has a schema version and the codec declares none"))
+        }
+    } else if tag > codec.version {
+        return Err(StoreError.Schema(line, tag, "newer than the codec's version {codec.version}"))
+    } else if tag == codec.version {
+        if print != fingerprint(codec.schema) {
+            return Err(StoreError.Schema(line, tag, "the schema of this version is not the one the record was written with"))
+        }
+    }
+    var value = stored
+    if codec.tagged && tag < codec.version {
+        var at = tag
+        while at < codec.version {
+            let up = match find_upcaster(codec.upcasters, at) {
+                Some(u) => u
+                None => {
+                    return Err(StoreError.Schema(line, tag, "no upcaster from version {at}"))
+                }
+            }
+            if at == tag && tag > 0 && print != fingerprint(up.schema) {
+                return Err(StoreError.Schema(line, tag, "the schema of this version is not the one the record was written with"))
+            }
+            let step = up.step
+            value = match step(value) {
+                Some(v) => v
+                None => {
+                    return Err(content(line, "an upcaster from version {at} did not accept the value"))
+                }
+            }
+            at = at + 1
+        }
+    }
+    match codec.decode(value) {
+        Some(t) => Ok(t)
+        None => Err(content(line, "the value is not of the store's type"))
     }
 }
 
@@ -1007,16 +1242,24 @@ fn derive(prk: Secret<Bytes>, seq: Int, purpose: String) -> Option<Secret<Bytes>
     hkdf.expand(prk, "{purpose} {seq}".to_bytes(), 32)
 }
 
-fn header_of(seq: Int, prev: Untrusted<String>, label: Label) -> Untrusted<String> {
+// The header of a record: its format version, sequence number, link,
+// label, and, when the codec is versioned, the schema version and the
+// fingerprint of that version's schema. The seal authenticates all of it.
+fn header_of<T>(seq: Int, prev: Untrusted<String>, label: Label, codec: Codec<T>) -> Untrusted<String> {
     let class = label.classification.name()
     let trust = label.trust.name()
-    json.encode(json.Value.Object([
+    var members = [
         json.Member(key: "format", value: json.Value.Number(json.Number.from_int(FORMAT))),
         json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(seq))),
         json.Member(key: "prev", value: json.Value.Text(prev)),
         json.Member(key: "class", value: json.Value.Text(class)),
         json.Member(key: "trust", value: json.Value.Text(trust)),
-    ]))
+    ]
+    if codec.tagged {
+        members.push(json.Member(key: "schema", value: json.Value.Number(json.Number.from_int(codec.version))))
+        members.push(json.Member(key: "fingerprint", value: json.Value.Text(fingerprint(codec.schema))))
+    }
+    json.encode(json.Value.Object(members))
 }
 
 // The text after the hash: the header, a space, and the seal of `plain`
@@ -1049,7 +1292,7 @@ fn seal(prk: Secret<Bytes>, seq: Int, key_purpose: String, nonce_purpose: String
 }
 
 // The line's text after its hash: the header, a space, and the seal.
-fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>, actor: Untrusted<String>) -> Result<Untrusted<String>, StoreError> {
+fn body_of<T>(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>, actor: Untrusted<String>, codec: Codec<T>) -> Result<Untrusted<String>, StoreError> {
     var members = [
         json.Member(key: "op", value: json.Value.Text(op)),
         json.Member(key: "key", value: json.Value.Text(name)),
@@ -1069,7 +1312,7 @@ fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, 
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
     }
     let plain = Secret.new(copied(text.to_bytes()))
-    seal(prk, seq, "key", "nonce", header_of(seq, prev, label), plain)
+    seal(prk, seq, "key", "nonce", header_of(seq, prev, label, codec), plain)
 }
 
 // The label in an authenticated header, or `None` if it is missing or names
@@ -1182,6 +1425,8 @@ struct Checked {
     written: Label,
     format: Int,
     actor: Untrusted<String>,
+    schema: Int,
+    print: Untrusted<String>,
 }
 
 fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
@@ -1212,6 +1457,12 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         return Err(chain(number, "the sequence number is not the next one"))
     }
     let format = format_of(head, number)?
+    let tag = match tag_of(head) {
+        Ok(t) => t
+        Err(why) => {
+            return Err(content(number, why))
+        }
+    }
     match prev {
         Some(p) => {
             if head.text("prev") != Some(p) {
@@ -1251,9 +1502,9 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a put without a value"))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -1355,19 +1606,13 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
         }
         let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
         if c.put {
-            match codec.decode(c.stored) {
-                Some(t) => {
-                    state.index.put(c.name, t)
-                    state.labels.put(c.name, higher(c.written, floor))
-                    state.revs.put(c.name, state.seq + 1)
-                    let _ = state.gone.remove(c.name)
-                    let before = state.versions.remove(c.name).unwrap_or([])
-                    state.versions.put(c.name, appended(before, Version(key: c.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t)), state.keep))
-                }
-                None => {
-                    return Err(content(number, "the value is not of the store's type"))
-                }
-            }
+            let t = read_value(codec, c.schema, c.print, c.stored, number)?
+            state.index.put(c.name, t)
+            state.labels.put(c.name, higher(c.written, floor))
+            state.revs.put(c.name, state.seq + 1)
+            let _ = state.gone.remove(c.name)
+            let before = state.versions.remove(c.name).unwrap_or([])
+            state.versions.put(c.name, appended(before, Version(key: c.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t)), state.keep))
         } else {
             let _ = state.index.remove(c.name)
             let label = tomb_label(state, c.name, higher(c.written, floor))
@@ -1427,7 +1672,7 @@ fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
             return Ok(Found(snap: None, why: "it cannot be read"))
         }
     }
-    Ok(parse_snapshot(text, prk, codec, floor))
+    parse_snapshot(text, prk, codec, floor)
 }
 
 // A snapshot's text, checked down to its seal: its sequence number, the hash
@@ -1492,11 +1737,11 @@ fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead
     Ok(SnapHead(seq: seq, head: prev, content: content))
 }
 
-fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Found<T> {
+fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<Found<T>, StoreError> {
     let opened = match snapshot_head(text, prk) {
         Ok(h) => h
         Err(why) => {
-            return Found(snap: None, why: why)
+            return Ok(Found(snap: None, why: why))
         }
     }
     let seq = opened.seq
@@ -1505,7 +1750,13 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
     let records = match content.list("records") {
         Some(r) => r
         None => {
-            return Found(snap: None, why: "no records")
+            return Ok(Found(snap: None, why: "no records"))
+        }
+    }
+    let tag = match tag_of(content) {
+        Ok(t) => t
+        Err(why) => {
+            return Ok(Found(snap: None, why: why))
         }
     }
     var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new())
@@ -1513,23 +1764,25 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
         let name = match record.text("key") {
             Some(k) => k
             None => {
-                return Found(snap: None, why: "a record without a key")
+                return Ok(Found(snap: None, why: "a record without a key"))
             }
         }
         let written = match label_of(record) {
             Some(l) => l
             None => {
-                return Found(snap: None, why: "a label this version does not know")
+                return Ok(Found(snap: None, why: "a label this version does not know"))
             }
         }
         let stored = match record.get("value") {
             Some(v) => v
             None => {
-                return Found(snap: None, why: "a record without a value")
+                return Ok(Found(snap: None, why: "a record without a value"))
             }
         }
-        match codec.decode(stored) {
-            Some(t) => {
+        // A value that is not of the store's type is a damaged snapshot; a
+        // schema version that cannot be read is the typed error.
+        match read_value(codec, tag.version, tag.print, stored, 0) {
+            Ok(t) => {
                 snap.index.put(name, t)
                 snap.labels.put(name, written)
                 // A snapshot from before revisions has none: its records are as of its own sequence number.
@@ -1545,16 +1798,20 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
                     None => {}
                 }
             }
-            None => {
-                return Found(snap: None, why: "a value that is not of the store's type")
+            Err(StoreError.Content(_, _)) => {
+                return Ok(Found(snap: None, why: "a value that is not of the store's type"))
+            }
+            Err(e) => {
+                return Err(e)
             }
         }
     }
-    Found(snap: Some(snap), why: "")
+    Ok(Found(snap: Some(snap), why: ""))
 }
 
 // What the files say, through the snapshot when it checks.
 fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
+    check_codec(codec)?
     let found = find_snapshot(read, prk, codec, floor)?
     match read_log(read)? {
         Some(text) => replay(text, prk, codec, floor, found)
@@ -2009,7 +2266,7 @@ impl<T> Store<T> {
     // returns `Ok`: the write is acknowledged and survives a crash.
     pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
         let label = self.new_label()
-        let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor)?
+        let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         self.commit(body)?
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
@@ -2024,7 +2281,7 @@ impl<T> Store<T> {
     // `delete` record. Acknowledged as `put` is.
     pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
         let label = self.new_label()
-        let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor)?
+        let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor, self.codec)?
         self.commit(body)?
         let _ = self.state.index.remove(key)
         let tomb = tomb_label(self.state, key, label)
@@ -2146,7 +2403,12 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
         }
         records.push(json.Value.Object(members))
     }
-    let content = json.Value.Object([json.Member(key: "records", value: json.Value.List(records))])
+    var members = [json.Member(key: "records", value: json.Value.List(records))]
+    if codec.tagged {
+        members.push(json.Member(key: "schema", value: json.Value.Number(json.Number.from_int(codec.version))))
+        members.push(json.Member(key: "fingerprint", value: json.Value.Text(fingerprint(codec.schema))))
+    }
+    let content = json.Value.Object(members)
     let text = json.encode(content)
     if text.byte_len() > json.MAX_LENGTH {
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))

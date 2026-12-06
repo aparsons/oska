@@ -162,6 +162,8 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0011` | `TooOld` | `changes_since` was asked for changes after a sequence number older than the store retains: the sequence number its snapshot ends at. Nothing was read. `to_json` has `requested` and `retained`. | Start again from the store's current state (`scan`), then follow changes from `describe().sequence`. |
 | `S0012` | `Denied` | `history` or `get_at` was called with a history capability whose key prefix is not a prefix of the key. Nothing was read. | Ask for a capability that covers the key, or do not read it. |
 | `S0013` | `NoVersion` | `get_at` asked for a version that the store does not hold: the key had no write at that sequence number, or a snapshot dropped it. `to_json` has `seq`. | Use `history` to see which versions are retained. |
+| `S0014` | `Schema` | A record's schema version cannot be read: the codec has no upcaster from it, it is newer than the codec's, the codec declares none, or the record's fingerprint is not the one of that version's schema. Nothing is read or repaired. `to_json` has `schema`, the version in the header. | Update the program, add the upcaster, or fix the schema that changed without a new version. |
+| `S0015` | `Incompatible` | The codec's schema versions break the compatibility rules. It is raised when the store opens, before any record is read. `to_json` has `from`. | Make the change compatible, or write the upcaster as a function. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -215,6 +217,49 @@ fn changed_keys(notes: store.Store<Note>, after: Int) -> List<Untrusted<String>>
 **What older than the retained history means.** The store keeps revisions in memory, and only for live keys. It keeps a delete (a tombstone) only until the next snapshot, and a snapshot keeps no deletes. So the store can answer for every change after the sequence number its snapshot ends at (`describe().snapshot` after an open, `0` when it opened with no snapshot, and then every change since the log began is known). A `seq` below that number is `StoreError.TooOld(requested, retained)`, code `S0011`, and nothing is read: the answer would miss the keys deleted before the snapshot. `retained` is the number to ask after instead. A negative `seq` is below it too. A `seq` equal to it is answered. Taking a snapshot raises it to the store's last sequence number, in the same session and after a reopen, so call `changes_since` before a snapshot or keep `next`. On `TooOld`, read the current state with `scan` and follow changes from `describe().sequence`. With the default retention (only current versions) this is the whole rule; a longer retention (spec #1073) is a later ticket and moves `retained` back.
 
 **Labels.** Every item carries the label a read gives: the higher of the label of the record and the capability's. A deleted key carries the join of the label of its delete record and the label of the version it removed (and of an earlier delete of the same key), as the history rule of ADR 0056 says: a delete written at a lower label never shows lower than the data it removed. Only the trust flag can differ today, because every record is `public`: a trusted write that deletes an untrusted record shows `untrusted`. The result is a list of keys and labels, with no record's content.
+
+## Schema versions
+
+A record type changes. A versioned codec says how, so a store written by an older program still reads, and a store written by a newer one is refused with a typed error instead of misread.
+
+```oska fragment
+fn note_codec() -> store.Codec<Note> {
+    store.Codec.new(to_value, from_value).versioned(2, v2_schema(), [
+        store.Upcaster.direct(1, v1_schema()),
+    ])
+}
+```
+
+**Where the tag lives.** `versioned(version, schema, upcasters)` makes every record the codec writes carry two members in its header: `schema`, the version (1 or more), and `fingerprint`, the SHA-256 in hex of the structure of that version's schema: its kinds, its field names and their order, which fields are required, and its string choices, as JSON Schema. Descriptions are left out (`Schema.bare`), so rewording one never locks a record; reordering fields or changing anything else does. The seal authenticates the header, so neither can be edited. A snapshot holds them once, in its sealed content, because it is written at the codec's version. A header or snapshot whose `schema` is not a whole number of 1 or more is `Content` (`S0004`) for a record and a damaged snapshot for a snapshot. A record with no `schema` is version 0.
+
+**Format version.** The tag does not change the format version, which stays 2 (ADR 0056: schema versions use the same one). Format 2 has not shipped: it is in the changelog's "Unreleased" part, and the last release, v0.6.0, writes no version and refuses a header that names one (`S0009`). So no released build can read a store that this change writes differently from what it expects. A build from the spec branch before this change reads the header it knows, ignores `schema` and `fingerprint`, and gives the record to its own `from_value`, which checks nothing about the version; the checks above exist in builds that have this change. A build with this change and a codec with no version refuses a tagged record (`S0014`), and a versioned codec reads a store with no tags as version 0. A store is never refused only because it is old.
+
+**How a record is read.** The codec reads the record by its tag.
+
+| The record's version | What happens |
+| --- | --- |
+| The codec's own | Its fingerprint must equal the fingerprint of the codec's schema. Then `from_value` reads it. |
+| Older | The fingerprint must equal the fingerprint of the schema that the upcaster for that version declares. Upcasters run in order, from the record's version up to the codec's, and then `from_value` reads the result. A missing upcaster in that chain is `Schema` (`S0014`). |
+| Newer than the codec's | `Schema` (`S0014`). |
+| None, with a versioned codec | Version 0: it needs `Upcaster` from 0. This is how a store that was never versioned gets a first version. |
+| A version, with a codec that has none | `Schema` (`S0014`). |
+
+The error holds the line, the version and a fixed reason, never a value. A snapshot is read the same way. A fingerprint that differs means the schema was changed and the version was not, so the store refuses it instead of guessing.
+
+**How an upcaster is declared.** An upcaster is from one version and makes its JSON the JSON of the next. `Upcaster.new(from, schema, step)` takes the schema that version was written with and a function `fn(json.Value) -> Option<json.Value>`; a `None` is `Content` (`S0004`). `Upcaster.direct(from, schema)` has no function: the old JSON is given to the next version as it is, which is right only for a compatible change, and the store proves it (below). A record written long ago passes through each upcaster in turn, so a codec lists one for every older version that a store may still hold.
+
+**What counts as compatible.** The rules are about the schemas, and the store's `from_value` is what ignores a dropped field: a reader that validated a value against the new schema would still reject the member. The rules are Avro's resolution for a new reader and old data, applied by `json.Schema.resolves` to each `direct` upcaster when a store opens (`read`, `open` and `describe`). The reader is the next version's schema, the writer is the old one.
+
+- A field that the new schema adds must be optional. Old data does not have it, so `from_value` must supply a default.
+- A field that the new schema drops is ignored: `from_value` does not read it.
+- A field may not go from optional to required.
+- An `integer` may become a `number`, and not the reverse.
+- A string with choices may gain choices, not lose one. Any string may become a string with choices only through a function.
+- Any other change of kind is incompatible. Lists and nested objects follow the same rules.
+
+A `direct` upcaster that breaks a rule is `Incompatible` (`S0015`) with the path and the reason, and nothing is read. So is a codec whose version is below 1, an upcaster from a version that is below 0 or not below the codec's, two upcasters from one version, and a `direct` upcaster with no upcaster from the next version when the next version is not the codec's own (the schema it must read into is then not known). A renamed field, a new required field or a changed meaning needs a function (`Upcaster.new`): the function is the migration, so the store does not check it, and `from_value` sees the next version's JSON. A `direct` upcaster followed by a function is checked against the schema that the function's upcaster declares for its input.
+
+`migrate` and `open_migrating`, which rewrite a whole store to the current version, are a later ticket (#1125). Until then an old record is upcast each time it is read and is rewritten at its new version when a program puts it again or takes a snapshot.
 
 ## History
 

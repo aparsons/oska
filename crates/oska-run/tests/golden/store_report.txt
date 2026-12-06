@@ -79,4 +79,16 @@ store: conflict: expected revision 3, the key is at revision 7
 S0011
 store: history too old: asked after 2, the store keeps changes after 6
 {"type":"urn:oska:store:S0011","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 2, the store keeps changes after 6","code":"S0011","requested":2,"retained":6}
+S0012
+store: history denied: the capability does not cover this key in this store
+{"type":"urn:oska:store:S0012","title":"The history capability does not cover the key","detail":"store: history denied: the capability does not cover this key in this store","code":"S0012"}
+S0013
+store: no such version: no retained version was written at sequence 7
+{"type":"urn:oska:store:S0013","title":"The store holds no version at the sequence","detail":"store: no such version: no retained version was written at sequence 7","code":"S0013","seq":7}
+S0014
+store: unreadable schema: line 4: schema version 3: newer than the codec's version 2
+{"type":"urn:oska:store:S0014","title":"A record's schema version cannot be read","detail":"store: unreadable schema: line 4: schema version 3: newer than the codec's version 2","code":"S0014","line":4,"schema":3}
+S0015
+store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have
+{"type":"urn:oska:store:S0015","title":"The codec's schema versions are not compatible","detail":"store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have","code":"S0015","from":1}
 
