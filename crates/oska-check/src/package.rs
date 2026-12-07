@@ -747,6 +747,13 @@ fn locate(mut report: CheckReport, joined: &Joined) -> CheckReport {
         .collect();
     contracts.sort_by_key(|(index, _)| *index);
     report.contracts = contracts.into_iter().map(|(_, c)| c).collect();
+    if let Some(index) = report.index.take() {
+        let files = joined.modules.iter().map(|(m, _)| m.path.clone()).collect();
+        report.index = Some(index.located(files, |span| {
+            let (_, local, module) = joined.local(span);
+            (module, local)
+        }));
+    }
     report
 }
 

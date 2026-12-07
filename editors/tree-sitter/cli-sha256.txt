@@ -1,0 +1,6 @@
+# SHA-256 of the tree-sitter CLI release assets that install-cli.sh runs (v0.27.2).
+# Compare with the .gz files on https://github.com/tree-sitter/tree-sitter/releases/tag/v0.27.2
+7ed56d152c52437397b9fcaa43cf341f49933cecc1ca291843f0d347c6e2cb3a  tree-sitter-linux-x64.gz
+34fcc5c4fa7bdd2058a2a45a03b6eb9a49b03a93b6d52ec750f99b1516d98d33  tree-sitter-linux-arm64.gz
+5a08b66e5713b0c69691611250b2191d07139647a3c6e39ba85954284b634d2d  tree-sitter-macos-arm64.gz
+fefe3a26e93d4ef7a16711c18587801d7d96c3dec3305db112fe4143cd900d91  tree-sitter-macos-x64.gz

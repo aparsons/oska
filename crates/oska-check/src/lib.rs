@@ -71,6 +71,7 @@ mod manifest;
 mod package;
 mod package_cache;
 mod parallel_sites;
+pub mod position;
 mod prelude;
 pub mod program;
 mod recursion;
@@ -304,6 +305,11 @@ pub struct CheckReport {
     /// The **checked program** a backend runs (`program.rs`): present
     /// only when there are no diagnostics.
     pub program: Option<program::Program>,
+    /// Every name in the source, with its type and where it is defined
+    /// (spec #275): built whether or not the program has diagnostics.
+    /// `None` only when a file did not parse, and for a report of a
+    /// manifest or dependency error.
+    pub index: Option<position::PositionIndex>,
 }
 
 /// A call a reviewer must see: one that vouches for untrusted text, or
@@ -1051,6 +1057,7 @@ fn check_source(
         unused_authority::fields(src, module, &decls, &field_reads, &mut diagnostics);
     }
     let contracts = contracts::report(module, &items, &modules);
+    let index = Some(position::build(module, &resolutions, &typing));
     let program = diagnostics
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));
@@ -1086,6 +1093,7 @@ fn check_source(
         attenuations,
         contracts,
         program,
+        index,
     }
 }
 

@@ -72,7 +72,9 @@ jobs:
     # slowest, not for all (spec #631, #712): three x86_64 parts run every
     # step of check.sh but the cargo tests, one per group (`--group formal`:
     # Lean and TLC; `--group lint`: the static checks; `--group scripts`: the
-    # script suites), and seven shards of the cargo tests (`--group tests`)
+    # script suites; `--group editors`: the editor grammars, the one part that
+    # uses Node, so a Node problem cannot block a compiler change, ADR 0067),
+    # and seven shards of the cargo tests (`--group tests`)
     # run on each processor. scripts/test-shard.sh names the shards, and its test
     # checks that every test runs in exactly one.
     # shards linux: site native-1 native-2 acme rest-1 rest-2 rest-3
@@ -83,6 +85,7 @@ jobs:
           - {os: ubuntu-latest, group: formal, shard: ""}
           - {os: ubuntu-latest, group: lint, shard: ""}
           - {os: ubuntu-latest, group: scripts, shard: ""}
+          - {os: ubuntu-latest, group: editors, shard: ""}
           - {os: ubuntu-latest, group: tests, shard: site}
           - {os: ubuntu-latest, group: tests, shard: native-1}
           - {os: ubuntu-latest, group: tests, shard: native-2}
