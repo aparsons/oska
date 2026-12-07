@@ -33,3 +33,31 @@ runs it only when its SHA-256 equals the one in `tree-sitter/cli-sha256.txt`.
 `tree-sitter/test/corpus.mjs` parses every `.osk` file of the repository, checks
 there is no error node, and checks that every keyword, constant, string and
 number token of `oskac lex` is captured by a highlight query.
+
+## VS Code extension
+
+`vscode/` is a thin extension: the generated grammar, `launch.js` (starts
+`oskac lsp`) and `extension.js` (a `vscode-languageclient` client). Its one
+runtime package, `vscode-languageclient`, is pinned by hash in
+`package-lock.json`.
+
+- **The `oskac` path** is the setting `oska.server.path`, with the
+  `application` scope, which VS Code allows in user settings only. `launch.js`
+  also reads only the user's own value from `inspect()`, so a workspace or
+  folder cannot choose the program the editor runs.
+- **Native stdio server.** `vscode-languageclient` takes an `Executable`:
+  `{ command: "oskac", args: ["lsp"] }`. Leave `transport` unset: with
+  `TransportKind.stdio` the client appends `--stdio` to the arguments (read in
+  `lib/node/main.js`), and `oskac lsp` does not take it. With no transport the
+  client speaks over the child's stdin and stdout, which is what `oskac lsp`
+  does (checked against `oskac lsp` answering `initialize`). The client starts
+  the program directly, with no shell. The document selector is `scheme: file`,
+  because the server reads local files only.
+- **Pins.** `vscode/test/pins.mjs` fails on a range instead of an exact version,
+  a lock entry without a registry URL and a SHA-512 hash, a package that nothing
+  lists, an install-time script, and an npm file outside `editors/vscode`.
+- **Tests.** `node --test vscode/test/*.test.mjs`: the launcher against a fake
+  `oskac` that records its arguments, the workspace setting being ignored, the
+  manifest, and the pin check on bad trees.
+
+The signed `.vsix` is built by the release workflow (ticket #1239).

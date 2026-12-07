@@ -1,9 +1,52 @@
 {
-  "name": "oska-editor-tools",
-  "private": true,
-  "version": "0.0.0",
-  "description": "Test tooling for the Oska editor grammars. Not published. Pinned by hash in package-lock.json (ADR 0067).",
+  "name": "oska",
+  "displayName": "Oska",
+  "description": "Oska language support: syntax colours and the oskac language server.",
+  "version": "0.1.0",
+  "publisher": "oskalang",
   "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/aparsons/oska" },
+  "private": true,
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:oska"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "oska",
+        "aliases": ["Oska", "oska"],
+        "extensions": [".osk"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "oska",
+        "scopeName": "source.oska",
+        "path": "./syntaxes/oska.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Oska",
+      "properties": {
+        "oska.server.path": {
+          "type": "string",
+          "default": "oskac",
+          "scope": "application",
+          "markdownDescription": "The `oskac` program that runs the language server (`oskac lsp`). A name is looked up on the `PATH`. This setting is read from your user settings only: a folder or workspace cannot choose the program your editor runs."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
   "devDependencies": {
     "vscode-oniguruma": "2.0.1",
     "vscode-textmate": "9.4.0"
