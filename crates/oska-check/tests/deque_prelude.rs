@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `Deque` is a prelude name (#804, ADR 0032): a program uses it with no
-//! `use`, and cannot declare its own (`E0202`).
+//! `use`, and a program's own `Deque` wins (ADR 0052).
 
 mod common;
 
@@ -15,11 +15,8 @@ fn deque_checks_with_no_import() {
 }
 
 #[test]
-fn a_user_struct_named_deque_is_refused_as_a_prelude_name() {
-    assert_errors(
-        "struct Deque { n: Int }\n\nfn main() {\n    let d = Deque(n: 1)\n}\n",
-        &[("E0202", "Deque")],
-    );
+fn a_user_struct_named_deque_shadows_the_prelude_name() {
+    assert_ok("struct Deque { n: Int }\n\nfn main() {\n    let d = Deque(n: 1)\n}\n");
 }
 
 #[test]

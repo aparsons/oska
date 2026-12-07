@@ -2,5 +2,5 @@ $ oskac run spawn.osk
 exit: 2
 --- stdout
 --- stderr
-spawn.osk:1:23: error[E0370]: `oskac run` cannot grant `Spawn` yet: the capability has no runtime (bytes 22..24)
+spawn.osk:3:23: error[E0370]: `oskac run` cannot grant `Spawn` yet: the capability has no runtime (bytes 44..46)
 --- written

@@ -61,7 +61,7 @@ fn a_parsed_string_is_refused_in_every_structural_position() {
     let cases = [
         (
             "use std.proc",
-            ", spawn: Spawn",
+            ", spawn: proc.Spawn",
             "    let _ = proc.run(spawn, name, [])\n",
         ),
         (

@@ -327,7 +327,7 @@ fn interpolating_a_type_parameter_is_untrusted() {
 fn text_from_a_type_parameter_is_rejected_as_a_program_name() {
     assert_errors(
         "use std.proc\n\
-         fn f<T: Display>(x: T, s: Spawn) -> Result<proc.Output, proc.ProcError> {\n    \
+         fn f<T: Display>(x: T, s: proc.Spawn) -> Result<proc.Output, proc.ProcError> {\n    \
          proc.run(s, x.to_string(), [])\n}",
         &[("E0300", "x.to_string()")],
     );
