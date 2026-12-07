@@ -311,19 +311,21 @@ signed_release() {
   "$here/sign.sh" "out/$tag" key key.pub
 }
 
-# Writes a small extension tree into ./ext and packs it as ./ext.vsix at 1.2.3.
+# Writes ./ext.vsix: a small .vsix at <version> (default 1.2.3) of the kind
+# `vsce package` makes, with the path setting in <scope> (default application).
 tiny_vsix() {
-  local scope=${1:-application}
-  mkdir -p ext/syntaxes
-  cat >ext/package.json <<JSON
-{"name":"oska","publisher":"oska","displayName":"Oska","description":"Oska","version":"0.0.0","private":true,"main":"./extension.js",
- "engines":{"vscode":"^1.80.0"},
- "contributes":{"configuration":{"properties":{"oska.server.path":{"type":"string","scope":"$scope"}}}}}
-JSON
-  printf 'module.exports = {};\n' >ext/extension.js
-  printf 'readme\n' >ext/README.md
-  printf 'license\n' >ext/LICENSE.txt
-  python3 "$here/vsix-pack.py" ext "${2:-1.2.3}" ext.vsix
+  local scope=${1:-application} version=${2:-1.2.3}
+  python3 - "$scope" "$version" <<'PY'
+import json, sys, zipfile
+scope, version = sys.argv[1:]
+package = {"name": "oska", "version": version, "main": "./extension.js",
+           "contributes": {"configuration": {"properties": {"oska.server.path": {"type": "string", "scope": scope}}}}}
+with zipfile.ZipFile("ext.vsix", "w") as z:
+    z.writestr("[Content_Types].xml", "<Types/>")
+    z.writestr("extension.vsixmanifest", f'<Identity Id="oska" Version="{version}" />')
+    z.writestr("extension/package.json", json.dumps(package))
+    z.writestr("extension/extension.js", "module.exports = {};")
+PY
 }
 
 # Makes ./builds with the tiny extension as oska-vscode.vsix, then signs.
@@ -334,12 +336,23 @@ vsix_release() {
   signed_release
 }
 
-test_the_vsix_packer_makes_the_same_bytes_every_time() {
-  tiny_vsix
-  cp ext.vsix first.vsix
-  touch -d '2001-01-01' ext/extension.js
-  tiny_vsix
-  cmp first.vsix ext.vsix || fail "two packs of one tree differ"
+test_the_vsix_normalizer_makes_the_same_bytes_whatever_the_order_and_times() {
+  python3 - <<'PY'
+import zipfile
+for name, order, year in (("a.vsix", ("x", "y"), 2001), ("b.vsix", ("y", "x"), 2020)):
+    with zipfile.ZipFile(name, "w") as z:
+        for member in order:
+            z.writestr(zipfile.ZipInfo(f"extension/{member}", (year, 5, 5, 5, 5, 4)), member)
+PY
+  python3 "$here/vsix-normalize.py" a.vsix na.vsix
+  python3 "$here/vsix-normalize.py" b.vsix nb.vsix
+  cmp na.vsix nb.vsix || fail "the same entries gave different bytes"
+}
+
+test_the_vsix_normalizer_refuses_a_name_that_leaves_the_archive() {
+  python3 -c 'import zipfile; zipfile.ZipFile("bad.vsix", "w").writestr("extension/../evil", "x")'
+  if python3 "$here/vsix-normalize.py" bad.vsix out.vsix 2>err; then fail "passed an escaping name"; fi
+  grep -q 'leaves the archive' err || fail "error does not say why: $(cat err)"
 }
 
 test_check_vsix_accepts_a_signed_release_with_its_extension() {
