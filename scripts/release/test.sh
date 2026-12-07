@@ -69,6 +69,9 @@ fake_builds() {
   for asset in "${RELEASE_ASSETS[@]}"; do
     printf 'binary for %s\n' "$asset" >"builds/$asset"
   done
+  # The VS Code extension build.sh makes beside the binaries (a stand-in:
+  # assemble.sh only copies and lists it; check-vsix.sh looks inside).
+  printf 'extension for the release\n' >builds/oska-vscode.vsix
 }
 
 test_assemble_writes_every_binary_and_their_checksums() {
@@ -77,6 +80,7 @@ test_assemble_writes_every_binary_and_their_checksums() {
   (cd out/v1.2.3 && LC_ALL=C ls) >listing
   cat >expected <<'LIST'
 SHA256SUMS
+oska-vscode.vsix
 oskac-image-digest
 oskac-linux-aarch64-gnu
 oskac-linux-aarch64-musl
@@ -305,6 +309,76 @@ signed_release() {
   [ -f key ] || throwaway_key key
   "$here/assemble.sh" "$tag" builds out
   "$here/sign.sh" "out/$tag" key key.pub
+}
+
+# Writes a small extension tree into ./ext and packs it as ./ext.vsix at 1.2.3.
+tiny_vsix() {
+  local scope=${1:-application}
+  mkdir -p ext/syntaxes
+  cat >ext/package.json <<JSON
+{"name":"oska","publisher":"oska","displayName":"Oska","description":"Oska","version":"0.0.0","private":true,"main":"./extension.js",
+ "engines":{"vscode":"^1.80.0"},
+ "contributes":{"configuration":{"properties":{"oska.server.path":{"type":"string","scope":"$scope"}}}}}
+JSON
+  printf 'module.exports = {};\n' >ext/extension.js
+  printf 'readme\n' >ext/README.md
+  printf 'license\n' >ext/LICENSE.txt
+  python3 "$here/vsix-pack.py" ext "${2:-1.2.3}" ext.vsix
+}
+
+# Makes ./builds with the tiny extension as oska-vscode.vsix, then signs.
+vsix_release() {
+  fake_builds
+  tiny_vsix "$@"
+  cp ext.vsix builds/oska-vscode.vsix
+  signed_release
+}
+
+test_the_vsix_packer_makes_the_same_bytes_every_time() {
+  tiny_vsix
+  cp ext.vsix first.vsix
+  touch -d '2001-01-01' ext/extension.js
+  tiny_vsix
+  cmp first.vsix ext.vsix || fail "two packs of one tree differ"
+}
+
+test_check_vsix_accepts_a_signed_release_with_its_extension() {
+  vsix_release
+  "$here/check-vsix.sh" out/v1.2.3 key.pub
+}
+
+test_check_vsix_refuses_an_extension_changed_after_signing() {
+  vsix_release
+  printf 'x' >>out/v1.2.3/oska-vscode.vsix
+  if "$here/check-vsix.sh" out/v1.2.3 2>err; then fail "passed a changed .vsix"; fi
+  grep -q 'SHA-256' err || fail "error does not name the digest: $(cat err)"
+}
+
+test_check_vsix_refuses_an_extension_of_another_version() {
+  vsix_release application 1.2.4
+  if "$here/check-vsix.sh" out/v1.2.3 2>err; then fail "passed a .vsix of another version"; fi
+  grep -q 'version' err || fail "error does not name the version: $(cat err)"
+}
+
+test_check_vsix_refuses_a_server_path_a_workspace_can_set() {
+  vsix_release window
+  if "$here/check-vsix.sh" out/v1.2.3 2>err; then fail "passed a window-scope path setting"; fi
+  grep -q 'application scope' err || fail "error does not name the scope: $(cat err)"
+}
+
+test_check_vsix_refuses_a_release_that_does_not_list_the_extension() {
+  vsix_release
+  grep -v 'oska-vscode.vsix' out/v1.2.3/SHA256SUMS >sums
+  cp sums out/v1.2.3/SHA256SUMS
+  if "$here/check-vsix.sh" out/v1.2.3 2>err; then fail "passed an unlisted .vsix"; fi
+  grep -q 'exactly once' err || fail "error does not say it is unlisted: $(cat err)"
+}
+
+test_the_release_workflow_has_no_marketplace_token_and_attests_the_extension() {
+  local wf="$here/../../.github/workflows/release.yml"
+  if grep -v '^ *#' "$wf" | grep -qiE 'VSCE_PAT|OVSX|marketplace|vsce publish'; then fail "release.yml names a marketplace token"; fi
+  grep -q 'oska-vscode.vsix' "$wf" || fail "release.yml does not name the extension"
+  grep -A8 'subject-path' "$wf" | grep -q 'oska-vscode.vsix' || fail "the attest step does not cover the extension"
 }
 
 test_a_signed_release_verifies_with_its_public_key() {
@@ -661,7 +735,7 @@ test_add_bundle_lists_the_bundle_in_the_signed_checksums() {
   grep -qE '^[0-9a-f]{64}  oskac.intoto.jsonl$' out/v1.2.3/SHA256SUMS || fail "bundle not listed"
   cmp bundle.jsonl out/v1.2.3/oskac.intoto.jsonl || fail "bundle changed"
   [ "$(head -n 1 out/v1.2.3/SHA256SUMS)" = "# oska-release v1.2.3" ] || fail "tag line moved"
-  [ "$(tail -n +2 out/v1.2.3/SHA256SUMS | wc -l)" = 10 ] || fail "not 7 binaries, digest, SBOM and bundle"
+  [ "$(tail -n +2 out/v1.2.3/SHA256SUMS | wc -l)" = 11 ] || fail "not 7 binaries, digest, SBOM, extension and bundle"
   [ "$(tail -n +2 out/v1.2.3/SHA256SUMS | awk '{print $2}')" = \
     "$(tail -n +2 out/v1.2.3/SHA256SUMS | awk '{print $2}' | LC_ALL=C sort)" ] || fail "list not sorted"
   "$here/verify.sh" out/v1.2.3 key.pub
@@ -781,12 +855,12 @@ test_the_oska_verifier_prints_text_and_json_and_exits_0_or_1() {
   oska_verify out/v1.2.3 key.pub >text
   head -n 1 text | grep -qx 'oska-release v1.2.3: verified' || fail "first line: $(head -n 1 text)"
   grep -qF "key $(fingerprint_of key.pub)" text || fail "text lacks the key fingerprint: $(cat text)"
-  grep -q 'files: 9 checked' text || fail "text lacks the file count: $(cat text)"
+  grep -q 'files: 10 checked' text || fail "text lacks the file count: $(cat text)"
   grep -q '^  image digest: sha256:' text || fail "text lacks the image digest"
   oska_verify out/v1.2.3 key.pub --format=json >json
   jq -e --arg fp "$(fingerprint_of key.pub)" '
     .ok == true and .tag == "v1.2.3" and .key == $fp and .namespace == "oska-release"
-    and .files == 9 and (.image_digest | startswith("sha256:")) and .index == null' json >/dev/null ||
+    and .files == 10 and (.image_digest | startswith("sha256:")) and .index == null' json >/dev/null ||
     fail "JSON differs: $(cat json)"
   # A refusal: exit 1, one stderr line naming the code, and in JSON the
   # same code on stdout.
@@ -1169,6 +1243,7 @@ test_stage_site_pre_release_page_links_its_base_version_on_the_changelog() {
 working_builds() {
   local version=$1
   mkdir -p builds
+  printf 'extension for the release\n' >builds/oska-vscode.vsix
   for asset in "${RELEASE_ASSETS[@]}"; do
     cat >"builds/$asset" <<BIN
 #!/bin/sh
