@@ -377,6 +377,15 @@ fn the_plugin_grants_no_claude_code_permission_and_holds_no_program() {
         "type",
         "command",
         "timeout",
+        // The language server (`.lsp.json`): the server's name, `oskac lsp`,
+        // the one file extension it takes, and diagnostics off, so that the
+        // hook stays the one source of check results.
+        "oska",
+        "args",
+        "extensionToLanguage",
+        ".osk",
+        "initializationOptions",
+        "diagnostics",
     ]
     .into();
     for file in plugin_files() {

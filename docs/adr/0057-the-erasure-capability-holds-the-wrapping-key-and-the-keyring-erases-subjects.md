@@ -51,3 +51,14 @@ Erasure from a backup needs a key that the backup lacks. If the wrapping key sat
 - The interpreter and every native backend give the same behaviour (ADR 0014).
 - Per-agent subkeys and the agent tool surface are outside this record (#1074).
 - This amends ADR 0040 and does not replace it. It fills in what ADR 0056 deferred.
+
+## Amendment: what the build of spec #1073 changed (2026-12-06)
+
+Adam chose to amend this record to match the code of ticket #1121 and not to change the code. The decisions above stand except for these points.
+
+- **The keyring is not yet covered by the log or the checkpoint.** The text above hashes `keyring.osk` into the chain at each keyring record. The build keeps the keyring outside the log, and the checkpoint of ADR 0053 is not on main yet (#1078). Until it lands, a keyring put back from an older copy, or a deleted entry, is not detected by the chain. The guide says so. Covering the keyring with the chain and the checkpoint stays the target and belongs to the checkpoint work.
+- **The capability's state is one file.** The erasure capability keeps the wrapping key and the per-subject salts in `erasure.state`, a file with mode 0600 in the directory the host gives to the capability alone. A lock on that directory stops two programs from using it at once.
+- **Key derivation inputs are length-prefixed.** The associated data of the AEAD and the HKDF info carry each field behind its length, so two different tuples never give the same bytes.
+- **The error for an erased subject is `SubjectErased` (S0020).** `Erased(seq)` (S0017) is the error for a version that was erased in ticket #1117, and the two stay apart.
+- **`NotSealed` (S0018) is reachable only through the subject opt-in until #1072.** No other store mode exists yet.
+- **Not built in ticket #1121:** hold and release (#1122), rotation of the wrapping key, and the line in the authority report (#1123).

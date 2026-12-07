@@ -25,3 +25,6 @@
 
 # Python bytecode (the scripts under scripts/ import each other)
 __pycache__/
+
+# Node packages of the editor tools (editors/, ADR 0067)
+/editors/**/node_modules/

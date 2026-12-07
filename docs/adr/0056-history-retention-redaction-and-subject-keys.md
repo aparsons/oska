@@ -41,3 +41,15 @@ History retains what a `delete` was meant to remove, so each way of reading it o
 - The interpreter and every native backend give the same behaviour (ADR 0014).
 - Schema versions are a separate decision in the spec and need no record here. Where they change the line format, they use the same format version.
 - This amends ADR 0040 and does not replace it.
+
+## Amendment: what the build of spec #1073 changed (2026-12-06)
+
+Adam chose to amend this record to match the code of ticket #1120 and not to change the code. The decisions above stand except for these points.
+
+- **Redaction does not rewrite the version's line.** A line's hash covers its sealed text and the next record links to that hash, so the text above could not be done without breaking the chain from that record on. `redact` instead appends a `redact` record with the actor and a reason code, then takes a snapshot itself. The snapshot leaves the body out of `log` and `snapshot`, and keeps a mark for the redacted version so `redactions()`, the `redacted` count of `verify` and the `Redacted` error (S0016) survive. Each mark stays in every later snapshot, so marks grow by one per redaction.
+- **Redaction refuses some targets.** The current version of a key, a tombstone and a version that is already redacted give `NotRedactable` (S0022). Replay applies the same rules and refuses a redaction record that breaks them.
+- **The line format does not change, so the format version stays 2.** The new `redact` operation and the snapshot's `redactions` member are optional. A build that does not know them refuses the store with S0004 and does not misread it.
+- **A cut log can hide a redaction until the checkpoint exists.** A log cut at a line break that removes the redaction record shows the version again until the next snapshot. The checkpoint of ADR 0053 (#1078) closes this. The guide says so.
+- **An actor is required.** `redact` refuses to run without one.
+- **A delete is not yet a revision.** A deleted key reads revision 0, and not the sequence number of the tombstone. This stays open as a follow-up.
+- **Not built yet:** retention at snapshot (#1118) and the line in the authority report (#1119).

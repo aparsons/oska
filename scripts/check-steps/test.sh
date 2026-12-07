@@ -771,12 +771,13 @@ tests_steps=$(group_steps tests)
 formal_steps=$(group_steps formal)
 lint_steps=$(group_steps lint)
 scripts_steps=$(group_steps scripts)
+editors_steps=$(group_steps editors)
 checks_steps=$(group_steps checks)
-both=$(printf '%s\n%s\n%s\n%s\n' "$tests_steps" "$formal_steps" "$lint_steps" "$scripts_steps" | sed '/^$/d' | sort)
+both=$(printf '%s\n%s\n%s\n%s\n%s\n' "$tests_steps" "$formal_steps" "$lint_steps" "$scripts_steps" "$editors_steps" | sed '/^$/d' | sort)
 if [ "$both" = "$all_steps" ]; then
-  ok "--group tests, formal, lint and scripts together list every step, each once"
+  ok "--group tests, formal, lint, scripts and editors together list every step, each once"
 else
-  bad "--group tests, formal, lint and scripts together list every step, each once" "all: $all_steps; groups: $both"
+  bad "--group tests, formal, lint, scripts and editors together list every step, each once" "all: $all_steps; groups: $both"
 fi
 if [ "$tests_steps" = "cargo test (private temporary directory)" ]; then
   ok "--group tests is the cargo test step"
@@ -802,14 +803,19 @@ for step_name in "installer tests" "release script tests" "test shard tests" "ev
     bad "--group scripts has the $step_name step" "got: $scripts_steps"
   fi
 done
-union=$(printf '%s\n%s\n%s\n' "$formal_steps" "$lint_steps" "$scripts_steps" | sed '/^$/d' | sort)
-if [ "$(printf '%s\n' "$checks_steps" | sort)" = "$union" ]; then
-  ok "--group checks is formal, lint and scripts together"
+if [ "$editors_steps" = "editor grammars" ]; then
+  ok "--group editors is the editor grammars step"
 else
-  bad "--group checks is formal, lint and scripts together" "got: $checks_steps"
+  bad "--group editors is the editor grammars step" "got: $editors_steps"
+fi
+union=$(printf '%s\n%s\n%s\n%s\n' "$formal_steps" "$lint_steps" "$scripts_steps" "$editors_steps" | sed '/^$/d' | sort)
+if [ "$(printf '%s\n' "$checks_steps" | sort)" = "$union" ]; then
+  ok "--group checks is formal, lint, scripts and editors together"
+else
+  bad "--group checks is formal, lint, scripts and editors together" "got: $checks_steps"
 fi
 # A group run is not the full check: it writes no pass stamp.
-for group in formal lint scripts checks; do
+for group in formal lint scripts editors checks; do
   check --group "$group"
   if [ "$status" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^\[stamp write' &&
     printf '%s\n' "$out" | grep -q "Group $group passed. This was NOT the full check"; then
@@ -852,10 +858,10 @@ fi
 # ci.yml's test matrix names exactly the groups check.sh has, so a row cannot
 # name a group that does not exist and no group goes unrun in CI (spec #712).
 have=$(sed -n 's/^ *- {os: [^,]*, group: \([a-z]*\),.*/\1/p' "$repo_root/.github/workflows/ci.yml" | sort -u | tr '\n' ' ')
-if [ "$have" = "formal lint scripts tests " ]; then
-  ok "ci.yml's test matrix runs the groups formal, lint, scripts and tests"
+if [ "$have" = "editors formal lint scripts tests " ]; then
+  ok "ci.yml's test matrix runs the groups editors, formal, lint, scripts and tests"
 else
-  bad "ci.yml's test matrix runs the groups formal, lint, scripts and tests" "matrix groups: $have"
+  bad "ci.yml's test matrix runs the groups editors, formal, lint, scripts and tests" "matrix groups: $have"
 fi
 
 # --- the scripts group runs its safe suites concurrently (spec #810, #813) ---
