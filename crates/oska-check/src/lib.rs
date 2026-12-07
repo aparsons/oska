@@ -1058,7 +1058,7 @@ fn check_source(
         unused_authority::fields(src, module, &decls, &field_reads, &mut diagnostics);
     }
     let contracts = contracts::report(module, &items, &modules);
-    let index = Some(position::build(module, &resolutions, &typing));
+    let index = Some(position::build(module, &resolutions, &typing, &decls));
     let program = diagnostics
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));
