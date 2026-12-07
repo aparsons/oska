@@ -103,10 +103,23 @@ fn run_with(host: &mut FakeHost, key: &str, body: &str) -> String {
     out.stdout
 }
 
-/// A world with two records sealed under `RIGHT`.
+/// A world with two records sealed under `RIGHT`. Built once for the file:
+/// every commit signs a checkpoint, which the interpreter does slowly, and
+/// the tests only read or damage what the build wrote.
 fn sealed_world() -> FakeHost {
+    static BUILT: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+    let files = BUILT.get_or_init(|| {
+        let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+        assert_eq!(run_with(&mut host, RIGHT, PUT_TWO), "done\n");
+        ["data/log", "data/protected", "cp/checkpoint"]
+            .into_iter()
+            .filter_map(|name| host.file(name).map(|text| (name, text.to_string())))
+            .collect()
+    });
     let mut host = FakeHost::new().with_dir("data").with_dir("cp");
-    assert_eq!(run_with(&mut host, RIGHT, PUT_TWO), "done\n");
+    for (name, text) in files {
+        host = host.with_file(name, text);
+    }
     host
 }
 

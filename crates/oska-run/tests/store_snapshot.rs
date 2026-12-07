@@ -218,42 +218,74 @@ fn body_of(line: &str) -> &str {
     line.split_once(' ').expect("hash and body").1
 }
 
+/// A world made of the files that `build` leaves, built once for the file:
+/// every commit signs a checkpoint, which the interpreter does slowly, and
+/// the tests only read or damage what the build wrote.
+fn built_once(
+    cell: &'static std::sync::OnceLock<Vec<(&'static str, String)>>,
+    build: impl FnOnce() -> FakeHost,
+) -> FakeHost {
+    let files = cell.get_or_init(|| {
+        let host = build();
+        [
+            "data/log",
+            "data/snapshot",
+            "data/protected",
+            "cp/checkpoint",
+        ]
+        .into_iter()
+        .filter_map(|name| host.file(name).map(|text| (name, text.to_string())))
+        .collect()
+    });
+    let mut host = world();
+    for (name, text) in files {
+        host = host.with_file(name, text);
+    }
+    host
+}
+
 /// Three puts, then a snapshot, then a fourth put: the log is the record
 /// the snapshot ends at, and the one after it.
 fn snapshotted() -> FakeHost {
-    let mut host = world();
-    let ops = format!(
-        "{}{}{}{SNAPSHOT}{}",
-        put("k1", 1),
-        put("k2", 2),
-        put("k3", 3),
-        put("k4", 4)
-    );
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
-    host
+    static CELL: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+    built_once(&CELL, || {
+        let mut host = world();
+        let ops = format!(
+            "{}{}{}{SNAPSHOT}{}",
+            put("k1", 1),
+            put("k2", 2),
+            put("k3", 3),
+            put("k4", 4)
+        );
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        host
+    })
 }
 
 /// A world that holds the snapshot of `snapshotted` and the whole log
 /// that a crash before the log was trimmed leaves.
 fn untrimmed() -> FakeHost {
-    let mut host = world();
-    let ops = format!("{}{}{}", put("k1", 1), put("k2", 2), put("k3", 3));
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
-    let full = host.file("data/log").expect("log").to_string();
-    let ops = format!("{SNAPSHOT}{}", put("k4", 4));
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
-    let snap = host.file("data/snapshot").expect("snapshot").to_string();
-    let tail = log(&host);
-    let all = format!("{full}{}\n", tail.last().expect("record 4"));
-    // The marker and the checkpoint of the store that wrote it: the crash
-    // left them as they were.
-    let marker = host.file("data/protected").expect("marker").to_string();
-    let checkpoint = host.file("cp/checkpoint").expect("checkpoint").to_string();
-    world()
-        .with_file("data/log", &all)
-        .with_file("data/snapshot", &snap)
-        .with_file("data/protected", &marker)
-        .with_file("cp/checkpoint", &checkpoint)
+    static CELL: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+    built_once(&CELL, || {
+        let mut host = world();
+        let ops = format!("{}{}{}", put("k1", 1), put("k2", 2), put("k3", 3));
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        let full = host.file("data/log").expect("log").to_string();
+        let ops = format!("{SNAPSHOT}{}", put("k4", 4));
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        let snap = host.file("data/snapshot").expect("snapshot").to_string();
+        let tail = log(&host);
+        let all = format!("{full}{}\n", tail.last().expect("record 4"));
+        // The marker and the checkpoint of the store that wrote it: the
+        // crash left them as they were.
+        let marker = host.file("data/protected").expect("marker").to_string();
+        let checkpoint = host.file("cp/checkpoint").expect("checkpoint").to_string();
+        world()
+            .with_file("data/log", &all)
+            .with_file("data/snapshot", &snap)
+            .with_file("data/protected", &marker)
+            .with_file("cp/checkpoint", &checkpoint)
+    })
 }
 
 const ALL_FOUR: &str =
