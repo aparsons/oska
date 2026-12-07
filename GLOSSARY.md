@@ -351,6 +351,34 @@ _Avoid_: regex string, expression (for the text)
 A compiled pattern that matches in time proportional to the length of the input times the size of the pattern. It has no backreferences and no lookaround. A match is leftmost-first and reports byte offsets.
 _Avoid_: regexp, regular expression (for the compiled value)
 
+## Knowledge graphs
+
+Not built yet. The terms follow RDF 1.1 Concepts and fix how Oska will hold them (the first spec is `std.rdf` with SHACL-core; the plan is in the knowledge graph research note).
+
+**Iri**:
+A validated type for the name of a thing in a graph: an absolute IRI under RFC 3987, at most 2,048 bytes, that also passes the look-alike rules of ADR 0068. Text read from a file is untrusted; only the validator gives an `Iri`. Not built yet.
+_Avoid_: URI, URL, identifier (for the value)
+
+**Literal**:
+A value in the object place of a triple: its lexical form (text), a datatype `Iri` and an optional language tag. Two literals are equal when all three are equal, so `"01"` and `"1"` of the same datatype differ. Numbers and booleans are parsed from the lexical form when asked, never at read time, so a `Float` never sits inside a `Set`. Not built yet.
+_Avoid_: typed value, scalar
+
+**Triple**:
+A subject, a predicate and an object: the subject is an `Iri` or a blank node, the predicate an `Iri`, the object an `Iri`, a blank node or a `Literal`. Not built yet.
+_Avoid_: statement, fact, edge
+
+**Graph**:
+A `Set<Triple>`. N-Triples reads and writes one. A graph is the unit that SHACL validates. Not built yet.
+_Avoid_: knowledge base, model
+
+**Dataset**:
+One default `Graph` plus named graphs, found by their label (an `Iri` or a blank node) in a `Map`. N-Quads reads and writes one. A dataset has a total triple cap as well as the cap on each graph. Not built yet.
+_Avoid_: quad store, graph collection
+
+**Shapes graph**:
+A `Graph` of SHACL constraints that a data `Graph` is checked against. It is data, so it is untrusted when read from a file; only `std.shacl` may compile a `sh:pattern` from it (ADR 0044, amendment of 2026-12-06). Not built yet.
+_Avoid_: schema, ruleset
+
 ## Packages
 
 **Module**:

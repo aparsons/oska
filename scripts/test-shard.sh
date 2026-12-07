@@ -23,8 +23,8 @@
 # no other shard names, so a new test file lands in `rest` with no change
 # here. native_tests/K is slice K of the CORPUS_SPLIT slices of the corpus
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
-# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux and musl)
-# instead (rest_split_of of them: 3 on Linux and musl, 2 on Windows): each takes every N-th of
+# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows)
+# instead (rest_split_of of them: 3 on Linux, musl and Windows): each takes every N-th of
 # those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
@@ -35,9 +35,9 @@ cd "$(dirname "$0")/.."
 
 SITE_SPLIT=3
 # The leftover targets of a set are split into this many `rest-K` shards:
-# 3 on Linux and musl, 2 on Windows (rest_split_of).
+# 3 on Linux, musl and Windows, 2 elsewhere (rest_split_of).
 rest_split_of() { # SET
-  case $1 in linux|musl) echo 3 ;; *) echo 2 ;; esac
+  case $1 in linux|musl|windows) echo 3 ;; *) echo 2 ;; esac
 }
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
@@ -48,7 +48,7 @@ shards_of() {
     musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 all" ;;
     linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 all" ;;
     macos) echo "native-1 native-2 rest all" ;;
-    windows) echo "native heavy rest-1 rest-2 all" ;;
+    windows) echo "native heavy rest-1 rest-2 rest-3 all" ;;
     *) return 1 ;;
   esac
 }
