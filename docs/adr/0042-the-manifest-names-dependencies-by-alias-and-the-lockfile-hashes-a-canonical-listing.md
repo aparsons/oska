@@ -1,6 +1,6 @@
 # The manifest names dependencies by alias, and the lockfile hashes a canonical listing
 
-- **Status:** Accepted (2026-11-28), for the dependencies and lockfile spec (#926). Amends [ADR 0010](0010-packages-are-git-urls-resolved-by-minimal-version-selection.md) and [ADR 0041](0041-a-dependency-approval-covers-its-subgraph-and-packages-come-from-a-cache.md).
+- **Status:** Accepted (2026-11-28), for the dependencies and lockfile spec (#926). Amends [ADR 0010](0010-packages-are-git-urls-resolved-by-minimal-version-selection.md) and [ADR 0041](0041-a-dependency-approval-covers-its-subgraph-and-packages-come-from-a-cache.md). Amended on 2026-12-05 (spec #1041, ticket #1060): lockfile format 2 adds `edition`. See "Amendment: format 2 adds the edition" at the end.
 
 ADR 0010 and ADR 0041 settle what the dependency system does. This record fixes the details that every later file and tool depends on, so that the build tickets do not decide them one by one: the manifest keys, the lockfile format, the canonical listing that is hashed, and where the package cache is. They are hard to change once a lockfile has been committed.
 
@@ -41,3 +41,12 @@ A string for a dependency is the only form the strict subset has, and `url@versi
 - `E0403` for a `[dependencies]` table is retired, and the new manifest and lockfile errors take codes beside `E0402`.
 - Changing the listing, the mode or the lockfile layout means `format` 2 and an ADR. An `oskac` that reads a lockfile with another `format` refuses it and says so.
 - The fetch spec fills `<cache>/v1/<url>/<version>/`, and must write `commit` and `files/` as this record says and nothing else.
+
+## Amendment: format 2 adds the edition (2026-12-05)
+
+Spec #1041, ticket #1060. ADR 0052 versions the prelude by edition, so the lockfile must say which edition each package was written for.
+
+- Format 2 adds `edition` to each package, after `version`. The layout is the same in every other way. The hash, the mode and the canonical listing do not change.
+- An `oskac` refuses a lock of format 1 with `E0427`. The message says to delete `oska.lock` and write it again.
+- There is no migration code. A lock is written by `oskac` and never by hand, so writing it again costs one command. A format 1 lock has no edition to carry over.
+- The rule in "Consequences" still holds: a change to the layout means a new `format` and an ADR.

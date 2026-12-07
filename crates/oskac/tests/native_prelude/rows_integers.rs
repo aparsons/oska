@@ -36,12 +36,16 @@ fn main(io: Stdout) -> Result<(), IoError> {
     io.println("{n}")
 }"#,
     ),
+    // The limit functions are named only by std modules (ADR 0052), so
+    // each row reaches one through the `Map` or `Deque` that calls it.
     (
         "map_entry_limit",
         Run::Main,
         r#"fn main(io: Stdout) -> Result<(), IoError> {
     io.println("before")?
-    map_entry_limit()
+    var m: Map<Int, Int> = Map.with_max_entries(1)
+    m.put(1, 1)
+    m.put(2, 2)
     io.println("after")
 }"#,
     ),
@@ -50,16 +54,39 @@ fn main(io: Stdout) -> Result<(), IoError> {
         Run::Main,
         r#"fn main(io: Stdout) -> Result<(), IoError> {
     io.println("before")?
-    deque_item_limit()
+    var d: Deque<Int> = Deque.with_max_entries(1)
+    d.push_back(1)
+    d.push_back(2)
     io.println("after")
 }"#,
     ),
     (
         "map_probe_limit",
         Run::Main,
-        r#"fn main(io: Stdout) -> Result<(), IoError> {
+        r#"struct Key {
+    n: Int,
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> Bool {
+        self.n == other.n
+    }
+}
+
+impl Hash for Key {
+    fn hash(self) -> Int {
+        7
+    }
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
     io.println("before")?
-    map_probe_limit()
+    var m: Map<Key, Int> = Map.new()
+    var i = 0
+    while i < 1000 {
+        m.put(Key(n: i), i)
+        i = i + 1
+    }
     io.println("after")
 }"#,
     ),

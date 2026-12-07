@@ -1,0 +1,2 @@
+crates/oskac/tests/fixtures/classification_sink.osk:7:16: error[E0323]: `"user {email}"` is `Internal`, above `Public`, the ceiling of `Stdout.println`: `Stdout.println` accepts only `Public` text and bytes, and code cannot raise its own ceiling; print a `Public` value, such as a count or a fixed message, or leave this value out (bytes 290..304)
+fn main: Stdout (io)

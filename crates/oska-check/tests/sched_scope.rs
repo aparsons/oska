@@ -11,7 +11,7 @@ const WORK: &str = "fn work() -> Int {\n    1\n}\n";
 #[test]
 fn a_scope_can_hold_a_sched() {
     let src = format!(
-        "{WORK}fn run(sched: Sched) -> Int {{\n    scope(sched) |s| {{\n        let t = s.spawn(|| work())\n        t.join()\n    }}\n}}"
+        "use std.sched.{{Sched}}\n{WORK}fn run(sched: Sched) -> Int {{\n    scope(sched) |s| {{\n        let t = s.spawn(|| work())\n        t.join()\n    }}\n}}"
     );
     assert_ok(&src);
 }
@@ -19,7 +19,7 @@ fn a_scope_can_hold_a_sched() {
 #[test]
 fn a_scope_that_holds_a_sched_needs_the_sched_in_the_signature() {
     let src = format!(
-        "{WORK}fn run(sched: Sched) -> Int {{\n    scope(sched) |s| {{\n        s.spawn(|| work()).join()\n    }}\n}}"
+        "use std.sched.{{Sched}}\n{WORK}fn run(sched: Sched) -> Int {{\n    scope(sched) |s| {{\n        s.spawn(|| work()).join()\n    }}\n}}"
     );
     assert_authority(&src, "run", &["Sched"], false);
 }

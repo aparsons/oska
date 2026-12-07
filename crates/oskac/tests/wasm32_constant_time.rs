@@ -56,7 +56,7 @@ const COMPARES: &str = "fn same(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool {\n 
 fn main(io: Stdout) -> Result<(), IoError> {\n    let a = Secret.new(Bytes.zeroed(4))\n    let b = Secret.new(Bytes.zeroed(4))\n    if same(a, b) {\n        io.println(\"same\")\n    } else {\n        io.println(\"differ\")\n    }\n}\n";
 
 /// A refused capability and a secret operation together.
-const BOTH: &str = "fn mix(key: Secret<U32>) -> Secret<U32> {\n    key ^ 5\n}\n\n\
+const BOTH: &str = "use std.proc.{Spawn}\n\nfn mix(key: Secret<U32>) -> Secret<U32> {\n    key ^ 5\n}\n\n\
 fn main(spawn: Spawn, io: Stdout) -> Result<(), IoError> {\n    let key: Secret<U32> = Secret.new(1)\n    let shown = mix(key).expose().to_int()\n    io.println(\"{shown}\")\n}\n";
 
 fn workspace(case: &str, source: &str) -> Scratch {

@@ -23,8 +23,8 @@
 # no other shard names, so a new test file lands in `rest` with no change
 # here. native_tests/K is slice K of the CORPUS_SPLIT slices of the corpus
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
-# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux and musl)
-# instead (rest_split_of of them: 3 on Linux and musl, 2 on Windows): each takes every N-th of
+# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows)
+# instead (rest_split_of of them: 3 on Linux, musl and Windows): each takes every N-th of
 # those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
@@ -35,9 +35,9 @@ cd "$(dirname "$0")/.."
 
 SITE_SPLIT=3
 # The leftover targets of a set are split into this many `rest-K` shards:
-# 3 on Linux and musl, 2 on Windows (rest_split_of).
+# 3 on Linux, musl and Windows, 2 elsewhere (rest_split_of).
 rest_split_of() { # SET
-  case $1 in linux|musl) echo 3 ;; *) echo 2 ;; esac
+  case $1 in linux|musl|windows) echo 3 ;; *) echo 2 ;; esac
 }
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
@@ -48,7 +48,7 @@ shards_of() {
     musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 all" ;;
     linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 all" ;;
     macos) echo "native-1 native-2 rest all" ;;
-    windows) echo "native heavy rest-1 rest-2 all" ;;
+    windows) echo "native heavy rest-1 rest-2 rest-3 all" ;;
     *) return 1 ;;
   esac
 }
@@ -192,13 +192,40 @@ if [ "$mode" = --plan ]; then
   exit 0
 fi
 
+# Each cargo invocation is timed, and the slowest print when the shard ends,
+# however it ends (spec #1211): a shard that CI kills at its time limit then
+# names what it was running, so a timeout is a signal and not a bare cancel.
+run_times=   # "SECONDS DESCRIPTION" per finished invocation
+running=     # the invocation in progress, if any
+report_times() {
+  local rc=$? out=''
+  trap - EXIT
+  [ -z "$run_times" ] || out+=$'\n'"Slowest cargo test runs of $set $shard:"$'\n'$(printf '%s' "$run_times" | sort -rn -k1,1 -s | head -n 5 | while read -r took name; do printf '  %5ss  %s\n' "$took" "$name"; done)
+  [ -z "$running" ] || out+=$'\n'"Stopped while running (after $((SECONDS - running_from))s): $running"
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+    [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '%s\n' "$out" >>"$GITHUB_STEP_SUMMARY"
+  fi
+  exit "$rc"
+}
+trap report_times EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+running_from=0
+
 cargo_test() {
+  local rc=0 desc="$*"
+  running=$desc
+  running_from=$SECONDS
   if [ "$set" = musl ]; then
     : "${TARGET:?TARGET must name the musl target}"
-    cargo test --locked --no-fail-fast --target "$TARGET" "$@"
+    cargo test --locked --no-fail-fast --target "$TARGET" "$@" || rc=$?
   else
-    cargo test --locked --no-fail-fast "$@"
+    cargo test --locked --no-fail-fast "$@" || rc=$?
   fi
+  run_times+="$((SECONDS - running_from)) $desc"$'\n'
+  running=
+  return "$rc"
 }
 
 # One cargo invocation for each package's lib, bins and test files; doc tests

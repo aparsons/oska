@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{assert_errors, assert_modules_errors, assert_modules_ok, assert_ok, check};
+use common::{assert_errors, assert_modules_ok, assert_ok, check};
 
 /// A program that makes a sorted set of `item`, then `body`.
 fn set_program(item: &str, decls: &str, body: &str) -> String {
@@ -57,24 +57,18 @@ fn use_std_sorted_still_works() {
 }
 
 #[test]
-fn a_user_type_with_a_sorted_name_is_refused_as_a_prelude_name() {
+fn a_user_type_with_a_sorted_name_shadows_the_prelude_name() {
     for name in ["SortedMap", "SortedSet", "SortedEntry"] {
-        assert_errors(
-            &format!("struct {name} {{ n: Int }}\n\nfn main() {{}}\n"),
-            &[("E0202", name)],
-        );
+        assert_ok(&format!("struct {name} {{ n: Int }}\n\nfn main() {{}}\n"));
     }
 }
 
 #[test]
-fn a_package_module_cannot_declare_them_either() {
-    assert_modules_errors(
-        &[
-            ("main", "fn main() {}\n"),
-            ("util", "pub enum SortedSet {\n    A,\n}\n"),
-        ],
-        &[("src/util.osk", "E0202", "SortedSet")],
-    );
+fn a_package_module_can_declare_them_too() {
+    assert_modules_ok(&[
+        ("main", "fn main() {}\n"),
+        ("util", "pub enum SortedSet {\n    A,\n}\n"),
+    ]);
 }
 
 #[test]

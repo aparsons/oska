@@ -143,6 +143,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,
@@ -464,7 +468,7 @@ The first line puts the name and the version under the signature, so a signed re
 
 ## `oskac audit`
 
-`oskac audit [path] [--format=json]` lists every package the package in `path` (the current directory with none) depends on, directly or not, with its version, its own authority (counted over its `pub` items, as the lockfile records it) and each approval that reaches it: the `[approved]` array of every direct dependency whose subgraph holds the package, and whether that array covers its authority. It checks the package first, as `oskac check` does, and refuses with the diagnostics, such as a widening below an approved dependency (`E0430`), when there are any. The cached packages are verified against `oska.lock` (`E0428`), and `audit` never writes the lockfile or the cache. A package with no dependencies prints `no dependencies`.
+`oskac audit [path] [--format=json]` lists every package the package in `path` (the current directory with none) depends on, directly or not, with its version, its own authority (counted over its `pub` items, as the lockfile records it) and each approval that reaches it: the `[approved]` array of every direct dependency whose subgraph holds the package, and whether that array covers its authority. It checks the package first, as `oskac check` does, and refuses with the diagnostics, such as a widening below an approved dependency (`E0430`), when there are any. The cached packages are verified against `oska.lock` (`E0428`), and `audit` never writes the lockfile or the cache. A package with no dependencies prints `no dependencies`. It then lists each `Declassify.lower` call of the package (ADR 0029), as `path:line:column in `function`: lower`, under `declassification sites:`; the JSON has them in a `declassifications` array. Each lowers a classification, so review each one.
 
 ```text
 github.com/acme/netio@1.0.0
@@ -584,6 +588,20 @@ On success it prints the files it wrote and exits with 0. With `--format=json` i
 - On Windows the running `oskac.exe` cannot be deleted, so it is moved into the temporary directory and listed under `pending`, with the path it was moved to: delete that file once `oskac` has exited.
 
 Then it removes `bin` and the Oska home if they are left empty, and it never touches `~/.config/oska`. With `--format=json` it prints `{"ok":true,"action":"uninstalled","removed":[...],"kept":[...],"pending":[...],"path_hint":null}`, where each `pending` entry is `{"path":"...","moved_to":"...","note":"..."}`. A refusal removes nothing and exits with 1, printing `{"ok":false,"error":"<code>","message":"..."}` with `--format=json`: `not_installed` (no receipt, or no Oska home) or `unsafe_path` (an entry outside the places the installer writes its kind, of a kind this platform's installer does not write, in a `.config/oska` directory, with `..`, or through a symlink, or a receipt it cannot read).
+
+## `oskac lsp`
+
+`oskac lsp` runs the language server: the Language Server Protocol, version 3.17, over standard input and output, for an editor or a coding agent. It takes no argument and no flag, and it answers until the client sends `shutdown` and `exit`, or closes its input. See the [language server guide](language-server.md) for what it answers and how to set up an editor.
+
+- It reads the files of the packages the client opened, and the client's unsaved text, and writes no file. It opens no network connection, starts no program and never runs the code it reads.
+- Standard output holds protocol messages and nothing else. Standard error may hold a short note.
+- `initializationOptions` of `{"diagnostics": false}` turns off the diagnostics the server publishes; every other answer stays.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The client sent `shutdown` and then `exit`, or closed the input. |
+| `1` | The client sent `exit` with no `shutdown` before it. |
+| `2` | A usage error: `oskac lsp` takes no argument. |
 
 ## `oskac cache`
 

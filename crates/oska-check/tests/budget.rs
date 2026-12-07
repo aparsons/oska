@@ -9,7 +9,9 @@ mod common;
 use common::{assert_authority, assert_ok, check};
 use oska_check::AttenuationRoot;
 
-const SPENDER: &str = "fn spend(budget: Budget) -> Bool {
+const SPENDER: &str = "use std.budget.{Budget}
+
+fn spend(budget: Budget) -> Bool {
     match budget.reserve(100) {
         Ok(r) => {
             r.debit(80, 0, 0, 0)
@@ -66,14 +68,15 @@ fn limit_is_an_attenuation_in_the_report() {
 
 #[test]
 fn a_budget_cannot_be_made_by_hand() {
-    let report = check("fn main() {\n    let _ = Budget(handle: 0)\n}\n");
+    let report =
+        check("use std.budget.{Budget}\n\nfn main() {\n    let _ = Budget(handle: 0)\n}\n");
     assert!(!report.diagnostics.is_empty(), "{report:#?}");
 }
 
 #[test]
 fn a_reservation_cannot_be_made_by_hand() {
     let report = check(
-        "fn main(budget: Budget) {\n    let r = Reservation(handle: 0)\n    r.release()\n}\n",
+        "use std.budget.{Budget, Reservation}\n\nfn main(budget: Budget) {\n    let r = Reservation(handle: 0)\n    r.release()\n}\n",
     );
     assert!(!report.diagnostics.is_empty(), "{report:#?}");
 }

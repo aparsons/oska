@@ -9,6 +9,7 @@ use oska_syntax::{Diagnostic, Span};
 
 use crate::codes;
 use crate::prelude::{self, StdModule};
+use crate::suggest;
 use crate::ty;
 
 /// What a type-level name refers to.
@@ -48,11 +49,60 @@ pub struct Decls<'a> {
     /// Names declared by an imported module that no brace group imports:
     /// the user module reaches them only qualified, as in `sql.Db`.
     qualified_only: HashMap<&'static str, &'static StdModule>,
+    /// The names in `qualified_only` whose module the user module does not
+    /// import at all: a test body needs `std.test` and what it uses
+    /// (`t`, `t.approver`), but a name of them is written only after a
+    /// `use`.
+    needs_use: Vec<&'static str>,
     /// Names declared both by an imported module, reached only qualified,
     /// and by the user module, which owns the unqualified name. The
     /// module's declaration is keyed by its qualified name instead, as
     /// `sql.Row`, so the two never clash.
     renamed: HashMap<&'static str, String>,
+}
+
+/// The `std.*` modules that `std` itself uses, in prelude mode: the `use`
+/// lines of its declarations, which no program writes.
+fn std_uses(std: &StdModule) -> Vec<&'static StdModule> {
+    if std.written_in_oska {
+        return Vec::new();
+    }
+    std.module()
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Use(u) => {
+                let path: Vec<&str> = u.path.iter().map(|s| s.name.as_str()).collect();
+                prelude::std_module(&path.join("."))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `std.*` modules that `module` sees without a `use` of its own: the
+/// ones that its tests need, which a `use` of theirs would name, and the
+/// ones those use. A test body has `t`, a `TestContext`, whose fields
+/// hold an `Approver` (ADR 0052).
+fn implied(module: &Module, imported: &[&'static StdModule]) -> Vec<&'static StdModule> {
+    let mut found: Vec<&'static StdModule> = Vec::new();
+    let has_test = module
+        .items
+        .iter()
+        .any(|item| matches!(item.kind, ItemKind::Test(_)));
+    let mut queue: Vec<&'static StdModule> = imported.to_vec();
+    if has_test {
+        queue.extend(prelude::std_module("std.test"));
+    }
+    while let Some(std) = queue.pop() {
+        if found.iter().any(|m| m.path == std.path) {
+            continue;
+        }
+        found.push(std);
+        queue.extend(std_uses(std));
+    }
+    found.retain(|m| !imported.iter().any(|i| i.path == m.path));
+    found
 }
 
 /// The `std.*` modules `module` imports, the ones it binds by name, and the
@@ -99,11 +149,14 @@ impl<'a> Decls<'a> {
     /// module `module` imports, then `module`'s, reporting any name
     /// declared twice.
     pub fn collect(module: &'a Module, diagnostics: &mut Vec<Diagnostic>) -> Self {
-        let (imported, bound, unqualified) = imports(module);
+        let (mut imported, bound, unqualified) = imports(module);
+        let implied = implied(module, &imported);
         let own: Vec<&str> = module.items.iter().filter_map(prelude::item_name).collect();
         let mut qualified_only = HashMap::new();
+        let mut needs_use = Vec::new();
         let mut renamed = HashMap::new();
-        for std in &imported {
+        for std in imported.iter().chain(&implied) {
+            let hidden = implied.iter().any(|m| m.path == std.path);
             for name in std.declared() {
                 if unqualified.contains(&name) {
                     continue;
@@ -112,14 +165,19 @@ impl<'a> Decls<'a> {
                     renamed.insert(name, format!("{}.{name}", std.name()));
                 } else {
                     qualified_only.insert(name, *std);
+                    if hidden {
+                        needs_use.push(name);
+                    }
                 }
             }
         }
+        imported.extend(implied);
         let mut decls = Decls {
             names: HashMap::new(),
             imported,
             bound,
             qualified_only,
+            needs_use,
             renamed,
         };
         for name in prelude::PRIMITIVES {
@@ -140,6 +198,17 @@ impl<'a> Decls<'a> {
             Decl {
                 kind: DeclKind::Primitive,
                 generics: vec!["T"],
+                field_types: Vec::new(),
+                in_prelude: true,
+            },
+        );
+        // `Classified<String, Confidential>` likewise is the classification
+        // flag on text (ADR 0029); its second argument is a level, not a type.
+        decls.names.insert(
+            ty::CLASSIFIED.to_string(),
+            Decl {
+                kind: DeclKind::Primitive,
+                generics: vec!["T", "L"],
                 field_types: Vec::new(),
                 in_prelude: true,
             },
@@ -206,6 +275,25 @@ impl<'a> Decls<'a> {
     /// reach it only qualified: `Db` after a plain `use std.sql`.
     pub fn qualified_only(&self, name: &str) -> Option<&'static StdModule> {
         self.qualified_only.get(name).copied()
+    }
+
+    /// The refusal of `name` written unqualified, though it is declared by
+    /// `module` and the user module reaches it only another way: qualified
+    /// after a plain `use`, or after a `use` it has not written.
+    pub fn refuse_unqualified(&self, module: &StdModule, span: Span, name: &str) -> Diagnostic {
+        if !self.needs_use.contains(&name) || !module.exports_name(name) {
+            return suggest::qualify(module, span, name);
+        }
+        Diagnostic::new(
+            codes::QUALIFIED_ONLY,
+            format!(
+                "`{name}` is in `{path}`: add `use {path}.{{{name}}}`, or `use {path}` and \
+                 write `{prefix}.{name}`",
+                path = module.path,
+                prefix = module.name()
+            ),
+            span,
+        )
     }
 
     /// The key of `name` as the prelude or a `std.*` module declares it:

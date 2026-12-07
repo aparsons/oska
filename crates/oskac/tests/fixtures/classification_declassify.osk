@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// `leak` was never handed a `Declassify`, so `declass` is not a name it
+// has: only code that holds the capability can lower a classification.
+
+fn leak(email: Classified<String, Confidential>) -> String {
+    declass.lower(email, Public)
+}
+
+fn main(out: Stdout) -> Result<(), IoError> {
+    let email: Classified<String, Confidential> = "ada@example.com"
+    out.println(leak(email))
+}

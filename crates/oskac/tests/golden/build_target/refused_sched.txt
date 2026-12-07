@@ -2,5 +2,5 @@ $ oskac build app.osk --target wasm32
 exit: 2
 --- stdout
 --- stderr
-app.osk:1:4: error[E0437]: `--target wasm32` cannot honour the capability `Sched`: `main` needs it through its parameter `held`. Needs threads for channels and `select`, and WASI 0.1 has none. Fix: Use a native build for channels and `select`. (bytes 3..7)
+app.osk:3:4: error[E0437]: `--target wasm32` cannot honour the capability `Sched`: `main` needs it through its parameter `held`. Needs threads for channels and `select`, and WASI 0.1 has none. Fix: Use a native build for channels and `select`. (bytes 26..30)
 --- written

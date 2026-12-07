@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.sched`: the capability of parallel tasks. A module sees these
+// declarations only after `use std.sched`. `main` cannot take a `Sched`
+// (`E0370`); a test has one, `t.sched`.
+
+// For maintainers: like the prelude, this file is parsed in prelude mode
+// and is signature-only. The comment block directly above a `pub` item is
+// its description in the API reference.
+
+// The capability that names the nondeterminism of parallel tasks
+// (ADR 0046): a `scope(sched)` runs tasks that hold a capability in
+// parallel. It has no methods, and `main` cannot take one (`E0370`); a
+// test has one, `t.sched`, whose seed chooses the order of the tasks.
+// `scope` and `spawn` need no capability.
+#[capability]
+pub struct Sched { handle: Int }

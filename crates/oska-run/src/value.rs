@@ -99,6 +99,8 @@ pub enum Capability {
     Env,
     Clock,
     Random,
+    /// A `Declassify`: it holds nothing.
+    Declassify,
     /// A `Sched`, which only a test has (`t.sched`): the seed that chooses
     /// the order of the tasks of a scope that holds it (ADR 0046).
     Sched(u64),
@@ -237,6 +239,7 @@ enum Kind {
     Env,
     Clock,
     Random,
+    Declassify,
     Budget,
     Fs(Access),
     Dir(Access),
@@ -260,6 +263,7 @@ const IMPLEMENTED: &[(&str, Kind)] = &[
     ("Env", Kind::Env),
     ("Clock", Kind::Clock),
     ("Random", Kind::Random),
+    ("Declassify", Kind::Declassify),
     ("Sched", Kind::Sched),
     ("Budget", Kind::Budget),
     ("Fs", Kind::Fs(Access::ReadWrite)),
@@ -299,6 +303,7 @@ impl Capability {
             Kind::Env => Capability::Env,
             Kind::Clock => Capability::Clock,
             Kind::Random => Capability::Random,
+            Kind::Declassify => Capability::Declassify,
             Kind::Budget => Capability::Budget(crate::budget::ROOT),
             Kind::Fs(access) => Capability::Fs(FsCap {
                 root: Root::Anywhere,
@@ -323,6 +328,7 @@ impl Capability {
             Capability::Env => Kind::Env,
             Capability::Clock => Kind::Clock,
             Capability::Random => Kind::Random,
+            Capability::Declassify => Kind::Declassify,
             Capability::Sched(_) => Kind::Sched,
             Capability::Budget(_) => Kind::Budget,
             Capability::Fs(fs) => Kind::Fs(fs.access),

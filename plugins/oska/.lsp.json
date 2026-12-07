@@ -1,0 +1,12 @@
+{
+  "oska": {
+    "args": ["lsp"],
+    "extensionToLanguage": {
+      ".osk": "oska"
+    },
+    "initializationOptions": {
+      "diagnostics": false
+    },
+    "command": "oskac"
+  }
+}

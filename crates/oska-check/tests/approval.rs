@@ -9,7 +9,8 @@ mod common;
 
 use common::{assert_authority, assert_errors, assert_ok};
 
-const TOOL: &str = "fn delete(approval: Approval, path: Untrusted<String>) -> Bool {
+const TOOL: &str = "use std.approval.{Approval, Approver}
+fn delete(approval: Approval, path: Untrusted<String>) -> Bool {
     approval.consume(\"delete a file\", [path]).is_ok()
 }
 ";
@@ -49,7 +50,8 @@ fn main() {{
 #[test]
 fn an_approvals_fields_cannot_be_read() {
     assert_errors(
-        "fn peek(approval: Approval) -> Int {
+        "use std.approval.{Approval}
+fn peek(approval: Approval) -> Int {
     approval.handle
 }
 
@@ -62,7 +64,8 @@ fn main() {}
 #[test]
 fn an_approver_cannot_be_made_by_hand() {
     assert_errors(
-        "fn main(stdin: Stdin, stderr: Stderr) {
+        "use std.approval.{Approver}
+fn main(stdin: Stdin, stderr: Stderr) {
     let approver = Approver(stdin: stdin, stderr: stderr)
     let _ = approver.confirm(\"delete a file\", [])
 }
@@ -73,7 +76,8 @@ fn an_approver_cannot_be_made_by_hand() {
 
 #[test]
 fn a_function_that_takes_an_approver_has_the_terminals_authority() {
-    let src = "fn ask(approver: Approver) -> Bool {
+    let src = "use std.approval.{Approver}
+fn ask(approver: Approver) -> Bool {
     approver.confirm(\"delete a file\", []).is_some()
 }
 
@@ -92,7 +96,8 @@ fn a_tool_that_takes_only_an_approval_has_no_authority() {
 #[test]
 fn an_approvals_record_cannot_be_written_to_reuse_it() {
     assert_errors(
-        "fn reuse(approval: Approval) -> Approval {
+        "use std.approval.{Approval}
+fn reuse(approval: Approval) -> Approval {
     var again = approval
     again.handle = 0
     again
@@ -107,7 +112,11 @@ fn main() {}
 #[test]
 fn a_test_context_cannot_be_given_a_forged_approver() {
     assert_errors(
-        "fn main(io: Stdout, stdin: Stdin, stderr: Stderr, fs: Fs, clock: Clock, random: Random, budget: Budget, net: Net, sched: Sched) {
+        "use std.approval.{Approver}
+use std.budget.{Budget}
+use std.sched.{Sched}
+use std.test.{TestContext}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr, fs: Fs, clock: Clock, random: Random, budget: Budget, net: Net, sched: Sched) {
     let approver = Approver(stdin: stdin, stderr: stderr)
     let _ = TestContext(fs: fs, clock: clock, random: random, stdout: io, budget: budget, approver: approver, net: net, sched: sched)
 }

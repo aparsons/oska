@@ -15,7 +15,9 @@ pub const ROWS: &[Row] = &[
     (
         "Budget.limit",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     let small = budget.limit(100, 2)
     io.println(shown(small.remaining().calls == Some(2)))
 }"#,
@@ -23,14 +25,18 @@ pub const ROWS: &[Row] = &[
     (
         "Budget.remaining",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     io.println(shown(budget.remaining().tokens.is_some()))
 }"#,
     ),
     (
         "Budget.spent",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     let spent = budget.spent()
     let tokens = spent.tokens
     let calls = spent.calls
@@ -40,14 +46,18 @@ pub const ROWS: &[Row] = &[
     (
         "Budget.reserve",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     io.println(shown(budget.limit(10, 1).reserve(20).is_ok()))
 }"#,
     ),
     (
         "Reservation.debit",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     match budget.reserve(20) {
         Ok(r) => r.debit(30, 0, 0, 0)
         Err(_) => {}
@@ -58,7 +68,9 @@ pub const ROWS: &[Row] = &[
     (
         "Reservation.release",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     let small = budget.limit(10, 1)
     match small.reserve(10) {
         Ok(r) => r.release()
@@ -70,7 +82,9 @@ pub const ROWS: &[Row] = &[
     (
         "OverBudget.to_string",
         Run::Main,
-        r#"fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
+        r#"use std.budget.{Budget}
+
+fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {
     match budget.limit(10, 1).reserve(20) {
         Ok(_) => io.println("reserved")
         Err(e) => io.println(e.to_string())
@@ -85,6 +99,14 @@ pub const ROWS: &[Row] = &[
     let b = random.next_int()
     let differ = a != b
     io.println(shown(differ))
+}"#,
+    ),
+    (
+        "Declassify.lower",
+        Run::Main,
+        r#"fn main(io: Stdout, declass: Declassify) -> Result<(), IoError> {
+    let email: Classified<String, Confidential> = "ada@example.com"
+    io.println(declass.lower(email, Public))
 }"#,
     ),
     (
@@ -162,7 +184,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approver.terminal",
         Run::WithInput("n\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     let approver = Approver.terminal(stdin, stderr)
     io.println(shown(approver.confirm("send", []).is_some()))
 }"#,
@@ -170,7 +193,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approver.confirm",
         Run::WithInput("yes\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     let approver = Approver.terminal(stdin, stderr)
     io.println(shown(approver.confirm("send", ["to: a"]).is_some()))
 }"#,
@@ -178,7 +202,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approval.summary",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", []) {
         Some(a) => io.println(a.summary())
         None => io.println("refused")
@@ -188,7 +213,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approval.details",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", ["a", "b"]) {
         Some(a) => io.println(",".join(a.details()))
         None => io.println("refused")
@@ -198,7 +224,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approval.matches",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", ["a"]) {
         Some(a) => io.println(shown(a.matches("send", ["a"]) && !a.matches("send", ["b"])))
         None => io.println("refused")
@@ -208,7 +235,8 @@ pub const ROWS: &[Row] = &[
     (
         "Approval.consume",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", ["a"]) {
         Some(a) => {
             io.println(shown(a.consume("send", ["a"]).is_ok()))?
@@ -221,7 +249,8 @@ pub const ROWS: &[Row] = &[
     (
         "ApprovalError.to_string",
         Run::WithInput("y\n"),
-        r#"fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
+        r#"use std.approval.{Approver}
+fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
     match Approver.terminal(stdin, stderr).confirm("send", ["a"]) {
         Some(a) => match a.consume("send", ["b"]) {
             Ok(_) => io.println("consumed")

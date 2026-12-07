@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::process::ExitCode;
 
-use oska_check::{AuditEntry, CheckOptions};
+use oska_check::{AuditEntry, AuditKind, AuditSite, CheckOptions};
 
 use crate::cli::USAGE;
 use crate::package::{self, Loaded, Target};
@@ -53,10 +53,15 @@ pub(crate) fn command(path: Option<&str>, json: bool) -> ExitCode {
         }
         None => Vec::new(),
     };
+    let sites: Vec<&AuditSite> = report
+        .audit
+        .iter()
+        .filter(|s| s.kind == AuditKind::Declassification)
+        .collect();
     if json {
-        outln!("{}", to_json(&entries));
+        outln!("{}", to_json(&entries, &sites));
     } else {
-        out!("{}", to_human(&entries));
+        out!("{}{}", to_human(&entries), sites_human(&sites));
     }
     ExitCode::SUCCESS
 }
@@ -93,6 +98,31 @@ fn to_human(entries: &[AuditEntry]) -> String {
     out
 }
 
+/// Where a site is: `src/main.osk:12:5`.
+fn place(site: &AuditSite) -> String {
+    site.location.as_ref().map_or_else(
+        || format!("bytes {}..{}", site.span.start, site.span.end),
+        |l| format!("{}:{}:{}", l.path, l.line, l.column),
+    )
+}
+
+/// Each `Declassify.lower` call of the package, which lowers a
+/// classification (ADR 0029).
+fn sites_human(sites: &[&AuditSite]) -> String {
+    if sites.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("declassification sites:\n");
+    for site in sites {
+        out.push_str(&format!(
+            "  {} in `{}`: lower\n",
+            place(site),
+            site.function
+        ));
+    }
+    out
+}
+
 fn string_array(items: &[String]) -> String {
     let items: BTreeSet<&String> = items.iter().collect();
     let quoted: Vec<String> = items
@@ -103,8 +133,9 @@ fn string_array(items: &[String]) -> String {
 }
 
 /// `{"dependencies":[{"package":..,"version":..,"authority":[..],
-/// "approvals":[{"alias":..,"approved":[..],"covers":..}]}]}`.
-fn to_json(entries: &[AuditEntry]) -> String {
+/// "approvals":[{"alias":..,"approved":[..],"covers":..}]}],
+/// "declassifications":[{"function":..,"kind":"lower","path":..,"span":..}]}`.
+fn to_json(entries: &[AuditEntry], sites: &[&AuditSite]) -> String {
     let items: Vec<String> = entries
         .iter()
         .map(|e| {
@@ -129,5 +160,10 @@ fn to_json(entries: &[AuditEntry]) -> String {
             )
         })
         .collect();
-    format!("{{\"dependencies\":[{}]}}", items.join(","))
+    let sites: Vec<String> = sites.iter().map(|s| s.to_json()).collect();
+    format!(
+        "{{\"dependencies\":[{}],\"declassifications\":[{}]}}",
+        items.join(","),
+        sites.join(",")
+    )
 }

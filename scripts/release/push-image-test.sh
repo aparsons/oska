@@ -66,6 +66,7 @@ signed_release() {
   while read -r asset; do
     printf 'binary for %s\n' "$asset" >"builds/$asset"
   done < <("$here/assemble.sh" --list)
+  printf 'extension for the release\n' >builds/oska-vscode.vsix
   [ -f key ] || ssh-keygen -q -t ed25519 -N '' -C push-image-test -f key
   "$here/assemble.sh" "$tag" builds release "layout-$tag" >/dev/null
   "$here/sign.sh" "release/$tag" key key.pub
