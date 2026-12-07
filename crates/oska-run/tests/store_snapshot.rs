@@ -614,6 +614,19 @@ fn crash_program() -> String {
     program(&legacy(&writing(ops)))
 }
 
+/// The files of the store's directories, to tell one crash state from another.
+fn files_of(fs: &FakeHost) -> Vec<Option<String>> {
+    [
+        "data/log",
+        "data/log.tmp",
+        "data/snapshot",
+        "data/snapshot.tmp",
+    ]
+    .into_iter()
+    .map(|name| fs.file(name).map(str::to_string))
+    .collect()
+}
+
 fn acked(printed: &[String]) -> usize {
     printed.iter().filter(|l| l.starts_with("ack ")).count()
 }
@@ -705,6 +718,10 @@ fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
     assert_eq!(out.exit_code, 0, "{out:#?}");
     let recording = host.into_recording();
     let mut second_crashes = 0;
+    // Many crashes leave the same files: each distinct state is recovered
+    // once, which keeps the walk short.
+    let mut seen_first = std::collections::HashSet::new();
+    let mut seen_second = std::collections::HashSet::new();
     recording.for_each_crash(Tears::None, |crash| {
         // The crashes after the first snapshot's first step are the ones
         // whose recovery has a snapshot to read or to replace.
@@ -713,6 +730,9 @@ fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
             return;
         }
         let n = acked(&crash.printed);
+        if !seen_first.insert((n, files_of(&crash.fs))) {
+            return;
+        }
         // Recover on a crash host that also takes a snapshot, and crash
         // that recovery everywhere.
         let mut again = CrashHost::new(copy(&crash.fs));
@@ -725,6 +745,9 @@ fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
         again
             .into_recording()
             .for_each_crash(Tears::None, |second| {
+                if !seen_second.insert((n, files_of(&second.fs))) {
+                    return;
+                }
                 second_crashes += 1;
                 let (state, opened) = recovered(copy(&second.fs));
                 let allowed: Vec<String> = (n..=4).map(state_after).collect();
