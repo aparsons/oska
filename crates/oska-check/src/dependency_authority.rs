@@ -84,6 +84,7 @@ pub fn lock_entries(
         entries.push(LockEntry::of(
             &package.url,
             &package.version,
+            &package.edition,
             found,
             &authority,
             sha256,

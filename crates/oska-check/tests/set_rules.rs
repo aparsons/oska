@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The checker's rules for `Set` (#802, spec #798, ADR 0032): `Set` is a
-//! prelude name (`E0202` for a user type of that name), an item type needs
+//! prelude name (a user type of that name wins, ADR 0052), an item type needs
 //! `Eq` and `Hash` (`E0266`), a `Secret` item is refused with its own codes
 //! (`E0351` for `Eq`, `E0354` for `Hash`), and `add` and `remove` need a
 //! `var` (`E0230`). A `Float` item is refused once `Float` exists (#592).
 
 mod common;
 
-use common::{assert_errors, assert_modules_errors, assert_modules_ok, assert_ok, check};
+use common::{assert_errors, assert_modules_ok, assert_ok, check};
 
 /// A program that makes a set of `item`, with `body` after the binding
 /// `var s`.
@@ -43,22 +43,16 @@ fn set_checks_in_a_package_module_with_no_import() {
 }
 
 #[test]
-fn a_user_struct_named_set_is_refused_as_a_prelude_name() {
-    assert_errors(
-        "struct Set { n: Int }\n\nfn main() {\n    let s = Set(n: 1)\n}\n",
-        &[("E0202", "Set")],
-    );
+fn a_user_struct_named_set_shadows_the_prelude_name() {
+    assert_ok("struct Set { n: Int }\n\nfn main() {\n    let s = Set(n: 1)\n}\n");
 }
 
 #[test]
-fn a_package_module_cannot_declare_set_either() {
-    assert_modules_errors(
-        &[
-            ("main", "fn main() {}\n"),
-            ("util", "pub enum Set {\n    A,\n}\n"),
-        ],
-        &[("src/util.osk", "E0202", "Set")],
-    );
+fn a_package_module_can_declare_set_too() {
+    assert_modules_ok(&[
+        ("main", "fn main() {}\n"),
+        ("util", "pub enum Set {\n    A,\n}\n"),
+    ]);
 }
 
 #[test]

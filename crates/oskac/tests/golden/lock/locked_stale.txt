@@ -10,11 +10,12 @@ fn pkg.text.strings.shared: pure [github.com/acme/text@1.2.0]
 app/oska.lock:1:1: error[E0435]: `oska.lock` would change (`github.com/acme/text@1.2.0` is added, `github.com/acme/text@1.1.0` is removed), and `--locked` refuses any change, as it does whenever `CI` is set; run the command without `--locked` and with `CI` unset to write it, review the change, and commit `oska.lock` (bytes 0..0)
 --- oska.lock
 {
-  "format": 1,
+  "format": 2,
   "packages": [
     {
       "url": "github.com/acme/text",
       "version": "1.1.0",
+      "edition": "2026",
       "commit": "0123456789abcdef0123456789abcdef01234567",
       "sha256": "4e5e226b2ca585b06c74fa3b31d86f37ad87afc9b7608e605dc4a90858ad8eba",
       "authority": []

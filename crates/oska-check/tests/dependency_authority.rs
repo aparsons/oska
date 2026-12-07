@@ -47,11 +47,13 @@ fn graph(approved: &str, json_source: &str, text_source: &str) -> Package {
             ResolvedPackage {
                 url: JSON.into(),
                 version: "1.0.0".into(),
+                edition: "2026".to_string(),
                 dependencies: vec![edge("text", TEXT)],
             },
             ResolvedPackage {
                 url: TEXT.into(),
                 version: "1.0.0".into(),
+                edition: "2026".to_string(),
                 dependencies: vec![],
             },
         ],
