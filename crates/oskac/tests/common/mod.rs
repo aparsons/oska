@@ -15,6 +15,7 @@ pub mod fixture_cache;
 pub mod frames;
 pub mod golden;
 pub mod hook;
+pub mod lsp;
 pub mod portable;
 pub mod procfs;
 pub mod run_limits;
