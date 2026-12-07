@@ -202,7 +202,12 @@ impl Model {
 
 /// The model after each prefix of the writes in `ops`: `[0]` is empty.
 fn prefixes(ops: &[Op]) -> Vec<Model> {
-    let mut model = Model::default();
+    prefixes_from(&Model::default(), ops)
+}
+
+/// The same, from a store that already holds `base`.
+fn prefixes_from(base: &Model, ops: &[Op]) -> Vec<Model> {
+    let mut model = base.clone();
     let mut out = vec![model.clone()];
     for op in ops {
         if !matches!(op, Op::Snapshot) {
@@ -281,11 +286,11 @@ fn outcome(stdout: &str) -> (usize, Option<String>) {
 #[test]
 fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write() {
     let ops = io_history();
-    let history = prefixes(&ops);
-    let body = writer(&ops);
+    let history = prefixes_from(&old_model(), &ops);
+    let body = legacy(&writer(&ops));
 
     // The run with no failure: how many file operations it makes.
-    let mut clean = CrashHost::new(world());
+    let mut clean = CrashHost::new(old_world());
     let out = run(&program(&body), &mut clean, &args());
     assert_eq!(out.exit_code, 0, "{out:#?}");
     let total = clean.operations();
@@ -293,7 +298,7 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
 
     let mut typed = 0;
     for n in 0..total {
-        let mut host = CrashHost::new(world()).failing_at(n);
+        let mut host = CrashHost::new(old_world()).failing_at(n);
         let out = run(&program(&body), &mut host, &args());
         assert!(
             out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -309,7 +314,7 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         // store holds what was acknowledged, or that and the write that
         // failed (it may or may not have reached the file).
         let mut after = FakeHost::from_world(host.fs().world());
-        let shown = printed(&mut after, SHOW);
+        let shown = printed(&mut after, &legacy(SHOW));
         // The failed write is the next one, unless the failure was in the
         // open, or in the snapshot (which writes no record).
         let step = failure
@@ -321,12 +326,8 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         } else {
             vec![&history[acked]]
         };
-        // A creation that failed half way leaves a marker without a
-        // checkpoint: a reader refuses it (`S0010`) until a writer opens it
-        // again and finishes the creation (see `store_checkpoint.rs`).
-        let half_created = acked == 0 && step.is_none() && shown.starts_with("read S0010");
         assert!(
-            half_created || allowed.iter().any(|m| m.shown() == shown),
+            allowed.iter().any(|m| m.shown() == shown),
             "operation {n}: acknowledged {acked}, but the store holds\n{shown}\nafter:\n{}",
             out.stdout
         );
@@ -370,12 +371,24 @@ fn an_io_error_at_every_file_operation_of_a_read_is_typed_or_harmless() {
 
 /// The crash sweep: run `ops` on a store, crash after every step, recover,
 /// and count the crashes that recover to a store that lost an acknowledged
-/// write or holds one that no prefix gives.
-fn crashes_that_lose_a_write(skip_dir_sync: bool) -> (usize, usize) {
-    let ops = io_history();
-    let history = prefixes(&ops);
-    let body = writer(&ops);
-    let mut host = CrashHost::new(world());
+/// write or holds one that no prefix gives. `protected` runs it on a new
+/// store with a checkpoint, otherwise on `old_world` (see above).
+fn crashes_that_lose_a_write(ops: &[Op], skip_dir_sync: bool, protected: bool) -> (usize, usize) {
+    let (start, base) = if protected {
+        (world(), Model::default())
+    } else {
+        (old_world(), old_model())
+    };
+    let shape = |body: &str| {
+        if protected {
+            body.to_string()
+        } else {
+            legacy(body)
+        }
+    };
+    let history = prefixes_from(&base, ops);
+    let body = shape(&writer(ops));
+    let mut host = CrashHost::new(start);
     if skip_dir_sync {
         host = host.without_dir_sync();
     }
@@ -389,8 +402,8 @@ fn crashes_that_lose_a_write(skip_dir_sync: bool) -> (usize, usize) {
         let acked = crash.printed.iter().filter(|l| l.trim() == "ack").count();
         let mut fs = FakeHost::from_world(crash.fs.world());
         // Recover as a writer would, then read.
-        let reopened = printed(&mut fs, &writer(&[]));
-        let shown = printed(&mut fs, SHOW);
+        let reopened = printed(&mut fs, &shape(&writer(&[])));
+        let shown = printed(&mut fs, &shape(SHOW));
         let ok =
             !reopened.starts_with("open ") && history[acked..].iter().any(|m| m.shown() == shown);
         if !ok {
@@ -402,14 +415,15 @@ fn crashes_that_lose_a_write(skip_dir_sync: bool) -> (usize, usize) {
 
 #[test]
 fn the_crash_sweep_passes_with_the_directory_syncs_and_fails_without_them() {
-    let (crashes, lost) = crashes_that_lose_a_write(false);
+    let ops = io_history();
+    let (crashes, lost) = crashes_that_lose_a_write(&ops, false, false);
     assert!(crashes > 20, "{crashes}");
     assert_eq!(
         lost, 0,
         "with the syncs, no crash loses an acknowledged write"
     );
 
-    let (crashes, lost) = crashes_that_lose_a_write(true);
+    let (crashes, lost) = crashes_that_lose_a_write(&ops, true, false);
     assert!(crashes > 20, "{crashes}");
     assert!(
         lost > 0,
@@ -418,18 +432,31 @@ fn the_crash_sweep_passes_with_the_directory_syncs_and_fails_without_them() {
     );
 }
 
+/// The same sweep on a new store with a checkpoint, over two puts: a crash
+/// anywhere, creation and both commits included, recovers to a store that
+/// holds every acknowledged write and, once a writer has reopened it, reads
+/// under the checkpoint. A short history, because every step signs and
+/// verifies.
+#[test]
+fn the_crash_sweep_on_a_store_with_a_checkpoint_loses_no_acknowledged_write() {
+    let ops = [Op::Put(1, 1), Op::Put(2, 2)];
+    let (crashes, lost) = crashes_that_lose_a_write(&ops, false, true);
+    assert!(crashes > 10, "{crashes}");
+    assert_eq!(lost, 0, "no crash loses an acknowledged write");
+}
+
 // ---- #1053: a seeded model test ---------------------------------------------------------
 
 #[test]
 fn random_puts_deletes_snapshots_and_reopens_agree_with_a_model() {
     for seed in seeds(8) {
         let mut rng = Rng(seed);
-        let mut host = world();
-        let mut model = Model::default();
+        let mut host = old_world();
+        let mut model = old_model();
         let mut history: Vec<Op> = Vec::new();
         for session in 0..4 {
             let ops: Vec<Op> = (0..rng.below(8) + 2).map(|_| random_op(&mut rng)).collect();
-            let out = printed(&mut host, &writer(&ops));
+            let out = printed(&mut host, &legacy(&writer(&ops)));
             let expected: String = ops
                 .iter()
                 .map(|op| match op {
@@ -444,7 +471,7 @@ fn random_puts_deletes_snapshots_and_reopens_agree_with_a_model() {
                 model.apply(op);
             }
             // A reopen: a new run reads the files the last one left.
-            let shown = printed(&mut host, SHOW);
+            let shown = printed(&mut host, &legacy(SHOW));
             assert_eq!(
                 shown,
                 model.shown(),
@@ -707,6 +734,33 @@ fn legacy(body: &str) -> String {
         "store.open(read, dir, key, codec, cp, ",
         "store.open_unprotected(read, dir, key, codec, ",
     )
+}
+
+// ---- the sweeps run on a store with no checkpoint ---------------------------------------
+
+// Every commit of a protected store signs a checkpoint and every open
+// verifies one, which the interpreter does in some 0.3 s each. A sweep that
+// recovers from hundreds of crashes would take an hour, and what it checks
+// (a crash never loses an acknowledged write, an I/O error is typed, the
+// store agrees with a model) does not depend on the checkpoint. These tests
+// run on a store made before checkpoints (`fixtures/store_v0_log`: five
+// records, key "hardening key") through `legacy`; the checkpoint has its own
+// attacks and crash tests in `store_checkpoint.rs`, and one protected sweep
+// below.
+
+/// A store made before checkpoints, with five records.
+fn old_world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", include_str!("fixtures/store_v0_log/log"))
+}
+
+/// What `old_world` holds: k1 put 1, k2 put 2, k1 put 3, delete k2, k3 put 4.
+fn old_model() -> Model {
+    Model {
+        rows: vec![(1, 3), (3, 4)],
+    }
 }
 
 // ---- files written before the key schedule was cached (#1049) ---------------------------

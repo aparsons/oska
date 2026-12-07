@@ -132,6 +132,38 @@ fn world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
+/// `body` for a store with no checkpoint: the calls that need no checkpoint
+/// capability.
+fn legacy(body: &str) -> String {
+    body.replace(
+        "store.read_protected(read, key, codec, cp)",
+        "store.read(read, key, codec)",
+    )
+    .replace(
+        "store.open(read, dir, key, codec, cp, ",
+        "store.open_unprotected(read, dir, key, codec, ",
+    )
+}
+
+/// A store with one record, `k0`, and no checkpoint, as one made before
+/// checkpoints is. The crash sweeps below run on it: every commit of a
+/// protected store signs and every open verifies, some 0.3 s each in the
+/// interpreter, and a sweep opens the store after every crash. What they
+/// check, that a crash at any write of a snapshot recovers to a prefix of the
+/// acknowledged writes, does not depend on the checkpoint; the checkpoint has
+/// its own tests in `store_checkpoint.rs`. `k0` is not one of the keys that
+/// `SHOW_ALL` prints.
+fn old_world() -> FakeHost {
+    let mut built = world();
+    assert_eq!(
+        stdout(&mut built, &writing(&put("k0", 0))),
+        "done\n",
+        "building the old store"
+    );
+    let log = built.file("data/log").expect("log").to_string();
+    world().with_file("data/log", &log)
+}
+
 fn stdout(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
@@ -547,7 +579,7 @@ fn crash_program() -> String {
         let _ = st.snapshot()
         let _ = st.put("k4", Item(name: "d", qty: 4))
         let _ = io.println("ack 4")"#;
-    program(&writing(ops))
+    program(&legacy(&writing(ops)))
 }
 
 fn acked(printed: &[String]) -> usize {
@@ -558,9 +590,17 @@ fn acked(printed: &[String]) -> usize {
 /// without the `opened` line, and that line.
 fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
-    let open = run(&program(&writing("")), &mut host, &["prog.osk".to_string()]);
+    let open = run(
+        &program(&legacy(&writing(""))),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
     assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(&program(SHOW_ALL), &mut host, &["prog.osk".to_string()]);
+    let shown = run(
+        &program(&legacy(SHOW_ALL)),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
     assert_eq!(shown.exit_code, 0, "{shown:#?}");
     let (opened, rest) = shown.stdout.split_once('\n').expect("opened line");
     // The text before the colon, and a store never shows its labels here.
@@ -574,7 +614,7 @@ fn recovered(fs: FakeHost) -> (String, String) {
 
 #[test]
 fn a_crash_at_every_write_boundary_of_a_snapshot_recovers_to_a_prefix_of_the_acknowledged_writes() {
-    let mut host = CrashHost::new(world());
+    let mut host = CrashHost::new(old_world());
     let src = crash_program();
     let out = run(&src, &mut host, &["prog.osk".to_string()]);
     assert_eq!(out.stdout.lines().count(), 6, "{out:#?}");
@@ -628,7 +668,7 @@ fn a_crash_at_every_write_boundary_of_a_snapshot_recovers_to_a_prefix_of_the_ack
 
 #[test]
 fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
-    let mut host = CrashHost::new(world());
+    let mut host = CrashHost::new(old_world());
     let out = run(&crash_program(), &mut host, &["prog.osk".to_string()]);
     assert_eq!(out.exit_code, 0, "{out:#?}");
     let recording = host.into_recording();
@@ -645,7 +685,7 @@ fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
         // that recovery everywhere.
         let mut again = CrashHost::new(copy(&crash.fs));
         let out = run(
-            &program(&writing(SNAPSHOT)),
+            &program(&legacy(&writing(SNAPSHOT))),
             &mut again,
             &["prog.osk".to_string()],
         );

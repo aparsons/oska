@@ -159,6 +159,36 @@ fn world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
+/// `body` for a store with no checkpoint: the calls that need no checkpoint
+/// capability.
+fn legacy(body: &str) -> String {
+    body.replace(
+        "store.read_protected(read, key, codec, cp)",
+        "store.read(read, key, codec)",
+    )
+    .replace(
+        "store.open(read, dir, key, codec, cp, ",
+        "store.open_unprotected(read, dir, key, codec, ",
+    )
+}
+
+/// A store with one record, `k0`, and no checkpoint, as one made before
+/// checkpoints is. The crash sweep runs on it: every commit of a protected
+/// store signs and every open verifies, some 0.3 s each in the interpreter,
+/// and the sweep opens the store after every crash. What it checks does not
+/// depend on the checkpoint, which has its own tests in `store_checkpoint.rs`.
+/// `k0` is not one of the keys that `SHOW_ALL` prints.
+fn old_world() -> FakeHost {
+    let mut built = world();
+    assert_eq!(
+        printed(&mut built, KEY, &writing(&put("k0", 0))),
+        "done\n",
+        "building the old store"
+    );
+    let log = built.file("data/log").expect("log").to_string();
+    world().with_file("data/log", &log)
+}
+
 /// Run `body` under `key` on `host`, and what it printed.
 fn printed(host: &mut FakeHost, key: &str, body: &str) -> String {
     let out = run(&program(key, body), host, &["prog.osk".to_string()]);
@@ -451,7 +481,7 @@ fn crash_program() -> String {
         let _ = io.println("snapshot")
         let _ = st.put("k3", Item(name: "c", qty: 3))
         let _ = io.println("ack 4")"#;
-    program(KEY, &writing(ops))
+    program(KEY, &legacy(&writing(ops)))
 }
 
 fn acked(printed: &[String]) -> usize {
@@ -463,13 +493,13 @@ fn acked(printed: &[String]) -> usize {
 fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
     let open = run(
-        &program(KEY, &writing("")),
+        &program(KEY, &legacy(&writing(""))),
         &mut host,
         &["prog.osk".to_string()],
     );
     assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
     let shown = run(
-        &program(KEY, SHOW_ALL),
+        &program(KEY, &legacy(SHOW_ALL)),
         &mut host,
         &["prog.osk".to_string()],
     );
@@ -485,7 +515,7 @@ fn recovered(fs: FakeHost) -> (String, String) {
 
 #[test]
 fn a_crash_sweep_over_put_delete_and_snapshot_recovers_to_a_prefix() {
-    let mut host = CrashHost::new(world());
+    let mut host = CrashHost::new(old_world());
     let out = run(&crash_program(), &mut host, &["prog.osk".to_string()]);
     assert_eq!(out.stdout.lines().count(), 6, "{out:#?}");
     let recording = host.into_recording();
