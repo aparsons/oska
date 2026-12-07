@@ -11,6 +11,7 @@ This page covers what the server answers, what it does not do, and how to set up
 - **Find references.** It lists every use of a name and respects scope: a local that has the name of a function is not a use of the function.
 - **Hover.** It shows the type of a value. For a function it also shows the authority the function needs, in the words of the [authority report](capabilities.md), and for a capability that was narrowed, what it was narrowed from.
 - **Document and workspace symbols.** The outline of a file, and a search for a function or type by name across the open packages.
+- **Semantic tokens.** Colour from the server for keywords, strings, numbers and comments, in a full-document request (no range or delta). A grammar in the editor still gives the first colour; the server's tokens refine it. Zed turns them on only with `"semantic_tokens": "combined"`, and Helix does not use them yet (see the [research note](../research/2026-12-helix-zed-semantic-tokens.md)).
 
 After a syntax error the server keeps answering from the last check that worked, so that navigation does not go dark in the middle of an edit. Such an answer says in its hover that it is out of date, and the positions are mapped onto your current text as well as the lines allow.
 
