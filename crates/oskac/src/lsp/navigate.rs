@@ -88,23 +88,55 @@ fn matching_lines(from: &[&str], to: &[&str]) -> Vec<Option<usize>> {
 /// and the offset with it, while an edit on the line itself leaves no
 /// answer.
 pub(super) fn map_offset(from: &str, to: &str, at: usize) -> Option<usize> {
-    if from == to {
-        return Some(at);
+    OffsetMap::new(from, to).map(at)
+}
+
+/// [`map_offset`] between two texts, with the work done once, for a request
+/// that maps many offsets (semantic tokens).
+pub(super) struct OffsetMap {
+    same: bool,
+    from_len: usize,
+    from_starts: Vec<usize>,
+    to_starts: Vec<usize>,
+    matched: Vec<Option<usize>>,
+}
+
+impl OffsetMap {
+    pub(super) fn new(from: &str, to: &str) -> OffsetMap {
+        if from == to {
+            return OffsetMap {
+                same: true,
+                from_len: 0,
+                from_starts: Vec::new(),
+                to_starts: Vec::new(),
+                matched: Vec::new(),
+            };
+        }
+        let from_lines: Vec<&str> = from.split_inclusive('\n').collect();
+        let to_lines: Vec<&str> = to.split_inclusive('\n').collect();
+        OffsetMap {
+            same: false,
+            from_len: from_lines.len(),
+            from_starts: line_starts(from),
+            to_starts: line_starts(to),
+            matched: matching_lines(&from_lines, &to_lines),
+        }
     }
-    let from_lines: Vec<&str> = from.split_inclusive('\n').collect();
-    let to_lines: Vec<&str> = to.split_inclusive('\n').collect();
-    let from_starts = line_starts(from);
-    let to_starts = line_starts(to);
-    let line = from_starts
-        .partition_point(|start| *start <= at)
-        .checked_sub(1)?;
-    // The end of a text without a final line break is on its last line.
-    let line = line.min(from_lines.len().saturating_sub(1));
-    let matched = matching_lines(&from_lines, &to_lines)
-        .get(line)
-        .copied()??;
-    let column = at.checked_sub(*from_starts.get(line)?)?;
-    Some(to_starts.get(matched)? + column)
+
+    pub(super) fn map(&self, at: usize) -> Option<usize> {
+        if self.same {
+            return Some(at);
+        }
+        let line = self
+            .from_starts
+            .partition_point(|start| *start <= at)
+            .checked_sub(1)?;
+        // The end of a text without a final line break is on its last line.
+        let line = line.min(self.from_len.saturating_sub(1));
+        let matched = self.matched.get(line).copied()??;
+        let column = at.checked_sub(*self.from_starts.get(line)?)?;
+        Some(self.to_starts.get(matched)? + column)
+    }
 }
 
 /// What the index says about the name under the client's cursor.
@@ -381,6 +413,7 @@ fn kind_word(kind: Kind) -> &'static str {
         Kind::Method => "fn",
         Kind::Const => "const",
         Kind::Type => "type",
+        Kind::Trait => "trait",
         Kind::TypeParam => "generic",
         Kind::Variant => "variant",
         Kind::Field => "field",
