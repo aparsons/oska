@@ -30,9 +30,29 @@ Every editor below needs `oskac` on its `PATH` and starts `oskac lsp` for files 
 
 ### VS Code
 
-VS Code has no built-in way to start a language server for a language. Use a generic client extension that takes a command, and give it `oskac` with the argument `lsp` for the language of `.osk` files. A project-specific extension, with syntax colors, is planned.
+Each release ships a VS Code extension, `oska-vscode.vsix`: syntax colors for `.osk` files and the language server. It is not on the Marketplace yet. It is signed with the release key, like every other file of the release, so check it before you install it:
+
+```sh
+tag=v0.7.0   # the release you want
+base=https://github.com/aparsons/oska/releases/download/$tag
+curl -fsSLO "$base/oska-vscode.vsix" -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sig"
+curl -fsSL https://oskalang.dev/oska-release.pub -o oska-release.pub
+ssh-keygen -l -E sha256 -f oska-release.pub
+printf 'oska-release %s\n' "$(cat oska-release.pub)" > allowed
+ssh-keygen -Y verify -f allowed -I oska-release -n oska-release -s SHA256SUMS.sig < SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+code --install-extension oska-vscode.vsix
+```
+
+The key fingerprint must be the one in the [install guide](install.md#verify-a-release-by-hand), the signature check must print `Good "oska-release" signature`, and `sha256sum` must say `oska-vscode.vsix: OK`. On macOS use `shasum -a 256 -c` for the last check. If you have the GitHub CLI, `gh attestation verify oska-vscode.vsix --repo aparsons/oska` also checks where the file was built.
+
+The extension starts `oskac` from your `PATH`. To use another copy, set `oska.server.path` in your **user** settings. VS Code ignores that setting in a workspace or folder, so a folder you cloned cannot choose the program your editor runs. The extension needs no other setting.
+
+Without the extension, use any generic language client extension that takes a command, and give it `oskac` with the argument `lsp` for the language of `.osk` files.
 
 ### Neovim
+
+For the language server only:
 
 ```lua
 vim.filetype.add({ extension = { osk = "oska" } })
@@ -43,6 +63,21 @@ vim.lsp.config("oska", {
 })
 vim.lsp.enable("oska")
 ```
+
+For colors, add the tree-sitter grammar from `editors/tree-sitter` in the Oska repository, with `nvim-treesitter`. Check out the tag you use, because the parser must match the tag's `oskac`:
+
+```lua
+require("nvim-treesitter.parsers").oska = {
+  install_info = {
+    url = "https://github.com/aparsons/oska",
+    revision = "v0.7.0",
+    location = "editors/tree-sitter",
+  },
+  filetype = "oska",
+}
+```
+
+Then copy `editors/tree-sitter/queries/highlights.scm` to `queries/oska/highlights.scm` in your Neovim configuration folder and run `:TSInstall oska`. This grammar only colors tokens. It does not parse expressions, so do not use it for folding or text objects. It was checked with the tree-sitter command line tool and not in Neovim itself.
 
 ### Helix
 
@@ -58,11 +93,17 @@ language-servers = ["oskac"]
 [language-server.oskac]
 command = "oskac"
 args = ["lsp"]
+
+[[grammar]]
+name = "oska"
+source = { git = "https://github.com/aparsons/oska", rev = "v0.7.0", subpath = "editors/tree-sitter" }
 ```
+
+Set `rev` to the tag you use, run `hx --grammar fetch` and `hx --grammar build`, and copy `editors/tree-sitter/queries/highlights.scm` to `queries/oska/highlights.scm` in your Helix runtime folder. The grammar only colors tokens. It was checked with the tree-sitter command line tool and not in Helix itself.
 
 ### Zed
 
-Zed starts a language server through an extension. Until an Oska extension exists, map `.osk` to a language Zed knows with `file_types` in `settings.json`, and add a custom server in the `lsp` settings with the command `oskac` and the arguments `lsp`.
+Zed loads a grammar and starts a language server through an extension, and Oska does not ship one yet; the grammar in `editors/tree-sitter` is the part such an extension would use. Until then, map `.osk` to a language Zed knows with `file_types` in `settings.json`, and add a custom server in the `lsp` settings with the command `oskac` and the arguments `lsp`.
 
 ### Emacs
 
@@ -72,7 +113,7 @@ Zed starts a language server through an extension. Until an Oska extension exist
   (add-to-list 'eglot-server-programs '(prog-mode . ("oskac" "lsp"))))
 ```
 
-Limit the second line to a mode of your own if you use `prog-mode` for other languages.
+Limit the second line to a mode of your own if you use `prog-mode` for other languages. Oska has no Emacs major mode or grammar yet: only the server is supported.
 
 ### Claude Code
 
