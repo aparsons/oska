@@ -68,6 +68,17 @@ Each release ships `oskac.spdx.json`, an SPDX 2.3 JSON document (data license CC
 - **Verified like every listed file.** `verify.sh` and the Oska verifier need no special case: they accept it because the signed list names its digest, and refuse a changed copy, one the list does not name, and (the Oska verifier) a symlink. `scripts/release/test.sh` has a test for each.
 - **Check one by hand:** it is in the list `sha256sum --ignore-missing -c SHA256SUMS` checks (see [Verify an image by its digest](#verify-an-image-by-its-digest) for the signature), and `jq '.packages | length' oskac.spdx.json` must equal `grep -c '^\[\[package\]\]' Cargo.lock` at the tag.
 
+## The VS Code extension
+
+Each release ships `oska-vscode.vsix` (spec #1223, ADR 0067), the extension in `editors/vscode`.
+
+- **Built by `scripts/release/build-vsix.sh <tag> <out>`** in the `build` step before `assemble.sh`: it copies the extension files, runs `npm ci --omit=dev --ignore-scripts` against the pinned lockfile, and packs them with `scripts/release/vsix-pack.py`, our own small packer (a deterministic zip: sorted entries, `SOURCE_DATE_EPOCH` time, fixed modes). It does not use `vsce`. Two builds of one tag give the same bytes. The package version is the tag's.
+- **Not yet checked in VS Code.** The packer follows the `.vsix` (OPC) layout, but no run so far installed its output in VS Code or compared it with `vsce` output. Do both once, by hand, before anyone relies on it.
+- **Signed and attested like a binary.** `assemble.sh` copies it and `SHA256SUMS` lists it; the `attest` job attests it with the binaries and checks the attestation before signing. `stage-site.sh` does not list it in `latest.json`'s `binaries` (the installers never download it).
+- **Checked by `scripts/release/check-vsix.sh <release-dir> [<public-key>]`**, in the dry run and the `sign` job: listed once with its current digest, a zip with the `.vsix` parts, no name that leaves the archive, no symlink, the tag's version, its `main` file present, and the `oska.server.path` setting in the `application` scope. With a key it also runs `verify.sh`.
+- **No marketplace token.** `release.yml` publishes nothing to a marketplace and holds no token for one; a test fails if it names one. Publishing there is a human step, later.
+- **Verify one by hand:** download `oska-vscode.vsix`, `SHA256SUMS` and `SHA256SUMS.sig` from the release, check the signature as in [Verify an image by its digest](#verify-an-image-by-its-digest), then `sha256sum --ignore-missing -c SHA256SUMS`. Provenance: `gh attestation verify oska-vscode.vsix --repo aparsons/oska`.
+
 ## The second check: the Oska verifier
 
 `scripts/release/verify.osk` is an Oska program that does what `verify.sh` does, with `std.sshsig` and `std.sha2` instead of `ssh-keygen` and `sha256sum`: the SHA256SUMS signature in namespace `oska-release` by the release key, the first line `# oska-release <tag>` matching the directory's name, every other line a 64-hex digest, two spaces and a file name, each listed file's SHA-256, no unlisted file, and `oskac-image-digest` (if there) exactly one `sha256:<64 hex>` line. If the directory holds `release-index.json` and its `.sig`, it also verifies the index in namespace `oska-index` and reports its fields (it does not judge expiry or serial: that is the installers').
