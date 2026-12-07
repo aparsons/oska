@@ -216,10 +216,16 @@ impl Server {
             }
             (Phase::Running, "textDocument/semanticTokens/full") => {
                 let uri_text = document_uri(params).unwrap_or_default();
-                Step::reply(message::result(
+                // Names come from the index: check first if none has run.
+                let mut replies = self.workspace.ensure_checked(uri_text);
+                replies.push(message::result(
                     id,
                     &self.workspace.semantic_tokens(uri_text),
-                ))
+                ));
+                Step {
+                    replies,
+                    exit: None,
+                }
             }
             (Phase::Running, "workspace/symbol") => {
                 let query = params

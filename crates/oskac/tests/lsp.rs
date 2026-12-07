@@ -878,12 +878,11 @@ fn a_request_naming_a_path_outside_the_package_is_refused() {
 // ---- Semantic tokens (spec #1224) ----
 
 /// The decoded `textDocument/semanticTokens/full` reply for `text` in a
-/// package: `(line, character, length, type name)` for each token.
-fn semantic_tokens(
-    name: &str,
-    text: &str,
-    encodings: Option<&str>,
-) -> Vec<(u64, u64, u64, String)> {
+/// package: `(line, character, length, type name, modifiers)` for each
+/// token, the modifiers joined with `+`.
+type Token = (u64, u64, u64, String, String);
+
+fn decoded_tokens(name: &str, text: &str, encodings: Option<&str>) -> Vec<Token> {
     let (dir, file) = package(name, text);
     let mut editor = Editor::start(&dir);
     let init = editor.initialize_in(&dir, encodings);
@@ -894,6 +893,12 @@ fn semantic_tokens(
     let types: Vec<String> = field(field(provider, "legend"), "tokenTypes")
         .as_array()
         .expect("types")
+        .iter()
+        .map(|t| t.as_str().expect("a name").to_string())
+        .collect();
+    let modifiers: Vec<String> = field(field(provider, "legend"), "tokenModifiers")
+        .as_array()
+        .expect("modifiers")
         .iter()
         .map(|t| t.as_str().expect("a name").to_string())
         .collect();
@@ -920,8 +925,28 @@ fn semantic_tokens(
                 start,
                 t[2],
                 types[usize::try_from(t[3]).expect("index")].clone(),
+                modifiers
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| t[4] & (1 << bit) != 0)
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("+"),
             )
         })
+        .collect()
+}
+
+/// The tokens the lexer classes alone: keyword, string, number, comment.
+fn semantic_tokens(
+    name: &str,
+    text: &str,
+    encodings: Option<&str>,
+) -> Vec<(u64, u64, u64, String)> {
+    decoded_tokens(name, text, encodings)
+        .into_iter()
+        .filter(|t| ["keyword", "string", "number", "comment"].contains(&t.3.as_str()))
+        .map(|t| (t.0, t.1, t.2, t.3))
         .collect()
 }
 
@@ -943,11 +968,13 @@ fn initialize_advertises_the_semantic_token_legend() {
             .map(|n| n.as_str().expect("a name"))
             .collect()
     };
+    // New types go at the end: an index never changes meaning.
     assert_eq!(
-        names("tokenTypes"),
+        names("tokenTypes")[..4],
         ["keyword", "string", "number", "comment"]
     );
-    assert!(names("tokenModifiers").is_empty());
+    assert!(names("tokenTypes").contains(&"parameter"));
+    assert_eq!(names("tokenModifiers"), ["definition", "authority"]);
     // Full requests only: range and delta are not offered.
     assert_eq!(field(provider, "full").as_bool(), Some(true));
     assert_eq!(field(provider, "range").as_bool(), Some(false));
@@ -1015,4 +1042,73 @@ fn the_keyword_classes_agree_with_the_generated_lexer_tables() {
     let got = semantic_tokens("lsp-sem-tables", &words.join(" "), None);
     assert_eq!(got.len(), words.len(), "{got:?}");
     assert!(got.iter().all(|t| t.3 == "keyword"), "{got:?}");
+}
+
+/// The token at `line`, `character`: its type and modifiers.
+fn token_at(tokens: &[Token], line: u64, character: u64) -> Option<(&str, &str)> {
+    tokens
+        .iter()
+        .find(|t| t.0 == line && t.1 == character)
+        .map(|t| (t.3.as_str(), t.4.as_str()))
+}
+
+const NAMES: &str = "struct Point {\n    x: Int,\n}\n\ntrait Shape {\n    fn area(self) -> Int\n}\n\nenum Mode {\n    Fast,\n}\n\nfn double(n: Int) -> Int {\n    let twice = n + n\n    twice\n}\n\nfn main() {\n    let p = Point(x: 1)\n    let m = double(p.x)\n}\n";
+
+#[test]
+fn each_name_kind_gets_its_class() {
+    let tokens = decoded_tokens("lsp-sem-kinds", NAMES, None);
+    let at = |needle: &str, nth: usize| {
+        let (line, character) = find(NAMES, needle, nth);
+        token_at(&tokens, line as u64, character as u64).expect("a token")
+    };
+    assert_eq!(at("Point", 0), ("type", "definition"));
+    assert_eq!(at("Point", 1), ("type", ""));
+    assert_eq!(at("Shape", 0), ("interface", "definition"));
+    assert_eq!(at("area", 0), ("method", "definition"));
+    assert_eq!(at("Mode", 0), ("type", "definition"));
+    assert_eq!(at("Fast", 0), ("enumMember", "definition"));
+    assert_eq!(at("x", 0), ("property", "definition"));
+    assert_eq!(at("double", 0), ("function", "definition"));
+    assert_eq!(at("double", 1), ("function", ""));
+    assert_eq!(at("n", 0), ("parameter", "definition"));
+    assert_eq!(at("n", 1), ("parameter", ""));
+    assert_eq!(at("twice", 0), ("variable", "definition"));
+    assert_eq!(at("twice", 1), ("variable", ""));
+    assert_eq!(at("p", 0), ("variable", "definition"));
+    assert_eq!(at("p", 1), ("variable", ""));
+}
+
+const AUTHORITY: &str =
+    "fn read(fs: FsRead) -> Int {\n    let n = 1\n    let d = fs\n    n\n}\n\nfn main() {}\n";
+
+#[test]
+fn a_capability_value_holds_authority_and_a_plain_value_does_not() {
+    let tokens = decoded_tokens("lsp-sem-authority", AUTHORITY, None);
+    let at = |needle: &str, nth: usize| {
+        let (line, character) = find(AUTHORITY, needle, nth);
+        token_at(&tokens, line as u64, character as u64).expect("a token")
+    };
+    // The parameter, its use, and a local that copies it.
+    assert_eq!(at("fs", 0), ("parameter", "definition+authority"));
+    assert_eq!(at("fs", 1), ("parameter", "authority"));
+    assert_eq!(at("d", 0), ("variable", "definition+authority"));
+    // A plain value does not.
+    assert_eq!(at("n", 0), ("variable", "definition"));
+    assert_eq!(at("n", 1), ("variable", ""));
+    // The built-in capability type, named in the signature.
+    assert_eq!(at("FsRead", 0), ("capability", "authority"));
+}
+
+#[test]
+fn a_name_that_looks_like_a_capability_in_a_comment_or_string_is_not_marked() {
+    let src = "// let fs = FsRead\nfn main() {\n    let s = \"FsRead fs\"\n}\n";
+    let tokens = decoded_tokens("lsp-sem-lookalike", src, None);
+    let marked: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| t.3 == "capability" || t.4.contains("authority"))
+        .collect();
+    assert!(marked.is_empty(), "{marked:?}");
+    // The comment and the string stay what they are.
+    assert_eq!(token_at(&tokens, 0, 0), Some(("comment", "")));
+    assert_eq!(token_at(&tokens, 2, 12), Some(("string", "")));
 }
