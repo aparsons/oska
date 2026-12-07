@@ -874,3 +874,145 @@ fn a_request_naming_a_path_outside_the_package_is_refused() {
     );
     assert_eq!(symbols.get("result"), Some(&JsonValue::Null));
 }
+
+// ---- Semantic tokens (spec #1224) ----
+
+/// The decoded `textDocument/semanticTokens/full` reply for `text` in a
+/// package: `(line, character, length, type name)` for each token.
+fn semantic_tokens(
+    name: &str,
+    text: &str,
+    encodings: Option<&str>,
+) -> Vec<(u64, u64, u64, String)> {
+    let (dir, file) = package(name, text);
+    let mut editor = Editor::start(&dir);
+    let init = editor.initialize_in(&dir, encodings);
+    let provider = field(
+        field(field(&init, "result"), "capabilities"),
+        "semanticTokensProvider",
+    );
+    let types: Vec<String> = field(field(provider, "legend"), "tokenTypes")
+        .as_array()
+        .expect("types")
+        .iter()
+        .map(|t| t.as_str().expect("a name").to_string())
+        .collect();
+    editor.did_open(&file, text);
+    let params = format!(
+        "{{\"textDocument\":{{\"uri\":{}}}}}",
+        common::lsp::json_text(&common::lsp::file_uri(&file))
+    );
+    let reply = editor.skip_diagnostics_then_call("textDocument/semanticTokens/full", &params);
+    let data: Vec<u64> = field(field(&reply, "result"), "data")
+        .as_array()
+        .expect("data")
+        .iter()
+        .map(number)
+        .collect();
+    assert_eq!(data.len() % 5, 0, "five numbers a token: {data:?}");
+    let (mut line, mut start) = (0, 0);
+    data.chunks(5)
+        .map(|t| {
+            line += t[0];
+            start = if t[0] == 0 { start + t[1] } else { t[1] };
+            (
+                line,
+                start,
+                t[2],
+                types[usize::try_from(t[3]).expect("index")].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn initialize_advertises_the_semantic_token_legend() {
+    let (dir, _) = package("lsp-sem-legend", GOOD);
+    let mut editor = Editor::start(&dir);
+    let reply = editor.initialize_in(&dir, None);
+    let provider = field(
+        field(field(&reply, "result"), "capabilities"),
+        "semanticTokensProvider",
+    );
+    let legend = field(provider, "legend");
+    let names = |key: &str| -> Vec<&str> {
+        field(legend, key)
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|n| n.as_str().expect("a name"))
+            .collect()
+    };
+    assert_eq!(
+        names("tokenTypes"),
+        ["keyword", "string", "number", "comment"]
+    );
+    assert!(names("tokenModifiers").is_empty());
+    // Full requests only: range and delta are not offered.
+    assert_eq!(field(provider, "full").as_bool(), Some(true));
+    assert_eq!(field(provider, "range").as_bool(), Some(false));
+}
+
+#[test]
+fn a_fixture_gets_a_class_for_keyword_string_number_and_comment() {
+    let text = "fn main() {\n    let n = 42 // count\n    let s = \"hi\"\n}\n";
+    let got = semantic_tokens("lsp-sem-classes", text, None);
+    let want = |line, character, length, class: &str| (line, character, length, class.to_string());
+    assert_eq!(
+        got,
+        [
+            want(0, 0, 2, "keyword"),
+            want(1, 4, 3, "keyword"),
+            want(1, 12, 2, "number"),
+            want(1, 15, 8, "comment"),
+            want(2, 4, 3, "keyword"),
+            want(2, 12, 4, "string"),
+        ]
+    );
+}
+
+#[test]
+fn non_ascii_text_gives_positions_in_each_encoding() {
+    // `é` is 1 UTF-16 unit and 2 bytes; `😀` is 2 units and 4 bytes.
+    let text = "let s = \"é😀\" let n = 7\n";
+    let want = |character: u64, length: u64, class: &str| (0, character, length, class.to_string());
+    let utf16 = semantic_tokens("lsp-sem-utf16", text, Some("[\"utf-16\"]"));
+    assert_eq!(
+        utf16,
+        [
+            want(0, 3, "keyword"),
+            want(8, 5, "string"),
+            want(14, 3, "keyword"),
+            want(22, 1, "number"),
+        ]
+    );
+    let utf8 = semantic_tokens("lsp-sem-utf8", text, Some("[\"utf-8\",\"utf-16\"]"));
+    assert_eq!(
+        utf8,
+        [
+            want(0, 3, "keyword"),
+            want(8, 8, "string"),
+            want(17, 3, "keyword"),
+            want(25, 1, "number"),
+        ]
+    );
+}
+
+#[test]
+fn the_keyword_classes_agree_with_the_generated_lexer_tables() {
+    let tables = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../editors/tables/lexer-tables.json"),
+    )
+    .expect("the committed lexer tables");
+    let tables = oska_syntax::parse_json(&tables).expect("tables are JSON");
+    let words: Vec<String> = ["keywords", "constants"]
+        .iter()
+        .flat_map(|key| field(&tables, key).as_array().expect("a list"))
+        .map(|w| w.as_str().expect("a word").to_string())
+        .collect();
+    assert!(words.len() > 20, "{words:?}");
+    let got = semantic_tokens("lsp-sem-tables", &words.join(" "), None);
+    assert_eq!(got.len(), words.len(), "{got:?}");
+    assert!(got.iter().all(|t| t.3 == "keyword"), "{got:?}");
+}

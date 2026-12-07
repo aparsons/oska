@@ -12,6 +12,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 
 ## Concepts
 
+- [The prelude, shadowing and editions](prelude.md): a type you declare wins over a prelude type, what `edition` in `oska.toml` does, and which `std` module holds each moved type.
 - [Capabilities and authority](capabilities.md): how a program's effects are visible in its signatures.
 - [Untrusted data and secrets](untrusted-data.md): how Oska keeps injection and leaks out of programs.
 - [Bytes and binary data](bytes.md): `Bytes`, endian reads and writes, the bitwise and wrapping integer operations, and untrusted bytes.

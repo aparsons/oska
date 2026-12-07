@@ -160,7 +160,8 @@ const PROBES: &[(&str, Probe)] = &[
     (
         "`Budget`",
         Probe::Program(
-            "fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {\n    \
+            "use std.budget.{Budget}\n\n\
+             fn main(io: Stdout, budget: Budget) -> Result<(), IoError> {\n    \
              let small = budget.limit(100, 1)\n    \
              let shown = match small.reserve(500) {\n        \
              Ok(r) => {\n            \
@@ -175,7 +176,8 @@ const PROBES: &[(&str, Probe)] = &[
     (
         "`Approval` and `Approver`",
         Probe::Tests(
-            "fn send(approval: Approval) -> Bool {\n    \
+            "use std.approval.{Approval}\n\
+             fn send(approval: Approval) -> Bool {\n    \
              approval.consume(\"send\", [\"to: a\"]).is_ok()\n}\n\n\
              test \"one yes, one use\" {\n    \
              t.answer_approval(true)\n    \
@@ -371,7 +373,7 @@ const PROBES: &[(&str, Probe)] = &[
     (
         "`std.proc` and `Spawn`",
         Probe::Program(
-            "use std.proc\n\n\
+            "use std.proc\nuse std.proc.{Spawn}\n\n\
              fn main(io: Stdout, spawn: Spawn, env: Env) -> Result<(), IoError> {\n    \
              let file = env.get(\"OSKA_PROBE_UNSET\").unwrap_or(\"notes.txt\")\n    \
              match proc.run(spawn, \"wc\", [file]) {\n        \

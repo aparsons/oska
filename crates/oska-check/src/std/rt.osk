@@ -16,9 +16,12 @@
 // returns the operating system's raw result: a negative value is `-errno`.
 
 use std.aes128gcm
+use std.approval.{ApprovalError}
 use std.block
+use std.budget.{Allowance, OverBudget, Spending}
 use std.dns
 use std.embedded.{EmbeddedError}
+use std.test.{TestContext}
 
 // ---- System calls ----------------------------------------------------------
 //

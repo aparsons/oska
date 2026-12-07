@@ -38,7 +38,7 @@ Inside a generic body a type parameter is never capability-bearing and never hol
 
 A trait's `Self` is a type parameter too, so a trait whose contract uses `self`, or whose default method keeps `self` in a plain `fn`, cannot be implemented for a capability-bearing type. The assumption is checked at a call of a generic function or method (for its own generics and its impl's), where a bound is satisfied through a generic impl, and at an impl of the trait. A generic that instantiates another with its own parameter passes the assumption on, so `fn outer<U: Speak>(x: U) -> Int { check(x) }` cannot be called with a `Stdout` either when `check`'s contract calls `x.ok()`.
 
-A `test` body sees one built-in value, `t`, of the prelude type `TestContext`. Its fields are stand-in capabilities: `t.fs` (an in-memory `Fs`), `t.clock` (a fixed `Clock`), `t.random` (a seeded `Random`), `t.stdout` (a recording `Stdout`), `t.budget` (a `Budget` of 100000 tokens and 100 calls), and `t.approver` (an `Approver` that answers from the test's script). Its methods are the assertions `t.assert(cond)`, `t.assert_eq(actual, expected)`, `t.assert_ne(actual, other)`, `t.fail(message)`, and `t.assert_snapshot(value)`, which compares the value with a stored snapshot (`docs/runtime.md`, Snapshots), and `t.printed()` returns the lines printed to `t.stdout`; `t.answer_approval(yes)` scripts `t.approver`'s next answer and `t.approvals_asked()` returns the questions it was asked. An `#[integration]` test gets the same `t`; the runtime decides which capabilities are real. A test produces no value, so its last expression is a statement like the others.
+A `test` body sees one built-in value, `t`, of the type `TestContext`, which is declared in `std.test` (ADR 0052). A test needs no `use` to write `t`; a helper that takes `t` writes `use std.test.{TestContext}`. Its fields are stand-in capabilities: `t.fs` (an in-memory `Fs`), `t.clock` (a fixed `Clock`), `t.random` (a seeded `Random`), `t.stdout` (a recording `Stdout`), `t.budget` (a `Budget` of 100000 tokens and 100 calls), and `t.approver` (an `Approver` that answers from the test's script). Its methods are the assertions `t.assert(cond)`, `t.assert_eq(actual, expected)`, `t.assert_ne(actual, other)`, `t.fail(message)`, and `t.assert_snapshot(value)`, which compares the value with a stored snapshot (`docs/runtime.md`, Snapshots), and `t.printed()` returns the lines printed to `t.stdout`; `t.answer_approval(yes)` scripts `t.approver`'s next answer and `t.approvals_asked()` returns the questions it was asked. An `#[integration]` test gets the same `t`; the runtime decides which capabilities are real. A test produces no value, so its last expression is a statement like the others.
 
 ## Report
 
@@ -99,7 +99,7 @@ A `test` body sees one built-in value, `t`, of the prelude type `TestContext`. I
 
 ## The prelude
 
-The prelude is Oska source, `crates/oska-check/src/prelude.osk`, parsed with `parse_prelude`. It declares the built-in capabilities as `#[capability]` structs with private fields, the core types (`Option`, `Result`, `List`, `Range`, `Path`, `Args`, `IoError`) with the few methods the examples and tests use, structured concurrency (`Scope`, whose `spawn(task: cap fn() -> T)` returns a `Task<T>`, whose `join()` returns `T`; `scope |s| { ... }` binds `s: Scope`), the `dbg` and `todo` functions, `TestContext` (the type of `t` in tests), the budget and approval types (`Budget`, `Reservation`, `OverBudget`, `Approval`, `Approver`, `ApprovalError`), and the core traits (`Eq`, `Ord`, `Hash`, `Display`, `From`) and the enum `Ordering` that `Ord.cmp` returns. The primitive types (`Int`, `I8` to `I64`, `U8` to `U64`, `Bool`, `String`) and `()` are built into the checker. The prelude implements `Display` for `String`, `Int`, and `IoError`, and `Ord` for the integer types, `Bool`, `String`, and `Option<T>` and `List<T>` when `T` is `Ord` (`None` before `Some`; lists lexicographic, a prefix first; `<`, `<=`, `>` and `>=` on them are `cmp` and a test of the `Ordering`) (ADR 0034; `Float` and `Secret<T>` are refused with a message that names `total_cmp` or `constant_time_eq`). `<`, `<=`, `>` and `>=` take integers, `Float`, `Bool`, `String`, and an `Option` or `List` of an `Ord` type; any other operand, a type of your own with `impl Ord` included, is `E0223`. It implements `Hash` for the integer types, `Bool`, `String`, `Path`, `Bytes`, and `Option<T>` and `List<T>` when `T` is `Hash`, and a struct or enum the program declares is `Hash` without an `impl` when all its fields are (a derived hash); an `impl Hash` the program writes is used instead. The hash is a fixed, unseeded 64-bit FNV-1a, the same on every platform and both backends (ADR 0028). A part that is not `Hash`, such as a `Result` or a capability, leaves the type without it (`E0265`). User code cannot redeclare any of these names.
+The prelude is Oska source, `crates/oska-check/src/prelude.osk`, parsed with `parse_prelude`. It declares the built-in capabilities as `#[capability]` structs with private fields, the core types (`Option`, `Result`, `List`, `Range`, `Path`, `Args`, `IoError`) with the few methods the examples and tests use, structured concurrency (`Scope`, whose `spawn(task: cap fn() -> T)` returns a `Task<T>`, whose `join()` returns `T`; `scope |s| { ... }` binds `s: Scope`), the `dbg` and `todo` functions, and the core traits (`Eq`, `Ord`, `Hash`, `Display`, `From`) and the enum `Ordering` that `Ord.cmp` returns. The primitive types (`Int`, `I8` to `I64`, `U8` to `U64`, `Bool`, `String`) and `()` are built into the checker. The prelude implements `Display` for `String`, `Int`, and `IoError`, and `Ord` for the integer types, `Bool`, `String`, and `Option<T>` and `List<T>` when `T` is `Ord` (`None` before `Some`; lists lexicographic, a prefix first; `<`, `<=`, `>` and `>=` on them are `cmp` and a test of the `Ordering`) (ADR 0034; `Float` and `Secret<T>` are refused with a message that names `total_cmp` or `constant_time_eq`). `<`, `<=`, `>` and `>=` take integers, `Float`, `Bool`, `String`, and an `Option` or `List` of an `Ord` type; any other operand, a type of your own with `impl Ord` included, is `E0223`. It implements `Hash` for the integer types, `Bool`, `String`, `Path`, `Bytes`, and `Option<T>` and `List<T>` when `T` is `Hash`, and a struct or enum the program declares is `Hash` without an `impl` when all its fields are (a derived hash); an `impl Hash` the program writes is used instead. The hash is a fixed, unseeded 64-bit FNV-1a, the same on every platform and both backends (ADR 0028). A part that is not `Hash`, such as a `Result` or a capability, leaves the type without it (`E0265`). A type, enum or trait that a program declares wins over a prelude type of the same name in that program (ADR 0052); two declarations of one name in a program are `E0202`. `Budget`, `Reservation`, `Allowance`, `Spending`, `OverBudget`, `Sched`, `Spawn`, `TestContext`, `Approver`, `Approval`, `ApprovalRequest` and `ApprovalError` are not in the prelude: they are in `std.budget`, `std.sched`, `std.proc`, `std.test` and `std.approval`. The manifest's `edition` key versions the prelude. See the [prelude guide](guide/prelude.md).
 
 ### `std` modules
 
@@ -108,7 +108,9 @@ A `std.*` module is a file `crates/oska-check/src/std/<name>.osk`, registered in
 | Module | Exports | Sink literal |
 | --- | --- | --- |
 | `std.sql` | `SqlLiteral`, `Db` (`query`), `connect`, `Row` (`get`), `SqlError` | `sql"..."` has type `SqlLiteral` |
-| `std.proc` | `run`, `Output` (`status`, `stdout`), `ProcError` | None |
+| `std.proc` | `Spawn`, `run`, `Output` (`status`, `stdout`), `ProcError` | None |
+| `std.budget` | `Budget` (`limit`, `remaining`, `spent`, `reserve`), `Reservation` (`debit`, `release`), `Allowance`, `Spending`, `OverBudget` | None |
+| `std.sched` | `Sched` | None |
 | `std.llm` | `Model` (`ask`, `restrict_classification`), `connect`, `LlmError` | None |
 | `std.html` | `Html` (`raw`, `concat`, `render`), `text`, `TrustedHtml` (`new`) | None |
 | `std.sha2` | `sha256`, `sha384`, `sha512`, `sha256_secret`, `Sha256`, `Sha512`, `Sha256Secret` (each `new`, `update`, `finish`) | None |
@@ -782,7 +784,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | --- | --- | --- | --- |
 | `E0200` | Unknown type or trait name, or a qualified path such as `sql.Query` whose first segment is not a module bound by a plain `use`. | Replace the name with the single closest declared name, when one is close enough. | maybe |
 | `E0201` | A trait where a type is expected (`x: Display`), or a type where a trait is expected (`T: Int`). | None. | — |
-| `E0202` | A type or trait name declared twice in the module, or one that redeclares a prelude name; a free function declared twice, or one that redeclares a prelude function (`dbg`, `todo`); or a method or associated function declared twice for one type, across all of its inherent `impl` blocks; or a module constant whose name is also another constant's, a function's or a type's. Spans the second declaration's name. | None. | — |
+| `E0202` | A type or trait name declared twice in the module, or one that redeclares a prelude name other than `Map`, `Entry`, `Set`, `Deque`, `SortedMap`, `SortedEntry` and `SortedSet`, which a program's own declaration shadows (ADR 0052); a free function declared twice, or one that redeclares a prelude function (`dbg`, `todo`); or a method or associated function declared twice for one type, across all of its inherent `impl` blocks; or a module constant whose name is also another constant's, a function's or a type's. Spans the second declaration's name. | None. | — |
 | `E0203` | A `use pkg.…` in a single file: `pkg` paths name modules of a package, and a single file is not one. Spans the path. | None: make the program a package, with an `oska.toml` and its modules under `src/`. | — |
 | `E0204` | A `use pkg.…` of a module the package does not have, or a `use pkg` that names no module. Spans the path. | Replace the path with the single closest module path, when one is close enough. | maybe |
 | `E0205` | A name that the imported module does not declare, in a `use pkg.…` brace group or after its qualifier, as in `util.nmae`. Spans the name. | Replace the name with the single closest item of the module, when one is close enough. | maybe |
@@ -876,7 +878,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0360` | A name declared by an imported `std` module but not exported by it, written unqualified; or something private to a `std` module written in Oska, such as `std.json`, used from a program: an item, a field, or a struct with private fields, built or matched. Spans the name, or the constructor or pattern. | None: the module keeps it private. | — |
 | `E0400` | `oska.toml` is malformed: a table header with no `]`, a key with no `=`, no value after `=`, a string that is not closed or has an unknown escape (`\u` and `\U` take exactly 4 and 8 hex digits), text after a value, a carriage return not followed by a line feed, a byte-order mark, or text that is not UTF-8. Spans the offending text; the manifest's path, line and column are in the report. A byte-order mark, or a bare carriage return, is reported alone. | Remove a byte-order mark. | machine |
 | `E0401` | `oska.toml` uses TOML outside the strict subset (tables, single-line strings, arrays of strings, comments). The message names the feature: dotted keys, dates, multiline strings, inline tables, arrays of tables, quoted keys, integers, floats, booleans, or nested arrays. Spans the unsupported text. | None. | — |
-| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version` and `oska`), `[dependencies]` and `[approved]`. A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
+| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version`, `oska` and `edition`), `[dependencies]` and `[approved]`. A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
 | `E0404` | `oska.toml` has no `[package]` table (spans the start of the file), or `[package]` has no `name` or no `version` (spans the table's name). | None. | — |
 | `E0405` | A value of the wrong kind: in `[package]`, `name`, `version` or `oska` given as an array; a dependency that is an array, not a string; an approval that is a string, not an array of kinds; in `[package]`, a `name` that is not snake_case, or a `version` or `oska` that is not semver (`MAJOR.MINOR.PATCH`, with an optional `-prerelease` and `+build`). Spans the value. | None. | — |
 | `E0406` | A key written twice in `[package]`, an alias written twice in `[dependencies]` or in `[approved]`, or a table written twice. Spans the second one's name. | None. | — |
@@ -895,13 +897,14 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0420` | A requirement no cached version satisfies: a package requires `url@version`, minimal version selection picks exactly that version, and it is not in the package cache. The message names the package, the version, who requires it and where the package should be (`<cache>/v1/<url>/<version>/`). It is not `E0417`, which is for a package the build reads and finds missing. A package cache needs a directory on disk, so it has no example. | None: fill the cache with the package at that version or newer, or lower the minimum version in `oska.toml` to one the cache has. | — |
 | `E0421` | A cached package whose own `oska.toml` names another version than the directory it is in, so the cache is wrong, not the requirement. A package cache needs a directory on disk, so it has no example. | None: refill the cache with the package as it is at its tag. | — |
 | `E0426` | An `oska.lock` that is not a lockfile (ADR 0042): not JSON, a missing, repeated or unknown key, a `commit` or `sha256` that is not lowercase hex of the right length, an `authority` that is not sorted, or packages not sorted bytewise by URL or listed twice. A lockfile is a file on disk and is written by `oskac`, so it has no example. | None: `oskac` writes the file, so delete it and run the command again. | — |
-| `E0427` | An `oska.lock` whose `format` is not 1. The message names the format it found. A lockfile is a file on disk, so it has no example. | None: use the `oskac` that wrote the file, or delete it to write it again. | — |
+| `E0427` | An `oska.lock` whose `format` is not 2. The message names the format it found. An `oska.lock` written by an `oskac` before the `edition` key is format 1. A lockfile is a file on disk, so it has no example. | None: delete `oska.lock`, then run `oskac check` to write it again, or use the `oskac` that wrote the file. | — |
 | `E0428` | A cached package that is not the one `oska.lock` locks: the SHA-256 of its canonical listing differs (the message names the package, its version, and both hashes), or it was fetched at another commit (both commits are named). The package changed after it was locked, or the cache was tampered with. A cache and a lockfile are files on disk, so it has no example. | None: refill the cache with the locked package, or delete `oska.lock` and review the new contents before locking them. | — |
 | `E0429` | A cached package whose files have no canonical listing (ADR 0042): a path that is not relative with `/` segments, or that holds an empty or `.` or `..` segment, a NUL, a backslash or a colon, or one path listed twice. The reader refuses these first (`E0418`), so this is a second line of defence. A cache is a directory on disk, so it has no example. | None: refill the cache with the package as it is at its tag. | — |
 | `E0430` | A package below an approved dependency has authority that the dependency's `[approved]` array does not cover (ADR 0041, ADR 0042). A package's authority is counted over its `pub` items alone, and the approval of a direct dependency covers the union over every package reachable from it, each kind covered by a kind it can be attenuated into, so a widening anywhere below it fails `check`, `run`, `test` and `build` until it is approved. The message names the package, the kinds and the path of aliases from the direct dependency to it (`json -> text`), and spans the alias in `[approved]`. It needs packages in a package cache, which a documentation example cannot hold, so it has no example. | None: review the package, then add the kinds to the dependency's `[approved]` array, or pin a version that does not need them. | — |
 | `E0435` | `oska.lock` would change and `--locked` refuses any change (ADR 0042). `--locked` is the default when `CI` is set and not empty. The message says what changes (the file is missing, or which packages are added, removed or changed) and how to write it. A lockfile is a file on disk, so it has no example. | None: run the command without `--locked` and with `CI` unset to write `oska.lock`, review the change, and commit it. | — |
 | `E0436` | `oska.lock` cannot be written: the package directory is read-only or the file cannot be replaced. The message names the operating system's reason. A directory on disk cannot be made read-only in a documentation example, so it has no example. | None: make the package directory writable, or give `--locked` and commit a current `oska.lock`. | — |
 | `E0437` | `oskac build --target wasm32` refuses a program that can reach, from `main`, a capability that WASI 0.1 cannot honour: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` or `Sched`, and with them the TLS client and `std.http` (ADR 0047). The message names the capability, the call or parameter that needs it and the function that has it. Code that is linked but never reached does not count, and no flag lifts it. It needs a `--target`, so it has no example. | None: remove the call, or build for a native platform; the table in the [CLI reference](guide/cli-reference.md#the-wasm32-refused-set) gives each capability's fix, and [Building for WebAssembly](guide/wasm32.md) explains the target. | — |
+| `E0439` | `edition` in `[package]` is not an edition `oskac` knows (ADR 0052): it is not a four-digit year in a string, or it is a year that has no edition. Spans the value. The message names the editions this `oskac` knows and says that leaving `edition` out means the current one. An `edition` written as an array is `E0405`, and one written twice is `E0406`. A lockfile that names an unknown edition for a package is `E0426`. | None: use a known edition, or leave `edition` out. | — |
 | `E0440` | `std.embedded.asset`'s argument is not a literal string with no interpolation hole (ADR 0060). The name of an embedded asset is a build-time constant, never computed at run time, so a variable, an expression, or a string with a `{hole}` fails here, even one built from trusted text. It needs `--embed`, so it has no example. | None: write the asset's name as a plain string literal. | — |
 | `E0441` | `std.embedded.asset`'s literal argument names no asset the build embeds: no `--embed` flag and no `[[embed]]` entry in `oska.toml` gives that name (ADR 0060, ticket #1172). The message names the unknown asset. It needs `--embed`, so it has no example. | None: add a `--embed` flag or a `[[embed]]` entry with that name, or fix the typo. | — |
 
@@ -2527,6 +2530,7 @@ fn narrow(host: HostConnect<Confidential>) -> HostConnect<Internal> {
 #### `E0330`
 
 ```oska error=E0330
+use std.budget.{Budget}
 use std.llm
 
 fn ask(model: llm.Model, budget: Budget) -> Result<Untrusted<String>, llm.LlmError> {
@@ -2535,6 +2539,7 @@ fn ask(model: llm.Model, budget: Budget) -> Result<Untrusted<String>, llm.LlmErr
 ```
 
 ```oska fixed=E0330
+use std.budget.{Budget}
 use std.llm
 
 fn ask(model: llm.Model, budget: Budget) -> Result<Untrusted<String>, llm.LlmError> {
@@ -3028,6 +3033,28 @@ json = "github.com/acme/json@1.2.0"
 
 [approved]
 json = []
+==> src/main.osk <==
+fn main() {}
+```
+
+#### `E0439`
+
+```oska error=E0439 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2999"
+==> src/main.osk <==
+fn main() {}
+```
+
+```oska fixed=E0439 package
+==> oska.toml <==
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2026"
 ==> src/main.osk <==
 fn main() {}
 ```

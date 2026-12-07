@@ -794,9 +794,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// `name` is declared by an imported module that the user module
     /// reaches only qualified: report it, with a fix that qualifies it.
     fn require_unqualified(&mut self, ident: &Ident) -> bool {
+        // ADR 0052: the limit functions are named only by std modules.
+        if crate::prelude::STD_ONLY.contains(&ident.name.as_str())
+            && !crate::link::is_std_path(&self.out.module)
+        {
+            self.unknown_value(ident);
+            return false;
+        }
         match self.decls().qualified_only(&ident.name) {
             Some(module) => {
-                let diagnostic = suggest::qualify(module, ident.span, &ident.name);
+                let diagnostic = self
+                    .decls()
+                    .refuse_unqualified(module, ident.span, &ident.name);
                 self.out.diagnostics.push(diagnostic);
                 false
             }
@@ -1329,6 +1338,12 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         candidates.extend(self.items.const_types.keys().map(String::as_str));
         candidates.extend(self.items.bare_variants.keys().map(String::as_str));
         let name = &ident.name;
+        if let Some(diagnostic) =
+            suggest::needs_import(codes::UNKNOWN_VALUE, "name", name, ident.span)
+        {
+            self.out.diagnostics.push(diagnostic);
+            return;
+        }
         let diagnostic = suggest::unknown(
             codes::UNKNOWN_VALUE,
             format!("unknown name `{name}`"),

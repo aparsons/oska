@@ -48,6 +48,7 @@ fn with_json(main: &str, json_files: &[(&str, &str)]) -> Package {
         packages: vec![ResolvedPackage {
             url: JSON.into(),
             version: "1.0.0".into(),
+            edition: "2026".to_string(),
             dependencies: vec![],
         }],
     };
@@ -210,11 +211,13 @@ fn a_dependency_of_a_dependency_is_reached_by_the_name_its_requirer_gives_it() {
             ResolvedPackage {
                 url: JSON.into(),
                 version: "1.0.0".into(),
+                edition: "2026".to_string(),
                 dependencies: vec![edge("words", TEXT)],
             },
             ResolvedPackage {
                 url: TEXT.into(),
                 version: "1.0.0".into(),
+                edition: "2026".to_string(),
                 dependencies: vec![],
             },
         ],
@@ -278,11 +281,13 @@ fn a_namespace_never_clashes_with_a_module_of_the_root() {
             ResolvedPackage {
                 url: JSON.into(),
                 version: "1.0.0".into(),
+                edition: "2026".to_string(),
                 dependencies: vec![edge("words", TEXT)],
             },
             ResolvedPackage {
                 url: TEXT.into(),
                 version: "1.0.0".into(),
+                edition: "2026".to_string(),
                 dependencies: vec![],
             },
         ],

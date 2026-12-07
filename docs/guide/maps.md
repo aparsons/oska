@@ -96,6 +96,8 @@ The hash is fixed and has no seed, so a person who picks keys can try to make th
 - A map holds at most 4,194,304 entries. `Map.with_max_entries(n)` sets a lower limit. A `put` of a new key past it panics with `P0044`; an update of a key the map holds is not a new entry.
 - Each probe is a step under `--max-steps`, the same on both backends.
 
+Keys that an attacker picks can end in `P0045`: with no seed, a person who knows the hash can send keys that collide under all three hashes, such as the keys of an untrusted `std.json` object. The map stops after a bounded number of steps, but the program still panics, so bound the number of keys you take from outside (`P0044` stops a map that grows past its entry limit) or choose a structure that does not hash for hostile keys.
+
 Both panics are listed in [debugging](debugging.md).
 
 ## JSON objects

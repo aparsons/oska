@@ -5,10 +5,13 @@
 #   SOURCE_DATE_EPOCH=<seconds> scripts/release/build-vsix.sh <tag> <out.vsix>
 #
 # Copies editors/vscode (the code, the grammar, no tests) to a scratch
-# directory, installs its production npm packages exactly as package-lock.json
-# pins them (`npm ci --omit=dev --ignore-scripts`: hashes checked, no install
-# script run), adds the licence, and packs it with vsix-pack.py. The version is
-# the tag's. Nothing is published to a marketplace, and no token is read.
+# directory, installs its npm packages exactly as package-lock.json pins them
+# (`npm ci --ignore-scripts`: hashes checked, no install script run), adds the
+# licence, and runs the pinned `@vscode/vsce package` (a dev dependency, so
+# vsce itself is locked and hashed). vsce leaves out the dev packages. Then
+# vsix-normalize.py fixes entry order, times and modes, so one tag gives the
+# same bytes on any machine. The version is the tag's. Nothing is published
+# to a marketplace, and no token is read.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +33,13 @@ cp "$src/package.json" "$src/package-lock.json" "$src/extension.js" "$src/launch
   "$src/language-configuration.json" "$src/README.md" "$ext/"
 cp "$src/syntaxes/oska.tmLanguage.json" "$ext/syntaxes/"
 cp "$root/LICENSE" "$ext/LICENSE.txt"
-(cd "$ext" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error)
-rm -f "$ext/package-lock.json"
-
-"$here/vsix-pack.py" "$ext" "$version" "$out"
+(cd "$ext" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error)
+(
+  cd "$ext"
+  # A released package is not private.
+  node -e 'const f="package.json",p=JSON.parse(require("fs").readFileSync(f));delete p.private;require("fs").writeFileSync(f,JSON.stringify(p,null,2)+"\n")'
+  node node_modules/@vscode/vsce/vsce package "$version" --no-git-tag-version \
+    --no-update-package-json --out "$scratch/vsce.vsix" >"$scratch/vsce.log" 2>&1 ||
+    { cat "$scratch/vsce.log" >&2; exit 1; }
+)
+"$here/vsix-normalize.py" "$scratch/vsce.vsix" "$out"

@@ -578,9 +578,12 @@ fn a_read_only_filesystem_cannot_write_and_a_write_only_one_cannot_read() {
 
 #[test]
 fn a_program_given_spawn_or_sched_is_refused_before_it_starts() {
-    assert_refused("fn main(spawn: Spawn) {\n}\n", "E0370");
     assert_refused(
-        "fn main(io: Stdout, sched: Sched) {\n    let _ = io.println(\"hi\")\n}\n",
+        "use std.proc.{Spawn}\n\nfn main(spawn: Spawn) {\n}\n",
+        "E0370",
+    );
+    assert_refused(
+        "use std.sched.{Sched}\n\nfn main(io: Stdout, sched: Sched) {\n    let _ = io.println(\"hi\")\n}\n",
         "E0370",
     );
 }

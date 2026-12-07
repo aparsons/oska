@@ -27,7 +27,7 @@ shopping/
       tax.osk
 ```
 
-`oska.toml` names the package. It has one table, `[package]`, with a `name` (snake_case) and a `version` (`MAJOR.MINOR.PATCH`), and an optional `oska`, the oldest `oskac` the package works with:
+`oska.toml` names the package. It has one table, `[package]`, with a `name` (snake_case) and a `version` (`MAJOR.MINOR.PATCH`), and two optional keys: `oska`, the oldest `oskac` the package works with, and `edition`, the version of the prelude the package is written for:
 
 ```text
 [package]
@@ -37,6 +37,8 @@ oska = "0.4.0"
 ```
 
 `oska` is a minimum, never an exact pin: a newer `oskac` always accepts it. An older `oskac` refuses the package, from `check`, `run`, `test` and `build`, with `E0407`, which names both versions and how to install a newer one. (An `oskac` that predates the key reports it as an unknown key, `E0402`.) Versions are compared by [semver](https://semver.org) precedence, so `0.5.0-rc.1` is older than `0.5.0`. The key is manifest and tooling, not language: it changes which `oskac` may check a package, never what a checked program means.
+
+`edition` is a year in a string, such as `edition = "2026"` ([ADR 0052](../adr/0052-a-prelude-type-name-can-be-shadowed-and-the-prelude-is-versioned-by-edition.md)). A change that can alter what existing code means, such as a new prelude trait or function, ships in a new edition, so a package that names its edition keeps its meaning. A manifest without `edition` means the current edition, `2026`. A value that is not a four-digit year, or not an edition this `oskac` knows, is `E0439`, which names the editions it knows. `oska.lock` records the edition of each package in the graph, so a package whose edition changes changes the lock.
 
 A package names the packages it uses in `[dependencies]`; see [dependencies](#dependencies).
 
@@ -118,15 +120,16 @@ A package is at `<cache>/v1/<url>/<version>/`. That directory holds `commit`, on
 
 ### The lockfile `oska.lock`
 
-`oska.lock` is beside `oska.toml`. `oskac` writes it and you never edit it. It is JSON with `"format": 1` and one entry for each package in the graph, sorted bytewise by URL. The package itself is not listed. It has one key per line, two-space indent, LF line endings and a final newline, so it is the same on every platform and changes only when the graph changes:
+`oska.lock` is beside `oska.toml`. `oskac` writes it and you never edit it. It is JSON with `"format": 2` and one entry for each package in the graph, sorted bytewise by URL. The package itself is not listed. It has one key per line, two-space indent, LF line endings and a final newline, so it is the same on every platform and changes only when the graph changes:
 
 ```text
 {
-  "format": 1,
+  "format": 2,
   "packages": [
     {
       "url": "github.com/acme/text",
       "version": "1.2.0",
+      "edition": "2026",
       "commit": "0123456789abcdef0123456789abcdef01234567",
       "sha256": "4e5e226b2ca585b06c74fa3b31d86f37ad87afc9b7608e605dc4a90858ad8eba",
       "authority": []
@@ -140,7 +143,7 @@ A package is at `<cache>/v1/<url>/<version>/`. That directory holds `commit`, on
 - `sha256` is the SHA-256 of the canonical listing of the files of the package. The listing is the files sorted bytewise by path. For each file it holds the path, the mode, the length and the contents exactly as stored, so a line ending is never changed. The mode is `100644` for every file, so the hash is the same on Linux, macOS and Windows.
 - `authority` is the authority of the package alone, sorted, counted over its `pub` items.
 
-Each build checks the cached packages against `oska.lock`. A package whose contents or commit differ from its entry is `E0428`. A lockfile that is not valid is `E0426`, and one with another `format` is `E0427`. A package with no dependencies has no `oska.lock`.
+Each build checks the cached packages against `oska.lock`. A package whose contents or commit differ from its entry is `E0428`. A lockfile that is not valid is `E0426`, and one with another `format` is `E0427`: delete `oska.lock` and run `oskac check` to write it again. A lockfile from an earlier `oskac` is format 1, and format 2 added each package's `edition`. A package with no dependencies has no `oska.lock`.
 
 A command that finds no `oska.lock`, or one that does not match the graph, writes it. When it cannot, the error is `E0436`. Review the change and commit the file.
 

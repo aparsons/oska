@@ -59,6 +59,8 @@ pub struct ResolvedDependency {
 pub struct ResolvedPackage {
     pub url: String,
     pub version: String,
+    /// Its manifest's `edition` (ADR 0052), or the current edition.
+    pub edition: String,
     /// Its dependencies at their selected versions, sorted by URL, then
     /// alias.
     pub dependencies: Vec<ResolvedDependency>,
@@ -105,6 +107,7 @@ struct Requirement<'a> {
 pub fn resolve(root: &Manifest, source: &dyn PackageManifests) -> Result<Resolution, Diagnostic> {
     // Every (url, version) reachable, with its manifest's requirements.
     let mut nodes: Nodes = BTreeMap::new();
+    let mut editions: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut pending: BTreeSet<(String, String)> = BTreeSet::new();
     let mut selected: BTreeMap<String, String> = BTreeMap::new();
     let mut requirer: BTreeMap<(String, String), String> = BTreeMap::new();
@@ -177,6 +180,7 @@ pub fn resolve(root: &Manifest, source: &dyn PackageManifests) -> Result<Resolut
                 &by,
             );
         }
+        editions.insert((url.clone(), version.clone()), manifest.edition.clone());
         nodes.insert((url, version), edges);
     }
 
@@ -204,6 +208,7 @@ pub fn resolve(root: &Manifest, source: &dyn PackageManifests) -> Result<Resolut
         .map(|(url, version)| ResolvedPackage {
             url: url.clone(),
             version: version.clone(),
+            edition: editions[&(url.clone(), version.clone())].clone(),
             dependencies: edges_of(&nodes[&(url.clone(), version.clone())]),
         })
         .collect();
