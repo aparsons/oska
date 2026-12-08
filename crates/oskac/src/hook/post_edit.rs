@@ -24,7 +24,7 @@ pub fn verdict_for(edited: &Edited, format: Format) -> Verdict {
         return Verdict::quiet();
     };
     let shown = Shown::new(target, edited.cwd.as_deref());
-    match target::check(&shown, CheckOptions { release: false }) {
+    match target::check(&shown, CheckOptions::default()) {
         Ok(checked) => verdict(&shown.name, &checked.diagnostics(), format),
         Err(reason) => Verdict::failed(&reason),
     }

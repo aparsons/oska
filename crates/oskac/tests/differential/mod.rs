@@ -66,6 +66,10 @@ pub struct Case {
     setup: Option<fn(&Path)>,
     /// Flags for `oskac run` on both backends, such as `--max-output=64`.
     run_flags: Vec<String>,
+    /// Flags for `oskac build` on the native backend only, such as
+    /// `--embed-compress`: build-only flags that `oskac run` does not
+    /// take, so they never reach the interpreter's command line.
+    build_flags: Vec<String>,
 }
 
 impl Case {
@@ -80,6 +84,7 @@ impl Case {
             env: Vec::new(),
             setup: None,
             run_flags: Vec::new(),
+            build_flags: Vec::new(),
         }
     }
 
@@ -108,6 +113,7 @@ impl Case {
             env: Vec::new(),
             setup: None,
             run_flags: Vec::new(),
+            build_flags: Vec::new(),
         }
     }
 
@@ -156,6 +162,17 @@ impl Case {
     /// Run the program with `oskac run` and `flags` on both backends.
     pub fn with_run_flags(mut self, flags: &[&str]) -> Case {
         self.run_flags = flags.iter().map(|f| f.to_string()).collect();
+        self
+    }
+
+    /// Build the native executable with `flags` in addition to `--target`,
+    /// such as `--embed-compress`, `--embed-encrypt=env:VAR` or
+    /// `--embed-obscure`: flags `oskac build` alone takes, never passed to
+    /// the interpreter (`oskac run --interpret` has no embed flags) or to
+    /// `oskac run` (used instead of a plain native build when
+    /// [`Case::with_run_flags`] is set).
+    pub fn with_build_flags(mut self, flags: &[&str]) -> Case {
+        self.build_flags = flags.iter().map(|f| f.to_string()).collect();
         self
     }
 
@@ -478,6 +495,7 @@ fn try_build(
     let mut build = oskac(native_dir);
     build.arg("build").arg(&case.target).arg("-o").arg(&exe);
     build.args(["--target", target.name()]);
+    build.args(&case.build_flags);
     let build = build.output().expect("oskac build should run");
     if !build.status.success() {
         return Err(format!(

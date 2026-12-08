@@ -25,6 +25,7 @@ use crate::budget;
 use crate::bytes;
 use crate::confine::{self, Intent};
 use crate::data;
+use crate::embedded;
 use crate::host::{Host, RootHandle};
 use crate::html;
 use crate::int_methods;
@@ -231,7 +232,7 @@ pub(crate) fn display_in_place(name: &IntrinsicName) -> Option<InPlace> {
 
 /// Every module's table, in the order [`lookup`] prefers them, with the
 /// `std` module whose functions it holds, for a `std` module's table.
-const TABLES: [(Option<&str>, Table); 13] = [
+const TABLES: [(Option<&str>, Table); 14] = [
     (None, INTRINSICS),
     (None, crate::net::INTRINSICS),
     (None, budget::INTRINSICS),
@@ -245,6 +246,7 @@ const TABLES: [(Option<&str>, Table); 13] = [
     (None, traits::INTRINSICS),
     (None, testing::INTRINSICS),
     (Some("std.html"), html::INTRINSICS),
+    (Some("std.embedded"), embedded::INTRINSICS),
 ];
 
 /// Every intrinsic, and where each is in it by every name a call site

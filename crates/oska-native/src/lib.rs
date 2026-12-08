@@ -29,22 +29,25 @@ use oska_check::limits::Limits;
 use oska_check::program::Program;
 use oska_syntax::{Diagnostic, Frame, Frames, SnapshotRecord, Span};
 
-pub use target::Target;
+pub use target::{Asset, KeySource, Target};
 pub use wasm_program::Wasm32;
 
 mod aarch64;
 #[cfg(test)]
 mod atomic_tests;
 mod constant_time;
-mod elf;
+#[doc(hidden)]
+pub mod elf;
 mod intrinsics;
 #[doc(hidden)]
 pub mod ir;
 mod layout;
 mod lower;
-mod macho;
+#[doc(hidden)]
+pub mod macho;
 mod optimize;
-mod pe;
+#[doc(hidden)]
+pub mod pe;
 mod regalloc;
 mod sha256;
 mod target;
@@ -91,10 +94,14 @@ pub mod codes {
     /// operation on a secret integer, without `--allow-variable-time`
     /// (ADR 0047): the engine decides how long it takes.
     pub const WASM_VARIABLE_TIME: &str = "E0438";
+    /// An embedded asset's file could not be read (ADR 0060, ticket
+    /// #1179): a build error, before the backend is called, never a
+    /// checker diagnostic.
+    pub const UNREADABLE_EMBEDDED_ASSET: &str = "E0442";
 
     /// The backend's own codes, in the order `docs/runtime.md` lists
     /// them. `E0371` is the interpreter's, shared.
-    pub const ALL: [&str; 10] = [
+    pub const ALL: [&str; 11] = [
         UNSUPPORTED,
         UNWRITABLE_OUTPUT,
         PROCESS_FAULT,
@@ -105,6 +112,7 @@ pub mod codes {
         BAD_RELEASE_NAME,
         NOT_CONSTANT_TIME,
         WASM_VARIABLE_TIME,
+        UNREADABLE_EMBEDDED_ASSET,
     ];
 
     /// The `P`-codes native code panics with: the interpreter's.
@@ -157,6 +165,7 @@ const NOWHERE: Span = Span { start: 0, end: 0 };
 /// native backend has no runtime for yet is refused where it is made.
 const MODULES_WITH_A_RUNTIME: &[&str] = &[
     "std.html",
+    "std.embedded",
     "std.approval",
     "std.test",
     "std.budget",
@@ -245,6 +254,45 @@ pub fn build_hooked(
     limits: Limits,
     dns_test_hooks: bool,
 ) -> Result<Vec<u8>, Diagnostic> {
+    build_embedded(
+        program,
+        target,
+        locate,
+        limits,
+        dns_test_hooks,
+        &[],
+        None,
+        None,
+    )
+}
+
+/// [`build_hooked`], embedding `assets` in the executable (ADR 0060,
+/// ticket #1178), so `std.embedded.read` decodes them: each is placed
+/// the way the target's file format places it ([`elf::write`],
+/// [`macho::write`] or [`pe::write`]), plain, encrypted with
+/// `key_source`'s key (`--embed-encrypt`, ticket #1181), obscured with
+/// `obscure_key` (`--embed-obscure`, ticket #1182), or both — the
+/// caller (`oskac`) has already sealed `assets.bytes` with whichever of
+/// these apply, in that order, so this only records `obscure_key`
+/// itself in the manifest (there is no external source for it to name,
+/// unlike `key_source`) and writes the bytes it is given. Empty,
+/// [`build_hooked`] is byte for byte this.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument names a distinct, independent build input (ADR 0060's \
+              `key_source` and `obscure_key` are the last two); a struct would only rename \
+              this list"
+)]
+pub fn build_embedded(
+    program: &Program,
+    target: Target,
+    locate: &dyn Locate,
+    limits: Limits,
+    dns_test_hooks: bool,
+    assets: &[Asset<'_>],
+    key_source: Option<KeySource<'_>>,
+    obscure_key: Option<&[u8; 16]>,
+) -> Result<Vec<u8>, Diagnostic> {
     compile(
         program,
         target,
@@ -252,6 +300,9 @@ pub fn build_hooked(
         lower::Entry::Main,
         limits,
         dns_test_hooks,
+        assets,
+        key_source,
+        obscure_key,
     )
 }
 
@@ -409,6 +460,9 @@ pub fn build_tests_hooked(
         lower::Entry::Tests,
         Limits::NONE,
         dns_test_hooks,
+        &[],
+        None,
+        None,
     )
 }
 
@@ -430,6 +484,9 @@ pub fn build_tests_covered(
         lower::Entry::CoveredTests,
         Limits::NONE,
         dns_test_hooks,
+        &[],
+        None,
+        None,
     )
 }
 
@@ -648,6 +705,12 @@ fn parse_span(text: &str) -> Option<Span> {
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every argument names a distinct, independent build input (ADR 0060's \
+              `key_source` and `obscure_key` are the last of them); a struct would only \
+              rename this list"
+)]
 fn compile(
     program: &Program,
     target: Target,
@@ -655,6 +718,9 @@ fn compile(
     entry: lower::Entry,
     limits: Limits,
     dns_test_hooks: bool,
+    assets: &[Asset<'_>],
+    key_source: Option<KeySource<'_>>,
+    obscure_key: Option<&[u8; 16]>,
 ) -> Result<Vec<u8>, Diagnostic> {
     if let Some(refusal) = unimplemented_module(program) {
         return Err(refusal);
@@ -680,6 +746,9 @@ fn compile(
         &module.rodata,
         module.data_size,
         module.stack,
+        assets,
+        key_source,
+        obscure_key,
     ))
 }
 

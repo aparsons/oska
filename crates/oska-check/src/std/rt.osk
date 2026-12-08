@@ -15,9 +15,12 @@
 // Every argument and result is an `Int` (a 64-bit word). A system call
 // returns the operating system's raw result: a negative value is `-errno`.
 
+use std.aes128gcm
 use std.approval.{ApprovalError}
-use std.dns
+use std.block
 use std.budget.{Allowance, OverBudget, Spending}
+use std.dns
+use std.embedded.{EmbeddedError}
 use std.test.{TestContext}
 
 // ---- System calls ----------------------------------------------------------
@@ -320,6 +323,19 @@ pub fn rt_mem_dns_test_hooks() -> Int
 // The address of the runtime's writable words, zero when the program
 // starts: see `global`.
 pub fn rt_mem_globals() -> Int
+// The address of the embedded-asset manifest the build's file format
+// appends right after the read-only data, as `embedded_read` scans it
+// (ADR 0060, ticket #1178): its first byte is the little-endian asset
+// count. 0 when the build embeds nothing, which `embedded_read` never
+// reaches, since the checker never lets a program name an asset the
+// build does not embed.
+pub fn rt_mem_embedded() -> Int
+// One past the embedded-asset manifest and payload's last byte: the
+// bound `embedded_read`'s scan checks every read against, so a
+// corrupted length or offset inside the manifest never reads past it
+// (ticket #1178). Equal to `rt_mem_embedded()` when the build embeds
+// nothing.
+pub fn rt_mem_embedded_end() -> Int
 // How many more calls of the program may nest: the generated code counts
 // it down at each call (`oska-native`'s `Inst::Enter`), from the most it
 // allows, and up again as each returns. Indexes the call stack ("The call
@@ -5418,6 +5434,276 @@ pub fn html_escape(text: String) -> String {
 // `Html.concat`: the markup of `a`, then of `b`.
 pub fn html_concat(a: String, b: String) -> String {
     debug_concat(a, b)
+}
+
+// ---- std.embedded -----------------------------------------------------------
+//
+// The manifest `elf.rs`, `macho.rs` and `pe.rs` document: a little-endian
+// asset count, then, one after another, each asset's name length, name
+// bytes, payload offset, payload length (8 bytes each of the last two),
+// its 12-byte encrypt nonce, its 12-byte obscure nonce, a compressed-flag
+// byte and an 8-byte original length (`--embed-compress`); then one
+// key-source record (`--embed-encrypt`) and one obscure-key record
+// (`--embed-obscure`, the 16-byte key itself, compiled in, rather than a
+// source to read it from); then, right after that, the payload bytes of
+// every asset, back to back, in the same order (an entry's `offset` is
+// from the start of the payload, not of the manifest).
+//
+// `embedded_read` trusts none of this once it has read it: every length
+// it reads from the manifest is checked against `embedded_within`,
+// which `rt_mem_embedded()` and `rt_mem_embedded_end()` bound (the file
+// format gives these two, never a byte the manifest itself carries), so
+// a build whose manifest or payload was corrupted after linking is
+// never read past that bound, however large a stored length or offset
+// is. The checker lets a program name only an asset the build really
+// embeds, so a well-formed program's `embedded_read` always finds its
+// entry; `EmbeddedError` is for a build corrupted after it was made.
+//
+// When a build gives `--embed-encrypt`, `--embed-obscure` and
+// `--embed-compress` in any combination (ADR 0060), `oskac` applies
+// them to an asset's plaintext in this order: compress first (the
+// innermost layer, cheapest to run on raw data), obscure next (its key,
+// compiled into the binary, is the inner of the two AES-128-GCM
+// layers), encrypt last (its externally supplied key is the outer
+// layer). Reading it back undoes that in reverse: the encrypt layer
+// first, then the obscure layer, then decompressing last, to reach the
+// original bytes.
+
+// Whether the `count` bytes at `at` all lie inside `[start, end)`:
+// `embedded_read`'s one bound check, so every other test it makes of a
+// length or an offset the manifest carries goes through this, and a
+// corrupted one is caught before anything is read at the address it
+// would otherwise reach.
+fn embedded_within(at: Int, count: Int, start: Int, end: Int) -> Bool {
+    if count < 0 || at < start || at > end {
+        false
+    } else {
+        count <= rt_mem_sub(end, at)
+    }
+}
+
+// Whether the `count` bytes at `at` are `name`'s UTF-8 bytes.
+fn embedded_name_eq(at: Int, count: Int, name: String) -> Bool {
+    let object = rt_mem_text(name)
+    text_length(object) == count && bytes_equal(at, text_data(object), count)
+}
+
+// `EmbeddedError` of `code` and `message`.
+fn embedded_error(code: String, message: String) -> EmbeddedError {
+    EmbeddedError(code: code, message: message)
+}
+
+// The one way `embedded_read` fails: the manifest or payload is
+// corrupted (a stored length or offset reaches past the bound the file
+// format itself gives, or the asset's name is not in the manifest a
+// well-formed build always carries it in).
+fn embedded_corrupt() -> EmbeddedError {
+    embedded_error(
+        "embedded.corrupt",
+        "the embedded-asset manifest or payload is corrupted",
+    )
+}
+
+// `std.embedded`'s `read`: `name`'s bytes, decoded from the manifest the
+// build's file format carries (ticket #1178), decrypted when
+// `--embed-encrypt` sealed it (ticket #1181), obscured when
+// `--embed-obscure` sealed it (ticket #1182), decompressed when
+// `--embed-compress` compressed it (ticket #1180), or any combination,
+// undone in the reverse of the order `oskac` applied them (encrypt's
+// outer layer first, obscure's layer second, decompressing last).
+// Scans every asset record, so that, once it has found the matching
+// one, the address right after the last record is the key-source
+// record's start, right after that one is the obscure-key record's
+// start, and right after that one is the payload's start, from which
+// the found record's `offset` counts.
+pub fn embedded_read(name: String) -> Result<Bytes, EmbeddedError> {
+    let start = rt_mem_embedded()
+    let end = rt_mem_embedded_end()
+    if start == 0 || end < start || !embedded_within(start, 4, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let count = rt_mem_load32(start)
+    var at = rt_mem_add(start, 4)
+    var found = false
+    var found_offset = 0
+    var found_length = 0
+    var found_encrypt_nonce_at = 0
+    var found_obscure_nonce_at = 0
+    var found_compressed = 0
+    var found_original_len = 0
+    var i = 0
+    while i < count {
+        if !embedded_within(at, 4, start, end) {
+            return Err(embedded_corrupt())
+        }
+        let name_len = rt_mem_load32(at)
+        let name_at = rt_mem_add(at, 4)
+        if !embedded_within(name_at, name_len, start, end) {
+            return Err(embedded_corrupt())
+        }
+        // 8 (offset) + 8 (length) + 12 (encrypt nonce) + 12 (obscure
+        // nonce) + 1 (compressed flag) + 8 (original length).
+        let header_at = rt_mem_add(name_at, name_len)
+        if !embedded_within(header_at, 49, start, end) {
+            return Err(embedded_corrupt())
+        }
+        if embedded_name_eq(name_at, name_len, name) {
+            found = true
+            found_offset = rt_mem_load64(header_at)
+            found_length = rt_mem_load64(rt_mem_add(header_at, 8))
+            found_encrypt_nonce_at = rt_mem_add(header_at, 16)
+            found_obscure_nonce_at = rt_mem_add(header_at, 28)
+            found_compressed = rt_mem_load8(rt_mem_add(header_at, 40))
+            found_original_len = rt_mem_load64(rt_mem_add(header_at, 41))
+        }
+        at = rt_mem_add(header_at, 49)
+        i = i + 1
+    }
+    if !found || found_offset < 0 || found_length < 0 || found_original_len < 0 {
+        return Err(embedded_corrupt())
+    }
+    // The key-source record: a kind byte (0 for a plain build, 1 for
+    // `env:<VAR>`, 2 for `file:<path>`), its name's or path's length
+    // (4 bytes), then its UTF-8 bytes.
+    if !embedded_within(at, 5, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let key_kind = rt_mem_load8(at)
+    let key_name_len = rt_mem_load32(rt_mem_add(at, 1))
+    let key_name_at = rt_mem_add(at, 5)
+    if key_name_len < 0 || !embedded_within(key_name_at, key_name_len, start, end) {
+        return Err(embedded_corrupt())
+    }
+    at = rt_mem_add(key_name_at, key_name_len)
+    // The obscure-key record: a presence byte (0 when the build did not
+    // give `--embed-obscure`, 1 otherwise), then, only when it is 1, the
+    // 16-byte key compiled into the binary.
+    if !embedded_within(at, 1, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let obscure_present = rt_mem_load8(at)
+    at = rt_mem_add(at, 1)
+    var obscure_key_at = 0
+    if obscure_present == 1 {
+        if !embedded_within(at, 16, start, end) {
+            return Err(embedded_corrupt())
+        }
+        obscure_key_at = at
+        at = rt_mem_add(at, 16)
+    }
+    let payload_at = rt_mem_add(at, found_offset)
+    if !embedded_within(payload_at, found_length, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let blob = rt_mem_as_bytes(bytes_copy_of(payload_at, found_length))
+    let after_encrypt = if key_kind == 0 {
+        Ok(blob)
+    } else {
+        let key_name = bytes_to_text(rt_mem_as_bytes(bytes_copy_of(key_name_at, key_name_len)))
+        match key_name {
+            Some(key_name) => embedded_decrypt(key_kind, key_name, found_encrypt_nonce_at, blob)
+            None => Err(embedded_corrupt())
+        }
+    }
+    let after_obscure = match after_encrypt {
+        Ok(intermediate) => {
+            if obscure_present == 1 {
+                embedded_decrypt_obscure(obscure_key_at, found_obscure_nonce_at, intermediate)
+            } else {
+                Ok(intermediate)
+            }
+        }
+        Err(err) => Err(err)
+    }
+    match after_obscure {
+        Ok(intermediate) => {
+            if found_compressed == 1 {
+                embedded_decompress(intermediate, found_original_len)
+            } else {
+                Ok(intermediate)
+            }
+        }
+        Err(err) => Err(err)
+    }
+}
+
+// `blob`, decompressed with `std.block.decompress`, bounded by
+// `original_len` (ADR 0060, `--embed-compress`, ticket #1180):
+// `EmbeddedError` when the block is malformed, or claims more than
+// `original_len` bytes, which `decompress` itself refuses before any
+// memory is spent on it, never UB or a panic.
+fn embedded_decompress(blob: Bytes, original_len: Int) -> Result<Bytes, EmbeddedError> {
+    match block.decompress(blob, original_len) {
+        Ok(bytes) => Ok(bytes.assume_trusted())
+        Err(_) => Err(embedded_corrupt())
+    }
+}
+
+// `blob` (the ciphertext and its 16-byte tag), opened with the key named
+// by `key_kind` and `key_name` (1 for `env:<VAR>`, 2 for `file:<path>`,
+// ADR 0060) and the 12-byte nonce at `nonce_at`: `EmbeddedError` when
+// the key cannot be read, is not exactly 16 bytes, or the tag does not
+// match (a corrupted ciphertext, tag, or manifest after the build),
+// never incorrect plaintext.
+fn embedded_decrypt(key_kind: Int, key_name: String, nonce_at: Int, blob: Bytes) -> Result<Bytes, EmbeddedError> {
+    match embedded_key(key_kind, key_name) {
+        Some(key) => {
+            if key.len() != 16 {
+                return Err(embedded_corrupt())
+            }
+            let nonce = rt_mem_as_bytes(bytes_copy_of(nonce_at, 12))
+            match aes128gcm.open(Secret.new(key), nonce, Bytes.new(), blob) {
+                Some(plain) => Ok(plain.expose())
+                None => Err(embedded_corrupt())
+            }
+        }
+        None => Err(embedded_corrupt())
+    }
+}
+
+// `blob`, opened with the 16-byte key compiled into the binary at
+// `key_at` and the 12-byte nonce at `nonce_at` (ADR 0060,
+// `--embed-obscure`, ticket #1182): `EmbeddedError` when the tag does
+// not match (a corrupted ciphertext, tag, or manifest after the
+// build), never incorrect plaintext. Unlike `--embed-encrypt`'s key,
+// this one is never read from anywhere outside the binary: it is
+// compiled in, right here in the manifest, so anyone who runs the
+// program under a debugger can recover it and the decrypted bytes just
+// the same; `--embed-obscure` only raises the cost of a casual scan of
+// the file, it never protects the asset the way `--embed-encrypt` does.
+fn embedded_decrypt_obscure(key_at: Int, nonce_at: Int, blob: Bytes) -> Result<Bytes, EmbeddedError> {
+    let key = rt_mem_as_bytes(bytes_copy_of(key_at, 16))
+    let nonce = rt_mem_as_bytes(bytes_copy_of(nonce_at, 12))
+    match aes128gcm.open(Secret.new(key), nonce, Bytes.new(), blob) {
+        Some(plain) => Ok(plain.expose())
+        None => Err(embedded_corrupt())
+    }
+}
+
+// The `--embed-encrypt` key the build named (ADR 0060, ticket #1181):
+// read once, at run time, confined to exactly the one environment
+// variable (`key_kind` 1) or file (`key_kind` 2) the manifest names,
+// with no user-facing capability: `std.embedded.read` is the only
+// caller, and it never exposes `key_name` or the key itself to the
+// program that called it. Confined the same way `Env.get` and a
+// `FileRead` restricted with `restrict_to_file` are: an environment
+// lookup by this one name alone, or a file opened by this one path
+// alone, its parent directory walked with no symlink followed.
+fn embedded_key(key_kind: Int, key_name: String) -> Option<Bytes> {
+    if key_kind == 1 {
+        let found = env_lookup(key_name)
+        if found == 0 {
+            return None
+        }
+        Some(cstr_text(found).to_bytes())
+    } else if key_kind == 2 {
+        match file_read_bytes(fs_restrict_to_file(0, key_name)) {
+            Ok(bytes) => Some(bytes)
+            Err(_) => None
+        }
+    } else {
+        None
+    }
 }
 
 // ---- Scopes and tasks ------------------------------------------------------

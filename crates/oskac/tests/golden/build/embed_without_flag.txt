@@ -1,0 +1,6 @@
+$ oskac build hello.osk
+exit: 1
+--- stdout
+--- stderr
+hello.osk:4:28: error[E0441]: `greeting` is not an embedded asset: the build has no --embed flag or [[embed]] entry naming it (bytes 90..100)
+--- written
