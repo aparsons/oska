@@ -30,6 +30,7 @@ const KEY: &str = "Secret.new(\"hardening key\".to_bytes())";
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -47,10 +48,22 @@ fn from_value(v: json.Value) -> Option<Item> {{
     Some(Item(name: name, qty: qty))
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {KEY}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -60,7 +73,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 fn args() -> Vec<String> {
@@ -117,7 +130,7 @@ fn writer(ops: &[Op]) -> String {
         steps(ops)
     };
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {steps}        "done"
     }})
@@ -133,7 +146,7 @@ fn writer(ops: &[Op]) -> String {
 
 /// What the store holds, as the keys `k0` to `k4` and the scan order,
 /// one line each, or the error code.
-const SHOW: &str = r#"    match store.read(read, key, codec) {
+const SHOW: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             match rd.scan(store.Query.all(), 1000) {
                 Ok(rows) => {
@@ -189,7 +202,12 @@ impl Model {
 
 /// The model after each prefix of the writes in `ops`: `[0]` is empty.
 fn prefixes(ops: &[Op]) -> Vec<Model> {
-    let mut model = Model::default();
+    prefixes_from(&Model::default(), ops)
+}
+
+/// The same, from a store that already holds `base`.
+fn prefixes_from(base: &Model, ops: &[Op]) -> Vec<Model> {
+    let mut model = base.clone();
     let mut out = vec![model.clone()];
     for op in ops {
         if !matches!(op, Op::Snapshot) {
@@ -268,11 +286,11 @@ fn outcome(stdout: &str) -> (usize, Option<String>) {
 #[test]
 fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write() {
     let ops = io_history();
-    let history = prefixes(&ops);
-    let body = writer(&ops);
+    let history = prefixes_from(&old_model(), &ops);
+    let body = legacy(&writer(&ops));
 
     // The run with no failure: how many file operations it makes.
-    let mut clean = CrashHost::new(world());
+    let mut clean = CrashHost::new(old_world());
     let out = run(&program(&body), &mut clean, &args());
     assert_eq!(out.exit_code, 0, "{out:#?}");
     let total = clean.operations();
@@ -280,7 +298,7 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
 
     let mut typed = 0;
     for n in 0..total {
-        let mut host = CrashHost::new(world()).failing_at(n);
+        let mut host = CrashHost::new(old_world()).failing_at(n);
         let out = run(&program(&body), &mut host, &args());
         assert!(
             out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -296,7 +314,7 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         // store holds what was acknowledged, or that and the write that
         // failed (it may or may not have reached the file).
         let mut after = FakeHost::from_world(host.fs().world());
-        let shown = printed(&mut after, SHOW);
+        let shown = printed(&mut after, &legacy(SHOW));
         // The failed write is the next one, unless the failure was in the
         // open, or in the snapshot (which writes no record).
         let step = failure
@@ -353,12 +371,24 @@ fn an_io_error_at_every_file_operation_of_a_read_is_typed_or_harmless() {
 
 /// The crash sweep: run `ops` on a store, crash after every step, recover,
 /// and count the crashes that recover to a store that lost an acknowledged
-/// write or holds one that no prefix gives.
-fn crashes_that_lose_a_write(skip_dir_sync: bool) -> (usize, usize) {
-    let ops = io_history();
-    let history = prefixes(&ops);
-    let body = writer(&ops);
-    let mut host = CrashHost::new(world());
+/// write or holds one that no prefix gives. `protected` runs it on a new
+/// store with a checkpoint, otherwise on `old_world` (see above).
+fn crashes_that_lose_a_write(ops: &[Op], skip_dir_sync: bool, protected: bool) -> (usize, usize) {
+    let (start, base) = if protected {
+        (world(), Model::default())
+    } else {
+        (old_world(), old_model())
+    };
+    let shape = |body: &str| {
+        if protected {
+            body.to_string()
+        } else {
+            legacy(body)
+        }
+    };
+    let history = prefixes_from(&base, ops);
+    let body = shape(&writer(ops));
+    let mut host = CrashHost::new(start);
     if skip_dir_sync {
         host = host.without_dir_sync();
     }
@@ -372,8 +402,8 @@ fn crashes_that_lose_a_write(skip_dir_sync: bool) -> (usize, usize) {
         let acked = crash.printed.iter().filter(|l| l.trim() == "ack").count();
         let mut fs = FakeHost::from_world(crash.fs.world());
         // Recover as a writer would, then read.
-        let reopened = printed(&mut fs, &writer(&[]));
-        let shown = printed(&mut fs, SHOW);
+        let reopened = printed(&mut fs, &shape(&writer(&[])));
+        let shown = printed(&mut fs, &shape(SHOW));
         let ok =
             !reopened.starts_with("open ") && history[acked..].iter().any(|m| m.shown() == shown);
         if !ok {
@@ -385,14 +415,15 @@ fn crashes_that_lose_a_write(skip_dir_sync: bool) -> (usize, usize) {
 
 #[test]
 fn the_crash_sweep_passes_with_the_directory_syncs_and_fails_without_them() {
-    let (crashes, lost) = crashes_that_lose_a_write(false);
+    let ops = io_history();
+    let (crashes, lost) = crashes_that_lose_a_write(&ops, false, false);
     assert!(crashes > 20, "{crashes}");
     assert_eq!(
         lost, 0,
         "with the syncs, no crash loses an acknowledged write"
     );
 
-    let (crashes, lost) = crashes_that_lose_a_write(true);
+    let (crashes, lost) = crashes_that_lose_a_write(&ops, true, false);
     assert!(crashes > 20, "{crashes}");
     assert!(
         lost > 0,
@@ -401,18 +432,31 @@ fn the_crash_sweep_passes_with_the_directory_syncs_and_fails_without_them() {
     );
 }
 
+/// The same sweep on a new store with a checkpoint, over two puts: a crash
+/// anywhere, creation and both commits included, recovers to a store that
+/// holds every acknowledged write and, once a writer has reopened it, reads
+/// under the checkpoint. A short history, because every step signs and
+/// verifies.
+#[test]
+fn the_crash_sweep_on_a_store_with_a_checkpoint_loses_no_acknowledged_write() {
+    let ops = [Op::Put(1, 1), Op::Put(2, 2)];
+    let (crashes, lost) = crashes_that_lose_a_write(&ops, false, true);
+    assert!(crashes > 10, "{crashes}");
+    assert_eq!(lost, 0, "no crash loses an acknowledged write");
+}
+
 // ---- #1053: a seeded model test ---------------------------------------------------------
 
 #[test]
 fn random_puts_deletes_snapshots_and_reopens_agree_with_a_model() {
     for seed in seeds(8) {
         let mut rng = Rng(seed);
-        let mut host = world();
-        let mut model = Model::default();
+        let mut host = old_world();
+        let mut model = old_model();
         let mut history: Vec<Op> = Vec::new();
         for session in 0..4 {
             let ops: Vec<Op> = (0..rng.below(8) + 2).map(|_| random_op(&mut rng)).collect();
-            let out = printed(&mut host, &writer(&ops));
+            let out = printed(&mut host, &legacy(&writer(&ops)));
             let expected: String = ops
                 .iter()
                 .map(|op| match op {
@@ -427,7 +471,7 @@ fn random_puts_deletes_snapshots_and_reopens_agree_with_a_model() {
                 model.apply(op);
             }
             // A reopen: a new run reads the files the last one left.
-            let shown = printed(&mut host, SHOW);
+            let shown = printed(&mut host, &legacy(SHOW));
             assert_eq!(
                 shown,
                 model.shown(),
@@ -512,7 +556,7 @@ const VERIFY_AND_SHOW: &str = r#"    match store.verify(read, key) {
             io.println("verify {code}")?
         }
     }
-    match store.read(read, key, codec) {
+    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             match rd.scan(store.Query.all(), 1000) {
                 Ok(rows) => {
@@ -539,10 +583,20 @@ const VERIFY_AND_SHOW: &str = r#"    match store.verify(read, key) {
 fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
     let ops = fuzz_history();
     let history = prefixes(&ops);
-    let mut built = world();
-    assert_eq!(printed(&mut built, &writer(&ops)).lines().count(), 8);
-    let log = built.file("data/log").expect("log").to_string();
-    let snapshot = built.file("data/snapshot").expect("snapshot").to_string();
+    // Built with a checkpoint, then run as a store made before checkpoints:
+    // a cut at a record boundary is a valid shorter history there, which
+    // the fuzz accepts as a prefix; the checkpoint refuses it in
+    // `a_log_cut_at_a_record_boundary_is_refused_with_a_checkpoint`.
+    let mut protected = world();
+    assert_eq!(printed(&mut protected, &writer(&ops)).lines().count(), 8);
+    let log = protected.file("data/log").expect("log").to_string();
+    let snapshot = protected
+        .file("data/snapshot")
+        .expect("snapshot")
+        .to_string();
+    let built = world()
+        .with_file("data/log", &log)
+        .with_file("data/snapshot", &snapshot);
     let mut typed = 0;
     let mut good = 0;
     let rounds = seeds(40);
@@ -558,20 +612,17 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
             let bad = damaged(&mut rng, &snapshot, &log);
             host = host.with_file("data/snapshot", &bad);
         }
-        let out = printed(&mut host, VERIFY_AND_SHOW);
+        let out = printed(&mut host, &legacy(VERIFY_AND_SHOW));
         let (verify, read) = out.split_once('\n').expect("two parts");
         let context = format!("seed {seed} (replay with OSKA_STORE_SEED={seed}):\n{out}");
-        if read.starts_with("read S000")
-            || read.starts_with("read S0011")
-            || read.starts_with("scan S000")
-        {
+        if read.starts_with("read S00") || read.starts_with("scan S00") {
             // A typed error, with the code of a damage.
             assert!(
                 read.starts_with("read S0002")
                     || read.starts_with("read S0003")
                     || read.starts_with("read S0004")
                     || read.starts_with("read S0005")
-                    || read.starts_with("read S0011"),
+                    || read.starts_with("read S0012"),
                 "{context}"
             );
             typed += 1;
@@ -594,7 +645,7 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
             );
         } else {
             assert!(
-                ["S0002", "S0003", "S0004", "S0005", "S0011"]
+                ["S0002", "S0003", "S0004", "S0005", "S0012"]
                     .iter()
                     .any(|code| verify == format!("verify {code}")),
                 "{context}verify gave no code"
@@ -615,7 +666,7 @@ fn a_record_over_the_read_limit_is_refused_before_it_is_written() {
     let mut host = world();
     let out = printed(
         &mut host,
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("small", Item(name: "ok", qty: 1))
         let big = "x".repeat(9000000)
@@ -651,15 +702,14 @@ fn a_record_over_the_read_limit_is_refused_before_it_is_written() {
     assert_eq!(shown, "small=1\nlen 1\n");
 }
 
-/// The known gap, recorded so it is never taken for a protection: a log cut
-/// exactly at a line break opens without an error and `verify` calls it ok,
-/// as a shorter history. Only a signed checkpoint (spec #1044) detects it
-/// (docs/guide/store.md, "Crashes and damage"). If this test starts to
-/// fail, the gap has closed: update the guide and the fuzzer's comment.
+/// The gap that a signed checkpoint closes (spec #1044, ADR 0053): a log cut
+/// exactly at a line break is a valid shorter history, so `verify`, which has
+/// no checkpoint, calls it ok, but a reader that presents the checkpoint
+/// capability refuses it. The store without a checkpoint still reads the
+/// shorter history, as the guide says ("Crashes and damage").
 #[test]
-fn a_log_cut_at_a_record_boundary_is_not_detected_a_known_gap() {
+fn a_log_cut_at_a_record_boundary_is_refused_with_a_checkpoint() {
     let ops = [Op::Put(1, 1), Op::Put(2, 2), Op::Put(3, 3)];
-    let history = prefixes(&ops);
     let mut built = world();
     printed(&mut built, &writer(&ops));
     let log = built.file("data/log").expect("log").to_string();
@@ -669,15 +719,51 @@ fn a_log_cut_at_a_record_boundary_is_not_detected_a_known_gap() {
         let mut host = FakeHost::from_world(built.world()).with_file("data/log", &cut);
         let out = printed(&mut host, VERIFY_AND_SHOW);
         let (verify, read) = out.split_once('\n').expect("two parts");
+        assert_eq!(verify, "verify ok", "verify has no checkpoint: {out}");
         assert_eq!(
-            verify, "verify ok",
-            "a cut at a boundary verifies ok: {out}"
+            read, "read S0010\n",
+            "the checkpoint refuses the cut {keep}: {out}"
         );
-        assert_eq!(
-            read,
-            history[keep].shown(),
-            "the shorter history reads: {out}"
-        );
+    }
+}
+
+/// `body` for a store made before checkpoints: the calls that need no
+/// checkpoint capability.
+fn legacy(body: &str) -> String {
+    body.replace(
+        "store.read_protected(read, key, codec, cp)",
+        "store.read(read, key, codec)",
+    )
+    .replace(
+        "store.open(read, dir, key, codec, cp, ",
+        "store.open_unprotected(read, dir, key, codec, ",
+    )
+}
+
+// ---- the sweeps run on a store with no checkpoint ---------------------------------------
+
+// Every commit of a protected store signs a checkpoint and every open
+// verifies one, which the interpreter does in some 0.3 s each. A sweep that
+// recovers from hundreds of crashes would take an hour, and what it checks
+// (a crash never loses an acknowledged write, an I/O error is typed, the
+// store agrees with a model) does not depend on the checkpoint. These tests
+// run on a store made before checkpoints (`fixtures/store_v0_log`: five
+// records, key "hardening key") through `legacy`; the checkpoint has its own
+// attacks and crash tests in `store_checkpoint.rs`, and one protected sweep
+// below.
+
+/// A store made before checkpoints, with five records.
+fn old_world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", include_str!("fixtures/store_v0_log/log"))
+}
+
+/// What `old_world` holds: k1 put 1, k2 put 2, k1 put 3, delete k2, k3 put 4.
+fn old_model() -> Model {
+    Model {
+        rows: vec![(1, 3), (3, 4)],
     }
 }
 
@@ -692,20 +778,22 @@ fn a_log_cut_at_a_record_boundary_is_not_detected_a_known_gap() {
 fn stores_written_before_the_cached_key_schedule_open_and_verify() {
     let with_snapshot = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", include_str!("fixtures/store_v0/log"))
         .with_file("data/snapshot", include_str!("fixtures/store_v0/snapshot"));
     let log_only = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", include_str!("fixtures/store_v0_log/log"));
     // k1 put 1, k2 put 2, k1 put 3, delete k2, (snapshot), k3 put 4.
     let expected = "k1=3\nk3=4\nlen 2\n";
     for (name, mut host) in [("snapshot", with_snapshot), ("log", log_only)] {
-        let out = printed(&mut host, VERIFY_AND_SHOW);
+        let out = printed(&mut host, &legacy(VERIFY_AND_SHOW));
         assert_eq!(out, format!("verify ok\n{expected}"), "{name}: {out}");
         // The old store takes a write and reads it back.
-        let wrote = printed(&mut host, &writer(&[Op::Put(4, 9)]));
+        let wrote = printed(&mut host, &legacy(&writer(&[Op::Put(4, 9)])));
         assert_eq!(wrote, "ack\ndone\n", "{name}: {wrote}");
-        let out = printed(&mut host, VERIFY_AND_SHOW);
+        let out = printed(&mut host, &legacy(VERIFY_AND_SHOW));
         assert_eq!(out, "verify ok\nk1=3\nk3=4\nk4=9\nlen 3\n", "{name}: {out}");
     }
 }

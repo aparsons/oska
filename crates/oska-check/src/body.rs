@@ -64,12 +64,13 @@ use crate::program::lower::{Resolution, Resolutions, Signature, Typing};
 use crate::program::{self, Callee, Construct};
 use crate::resolve;
 use crate::suggest;
-use crate::ty::{self, Cap, Trust, Ty};
+use crate::ty::{self, Cap, Class, Label, Trust, Ty};
 use crate::{Attenuation, AuditSite, FnOrTest, TestName};
 
 pub(crate) mod attenuation;
 mod audit;
 mod calls;
+mod ceiling;
 mod derived;
 mod patterns;
 mod privacy;
@@ -311,7 +312,7 @@ struct Callable {
     /// variable that every text type in its result has. The receiver and
     /// text arguments of a `#[follows_trust]` operation join into it, and
     /// so do the `type_args` of a generic one.
-    joined: Option<Trust>,
+    joined: Option<Label>,
     /// For a generic callee: what its generics (and, for a trait method
     /// called qualified, its `Self`) are instantiated with. Once the
     /// arguments are checked, the trust of every text type in them joins
@@ -789,9 +790,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// `name` is declared by an imported module that the user module
     /// reaches only qualified: report it, with a fix that qualifies it.
     fn require_unqualified(&mut self, ident: &Ident) -> bool {
+        // ADR 0052: the limit functions are named only by std modules.
+        if crate::prelude::STD_ONLY.contains(&ident.name.as_str())
+            && !crate::link::is_std_path(&self.out.module)
+        {
+            self.unknown_value(ident);
+            return false;
+        }
         match self.decls().qualified_only(&ident.name) {
             Some(module) => {
-                let diagnostic = suggest::qualify(module, ident.span, &ident.name);
+                let diagnostic = self
+                    .decls()
+                    .refuse_unqualified(module, ident.span, &ident.name);
                 self.out.diagnostics.push(diagnostic);
                 false
             }
@@ -823,6 +833,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         self.expr(expr, None)
     }
 
+    /// The names of the highest classification in `actual` and the lowest
+    /// in `expected`, for the error that names both.
+    fn class_names(&self, actual: &Ty, expected: &Ty) -> (&'static str, &'static str) {
+        let level = |class: &Class| class.level().unwrap_or(0);
+        let held = actual.classes().into_iter().max_by_key(level);
+        let ceiling = expected.classes().into_iter().min_by_key(level);
+        (
+            held.unwrap_or_default().name(),
+            ceiling.unwrap_or_default().name(),
+        )
+    }
+
     /// Unify `actual` with `expected`, reporting `E0220` at `span` when
     /// they differ.
     pub(super) fn expect(&mut self, actual: &Ty, expected: &Ty, span: Span) -> Ty {
@@ -840,8 +862,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// `E0341` for text where a sink literal is required, `E0237`
     /// for an integer where a `Float` is required, `E0220` otherwise.
     pub(super) fn mismatch(&mut self, mismatch: Mismatch, actual: &Ty, expected: &Ty, span: Span) {
-        let expected = self.infer.resolve(expected);
-        let actual = self.infer.resolve(actual);
+        let expected = self.infer.settled(expected);
+        let actual = self.infer.settled(actual);
         let literal = expected.head().and_then(prelude::sink_literal_typed);
         if let (Some(literal), true) = (literal, actual.is_text()) {
             let tag = literal.tag;
@@ -890,6 +912,21 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                         "expected `{expected}`, found `{actual}`: untrusted {what} cannot be \
                          used where trusted {what} {are} required; check it with a validator, \
                          or vouch for it with `.assume_trusted()`"
+                    ),
+                    span,
+                )
+            }
+            Mismatch::ClassLost => {
+                // The value is named as written; the classifications are
+                // the highest the value holds and the lowest the slot takes.
+                let value = self.src.get(span.start..span.end).unwrap_or("this value");
+                let (held, ceiling) = self.class_names(&actual, &expected);
+                self.error(
+                    codes::CLASSIFICATION_LOST,
+                    format!(
+                        "expected `{expected}`, found `{actual}`: `{value}` is `{held}` and \
+                         cannot be used where `{ceiling}` is required; classification flows \
+                         up, never down, so use it in a slot that is `{held}` or higher"
                     ),
                     span,
                 )
@@ -974,7 +1011,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// A string literal: its trust is the join of the trust of the text in its holes.
     fn string_expr(&mut self, parts: &[StrPart]) -> Ty {
         // The string is untrusted when any text in a hole is.
-        let trust = self.infer.fresh_trust();
+        let label = self.infer.fresh_label();
         for part in parts {
             if let StrPart::Hole { path, span } = part {
                 let ty = self.hole(path);
@@ -985,11 +1022,11 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 };
                 self.contract_dispatch(*span, display, vec![ty.clone()]);
                 self.defer(*span, &ty, Deferred::Display);
-                self.infer
-                    .join_into(&ty, trust, &self.items.untrusted_holders);
+                let holders = self.items.holders();
+                self.infer.join_into(&ty, label, &holders);
             }
         }
-        Ty::string().with_trust(trust)
+        Ty::string().with_trust(label.trust).with_class(label.class)
     }
 
     /// A range `start..end`: integer bounds of one type.
@@ -1297,6 +1334,12 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         candidates.extend(self.items.const_types.keys().map(String::as_str));
         candidates.extend(self.items.bare_variants.keys().map(String::as_str));
         let name = &ident.name;
+        if let Some(diagnostic) =
+            suggest::needs_import(codes::UNKNOWN_VALUE, "name", name, ident.span)
+        {
+            self.out.diagnostics.push(diagnostic);
+            return;
+        }
         let diagnostic = suggest::unknown(
             codes::UNKNOWN_VALUE,
             format!("unknown name `{name}`"),
@@ -1927,10 +1970,16 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         let instance: Vec<Ty> = instance
             .iter()
             .map(|t| {
-                trial.resolve(t).map_trust(&mut |trust| match trust {
-                    Trust::Var(v) if !self.infer.knows_trust(v) => Trust::Trusted,
-                    other => other,
-                })
+                trial
+                    .resolve(t)
+                    .map_trust(&mut |trust| match trust {
+                        Trust::Var(v) if !self.infer.knows_trust(v) => Trust::Trusted,
+                        other => other,
+                    })
+                    .map_class(&mut |class| match class {
+                        Class::Var(v) if !self.infer.knows_class(v) => Class::Public,
+                        other => other,
+                    })
             })
             .collect();
         let known = instance.iter().all(|t| self.infer.knows(t));

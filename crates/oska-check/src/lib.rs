@@ -71,6 +71,7 @@ mod manifest;
 mod package;
 mod package_cache;
 mod parallel_sites;
+pub mod position;
 mod prelude;
 pub mod program;
 mod recursion;
@@ -98,7 +99,7 @@ pub use lockfile::{
 };
 pub use manifest::{
     check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
-    Approval, Dependency, Manifest,
+    Approval, Dependency, Manifest, CURRENT_EDITION, EDITIONS,
 };
 pub use package::{
     check_file, check_package, not_a_package, run_of_library, symlink_refused, Locator,
@@ -225,6 +226,14 @@ pub(crate) mod codes {
     pub const UNKNOWN_SINK_TAG: &str = "E0311";
     pub const NOT_EXPORTED: &str = "E0312";
     pub const UNTRUSTED_WITHOUT_TRUST_FLAG: &str = "E0320";
+    pub const CLASSIFICATION_LOST: &str = "E0321";
+    pub const CLASSIFIED_MISUSE: &str = "E0322";
+    pub const SINK_CEILING: &str = "E0323";
+    pub const LOWER_LEVEL_NOT_WRITTEN: &str = "E0325";
+    pub const LOWER_NOTHING: &str = "E0326";
+    pub const HOST_CEILING: &str = "E0328";
+    pub const CEILING_ATTENUATION: &str = "E0329";
+    pub const CEILING_RAISED: &str = "E0330";
     pub const QUALIFIED_ONLY: &str = "E0340";
     pub const TEXT_AS_SINK_LITERAL: &str = "E0341";
     pub const SECRET_INTERPOLATED: &str = "E0350";
@@ -264,6 +273,7 @@ pub(crate) mod codes {
     pub const LOCK_WOULD_CHANGE: &str = "E0435";
     pub const LOCK_UNWRITABLE: &str = "E0436";
     pub const WASM_REFUSED: &str = "E0437";
+    pub const MANIFEST_EDITION: &str = "E0439";
 }
 
 /// Options that change what is checked.
@@ -290,6 +300,11 @@ pub struct CheckReport {
     /// The **checked program** a backend runs (`program.rs`): present
     /// only when there are no diagnostics.
     pub program: Option<program::Program>,
+    /// Every name in the source, with its type and where it is defined
+    /// (spec #275): built whether or not the program has diagnostics.
+    /// `None` only when a file did not parse, and for a report of a
+    /// manifest or dependency error.
+    pub index: Option<position::PositionIndex>,
 }
 
 /// A call a reviewer must see: one that vouches for untrusted text, or
@@ -314,6 +329,8 @@ pub enum AuditKind {
     TrustAssertion,
     /// Reads a secret's value: `.expose()`.
     SecretExposure,
+    /// Lowers a classification: `Declassify.lower` (ADR 0029).
+    Declassification,
     /// A `scope(sched)`: where `Sched` is held, so tasks that hold a
     /// capability may run in parallel (ADR 0046).
     SchedScope,
@@ -330,6 +347,7 @@ impl AuditKind {
         match self {
             AuditKind::TrustAssertion => "assume_trusted",
             AuditKind::SecretExposure => "expose",
+            AuditKind::Declassification => "lower",
             AuditKind::SchedScope => "scope_sched",
             AuditKind::OrderedScope => "scope_in_order",
         }
@@ -1033,6 +1051,7 @@ fn check_source(
         unused_authority::fields(src, module, &decls, &field_reads, &mut diagnostics);
     }
     let contracts = contracts::report(module, &items, &modules);
+    let index = Some(position::build(module, &resolutions, &typing, &decls));
     let program = diagnostics
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));
@@ -1068,6 +1087,7 @@ fn check_source(
         attenuations,
         contracts,
         program,
+        index,
     }
 }
 

@@ -614,6 +614,7 @@ fn rename_def(inst: &mut Inst, to: Temp) {
         | Inst::Load { dst, .. }
         | Inst::AtomicAdd { dst, .. }
         | Inst::AtomicCas { dst, .. }
+        | Inst::ThreadPointer { dst }
         | Inst::Call { dst, .. }
         | Inst::CallIndirect { dst, .. }
         | Inst::Syscall { dst, .. }
@@ -623,6 +624,7 @@ fn rename_def(inst: &mut Inst, to: Temp) {
         | Inst::Depth { dst }
         | Inst::EntrySp { dst } => *dst = to,
         Inst::Store { .. }
+        | Inst::SetThreadPointer { .. }
         | Inst::Label(_)
         | Inst::Jump(_)
         | Inst::JumpIfZero { .. }
@@ -681,6 +683,7 @@ fn rename_uses(inst: &mut Inst, from: Temp, to: Temp) {
             args.iter_mut().for_each(swap);
         }
         Inst::JumpIfZero { cond, .. } => swap(cond),
+        Inst::SetThreadPointer { src } => swap(src),
         Inst::CallOnStack { stack, .. } => swap(stack),
         Inst::Return(value) => swap(value),
         Inst::ReturnPair { value, second } => {
@@ -691,6 +694,7 @@ fn rename_uses(inst: &mut Inst, from: Temp, to: Temp) {
         | Inst::Second { .. }
         | Inst::EntrySp { .. }
         | Inst::Depth { .. }
+        | Inst::ThreadPointer { .. }
         | Inst::Addr { .. }
         | Inst::Label(_)
         | Inst::Jump(_)

@@ -1,0 +1,3 @@
+crates/oskac/tests/fixtures/classification_flow.osk:11:22: error[E0321]: expected `String`, found `Classified<String, Confidential>`: `email.slice(0, 3)` is `Confidential` and cannot be used where `Public` is required; classification flows up, never down, so use it in a slot that is `Confidential` or higher (bytes 381..398)
+fn log_line: pure
+fn main: Stdout (io)

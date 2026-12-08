@@ -32,6 +32,8 @@
 //!   or a version that is not semver.
 //! - `E0406`: a repeated key or table.
 //! - `E0407`: `oska` names a newer toolchain than the running `oskac`.
+//! - `E0439`: `edition` is not a four-digit year, or not an edition this
+//!   `oskac` knows (ADR 0052).
 //!
 //! `[dependencies]` and `[approved]` are ADR 0042's: a dependency is one
 //! string, `alias = "url@version"`, and its approval is one array of
@@ -43,6 +45,14 @@ use std::cmp::Ordering;
 use oska_syntax::{Applicability, Diagnostic, Edit, LineIndex, Span};
 
 use crate::{codes, suggest};
+
+/// The editions this `oskac` knows, oldest first (ADR 0052). An edition
+/// versions the prelude: a change that can alter what existing code
+/// means ships in a new edition.
+pub const EDITIONS: [&str; 1] = ["2026"];
+
+/// The current edition: what a manifest without `edition` means.
+pub const CURRENT_EDITION: &str = EDITIONS[EDITIONS.len() - 1];
 
 /// One entry of `[dependencies]`: `alias = "url@version"`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +88,9 @@ pub struct Manifest {
     pub version: String,
     /// The oldest `oskac` the package works with: semver, as written.
     pub oska: Option<String>,
+    /// The edition: the year as written, or [`CURRENT_EDITION`] when the
+    /// manifest has no `edition`.
+    pub edition: String,
     /// `[dependencies]`, in the order written. Each has an approval.
     pub dependencies: Vec<Dependency>,
     /// `[approved]`, in the order written. Each has a dependency.
@@ -121,6 +134,7 @@ pub fn parse_manifest_for(
         name: None,
         version: None,
         oska: None,
+        edition: None,
         running,
         too_old: None,
         keys_seen: Vec::new(),
@@ -325,6 +339,7 @@ struct Parser<'a> {
     name: Option<String>,
     version: Option<String>,
     oska: Option<String>,
+    edition: Option<String>,
     /// The version of the `oskac` reading the manifest.
     running: &'a str,
     /// The `E0407`, when `oska` is newer than `running`.
@@ -688,15 +703,15 @@ impl Parser<'_> {
                 key_span,
             ),
             Table::Package => {
-                if !["name", "version", "oska"].contains(&key) {
+                if !["name", "version", "oska", "edition"].contains(&key) {
                     let d = suggest::unknown(
                         codes::MANIFEST_UNKNOWN,
                         format!(
-                            "unknown key `{key}` in `[package]`; the keys are `name`, `version` and `oska`"
+                            "unknown key `{key}` in `[package]`; the keys are `name`, `version`, `oska` and `edition`"
                         ),
                         key,
                         key_span,
-                        &["name", "version", "oska"],
+                        &["name", "version", "oska", "edition"],
                     );
                     self.push(d);
                     return;
@@ -729,6 +744,20 @@ impl Parser<'_> {
                             codes::MANIFEST_VALUE,
                             format!(
                                 "`name` must be snake_case, such as `my_package`, not `{text}`"
+                            ),
+                            value_span,
+                        );
+                    }
+                } else if key == "edition" {
+                    if EDITIONS.contains(&text.as_str()) {
+                        self.edition = Some(text);
+                    } else {
+                        self.error(
+                            codes::MANIFEST_EDITION,
+                            format!(
+                                "`edition` must be one of {}, not `{text}`; an edition is a four-digit year, \
+                                 and this `oskac` knows only those (leave `edition` out for the current one, `{CURRENT_EDITION}`)",
+                                EDITIONS.map(|e| format!("`{e}`")).join(", ")
                             ),
                             value_span,
                         );
@@ -1238,6 +1267,7 @@ impl Parser<'_> {
                 name,
                 version,
                 oska: self.oska,
+                edition: self.edition.unwrap_or_else(|| CURRENT_EDITION.to_string()),
                 dependencies: self.dependencies,
                 approved: self.approved,
             }),
@@ -1384,7 +1414,18 @@ fn is_capability_kind(kind: &str) -> bool {
         s.starts_with(|c: char| c.is_ascii_uppercase())
             && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
-    kind == "cap fn" || kind.strip_prefix("generic ").is_some_and(name) || name(kind)
+    // A capability with a ceiling above `Public`: `HostConnect<Internal>`.
+    let ceiling = |s: &str| {
+        s.strip_suffix('>')
+            .and_then(|rest| rest.split_once('<'))
+            .is_some_and(|(kind, level)| {
+                name(kind) && ["Internal", "Confidential", "Restricted"].contains(&level)
+            })
+    };
+    kind == "cap fn"
+        || kind.strip_prefix("generic ").is_some_and(name)
+        || name(kind)
+        || ceiling(kind)
 }
 
 /// The aliases of `manifest` that are also the first segment of a module

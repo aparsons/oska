@@ -25,6 +25,7 @@ const KEY: &str = "Secret.new(\"snapshot key\".to_bytes())";
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -63,10 +64,22 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {KEY}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
 {body}
@@ -77,7 +90,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 }
 
 /// Print how the store opened, then every key `k1` to `k4`, or the error.
-const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+const SHOW_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             let how = rd.opened()
             io.println("opened: {how}")?
@@ -93,7 +106,7 @@ const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
 /// error.
 fn writing_with(codec: &str, ops: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, {codec}, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, {codec}, cp, |s: store.Store<Item>| {{
         var st = s
 {ops}
         "done"
@@ -116,7 +129,39 @@ fn put(key: &str, qty: i64) -> String {
 const SNAPSHOT: &str = "        let _ = st.snapshot()\n";
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
+}
+
+/// `body` for a store with no checkpoint: the calls that need no checkpoint
+/// capability.
+fn legacy(body: &str) -> String {
+    body.replace(
+        "store.read_protected(read, key, codec, cp)",
+        "store.read(read, key, codec)",
+    )
+    .replace(
+        "store.open(read, dir, key, codec, cp, ",
+        "store.open_unprotected(read, dir, key, codec, ",
+    )
+}
+
+/// A store with one record, `k0`, and no checkpoint, as one made before
+/// checkpoints is. The crash sweeps below run on it: every commit of a
+/// protected store signs and every open verifies, some 0.3 s each in the
+/// interpreter, and a sweep opens the store after every crash. What they
+/// check, that a crash at any write of a snapshot recovers to a prefix of the
+/// acknowledged writes, does not depend on the checkpoint; the checkpoint has
+/// its own tests in `store_checkpoint.rs`. `k0` is not one of the keys that
+/// `SHOW_ALL` prints.
+fn old_world() -> FakeHost {
+    let mut built = world();
+    assert_eq!(
+        stdout(&mut built, &writing(&put("k0", 0))),
+        "done\n",
+        "building the old store"
+    );
+    let log = built.file("data/log").expect("log").to_string();
+    world().with_file("data/log", &log)
 }
 
 fn stdout(host: &mut FakeHost, body: &str) -> String {
@@ -173,36 +218,74 @@ fn body_of(line: &str) -> &str {
     line.split_once(' ').expect("hash and body").1
 }
 
+/// A world made of the files that `build` leaves, built once for the file:
+/// every commit signs a checkpoint, which the interpreter does slowly, and
+/// the tests only read or damage what the build wrote.
+fn built_once(
+    cell: &'static std::sync::OnceLock<Vec<(&'static str, String)>>,
+    build: impl FnOnce() -> FakeHost,
+) -> FakeHost {
+    let files = cell.get_or_init(|| {
+        let host = build();
+        [
+            "data/log",
+            "data/snapshot",
+            "data/protected",
+            "cp/checkpoint",
+        ]
+        .into_iter()
+        .filter_map(|name| host.file(name).map(|text| (name, text.to_string())))
+        .collect()
+    });
+    let mut host = world();
+    for (name, text) in files {
+        host = host.with_file(name, text);
+    }
+    host
+}
+
 /// Three puts, then a snapshot, then a fourth put: the log is the record
 /// the snapshot ends at, and the one after it.
 fn snapshotted() -> FakeHost {
-    let mut host = world();
-    let ops = format!(
-        "{}{}{}{SNAPSHOT}{}",
-        put("k1", 1),
-        put("k2", 2),
-        put("k3", 3),
-        put("k4", 4)
-    );
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
-    host
+    static CELL: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+    built_once(&CELL, || {
+        let mut host = world();
+        let ops = format!(
+            "{}{}{}{SNAPSHOT}{}",
+            put("k1", 1),
+            put("k2", 2),
+            put("k3", 3),
+            put("k4", 4)
+        );
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        host
+    })
 }
 
 /// A world that holds the snapshot of `snapshotted` and the whole log
 /// that a crash before the log was trimmed leaves.
 fn untrimmed() -> FakeHost {
-    let mut host = world();
-    let ops = format!("{}{}{}", put("k1", 1), put("k2", 2), put("k3", 3));
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
-    let full = host.file("data/log").expect("log").to_string();
-    let ops = format!("{SNAPSHOT}{}", put("k4", 4));
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
-    let snap = host.file("data/snapshot").expect("snapshot").to_string();
-    let tail = log(&host);
-    let all = format!("{full}{}\n", tail.last().expect("record 4"));
-    world()
-        .with_file("data/log", &all)
-        .with_file("data/snapshot", &snap)
+    static CELL: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+    built_once(&CELL, || {
+        let mut host = world();
+        let ops = format!("{}{}{}", put("k1", 1), put("k2", 2), put("k3", 3));
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        let full = host.file("data/log").expect("log").to_string();
+        let ops = format!("{SNAPSHOT}{}", put("k4", 4));
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        let snap = host.file("data/snapshot").expect("snapshot").to_string();
+        let tail = log(&host);
+        let all = format!("{full}{}\n", tail.last().expect("record 4"));
+        // The marker and the checkpoint of the store that wrote it: the
+        // crash left them as they were.
+        let marker = host.file("data/protected").expect("marker").to_string();
+        let checkpoint = host.file("cp/checkpoint").expect("checkpoint").to_string();
+        world()
+            .with_file("data/log", &all)
+            .with_file("data/snapshot", &snap)
+            .with_file("data/protected", &marker)
+            .with_file("cp/checkpoint", &checkpoint)
+    })
 }
 
 const ALL_FOUR: &str =
@@ -332,8 +415,8 @@ fn a_snapshot_keeps_each_records_label() {
     let shown = stdout(
         &mut host,
         &SHOW_ALL.replace(
-            "store.read(read, key, codec)",
-            "store.read(read, key, vcodec)",
+            "store.read_protected(read, key, codec, cp)",
+            "store.read_protected(read, key, vcodec, cp)",
         ),
     );
     assert_eq!(
@@ -423,7 +506,7 @@ fn a_damaged_snapshot_with_a_trimmed_log_is_an_error_with_no_data() {
     ] {
         let mut bad = with_snapshot(&host, &bad_text);
         let out = stdout(&mut bad, SHOW_ALL);
-        // The error is S0011, and it names the snapshot's line.
+        // The error is S0012, and it names the snapshot's line.
         assert!(out.starts_with("store: corrupt snapshot: line 2:"), "{out}");
         assert!(!out.contains("k1="), "no partial data: {out}");
         // A writer refuses it too, and leaves the files alone.
@@ -502,8 +585,8 @@ fn an_older_snapshot_put_back_is_an_error_when_the_log_no_longer_has_its_end() {
 fn the_wrong_key_shows_nothing_through_a_snapshot() {
     let mut host = snapshotted();
     let wrong = SHOW_ALL.replace(
-        "store.read(read, key, codec)",
-        "store.read(read, Secret.new(\"nope\".to_bytes()), codec)",
+        "store.read_protected(read, key, codec, cp)",
+        "store.read_protected(read, Secret.new(\"nope\".to_bytes()), codec, cp)",
     );
     let out = stdout(&mut host, &wrong);
     assert!(out.starts_with("store: corrupt snapshot: line 1:"), "{out}");
@@ -549,7 +632,20 @@ fn crash_program() -> String {
         let _ = st.snapshot()
         let _ = st.put("k4", Item(name: "d", qty: 4))
         let _ = io.println("ack 4")"#;
-    program(&writing(ops))
+    program(&legacy(&writing(ops)))
+}
+
+/// The files of the store's directories, to tell one crash state from another.
+fn files_of(fs: &FakeHost) -> Vec<Option<String>> {
+    [
+        "data/log",
+        "data/log.tmp",
+        "data/snapshot",
+        "data/snapshot.tmp",
+    ]
+    .into_iter()
+    .map(|name| fs.file(name).map(str::to_string))
+    .collect()
 }
 
 fn acked(printed: &[String]) -> usize {
@@ -560,9 +656,17 @@ fn acked(printed: &[String]) -> usize {
 /// without the `opened` line, and that line.
 fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
-    let open = run(&program(&writing("")), &mut host, &["prog.osk".to_string()]);
+    let open = run(
+        &program(&legacy(&writing(""))),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
     assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(&program(SHOW_ALL), &mut host, &["prog.osk".to_string()]);
+    let shown = run(
+        &program(&legacy(SHOW_ALL)),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
     assert_eq!(shown.exit_code, 0, "{shown:#?}");
     let (opened, rest) = shown.stdout.split_once('\n').expect("opened line");
     // The text before the colon, and a store never shows its labels here.
@@ -576,7 +680,7 @@ fn recovered(fs: FakeHost) -> (String, String) {
 
 #[test]
 fn a_crash_at_every_write_boundary_of_a_snapshot_recovers_to_a_prefix_of_the_acknowledged_writes() {
-    let mut host = CrashHost::new(world());
+    let mut host = CrashHost::new(old_world());
     let src = crash_program();
     let out = run(&src, &mut host, &["prog.osk".to_string()]);
     assert_eq!(out.stdout.lines().count(), 6, "{out:#?}");
@@ -630,11 +734,15 @@ fn a_crash_at_every_write_boundary_of_a_snapshot_recovers_to_a_prefix_of_the_ack
 
 #[test]
 fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
-    let mut host = CrashHost::new(world());
+    let mut host = CrashHost::new(old_world());
     let out = run(&crash_program(), &mut host, &["prog.osk".to_string()]);
     assert_eq!(out.exit_code, 0, "{out:#?}");
     let recording = host.into_recording();
     let mut second_crashes = 0;
+    // Many crashes leave the same files: each distinct state is recovered
+    // once, which keeps the walk short.
+    let mut seen_first = std::collections::HashSet::new();
+    let mut seen_second = std::collections::HashSet::new();
     recording.for_each_crash(Tears::None, |crash| {
         // The crashes after the first snapshot's first step are the ones
         // whose recovery has a snapshot to read or to replace.
@@ -643,11 +751,14 @@ fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
             return;
         }
         let n = acked(&crash.printed);
+        if !seen_first.insert((n, files_of(&crash.fs))) {
+            return;
+        }
         // Recover on a crash host that also takes a snapshot, and crash
         // that recovery everywhere.
         let mut again = CrashHost::new(copy(&crash.fs));
         let out = run(
-            &program(&writing(SNAPSHOT)),
+            &program(&legacy(&writing(SNAPSHOT))),
             &mut again,
             &["prog.osk".to_string()],
         );
@@ -655,6 +766,9 @@ fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
         again
             .into_recording()
             .for_each_crash(Tears::None, |second| {
+                if !seen_second.insert((n, files_of(&second.fs))) {
+                    return;
+                }
                 second_crashes += 1;
                 let (state, opened) = recovered(copy(&second.fs));
                 let allowed: Vec<String> = (n..=4).map(state_after).collect();

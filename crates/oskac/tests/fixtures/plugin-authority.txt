@@ -8,6 +8,10 @@ plugins/oska/.claude-plugin/plugin.json: name
 plugins/oska/.claude-plugin/plugin.json: version
 plugins/oska/.claude-plugin/plugin.json: description
 plugins/oska/.claude-plugin/plugin.json: author.name
+plugins/oska/.lsp.json: oska.args[]
+plugins/oska/.lsp.json: oska.extensionToLanguage..osk
+plugins/oska/.lsp.json: oska.initializationOptions.diagnostics
+plugins/oska/.lsp.json: oska.command = oskac
 plugins/oska/hooks/hooks.json: hooks.PostToolUse[].matcher = Edit|Write|MultiEdit
 plugins/oska/hooks/hooks.json: hooks.PostToolUse[].hooks[].type = command
 plugins/oska/hooks/hooks.json: hooks.PostToolUse[].hooks[].command = oskac hook claude --event=post-edit

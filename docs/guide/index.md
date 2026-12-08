@@ -12,6 +12,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 
 ## Concepts
 
+- [The prelude, shadowing and editions](prelude.md): a type you declare wins over a prelude type, what `edition` in `oska.toml` does, and which `std` module holds each moved type.
 - [Capabilities and authority](capabilities.md): how a program's effects are visible in its signatures.
 - [Untrusted data and secrets](untrusted-data.md): how Oska keeps injection and leaks out of programs.
 - [Bytes and binary data](bytes.md): `Bytes`, endian reads and writes, the bitwise and wrapping integer operations, and untrusted bytes.
@@ -29,6 +30,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Certificates from an ACME CA](acme.md): `std.acme`, which issues and renews a certificate with HTTP-01 or DNS-01, keeps keys and certificates in one directory, supports External Account Binding, and what waits on the web services spec.
 - [TLS 1.3](tls.md): `std.tls`, a TLS client written in Oska, and what it checks.
 - [HTTPS GET](http.md): `std.http`, which fetches a file over TLS and returns an untrusted body.
+- [Data classification](classification.md): `Classified<String, Confidential>`, sink ceilings, `Declassify`, and the known holes.
 - [Secrets and constant-time code](secrets.md): secret integers, `Secret<Bytes>`, `ct_eq` and `ct_select`, and what the checker refuses.
 - [Threat model](threat-model.md): what Oska guarantees, where each guarantee stops, the supply chain, and what the site trusts.
 
@@ -37,6 +39,7 @@ Task-oriented guides for the `oskac` toolchain. Oska is pre-alpha. The latest re
 - [Testing with `oskac test`](testing.md)
 - [Debugging: `dbg`, panics, and `--format=json`](debugging.md)
 - [Profiling: where a program's steps go](profiling.md): `oskac profile`, steps and values per function, `--main`, the JSON report, and `--compare`.
+- [The language server: `oskac lsp`](language-server.md): go to definition, find references, hover and outline in any editor that speaks LSP, and how to set up VS Code, Neovim, Helix, Zed, Emacs and Claude Code.
 - [Troubleshooting](troubleshooting.md): by symptom and by diagnostic code.
 - [CLI reference](cli-reference.md)
 - [Style guide](style.md): the one canonical style `oskac fmt` writes, the 100-column width, and the comment rules.

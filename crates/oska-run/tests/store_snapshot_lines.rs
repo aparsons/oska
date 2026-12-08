@@ -2,7 +2,7 @@
 //! `std.store`'s snapshot written as many lines (#1088, spec #1045, ADR
 //! 0040): a first line says how many lines there are, each other line holds
 //! one live record and is sealed on its own, a damaged line is a typed
-//! error that names it (`S0011`), the format version is 3, and a store made
+//! error that names it (`S0012`), the format version is 3, and a store made
 //! before, with a one-line snapshot, still opens with the same records. The
 //! programs are Oska programs; each also runs natively on Linux and must
 //! print the same (`common/mod.rs`).
@@ -98,7 +98,7 @@ const VERIFY: &str = r#"    match store.verify(read, key) {
     }"#;
 
 /// Open for writing, `put` `k5`, and say "done" or the error.
-const PUT_K5: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const PUT_K5: &str = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("k5", Item(name: "k5", qty: 5))
         "done"
@@ -109,7 +109,7 @@ const PUT_K5: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.
     }"#;
 
 /// Open for writing and take a snapshot.
-const SNAPSHOT: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const SNAPSHOT: &str = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         match st.snapshot() {
             Ok(_) => "done"
@@ -145,8 +145,8 @@ fn old_world() -> FakeHost {
 /// operations as the old one, so the snapshot is many lines. The log keeps
 /// the record the snapshot ends at and the one after it.
 fn new_world() -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
-    let ops = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let mut host = FakeHost::new().with_dir("data").with_file("data/log", "");
+    let ops = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         st.snapshot_after(0, 0)
         let _ = st.put("k1", Item(name: "k1", qty: 1))
@@ -322,7 +322,7 @@ fn the_format_version_marks_the_new_shape() {
     let mut bad = with_snapshot(&host, &joined(&lines));
     let out = stdout(&mut bad, SHOW);
     assert!(
-        out.starts_with("S0011 1 store: corrupt snapshot: line 1:"),
+        out.starts_with("S0012 1 store: corrupt snapshot: line 1:"),
         "{out}"
     );
 }
@@ -339,7 +339,7 @@ fn a_damaged_snapshot_line_is_a_typed_error_that_names_the_line() {
             let out = stdout(&mut broken, SHOW);
             let at = i + 1;
             assert!(
-                out.starts_with(&format!("S0011 {at} store: corrupt snapshot: line {at}: ")),
+                out.starts_with(&format!("S0012 {at} store: corrupt snapshot: line {at}: ")),
                 "line {at}: {out}"
             );
             assert!(!out.contains("k1="), "no partial data: {out}");
@@ -356,11 +356,11 @@ fn a_damaged_snapshot_line_is_a_typed_error_that_names_the_line() {
     let out = stdout(&mut broken, json);
     assert!(
         out.starts_with(
-            "{\"type\":\"urn:oska:store:S0011\",\"title\":\"A snapshot line is damaged\""
+            "{\"type\":\"urn:oska:store:S0012\",\"title\":\"A snapshot line is damaged\""
         ),
         "{out}"
     );
-    assert!(out.contains("\"code\":\"S0011\",\"line\":3"), "{out}");
+    assert!(out.contains("\"code\":\"S0012\",\"line\":3"), "{out}");
     // A writer refuses it too, and leaves the files alone.
     let before = (
         broken.file("data/log").map(str::to_string),
@@ -418,7 +418,7 @@ fn a_line_that_is_dropped_moved_repeated_or_cut_is_named() {
         let mut broken = with_snapshot(&host, &text);
         let out = stdout(&mut broken, SHOW);
         assert!(
-            out.starts_with(&format!("S0011 {at} store: corrupt snapshot: line {at}: ")),
+            out.starts_with(&format!("S0012 {at} store: corrupt snapshot: line {at}: ")),
             "{what}: {out}"
         );
     }
@@ -437,7 +437,7 @@ fn a_line_from_another_snapshot_does_not_fit() {
     let mut mixed = with_snapshot(&host, &joined(&lines));
     let out = stdout(&mut mixed, SHOW);
     assert!(
-        out.starts_with("S0011 2 store: corrupt snapshot: line 2: "),
+        out.starts_with("S0012 2 store: corrupt snapshot: line 2: "),
         "{out}"
     );
 }
@@ -447,8 +447,8 @@ fn a_damaged_snapshot_falls_back_to_a_whole_log_and_names_the_line() {
     // A log that was never trimmed: the snapshot can be given up.
     let host = new_world();
     let all = {
-        let mut full = FakeHost::new().with_dir("data");
-        let ops = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+        let mut full = FakeHost::new().with_dir("data").with_file("data/log", "");
+        let ops = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         st.snapshot_after(0, 0)
         let _ = st.put("k1", Item(name: "k1", qty: 1))
@@ -488,13 +488,13 @@ fn verify_names_the_damaged_snapshot_line() {
     let out = stdout(&mut broken, VERIFY);
     assert!(out.contains("\"ok\":false"), "{out}");
     assert!(out.contains("\"snapshot\":\"damaged: line 3: "), "{out}");
-    assert!(out.contains("\"code\":\"S0011\""), "{out}");
+    assert!(out.contains("\"code\":\"S0012\""), "{out}");
 }
 
 #[test]
 fn a_store_with_no_live_record_takes_a_snapshot_of_one_line() {
-    let mut host = FakeHost::new().with_dir("data");
-    let ops = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let mut host = FakeHost::new().with_dir("data").with_file("data/log", "");
+    let ops = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("k1", Item(name: "k1", qty: 1))
         let _ = st.delete("k1")
@@ -518,8 +518,8 @@ fn a_store_with_no_live_record_takes_a_snapshot_of_one_line() {
 fn a_snapshot_written_under_another_key_does_not_open() {
     // The same operations under a different store key: a snapshot that is
     // whole and consistent in itself, and that the store key cannot open.
-    let mut other = FakeHost::new().with_dir("data");
-    let ops = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let mut other = FakeHost::new().with_dir("data").with_file("data/log", "");
+    let ops = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         st.snapshot_after(0, 0)
         let _ = st.put("k1", Item(name: "k1", qty: 1))
@@ -542,7 +542,7 @@ fn a_snapshot_written_under_another_key_does_not_open() {
     let mut replayed = with_snapshot(&host, &foreign);
     let out = stdout(&mut replayed, SHOW);
     assert!(
-        out.starts_with("S0011 1 store: corrupt snapshot: line 1: it does not open"),
+        out.starts_with("S0012 1 store: corrupt snapshot: line 1: it does not open"),
         "{out}"
     );
     assert!(!out.contains("k1="), "no partial data: {out}");

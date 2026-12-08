@@ -83,7 +83,7 @@ fn writing(policy: Option<(i64, i64)>, ops: &str) -> String {
         None => String::new(),
     };
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
         var st = s
 {set}{ops}
         "done"
@@ -113,7 +113,7 @@ fn stdout(host: &mut FakeHost, body: &str) -> String {
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_file("data/log", "")
 }
 
 fn copy(host: &FakeHost) -> FakeHost {

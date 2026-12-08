@@ -7,8 +7,8 @@
     {"name":"main","authority":["Stdout"],"via":[{"param":"io","capabilities":["Stdout"]}],"pure":false}
   ],
   "audit": [
-    {"function":"ordered","kind":"scope_in_order","path":"main.osk","span":{"start":29,"end":122}},
-    {"function":"parallel","kind":"scope_sched","path":"main.osk","span":{"start":170,"end":270}}
+    {"function":"ordered","kind":"scope_in_order","path":"main.osk","span":{"start":51,"end":144}},
+    {"function":"parallel","kind":"scope_sched","path":"main.osk","span":{"start":192,"end":292}}
   ],
   "attenuations": [],
   "contracts": [],

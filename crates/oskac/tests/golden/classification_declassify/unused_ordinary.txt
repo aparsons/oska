@@ -1,0 +1,5 @@
+$ oskac check .
+exit: 0
+--- stdout
+fn pkg.main.main: Stdout (out), Declassify (declass)
+--- stderr

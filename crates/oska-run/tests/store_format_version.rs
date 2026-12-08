@@ -63,7 +63,7 @@ const DESCRIBE: &str = r#"    match store.describe(read, key, codec) {
         }
     }"#;
 
-const PUT: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const PUT: &str = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("c", Item(name: "c", qty: 3))
         "done"
@@ -76,6 +76,44 @@ const PUT: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Sto
             io.println("{code} {message}")?
         }
     }"#;
+
+/// A new store needs the checkpoint capability: wrap `body` in the program
+/// that builds it.
+fn with_capability(body: &str) -> String {
+    program(body).replace(
+        "fn main(",
+        "fn capability(fs: Fs) -> Option<store.CheckpointCapability> {\n    let signer = ed25519.SigningKey.from_seed(Secret.new(Bytes.from_hex(\"0101010101010101010101010101010101010101010101010101010101010101\").unwrap_or(Bytes.new())))?\n    Some(store.CheckpointCapability.new(fs.read_only().restrict_to(\"/cp\"), fs.write_only().restrict_to(\"/cp\"), signer))\n}\n\nfn main(",
+    )
+    .replace("use std.json", "use std.ed25519\nuse std.json")
+}
+
+const PUT_NEW: &str = r#"    match capability(fs) {
+        Some(cp) => {
+            let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
+                var st = s
+                let _ = st.put("c", Item(name: "c", qty: 3))
+                "done"
+            })
+            match r {
+                Ok(text) => io.println(text)?
+                Err(e) => {
+                    let code = e.code()
+                    let message = e.message()
+                    io.println("{code} {message}")?
+                }
+            }
+        }
+        None => io.println("no key")?
+    }"#;
+
+fn source_stdout(host: &mut FakeHost, source: &str) -> String {
+    let out = run_differential(host, source, &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{out:#?}"
+    );
+    out.stdout
+}
 
 fn stdout(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
@@ -126,12 +164,15 @@ fn rewritten(line: &str, from: &str, to: &str) -> String {
 
 #[test]
 fn a_new_store_writes_its_format_version_and_describe_shows_it() {
-    let mut host = FakeHost::new().with_dir("data");
-    assert_eq!(stdout(&mut host, PUT), "done\n");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+    assert_eq!(
+        source_stdout(&mut host, &with_capability(PUT_NEW)),
+        "done\n"
+    );
     assert!(lines(&host)[0].contains("\"format\":3,"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":3,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
+        "{\"format\":3,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true}\n"
     );
 }
 
@@ -151,10 +192,8 @@ fn a_store_made_before_the_version_still_opens_and_then_grows_in_version_3() {
 
 #[test]
 fn an_unknown_version_is_refused_with_a_typed_error_that_names_it() {
-    let mut host = FakeHost::new().with_dir("data");
-    stdout(&mut host, PUT);
-    let log = lines(&host);
-    let changed = rewritten(&log[0], "\"format\":3", "\"format\":9");
+    let host = old_world();
+    let changed = rewritten(&lines(&host)[0], "\"class\"", "\"format\":9,\"class\"");
     let mut host = host.with_file("data/log", &format!("{changed}\n"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
@@ -171,9 +210,12 @@ fn an_unknown_version_is_refused_with_a_typed_error_that_names_it() {
 
 #[test]
 fn a_version_that_is_not_a_whole_number_is_refused_too() {
-    let mut host = FakeHost::new().with_dir("data");
-    stdout(&mut host, PUT);
-    let changed = rewritten(&lines(&host)[0], "\"format\":3", "\"format\":\"two\"");
+    let host = old_world();
+    let changed = rewritten(
+        &lines(&host)[0],
+        "\"class\"",
+        "\"format\":\"two\",\"class\"",
+    );
     let mut host = host.with_file("data/log", &format!("{changed}\n"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),

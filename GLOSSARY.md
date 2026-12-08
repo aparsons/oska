@@ -119,8 +119,12 @@ A method that declares `var self`. It can change its receiver in place, and can 
 _Avoid_: inout, mut ref
 
 **Prelude**:
-The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities. A type that a program declares itself shadows a prelude name in that program (ADR 0052). It holds no function that does I/O, and the manifest's `edition` key versions it.
+The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the capabilities that `main` takes for common work. A type that a program declares itself shadows a prelude name in that program (ADR 0052). `Budget`, `Sched`, `Spawn`, `TestContext` and the approval types are not in it: they are in `std.budget`, `std.sched`, `std.proc`, `std.test` and `std.approval`. It holds no function that does I/O, and the manifest's `edition` key versions it.
 _Avoid_: stdlib (for this subset), builtins, ambient names
+
+**Edition**:
+The version of the prelude that a package is written for, a year in a string such as `"2026"`, set by the `edition` key of the manifest. A manifest without the key means the current edition. A change that can alter what existing code means ships in a new edition. An edition `oskac` does not know is `E0439`, and the lockfile records the edition of each package.
+_Avoid_: release, language version, prelude version
 
 **Checked program**:
 A program the checker has accepted, with every name, method call, and conversion already resolved, and every expression and slot typed. Both the interpreter and the native backend run only checked programs.
@@ -209,15 +213,15 @@ The property of code that no conditional branch or memory address depends on a s
 _Avoid_: timing-safe, side-channel free
 
 **Classification**:
-A flag on text and bytes that says how far the data may travel: `Public`, `Internal`, `Confidential` or `Restricted`, in that order. Decided in ADR 0029 and not built yet; it is separate from an untrusted value and from a secret value, and a value can have any combination.
+A flag on text and bytes that says how far the data may travel: `Public`, `Internal`, `Confidential` or `Restricted`, in that order. Decided in ADR 0029 and built; it is separate from an untrusted value and from a secret value, and a value can have any combination.
 _Avoid_: sensitivity level, label, tainted, sensitive
 
 **Ceiling**:
-The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening. Decided in ADR 0029 and not built yet.
+The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening, shown in the authority report as `HostConnect<Internal>`. Decided in ADR 0029.
 _Avoid_: clearance, limit
 
 **Declassification**:
-Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and not built yet.
+Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and built.
 _Avoid_: downgrade, unclassify, redact
 
 **Store**:
@@ -293,7 +297,7 @@ The capability that holds the key that wraps the subject keys, and so the right 
 _Avoid_: delete permission, admin key
 
 **Record label**:
-The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
+The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag and the classification (ADR 0029).
 _Avoid_: row security, policy, tag
 
 **Approval**:
@@ -327,6 +331,34 @@ _Avoid_: regex string, expression (for the text)
 A compiled pattern that matches in time proportional to the length of the input times the size of the pattern. It has no backreferences and no lookaround. A match is leftmost-first and reports byte offsets.
 _Avoid_: regexp, regular expression (for the compiled value)
 
+## Knowledge graphs
+
+Not built yet. The terms follow RDF 1.1 Concepts and fix how Oska will hold them (the first spec is `std.rdf` with SHACL-core; the plan is in the knowledge graph research note).
+
+**Iri**:
+A validated type for the name of a thing in a graph: an absolute IRI under RFC 3987, at most 2,048 bytes, that also passes the look-alike rules of ADR 0068. Text read from a file is untrusted; only the validator gives an `Iri`. Not built yet.
+_Avoid_: URI, URL, identifier (for the value)
+
+**Literal**:
+A value in the object place of a triple: its lexical form (text), a datatype `Iri` and an optional language tag. Two literals are equal when all three are equal, so `"01"` and `"1"` of the same datatype differ. Numbers and booleans are parsed from the lexical form when asked, never at read time, so a `Float` never sits inside a `Set`. Not built yet.
+_Avoid_: typed value, scalar
+
+**Triple**:
+A subject, a predicate and an object: the subject is an `Iri` or a blank node, the predicate an `Iri`, the object an `Iri`, a blank node or a `Literal`. Not built yet.
+_Avoid_: statement, fact, edge
+
+**Graph**:
+A `Set<Triple>`. N-Triples reads and writes one. A graph is the unit that SHACL validates. Not built yet.
+_Avoid_: knowledge base, model
+
+**Dataset**:
+One default `Graph` plus named graphs, found by their label (an `Iri` or a blank node) in a `Map`. N-Quads reads and writes one. A dataset has a total triple cap as well as the cap on each graph. Not built yet.
+_Avoid_: quad store, graph collection
+
+**Shapes graph**:
+A `Graph` of SHACL constraints that a data `Graph` is checked against. It is data, so it is untrusted when read from a file; only `std.shacl` may compile a `sh:pattern` from it (ADR 0044, amendment of 2026-12-06). Not built yet.
+_Avoid_: schema, ruleset
+
 ## Packages
 
 **Module**:
@@ -337,7 +369,7 @@ A set of modules published together from one git repository and named by its URL
 _Avoid_: crate, library (for this concept)
 
 **Manifest**:
-The file in which a package states its identity, its direct dependencies, and the authority approved for each one.
+The file in which a package states its identity, its edition, its direct dependencies, and the authority approved for each one.
 _Avoid_: package file, config
 
 **Package cache**:
@@ -345,7 +377,7 @@ A local directory that holds fetched packages, keyed by package URL and version 
 _Avoid_: vendor directory, registry
 
 **Lockfile**:
-The record of the exact version, commit, content hash and computed authority of every package in the dependency graph.
+The record of the exact version, edition, commit, content hash and computed authority of every package in the dependency graph.
 
 **Direct dependency**:
 A package named in the manifest. Only direct dependencies need authority approval.

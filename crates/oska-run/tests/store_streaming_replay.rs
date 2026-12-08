@@ -63,7 +63,7 @@ fn writer(puts: usize, keys: usize, size: usize, snapshot: bool, after: usize) -
         ""
     };
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
         var st = s
         st.snapshot_after(0, 0)
         for i in 0..{puts} {{
@@ -130,7 +130,7 @@ fn under_limit(host: &mut FakeHost, body: &str, limit: u64) -> RunOutcome {
 }
 
 fn world(puts: usize, keys: usize, size: usize, snapshot: bool, after: usize) -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_file("data/log", "");
     let said = stdout(&mut host, &writer(puts, keys, size, snapshot, after));
     assert!(said.starts_with("done "), "{said}");
     host
@@ -241,7 +241,7 @@ fn a_torn_tail_in_a_long_log_is_ignored_by_a_reader_and_cut_back_by_a_writer() {
         torn,
         "a reader writes nothing"
     );
-    let put = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let put = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("k9", Item(name: "n", qty: 9))
         st.len()
@@ -287,7 +287,7 @@ fn sized(sizes: &[usize], after: usize) -> String {
     let n = sizes.len();
     format!(
         r#"    let sizes = [{list}]
-    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
         var st = s
         st.snapshot_after(0, 0)
         for i in 0..{n} {{
@@ -315,7 +315,7 @@ fn break_at(log: &str, n: usize) -> usize {
 /// sizing the last of the first records.
 fn log_with_break_at(target: usize, lines: usize) -> FakeHost {
     let mut sizes = vec![1500; lines];
-    let mut trial = FakeHost::new().with_dir("data");
+    let mut trial = FakeHost::new().with_dir("data").with_file("data/log", "");
     stdout(&mut trial, &sized(&sizes, 3));
     let now = break_at(trial.file("data/log").expect("a log"), lines);
     assert_eq!(
@@ -325,7 +325,7 @@ fn log_with_break_at(target: usize, lines: usize) -> FakeHost {
     );
     // Each character of text is two bytes of the sealed line.
     sizes[lines - 1] = (1500 + target / 2).checked_sub(now / 2).expect("a size");
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_file("data/log", "");
     stdout(&mut host, &sized(&sizes, 3));
     assert_eq!(
         break_at(host.file("data/log").expect("a log"), lines),

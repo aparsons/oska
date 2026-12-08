@@ -22,6 +22,7 @@ use oska_run::FakeHost;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -55,10 +56,22 @@ fn show(io: Stdout, result: Result<List<store.Row<Item>>, store.StoreError>) -> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("query key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
 {body}
@@ -79,7 +92,7 @@ fn run_with(host: &mut FakeHost, body: &str) -> String {
 
 /// Four records: three through the untrusted codec, then `d` through the
 /// validating one; then `b` is deleted.
-const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("a", Item(name: "pen", qty: 3))
         let _ = st.put("b", Item(name: "ink", qty: 5))
@@ -92,7 +105,7 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }
-    let r2 = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let r2 = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("d", Item(name: "cap", qty: 7))
         "done"
@@ -103,14 +116,14 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
     }"#;
 
 fn written() -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
     host
 }
 
 fn scan(query: &str, budget: &str) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(rd) => {{
             let q: store.Query<Item> = {query}
             show(io, rd.scan(q, {budget}))?
@@ -191,7 +204,7 @@ fn a_query_filters_by_the_records_fields() {
 /// the same scan with a `List` filter over every row.
 fn differential(query: &str, pred: &str) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(rd) => {{
             let q: store.Query<Item> = {query}
             match rd.scan(store.Query.all(), 10) {{
@@ -349,7 +362,7 @@ fn every_row_of_the_new_operators_has_exactly_the_label_the_store_holds() {
     ];
     for query in queries {
         let body = format!(
-            r#"    match store.read(read, key, codec) {{
+            r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(rd) => {{
             let q: store.Query<Item> = {query}
             match rd.scan(q, 10) {{
@@ -387,7 +400,7 @@ fn every_row_of_the_new_operators_has_exactly_the_label_the_store_holds() {
 #[test]
 fn text_from_a_row_of_an_or_query_stays_untrusted() {
     let src = program(
-        "    match store.read(read, key, codec) {\n        Ok(rd) => {\n            \
+        "    match store.read_protected(read, key, codec, cp) {\n        Ok(rd) => {\n            \
          let q: store.Query<Item> = store.Query.all().or(store.Query.all().text_contains(|i: Item| i.name, \"a\"))\n            \
          match rd.scan(q, 10) {\n                Ok(rows) => {\n                    \
          for row in rows {\n                        let n: String = row.value.name\n                        \
@@ -427,7 +440,7 @@ fn a_scan_over_the_budget_stops_with_a_clear_error() {
 
 #[test]
 fn an_empty_store_scans_within_any_budget() {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(
         run_with(&mut host, &scan("store.Query.all()", "0")),
         "0 rows\n"
@@ -437,7 +450,7 @@ fn an_empty_store_scans_within_any_budget() {
 #[test]
 fn a_writer_scans_what_it_has_written_and_a_delete_leaves_the_scan() {
     let mut host = written();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("z", Item(name: "zip", qty: 2))
         let _ = st.delete("a")
@@ -461,7 +474,7 @@ fn a_writer_scans_what_it_has_written_and_a_delete_leaves_the_scan() {
 fn a_read_only_store_scans_and_reads_but_the_file_does_not_change() {
     let mut host = written();
     let before = host.file("data/log").expect("the log").to_string();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         let ro = s.read_only()
         let q: store.Query<Item> = store.Query.all().int_ge(|i: Item| i.qty, 7)
         match ro.scan(q, 10) {
@@ -487,7 +500,7 @@ fn rows_carry_the_higher_label_and_never_a_lower_one() {
     // gives each its own label, and a record rewritten untrusted over a
     // trusted one comes back untrusted.
     let mut host = written();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("d", Item(name: "cap", qty: 8))
         "done"
@@ -507,7 +520,7 @@ fn rows_carry_the_higher_label_and_never_a_lower_one() {
 #[test]
 fn a_scan_after_a_snapshot_and_a_restart_gives_the_same_rows() {
     let mut host = written();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.snapshot()
         "done"
@@ -525,7 +538,7 @@ fn a_scan_after_a_snapshot_and_a_restart_gives_the_same_rows() {
 #[test]
 fn text_from_a_scanned_row_stays_untrusted() {
     let src = program(
-        "    match store.read(read, key, codec) {\n        Ok(rd) => {\n            \
+        "    match store.read_protected(read, key, codec, cp) {\n        Ok(rd) => {\n            \
          match rd.scan(store.Query.all(), 10) {\n                Ok(rows) => {\n                    \
          for row in rows {\n                        let n: String = row.value.name\n                        \
          io.println(n)?\n                    }\n                }\n                Err(_) => {}\n            }\n        }\n        \

@@ -11,6 +11,6 @@ pub fn tar_args(files: List<Untrusted<String>>) -> List<Untrusted<String>> {
 
 // Creates `backup.tar` from `files` by running `tar`, and returns its exit
 // status.
-pub fn back_up(spawn: Spawn, files: List<Untrusted<String>>) -> Result<Int, proc.ProcError> {
+pub fn back_up(spawn: proc.Spawn, files: List<Untrusted<String>>) -> Result<Int, proc.ProcError> {
     todo()
 }

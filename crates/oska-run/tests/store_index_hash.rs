@@ -20,6 +20,7 @@ use oska_run::FakeHost;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -61,10 +62,22 @@ fn line(tag: String, result: Result<List<store.Row<Item>>, store.StoreError>) ->
     }}
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("index key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
 {body}
@@ -85,7 +98,7 @@ fn run_with(host: &mut FakeHost, body: &str) -> String {
 
 /// Put four records through the untrusted codec, one more through the
 /// validating one, then change `b` and delete `c`.
-const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("a", Item(name: "pen", qty: 3))
         let _ = st.put("b", Item(name: "pen", qty: 5))
@@ -99,7 +112,7 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }
-    let r2 = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let r2 = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("e", Item(name: "pen", qty: 3))
         "done"
@@ -109,8 +122,17 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
         Err(e) => io.println(e.message())?
     }"#;
 
+/// `body` for a store made before checkpoints, which a hand-made log is: no
+/// marker and no checkpoint, so it opens without the capability.
+fn unprotected(body: &str) -> String {
+    body.replace(
+        "store.open(read, dir, key, codec, cp, ",
+        "store.open_unprotected(read, dir, key, codec, ",
+    )
+}
+
 fn written() -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
     host
 }
@@ -121,7 +143,7 @@ fn written() -> FakeHost {
 /// returns.
 fn collect(inner: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
         st.index_text("name", name_of)
         st.index_int("qty", qty_of)
@@ -269,7 +291,7 @@ fn an_index_is_rebuilt_on_open_and_never_written() {
         r#"        out.push(line("pen", st.scan_text("name", "pen", store.Query.all(), 10)))"#;
     let first = run_with(&mut host, &collect(inner));
     // A second open that declares no index has none to ask.
-    let bare = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let bare = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         line("pen", st.scan_text("name", "pen", store.Query.all(), 10))
     })
@@ -294,7 +316,7 @@ fn an_index_is_rebuilt_on_open_and_never_written() {
     assert!(
         host.files_under("data")
             .keys()
-            .all(|k| k == "log" || k == ".oska-lock"),
+            .all(|k| k == "log" || k == "protected" || k == ".oska-lock"),
         "{after:?}"
     );
 }
@@ -318,7 +340,7 @@ fn a_damaged_file_cannot_make_an_index_lie() {
         .with_file("data/log", &format!("{}\n", flipped.join("\n")));
     let inner =
         r#"        out.push(line("pen", st.scan_text("name", "pen", store.Query.all(), 10)))"#;
-    let out = run_with(&mut damaged, &collect(inner));
+    let out = run_with(&mut damaged, &unprotected(&collect(inner)));
     assert!(out.starts_with("store: corrupt log:"), "{out}");
     assert!(!out.contains(":u"), "{out}");
 
@@ -329,6 +351,6 @@ fn a_damaged_file_cannot_make_an_index_lie() {
     let mut torn = FakeHost::new()
         .with_dir("data")
         .with_file("data/log", &torn_log);
-    let out = run_with(&mut torn, &collect(inner));
+    let out = run_with(&mut torn, &unprotected(&collect(inner)));
     assert_eq!(sorted(out.lines().next().expect("a line")), "pen: a:u");
 }

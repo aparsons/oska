@@ -21,6 +21,7 @@ use oska_run::FakeHost;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -70,10 +71,22 @@ fn walk(io: Stdout, rd: store.Reader<Item>, q: store.Query<Item>, budget: Int, l
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("paging key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -93,7 +106,7 @@ fn run_with(host: &mut FakeHost, body: &str) -> String {
 
 /// Seven records written in the order `a` to `g`, with `d` deleted after:
 /// `qty` ties for `b`/`e` (5) and `a`/`f` (3).
-const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("a", Item(name: "pen", qty: 3))
         let _ = st.put("b", Item(name: "ink", qty: 5))
@@ -111,7 +124,7 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
     }"#;
 
 fn written() -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(run_with(&mut host, WRITE), "done\n");
     host
 }
@@ -119,7 +132,7 @@ fn written() -> FakeHost {
 /// Walk `query` on a reader with `budget` and `limit`.
 fn walked(query: &str, budget: i64, limit: i64) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(rd) => {{
             let q: store.Query<Item> = {query}
             walk(io, rd, q, {budget}, {limit})?
@@ -205,7 +218,7 @@ fn pages_are_stable_while_the_store_does_not_change() {
     assert_eq!(first, second);
     // A writer's scan pages the same as a reader's (and the first page is
     // the head of the ordered rows).
-    let writer = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let writer = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         let q: store.Query<Item> = store.Query.all().order_by_int(|i: Item| i.qty, false)
         match s.scan_page(q, 10, 2, None) {
             Ok(page) => {
@@ -239,7 +252,7 @@ fn a_query_over_its_budget_is_a_typed_error_with_no_rows() {
         );
     }
     // The error is a `StoreError.Budget`, so a program can match on it.
-    let body = r#"    match store.read(read, key, codec) {
+    let body = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             match rd.scan_page(store.Query.all(), 1, 1, None) {
                 Ok(page) => io.println("rows")?

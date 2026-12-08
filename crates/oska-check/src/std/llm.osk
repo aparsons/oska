@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.llm`: ask a language model. It checks but has no runtime yet:
+// `oskac run` refuses a program that imports it (`E0371`).
+//
+// The instructions are a **structural position**: trusted text. The data
+// is a **data position**: untrusted text is accepted there, and the reply
+// is untrusted too. A prompt is a sink with a classification ceiling
+// (ADR 0029): a `Model` accepts `Public` text in its instructions and its
+// data and refuses anything above it (`E0323`). Code cannot raise the
+// ceiling; `restrict_classification` can only keep or lower it (`E0330`).
+
+// For maintainers: like the prelude, this file is parsed in prelude mode
+// and is signature-only. The comment block directly above a `pub` item is
+// its description in the API reference.
+
+use std.budget
+
+// A model client. It reaches the model over the network, so it is
+// capability-bearing, and its field is private, so it can't be forged.
+pub cap struct Model { conn: NetConnect }
+
+impl Model {
+    // Ask the model, spending from `budget`. `instructions` is trusted
+    // text and `data` may be untrusted. Text above the client's ceiling,
+    // `Public` by default, in either is `E0323`.
+    pub fn ask(self, budget: Budget, instructions: String, data: Untrusted<String>) -> Result<Untrusted<String>, LlmError>
+    // The same client with a ceiling of at most `level`, written out as
+    // `Public`. Attenuation never raises a ceiling: a `level` above the
+    // one the client has is `E0330`.
+    pub fn restrict_classification(self, level: ClassLevel) -> Model
+}
+
+// Connect to the model at `url`. The URL decides where the program
+// connects, so it is structural, like a `NetConnect` host.
+pub fn connect(net: NetConnect, url: String) -> Result<Model, LlmError>
+
+// Why a request failed.
+pub struct LlmError { pub message: Untrusted<String> }
+
+impl Display for LlmError {
+    fn to_string(self) -> String
+}

@@ -209,7 +209,7 @@ Checked on 2026-12-05 in the working tree (HEAD merge e424be7, dated 2026-12-04)
 |---|---|---|
 | Untrusted text from a capability; a validator is the only way to a trusted value | Confirmed | [GLOSSARY.md](../../GLOSSARY.md), "Untrusted value", "Validator" |
 | Sink literals keep untrusted text out of structural positions; `std.sql` uses `sql"..."` | Confirmed, with a limit: `std.sql` is signature-only and "checks but has no runtime yet"; `oskac run` refuses a program that imports it with `E0371` | [GLOSSARY.md](../../GLOSSARY.md), "Sink literal"; [crates/oska-check/src/std/sql.osk](../../crates/oska-check/src/std/sql.osk) lines 1-5 |
-| `Budget` caps tokens and calls for `std.llm` | Budget is confirmed. `std.llm` is not: there is no `llm.osk` in the std directory; the name appears only in the comment on `Budget` | [GLOSSARY.md](../../GLOSSARY.md), "Budget"; [crates/oska-check/src/prelude.osk](../../crates/oska-check/src/prelude.osk) lines 625 and 646; directory [crates/oska-check/src/std/](../../crates/oska-check/src/std/) |
+| `Budget` caps tokens and calls for `std.llm` | Budget is confirmed. Correction of 2026-12-06: `std.llm` exists as `crates/oska-check/src/std/llm.osk` (merged 2026-12-01, after the tree this update read). It checks but has no runtime, and `oskac run` refuses it with `E0371`. The first reading here, that no module existed, was wrong | [GLOSSARY.md](../../GLOSSARY.md), "Budget"; [crates/oska-check/src/prelude.osk](../../crates/oska-check/src/prelude.osk) lines 625 and 646; directory [crates/oska-check/src/std/](../../crates/oska-check/src/std/) |
 | `HostConnect` host capability | Confirmed | [GLOSSARY.md](../../GLOSSARY.md), "Host capability"; [ADR 0025](../adr/0025-network-access-goes-through-host-narrowed-capabilities.md) |
 | `std.http` exists | A source file exists (an HTTPS client over `std.tls`, `GET` and `POST`) and its header does not say "no runtime". I did not run it | [crates/oska-check/src/std/http.osk](../../crates/oska-check/src/std/http.osk) lines 1-12 |
 | `Map` has insertion order and an entry limit | Confirmed: insertion order, fixed unseeded hash, default limit 4,194,304 entries (`P0044`), flood panic `P0045`. The built layout copies a whole `Bytes` table on each update or remove, so an update is O(table size) | [ADR 0028](../adr/0028-a-map-iterates-in-insertion-order-with-a-fixed-unseeded-hash.md), "Amendment: what was built" |
@@ -240,7 +240,7 @@ All lines are Inference.
 - **#4 RDFC-1.0** is unchanged in size; it now has `sha2.osk` to build on and `SortedMap` for ordering, but the work limit is still required.
 - **#5 triple store on `std.sql`** drops in rank. `std.sql` has no runtime today (`E0371`), so it cannot be a store yet. `std.store` is built and gives sealed, hash-chained, labelled records with typed queries. A quad index would be a record type in `std.store` plus in-memory `SortedMap` indexes. This also gives tamper evidence and a path to the 0053 and 0056 features once they are built.
 - **#6 SPARQL client** stays. `std.http` has a source file; I did not verify it end to end.
-- **#7 PROV-O and LLM extraction** is blocked on `std.llm`, which does not exist as a module. Only `Budget` does. The PROV-O helper alone is still buildable.
+- **#7 PROV-O and LLM extraction** is blocked on `std.llm` having a runtime. The module exists (see the correction in U4) and has no runtime, like `std.sql`. The PROV-O helper alone is still buildable.
 - **#8 Turtle and JSON-LD** keep their rank. U3 turns the "offline contexts only" idea into a requirement list. `std.regex` helps the Turtle tokenizer, though a hand-written scanner is likely safer for IRIs.
 - **#9 RDFS and OWL RL** unchanged; `Set` and the step limit help a closure loop.
 - **Classification** stays a risk. Per-triple labels need ADR 0029 built. `std.store` already carries a label per record, so triples stored there could take the classification when it lands.
@@ -253,7 +253,7 @@ All lines are Inference.
 4. SHACL-core, after deciding how `sh:pattern` meets ADR 0044.
 5. Quad store on `std.store` with in-memory sorted indexes; revisit `std.sql` after it has a runtime.
 6. Offline-only JSON-LD loader with the eight rules of U3; SPARQL client; PROV-O helper.
-7. `std.llm` extraction template, after `std.llm` exists. Per-triple classification, after ADR 0029 is built.
+7. `std.llm` extraction template, after `std.llm` has a runtime. Per-triple classification, after ADR 0029 is built.
 8. Not now: GQL, a SPARQL engine, OWL DL, RDF 1.2 triple terms.
 
 ### Sources for this update (accessed 2026-12-05)
@@ -268,3 +268,21 @@ All lines are Inference.
 8. Repository, read 2026-12-05: [GLOSSARY.md](../../GLOSSARY.md); [docs/adr/](../adr/) 0012, 0021, 0025, 0027, 0028, 0029, 0032, 0033, 0034, 0040, 0044, 0053, 0056, 0057; [crates/oska-check/src/std/](../../crates/oska-check/src/std/) `store.osk`, `json.osk`, `sql.osk`, `http.osk`, `regex.osk`, `map.osk`, `set.osk`, `sorted.osk`; [crates/oska-check/src/prelude.osk](../../crates/oska-check/src/prelude.osk)
 
 Prompt-injection check: none of the web pages above contained instructions aimed at an agent.
+
+## Grill 2026-12-06: decisions for the first spec
+
+Adam answered eight questions in a grilling session. These are decisions, not findings, and they come from him. Lines that start with "Inference:" are mine.
+
+1. **Scope.** The first spec is `std.rdf` (codec) plus SHACL-core: class, datatype, cardinality, node kind, `in` and `sh:pattern`. Diff and RDFC-1.0 hashing are later specs.
+2. **`sh:pattern` and ADR 0044.** Adam chose to amend [ADR 0044](../adr/0044-regular-expressions-are-linear-time-and-a-pattern-is-a-structural-position.md) and not to leave the constraint out. The amendment is written in that ADR.
+3. **How narrow.** The exception is internal: a `pub(pkg)` function in `regex.osk` that only `std.shacl` calls. The public `compile` is unchanged.
+4. **Graph type.** `Graph` is a `Set<Triple>`. `Dataset` is a default `Graph` plus a `Map` of named graphs. N-Triples reads a `Graph`; N-Quads reads a `Dataset`. Inference: each graph is its own table, so one update copies one graph (ADR 0028 amendment). Nothing here is measured, so the first ticket is a benchmark on 100,000 triples.
+5. **Literals.** A `Literal` keeps its lexical form, datatype `Iri` and language tag. Numbers parse on demand. Equality follows [RDF 1.1 Concepts](https://www.w3.org/TR/rdf11-concepts/).
+6. **`Iri`.** Strict RFC 3987, absolute only, 2,048-byte cap, and it refuses look-alikes.
+7. **Look-alike data.** Generated from Unicode UTS #39 and pinned. This is [ADR 0068](../adr/0068-look-alike-checks-use-unicode-security-data-generated-from-uts-39-and-pinned.md).
+8. **Reader.** It collects up to 20 errors (code, line, column) and never returns a partial graph. Fixed limits: 8,388,608 bytes per file, 65,536 per line, and 4,194,304 triples per graph (the `Map` default), plus a dataset-wide cap that the spec must set. Inference: the file and line limits copy `std.json` and are not measured against real data.
+
+**Open before the spec is written.**
+- Read UTS #39 and check the licence of its data files. I know the standard from memory and have not read it for this note.
+- Check how SHACL's `sh:pattern` syntax differs from this grammar. From memory, not checked here, SHACL points to the XPath `fn:matches` syntax, which has features this grammar refuses. The spec states the supported subset.
+- Reserve error codes for the reader and validator, and check main late for panic and `E` code collisions.
