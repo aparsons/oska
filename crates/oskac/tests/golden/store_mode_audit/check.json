@@ -3,11 +3,11 @@
   "functions": [
     {"name":"to_value","authority":[],"via":[],"pure":true},
     {"name":"from_value","authority":[],"via":[],"pure":true},
-    {"name":"default_mode","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
-    {"name":"sealed","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
-    {"name":"authenticated","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
-    {"name":"plain","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
-    {"name":"chosen","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
+    {"name":"default_mode","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"sealed","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"authenticated","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"plain","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"chosen","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
     {"name":"main","authority":["Stdout"],"via":[{"param":"io","capabilities":["Stdout"]}],"pure":false}
   ],
   "audit": [
