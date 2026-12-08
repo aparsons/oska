@@ -2,9 +2,9 @@
 //! `std.store`'s schema versions (spec #1073, ticket #1124, ADR 0056). A
 //! versioned codec writes the schema version and the fingerprint of its
 //! schema in every record's header; an older record is read through
-//! upcasters; a version that cannot be read is `Schema` (`S0014`); a codec
+//! upcasters; a version that cannot be read is `Schema` (`S0015`); a codec
 //! whose versions break the compatibility rules (`Schema.resolves`, Avro's
-//! rules) is `Incompatible` (`S0015`) when the store opens. Each program
+//! rules) is `Incompatible` (`S0016`) when the store opens. Each program
 //! runs on the interpreter and natively (`common/mod.rs`) and must print
 //! the same. The printed errors are the golden file
 //! `tests/golden/store_schema.txt`; regenerate it with
@@ -30,6 +30,7 @@ use std::path::Path;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int, note: Untrusted<String> }}
@@ -175,8 +176,8 @@ fn v2_from_legacy() -> store.Codec<Item> {{
     store.Codec.new(v2_to, from_value).versioned(2, v2_schema(), [store.Upcaster.direct(0, v1_schema()), store.Upcaster.direct(1, v1_schema())])
 }}
 
-fn label_of(read: DirRead, key: Secret<Bytes>, codec: store.Codec<Item>) -> Untrusted<String> {{
-    match store.read(read, key, codec) {{
+fn label_of(cp: store.CheckpointCapability, read: DirRead, key: Secret<Bytes>, codec: store.Codec<Item>) -> Untrusted<String> {{
+    match store.read_protected(read, key, codec, cp) {{
         Ok(st) => {{
             match st.label("a") {{
                 Some(l) => {{
@@ -201,8 +202,8 @@ fn show(i: Item) -> Untrusted<String> {{
     "{{n}} {{q}} {{note}}"
 }}
 
-fn write(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Item>, name: Untrusted<String>, qty: Int) -> Untrusted<String> {{
-    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+fn write(cp: store.CheckpointCapability, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Item>, name: Untrusted<String>, qty: Int) -> Untrusted<String> {{
+    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
         match st.put(name, item(name, qty)) {{
             Ok(()) => "wrote"
@@ -219,8 +220,8 @@ fn write(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<It
     }}
 }}
 
-fn snapshot(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Item>) -> Untrusted<String> {{
-    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+fn snapshot(cp: store.CheckpointCapability, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Item>) -> Untrusted<String> {{
+    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
         match st.snapshot() {{
             Ok(()) => "snapshot"
@@ -233,8 +234,8 @@ fn snapshot(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec
     }}
 }}
 
-fn dump(read: DirRead, key: Secret<Bytes>, codec: store.Codec<Item>, names: List<Untrusted<String>>) -> Untrusted<String> {{
-    match store.read(read, key, codec) {{
+fn dump(cp: store.CheckpointCapability, read: DirRead, key: Secret<Bytes>, codec: store.Codec<Item>, names: List<Untrusted<String>>) -> Untrusted<String> {{
+    match store.read_protected(read, key, codec, cp) {{
         Ok(st) => {{
             var lines: List<Untrusted<String>> = []
             for name in names {{
@@ -253,10 +254,22 @@ fn dump(read: DirRead, key: Secret<Bytes>, codec: store.Codec<Item>, names: List
     }}
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("schema key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
 {body}
     Ok(())
 }}
@@ -274,7 +287,7 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 /// Write `name` with `codec` into a fresh world and return the world.
@@ -282,7 +295,7 @@ fn written(codec: &str, name: &str, qty: i64) -> FakeHost {
     let mut host = world();
     let out = run_on(
         &mut host,
-        &format!("    io.println(write(read, dir, key, {codec}(), \"{name}\", {qty}))?"),
+        &format!("    io.println(write(cp, read, dir, key, {codec}(), \"{name}\", {qty}))?"),
     );
     assert_eq!(out, "wrote\n");
     host
@@ -291,7 +304,7 @@ fn written(codec: &str, name: &str, qty: i64) -> FakeHost {
 fn dump(host: &mut FakeHost, codec: &str, names: &str) -> String {
     run_on(
         host,
-        &format!("    io.println(dump(read, key, {codec}(), {names}))?"),
+        &format!("    io.println(dump(cp, read, key, {codec}(), {names}))?"),
     )
 }
 
@@ -318,7 +331,7 @@ fn an_old_record_reads_through_a_direct_upcaster_and_new_ones_beside_it() {
     );
     let out = run_on(
         &mut host,
-        "    io.println(write(read, dir, key, v2_direct(), \"b\", 4))?",
+        "    io.println(write(cp, read, dir, key, v2_direct(), \"b\", 4))?",
     );
     assert_eq!(out, "wrote\n");
     assert_eq!(
@@ -340,13 +353,16 @@ fn an_old_record_reads_through_an_upcaster_function() {
 #[test]
 fn an_old_record_reads_through_a_snapshot_taken_under_the_old_version() {
     let mut host = written("v1", "a", 3);
-    let out = run_on(&mut host, "    io.println(snapshot(read, dir, key, v1()))?");
+    let out = run_on(
+        &mut host,
+        "    io.println(snapshot(cp, read, dir, key, v1()))?",
+    );
     assert_eq!(out, "snapshot\n");
     assert_eq!(dump(&mut host, "v2_function", r#"["a"]"#), "a 3 upcast\n");
     // A snapshot taken under version 2 holds version 2.
     let out = run_on(
         &mut host,
-        "    io.println(snapshot(read, dir, key, v2_function()))?",
+        "    io.println(snapshot(cp, read, dir, key, v2_function()))?",
     );
     assert_eq!(out, "snapshot\n");
     assert_eq!(dump(&mut host, "v2_function", r#"["a"]"#), "a 3 upcast\n");
@@ -359,7 +375,7 @@ fn a_record_with_no_version_is_version_zero() {
     let out = dump(&mut host, "v1", r#"["a"]"#);
     assert_eq!(
         out,
-        "S0014 store: unreadable schema: line 1: schema version 0: no upcaster from version 0\n"
+        "S0015 store: unreadable schema: line 1: schema version 0: no upcaster from version 0\n"
     );
 }
 
@@ -368,26 +384,26 @@ fn an_unknown_tag_is_a_typed_error() {
     let mut host = written("v3", "a", 3);
     assert_eq!(
         dump(&mut host, "v2_direct", r#"["a"]"#),
-        "S0014 store: unreadable schema: line 1: schema version 3: newer than the codec's version 2\n"
+        "S0015 store: unreadable schema: line 1: schema version 3: newer than the codec's version 2\n"
     );
     // A tag that the codec has no upcaster for.
     let mut host = written("v1", "a", 3);
     assert_eq!(
         dump(&mut host, "v2_without_upcaster", r#"["a"]"#),
-        "S0014 store: unreadable schema: line 1: schema version 1: no upcaster from version 1\n"
+        "S0015 store: unreadable schema: line 1: schema version 1: no upcaster from version 1\n"
     );
     // A tagged record and a codec that declares no version.
     assert_eq!(
         dump(&mut host, "plain", r#"["a"]"#),
-        "S0014 store: unreadable schema: line 1: schema version 1: the record has a schema version and the codec declares none\n"
+        "S0015 store: unreadable schema: line 1: schema version 1: the record has a schema version and the codec declares none\n"
     );
     // An error is not a repair: open fails too, and the log is as it was.
     let before = host.file("data/log").expect("the log").to_string();
     let out = run_on(
         &mut host,
-        "    io.println(write(read, dir, key, v2_without_upcaster(), \"b\", 1))?",
+        "    io.println(write(cp, read, dir, key, v2_without_upcaster(), \"b\", 1))?",
     );
-    assert!(out.starts_with("S0014 "), "{out}");
+    assert!(out.starts_with("S0015 "), "{out}");
     assert_eq!(host.file("data/log").expect("the log"), before);
 }
 
@@ -396,13 +412,13 @@ fn a_schema_that_changed_without_a_new_version_is_refused_by_its_fingerprint() {
     let mut host = written("v1", "a", 3);
     assert_eq!(
         dump(&mut host, "v1_other_schema", r#"["a"]"#),
-        "S0014 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
+        "S0015 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
     );
     // The upcaster's declared schema must be the one the record was written with.
     let mut host = written("v1_other_schema", "a", 3);
     assert_eq!(
         dump(&mut host, "v2_direct", r#"["a"]"#),
-        "S0014 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
+        "S0015 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
     );
 }
 
@@ -421,12 +437,12 @@ fn a_compatible_change_is_accepted_and_an_incompatible_one_is_refused_on_open() 
     let mut host = written("v1", "a", 3);
     assert_eq!(dump(&mut host, "v2_direct", r#"["a"]"#), "a 3 none\n");
     // Incompatible: a required field was added, and nothing converts old data.
-    let expected = "S0015 store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have\n";
+    let expected = "S0016 store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have\n";
     assert_eq!(dump(&mut host, "v2_strict_direct", r#"["a"]"#), expected);
     let before = host.file("data/log").expect("the log").to_string();
     let out = run_on(
         &mut host,
-        "    io.println(write(read, dir, key, v2_strict_direct(), \"b\", 1))?",
+        "    io.println(write(cp, read, dir, key, v2_strict_direct(), \"b\", 1))?",
     );
     assert_eq!(out, expected);
     assert_eq!(host.file("data/log").expect("the log"), before);
@@ -547,7 +563,7 @@ fn a_description_only_change_still_reads_and_a_structural_one_does_not() {
     assert_eq!(dump(&mut host, "v1", r#"["a"]"#), "a 3 none\n");
     assert_eq!(
         dump(&mut host, "v1_other_schema", r#"["a"]"#),
-        "S0014 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
+        "S0015 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
     );
 }
 
@@ -576,16 +592,16 @@ fn a_codec_that_breaks_the_rules_is_incompatible_before_any_record_is_read() {
         let mut host = world();
         assert_eq!(
             dump(&mut host, codec, r#"["a"]"#),
-            format!("S0015 store: incompatible schema: {why}\n"),
+            format!("S0016 store: incompatible schema: {why}\n"),
             "{codec}"
         );
         let out = run_on(
             &mut host,
-            &format!("    io.println(write(read, dir, key, {codec}(), \"a\", 1))?"),
+            &format!("    io.println(write(cp, read, dir, key, {codec}(), \"a\", 1))?"),
         );
         assert_eq!(
             out,
-            format!("S0015 store: incompatible schema: {why}\n"),
+            format!("S0016 store: incompatible schema: {why}\n"),
             "{codec}"
         );
         assert!(
@@ -598,20 +614,23 @@ fn a_codec_that_breaks_the_rules_is_incompatible_before_any_record_is_read() {
 #[test]
 fn a_snapshot_is_tagged_and_read_by_its_version_and_fingerprint() {
     let mut host = written("v1", "a", 3);
-    run_on(&mut host, "    io.println(snapshot(read, dir, key, v1()))?");
+    run_on(
+        &mut host,
+        "    io.println(snapshot(cp, read, dir, key, v1()))?",
+    );
     // The snapshot is the only file with the record: the log keeps its last line.
     assert_eq!(dump(&mut host, "v1", r#"["a"]"#), "a 3 none\n");
     assert_eq!(
         dump(&mut host, "v1_other_schema", r#"["a"]"#),
-        "S0014 store: unreadable schema: schema version 1: the schema of this version is not the one the record was written with\n"
+        "S0015 store: unreadable schema: schema version 1: the schema of this version is not the one the record was written with\n"
     );
     assert_eq!(
         dump(&mut host, "plain", r#"["a"]"#),
-        "S0014 store: unreadable schema: schema version 1: the record has a schema version and the codec declares none\n"
+        "S0015 store: unreadable schema: schema version 1: the record has a schema version and the codec declares none\n"
     );
     assert_eq!(
         dump(&mut host, "v2_without_upcaster", r#"["a"]"#),
-        "S0014 store: unreadable schema: schema version 1: no upcaster from version 1\n"
+        "S0015 store: unreadable schema: schema version 1: no upcaster from version 1\n"
     );
 }
 
@@ -621,7 +640,7 @@ fn a_label_and_trust_flag_survive_an_upcast() {
     assert_eq!(
         run_on(
             &mut host,
-            "    io.println(label_of(read, key, v2_direct()))?"
+            "    io.println(label_of(cp, read, key, v2_direct()))?"
         ),
         "public trusted\n"
     );
@@ -629,7 +648,7 @@ fn a_label_and_trust_flag_survive_an_upcast() {
     assert_eq!(
         run_on(
             &mut host,
-            "    io.println(label_of(read, key, v2_function()))?"
+            "    io.println(label_of(cp, read, key, v2_function()))?"
         ),
         "public untrusted\n"
     );
@@ -670,7 +689,7 @@ fn the_format_version_stays_2_and_an_untagged_reader_refuses_a_tagged_store() {
     assert!(log.contains(r#""format":2,"#), "{log}");
     assert_eq!(
         dump(&mut host, "plain", r#"["a"]"#),
-        "S0014 store: unreadable schema: line 1: schema version 1: the record has a schema version and the codec declares none\n"
+        "S0015 store: unreadable schema: line 1: schema version 1: the record has a schema version and the codec declares none\n"
     );
 }
 
@@ -685,6 +704,7 @@ fn old_stores() -> [(&'static str, FakeHost); 2] {
             "snapshot",
             FakeHost::new()
                 .with_dir("data")
+                .with_dir("cp")
                 .with_file("data/log", include_str!("fixtures/store_v0/log"))
                 .with_file("data/snapshot", include_str!("fixtures/store_v0/snapshot")),
         ),
@@ -692,13 +712,24 @@ fn old_stores() -> [(&'static str, FakeHost); 2] {
             "log",
             FakeHost::new()
                 .with_dir("data")
+                .with_dir("cp")
                 .with_file("data/log", include_str!("fixtures/store_v0_log/log")),
         ),
     ]
 }
 
 fn run_old(host: &mut FakeHost, body: &str) -> String {
-    let src = program(body).replace("schema key", "hardening key");
+    // A store from before checkpoints: opened without one, read without one.
+    let src = program(body)
+        .replace("schema key", "hardening key")
+        .replace(
+            "store.open(read, dir, key, codec, cp,",
+            "store.open_unprotected(read, dir, key, codec,",
+        )
+        .replace(
+            "store.read_protected(read, key, codec, cp)",
+            "store.read(read, key, codec)",
+        );
     let out = run_differential(host, &src, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -715,31 +746,31 @@ fn a_store_written_before_schema_versions_opens_and_reads_through_version_zero()
         let read = |host: &mut FakeHost, codec: &str| {
             run_old(
                 host,
-                &format!("    io.println(dump(read, key, {codec}(), {names}))?"),
+                &format!("    io.println(dump(cp, read, key, {codec}(), {names}))?"),
             )
         };
         assert_eq!(read(&mut host, "plain"), want, "{name}");
         assert_eq!(read(&mut host, "v1_from_legacy"), want, "{name}");
         let refused = read(&mut host, "v1");
         assert!(
-            refused.starts_with("S0014 store: unreadable schema: ")
+            refused.starts_with("S0015 store: unreadable schema: ")
                 && refused.ends_with("schema version 0: no upcaster from version 0\n"),
             "{name}: {refused}"
         );
         // A versioned codec writes beside the old records, and all read.
         let wrote = run_old(
             &mut host,
-            "    io.println(write(read, dir, key, v2_from_legacy(), \"b\", 5))?",
+            "    io.println(write(cp, read, dir, key, v2_from_legacy(), \"b\", 5))?",
         );
         assert_eq!(wrote, "wrote\n", "{name}");
         let out = run_old(
             &mut host,
-            "    io.println(dump(read, key, v2_from_legacy(), [\"k1\", \"k3\", \"b\"]))?",
+            "    io.println(dump(cp, read, key, v2_from_legacy(), [\"k1\", \"k3\", \"b\"]))?",
         );
         assert_eq!(out, "k1 3 none\nk3 4 none\nb 5 new\n", "{name}");
         // The old code's reader (no version) now refuses the tagged record.
         let out = read(&mut host, "plain");
-        assert!(out.starts_with("S0014 "), "{name}: {out}");
+        assert!(out.starts_with("S0015 "), "{name}: {out}");
     }
 }
 
@@ -748,7 +779,7 @@ fn history_shows_old_versions_upcast_with_their_actor_and_new_ones_beside_them()
     let mut host = world();
     let out = run_on(
         &mut host,
-        r#"    let r = store.open(read, dir, key, v1(), |s: store.Store<Item>| {
+        r#"    let r = store.open(read, dir, key, v1(), cp, |s: store.Store<Item>| {
         var st = s
         st.set_actor("alice")
         let _ = st.put("a", item("a", 1))
@@ -763,7 +794,7 @@ fn history_shows_old_versions_upcast_with_their_actor_and_new_ones_beside_them()
     let out = run_on(
         &mut host,
         r#"    let hist = store.History.new(read, "")
-    let r = store.open(read, dir, key, v2_function(), |s: store.Store<Item>| {
+    let r = store.open(read, dir, key, v2_function(), cp, |s: store.Store<Item>| {
         var st = s
         st.set_actor("bob")
         let _ = st.put("a", item("a", 2))

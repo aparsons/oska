@@ -4,7 +4,7 @@
 //! in the log (the operation `redact`, the key, the target, a reason code and
 //! the actor), so the chain shows it, and it needs the erasure capability. The
 //! version keeps its sequence number, key and label and reads as `Redacted`
-//! (`S0016`) from `get_at`, `diff` and `restore`. `verify` counts redactions
+//! (`S0017`) from `get_at`, `diff` and `restore`. `verify` counts redactions
 //! and does not call them damage. The version's own line is not rewritten (its
 //! hash is linked to by the next record); `redact` takes the snapshot itself,
 //! which drops the log's front, so the sealed body is gone from the live files
@@ -30,6 +30,7 @@ use std::path::Path;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -127,10 +128,22 @@ fn report(read: DirRead, key: Secret<Bytes>) -> Untrusted<String> {{
     }}
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("redaction key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let hist = store.History.new(read, "")
     let kread = fs.read_only().restrict_to("/keys")
@@ -146,7 +159,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 /// Run `steps` in a writer on `/data`; each `lines.push(...)` is printed.
 fn writer(steps: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
         var lines: List<Untrusted<String>> = []
 {steps}
@@ -162,7 +175,7 @@ fn writer(steps: &str) -> String {
 /// Run `steps` in a reader on `/data`.
 fn reader(steps: &str) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(st) => {{
             var lines: List<Untrusted<String>> = []
 {steps}
@@ -183,7 +196,10 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data").with_dir("keys")
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_dir("keys")
 }
 
 /// `a` written by alice (1), bob (2) and carol (3); `b` by nobody (4).
@@ -217,11 +233,11 @@ fn a_redacted_version_is_unreadable_and_the_chain_verifies() {
         run_on(&mut host, &writer(&steps)),
         "\
 ok
-S0016 store: redacted: the body of the version at sequence 1 was redacted
-S0016 store: redacted: the body of the version at sequence 1 was redacted
-S0016 store: redacted: the body of the version at sequence 1 was redacted
-S0016 store: redacted: the body of the version at sequence 1 was redacted
-S0016 store: redacted: the body of the version at sequence 1 was redacted
+S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0017 store: redacted: the body of the version at sequence 1 was redacted
 revision 3
 [3 put carol 3 | 1 put alice redacted]
 "
@@ -239,8 +255,8 @@ revision 3
     assert_eq!(
         out,
         "\
-S0016 store: redacted: the body of the version at sequence 1 was redacted
-S0016 store: redacted: the body of the version at sequence 1 was redacted
+S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0017 store: redacted: the body of the version at sequence 1 was redacted
 [3 put carol 3 | 1 put alice redacted]
 [5 a 1 subject_request erin]
 {\"ok\":true,\"lines\":1,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":1}
@@ -331,14 +347,14 @@ fn what_cannot_be_redacted_is_refused_and_writes_nothing() {
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
         "\
-S0022 store: not redactable: the version at sequence 3: the key's current version cannot be redacted; delete or overwrite the key first
-S0013 store: no such version: no retained version was written at sequence 99
-S0013 store: no such version: no retained version was written at sequence 4
-S0013 store: no such version: no retained version was written at sequence 1
-S0022 store: not redactable: the version at sequence 5: a tombstone has no body
+S0023 store: not redactable: the version at sequence 3: the key's current version cannot be redacted; delete or overwrite the key first
+S0014 store: no such version: no retained version was written at sequence 99
+S0014 store: no such version: no retained version was written at sequence 4
+S0014 store: no such version: no retained version was written at sequence 1
+S0023 store: not redactable: the version at sequence 5: a tombstone has no body
 ok
-S0022 store: not redactable: the version at sequence 1: the version is already redacted
-S0013 store: no such version: no retained version was written at sequence 4
+S0023 store: not redactable: the version at sequence 1: the version is already redacted
+S0014 store: no such version: no retained version was written at sequence 4
 []
 sequence 6
 "
@@ -358,7 +374,7 @@ fn a_redaction_names_its_actor() {
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
-S0022 store: not redactable: the version at sequence 1: a redaction names its actor: call set_actor first
+S0023 store: not redactable: the version at sequence 1: a redaction names its actor: call set_actor first
 sequence 2
 [2 put - 2 | 1 put - 1]
 ok
@@ -370,6 +386,7 @@ ok
 fn redaction_needs_the_erasure_capability_and_a_reader_cannot_redact() {
     // No capability in scope at all: the checker refuses the call.
     let src = r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item { qty: Int }
@@ -382,12 +399,24 @@ fn from_value(v: json.Value) -> Option<Item> {
     Some(Item(qty: v.int("qty")?))
 }
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("k".to_bytes())
+    let cp = match capability(fs) {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
     let codec = store.Codec.new(to_value, from_value)
-    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         st.redact(1)
     })
@@ -397,8 +426,8 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
     assert_refused(src, "E0224");
     // A reader has no `redact`.
     let reader = src.replace(
-        "let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {\n        var st = s\n        st.redact(1)\n    })",
-        "let r = store.read(read, key, codec)\n    match r {\n        Ok(st) => {\n            let _ = st.redact(1)\n        }\n        Err(_) => {}\n    }",
+        "let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {\n        var st = s\n        st.redact(1)\n    })",
+        "let r = store.read_protected(read, key, codec, cp)\n    match r {\n        Ok(st) => {\n            let _ = st.redact(1)\n        }\n        Err(_) => {}\n    }",
     );
     assert_refused(&reader, "E0228");
 }
@@ -457,7 +486,7 @@ fn a_redacted_version_of_a_deleted_key_stays_as_a_mark() {
         "\
 ok
 [1 put alice redacted]
-S0016 store: redacted: the body of the version at sequence 1 was redacted
+S0017 store: redacted: the body of the version at sequence 1 was redacted
 "
     );
 }
@@ -568,7 +597,7 @@ fn a_log_that_redacts_what_redact_would_refuse_is_content_not_a_redaction() {
         let out = run_on(&mut host, &reader(steps));
         if what == "a redaction that is allowed" {
             // The same forged record, when `redact` would accept it, reads as a redaction.
-            assert!(out.starts_with("S0016"), "{what}: {out}");
+            assert!(out.starts_with("S0017"), "{what}: {out}");
         } else {
             assert!(
                 out.starts_with("store: ") && out.contains("line 4"),
@@ -631,7 +660,7 @@ fn crash_program() -> String {
         let _ = st.snapshot()
         let _ = io.println("ack snapshot")"#;
     program(&format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {steps}
         "done"
@@ -645,7 +674,7 @@ fn crash_program() -> String {
 
 /// What a recovery shows: it opens for writing, reads the key, version 1 and
 /// the report, and tries the redaction again.
-const RECOVER: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const RECOVER: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let again = unit(st.redact(erasure, "a", 1, store.RedactReason.SubjectRequest))
         let _ = io.println(again)
@@ -655,7 +684,7 @@ const RECOVER: &str = r#"    let r = store.open(read, dir, key, codec, |s: store
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }
-    match store.read(read, key, codec) {
+    match store.read_protected(read, key, codec, cp) {
         Ok(st) => {
             match st.get("a") {
                 Some(i) => io.println("current {i.qty}")?
@@ -698,9 +727,9 @@ fn a_crash_at_every_step_of_a_redaction_leaves_a_store_that_opens() {
         let again = &shown[0];
         assert!(
             again == "ok"
-                || again.starts_with("S0022")
-                || again.starts_with("S0013")
-                || again.starts_with("S0022"),
+                || again.starts_with("S0023")
+                || again.starts_with("S0014")
+                || again.starts_with("S0023"),
             "after {at}: {again}"
         );
         if acked_puts {
@@ -713,13 +742,13 @@ fn a_crash_at_every_step_of_a_redaction_leaves_a_store_that_opens() {
         let version = &shown[shown.len() - 2];
         if acked_redaction {
             assert!(
-                version.starts_with("S0016") || version.starts_with("S0013"),
+                version.starts_with("S0017") || version.starts_with("S0014"),
                 "after {at}: an acknowledged redaction came back: {version}"
             );
         }
-        if version.starts_with("S0016") {
+        if version.starts_with("S0017") {
             redacted_seen += 1;
-        } else if version.starts_with("S0013") {
+        } else if version.starts_with("S0014") {
             dropped_seen += 1;
         } else if version.starts_with("1 put") {
             plain_seen += 1;

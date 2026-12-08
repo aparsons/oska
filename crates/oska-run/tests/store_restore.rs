@@ -3,8 +3,8 @@
 //! a diff puts two versions of a key side by side with the label of each as
 //! read, and `restore` writes an old version as a new write with the joined
 //! label, never lowering it. `restore_if` is `restore` conditional on the
-//! key's revision. A redacted or erased version is a typed error (`S0016`,
-//! `S0017`). Each program runs on the interpreter and natively
+//! key's revision. A redacted or erased version is a typed error (`S0017`,
+//! `S0018`). Each program runs on the interpreter and natively
 //! (`common/mod.rs`) and must print the same. The printed errors are the
 //! golden file `tests/golden/store_restore.txt`; regenerate it with
 //! `UPDATE_GOLDEN=1 cargo test -p oska-run --test store_restore`.
@@ -24,6 +24,7 @@ use std::path::Path;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -123,10 +124,22 @@ fn one(result: Result<store.Version<Item>, store.StoreError>) -> Untrusted<Strin
     }}
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("history key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
     let hist = store.History.new(read, "")
@@ -141,7 +154,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 /// is printed.
 fn writer_with(codec: &str, steps: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, {codec}, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, {codec}, cp, |s: store.Store<Item>| {{
         var st = s
         var lines: List<Untrusted<String>> = []
 {steps}
@@ -161,7 +174,7 @@ fn writer(steps: &str) -> String {
 /// Run `steps` in a reader on `/data`.
 fn reader(steps: &str) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(st) => {{
             var lines: List<Untrusted<String>> = []
 {steps}
@@ -182,7 +195,7 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 /// `a` written by alice (1), bob (2), deleted by carol (3), written by dave
@@ -215,7 +228,7 @@ fn restore_appends_a_new_write_and_never_lowers_the_label() {
     // trusted label a fresh write through that store gets.
     let mut host = world();
     trusted_then_untrusted(&mut host);
-    let body = r#"    let r = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         var lines: List<Untrusted<String>> = []
         lines.push(unit(st.restore(hist, "a", 1)))
@@ -301,12 +314,12 @@ fn restore_if_writes_only_when_the_key_is_still_at_the_revision() {
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
         "\
-S0010 store: conflict: expected revision 3, the key is at revision 4
+S0011 store: conflict: expected revision 3, the key is at revision 4
 revision 4
 ok
 revision 6
-S0013 store: no such version: no retained version was written at sequence 1
-S0013 store: no such version: no retained version was written at sequence 99
+S0014 store: no such version: no retained version was written at sequence 1
+S0014 store: no such version: no retained version was written at sequence 99
 revision 6
 "
     );
@@ -328,8 +341,8 @@ fn restore_needs_a_history_capability_that_covers_the_key_and_writes_nothing_oth
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
-S0012 store: history denied: the capability does not cover this key in this store
-S0012 store: history denied: the capability does not cover this key in this store
+S0013 store: history denied: the capability does not cover this key in this store
+S0013 store: history denied: the capability does not cover this key in this store
 ok
 revision a 1
 revision b 3
@@ -338,7 +351,7 @@ ok
     );
     assert_refused(
         &program(
-            r#"    let _ = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+            r#"    let _ = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.restore("a", 1)
         0
@@ -352,7 +365,7 @@ ok
 fn a_reader_cannot_restore() {
     assert_refused(
         &program(
-            r#"    match store.read(read, key, codec) {
+            r#"    match store.read_protected(read, key, codec, cp) {
         Ok(st) => {
             let _ = st.restore(hist, "a", 1)
         }
@@ -379,9 +392,9 @@ fn a_diff_has_both_sides_with_the_label_each_is_read_with() {
 1 put - public untrusted 1 -> 2 put - public untrusted 2
 2 put - public untrusted 2 -> 2 put - public untrusted 2
 2 put - public untrusted 2 -> 1 put - public untrusted 1
-S0013 store: no such version: no retained version was written at sequence 7
-S0013 store: no such version: no retained version was written at sequence 7
-S0012 store: history denied: the capability does not cover this key in this store
+S0014 store: no such version: no retained version was written at sequence 7
+S0014 store: no such version: no retained version was written at sequence 7
+S0013 store: history denied: the capability does not cover this key in this store
 "
     );
 }

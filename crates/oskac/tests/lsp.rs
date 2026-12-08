@@ -874,3 +874,380 @@ fn a_request_naming_a_path_outside_the_package_is_refused() {
     );
     assert_eq!(symbols.get("result"), Some(&JsonValue::Null));
 }
+
+// ---- Semantic tokens (spec #1224) ----
+
+/// The decoded `textDocument/semanticTokens/full` reply for `text` in a
+/// package: `(line, character, length, type name, modifiers)` for each
+/// token, the modifiers joined with `+`.
+type Token = (u64, u64, u64, String, String);
+
+fn decoded_tokens(name: &str, text: &str, encodings: Option<&str>) -> Vec<Token> {
+    let (dir, file) = package(name, text);
+    let mut editor = Editor::start(&dir);
+    let init = editor.initialize_in(&dir, encodings);
+    let provider = field(
+        field(field(&init, "result"), "capabilities"),
+        "semanticTokensProvider",
+    );
+    let types: Vec<String> = field(field(provider, "legend"), "tokenTypes")
+        .as_array()
+        .expect("types")
+        .iter()
+        .map(|t| t.as_str().expect("a name").to_string())
+        .collect();
+    let modifiers: Vec<String> = field(field(provider, "legend"), "tokenModifiers")
+        .as_array()
+        .expect("modifiers")
+        .iter()
+        .map(|t| t.as_str().expect("a name").to_string())
+        .collect();
+    editor.did_open(&file, text);
+    let params = format!(
+        "{{\"textDocument\":{{\"uri\":{}}}}}",
+        common::lsp::json_text(&common::lsp::file_uri(&file))
+    );
+    let reply = editor.skip_diagnostics_then_call("textDocument/semanticTokens/full", &params);
+    let data: Vec<u64> = field(field(&reply, "result"), "data")
+        .as_array()
+        .expect("data")
+        .iter()
+        .map(number)
+        .collect();
+    assert_eq!(data.len() % 5, 0, "five numbers a token: {data:?}");
+    let (mut line, mut start) = (0, 0);
+    data.chunks(5)
+        .map(|t| {
+            line += t[0];
+            start = if t[0] == 0 { start + t[1] } else { t[1] };
+            (
+                line,
+                start,
+                t[2],
+                types[usize::try_from(t[3]).expect("index")].clone(),
+                modifiers
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| t[4] & (1 << bit) != 0)
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("+"),
+            )
+        })
+        .collect()
+}
+
+/// The tokens the lexer classes alone: keyword, string, number, comment.
+fn semantic_tokens(
+    name: &str,
+    text: &str,
+    encodings: Option<&str>,
+) -> Vec<(u64, u64, u64, String)> {
+    decoded_tokens(name, text, encodings)
+        .into_iter()
+        .filter(|t| ["keyword", "string", "number", "comment"].contains(&t.3.as_str()))
+        .map(|t| (t.0, t.1, t.2, t.3))
+        .collect()
+}
+
+#[test]
+fn initialize_advertises_the_semantic_token_legend() {
+    let (dir, _) = package("lsp-sem-legend", GOOD);
+    let mut editor = Editor::start(&dir);
+    let reply = editor.initialize_in(&dir, None);
+    let provider = field(
+        field(field(&reply, "result"), "capabilities"),
+        "semanticTokensProvider",
+    );
+    let legend = field(provider, "legend");
+    let names = |key: &str| -> Vec<&str> {
+        field(legend, key)
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|n| n.as_str().expect("a name"))
+            .collect()
+    };
+    // New types go at the end: an index never changes meaning.
+    assert_eq!(
+        names("tokenTypes")[..4],
+        ["keyword", "string", "number", "comment"]
+    );
+    assert!(names("tokenTypes").contains(&"parameter"));
+    assert_eq!(names("tokenModifiers"), ["definition", "authority"]);
+    // Full requests only: range and delta are not offered.
+    assert_eq!(field(provider, "full").as_bool(), Some(true));
+    assert_eq!(field(provider, "range").as_bool(), Some(false));
+}
+
+#[test]
+fn a_fixture_gets_a_class_for_keyword_string_number_and_comment() {
+    let text = "fn main() {\n    let n = 42 // count\n    let s = \"hi\"\n}\n";
+    let got = semantic_tokens("lsp-sem-classes", text, None);
+    let want = |line, character, length, class: &str| (line, character, length, class.to_string());
+    assert_eq!(
+        got,
+        [
+            want(0, 0, 2, "keyword"),
+            want(1, 4, 3, "keyword"),
+            want(1, 12, 2, "number"),
+            want(1, 15, 8, "comment"),
+            want(2, 4, 3, "keyword"),
+            want(2, 12, 4, "string"),
+        ]
+    );
+}
+
+#[test]
+fn non_ascii_text_gives_positions_in_each_encoding() {
+    // `é` is 1 UTF-16 unit and 2 bytes; `😀` is 2 units and 4 bytes.
+    let text = "let s = \"é😀\" let n = 7\n";
+    let want = |character: u64, length: u64, class: &str| (0, character, length, class.to_string());
+    let utf16 = semantic_tokens("lsp-sem-utf16", text, Some("[\"utf-16\"]"));
+    assert_eq!(
+        utf16,
+        [
+            want(0, 3, "keyword"),
+            want(8, 5, "string"),
+            want(14, 3, "keyword"),
+            want(22, 1, "number"),
+        ]
+    );
+    let utf8 = semantic_tokens("lsp-sem-utf8", text, Some("[\"utf-8\",\"utf-16\"]"));
+    assert_eq!(
+        utf8,
+        [
+            want(0, 3, "keyword"),
+            want(8, 8, "string"),
+            want(17, 3, "keyword"),
+            want(25, 1, "number"),
+        ]
+    );
+}
+
+#[test]
+fn the_keyword_classes_agree_with_the_generated_lexer_tables() {
+    let tables = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../editors/tables/lexer-tables.json"),
+    )
+    .expect("the committed lexer tables");
+    let tables = oska_syntax::parse_json(&tables).expect("tables are JSON");
+    let words: Vec<String> = ["keywords", "constants"]
+        .iter()
+        .flat_map(|key| field(&tables, key).as_array().expect("a list"))
+        .map(|w| w.as_str().expect("a word").to_string())
+        .collect();
+    assert!(words.len() > 20, "{words:?}");
+    let got = semantic_tokens("lsp-sem-tables", &words.join(" "), None);
+    assert_eq!(got.len(), words.len(), "{got:?}");
+    assert!(got.iter().all(|t| t.3 == "keyword"), "{got:?}");
+}
+
+/// The token at `line`, `character`: its type and modifiers.
+fn token_at(tokens: &[Token], line: u64, character: u64) -> Option<(&str, &str)> {
+    tokens
+        .iter()
+        .find(|t| t.0 == line && t.1 == character)
+        .map(|t| (t.3.as_str(), t.4.as_str()))
+}
+
+const NAMES: &str = "struct Point {\n    x: Int,\n}\n\ntrait Shape {\n    fn area(self) -> Int\n}\n\nenum Mode {\n    Fast,\n}\n\nfn double(n: Int) -> Int {\n    let twice = n + n\n    twice\n}\n\nfn main() {\n    let p = Point(x: 1)\n    let m = double(p.x)\n}\n";
+
+#[test]
+fn each_name_kind_gets_its_class() {
+    let tokens = decoded_tokens("lsp-sem-kinds", NAMES, None);
+    let at = |needle: &str, nth: usize| {
+        let (line, character) = find(NAMES, needle, nth);
+        token_at(&tokens, line as u64, character as u64).expect("a token")
+    };
+    assert_eq!(at("Point", 0), ("type", "definition"));
+    assert_eq!(at("Point", 1), ("type", ""));
+    assert_eq!(at("Shape", 0), ("interface", "definition"));
+    assert_eq!(at("area", 0), ("method", "definition"));
+    assert_eq!(at("Mode", 0), ("type", "definition"));
+    assert_eq!(at("Fast", 0), ("enumMember", "definition"));
+    assert_eq!(at("x", 0), ("property", "definition"));
+    assert_eq!(at("double", 0), ("function", "definition"));
+    assert_eq!(at("double", 1), ("function", ""));
+    assert_eq!(at("n", 0), ("parameter", "definition"));
+    assert_eq!(at("n", 1), ("parameter", ""));
+    assert_eq!(at("twice", 0), ("variable", "definition"));
+    assert_eq!(at("twice", 1), ("variable", ""));
+    assert_eq!(at("p", 0), ("variable", "definition"));
+    assert_eq!(at("p", 1), ("variable", ""));
+}
+
+const AUTHORITY: &str =
+    "fn read(fs: FsRead) -> Int {\n    let n = 1\n    let d = fs\n    n\n}\n\nfn main() {}\n";
+
+#[test]
+fn a_capability_value_holds_authority_and_a_plain_value_does_not() {
+    let tokens = decoded_tokens("lsp-sem-authority", AUTHORITY, None);
+    let at = |needle: &str, nth: usize| {
+        let (line, character) = find(AUTHORITY, needle, nth);
+        token_at(&tokens, line as u64, character as u64).expect("a token")
+    };
+    // The parameter, its use, and a local that copies it.
+    assert_eq!(at("fs", 0), ("parameter", "definition+authority"));
+    assert_eq!(at("fs", 1), ("parameter", "authority"));
+    assert_eq!(at("d", 0), ("variable", "definition+authority"));
+    // A plain value does not.
+    assert_eq!(at("n", 0), ("variable", "definition"));
+    assert_eq!(at("n", 1), ("variable", ""));
+    // The built-in capability type, named in the signature.
+    assert_eq!(at("FsRead", 0), ("capability", "authority"));
+}
+
+#[test]
+fn a_name_that_looks_like_a_capability_in_a_comment_or_string_is_not_marked() {
+    let src = "// let fs = FsRead\nfn main() {\n    let s = \"FsRead fs\"\n}\n";
+    let tokens = decoded_tokens("lsp-sem-lookalike", src, None);
+    let marked: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| t.3 == "capability" || t.4.contains("authority"))
+        .collect();
+    assert!(marked.is_empty(), "{marked:?}");
+    // The comment and the string stay what they are.
+    assert_eq!(token_at(&tokens, 0, 0), Some(("comment", "")));
+    assert_eq!(token_at(&tokens, 2, 12), Some(("string", "")));
+}
+
+/// The decoded tokens of the open file at `path`, asked of a running
+/// editor.
+fn tokens_of_open_file(editor: &mut Editor, path: &std::path::Path) -> Vec<Token> {
+    let init_types = [
+        "keyword",
+        "string",
+        "number",
+        "comment",
+        "function",
+        "type",
+        "interface",
+        "property",
+        "variable",
+        "parameter",
+        "capability",
+        "enumMember",
+        "typeParameter",
+        "method",
+    ];
+    let params = format!(
+        "{{\"textDocument\":{{\"uri\":{}}}}}",
+        common::lsp::json_text(&common::lsp::file_uri(path))
+    );
+    let reply = editor.skip_diagnostics_then_call("textDocument/semanticTokens/full", &params);
+    let data: Vec<u64> = field(field(&reply, "result"), "data")
+        .as_array()
+        .expect("data")
+        .iter()
+        .map(number)
+        .collect();
+    let (mut line, mut start) = (0, 0);
+    data.chunks(5)
+        .map(|t| {
+            line += t[0];
+            start = if t[0] == 0 { start + t[1] } else { t[1] };
+            let modifiers = [(1, "definition"), (2, "authority")]
+                .iter()
+                .filter(|(bit, _)| t[4] & bit != 0)
+                .map(|(_, name)| *name)
+                .collect::<Vec<_>>()
+                .join("+");
+            (
+                line,
+                start,
+                t[2],
+                init_types[usize::try_from(t[3]).expect("index")].to_string(),
+                modifiers,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_intact_part_of_a_file_with_a_syntax_error_keeps_its_colour() {
+    let good = "fn double(n: Int) -> Int {\n    n + n\n}\n\nfn main() {}\n";
+    let broken = "fn double(n: Int) -> Int {\n    n + n\n}\n\nfn main() {\n    let = \n}\n";
+    let (dir, file) = package("lsp-sem-broken", good);
+    let mut editor = Editor::start(&dir);
+    editor.initialize_in(&dir, None);
+    editor.did_open(&file, good);
+    editor.next_diagnostics();
+    editor.did_change(&file, broken);
+    let tokens = tokens_of_open_file(&mut editor, &file);
+    // Names above the edit still come from the last good check.
+    assert_eq!(token_at(&tokens, 0, 3), Some(("function", "definition")));
+    assert_eq!(token_at(&tokens, 0, 10), Some(("parameter", "definition")));
+    assert_eq!(token_at(&tokens, 1, 4), Some(("parameter", "")));
+    // The broken line has its keyword from the lexer alone.
+    assert_eq!(token_at(&tokens, 5, 4), Some(("keyword", "")));
+}
+
+#[test]
+fn a_line_the_lexer_cannot_read_leaves_the_rest_of_the_file_coloured() {
+    let src = "fn main() {}\nlet s = \"oops\nlet n = 1\n";
+    let tokens = semantic_tokens("lsp-sem-lex-error", src, None);
+    let has = |line, character, class: &str| {
+        tokens
+            .iter()
+            .any(|t| t.0 == line && t.1 == character && t.3 == class)
+    };
+    assert!(has(0, 0, "keyword"));
+    assert!(has(1, 0, "keyword"));
+    assert!(has(2, 0, "keyword"));
+    assert!(has(2, 8, "number"));
+}
+
+#[test]
+fn a_stale_index_never_colours_a_file_of_another_package() {
+    let good = "fn double(n: Int) -> Int {\n    n + n\n}\n\nfn main() {}\n";
+    let broken = "fn double(n: Int) -> Int {\n    n + n\n}\n\nfn main( {}\n";
+    let root = Scratch::new("oskac", "lsp-sem-two-packages");
+    let mut files = Vec::new();
+    for name in ["a", "b"] {
+        std::fs::create_dir_all(root.join(name).join("src")).expect("src");
+        std::fs::write(root.join(name).join("oska.toml"), MANIFEST).expect("manifest");
+        let main = root.join(name).join("src").join("main.osk");
+        std::fs::write(&main, if name == "a" { good } else { broken }).expect("main.osk");
+        files.push(main);
+    }
+    let mut editor = Editor::start(&root);
+    editor.initialize_in(&root, None);
+    editor.did_open(&files[0], good);
+    editor.next_diagnostics();
+    // The same shape of file, in a package whose check made no index.
+    editor.did_open(&files[1], broken);
+    let tokens = tokens_of_open_file(&mut editor, &files[1]);
+    let named: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| !["keyword", "string", "number", "comment"].contains(&t.3.as_str()))
+        .collect();
+    assert!(
+        named.is_empty(),
+        "package a's names in package b: {named:?}"
+    );
+    // Package a itself is still coloured.
+    let a = tokens_of_open_file(&mut editor, &files[0]);
+    assert!(!a.is_empty(), "no tokens for package a");
+    assert_eq!(token_at(&a, 0, 3), Some(("function", "definition")));
+}
+
+#[test]
+fn a_file_built_to_make_millions_of_tokens_gets_a_bounded_reply() {
+    // 500 000 numbers in 1 MB: more than a reply carries.
+    let src = "1 ".repeat(500_000);
+    let (dir, file) = package("lsp-sem-huge", &src);
+    let mut editor = Editor::start(&dir);
+    editor.initialize_in(&dir, None);
+    editor.did_open(&file, &src);
+    let tokens = tokens_of_open_file(&mut editor, &file);
+    assert!(
+        !tokens.is_empty() && tokens.len() <= 400_000,
+        "{} tokens",
+        tokens.len()
+    );
+    // The server still answers.
+    let reply = editor.skip_diagnostics_then_call("shutdown", "null");
+    assert_eq!(reply.get("result"), Some(&JsonValue::Null));
+}

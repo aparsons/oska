@@ -20,6 +20,7 @@ mod frame;
 mod message;
 mod navigate;
 mod position;
+mod semantic;
 mod symbols;
 mod uri;
 mod workspace;
@@ -213,6 +214,19 @@ impl Server {
                     &self.workspace.document_symbols(uri_text),
                 ))
             }
+            (Phase::Running, "textDocument/semanticTokens/full") => {
+                let uri_text = document_uri(params).unwrap_or_default();
+                // Names come from the index: check first if none has run.
+                let mut replies = self.workspace.ensure_checked(uri_text);
+                replies.push(message::result(
+                    id,
+                    &self.workspace.semantic_tokens(uri_text),
+                ));
+                Step {
+                    replies,
+                    exit: None,
+                }
+            }
             (Phase::Running, "workspace/symbol") => {
                 let query = params
                     .and_then(|p| p.get("query"))
@@ -364,8 +378,9 @@ impl Server {
 /// diagnostics for the documents the client syncs in full.
 fn initialize_result(encoding: position::Encoding) -> String {
     format!(
-        "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":{{}}}},\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true}},\"serverInfo\":{{\"name\":\"oskac\",\"version\":{}}}}}",
+        "{{\"capabilities\":{{\"positionEncoding\":\"{}\",\"textDocumentSync\":{{\"openClose\":true,\"change\":1,\"save\":{{}}}},\"definitionProvider\":true,\"referencesProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"semanticTokensProvider\":{}}},\"serverInfo\":{{\"name\":\"oskac\",\"version\":{}}}}}",
         encoding.name(),
+        semantic::capability(),
         crate::json::quote(env!("CARGO_PKG_VERSION"))
     )
 }

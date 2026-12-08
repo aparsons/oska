@@ -20,7 +20,7 @@
 //! into per-file ones when it locates the report, as it does a
 //! diagnostic's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use oska_syntax::ast::{
     self, Block, Expr, ExprKind, Fields, FnDecl, GenericParam, Item, ItemKind, Module, Pattern,
@@ -28,6 +28,8 @@ use oska_syntax::ast::{
 };
 use oska_syntax::Span;
 
+use crate::authority::capability_bearing;
+use crate::collect::Decls;
 use crate::program::lower::{Resolution, Resolutions, Typing};
 use crate::ty::Ty;
 
@@ -44,8 +46,10 @@ pub enum Kind {
     Method,
     /// A module constant.
     Const,
-    /// A struct, enum or trait.
+    /// A struct or enum.
     Type,
+    /// A trait.
+    Trait,
     /// A generic parameter.
     TypeParam,
     /// An enum variant.
@@ -89,6 +93,12 @@ pub struct Entry {
     /// For a `let` binding, and every use of one: the span of the value it
     /// was given, so a hover can say what a capability was narrowed from.
     pub initializer: Option<Span>,
+    /// Whether the value the name stands for holds authority: its type
+    /// is capability-bearing (a built-in capability, a `cap fn`, or a
+    /// type that contains one). Set for a local or a parameter and each
+    /// use of one, from the checker's own types, never from the name's
+    /// text; `false` where the type is unsolved.
+    pub authority: bool,
 }
 
 /// Every name of a program, by file.
@@ -160,7 +170,12 @@ impl PositionIndex {
 }
 
 /// Build the index of `module`, whose spans are offsets into one text.
-pub(crate) fn build(module: &Module, resolutions: &Resolutions, typing: &Typing) -> PositionIndex {
+pub(crate) fn build(
+    module: &Module,
+    resolutions: &Resolutions,
+    typing: &Typing,
+    decls: &Decls,
+) -> PositionIndex {
     let mut builder = Builder {
         globals: Globals::collect(module),
         resolutions,
@@ -169,9 +184,12 @@ pub(crate) fn build(module: &Module, resolutions: &Resolutions, typing: &Typing)
         scopes: Vec::new(),
         generics: Vec::new(),
         self_type: None,
+        decls,
+        holders: HashSet::new(),
     };
     builder.module(module);
     let mut entries = builder.entries;
+    let holders = builder.holders;
     let initializers: HashMap<Span, Span> = entries
         .iter()
         .filter(|e| e.role == Role::Definition)
@@ -183,6 +201,12 @@ pub(crate) fn build(module: &Module, resolutions: &Resolutions, typing: &Typing)
                 .definition
                 .and_then(|place| initializers.get(&place.span).copied());
         }
+    }
+    for entry in &mut entries {
+        entry.authority = matches!(entry.kind, Kind::Local | Kind::Param)
+            && entry
+                .definition
+                .is_some_and(|place| holders.contains(&place.span));
     }
     entries.sort_by_key(|e| (e.span.start, e.span.end));
     entries.dedup_by(|a, b| a.span == b.span && a.role == b.role && a.kind == b.kind);
@@ -199,6 +223,8 @@ struct Globals {
     values: HashMap<String, (Span, Kind, Option<String>)>,
     /// Structs, enums and traits, by key.
     types: HashMap<String, Span>,
+    /// The keys in `types` that are traits.
+    traits: HashSet<String>,
     /// Variants, by enum key and name.
     variants: HashMap<(String, String), Span>,
     /// Fields, by the key of the struct, or of the enum and the variant
@@ -252,6 +278,7 @@ impl Globals {
             }
             ItemKind::Trait(t) => {
                 self.types.entry(t.name.name.clone()).or_insert(t.name.span);
+                self.traits.insert(t.name.name.clone());
                 for method in &t.methods {
                     self.method(&t.name.name, method);
                 }
@@ -378,9 +405,35 @@ struct Builder<'a> {
     generics: Vec<(String, Span)>,
     /// The key of the type whose methods are being walked.
     self_type: Option<String>,
+    decls: &'a Decls<'a>,
+    /// The definition spans of the locals and parameters whose value holds
+    /// authority.
+    holders: HashSet<Span>,
 }
 
 impl Builder<'_> {
+    /// The kind of a reference to the type or trait `name`.
+    fn type_kind(&self, name: &str) -> Kind {
+        if self.globals.traits.contains(name) {
+            Kind::Trait
+        } else {
+            Kind::Type
+        }
+    }
+
+    /// Note that the binding defined at `span` holds authority when the
+    /// type checking solved for it is capability-bearing.
+    fn note_authority(&mut self, span: Span) {
+        let bearing = self
+            .typing
+            .types
+            .get(&span)
+            .is_some_and(|ty| capability_bearing(ty, self.decls));
+        if bearing {
+            self.holders.insert(span);
+        }
+    }
+
     fn push(
         &mut self,
         span: Span,
@@ -399,6 +452,7 @@ impl Builder<'_> {
             ty,
             definition: definition.map(|span| Place { file: 0, span }),
             initializer: None,
+            authority: false,
         });
     }
 
@@ -457,7 +511,7 @@ impl Builder<'_> {
                 self.generics.truncate(mark);
             }
             ItemKind::Trait(t) => {
-                self.define(t.name.span, Kind::Type, &t.name.name, None);
+                self.define(t.name.span, Kind::Trait, &t.name.name, None);
                 let mark = self.generic_params(&t.generics);
                 self.self_type = Some(t.name.name.clone());
                 for method in &t.methods {
@@ -549,7 +603,16 @@ impl Builder<'_> {
             self.scopes
                 .push(("self".to_string(), receiver.span, Kind::Param));
         }
-        for param in &f.params {
+        let signature = self.typing.signatures.get(&f.name.span);
+        let param_types: Vec<Ty> = signature.map_or_else(Vec::new, |s| s.params.clone());
+        if let (Some(receiver), Some(self_ty)) =
+            (&f.receiver, signature.and_then(|s| s.self_ty.as_ref()))
+        {
+            if capability_bearing(self_ty, self.decls) {
+                self.holders.insert(receiver.span);
+            }
+        }
+        for (at, param) in f.params.iter().enumerate() {
             self.type_ref(&param.ty);
             self.define(
                 param.name.span,
@@ -557,6 +620,12 @@ impl Builder<'_> {
                 &param.name.name,
                 Some(type_text(&param.ty)),
             );
+            if param_types
+                .get(at)
+                .is_some_and(|ty| capability_bearing(ty, self.decls))
+            {
+                self.holders.insert(param.name.span);
+            }
             self.scopes
                 .push((param.name.name.clone(), param.name.span, Kind::Param));
         }
@@ -610,7 +679,7 @@ impl Builder<'_> {
                     } else if let Some(def) = self.globals.types.get(&first.name).copied() {
                         self.push(
                             first.span,
-                            Kind::Type,
+                            self.type_kind(&first.name),
                             Role::Reference,
                             &first.name,
                             None,
@@ -654,6 +723,7 @@ impl Builder<'_> {
                         .type_of(name.span)
                         .or_else(|| ty.as_ref().map(type_text));
                     self.define(name.span, Kind::Local, &name.name, shown);
+                    self.note_authority(name.span);
                     if let Some(entry) = self.entries.last_mut() {
                         entry.initializer = Some(value.span);
                     }
@@ -679,6 +749,7 @@ impl Builder<'_> {
                     let inner = self.scopes.len();
                     let shown = self.type_of(binding.span);
                     self.define(binding.span, Kind::Local, &binding.name, shown);
+                    self.note_authority(binding.span);
                     self.scopes
                         .push((binding.name.clone(), binding.span, Kind::Local));
                     self.block(body);
@@ -711,7 +782,14 @@ impl Builder<'_> {
             let ty = self.type_of(expr_span).or(sig);
             self.push(span, kind, Role::Reference, name, ty, Some(def));
         } else if let Some(def) = self.globals.types.get(name).copied() {
-            self.push(span, Kind::Type, Role::Reference, name, None, Some(def));
+            self.push(
+                span,
+                self.type_kind(name),
+                Role::Reference,
+                name,
+                None,
+                Some(def),
+            );
         }
     }
 
@@ -780,6 +858,7 @@ impl Builder<'_> {
                         .type_of(param.name.span)
                         .or_else(|| param.ty.as_ref().map(type_text));
                     self.define(param.name.span, Kind::Local, &param.name.name, shown);
+                    self.note_authority(param.name.span);
                     self.scopes
                         .push((param.name.name.clone(), param.name.span, Kind::Local));
                 }
@@ -948,6 +1027,7 @@ impl Builder<'_> {
                 } else {
                     let shown = self.type_of(id.span);
                     self.define(id.span, Kind::Local, &id.name, shown);
+                    self.note_authority(id.span);
                     self.scopes.push((id.name.clone(), id.span, Kind::Local));
                 }
             }
@@ -956,7 +1036,7 @@ impl Builder<'_> {
                     if let Some(def) = self.globals.types.get(&owner.name).copied() {
                         self.push(
                             owner.span,
-                            Kind::Type,
+                            self.type_kind(&owner.name),
                             Role::Reference,
                             &owner.name,
                             None,

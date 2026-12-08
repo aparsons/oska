@@ -85,8 +85,14 @@ fn assert_golden(case: &str, files: &[(&str, &str)], args: &[&str]) -> Scratch {
 
 /// A program whose `main` takes `capability` and writes one line.
 fn needing(capability: &str) -> String {
+    // `Spawn` and `Sched` are in `std` modules, which a program imports.
+    let import = match capability {
+        "Spawn" => "use std.proc.{Spawn}\n\n",
+        "Sched" => "use std.sched.{Sched}\n\n",
+        _ => "",
+    };
     format!(
-        "fn main(held: {capability}, io: Stdout) -> Result<(), IoError> {{\n    io.println(\"hello\")\n}}\n"
+        "{import}fn main(held: {capability}, io: Stdout) -> Result<(), IoError> {{\n    io.println(\"hello\")\n}}\n"
     )
 }
 

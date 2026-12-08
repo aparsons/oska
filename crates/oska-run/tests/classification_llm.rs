@@ -22,7 +22,8 @@ use common::run_fake;
 /// `extra` after it.
 fn program(params: &str, call: &str) -> String {
     format!(
-        "use std.llm\n\
+        "use std.budget.{{Budget}}\n\
+         use std.llm\n\
          fn ask(model: llm.Model, budget: Budget{params}) \
          -> Result<Untrusted<String>, llm.LlmError> {{\n    {call}\n}}\n\
          fn main(io: Stdout) -> Result<(), IoError> {{\n    io.println(\"done\")\n}}\n"

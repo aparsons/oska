@@ -90,6 +90,7 @@
 // above a `pub` item is its description in the API reference.
 
 use std.chacha20poly1305
+use std.ed25519
 use std.hkdf
 use std.json
 use std.sha2
@@ -98,6 +99,11 @@ use std.sha2
 // header has no `format` is version 1, as every record was before ADR 0053;
 // a header that names a version above this one is `Format` (`S0009`).
 const FORMAT: Int = 2
+
+// The file in a store's directory that marks it as protected by a checkpoint,
+// and the file in the checkpoint directory that holds the checkpoint.
+const MARKER: String = "protected"
+const CHECKPOINT_FILE: String = "checkpoint"
 
 // The hash that the first record links to: 64 zeros.
 const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -144,67 +150,74 @@ pub enum StoreError {
     // not read: the line and the version (`0` when the header's value is
     // not a whole number). Nothing is read or repaired.
     Format(Int, Int),
-    // `S0010`: a conditional write named a revision that the key no longer
+    // `S0011`: a conditional write named a revision that the key no longer
     // has: the revision the caller expected and the revision the key has
     // (`0` for a key with no record). Nothing was written.
     Conflict(Int, Int),
-    // `S0011`: `changes_since` was asked for changes after a sequence number
+    // `S0012`: `changes_since` was asked for changes after a sequence number
     // that the store no longer holds the changes of: the number asked and
     // the oldest one the store keeps changes after (the sequence number its
     // snapshot ends at, `0` with no snapshot). Nothing was read.
     TooOld(Int, Int),
-    // `S0012`: the history capability does not cover the key in this store (ADR
+    // `S0013`: the history capability does not cover the key in this store (ADR
     // 0056): its prefix is not a prefix of the key, or its directory is not
     // this store's. Nothing was read. It holds no key.
     Denied,
-    // `S0013`: `get_at` asked for a version that the store does not hold:
+    // `S0014`: `get_at` asked for a version that the store does not hold:
     // the sequence number asked. The key never had a write at that sequence
     // number, or retention dropped it at a snapshot.
     NoVersion(Int),
-    // `S0014`: a record's schema version cannot be read: the line, the
+    // `S0015`: a record's schema version cannot be read: the line, the
     // version in its header (`0` for a record with none) and the reason:
     // the codec has no upcaster from that version, the version is newer
     // than the codec's, the codec declares none, or the schema of the
     // version is not the one the record was written with (its fingerprint
     // differs). Nothing is read or repaired.
     Schema(Int, Int, String),
-    // `S0015`: the codec's schema versions break the compatibility rules
+    // `S0016`: the codec's schema versions break the compatibility rules
     // (`Schema.resolves`): the version an upcaster is from and the reason.
     // Raised when the store opens, before any record is read.
     Incompatible(Int, String),
-    // `S0018`: a subject key was asked of a store that is not sealed (ADR
+    // `S0019`: a subject key was asked of a store that is not sealed (ADR
     // 0056, ADR 0057): only a sealed store encrypts a record's body, so no key
     // can erase it in another mode. Nothing was written.
     NotSealed,
-    // `S0019`: a subject's records cannot be opened: the store has no erasure
+    // `S0020`: a subject's records cannot be opened: the store has no erasure
     // capability, or the capability does not hold the key that wrapped the
     // subject's key (it is lost, or it is another store's), or the keyring
     // has no entry for the subject. Nothing was read or written. It holds no
     // key.
     Locked,
-    // `S0020`: the subject was erased: its key is destroyed, so its records
+    // `S0021`: the subject was erased: its key is destroyed, so its records
     // cannot be read, and none can be written for it. It is not undone.
     SubjectErased,
-    // `S0021`: the keyring, or the erasure capability's state, cannot be
+    // `S0022`: the keyring, or the erasure capability's state, cannot be
     // used: the reason (damaged, not this store's, no such subject, a
     // subject on hold). Nothing was read or changed. It holds no key.
     Keyring(String),
-    // `S0016`: a version was asked for whose body was redacted (ADR 0056): the
+    // `S0017`: a version was asked for whose body was redacted (ADR 0056): the
     // sequence number. The version keeps its sequence number, key and label,
     // and has no body to read, restore or diff. Nothing was written.
     Redacted(Int),
-    // `S0017`: a version was asked for whose subject was erased (ADR 0057): the
+    // `S0018`: a version was asked for whose subject was erased (ADR 0057): the
     // sequence number. As `Redacted`, and not undone. Nothing was written.
     Erased(Int),
-    // `S0022`: a redaction was refused: the sequence number and the reason (ADR
+    // `S0023`: a redaction was refused: the sequence number and the reason (ADR
     // 0056). The version is the key's current one (delete or overwrite the key
     // first), a tombstone, which has no body, or already redacted. A version
     // the store does not hold is `NoVersion`. Nothing was written.
     NotRedactable(Int, String),
+    // `S0010`: the store does not match its signed checkpoint (ADR 0053), or
+    // has none where it must: the checkpoint's sequence (`0` when there is
+    // none to name) and the reason. The log was cut short, an older copy of
+    // the directory was put back, the checkpoint is missing, changed or
+    // signed by another key, or the store is opened without the capability
+    // that it needs. Nothing is read or repaired.
+    Checkpoint(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0022`, one for each variant.
+    // The error's stable code: `S0001` to `S0023`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -216,19 +229,20 @@ impl StoreError {
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
-            StoreError.Conflict(_, _) => "S0010"
-            StoreError.TooOld(_, _) => "S0011"
-            StoreError.Denied => "S0012"
-            StoreError.NoVersion(_) => "S0013"
-            StoreError.Schema(_, _, _) => "S0014"
-            StoreError.Incompatible(_, _) => "S0015"
-            StoreError.NotSealed => "S0018"
-            StoreError.Locked => "S0019"
-            StoreError.SubjectErased => "S0020"
-            StoreError.Keyring(_) => "S0021"
-            StoreError.Redacted(_) => "S0016"
-            StoreError.Erased(_) => "S0017"
-            StoreError.NotRedactable(_, _) => "S0022"
+            StoreError.Conflict(_, _) => "S0011"
+            StoreError.TooOld(_, _) => "S0012"
+            StoreError.Denied => "S0013"
+            StoreError.NoVersion(_) => "S0014"
+            StoreError.Schema(_, _, _) => "S0015"
+            StoreError.Incompatible(_, _) => "S0016"
+            StoreError.NotSealed => "S0019"
+            StoreError.Locked => "S0020"
+            StoreError.SubjectErased => "S0021"
+            StoreError.Keyring(_) => "S0022"
+            StoreError.Redacted(_) => "S0017"
+            StoreError.Erased(_) => "S0018"
+            StoreError.NotRedactable(_, _) => "S0023"
+            StoreError.Checkpoint(_, _) => "S0010"
         }
     }
 
@@ -258,6 +272,7 @@ impl StoreError {
             StoreError.Redacted(_) => "The version's body was redacted"
             StoreError.Erased(_) => "The version's subject was erased"
             StoreError.NotRedactable(_, _) => "The version cannot be redacted"
+            StoreError.Checkpoint(_, _) => "The store does not match its checkpoint"
         }
     }
 
@@ -271,6 +286,7 @@ impl StoreError {
             StoreError.Format(line, _) => line
             StoreError.Schema(line, _, _) => line
             StoreError.Incompatible(_, _) => 0
+            StoreError.Checkpoint(_, _) => 0
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -319,6 +335,7 @@ impl StoreError {
             StoreError.Redacted(seq) => "the body of the version at sequence {seq} was redacted"
             StoreError.Erased(seq) => "the subject of the version at sequence {seq} was erased"
             StoreError.NotRedactable(seq, why) => "the version at sequence {seq}: {why}"
+            StoreError.Checkpoint(_, why) => why
         }
     }
 
@@ -395,6 +412,10 @@ impl StoreError {
                 let why = self.reason()
                 "store: not redactable: {why}"
             }
+            StoreError.Checkpoint(_, _) => {
+                let why = self.reason()
+                "store: checkpoint: {why}"
+            }
             _ => damaged(self.line(), self.reason())
         }
     }
@@ -405,9 +426,10 @@ impl StoreError {
     // `size` and `limit` (for `Limit`), `format` (for `Format`), `expected`
     // and `actual` (for `Conflict`), `requested` and `retained` (for
     // `TooOld`), `seq` (for `NoVersion`, `Redacted`, `Erased` and
-    // `NotRedactable`), `schema` (for `Schema`: the version in the header) and
-    // `from` (for `Incompatible`: the version of the upcaster). The detail of
-    // an `Io` error holds the operating system's text, so it is untrusted.
+    // `NotRedactable`), `schema` (for `Schema`: the version in the header),
+    // `from` (for `Incompatible`: the version of the upcaster) and `sequence`
+    // (for `Checkpoint`, when it names one). The detail of an `Io` error holds
+    // the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
         var members = [
@@ -456,6 +478,11 @@ impl StoreError {
             }
             StoreError.Incompatible(from, _) => {
                 members.push(number("from", from))
+            }
+            StoreError.Checkpoint(sequence, _) => {
+                if sequence > 0 {
+                    members.push(number("sequence", sequence))
+                }
             }
             _ => {}
         }
@@ -660,7 +687,7 @@ impl Upcaster {
     // An upcaster that changes nothing: the old JSON is read as the next
     // version. It is allowed only when the next schema reads everything the
     // old one wrote (`Schema.resolves`), which the store checks when it
-    // opens (`Incompatible`, `S0015`).
+    // opens (`Incompatible`, `S0016`).
     pub fn direct(from: Int, schema: json.Schema) -> Upcaster {
         Upcaster(from: from, schema: schema, step: unchanged, direct: true)
     }
@@ -803,7 +830,7 @@ fn check_codec<T>(codec: Codec<T>) -> Result<(), StoreError> {
 // A record's value as the codec's type. `tag` is the schema version in the
 // record's header (`0` for none) and `print` its fingerprint. A record of
 // the codec's own version is read as it is; an older one goes through the
-// upcasters, from its own version up; anything else is `Schema` (`S0014`).
+// upcasters, from its own version up; anything else is `Schema` (`S0015`).
 fn read_value<T>(codec: Codec<T>, tag: Int, print: Untrusted<String>, stored: json.Value, line: Int) -> Result<T, StoreError> {
     if !codec.tagged {
         if tag != 0 {
@@ -870,6 +897,7 @@ struct State<T> {
     snapshot: Int,
     format: Int,
     redactions: List<Redaction>,
+    protected: Bool,
 }
 
 // A redaction as the log records it (ADR 0056): the sequence number of the
@@ -914,7 +942,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), subjects: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, redactions: [])
+    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), subjects: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, redactions: [], protected: false)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -1137,7 +1165,7 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
 // the version is read, so a later write at a higher label raises it. A
 // redacted version (ADR 0056) is listed with `redacted` true and no value; it
 // keeps its sequence number, key, operation, actor and label, and `get_at`,
-// `diff` and `restore` of it are `Redacted` (`S0016`).
+// `diff` and `restore` of it are `Redacted` (`S0017`).
 pub struct Version<T> {
     pub key: Untrusted<String>,
     pub seq: Int,
@@ -1217,7 +1245,7 @@ fn line_id(line: Untrusted<String>) -> Untrusted<String> {
 }
 
 // `Ok` when `grant` covers `key` and reaches the directory of the store
-// whose state this is, else `Denied` (`S0012`), reading nothing of the past.
+// whose state this is, else `Denied` (`S0013`), reading nothing of the past.
 // The directory's log must start with the record that the store's log starts
 // with, so a capability over another or an empty directory is refused.
 fn allowed<T>(state: State<T>, grant: History, key: Untrusted<String>) -> Result<(), StoreError> {
@@ -1459,7 +1487,7 @@ const KEY_VERSION: Int = 1
 
 // Whether a store of `mode` may hold subject keys (ADR 0057): only a `sealed`
 // store may, because only a sealed store encrypts a record's body, so no key
-// can erase it in another mode. Any other mode is `NotSealed` (`S0018`).
+// can erase it in another mode. Any other mode is `NotSealed` (`S0019`).
 // `describe` gives the mode of a store.
 pub fn subjects_allowed(mode: String) -> Result<(), StoreError> {
     if mode == "sealed" {
@@ -2095,9 +2123,29 @@ fn diff_state<T>(state: State<T>, grant: History, key: Untrusted<String>, from: 
     Ok(Diff(key: key, from: a, to: b))
 }
 
+// The checkpoint capability (ADR 0053): the signing key of a store's
+// checkpoint and the directory where the signed checkpoint is kept, apart from
+// the store's own directory, so that a copy of the store directory alone
+// cannot be rolled back unseen. `read` and `dir` reach the same directory,
+// which is not the store's. The key is never written to either directory.
+pub cap struct CheckpointCapability {
+    read: DirRead,
+    dir: DirWrite,
+    key: ed25519.SigningKey,
+}
+
+impl CheckpointCapability {
+    // The capability for the checkpoint directory that `read` and `dir`
+    // reach, signing with `key`.
+    pub fn new(read: DirRead, dir: DirWrite, key: ed25519.SigningKey) -> CheckpointCapability {
+        CheckpointCapability(read: read, dir: dir, key: key)
+    }
+}
+
 // A store open for writing. It exists only inside the body of `open`,
 // which holds the lock.
 pub cap struct Store<T> {
+    cp: Option<CheckpointCapability>,
     dir: DirWrite,
     prk: Secret<Bytes>,
     codec: Codec<T>,
@@ -2860,8 +2908,22 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
     Ok(Found(snap: Some(snap), why: ""))
 }
 
-// What the files say, through the snapshot when it checks.
+// What the files say, through the snapshot when it checks, and whether the
+// store is protected (it has the `protected` marker of ADR 0053).
 fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, subjects: Subjects) -> Result<State<T>, StoreError> {
+    var state = recover_files(read, prk, codec, floor, subjects)?
+    state.protected = sync_exists(read.exists(Path.new(MARKER)))?
+    Ok(state)
+}
+
+fn sync_exists(result: Result<Bool, IoError>) -> Result<Bool, StoreError> {
+    match result {
+        Ok(b) => Ok(b)
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, subjects: Subjects) -> Result<State<T>, StoreError> {
     check_codec(codec)?
     let found = find_snapshot(read, prk, codec, floor, subjects)?
     match read_log(read)? {
@@ -2886,15 +2948,42 @@ fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, erasure: Option<E
 // that were acknowledged when it opened.
 pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Reader<T>, StoreError> {
     let state = load(read, schedule(key), codec, None)?
+    if state.protected {
+        return Err(StoreError.Checkpoint(0, "the store is protected: read it with its checkpoint capability"))
+    }
     Ok(Reader(state: state))
 }
 
-// `read`, with the erasure capability, so that the records of the subjects it
-// holds the keys of open (`Reader.get_subject`). Without one, a subject's
-// records do not open: `get_subject` is `Locked` (`S0019`), or `SubjectErased`
-// (`S0020`) for a subject whose key was destroyed.
-pub fn read_with<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, erasure: Erasure) -> Result<Reader<T>, StoreError> {
+// `read_protected`, with the erasure capability, so that the records of the
+// subjects it holds the keys of open (`Reader.get_subject`). Without one, a
+// subject's records do not open: `get_subject` is `Locked` (`S0021`), or
+// `SubjectErased` (`S0022`) for a subject whose key was destroyed. A store
+// that keeps subject keys is made with `open_with`, so it is protected.
+pub fn read_with<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, erasure: Erasure) -> Result<Reader<T>, StoreError> {
     let state = load(read, schedule(key), codec, Some(erasure))?
+    read_checked(read, cp, state)
+}
+
+// Open a protected store for reading, as `read` does, and check it against its
+// checkpoint as `open` does (ADR 0053). An older store has no checkpoint and
+// is read with `read`.
+pub fn read_protected<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability) -> Result<Reader<T>, StoreError> {
+    let state = load(read, schedule(key), codec, None)?
+    read_checked(read, cp, state)
+}
+
+fn read_checked<T>(read: DirRead, cp: CheckpointCapability, state: State<T>) -> Result<Reader<T>, StoreError> {
+    if state.fresh && !state.protected {
+        // No store is there. A checkpoint past sequence 0 says that one was.
+        if sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))? {
+            let signed = read_checkpoint(cp)?
+            if signed.seq > 0 {
+                return Err(bad_checkpoint("a checkpoint is there but the store is not: it was deleted, or the checkpoint is another store's"))
+            }
+        }
+        return Ok(Reader(state: state))
+    }
+    check_protected(read, cp, state)?
     Ok(Reader(state: state))
 }
 
@@ -2906,17 +2995,33 @@ pub fn read_with<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, erasure:
 // A second writer, from this program or another, gets `Io` with `L0001`.
 // After an `Err` from `put` or `delete`, drop the store and open it again:
 // the log may or may not hold the record.
-pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+// With a checkpoint capability (ADR 0053): a store that is not there is created, with its marker, an empty
+// log and a first checkpoint; one that is there is checked against its
+// checkpoint, which the capability `cp` reaches and signs, and refused with
+// `Checkpoint` (`S0010`) when its log is shorter than the checkpoint or differs
+// at the checkpoint's sequence, when the checkpoint is missing, changed or
+// signed by another key, and when the store is older and has no checkpoint.
+// Each `put` and `delete` keeps a new checkpoint before it returns `Ok`.
+pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
         let subjects = subjects_of(read, None)?
         let ring = read_keyring(read)?
         let state = recover(read, prk, codec, floor, subjects)?
-        if state.fresh || state.torn {
-            rewrite(locked, state.kept)?
+        if state.fresh {
+            create_protected(read, locked, cp, state)?
+        } else {
+            if !state.protected {
+                return Err(StoreError.Checkpoint(0, "the store has no checkpoint: it is an older store, opened with open_unprotected"))
+            }
+            finish_creation(cp, state)?
+            check_protected(read, cp, state)?
+            if state.torn {
+                rewrite(locked, state.kept)?
+            }
         }
-        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
+        Ok(body(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
     })
     match locked {
         Ok(inner) => inner
@@ -2927,18 +3032,56 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
 // `open`, with the erasure capability (ADR 0057): the store can then open the
 // records of the subjects whose keys the capability holds, write records for
 // a subject (`put_subject`) and destroy a subject's keys (`destroy_subject`).
-// Without it a store cannot do any of these.
-pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, erasure: Erasure, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+// Without it a store cannot do any of these. It takes the checkpoint
+// capability as `open` does, so a store with subject keys is protected.
+pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, erasure: Erasure, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
         let subjects = subjects_of(read, Some(erasure))?
         let ring = read_keyring(read)?
         let state = recover(read, prk, codec, floor, subjects)?
-        if state.fresh || state.torn {
+        if state.fresh {
+            create_protected(read, locked, cp, state)?
+        } else {
+            if !state.protected {
+                return Err(StoreError.Checkpoint(0, "the store has no checkpoint: it is an older store, opened with open_unprotected"))
+            }
+            finish_creation(cp, state)?
+            check_protected(read, cp, state)?
+            if state.torn {
+                rewrite(locked, state.kept)?
+            }
+        }
+        Ok(body(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+// Open an older store for writing, without a checkpoint: one made before
+// ADR 0053, which has no `protected` marker. It never creates a store, and
+// a protected store is refused with `Checkpoint` (`S0010`). Where the
+// store is older, `describe` says rollback protection is off.
+pub fn open_unprotected<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    let floor = capability_label()
+    let prk = schedule(key)
+    let locked = dir.with_lock(|locked: DirWrite| {
+        let subjects = subjects_of(read, None)?
+        let ring = read_keyring(read)?
+        let state = recover(read, prk, codec, floor, subjects)?
+        if state.protected {
+            return Err(StoreError.Checkpoint(0, "the store is protected: open it with its checkpoint capability"))
+        }
+        if state.fresh {
+            return Err(StoreError.Checkpoint(0, "a new store needs a checkpoint capability: use open"))
+        }
+        if state.torn {
             rewrite(locked, state.kept)?
         }
-        Ok(body(Store(dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
+        Ok(body(Store(cp: None, dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
     })
     match locked {
         Ok(inner) => inner
@@ -2962,8 +3105,9 @@ pub struct Description {
     // How the records are kept: `sealed` is the only mode so far, every
     // record sealed under the store key.
     pub mode: String,
-    // Whether a signed checkpoint guards the log against being cut back.
-    // Always `false` until checkpoints exist (a later spec).
+    // Whether a signed checkpoint guards the log against being cut back:
+    // `true` for a store made with a checkpoint capability, `false` ("rollback
+    // protection off") for an older store.
     pub rollback_protection: Bool,
 }
 
@@ -2983,7 +3127,7 @@ impl Description {
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: state.format, sequence: state.seq, records: state.index.len() + state.subjects.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: false)
+    Description(format: state.format, sequence: state.seq, records: state.index.len() + state.subjects.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: state.protected)
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
@@ -3171,6 +3315,206 @@ fn rewrite(dir: DirWrite, kept: Untrusted<String>) -> Result<(), StoreError> {
     sync_io(dir.sync())
 }
 
+// ---- The checkpoint (ADR 0053) --------------------------------------------
+//
+// A checkpoint is a sequence number and the head hash at that sequence,
+// signed with Ed25519 by the checkpoint capability's key and kept in a file of
+// its own directory, `checkpoint`, as canonical JSON: `seq`, `head` and
+// `sig`. The store's own directory holds only the `protected` marker, which
+// names the key's public half. Open checks the checkpoint against the log; a
+// commit replaces it, through a temporary file, a sync, a `rename` and a
+// directory sync, after the log's sync and before the write is acknowledged,
+// the order of `formal/tla/store-log.md`.
+
+// The message that a checkpoint's signature covers.
+fn checkpoint_message(seq: Int, head: Untrusted<String>) -> Bytes {
+    copied("oska.store.checkpoint.v1 {seq} {head}".to_bytes())
+}
+
+// The marker's text: the checkpoint key's public half, as hex.
+fn marker_text(cp: CheckpointCapability) -> String {
+    let public = cp.key.public_key().to_bytes().to_hex()
+    "oska.store.protected.v1 {public}\n"
+}
+
+// Keep a new checkpoint at `seq` and `head`.
+fn write_checkpoint(cp: CheckpointCapability, seq: Int, head: Untrusted<String>) -> Result<(), StoreError> {
+    let signature = cp.key.sign(checkpoint_message(seq, head)).to_hex()
+    let text = json.encode(json.Value.Object([
+        number("seq", seq),
+        json.Member(key: "head", value: json.Value.Text(head)),
+        json.Member(key: "sig", value: json.Value.Text(signature)),
+    ]))
+    let tmp = Path.new("checkpoint.tmp")
+    sync_io(cp.dir.write(tmp, "{text}\n"))?
+    sync_io(cp.dir.restrict_to_file(tmp).sync())?
+    sync_io(cp.dir.rename(tmp, Path.new(CHECKPOINT_FILE)))?
+    sync_io(cp.dir.sync())
+}
+
+// A checkpoint that was read and whose signature holds.
+struct Signed {
+    seq: Int,
+    head: Untrusted<String>,
+}
+
+fn bad_checkpoint(why: String) -> StoreError {
+    StoreError.Checkpoint(0, why)
+}
+
+fn read_checkpoint(cp: CheckpointCapability) -> Result<Signed, StoreError> {
+    let present = sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))?
+    if !present {
+        return Err(bad_checkpoint("the checkpoint is missing"))
+    }
+    let text = match cp.read.read_to_string(Path.new(CHECKPOINT_FILE)) {
+        Ok(t) => t
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    let value = match json.parse(text) {
+        Ok(v) => v
+        Err(_) => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    let seq = match value.int("seq") {
+        Some(n) => n
+        None => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    let head = match value.text("head") {
+        Some(h) => h
+        None => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    let signature = match value.text("sig") {
+        Some(sig) => sig
+        None => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    let raw = match Bytes.from_hex(signature) {
+        Some(b) => b
+        None => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    if !ed25519.verify(cp.key.public_key(), checkpoint_message(seq, head), raw) {
+        return Err(StoreError.Checkpoint(0, "the checkpoint's signature does not verify: it was changed, or another key signed it"))
+    }
+    Ok(Signed(seq: seq, head: head))
+}
+
+// The hash of record `seq`, from the lines the log still holds: `None` for
+// a record before the log's front.
+fn head_at<T>(state: State<T>, seq: Int) -> Option<Untrusted<String>> {
+    if seq == 0 {
+        return Some(FIRST)
+    }
+    if seq == state.seq {
+        return Some(state.head)
+    }
+    if seq < state.first {
+        return None
+    }
+    let lines = state.kept.split("\n")
+    let at = seq - state.first
+    if at >= lines.len() {
+        return None
+    }
+    match lines.at(at).split_once(" ") {
+        Some(parts) => Some(parts.at(0))
+        None => None
+    }
+}
+
+// Check the store `state` against its checkpoint: the checkpoint's sequence is
+// at most the store's, and the hash at that sequence is the signed one.
+fn check_checkpoint<T>(cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
+    let signed = read_checkpoint(cp)?
+    let at = signed.seq
+    let have = state.seq
+    if have - at > 1 {
+        return Err(StoreError.Checkpoint(at, "the checkpoint is at {at} but the store has {have} records: a commit leaves it at most one record behind, so this checkpoint is older than the store allows"))
+    }
+    if at > have {
+        return Err(StoreError.Checkpoint(at, "the store has {have} records and the checkpoint is at {at}: the log was cut short, or an older copy of the directory was put back"))
+    }
+    match head_at(state, at) {
+        Some(h) => {
+            if h != signed.head {
+                return Err(StoreError.Checkpoint(at, "the record at {at} is not the one the checkpoint signed: the store is not the one that was checkpointed"))
+            }
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+// The store in `state` is protected: its marker names this capability's key
+// and its checkpoint holds.
+fn check_protected<T>(read: DirRead, cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
+    if !state.protected {
+        return Err(StoreError.Checkpoint(0, "the store has no checkpoint: it is an older store, opened with open_unprotected"))
+    }
+    check_marker(read, cp)?
+    check_checkpoint(cp, state)
+}
+
+fn check_marker(read: DirRead, cp: CheckpointCapability) -> Result<(), StoreError> {
+    let marker = match read.read_to_string(Path.new(MARKER)) {
+        Ok(t) => t
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    if marker != marker_text(cp) {
+        return Err(bad_checkpoint("the store belongs to another checkpoint key"))
+    }
+    Ok(())
+}
+
+// Make a new protected store: its marker, an empty log and a first
+// checkpoint, in this order, so that a crash at any step leaves a store that
+// the next call finishes (`finish_creation`). A checkpoint past sequence 0
+// that is already there refuses it: a store deleted whole must not be able to
+// clear its own checkpoint.
+fn create_protected<T>(read: DirRead, dir: DirWrite, cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
+    if sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))? {
+        let signed = read_checkpoint(cp)?
+        if signed.seq > 0 {
+            return Err(bad_checkpoint("a checkpoint is there but the store is not: it was deleted, or the checkpoint is another store's"))
+        }
+    }
+    if state.protected {
+        check_marker(read, cp)?
+    } else {
+        let tmp = Path.new("protected.tmp")
+        sync_io(dir.write(tmp, marker_text(cp)))?
+        sync_io(dir.restrict_to_file(tmp).sync())?
+        sync_io(dir.rename(tmp, Path.new(MARKER)))?
+        sync_io(dir.sync())?
+    }
+    rewrite(dir, "")?
+    write_checkpoint(cp, 0, FIRST)
+}
+
+// A store of no records whose creation a crash cut short, after its log and
+// before its first checkpoint: the checkpoint is written now. A missing
+// checkpoint of a store with records is not this and is refused.
+fn finish_creation<T>(cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
+    if state.seq == 0 && state.protected {
+        if !sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))? {
+            return write_checkpoint(cp, 0, FIRST)
+        }
+    }
+    Ok(())
+}
+
 fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
     match result {
         Ok(()) => Ok(())
@@ -3181,8 +3525,8 @@ fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
 impl<T> Reader<T> {
     // The value of the subject's record under `key`, as `Store.get_subject`
     // gives it: `Ok(None)` for a key with no subject record, `Locked`
-    // (`S0019`) when the reader was not given the erasure capability that holds
-    // the subject's key (`read_with`), `SubjectErased` (`S0020`) for an erased subject.
+    // (`S0020`) when the reader was not given the erasure capability that holds
+    // the subject's key (`read_with`), `SubjectErased` (`S0021`) for an erased subject.
     pub fn get_subject(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
         subject_read(self.state, key)
     }
@@ -3305,7 +3649,7 @@ impl<T> Store<T> {
     // page's last item while `more` (`seq` for an empty page), else the
     // store's last sequence number. A `seq` after the last one gives an empty
     // page. A `seq` below the sequence number the snapshot ends at is
-    // `TooOld` (`S0011`), because the deletes before the snapshot are not
+    // `TooOld` (`S0012`), because the deletes before the snapshot are not
     // kept, so the answer would miss them.
     pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
         changes_state(self.state, seq, limit)
@@ -3323,7 +3667,7 @@ impl<T> Store<T> {
     // sequence number `before` (every one when `before` is below 1), at most
     // `limit` of them and never more than 1000 (a `limit` below 1 gives an
     // empty page). `grant` is the history capability, and a key it does not
-    // cover, or a directory that is not this store's, is `Denied` (`S0012`), reading nothing. Each version has its
+    // cover, or a directory that is not this store's, is `Denied` (`S0013`), reading nothing. Each version has its
     // revision (`seq`), its operation (`put`, or `delete` for a tombstone),
     // its actor and its label as read: the join of its own label with those of
     // every later version of the key, a tombstone included, and the store's
@@ -3340,7 +3684,7 @@ impl<T> Store<T> {
     }
 
     // The version of `key` that was written at sequence number `seq`, with
-    // the same label as `history` gives, or `NoVersion` (`S0013`) when there
+    // the same label as `history` gives, or `NoVersion` (`S0014`) when there
     // is none (the key had no write at that number, or a snapshot dropped
     // it), or `Denied`.
     pub fn get_at(self, grant: History, key: Untrusted<String>, seq: Int) -> Result<Version<T>, StoreError> {
@@ -3365,7 +3709,7 @@ impl<T> Store<T> {
     // label: an old public value written before a secret one comes back as
     // secret. `grant` is the history capability, and this store's own
     // capability writes. Errors: `Denied` and `NoVersion` as `get_at`, and
-    // `Redacted` (`S0016`) or `Erased` (`S0017`) for a version that has no
+    // `Redacted` (`S0017`) or `Erased` (`S0018`) for a version that has no
     // body. Nothing is written for an error.
     pub fn restore(var self, grant: History, key: Untrusted<String>, seq: Int) -> Result<(), StoreError> {
         let v = get_at_state(self.state, grant, key, seq)?
@@ -3433,10 +3777,10 @@ impl<T> Store<T> {
     // there (ADR 0057). The value is sealed under the subject's own key, which
     // is made, wrapped and kept in the keyring when the subject has none, so
     // `get` does not return it: `get_subject` does, and only for a program that
-    // holds the erasure capability (`open_with`). It is `NotSealed` (`S0018`)
-    // in a store that is not sealed, `Locked` (`S0019`) with no erasure
+    // holds the erasure capability (`open_with`). It is `NotSealed` (`S0019`)
+    // in a store that is not sealed, `Locked` (`S0020`) with no erasure
     // capability or without the key that wraps the subject's key, `SubjectErased`
-    // (`S0020`) for an erased subject and `Keyring` (`S0021`) for a keyring
+    // (`S0021`) for an erased subject and `Keyring` (`S0022`) for a keyring
     // that cannot be used. Nothing is written for an error. A subject's records
     // have no history yet (`history`, `get_at`), and `put_if` and the label
     // work as for any key.
@@ -3483,8 +3827,8 @@ impl<T> Store<T> {
     }
 
     // The value of the subject's record under `key`: `Ok(None)` for a key with
-    // no subject record, `Locked` (`S0019`) when the store has no erasure
-    // capability that holds the subject's key, `SubjectErased` (`S0020`) for an
+    // no subject record, `Locked` (`S0020`) when the store has no erasure
+    // capability that holds the subject's key, `SubjectErased` (`S0021`) for an
     // erased subject.
     pub fn get_subject(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
         subject_read(self.state, key)
@@ -3496,10 +3840,10 @@ impl<T> Store<T> {
     // the wrapped key, writes the keyring (sync, rename), and only then drops
     // the erasure capability's salt for the subject and writes its state. The
     // wrapping key stays: it wraps other subjects. From then on the subject's
-    // records read as `SubjectErased` (`S0020`) in this store and in a copy of it, and
+    // records read as `SubjectErased` (`S0021`) in this store and in a copy of it, and
     // a copy of the old keyring does not unwrap the key, because the salt it
     // needs is gone. A second call is `SubjectErased` too (and drops a salt that a
-    // crash left). `Locked` with no erasure capability, `Keyring` (`S0021`)
+    // crash left). `Locked` with no erasure capability, `Keyring` (`S0022`)
     // for a subject with no entry or on hold.
     pub fn destroy_subject(var self, grant: Erasure, subject: Untrusted<String>) -> Result<(), StoreError> {
         let ring = match self.ring {
@@ -3618,15 +3962,15 @@ impl<T> Store<T> {
     // redacted ones, which stay as marks. The version keeps its sequence
     // number, key, operation, actor and label, `history` lists it with
     // `redacted` true, and `get_at`, `diff` and `restore` of it are `Redacted`
-    // (`S0016`). It needs the erasure capability, which is separate from the
+    // (`S0017`). It needs the erasure capability, which is separate from the
     // history capability (ADR 0057), and no other.
     //
     // An earlier backup and a block that the file system freed keep the old
-    // bytes. Errors: `NoVersion` (`S0013`) for a sequence number the key has no
-    // retained version at, `NotRedactable` (`S0022`) for the key's current
+    // bytes. Errors: `NoVersion` (`S0014`) for a sequence number the key has no
+    // retained version at, `NotRedactable` (`S0023`) for the key's current
     // version (delete or overwrite the key first, then redact the older
     // version), a tombstone, a version that is already redacted, or a store
-    // with no actor, and `Keyring` (`S0021`) for an erasure capability whose
+    // with no actor, and `Keyring` (`S0022`) for an erasure capability whose
     // state cannot be used. Nothing is written for these. If the snapshot
     // fails (`Io`, `Limit`), the redaction is written and marked but the body
     // may still be in the files: call `snapshot` again.
@@ -3659,6 +4003,10 @@ impl<T> Store<T> {
         let file = self.dir.restrict_to_file(Path.new("log"))
         sync_io(file.append("{id} {body}\n"))?
         sync_io(file.sync())?
+        match self.cp {
+            Some(cp) => write_checkpoint(cp, self.state.seq + 1, id)?
+            None => {}
+        }
         self.state.seq = self.state.seq + 1
         self.state.head = id
         self.state.last = "{id} {body}"
@@ -3689,6 +4037,10 @@ impl<T> Store<T> {
         sync_io(self.dir.restrict_to_file(tmp).sync())?
         sync_io(self.dir.rename(tmp, Path.new("snapshot")))?
         sync_io(self.dir.sync())?
+        match self.cp {
+            Some(cp) => write_checkpoint(cp, self.state.seq, self.state.head)?
+            None => {}
+        }
         if self.state.first < self.state.seq {
             rewrite(self.dir, self.state.last)?
             self.state.first = self.state.seq

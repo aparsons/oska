@@ -99,7 +99,7 @@ pub use lockfile::{
 };
 pub use manifest::{
     check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
-    Approval, Dependency, Manifest,
+    Approval, Dependency, Manifest, CURRENT_EDITION, EDITIONS,
 };
 pub use package::{
     check_file, check_package, not_a_package, run_of_library, symlink_refused, Locator,
@@ -273,6 +273,7 @@ pub(crate) mod codes {
     pub const LOCK_WOULD_CHANGE: &str = "E0435";
     pub const LOCK_UNWRITABLE: &str = "E0436";
     pub const WASM_REFUSED: &str = "E0437";
+    pub const MANIFEST_EDITION: &str = "E0439";
 }
 
 /// Options that change what is checked.
@@ -1050,7 +1051,7 @@ fn check_source(
         unused_authority::fields(src, module, &decls, &field_reads, &mut diagnostics);
     }
     let contracts = contracts::report(module, &items, &modules);
-    let index = Some(position::build(module, &resolutions, &typing));
+    let index = Some(position::build(module, &resolutions, &typing, &decls));
     let program = diagnostics
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));

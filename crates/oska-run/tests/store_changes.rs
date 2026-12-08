@@ -4,7 +4,7 @@
 //! the order of their last change, with the cursor to ask for the next page.
 //! A sequence number older than what the store retains (the sequence number
 //! its snapshot ends at: the deletes before it are gone) is the typed
-//! `TooOld` (`S0011`). Every result carries the label a read gives. Each
+//! `TooOld` (`S0012`). Every result carries the label a read gives. Each
 //! program runs on the interpreter and natively (`common/mod.rs`) and must
 //! print the same. The printed error is the golden file
 //! `tests/golden/store_changes.txt`; regenerate it with
@@ -26,6 +26,7 @@ use std::path::Path;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -82,10 +83,22 @@ fn page(result: Result<store.Changes, store.StoreError>) -> Untrusted<String> {{
     }}
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("revision key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -97,7 +110,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 /// Run `steps` in a writer on `/data`; each `lines.push(...)` is printed.
 fn writer(steps: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
         var lines: List<Untrusted<String>> = []
 {steps}
@@ -113,7 +126,7 @@ fn writer(steps: &str) -> String {
 /// Run `steps` in a reader on `/data`.
 fn reader(steps: &str) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(st) => {{
             var lines: List<Untrusted<String>> = []
 {steps}
@@ -134,7 +147,7 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 /// Five keys written once each: `a` to `e` at sequence numbers 1 to 5.
@@ -302,9 +315,9 @@ fn a_negative_sequence_is_older_than_any_history_and_a_typed_error() {
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
         "\
-S0011 store: history too old: asked after -1, the store keeps changes after 0
-S0011 store: history too old: asked after -9223372036854775807, the store keeps changes after 0
-S0011 store: history too old: asked after -1, the store keeps changes after 5
+S0012 store: history too old: asked after -1, the store keeps changes after 0
+S0012 store: history too old: asked after -9223372036854775807, the store keeps changes after 0
+S0012 store: history too old: asked after -1, the store keeps changes after 5
 "
     );
 }
@@ -342,10 +355,10 @@ fn a_sequence_older_than_the_snapshot_is_a_typed_error_and_the_snapshots_own_is_
         run_on(&mut host, &writer(&steps)),
         "\
 [a@1 public untrusted, b@2 public untrusted, c@3 public untrusted, d@4 public untrusted, e@5 public untrusted] more=false next=5
-S0011 store: history too old: asked after 0, the store keeps changes after 6
-S0011 store: history too old: asked after 5, the store keeps changes after 6
+S0012 store: history too old: asked after 0, the store keeps changes after 6
+S0012 store: history too old: asked after 5, the store keeps changes after 6
 [f@7 public untrusted] more=false next=7
-{\"type\":\"urn:oska:store:S0011\",\"title\":\"The sequence is older than the retained history\",\"detail\":\"store: history too old: asked after 2, the store keeps changes after 6\",\"code\":\"S0011\",\"requested\":2,\"retained\":6}
+{\"type\":\"urn:oska:store:S0012\",\"title\":\"The sequence is older than the retained history\",\"detail\":\"store: history too old: asked after 2, the store keeps changes after 6\",\"code\":\"S0012\",\"requested\":2,\"retained\":6}
 "
     );
 }
@@ -372,7 +385,7 @@ fn what_a_store_retains_is_the_same_after_a_reopen_through_its_snapshot() {
         run_on(&mut host, &reader(steps)),
         "\
 snapshot
-S0011 store: history too old: asked after 0, the store keeps changes after 6
+S0012 store: history too old: asked after 0, the store keeps changes after 6
 [f@7 public untrusted, a@8 deleted public untrusted] more=false next=8
 [a@8 deleted public untrusted] more=false next=8
 "
@@ -386,8 +399,8 @@ S0011 store: history too old: asked after 0, the store keeps changes after 6
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
-S0011 store: history too old: asked after 5, the store keeps changes after 6
-S0011 store: history too old: asked after 6, the store keeps changes after 8
+S0012 store: history too old: asked after 5, the store keeps changes after 6
+S0012 store: history too old: asked after 6, the store keeps changes after 8
 [] more=false next=8
 "
     );
@@ -427,7 +440,7 @@ fn every_result_carries_its_label_and_a_delete_never_shows_lower_than_what_it_re
     // and deleted by a trusted write: trusted. `ghost` has no record: its
     // delete is trusted. The same read through a reader agrees.
     let validated = r#"    let vcodec = store.Codec.validated(to_value, from_value)
-    let r = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let r = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("b", item(3))
         let _ = st.put("t", item(4))
@@ -440,7 +453,7 @@ fn every_result_carries_its_label_and_a_delete_never_shows_lower_than_what_it_re
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }
-    match store.read(read, key, vcodec) {
+    match store.read_protected(read, key, vcodec, cp) {
         Ok(st) => io.println(page(st.changes_since(0, 10)))?
         Err(e) => io.println(e.message())?
     }"#;
@@ -450,7 +463,7 @@ fn every_result_carries_its_label_and_a_delete_never_shows_lower_than_what_it_re
     // delete's own label), and a second delete of the key that is already
     // gone keeps the highest label seen.
     let put_trusted = r#"    let vcodec = store.Codec.validated(to_value, from_value)
-    let r = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let r = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("x", item(1))
         "put"
@@ -481,7 +494,7 @@ fn a_delete_of_an_untrusted_record_stays_untrusted_through_a_snapshot_and_a_reop
         ),
     );
     let validated = r#"    let vcodec = store.Codec.validated(to_value, from_value)
-    let r = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let r = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.delete("a")
         page(st.changes_since(2, 10))
@@ -490,7 +503,7 @@ fn a_delete_of_an_untrusted_record_stays_untrusted_through_a_snapshot_and_a_reop
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }
-    match store.read(read, key, vcodec) {
+    match store.read_protected(read, key, vcodec, cp) {
         Ok(st) => io.println(page(st.changes_since(2, 10)))?
         Err(e) => io.println(e.message())?
     }"#;

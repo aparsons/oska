@@ -2,7 +2,7 @@
 //! `std.store`'s revisions (spec #1073, ticket #1111, ADR 0056). A key's
 //! revision is the sequence number of the write that last changed it;
 //! `put_if` and `delete_if` name the revision they expect and fail with
-//! `Conflict` (`S0010`) when the key has moved on. `get_rev` is `0` for a key
+//! `Conflict` (`S0011`) when the key has moved on. `get_rev` is `0` for a key
 //! with no record, never written or deleted. A revision survives a snapshot
 //! and a reopen, with no change to the files' format. Each program runs on
 //! the interpreter and natively (`common/mod.rs`) and must print the same.
@@ -26,6 +26,7 @@ use std::path::Path;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -62,10 +63,22 @@ fn show(name: String, n: Int) -> Untrusted<String> {{
     "{{name}} {{n}}"
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("revision key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -77,7 +90,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 /// Run `steps` in a writer on `/data`; each `lines.push(...)` is printed.
 fn writer(steps: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
         var lines: List<Untrusted<String>> = []
 {steps}
@@ -93,7 +106,7 @@ fn writer(steps: &str) -> String {
 /// Run `steps` in a reader on `/data`.
 fn reader(steps: &str) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(st) => {{
             var lines: List<Untrusted<String>> = []
 {steps}
@@ -114,7 +127,7 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 /// Writes a (seq 1), b (seq 2), a again (seq 3), deletes b (seq 4), and
@@ -179,8 +192,8 @@ fn a_stale_put_if_and_delete_if_are_a_conflict_that_writes_nothing() {
     assert_eq!(
         out,
         "\
-S0010 store: conflict: expected revision 1, the key is at revision 2
-S0010 store: conflict: expected revision 1, the key is at revision 2
+S0011 store: conflict: expected revision 1, the key is at revision 2
+S0011 store: conflict: expected revision 1, the key is at revision 2
 a is 2 at 2
 sequence 2
 ok
@@ -204,11 +217,11 @@ fn a_conditional_write_with_revision_zero_creates_and_never_replaces() {
         run_on(&mut host, &writer(steps)),
         "\
 ok
-S0010 store: conflict: expected revision 0, the key is at revision 1
+S0011 store: conflict: expected revision 0, the key is at revision 1
 ok
 ok
 k is at 3
-S0010 store: conflict: expected revision 5, the key is at revision 0
+S0011 store: conflict: expected revision 5, the key is at revision 0
 "
     );
 }
@@ -230,7 +243,7 @@ fn a_revision_survives_a_reopen_of_the_log() {
     );
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
-        "a 3\nb 0\nc 5\nz 0\nS0010 store: conflict: expected revision 1, the key is at revision 3\nok\na is at 6\n"
+        "a 3\nb 0\nc 5\nz 0\nS0011 store: conflict: expected revision 1, the key is at revision 3\nok\na is at 6\n"
     );
 }
 
@@ -283,7 +296,7 @@ fn delete_if_zero_on_a_missing_key_writes_nothing_and_takes_no_sequence_number()
         "\
 ok
 sequence 1
-S0010 store: conflict: expected revision 4, the key is at revision 0
+S0011 store: conflict: expected revision 4, the key is at revision 0
 sequence 1
 ok
 sequence 2
@@ -388,7 +401,7 @@ fn a_snapshot_without_rev_reads_each_record_at_the_snapshots_sequence_number() {
         lines.push(show("c", st.get_rev("c")))"#;
     assert_eq!(
         run_on(&mut host, &writer(steps)),
-        "S0010 store: conflict: expected revision 3, the key is at revision 5\nok\na 6\nc 5\n"
+        "S0011 store: conflict: expected revision 3, the key is at revision 5\nok\na 6\nc 5\n"
     );
 }
 

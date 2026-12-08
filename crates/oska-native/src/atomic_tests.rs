@@ -210,3 +210,75 @@ fn the_armv8_1_form_does_what_the_ir_says_where_the_machine_has_it() {
     let text = crate::aarch64::emit_with(&module, true).expect("the module is emitted");
     assert_eq!(run("lse", &text, &module), CHECKS);
 }
+
+/// `SetThreadPointer` makes the block this thread's, with its own address in
+/// its first word, and `ThreadPointer` reads it back: the exit status has
+/// a bit for each of those two facts.
+#[test]
+fn the_thread_pointer_reads_back_what_was_set() {
+    let insts = vec![
+        Inst::Addr {
+            dst: 0,
+            symbol: Symbol::Data(0),
+        },
+        Inst::SetThreadPointer { src: 0 },
+        Inst::ThreadPointer { dst: 1 },
+        Inst::Compare {
+            cond: Cond::Eq,
+            dst: 2,
+            lhs: 1,
+            rhs: 0,
+        },
+        Inst::Load {
+            width: Width::W64,
+            dst: 3,
+            base: 0,
+            offset: 0,
+        },
+        Inst::Compare {
+            cond: Cond::Eq,
+            dst: 4,
+            lhs: 3,
+            rhs: 0,
+        },
+        Inst::BinaryImm {
+            op: crate::ir::BinOp::Shl,
+            dst: 4,
+            lhs: 4,
+            imm: 1,
+        },
+        Inst::Binary {
+            op: crate::ir::BinOp::Or,
+            dst: 5,
+            lhs: 2,
+            rhs: 4,
+        },
+        Inst::Syscall {
+            dst: 6,
+            number: EXIT,
+            args: vec![5],
+        },
+        Inst::Return(6),
+    ];
+    let cold = insts.len();
+    let module = Module {
+        functions: vec![Function {
+            name: "main".to_string(),
+            params: 0,
+            temps: 8,
+            labels: 0,
+            insts,
+            cold,
+        }],
+        entry: 0,
+        rodata: Vec::new(),
+        data_size: 16,
+        extra_args: 0,
+        callback: None,
+        stack: 0,
+        secret_users: Vec::new(),
+    };
+    let target = Target::host().expect("a Linux host with a target");
+    let text = target.emit(&module).expect("the module is emitted");
+    assert_eq!(run("thread-pointer", &*text, &module), 3);
+}

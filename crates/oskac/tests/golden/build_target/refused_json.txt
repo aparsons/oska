@@ -1,6 +1,6 @@
 $ oskac build app.osk --target wasm32 --format=json
 exit: 2
 --- stdout
-{"output":null,"diagnostics":[{"code":"E0437","message":"`--target wasm32` cannot honour the capability `Spawn`: `main` needs it through its parameter `held`. Starts a process (`std.proc`), and WASI 0.1 has no call that starts a process. Fix: Run the other program from a native build, or do its work in Oska.","path":"app.osk","span":{"start":3,"end":7},"line":1,"column":4,"end_line":1,"end_column":8,"severity":"error","url":"https://oskalang.dev/codes/E0437","related":[],"suggestions":[]}]}
+{"output":null,"diagnostics":[{"code":"E0437","message":"`--target wasm32` cannot honour the capability `Spawn`: `main` needs it through its parameter `held`. Starts a process (`std.proc`), and WASI 0.1 has no call that starts a process. Fix: Run the other program from a native build, or do its work in Oska.","path":"app.osk","span":{"start":25,"end":29},"line":3,"column":4,"end_line":3,"end_column":8,"severity":"error","url":"https://oskalang.dev/codes/E0437","related":[],"suggestions":[]}]}
 --- stderr
 --- written

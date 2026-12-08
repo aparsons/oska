@@ -40,7 +40,7 @@ impl Encoding {
     }
 
     /// How far a character is, in this encoding's units.
-    fn width(self, c: char) -> usize {
+    pub(super) fn width(self, c: char) -> usize {
         match self {
             Encoding::Utf8 => c.len_utf8(),
             Encoding::Utf16 => c.len_utf16(),

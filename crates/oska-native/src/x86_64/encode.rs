@@ -314,6 +314,24 @@ impl Asm {
         }
     }
 
+    /// `mov dst, fs:[0]`: the word at the start of the thread's block, which
+    /// holds the block's own address (`Inst::SetThreadPointer`).
+    pub fn load_fs0(&mut self, dst: u8) {
+        // FS segment override, REX.W (+ R), MOV r64, r/m64 (8B /r), ModRM
+        // with SIB and no base, SIB `0x25` (no index, no base), disp32 0.
+        self.put(&[
+            0x64,
+            rex(true, dst, 0, 0),
+            0x8b,
+            (dst & 7) << 3 | 4,
+            0x25,
+            0,
+            0,
+            0,
+            0,
+        ]);
+    }
+
     /// `lock xadd [mem], r`: add `r` to the 64-bit word at `mem` in one
     /// step no other core can split, leaving the word's old value in `r`.
     /// A `lock`ed instruction is also a full memory barrier.

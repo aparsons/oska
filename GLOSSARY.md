@@ -119,8 +119,12 @@ A method that declares `var self`. It can change its receiver in place, and can 
 _Avoid_: inout, mut ref
 
 **Prelude**:
-The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities. A type that a program declares itself shadows a prelude name in that program (ADR 0052). It holds no function that does I/O, and the manifest's `edition` key versions it.
+The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the capabilities that `main` takes for common work. A type that a program declares itself shadows a prelude name in that program (ADR 0052). `Budget`, `Sched`, `Spawn`, `TestContext` and the approval types are not in it: they are in `std.budget`, `std.sched`, `std.proc`, `std.test` and `std.approval`. It holds no function that does I/O, and the manifest's `edition` key versions it.
 _Avoid_: stdlib (for this subset), builtins, ambient names
+
+**Edition**:
+The version of the prelude that a package is written for, a year in a string such as `"2026"`, set by the `edition` key of the manifest. A manifest without the key means the current edition. A change that can alter what existing code means ships in a new edition. An edition `oskac` does not know is `E0439`, and the lockfile records the edition of each package.
+_Avoid_: release, language version, prelude version
 
 **Checked program**:
 A program the checker has accepted, with every name, method call, and conversion already resolved, and every expression and slot typed. Both the interpreter and the native backend run only checked programs.
@@ -249,15 +253,15 @@ The keys of a store that changed after a sequence number, read a page at a time 
 _Avoid_: event stream, watch, subscription
 
 **Retained history**:
-What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0011`), never a partial answer. With the default retention policy it is the only history there is. `history` and `get_at` read the versions a snapshot keeps (the current version of each live key by default), through the history capability.
+What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0012`), never a partial answer. With the default retention policy it is the only history there is. `history` and `get_at` read the versions a snapshot keeps (the current version of each live key by default), through the history capability.
 _Avoid_: backlog, audit log
 
 **Schema version**:
-The number a versioned store codec writes in every record's header (`schema`), 1 or more; a record with none is version 0. A record of an older version is read through upcasters, one for each version up to the codec's; one that cannot be read is the typed error `Schema` (`S0014`). It is not the store's format version, which belongs to the files and not to the record type.
+The number a versioned store codec writes in every record's header (`schema`), 1 or more; a record with none is version 0. A record of an older version is read through upcasters, one for each version up to the codec's; one that cannot be read is the typed error `Schema` (`S0015`). It is not the store's format version, which belongs to the files and not to the record type.
 _Avoid_: migration number, revision (a revision is a sequence number)
 
 **Upcaster**:
-A declared step from one schema version to the next, given as the schema the old version was written with and either a function from the old JSON to the new, or no function (`Upcaster.direct`) when the change is compatible by Avro's rules, which the store checks when it opens (`Incompatible`, `S0015`). A read applies them in order, and nothing is rewritten on disk.
+A declared step from one schema version to the next, given as the schema the old version was written with and either a function from the old JSON to the new, or no function (`Upcaster.direct`) when the change is compatible by Avro's rules, which the store checks when it opens (`Incompatible`, `S0016`). A read applies them in order, and nothing is rewritten on disk.
 _Avoid_: migration, converter, adapter
 
 **Schema fingerprint**:
@@ -265,7 +269,7 @@ The SHA-256 of a schema's structure (kinds, field names and order, which fields 
 _Avoid_: schema hash, checksum
 
 **History capability**:
-The authority to read the past of a store's keys with `history` and `get_at`, apart from the capability that opened the store: `store.History`, made from a directory capability and a key prefix. It narrows by prefix and works only in the store whose directory it reaches; anything else is the typed error `Denied` (`S0012`). It has no label of its own.
+The authority to read the past of a store's keys with `history` and `get_at`, apart from the capability that opened the store: `store.History`, made from a directory capability and a key prefix. It narrows by prefix and works only in the store whose directory it reaches; anything else is the typed error `Denied` (`S0013`). It has no label of its own.
 _Avoid_: audit capability, read-history flag
 
 **Erasure capability**:
@@ -389,7 +393,7 @@ A set of modules published together from one git repository and named by its URL
 _Avoid_: crate, library (for this concept)
 
 **Manifest**:
-The file in which a package states its identity, its direct dependencies, and the authority approved for each one.
+The file in which a package states its identity, its edition, its direct dependencies, and the authority approved for each one.
 _Avoid_: package file, config
 
 **Package cache**:
@@ -397,7 +401,7 @@ A local directory that holds fetched packages, keyed by package URL and version 
 _Avoid_: vendor directory, registry
 
 **Lockfile**:
-The record of the exact version, commit, content hash and computed authority of every package in the dependency graph.
+The record of the exact version, edition, commit, content hash and computed authority of every package in the dependency graph.
 
 **Direct dependency**:
 A package named in the manifest. Only direct dependencies need authority approval.

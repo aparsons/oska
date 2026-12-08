@@ -27,6 +27,7 @@ use std::path::Path;
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -100,10 +101,26 @@ fn one(result: Result<store.Version<Item>, store.StoreError>) -> Untrusted<Strin
     }}
 }}
 
+fn capability_in(fs: Fs, dir: String) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to(dir), fs.write_only().restrict_to(dir), signer))
+}}
+
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    capability_in(fs, "/cp")
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("history key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
     let hist = store.History.new(read, "")
@@ -118,7 +135,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 /// is printed.
 fn writer_with(codec: &str, steps: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, {codec}, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, {codec}, cp, |s: store.Store<Item>| {{
         var st = s
         var lines: List<Untrusted<String>> = []
 {steps}
@@ -138,7 +155,7 @@ fn writer(steps: &str) -> String {
 /// Run `steps` in a reader on `/data`.
 fn reader(steps: &str) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(st) => {{
             var lines: List<Untrusted<String>> = []
 {steps}
@@ -159,7 +176,7 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 /// `a` written by alice (1), bob (2), deleted by carol (3), written by dave
@@ -212,9 +229,9 @@ fn a_version_at_a_sequence_is_the_one_written_there_or_a_typed_error() {
         "\
 2 put bob public untrusted 2
 3 delete carol public untrusted -
-S0013 store: no such version: no retained version was written at sequence 5
-S0013 store: no such version: no retained version was written at sequence 99
-S0013 store: no such version: no retained version was written at sequence 1
+S0014 store: no such version: no retained version was written at sequence 5
+S0014 store: no such version: no retained version was written at sequence 99
+S0014 store: no such version: no retained version was written at sequence 1
 "
     );
 }
@@ -308,7 +325,7 @@ fn a_huge_limit_is_capped_and_a_key_written_over_and_over_keeps_its_newest_thous
         lines.push(one(st.get_at(hist, "a", 4)))"#;
     assert_eq!(
         run_on(&mut host, &writer(steps)),
-        "items 1000\nnewest 1003\noldest 4\ndone\nS0013 store: no such version: no retained version was written at sequence 3\n4 put - public untrusted 3\n"
+        "items 1000\nnewest 1003\noldest 4\ndone\nS0014 store: no such version: no retained version was written at sequence 3\n4 put - public untrusted 3\n"
     );
 }
 
@@ -348,10 +365,18 @@ fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
     // over either is `Denied` for this store.
     let mut host = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
+        .with_dir("cp2")
         .with_dir("other")
         .with_dir("empty");
     let write_other = r#"    let odir = fs.write_only().restrict_to("/other")
-    let r = store.open(read, odir, key, codec, |s: store.Store<Item>| {
+    let ocp = match capability_in(fs, "/cp2") {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
+    let r = store.open(read, odir, key, codec, ocp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("a", item(100))
         0
@@ -371,7 +396,7 @@ fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
         lines.push(one(st.get_at(empty, "a", 1)))"#;
     let body = writer(steps);
     let denied =
-        "S0012 store: history denied: the capability does not cover this key in this store";
+        "S0013 store: history denied: the capability does not cover this key in this store";
     assert_eq!(
         run_on(&mut host, &body),
         format!(
@@ -428,13 +453,13 @@ fn a_capability_that_does_not_cover_the_key_is_a_typed_error_and_reads_nothing()
         run_on(&mut host, &writer(steps)),
         "\
 [2 put - public untrusted 2 | 1 put - public untrusted 1] more=false next=0
-S0012 store: history denied: the capability does not cover this key in this store
-S0012 store: history denied: the capability does not cover this key in this store
-S0012 store: history denied: the capability does not cover this key in this store
+S0013 store: history denied: the capability does not cover this key in this store
+S0013 store: history denied: the capability does not cover this key in this store
+S0013 store: history denied: the capability does not cover this key in this store
 [2 put - public untrusted 2 | 1 put - public untrusted 1] more=false next=0
-S0012 store: history denied: the capability does not cover this key in this store
-S0012 store: history denied: the capability does not cover this key in this store
-{\"type\":\"urn:oska:store:S0012\",\"title\":\"The history capability does not cover the key\",\"detail\":\"store: history denied: the capability does not cover this key in this store\",\"code\":\"S0012\"}
+S0013 store: history denied: the capability does not cover this key in this store
+S0013 store: history denied: the capability does not cover this key in this store
+{\"type\":\"urn:oska:store:S0013\",\"title\":\"The history capability does not cover the key\",\"detail\":\"store: history denied: the capability does not cover this key in this store\",\"code\":\"S0013\"}
 "
     );
 }
@@ -445,7 +470,7 @@ fn history_without_the_capability_is_refused_before_it_runs() {
     // check, so a program that can read the current record cannot read it.
     assert_refused(
         &program(
-            r#"    let _ = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+            r#"    let _ = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         let _ = s.history("a", 0, 10)
         0
     })"#,
@@ -454,7 +479,7 @@ fn history_without_the_capability_is_refused_before_it_runs() {
     );
     assert_refused(
         &program(
-            r#"    match store.read(read, key, codec) {
+            r#"    match store.read_protected(read, key, codec, cp) {
         Ok(st) => {
             let _ = st.get_at("a", 1)
         }
@@ -518,7 +543,7 @@ fn the_join_is_computed_on_read_so_it_follows_later_writes_and_never_lowers() {
 [2 put - public untrusted 2 | 1 put - public untrusted 1] more=false next=0
 "
     );
-    let trusted_later = r#"    let r = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let trusted_later = r#"    let r = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("a", item(3))
         page(st.history(hist, "a", 0, 10))
@@ -561,7 +586,7 @@ fn the_default_retention_keeps_only_the_current_version_after_a_snapshot() {
 [4 put dave public untrusted 3] more=false next=0
 [5 put - public untrusted 9] more=false next=0
 [] more=false next=0
-S0013 store: no such version: no retained version was written at sequence 2
+S0014 store: no such version: no retained version was written at sequence 2
 4 put dave public untrusted 3
 [9 put erin public untrusted 7 | 4 put dave public untrusted 3] more=false next=0
 "
@@ -590,7 +615,7 @@ snapshot
 [4 put dave public untrusted 3] more=false next=0
 [6 put erin public untrusted 1 | 5 put - public untrusted 9] more=false next=0
 4 put dave public untrusted 3
-S0013 store: no such version: no retained version was written at sequence 1
+S0014 store: no such version: no retained version was written at sequence 1
 "
     );
     // Without a snapshot, a reopen replays every version from the log.
@@ -663,7 +688,17 @@ const OLD_LOG: [&str; 3] = [
 ];
 
 fn run_old(host: &mut FakeHost, body: &str) -> String {
-    let source = program(body).replace("history key", "store key");
+    // A store from before checkpoints: opened without one, read without one.
+    let source = program(body)
+        .replace("history key", "store key")
+        .replace(
+            "store.open(read, dir, key, codec, cp,",
+            "store.open_unprotected(read, dir, key, codec,",
+        )
+        .replace(
+            "store.read_protected(read, key, codec, cp)",
+            "store.read(read, key, codec)",
+        );
     let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -679,6 +714,7 @@ fn a_log_written_before_history_has_versions_with_no_actor_and_grows_with_one() 
     // ignores members it does not know.
     let mut host = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", &format!("{}\n", OLD_LOG.join("\n")));
     let steps = r#"        lines.push(page(st.history(hist, "a", 0, 10)))
         lines.push(page(st.history(hist, "b", 0, 10)))
@@ -710,6 +746,7 @@ fn a_snapshot_with_no_actor_reads_back_with_no_actor() {
     // snapshot that was written before history.
     let mut host = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", &format!("{}\n", OLD_LOG.join("\n")));
     run_old(
         &mut host,
