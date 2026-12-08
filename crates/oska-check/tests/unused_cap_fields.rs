@@ -22,11 +22,17 @@ use std::process::Command;
 
 /// `(code, spanned text)` for every diagnostic of the release check.
 fn release_errors(src: &str) -> Vec<(&'static str, &str)> {
-    check_module_with(src, CheckOptions { release: true })
-        .diagnostics
-        .iter()
-        .map(|d| (d.code, &src[d.span.start..d.span.end]))
-        .collect()
+    check_module_with(
+        src,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    )
+    .diagnostics
+    .iter()
+    .map(|d| (d.code, &src[d.span.start..d.span.end]))
+    .collect()
 }
 
 /// Assert that the release check accepts `src`.
@@ -179,7 +185,13 @@ fn a_read_in_another_module_of_the_package_counts() {
         ],
         ..Default::default()
     };
-    let report = check_package(&package, CheckOptions { release: true });
+    let report = check_package(
+        &package,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    );
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
 }
 
@@ -294,7 +306,13 @@ fn the_release_codes_are_the_ones_the_catalog_marks_release_only() {
 /// The source after applying the fix of the first `E0297`, and how safe
 /// that fix is.
 fn fixed(src: &str) -> (String, Applicability) {
-    let report = check_module_with(src, CheckOptions { release: true });
+    let report = check_module_with(
+        src,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    );
     let diagnostic = report
         .diagnostics
         .iter()
@@ -374,7 +392,10 @@ fn every_program_the_repository_ships_passes_the_release_check() {
         .iter()
         .filter_map(|f| f.strip_suffix("/oska.toml"))
         .collect();
-    let release = CheckOptions { release: true };
+    let release = CheckOptions {
+        release: true,
+        ..CheckOptions::default()
+    };
     let mut failures = Vec::new();
     for dir in &packages {
         let prefix = format!("{dir}/src/");
@@ -392,7 +413,7 @@ fn every_program_the_repository_ships_passes_the_release_check() {
             modules,
             ..Default::default()
         };
-        let report = check_package(&package, release);
+        let report = check_package(&package, release.clone());
         failures.extend(
             report
                 .diagnostics
@@ -409,7 +430,7 @@ fn every_program_the_repository_ships_passes_the_release_check() {
             continue;
         }
         checked += 1;
-        let report = check_file(file, &read(file), release);
+        let report = check_file(file, &read(file), release.clone());
         failures.extend(
             report
                 .diagnostics

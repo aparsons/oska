@@ -399,6 +399,22 @@ impl Body<'_, '_> {
                 self.push(Inst::SetThreadPointer { src: arg(0) });
                 self.constant(0)
             }
+            Runtime::Embedded => {
+                let dst = self.temp();
+                self.push(Inst::Addr {
+                    dst,
+                    symbol: Symbol::Embedded,
+                });
+                dst
+            }
+            Runtime::EmbeddedEnd => {
+                let dst = self.temp();
+                self.push(Inst::Addr {
+                    dst,
+                    symbol: Symbol::EmbeddedEnd,
+                });
+                dst
+            }
             Runtime::Depth => {
                 let dst = self.temp();
                 self.push(Inst::Depth { dst });

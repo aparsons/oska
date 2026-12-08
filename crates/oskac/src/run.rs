@@ -18,6 +18,12 @@ use std::process::ExitCode;
 pub(crate) struct RunOptions<'a> {
     pub(crate) limits: oska_check::limits::Limits,
     pub(crate) grant: Option<&'a str>,
+    /// The run's embedded assets (ADR 0060, ticket #1179): `--embed` and
+    /// `[[embed]]`, wired into the interpreter alone for now (`native.rs`
+    /// does not embed assets into the native build `oskac run` uses, so
+    /// dispatch refuses one with any asset unless `--interpret` is also
+    /// given). Empty for a run with none, unaffected by this field.
+    pub(crate) embedding: &'a crate::embed::Embedding,
 }
 
 /// `oskac run`: check the program and, if the check reports no
@@ -47,7 +53,11 @@ pub(crate) fn run_source(
     path: &str,
     src: &str,
     flags: Flags,
-    RunOptions { limits, grant }: RunOptions,
+    RunOptions {
+        limits,
+        grant,
+        embedding,
+    }: RunOptions,
     args: &[String],
     store: Option<&cache::Store>,
     stdin_closed: bool,
@@ -55,7 +65,19 @@ pub(crate) fn run_source(
     let json = flags.json;
     let cached = cache::Cached::new(store, cache::file_sources(path, src));
     let places = Places::File { path, src };
-    let checked = oska_check::check_file(path, src, oska_check::CheckOptions { release: false });
+    let embedded_assets: Vec<String> = embedding
+        .assets
+        .iter()
+        .map(|asset| asset.name.clone())
+        .collect();
+    let checked = oska_check::check_file(
+        path,
+        src,
+        oska_check::CheckOptions {
+            embedded_assets,
+            ..oska_check::CheckOptions::default()
+        },
+    );
     let program = match &checked.program {
         Some(program) if checked.diagnostics.is_empty() => program,
         _ => {
@@ -100,7 +122,8 @@ pub(crate) fn run_source(
         oska_run::RealHost::without_stdin().with_dns_test_hooks(DNS_TEST_HOOKS)
     } else {
         oska_run::RealHost::new().with_dns_test_hooks(DNS_TEST_HOOKS)
-    };
+    }
+    .with_embedded_assets(crate::embed::asset_paths(embedding, places.base_dir()));
     let outcome = oska_run::run_program_with_limits(program, &mut host, &argv, limits);
     finish_run(outcome, json, &places)
 }

@@ -171,7 +171,15 @@ const CHECKS: i32 = 0xff;
 /// Write `text` as an executable and run it: its exit status.
 fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     let target = Target::host().expect("a Linux host with a target");
-    let bytes = target.file(text, &module.rodata, module.data_size, module.stack);
+    let bytes = target.file(
+        text,
+        &module.rodata,
+        module.data_size,
+        module.stack,
+        &[],
+        None,
+        None,
+    );
     let dir = std::env::temp_dir().join(format!("oska-atomics-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     let path = dir.join("main");

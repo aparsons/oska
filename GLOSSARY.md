@@ -237,8 +237,20 @@ A signed pair of a sequence number and the head hash of a store's log at that se
 _Avoid_: save point, backup, anchor
 
 **Checkpoint capability**:
-The capability that holds the signing key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
+The capability that holds the checkpoint key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
 _Avoid_: signing key, anchor
+
+**Checkpoint key**:
+The Ed25519 key that signs a store's checkpoint. It is held by the checkpoint capability and its public half is named in the store's marker. It is replaced on purpose with `store.replace_key`, or with a key recovery when it is lost.
+_Avoid_: signing key, store key (that is the key that seals records)
+
+**Key recovery**:
+The `KeyRecovery` capability: it names a lost checkpoint key by its public half and lets `store.recover_key` move the store to a new checkpoint key after checking the checkpoint and the log. It shows in the authority report as its own line, and a function that gains one is a widening. Give it only to the person who runs a recovery.
+_Avoid_: recovery key, signing key, admin key
+
+**Batch**:
+Several writes of a store as one record: one append and one sync, so a crash keeps all of them or none. Written with `Store.batch`.
+_Avoid_: transaction, group commit
 
 **Store mode**:
 How a store protects its records on disk, fixed when the store is created and shown by `describe` and in the authority report. Sealed (the default) encrypts and authenticates each record with the store key. Authenticated writes records in the clear and makes the log tamper-evident with the hash chain and a keyed tag. Plain writes records in the clear and relies on the hash chain and the checkpoint. Authenticated and Plain stores accept only `Public` records. Not built yet.
@@ -465,6 +477,18 @@ _Avoid_: ambiguous time, invalid time, DST bug
 **Obfuscation pass**:
 A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on.
 _Avoid_: packer, protector (for this concept; "stack protector" is a different, always-on mitigation)
+
+**Embedded asset**:
+A file bundled into a compiled program with `oskac build --embed` or an `[[embed]]` entry in `oska.toml`. It is read back at run time through `std.embedded.read` and an embedded asset handle, never a bare name, and `--embed-compress`, `--embed-encrypt` and `--embed-obscure` each apply to every embedded asset in a build, never to one asset alone (ADR 0060).
+_Avoid_: resource (for this concept), bundled file
+
+**Embedded asset handle**:
+The typed value that `std.embedded.asset("name")` returns, once the checker has proved at check time that `"name"` names an actual embedded asset. `std.embedded.read` accepts only this handle, never a bare string, so it fails only on a decode error, never on a missing name (ADR 0060).
+_Avoid_: asset reference, resource id
+
+**Obscured asset**:
+An embedded asset run through `--embed-obscure`: encryption whose key is compiled into the binary. It raises the cost of a casual scan (`strings`, a hex viewer) but gives no real confidentiality, unlike `--embed-encrypt`, whose key is supplied from outside the binary. The key and the decrypted bytes both exist in the running process, so anyone who runs the program under a debugger can recover them regardless (ADR 0060).
+_Avoid_: encrypted asset (reserved for `--embed-encrypt`'s externally supplied key)
 
 **Oska Core**:
 The formal calculus that defines the typing and running of a subset of Oska. It has no generics or traits and grows one construct at a time; the core IR export refuses any program outside it. Its semantics is executable, and it is the reference that the interpreter is judged by for programs in that subset (ADR 0018).
