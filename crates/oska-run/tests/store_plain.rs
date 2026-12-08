@@ -141,30 +141,28 @@ fn lines(host: &FakeHost) -> Vec<String> {
     log(host).lines().map(str::to_string).collect()
 }
 
-/// A Plain store of `n` records with its checkpoint. Every commit
-/// signs, which is slow in the interpreter, so each size is built once and
-/// the files are copied into a fresh host for every test.
-fn world(n: usize) -> FakeHost {
-    static BUILT: Mutex<Vec<(usize, [String; 3])>> = Mutex::new(Vec::new());
-    let cached = BUILT
-        .lock()
-        .expect("the cache")
-        .iter()
-        .find(|(size, _)| *size == n)
-        .map(|(_, files)| files.clone());
-    let [log, marker, checkpoint] = cached.unwrap_or_else(|| {
-        let mut host = FakeHost::new().with_dir("data").with_dir("cp");
-        assert_eq!(stdout(&mut host, &puts(KEY, "Plain", n)), "done\n");
-        let built = [
-            host.file("data/log").expect("the log").to_string(),
-            host.file("data/protected").expect("the marker").to_string(),
-            host.file("cp/checkpoint")
-                .expect("the checkpoint")
-                .to_string(),
-        ];
-        BUILT.lock().expect("the cache").push((n, built.clone()));
-        built
-    });
+/// The three files of a store, built once: every commit signs, which is slow
+/// in the interpreter, so each store is built by one session (the lock is
+/// held while it builds, so parallel tests never build the same one twice)
+/// and the files are copied into a fresh host for every test.
+fn copied(
+    cache: &Mutex<Option<[String; 3]>>,
+    build: impl FnOnce(&mut FakeHost) -> String,
+) -> FakeHost {
+    let mut slot = cache.lock().expect("the cache");
+    let [log, marker, checkpoint] = slot
+        .get_or_insert_with(|| {
+            let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+            assert_eq!(build(&mut host), "done\n");
+            [
+                host.file("data/log").expect("the log").to_string(),
+                host.file("data/protected").expect("the marker").to_string(),
+                host.file("cp/checkpoint")
+                    .expect("the checkpoint")
+                    .to_string(),
+            ]
+        })
+        .clone();
     FakeHost::new()
         .with_dir("data")
         .with_dir("cp")
@@ -173,8 +171,32 @@ fn world(n: usize) -> FakeHost {
         .with_file("cp/checkpoint", &checkpoint)
 }
 
-/// The log's own hash, through the Oska program that computes it.
+/// A Plain store of three records with its checkpoint. Tests that need a
+/// shorter log cut this one: its first records are the same chain.
+fn world() -> FakeHost {
+    static BUILT: Mutex<Option<[String; 3]>> = Mutex::new(None);
+    copied(&BUILT, |host| stdout(host, &puts(KEY, "Plain", 3)))
+}
+
+/// A Sealed store of one record, for the test of a mode that is not the
+/// store's.
+fn sealed_world() -> FakeHost {
+    static BUILT: Mutex<Option<[String; 3]>> = Mutex::new(None);
+    copied(&BUILT, |host| stdout(host, &puts(KEY, "Sealed", 1)))
+}
+
+/// The log's own hash, through the Oska program that computes it. Each text
+/// is hashed once: the answers are kept, as the tests forge the same lines.
 fn sha256_hex(text: &str) -> String {
+    static HASHED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    if let Some((_, hex)) = HASHED
+        .lock()
+        .expect("the cache")
+        .iter()
+        .find(|(t, _)| t == text)
+    {
+        return hex.clone();
+    }
     let src = format!(
         "use std.sha2\nfn main(io: Stdout) -> Result<(), IoError> {{\n    \
          io.println(sha2.sha256(\"{}\".to_bytes()).to_hex())?\n    Ok(())\n}}\n",
@@ -185,7 +207,12 @@ fn sha256_hex(text: &str) -> String {
     );
     let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
     assert_eq!(out.exit_code, 0, "{out:#?}");
-    out.stdout.trim().to_string()
+    let hex = out.stdout.trim().to_string();
+    HASHED
+        .lock()
+        .expect("the cache")
+        .push((text.to_string(), hex.clone()));
+    hex
 }
 
 /// `lines` with `edit` applied to the body of line `at` (0-based), and every
@@ -215,7 +242,7 @@ fn with_lines(host: FakeHost, lines: &[String]) -> FakeHost {
 
 #[test]
 fn records_are_in_the_clear_and_no_tag_closes_the_session() {
-    let mut host = world(3);
+    let mut host = world();
     let lines = lines(&host);
     assert_eq!(lines.len(), 3, "three records and no tag");
     for (i, line) in lines.iter().enumerate() {
@@ -230,7 +257,7 @@ fn records_are_in_the_clear_and_no_tag_closes_the_session() {
 
 #[test]
 fn a_store_reads_back_and_a_second_session_writes_on() {
-    let mut host = world(3);
+    let mut host = world();
     assert_eq!(stdout(&mut host, &reads(KEY, "Plain")), "2\n");
     let out = stdout(&mut host, &describe(KEY));
     assert!(out.contains("\"records\":2"), "{out}");
@@ -239,7 +266,7 @@ fn a_store_reads_back_and_a_second_session_writes_on() {
 
 #[test]
 fn a_plain_store_has_no_key_and_the_key_never_reaches_the_directory() {
-    let mut host = world(3);
+    let mut host = world();
     let log = log(&host);
     let hex: String = "store key".bytes().map(|b| format!("{b:02x}")).collect();
     assert!(!log.contains("store key") && !log.contains(&hex), "{log}");
@@ -250,7 +277,7 @@ fn a_plain_store_has_no_key_and_the_key_never_reaches_the_directory() {
 
 #[test]
 fn a_raised_label_in_the_file_reads_as_corrupt() {
-    let host = world(3);
+    let host = world();
     let lines = lines(&host);
     for class in ["secret", "confidential"] {
         let edited = forged(&lines, 0, &|b| {
@@ -274,7 +301,7 @@ fn a_raised_label_in_the_file_reads_as_corrupt() {
 
 #[test]
 fn a_cut_with_the_checkpoint_in_place_is_refused_and_nothing_is_written() {
-    let mut host = world(3);
+    let mut host = world();
     let out = stdout(&mut host, &describe(KEY));
     assert!(out.contains("\"rollback_protection\":true"), "{out}");
     assert!(host.file("cp/checkpoint").is_some());
@@ -289,9 +316,9 @@ fn a_cut_with_the_checkpoint_in_place_is_refused_and_nothing_is_written() {
 
 #[test]
 fn a_rolled_back_copy_is_refused_while_the_checkpoint_is_newer() {
-    // The log of a store of 2 records is put under the checkpoint of one of 4.
-    let old = lines(&world(2));
-    let mut host = with_lines(world(4), &old);
+    // The log of a store of 1 record is put under the checkpoint of one of 3.
+    let old = lines(&world())[..1].to_vec();
+    let mut host = with_lines(world(), &old);
     let before = log(&host);
     let out = stdout(&mut host, &puts(KEY, "Plain", 1));
     assert!(out.contains("\"code\":\"S0010\""), "{out}");
@@ -300,7 +327,7 @@ fn a_rolled_back_copy_is_refused_while_the_checkpoint_is_newer() {
 
 #[test]
 fn a_cut_without_its_checkpoint_is_refused_too() {
-    let host = world(3);
+    let host = world();
     let all = lines(&host);
     let cut = format!("{}\n", all[..2].join("\n"));
     // The checkpoint file is deleted along with the cut.
@@ -334,7 +361,7 @@ fn an_edit_with_the_chain_rebuilt_is_read_and_only_the_checkpoint_refuses_it() {
     // last checkpoint: a read does not consult the checkpoint, so an edit
     // with its chain rebuilt is read as written. A store opened with its
     // checkpoint capability finds that the head differs.
-    let host = world(3);
+    let host = world();
     let lines = lines(&host);
     let edited = forged(&lines, 1, &|b| b.replacen("\"qty\":2", "\"qty\":9", 1));
     let mut host = with_lines(host, &edited);
@@ -361,7 +388,7 @@ fn an_edit_with_the_chain_rebuilt_is_read_and_only_the_checkpoint_refuses_it() {
 
 #[test]
 fn an_edit_without_the_chain_recomputed_is_a_broken_chain() {
-    let host = world(3);
+    let host = world();
     let mut lines = lines(&host);
     lines[1] = lines[1].replacen("\"qty\":2", "\"qty\":9", 1);
     let mut host = with_lines(host, &lines);
@@ -372,14 +399,13 @@ fn an_edit_without_the_chain_recomputed_is_a_broken_chain() {
 
 #[test]
 fn the_mode_asked_for_must_be_the_mode_the_store_has() {
-    let mut sealed = FakeHost::new().with_dir("data").with_dir("cp");
-    assert_eq!(stdout(&mut sealed, &puts(KEY, "Sealed", 2)), "done\n");
+    let mut sealed = sealed_world();
     let before = log(&sealed);
     let out = stdout(&mut sealed, &puts(KEY, "Plain", 1));
     assert!(out.contains("\"code\":\"S0024\""), "{out}");
     assert_eq!(log(&sealed), before);
 
-    let mut plain = world(2);
+    let mut plain = world();
     let before = log(&plain);
     for mode in ["Sealed", "Authenticated"] {
         let out = stdout(&mut plain, &puts(KEY, mode, 1));
@@ -390,7 +416,7 @@ fn the_mode_asked_for_must_be_the_mode_the_store_has() {
 
 #[test]
 fn a_record_that_changes_the_mode_inside_the_log_is_refused() {
-    let host = world(3);
+    let host = world();
     let lines = lines(&host);
     let edited = forged(&lines, 1, &|b| {
         b.replacen("\"mode\":\"plain\"", "\"mode\":\"authenticated\"", 1)
@@ -405,9 +431,9 @@ fn a_record_that_changes_the_mode_inside_the_log_is_refused() {
 fn describe_prints_as_the_golden_file_says() {
     let mut out = String::new();
     out.push_str("== a plain store\n");
-    out.push_str(&stdout(&mut world(3), &describe(KEY)));
+    out.push_str(&stdout(&mut world(), &describe(KEY)));
     out.push_str("\n== a cut store\n");
-    let host = world(3);
+    let host = world();
     let all = lines(&host);
     out.push_str(&stdout(
         &mut with_lines(host, &all[..2]),
