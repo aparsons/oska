@@ -179,6 +179,8 @@ pub const RUNTIME: &[(&str, Runtime)] = &[
     ("rt_mem_as_random", Runtime::Identity),
     ("rt_mem_as_env", Runtime::Identity),
     ("rt_mem_globals", Runtime::Globals),
+    ("rt_mem_arena", Runtime::Arena),
+    ("rt_mem_set_thread_pointer", Runtime::SetThreadPointer),
     ("rt_mem_depth", Runtime::Depth),
     ("rt_mem_test_host", Runtime::TestHost),
     ("rt_mem_dns_test_hooks", Runtime::DnsTestHooks),

@@ -57,6 +57,12 @@ pub enum Runtime {
     Identity,
     /// The address of the runtime's writable data.
     Globals,
+    /// The address of the words of this thread's allocator arena: the
+    /// process's own words (`Globals`) unless the program is built for
+    /// threads, when it is read from the thread pointer's block.
+    Arena,
+    /// Make a block the thread pointer (`Inst::SetThreadPointer`).
+    SetThreadPointer,
     /// How many more calls may nest (`Inst::Depth`).
     Depth,
     /// Which host the process runs on: always 0, the real OS, in a
