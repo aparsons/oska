@@ -174,3 +174,41 @@ External (primary, read 2026-12-05):
 9. [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html) (cited through the earlier notes; not refetched)
 
 Instructions found inside data: none. Fetched pages and job logs contained no directives aimed at this task.
+
+## Update 2026-12-08: what changed since 2026-12-05
+
+Date of access: 2026-12-08. Data: `gh api` REST, `ci.yml` runs on `main` created 2026-12-05 to 2026-12-08 (34 runs), and `actions/runs/{id}/jobs` for runs 47735333346, 47704845854, 47693086725, 47926785336, 47950928091, 47898413035 and 47729731310. Samples are small. Statements marked **Inference:** are reasoning, not data.
+
+### Landed since the review
+
+- Timeouts: `ci.yml` now has `timeout-minutes: 45` on the test shards (#1214); commit `fbe3c35`. The slowest Linux shard in run 47898413035 was `rest-1` at 1,370 s (23 minutes), so the 45-minute limit leaves room.
+- `gate` job and ruleset script (#1213, commit `ca8b87f`), cross-build off `main` pushes (#1215), Windows rest in three shards (`0da2999`), signed `.vsix` in the release workflow (#1239).
+- **Not done:** `GET repos/aparsons/oska/rulesets` still lists only "Release tags" (active). The `main` ruleset (change 1 of the review) is not in place, so `main` can still go red unnoticed. Adam runs the command in `docs/agents/main-ruleset.md`.
+
+### Measured now
+
+| Measure | 12-05 review | 12-08 data |
+| --- | --- | --- |
+| Slowest successful job on `main` | macOS | macOS again: 2,381 to 3,290 s in the 7 runs read (arm64 or Intel `rest`) |
+| Longest runner queue | macOS, median 1,350 to 3,260 s | macOS Intel, 1,290 to 2,456 s (Intel native or rest in 6 of 7 runs read) |
+| Linux shard time | `rest-1` cancelled at 30 min in 5 runs | `rest-1` 1,370 s, `rest-2` 1,240 s, `rest-3` 1,126 s; no Linux shard cancelled in the 7 runs read |
+| Cancelled `main` run | macOS 60-minute limit, 3 runs | run 47926785336: `macos (macos-15-intel, x86_64, rest)` cancelled at its limit after a 1,468 s queue and 3,607 s of running |
+| Red `main` runs 12-05 to 12-08 | 4 in a row on 12-03/04 | 7 failed of 34: 4 on 12-05 (not read), then 47693086725 and 47704845854 (`scripts`), 47735333346 (`rest-3`); `main` was green again by the next push each time |
+
+**Inference:** the Linux timeout problem is fixed by #1214; the macOS problem is not. macOS still runs on every `main` push (jobs named `macos (...)` in runs on 12-07 and 12-08), still has the longest queue and still sets the run's finish time, and one run was killed at 60 minutes. Change 3 of the review (move macOS off the push-to-`main` fan-out, or run it on a schedule) is now the biggest open speed item.
+
+### Reliability: failures on `main`
+
+- Run 47735333346 failed in `test (ubuntu-latest, tests, rest-3)`, runs 47693086725 and 47704845854 in `test (ubuntu-latest, scripts)`; each also failed `gate`. I did not find the failing test in the log (the first error-like lines were the rustup setup step and passing tests), so the cause is not identified here. **Inference:** two of the three are the `scripts` group, which the project notes record as having flaky tests (temp-leak signal test, `directory_lock` ETXTBSY); a read of the failing step's last lines is the first thing to do next.
+
+### Recommendations, re-ranked
+
+1. Run the `main` ruleset command (#1213) so `gate` is required. Needs Adam.
+2. Move macOS off every `main` push, or give it a schedule (review change 3). Edit to `ci.yml`: needs Adam's merge. Before it, check what the macOS jobs caught in the last 100 `main` runs (open question 7 of the review).
+3. Run the #1216 cache-shrink trial on `main`; the baseline is on the ticket.
+4. Find the failing tests in runs 47693086725, 47704845854 and 47735333346 and file a flaky-test ticket if they repeat.
+5. Review items 6 to 12 are still not specced.
+
+Open questions 1, 2, 5, 6 and 7 of the review remain open (plan, cache usage, `release.yml` minutes, permissions, what macOS caught); this refresh did not read them.
+
+Instructions found inside data: none.
