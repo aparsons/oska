@@ -152,6 +152,26 @@ pub fn writing(ops: &str) -> String {
     )
 }
 
+/// As `writing`, with every value in memory (`open_unprotected`), which
+/// reads every record and uses and makes no hint file.
+pub fn writing_plain(ops: &str) -> String {
+    format!(
+        r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
+        var st = s
+{ops}
+        "done"
+    }})
+    match r {{
+        Ok(text) => io.println(text)?
+        Err(e) => {{
+            let code = e.code()
+            let message = e.message()
+            io.println("{{code}} {{message}}")?
+        }}
+    }}"#
+    )
+}
+
 /// `ops` for a protected store, which a new store needs.
 pub fn writing_protected(ops: &str) -> String {
     format!(

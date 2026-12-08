@@ -2,10 +2,11 @@
 // `std.store`: an embedded store of typed records, written in Oska (ADR 0040,
 // spec #842). A module sees it only after `use std.store`.
 //
-// A store is a directory with a log of records, one per line, in one file,
-// `log`, or in segments (`log` then `log.<first record>`, ADR 0054; the
-// segments are read as one log). The log is append-only. Each line is the SHA-256 of the rest of the line
-// in hex, a space, the record's header, a space, and its seal. The header is
+// A store is a directory with a log of records, one per line, in segments:
+// the file `log`, then `log.<first record>` for each later segment (ADR
+// 0054; the segments are read as one log; a store of one `log` file is one
+// segment). The log is append-only. Each line is the SHA-256 of the rest of
+// the line in hex, a space, the record's header, a space, and its seal. The header is
 // canonical JSON (`std.json`) in the clear: the format version (`2`, or `3`
 // for a batch; a record with none is version 1, as before ADR 0053; `4` and
 // `5` mark a snapshot line and a skip line, below), the
@@ -16,7 +17,9 @@
 // record's content, canonical JSON with the operation (`put` or `delete`),
 // the key and, for a `put`, the value. A record that carries the hash of the
 // one before makes the log a chain: a changed, removed or reordered record
-// breaks it, and checking the chain needs no key.
+// breaks it. The hashes and links of a log can be checked without the key;
+// the seal of each record, and so a merged log's skip lines (ADR 0054), which
+// are sealed, need it, and `verify` checks them with it.
 //
 // Sealing. The store key is a `Secret<Bytes>` that the caller gives to
 // `open` and `read`, and that is never written. Each record has its own
@@ -38,7 +41,7 @@
 // that does not check, whether its hash, its sequence number or its link to
 // the one before, is an error (`S0002`), never skipped. A hash chain does
 // not show that the end of the log was cut off at a line break; that needs
-// a signed checkpoint, which is a later spec.
+// a signed checkpoint (ADR 0053, below).
 //
 // Snapshots (spec #842, ticket #851). `Store.snapshot` writes the live
 // records, each with its own label, as many lines in `snapshot` (spec #1045,
@@ -49,10 +52,11 @@
 // (`S0013`). A snapshot of one sealed line, from before format 3, is still
 // read. The order is the one in `formal/tla/store-log.md`:
 // write `snapshot.tmp`, sync it, rename it, sync the directory, and only
-// then drop the log's front, by replacing `log` with its last record
-// through a temporary file and a rename (atomic; durable after the directory
-// sync). The last record stays, so a missing snapshot shows as a log that
-// starts after record 1. Opening checks the snapshot's hash and seal, checks
+// then drop the log's front: a log of one file `log` is replaced by its last
+// record through a temporary file and a rename (atomic; durable after the
+// directory sync); a log in segments loses its closed segments, oldest
+// first, and keeps the active one. The last record stays, so a missing
+// snapshot shows as a log that starts after record 1. Opening checks the snapshot's hash and seal, checks
 // that the log's record at the snapshot's sequence number hashes to the
 // snapshot's `prev`, and replays only the records after it. A snapshot that
 // does not check falls back to the whole log when the log starts at record 1,
@@ -104,10 +108,13 @@ use std.sha2
 
 // The snapshot policy (spec #1045, ticket #1087): a commit takes a snapshot
 // by itself once this many records, or this many bytes of log lines, were
-// written since the last one. An open costs about a quarter of a
-// millisecond for each record it replays, so 1,000 records keep the replay
-// of the log's tail under about a quarter of a second, and 1 MiB does the
-// same for records that are larger than the usual few hundred bytes.
+// written since the last one. An open costs about a third of a millisecond
+// for each record it replays (3.3 s for 10,000 records, the store guide's
+// measurement), so 1,000 records keep the replay of the log's tail under
+// about a third of a second, and 1 MiB does the same for records that are
+// larger than the usual few hundred bytes. The policy applies to a store
+// opened on demand too: its snapshot removes the closed segments, which a
+// reader made before it reads from (see `open_large`).
 const SNAPSHOT_AFTER_RECORDS: Int = 1000
 const SNAPSHOT_AFTER_BYTES: Int = 1048576
 
@@ -170,9 +177,11 @@ const FIRST: String = "000000000000000000000000000000000000000000000000000000000
 // checker's, so a program or an agent can choose what to do without reading
 // prose: `S0001` to try again, `S0003` to fix the key, `S0002` and `S0004`
 // to stop and look at the files. No variant holds a record's content, a key
-// or a label: only line numbers, counts and fixed reasons. A line number is
-// the line of the log, which is the record's sequence number while the log
-// starts at record 1; `0` means no line.
+// or a label: only line numbers, counts and fixed reasons. A line number
+// counts records from the first one the log holds, so it is the record's
+// sequence number while the log starts at record 1 (after a snapshot it is
+// the place in the log that is left); a skip line counts as the records it
+// stands for. `0` means no line.
 pub enum StoreError {
     // `S0001`: a file operation failed: a missing directory, a lock that is
     // held (`L0001`), a failed sync.
@@ -611,9 +620,10 @@ cap struct State<T> {
     // active segment so far, for the hint it writes when the segment closes,
     // and the closed segments that open found no usable hint for.
     net: SegNet,
-    wanted: List<Seg>,
-    // Closed segments that hold a skip line: no hint file stands for them.
-    no_hint: List<String>,
+    wanted: Map<String, Seg>,
+    // Closed segments that hold a skip line or a batch: no hint file stands
+    // for them.
+    no_hint: Map<String, Bool>,
     // Segments a merged one holds whole, left by a crash in a merge: open
     // does not read them and a writer removes them (ADR 0054, ticket #1097).
     stale: List<String>,
@@ -670,7 +680,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES, net: new_net(true), wanted: [], no_hint: [], stale: [], hinting: false)
+    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES, net: new_net(true), wanted: Map.new(), no_hint: Map.new(), stale: [], hinting: false)
 }
 
 fn same_label(a: Label, b: Label) -> Bool {
@@ -1926,6 +1936,8 @@ cap struct Lines {
     fresh: Bool,
     served: Int,
     given: Int,
+    // The bytes after the last line break, when `torn` and they are text.
+    tail: Untrusted<String>,
 }
 
 // A segment file of the log: its name, the record it starts at (`0` for
@@ -2001,15 +2013,25 @@ fn seg_of(read: DirRead, name: String, first: Int) -> Result<Seg, StoreError> {
 // (`Chunk`); the carry of the chain from one chunk to the next is the same.
 const CHUNK: Int = 32768
 
+// The longest line a store file may hold, in bytes, without its line break.
+// A line is a hash, a header and a seal in hex of at most `json.MAX_LENGTH`
+// bytes of content (a record, a snapshot line and a hint line are all held to
+// that), so two hex digits a byte, plus a nonce, a tag and a header of a few
+// hundred bytes; 4 KiB covers the header with room. A longer line cannot have
+// been written by a store. The reader stops at this size and never holds more
+// than one chunk of it, so a file with no line break cannot be made to fill
+// memory.
+const MAX_LINE: Int = 2 * json.MAX_LENGTH + 4096
+
 // The file at `path`, from its first byte to `size`, as lines.
 fn lines_of(read: DirRead, path: Path, size: Int) -> Lines {
-    Lines(read: read, path: path, size: size, at: 0, lines: [], next: 0, done: false, torn: false, files: [], cur: 0, name: "", cur_first: 0, starting: true, fresh: false, served: 0, given: 0)
+    Lines(read: read, path: path, size: size, at: 0, lines: [], next: 0, done: false, torn: false, files: [], cur: 0, name: "", cur_first: 0, starting: true, fresh: false, served: 0, given: 0, tail: "")
 }
 
 // The log's segments, `segs` (at least one), as one run of lines.
 fn seg_lines(read: DirRead, segs: List<Seg>) -> Lines {
     let first = segs.at(0)
-    Lines(read: read, path: Path.new(first.name), size: first.size, at: 0, lines: [], next: 0, done: false, torn: false, files: segs, cur: 0, name: first.name, cur_first: first.first, starting: true, fresh: false, served: 0, given: 0)
+    Lines(read: read, path: Path.new(first.name), size: first.size, at: 0, lines: [], next: 0, done: false, torn: false, files: segs, cur: 0, name: first.name, cur_first: first.first, starting: true, fresh: false, served: 0, given: 0, tail: "")
 }
 
 // The whole file at `path`, as lines.
@@ -2113,9 +2135,15 @@ impl Lines {
         Ok(())
     }
 
-    // Read the next chunk's lines, or reach the end.
+    // Read the next chunk's lines, or reach the end. A chunk with no line
+    // break is read again twice as long, up to `MAX_LINE` and one byte more,
+    // which is the most that a whole line and its break take: no break in
+    // that many bytes is a line no store wrote, and `Chain`.
     fn fill(var self) -> Result<(), StoreError> {
         var want = CHUNK
+        // The bytes from `at` on that hold no line break, found by a read
+        // that was too short: the longer read looks only past them.
+        var known = 0
         while true {
             let left = self.size - self.at
             if left <= 0 {
@@ -2130,16 +2158,28 @@ impl Lines {
                 }
             }
             var last = len - 1
-            while last >= 0 && bytes.at(last).to_int() != 10 {
+            while last >= known && bytes.at(last).to_int() != 10 {
                 last = last - 1
             }
-            if last < 0 {
+            if last < known {
+                known = len
+                if len > MAX_LINE {
+                    let at = self.given + 1
+                    return Err(chain(at, "a line is longer than the {MAX_LINE} bytes a line of the store may have"))
+                }
                 if len == left {
                     self.done = true
                     self.torn = true
+                    self.tail = match bytes.to_text() {
+                        Some(t) => t
+                        None => ""
+                    }
                     return Ok(())
                 }
                 want = want * 2
+                if want > MAX_LINE + 1 {
+                    want = MAX_LINE + 1
+                }
                 continue
             }
             let text = match bytes.slice(0, last).to_text() {
@@ -2159,8 +2199,14 @@ impl Lines {
     }
 
     // The error for a chunk that is not text: the one reading the whole file
-    // as text gives.
+    // as text gives, when the file is small enough to read whole (what a
+    // line can hold, twice); a larger file is not read for this, and the
+    // error is `Chain`.
     fn unreadable(self) -> StoreError {
+        if self.size > 2 * MAX_LINE {
+            let at = self.given + 1
+            return chain(at, "the file is not text")
+        }
         match self.read.read_to_string(self.path) {
             Err(e) => StoreError.Io(e)
             Ok(_) => content(0, "the file is not text")
@@ -2177,7 +2223,7 @@ impl Lines {
 // would find first is found first: a snapshot's disagreement with the log's
 // start is found at its first line, and one with its end, which needs every
 // line, at the end.
-fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>, lazy: Bool) -> Result<State<T>, StoreError> {
+fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>, lazy: Bool, hints: Bool) -> Result<State<T>, StoreError> {
     var lines = log
     var state: State<T> = empty_state(floor)
     state.fresh = false
@@ -2203,6 +2249,7 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
     // its lines go by, and its name is kept in `stale` for the writer to remove.
     var ignoring = false
     var stale: List<String> = []
+    var stale_names: Map<String, Bool> = Map.new()
     // What a stale segment is checked against: the next record's sequence
     // number and the hash of the line before it.
     var stale_seq = 0
@@ -2218,28 +2265,26 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                 // A segment that a merged one before it holds whole is no
                 // candidate: its first record is behind the next one.
                 let candidate = seg.first == 0 || seg.first == state.seq + 1
-                if candidate && (found.snap.is_none() || (snapped && reached)) {
-                    if lazy {
-                        match read_hint(lines.read, prk, seg, state.seq + 1, state.head) {
-                            Some(h) => {
-                                lines.skip(h.count, h.size)?
-                                if n == 0 {
-                                    first = h.first
-                                }
-                                state.apply_hint(h, floor)
-                                n = n + h.count
-                                pos = pos + h.count
-                                if h.format > top {
-                                    top = h.format
-                                }
-                                continue
+                if hints && candidate && (found.snap.is_none() || (snapped && reached)) {
+                    // Hint files are for a store read on demand (`hints`):
+                    // the others read every record and never ask for one.
+                    match read_hint(lines.read, prk, seg, state.seq + 1, state.head) {
+                        Some(h) => {
+                            lines.skip(h.count, h.size)?
+                            if n == 0 {
+                                first = h.first
                             }
-                            None => {
-                                state.wanted.push(seg)
+                            state.apply_hint(h, floor)
+                            n = n + h.count
+                            pos = pos + h.count
+                            if h.format > top {
+                                top = h.format
                             }
+                            continue
                         }
-                    } else if !hint_exists(lines.read, state.seq + 1) {
-                        state.wanted.push(seg)
+                        None => {
+                            state.wanted.put(seg.name, seg)
+                        }
                     }
                 }
             }
@@ -2251,7 +2296,10 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                 break
             }
         }
-        let number = n + 1
+        // The record this line is, counted from the first the log holds: the
+        // number an error names (`S0002` and the others). A skip line counts
+        // as the records it stands for, and a hinted segment as its records.
+        let number = pos + 1
         if lines.fresh {
             ignoring = false
             // The first line of a segment: it is the one its name says, and
@@ -2267,6 +2315,7 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                 stale_seq = s
                 stale_head = None
                 stale.push(lines.name)
+                stale_names.put(lines.name, true)
             } else if n > 0 && s != first + pos {
                 let want = first + pos
                 return Err(chain(number, "the segment before this one does not lead to it: record {want} should come next and this segment starts at record {s}: a segment is missing or out of order"))
@@ -2323,6 +2372,8 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
             return Err(chain(number, "the skip line does not read"))
         }
         pos = line_last - first + 1
+        // The reader counts records too, for the errors it gives.
+        lines.given = lines.given + (line_last - start)
         if snapped && !reached {
             match found.snap {
                 Some(snap) => {
@@ -2356,26 +2407,13 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                     if tip != snap.head {
                         return Err(disagree(number, "the record is not the one the snapshot ends at"))
                     }
-                    state.index = snap.index
-                    state.locs = snap.locs
-                    state.snap_seq = snap.seq
-                    state.snap_head = snap.head
-                    state.snap_total = snap.total
-                    for entry in snap.labels.entries() {
-                        state.labels.put(entry.key, higher(entry.value, floor))
-                    }
-                    state.format = version
+                    state.adopt(snap, floor, first, version)
                     if version > top {
                         top = version
                     }
                     if snap.format > top {
                         top = snap.format
                     }
-                    state.seq = snap.seq
-                    state.head = snap.head
-                    state.first = first
-                    state.opened = "snapshot"
-                    state.snapshot = snap.seq
                 }
                 None => {}
             }
@@ -2449,72 +2487,74 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
         }
         None => {}
     }
+    // The newest file is the active segment, and it is never one a merged
+    // segment holds whole: that would make a file that a writer removes the
+    // one it appends to, and every write after it would be lost. A merge
+    // never leaves the store without an active segment, so a store whose
+    // newest file lies inside the segment before it has lost the active one
+    // (and an older copy was put back in its place).
+    if ignoring {
+        let named = lines.name
+        return Err(chain(pos + 1, "the newest segment {named} lies inside the one before it: the active segment is missing"))
+    }
     // The last segment that was read is the active one, and a torn tail is
     // cut back to the whole lines in it.
     if lines.served == 0 && lines.cur_first > 0 && lines.cur_first != first + pos {
         let named = lines.cur_first
         let want = first + pos
-        return Err(chain(n + 1, "the last segment starts at record {named} and record {want} should come next: a segment is missing"))
+        return Err(chain(pos + 1, "the last segment starts at record {named} and record {want} should come next: a segment is missing"))
     }
-    state.torn = lines.torn
-    state.kept = lines.served
-    state.active = lines.name
-    state.active_first = lines.cur_first
-    state.active_bytes = lines.served
-    var closed: List<String> = []
-    var i = 0
-    while i < lines.cur {
-        let name = lines.files.at(i).name
-        if !stale.contains(name) {
-            closed.push(name)
-        }
-        i = i + 1
-    }
-    state.closed = closed
-    // The writer knows the active segment's records only when it is empty:
-    // a segment that was read at open is not noted record by record.
-    state.net = new_net(lines.served == 0)
-    state.stale = stale
+    state.settle(lines, stale, stale_names)
     Ok(state)
 }
 
-// The log's text, and whether any segment is there. `verify` reads the log
-// whole, its segments one after the other; `open` reads it in chunks.
-fn read_log(read: DirRead) -> Result<Option<Untrusted<String>>, StoreError> {
-    let segs = list_segments(read)?
-    if segs.len() == 0 {
-        return Ok(None)
-    }
-    var text: Untrusted<String> = ""
-    // The record the next segment should start at (`0` before the first).
-    var next = 0
-    for seg in segs {
-        match read.read_to_string(Path.new(seg.name)) {
-            Ok(t) => {
-                let whole = t.split("\n")
-                if whole.len() > 1 && next > 0 {
-                    // A segment that a merged one before it holds whole (a
-                    // crash in a merge) is not part of the log.
-                    let first = first_seq(whole.at(0))
-                    let last = last_seq(whole.at(whole.len() - 2))
-                    if first >= 1 && first < next && last >= 1 && last < next {
-                        continue
-                    }
-                }
-                if whole.len() > 1 {
-                    let last = last_seq(whole.at(whole.len() - 2))
-                    if last >= 1 {
-                        next = last + 1
-                    }
-                }
-                text = "{text}{t}"
-            }
-            Err(e) => {
-                return Err(StoreError.Io(e))
-            }
+impl<T> State<T> {
+    // Take the snapshot `snap`, whose last record the replay has just read
+    // and checked (`version` is that record's format): its records, labels
+    // and place become the state's, as the records before it.
+    fn adopt(var self, snap: Snap<T>, floor: Label, first: Int, version: Int) {
+        self.index = snap.index
+        self.locs = snap.locs
+        self.snap_seq = snap.seq
+        self.snap_head = snap.head
+        self.snap_total = snap.total
+        for entry in snap.labels.entries() {
+            self.labels.put(entry.key, higher(entry.value, floor))
         }
+        self.format = version
+        self.seq = snap.seq
+        self.head = snap.head
+        self.first = first
+        self.opened = "snapshot"
+        self.snapshot = snap.seq
     }
-    Ok(Some(text))
+
+    // What the segments say once every line is read: the last file is the
+    // active segment and a torn tail is cut back to the whole lines in it,
+    // the files before it are closed (but for those a merged segment holds
+    // whole, `stale_names`, which a writer removes).
+    fn settle(var self, lines: Lines, stale: List<String>, stale_names: Map<String, Bool>) {
+        self.torn = lines.torn
+        self.kept = lines.served
+        self.active = lines.name
+        self.active_first = lines.cur_first
+        self.active_bytes = lines.served
+        var closed: List<String> = []
+        var i = 0
+        while i < lines.cur {
+            let name = lines.files.at(i).name
+            if stale_names.get(name).is_none() {
+                closed.push(name)
+            }
+            i = i + 1
+        }
+        self.closed = closed
+        // The writer knows the active segment's records only when it is
+        // empty: a segment that was read at open is not noted record by
+        // record.
+        self.net = new_net(lines.served == 0)
+        self.stale = stale
+    }
 }
 
 // The snapshot, if it is there and checks. It is many lines, each sealed on
@@ -2541,13 +2581,10 @@ fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
         }
         None => {}
     }
-    let text = match read.read_to_string(Path.new("snapshot")) {
-        Ok(t) => t
-        Err(_) => {
-            return Ok(Found(snap: None, why: "it cannot be read", line: 0))
-        }
+    match snapshot_read(read, prk, true) {
+        Ok(opened) => Ok(snapshot_found(opened, codec))
+        Err(bad) => Ok(Found(snap: None, why: bad.why, line: bad.line))
     }
-    Ok(parse_snapshot(text, prk, codec, floor))
 }
 
 // A snapshot's text, checked down to its seal: its sequence number, the hash
@@ -2565,13 +2602,32 @@ struct SnapHead {
 // Why a snapshot does not check, and at which of its lines (`0` for none).
 // `line` is `0` when the line number is not known: an old one-line snapshot, or
 // a new one with a single line that does not read.
+//
+// `io` is set when the file could not be read at all: that is an error
+// (`S0001`), not damage, for `verify`, and a snapshot that "cannot be read"
+// for an open.
 struct SnapBad {
     line: Int,
     why: String,
+    io: Option<StoreError>,
 }
 
 fn snap_bad(line: Int, why: String) -> SnapBad {
-    SnapBad(line: line, why: why)
+    SnapBad(line: line, why: why, io: None)
+}
+
+// What the chunked reader's error says of the snapshot's line `line`.
+fn snap_from(e: StoreError, line: Int) -> SnapBad {
+    match e {
+        StoreError.Io(_) => SnapBad(line: 0, why: "it cannot be read", io: Some(e))
+        _ => {
+            if e.reason().contains("longer") {
+                snap_bad(line, "a line is longer than a line of the store may be")
+            } else {
+                snap_bad(line, "it is not text")
+            }
+        }
+    }
 }
 
 // One snapshot line, checked down to its header: the hash of the rest of
@@ -2608,23 +2664,80 @@ fn snap_line(line: Untrusted<String>, number: Int) -> Result<SnapLine, SnapBad> 
     Ok(SnapLine(id: parts.at(0), header_text: halves.at(0), seal_text: halves.at(1), header: header))
 }
 
-fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead, SnapBad> {
-    let lines = text.split("\n")
-    let count = lines.len()
-    // A snapshot of one line is two pieces of text, the line and the empty
-    // text after its line break; anything longer is many lines.
+// What a snapshot file is made of: its whole lines, whether it ends in a cut
+// line (and then the text of it), counted in a first pass that holds no more
+// than a chunk.
+struct SnapShape {
+    whole: Int,
+    torn: Bool,
+    tail: Untrusted<String>,
+}
+
+fn snapshot_shape(read: DirRead) -> Result<SnapShape, SnapBad> {
+    var lines = match open_lines(read, Path.new("snapshot")) {
+        Ok(l) => l
+        Err(e) => {
+            return Err(snap_from(e, 0))
+        }
+    }
+    var whole = 0
+    while true {
+        match lines.line() {
+            Ok(Some(_)) => {
+                whole = whole + 1
+            }
+            Ok(None) => {
+                break
+            }
+            Err(e) => {
+                return Err(snap_from(e, whole + 1))
+            }
+        }
+    }
+    Ok(SnapShape(whole: whole, torn: lines.torn, tail: lines.tail))
+}
+
+// The snapshot file, read a chunk at a time and checked to its seals, line
+// by line (the file is never held whole): its sequence number, the hash of
+// the log line it ends at and, with `keep`, its opened records. What is said
+// of a snapshot that does not check, and at which line, is what reading its
+// text whole said. `verify` and the open of a damaged snapshot use it; it
+// needs no codec.
+fn snapshot_read(read: DirRead, prk: Secret<Bytes>, keep: Bool) -> Result<SnapHead, SnapBad> {
+    let shape = snapshot_shape(read)?
+    // The pieces of its text between line breaks: the whole lines and what
+    // follows the last break (empty when the file ends in one).
+    let count = shape.whole + 1
     let many = count > 2
-    let first = snap_line(lines.at(0), if many { 1 } else { 0 })?
+    var lines = match open_lines(read, Path.new("snapshot")) {
+        Ok(l) => l
+        Err(e) => {
+            return Err(snap_from(e, 0))
+        }
+    }
+    var text: Untrusted<String> = shape.tail
+    if shape.whole > 0 {
+        text = match lines.line() {
+            Ok(Some(l)) => l
+            Ok(None) => {
+                return Err(snap_bad(0, "it cannot be read"))
+            }
+            Err(e) => {
+                return Err(snap_from(e, 1))
+            }
+        }
+    }
+    let first = snap_line(text, if many { 1 } else { 0 })?
     match first.header.int("lines") {
         Some(total) => {
-            return many_lines(lines, first, total, prk)
+            return many_lines(lines, shape, first, text, total, prk, keep)
         }
         None => {}
     }
     if count != 2 {
         return Err(snap_bad(0, "it is not one line"))
     }
-    if lines.at(1).len() > 0 {
+    if shape.torn {
         return Err(snap_bad(0, "it is cut short"))
     }
     one_line(first, prk)
@@ -2664,8 +2777,9 @@ fn one_line(first: SnapLine, prk: Secret<Bytes>) -> Result<SnapHead, SnapBad> {
 // snapshot's sequence number and link to the log in its header, which the
 // seal authenticates, so a line cannot be moved, dropped or taken from
 // another snapshot without the check failing at that line.
-fn many_lines(lines: List<Untrusted<String>>, first: SnapLine, total: Int, prk: Secret<Bytes>) -> Result<SnapHead, SnapBad> {
-    let count = lines.len()
+fn many_lines(rest: Lines, shape: SnapShape, first: SnapLine, first_text: Untrusted<String>, total: Int, prk: Secret<Bytes>, keep: Bool) -> Result<SnapHead, SnapBad> {
+    var lines = rest
+    let count = shape.whole + 1
     if total < 1 {
         return Err(snap_bad(1, "it says it has no lines"))
     }
@@ -2684,7 +2798,7 @@ fn many_lines(lines: List<Untrusted<String>>, first: SnapLine, total: Int, prk: 
     if seq < 1 {
         return Err(snap_bad(1, "the sequence number is not a record's"))
     }
-    if lines.at(count - 1).len() > 0 {
+    if shape.torn {
         return Err(snap_bad(count, "it is cut short"))
     }
     let present = count - 1
@@ -2698,15 +2812,27 @@ fn many_lines(lines: List<Untrusted<String>>, first: SnapLine, total: Int, prk: 
     var link: Untrusted<String> = FIRST
     var n = 1
     var body = json.Value.Null
+    var text = first_text
     while n <= total {
-        let line = if n == 1 { first } else { snap_line(lines.at(n - 1), n)? }
+        if n > 1 {
+            text = match lines.line() {
+                Ok(Some(l)) => l
+                Ok(None) => {
+                    return Err(snap_bad(n, "the snapshot ends before its last line"))
+                }
+                Err(e) => {
+                    return Err(snap_from(e, n))
+                }
+            }
+        }
+        let line = if n == 1 { first } else { snap_line(text, n)? }
         let content = open_snapshot_line(line, n, total, seq, prev, link, prk)?
         if n == 1 {
             body = content
-        } else {
+        } else if keep {
             records.push(content)
         }
-        link = hash(lines.at(n - 1))
+        link = hash(text)
         n = n + 1
     }
     check_records(body, total)?
@@ -2777,13 +2903,6 @@ fn check_records(body: json.Value, total: Int) -> Result<(), SnapBad> {
         }
     }
     Ok(())
-}
-
-fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Found<T> {
-    match snapshot_head(text, prk) {
-        Ok(opened) => snapshot_found(opened, codec)
-        Err(bad) => Found(snap: None, why: bad.why, line: bad.line)
-    }
 }
 
 // A record of a snapshot, decoded: its key, its label and its value.
@@ -2972,8 +3091,14 @@ fn stream_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, lazy: 
 
 // What the files say, through the snapshot when it checks, and whether the
 // store is protected (it has the `protected` marker of ADR 0053).
-fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, lazy: Bool) -> Result<State<T>, StoreError> {
-    var state = recover_files(read, prk, codec, floor, lazy)?
+//
+// `lazy` keeps the place of each record and not its value; `hints` may skip
+// the interior of a closed segment that has a good hint file, and makes
+// the writer note and keep hint files. Only a store opened on demand to be
+// used asks for hints. A call that must check every record (`upgrade`,
+// `replace_key`, `recover_key`) reads on demand and with no hints.
+fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, lazy: Bool, hints: Bool) -> Result<State<T>, StoreError> {
+    var state = recover_files(read, prk, codec, floor, lazy, hints)?
     state.protected = sync_exists(read.exists(Path.new(MARKER)))?
     Ok(state)
 }
@@ -2985,12 +3110,12 @@ fn sync_exists(result: Result<Bool, IoError>) -> Result<Bool, StoreError> {
     }
 }
 
-fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, lazy: Bool) -> Result<State<T>, StoreError> {
+fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, lazy: Bool, hints: Bool) -> Result<State<T>, StoreError> {
     let found = find_snapshot(read, prk, codec, floor, lazy)?
     let segs = list_segments(read)?
     if segs.len() > 0 {
-        var state = replay(seg_lines(read, segs), prk, codec, floor, found, lazy)?
-        state.hinting = lazy
+        var state = replay(seg_lines(read, segs), prk, codec, floor, found, lazy, hints)?
+        state.hinting = hints
         if lazy {
             state.fetcher = Some(Fetcher(read: read, prk: prk, codec: codec))
         }
@@ -3000,13 +3125,13 @@ fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
             return Err(StoreError.Snapshot(0, "the log is missing, and a snapshot is there"))
         }
         var fresh = empty_state(floor)
-        fresh.hinting = lazy
+        fresh.hinting = hints
         Ok(fresh)
     }
 }
 
 fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, lazy: Bool) -> Result<State<T>, StoreError> {
-    recover(read, prk, codec, capability_label(), lazy)
+    recover(read, prk, codec, capability_label(), lazy, lazy)
 }
 
 // Open the store in the directory `read` reaches, for reading only. A torn
@@ -3098,7 +3223,7 @@ fn open_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Secret<Bytes>,
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor, lazy)?
+        let state = recover(read, prk, codec, floor, lazy, lazy)?
         if state.fresh {
             create_protected(read, locked, cp, state)?
         } else {
@@ -3138,7 +3263,7 @@ fn open_unprotected_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Se
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor, lazy)?
+        let state = recover(read, prk, codec, floor, lazy, lazy)?
         if state.protected {
             return Err(StoreError.Checkpoint(0, "the store is protected: open it with its checkpoint capability"))
         }
@@ -3171,9 +3296,11 @@ pub fn upgrade<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        // Read on demand: the store is checked, not held in memory, so a
-        // store larger than memory is upgraded, and its key replaced, too.
-        let state = recover(read, prk, codec, floor, true)?
+        // Read on demand, so that a store larger than memory is checked
+        // without holding it, but with no hint files: every record of every
+        // segment is read and checked, as `open` reads them, before a fresh
+        // checkpoint is signed at the head.
+        let state = recover(read, prk, codec, floor, true, false)?
         if state.protected {
             return Err(StoreError.Checkpoint(0, "the store already has a checkpoint"))
         }
@@ -3249,9 +3376,11 @@ fn replace_with<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Code
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        // Read on demand: the store is checked, not held in memory, so a
-        // store larger than memory is upgraded, and its key replaced, too.
-        let state = recover(read, prk, codec, floor, true)?
+        // Read on demand, so that a store larger than memory is checked
+        // without holding it, but with no hint files: every record of every
+        // segment is read and checked, as `open` reads them, before a fresh
+        // checkpoint is signed at the head.
+        let state = recover(read, prk, codec, floor, true, false)?
         if state.fresh {
             return Err(bad_checkpoint("there is no store to replace the key of"))
         }
@@ -3412,19 +3541,22 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
     }
     if present {
         has_snapshot = true
-        let text = match read.read_to_string(Path.new("snapshot")) {
-            Ok(t) => t
-            Err(e) => {
-                return Err(StoreError.Io(e))
-            }
-        }
-        match snapshot_head(text, prk) {
+        // The snapshot and the log are read a chunk at a time, one line at a
+        // time, so a store larger than memory is checked as well as one that
+        // is not.
+        match snapshot_read(read, prk, false) {
             Ok(h) => {
                 report.snapshot = "good"
                 ends = h.seq
                 ends_at = h.head
             }
             Err(bad) => {
+                match bad.io {
+                    Some(e) => {
+                        return Err(e)
+                    }
+                    None => {}
+                }
                 let why = bad.why
                 has_snapshot = false
                 if bad.line > 0 {
@@ -3438,44 +3570,88 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
             }
         }
     }
-    let log = match read_log(read)? {
-        Some(t) => t
-        None => {
-            if present {
-                report = damage(report, 0, "S0005", "the log is missing, and a snapshot is there")
-            }
-            return Ok(report)
+    let segs = list_segments(read)?
+    if segs.len() == 0 {
+        if present {
+            report = damage(report, 0, "S0005", "the log is missing, and a snapshot is there")
         }
+        return Ok(report)
     }
-    let lines = log.split("\n")
-    let count = lines.len()
+    var log = seg_lines(read, segs)
     var first = 1
-    if count > 1 {
-        first = first_seq(lines.at(0))
-    }
-    if first < 1 {
-        return Ok(damage(report, 1, "S0002", "the first record does not read"))
-    }
     var prev: Option<Untrusted<String>> = None
-    if first == 1 {
-        prev = Some(FIRST)
-    }
     var at_id = ""
+    // The lines that checked so far, not counting those of a stale segment.
     var n = 0
     // The next record's sequence number, and the last one that checked.
-    var expect = first
+    var expect = 1
     var reached = 0
     var broken = false
-    while n < count {
-        let line = lines.at(n)
-        let number = n + 1
-        n = n + 1
-        if n == count {
-            if line.len() > 0 {
-                report.torn = true
+    // A segment that a merged one before it holds whole (a crash in a merge)
+    // is checked line by line as open checks it: every line must be a
+    // genuine line of this store's history, and it must end inside the
+    // records already read.
+    var ignoring = false
+    var stale_seq = 0
+    var stale_head: Option<Untrusted<String>> = None
+    while true {
+        let line = match log.line() {
+            Ok(Some(l)) => l
+            Ok(None) => {
+                break
             }
-            break
+            Err(e) => {
+                if e.code() == "S0001" {
+                    return Err(e)
+                }
+                report = damage(report, expect, e.code(), e.reason())
+                broken = true
+                break
+            }
         }
+        let number = n + 1
+        if n == 0 && !ignoring {
+            first = first_seq(line)
+            if first < 1 {
+                return Ok(damage(report, 1, "S0002", "the first record does not read"))
+            }
+            if first == 1 {
+                prev = Some(FIRST)
+            }
+            expect = first
+        }
+        if log.fresh {
+            ignoring = false
+            let s = first_seq(line)
+            if n > 0 && s < expect {
+                ignoring = true
+                stale_seq = s
+                stale_head = None
+            }
+        }
+        if ignoring {
+            let covered = expect - 1
+            match check_line(line, number, stale_seq, stale_head, prk) {
+                Ok(c) => {
+                    let last = if c.skip > 0 { c.skip } else { stale_seq }
+                    if last > covered {
+                        let named = log.name
+                        report = damage(report, stale_seq, "S0002", "the segment {named} overlaps the one before it and is not inside it")
+                        broken = true
+                        break
+                    }
+                    stale_seq = last + 1
+                    stale_head = Some(if c.skip > 0 { c.end } else { c.id })
+                }
+                Err(e) => {
+                    report = damage(report, stale_seq, e.code(), e.reason())
+                    broken = true
+                    break
+                }
+            }
+            continue
+        }
+        n = n + 1
         let seq = expect
         match check_line(line, number, seq, prev, prk) {
             Ok(c) => {
@@ -3515,6 +3691,17 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
     if broken {
         return Ok(report)
     }
+    if ignoring {
+        // The newest file lies inside the segment before it: the active
+        // segment is missing (open refuses it too).
+        let named = log.name
+        return Ok(damage(report, expect, "S0002", "the newest segment {named} lies inside the one before it: the active segment is missing"))
+    }
+    if n > 0 && log.served == 0 && log.cur_first > 0 && log.cur_first != expect {
+        let named = log.cur_first
+        return Ok(damage(report, expect, "S0002", "the last segment starts at record {named} and record {expect} should come next: a segment is missing"))
+    }
+    report.torn = log.torn
     if has_snapshot {
         if first > ends {
             report = damage(report, 0, "S0005", "the log starts at record {first}, after the record {ends} that the snapshot ends at")
@@ -4464,6 +4651,8 @@ struct Merging {
     merged: Merged,
     placed: Map<Untrusted<String>, Loc>,
     name: String,
+    // Whether the output holds a skip line.
+    skipped: Bool,
 }
 
 fn nothing_merged() -> Merged {
@@ -4633,6 +4822,7 @@ fn write_merge<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State
     var blocks: List<MergeBlock> = []
     var open_block = false
     var block = MergeBlock(first: 0, last: 0, label: Label(classification: Classification.Public, trust: Trust.Untrusted))
+    var skipped = false
     var skip_first = 0
     var skip_last = 0
     var skip_prev: Untrusted<String> = FIRST
@@ -4682,6 +4872,7 @@ fn write_merge<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State
         if !dead {
             if skip_first > 0 {
                 let text = skip_line(prk, skip_first, skip_last, skip_prev, skip_end)?
+                skipped = true
                 batch.push(text)
                 batched = batched + text.byte_len() + 1
                 at = at + text.byte_len() + 1
@@ -4721,6 +4912,7 @@ fn write_merge<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State
         }
     }
     if skip_first > 0 {
+        skipped = true
         batch.push(skip_line(prk, skip_first, skip_last, skip_prev, skip_end)?)
         if open_block {
             blocks.push(block)
@@ -4734,7 +4926,7 @@ fn write_merge<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State
         spill(file, batch)?
     }
     sync_io(file.sync())?
-    Ok(Some(Merging(merged: Merged(segments: segs.len(), kept: kept, dropped: dropped, blocks: blocks), placed: placed, name: out)))
+    Ok(Some(Merging(merged: Merged(segments: segs.len(), kept: kept, dropped: dropped, blocks: blocks), placed: placed, name: out, skipped: skipped)))
 }
 
 impl<T> Store<T> {
@@ -4794,7 +4986,11 @@ impl<T> Store<T> {
         sync_io(self.dir.sync())?
         cleanup_merge(self.read, self.dir, rest)?
         self.state.stale = []
-        self.state.format = SKIP_FORMAT
+        // The format is 5 once a skip line is in the log: a merge that
+        // dropped nothing wrote none, and the store stays in its version.
+        if plan.skipped {
+            self.state.format = SKIP_FORMAT
+        }
         Ok(plan.merged)
     }
 }
@@ -5072,7 +5268,8 @@ impl<T> Store<T> {
     fn keep_hint(self) -> Result<(), StoreError> {
         let net = self.state.net
         let last = self.state.seq
-        if !net.ok || net.n < 1 || net.first + net.n - 1 != last {
+        // Only a store opened on demand uses hints (and so notes records).
+        if !self.state.hinting || !net.ok || net.n < 1 || net.first + net.n - 1 != last {
             return Ok(())
         }
         let line = self.state.last
@@ -5085,16 +5282,8 @@ impl<T> Store<T> {
 impl<T> State<T> {
     // Forget that the segment `name` wants a hint file.
     fn unwant(var self, name: String) {
-        var rest: List<Seg> = []
-        for seg in self.wanted {
-            if seg.name != name {
-                rest.push(seg)
-            }
-        }
-        self.wanted = rest
-        if !self.no_hint.contains(name) {
-            self.no_hint.push(name)
-        }
+        let _ = self.wanted.remove(name)
+        self.no_hint.put(name, true)
     }
 
     // Take what a hint says of the segment after the records so far, as
@@ -5123,15 +5312,6 @@ impl<T> State<T> {
         self.since = self.since + h.count
         self.since_bytes = self.since_bytes + h.size
         self.format = h.format
-    }
-}
-
-// Whether the segment that starts at record `first` has a hint file, good
-// or not.
-fn hint_exists(read: DirRead, first: Int) -> Bool {
-    match read.exists(Path.new(hint_name(first))) {
-        Ok(present) => present
-        Err(_) => false
     }
 }
 
@@ -5362,7 +5542,12 @@ fn build_hint(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, seg: Seg) -> Res
                 tail_prev = link
                 link = k.id
                 tail = line
-                format = k.format
+                // The highest version of any record of the segment, which is
+                // what the writer's hint says too (`FORMAT`: it noted only
+                // the records it wrote itself, all in that version).
+                if k.format > format {
+                    format = k.format
+                }
                 at = at + len + 1
             }
             None => {}
@@ -5402,20 +5587,20 @@ fn ours(name: Untrusted<String>) -> Bool {
     }
 }
 fn refresh_hints<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State<T>) {
-    for seg in state.wanted {
-        let _ = build_hint(read, dir, prk, seg)
+    for entry in state.wanted.entries() {
+        let _ = build_hint(read, dir, prk, entry.value)
     }
-    var keep: List<Untrusted<String>> = []
+    var keep: Map<Untrusted<String>, Bool> = Map.new()
     for name in state.closed {
-        if !state.no_hint.contains(name) {
+        if state.no_hint.get(name).is_none() {
             let kept: Untrusted<String> = hint_name(hint_first(name, state.first))
-            keep.push(kept)
+            keep.put(kept, true)
         }
     }
     match read.list_dir(Path.new(".")) {
         Ok(names) => {
             for name in names {
-                if ours(name) && !keep.contains(name) {
+                if ours(name) && keep.get(name).is_none() {
                     let _ = dir.remove_file(Path.from(name))
                 }
             }
