@@ -18,13 +18,13 @@
 // Mode (ADR 0055). Each header names the store's mode (`sealed`; a header
 // with none is sealed). This version builds Sealed and Authenticated: a
 // header that names another mode, or a name it does not know, is `Mode`
-// (`S0010`), refused before the record is opened. A log has one mode: a
+// (`S0011`), refused before the record is opened. A log has one mode: a
 // record that names another than the one before it is `Mode` too.
 //
 // Authenticated (ADR 0055, ticket #1104). The record's content follows its
 // header in the clear, as JSON, in place of the seal. Nothing is secret, so
 // the store accepts only `Public` records: a `put` above `Public` is `Class`
-// (`S0011`) and writes nothing, and a header whose class is not `public` is
+// (`S0012`) and writes nothing, and a header whose class is not `public` is
 // a corrupt log (`S0002`), so an editor cannot raise a label on the file.
 // The chain is rebuilt easily by someone with no key, so every `TAG_EVERY`
 // records, and when `open` ends, the store appends a tag record: an entry of
@@ -112,6 +112,7 @@
 
 use std.block
 use std.chacha20poly1305
+use std.ed25519
 use std.hkdf
 use std.hmac
 use std.json
@@ -125,6 +126,11 @@ const FORMAT: Int = 2
 // Records between two tags of an Authenticated store: the window in which an
 // edit that rebuilds the chain goes unseen until the next tag.
 const TAG_EVERY: Int = 64
+
+// The file in a store's directory that marks it as protected by a checkpoint,
+// and the file in the checkpoint directory that holds the checkpoint.
+const MARKER: String = "protected"
+const CHECKPOINT_FILE: String = "checkpoint"
 
 // The hash that the first record links to: 64 zeros.
 const FIRST: String = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -171,19 +177,26 @@ pub enum StoreError {
     // not read: the line and the version (`0` when the header's value is
     // not a whole number). Nothing is read or repaired.
     Format(Int, Int),
-    // `S0010`: the store's mode is not one this version can use: the line
+    // `S0010`: the store does not match its signed checkpoint (ADR 0053), or
+    // has none where it must: the checkpoint's sequence (`0` when there is
+    // none to name) and the reason. The log was cut short, an older copy of
+    // the directory was put back, the checkpoint is missing, changed or
+    // signed by another key, or the store is opened without the capability
+    // that it needs. Nothing is read or repaired.
+    Checkpoint(Int, String),
+    // `S0011`: the store's mode is not one this version can use: the line
     // (`0` when the program asked for it) and the reason. A header that
     // names a mode this version does not know, a mode that is not built
     // yet, or a mode that is not the one the program asked for.
     Mode(Int, String),
-    // `S0011`: a record above `Public` was refused by a store whose mode
+    // `S0012`: a record above `Public` was refused by a store whose mode
     // keeps records in the clear: the line (`0` for a `put` or `delete`) and
     // the reason. Nothing is written.
     Class(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0011`, one for each variant.
+    // The error's stable code: `S0001` to `S0012`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -195,8 +208,9 @@ impl StoreError {
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
-            StoreError.Mode(_, _) => "S0010"
-            StoreError.Class(_, _) => "S0011"
+            StoreError.Checkpoint(_, _) => "S0010"
+            StoreError.Mode(_, _) => "S0011"
+            StoreError.Class(_, _) => "S0012"
         }
     }
 
@@ -213,6 +227,7 @@ impl StoreError {
             StoreError.Seal(_) => "A record cannot be sealed"
             StoreError.Limit(_, _) => "A record or snapshot is too large"
             StoreError.Format(_, _) => "The store's format version is not known"
+            StoreError.Checkpoint(_, _) => "The store does not match its checkpoint"
             StoreError.Mode(_, _) => "The store's mode cannot be used"
             StoreError.Class(_, _) => "A record is above Public in a store that keeps records in the clear"
         }
@@ -228,6 +243,7 @@ impl StoreError {
             StoreError.Format(line, _) => line
             StoreError.Mode(line, _) => line
             StoreError.Class(line, _) => line
+            StoreError.Checkpoint(_, _) => 0
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -251,6 +267,7 @@ impl StoreError {
             StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
             StoreError.Mode(_, why) => why
             StoreError.Class(_, why) => why
+            StoreError.Checkpoint(_, why) => why
         }
     }
 
@@ -278,6 +295,10 @@ impl StoreError {
                 let why = self.reason()
                 "store: {why}"
             }
+            StoreError.Checkpoint(_, _) => {
+                let why = self.reason()
+                "store: checkpoint: {why}"
+            }
             _ => damaged(self.line(), self.reason())
         }
     }
@@ -285,7 +306,7 @@ impl StoreError {
     // The error as a problem document (RFC 9457): `type` (`urn:oska:store:`
     // and the code), `title`, `detail` (the message), `code`, and `line`
     // (when the error is about a line), `live` and `budget` (for `Budget`),
-    // `size` and `limit` (for `Limit`), `format` (for `Format`). The detail of an `Io`
+    // `size` and `limit` (for `Limit`), `format` (for `Format`), `sequence` (for `Checkpoint`, when it names one). The detail of an `Io`
     // error holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
@@ -309,6 +330,11 @@ impl StoreError {
             }
             StoreError.Format(_, version) => {
                 members.push(number("format", version))
+            }
+            StoreError.Checkpoint(sequence, _) => {
+                if sequence > 0 {
+                    members.push(number("sequence", sequence))
+                }
             }
             _ => {}
         }
@@ -346,7 +372,7 @@ pub enum Classification {
 // each record is sealed under the store key. `Authenticated` and `Plain` are
 // the plaintext modes. This version builds `Sealed` and `Authenticated`: a
 // program that asks for `Plain`, or a file whose header names it, gets `Mode`
-// (`S0010`), so no program gets a plaintext store by accident.
+// (`S0011`), so no program gets a plaintext store by accident.
 pub enum StoreMode {
     Sealed,
     Authenticated,
@@ -550,6 +576,7 @@ struct State<T> {
     format: Int,
     mode: StoreMode,
     since: Int,
+    protected: Bool,
 }
 
 // A snapshot that was read and checked: the live records and their labels
@@ -569,7 +596,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, mode: StoreMode.Sealed, since: 0)
+    State(index: Map.new(), labels: Map.new(), floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, mode: StoreMode.Sealed, since: 0, protected: false)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -658,9 +685,29 @@ fn scan_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Result<List<R
     Ok(rows)
 }
 
+// The checkpoint capability (ADR 0053): the signing key of a store's
+// checkpoint and the directory where the signed checkpoint is kept, apart from
+// the store's own directory, so that a copy of the store directory alone
+// cannot be rolled back unseen. `read` and `dir` reach the same directory,
+// which is not the store's. The key is never written to either directory.
+pub cap struct CheckpointCapability {
+    read: DirRead,
+    dir: DirWrite,
+    key: ed25519.SigningKey,
+}
+
+impl CheckpointCapability {
+    // The capability for the checkpoint directory that `read` and `dir`
+    // reach, signing with `key`.
+    pub fn new(read: DirRead, dir: DirWrite, key: ed25519.SigningKey) -> CheckpointCapability {
+        CheckpointCapability(read: read, dir: dir, key: key)
+    }
+}
+
 // A store open for writing. It exists only inside the body of `open`,
 // which holds the lock.
 pub cap struct Store<T> {
+    cp: Option<CheckpointCapability>,
     dir: DirWrite,
     prk: Secret<Bytes>,
     codec: Codec<T>,
@@ -1455,8 +1502,22 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
     Found(snap: Some(snap), why: "")
 }
 
-// What the files say, through the snapshot when it checks.
+// What the files say, through the snapshot when it checks, and whether the
+// store is protected (it has the `protected` marker of ADR 0053).
 fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
+    var state = recover_files(read, prk, codec, floor)?
+    state.protected = sync_exists(read.exists(Path.new(MARKER)))?
+    Ok(state)
+}
+
+fn sync_exists(result: Result<Bool, IoError>) -> Result<Bool, StoreError> {
+    match result {
+        Ok(b) => Ok(b)
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
     let found = find_snapshot(read, prk, codec, floor)?
     match read_log(read)? {
         Some(text) => replay(text, prk, codec, floor, found)
@@ -1479,6 +1540,28 @@ fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Result<State<T
 // that were acknowledged when it opened.
 pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Reader<T>, StoreError> {
     let state = load(read, schedule(key), codec)?
+    if state.protected {
+        return Err(StoreError.Checkpoint(0, "the store is protected: read it with its checkpoint capability"))
+    }
+    Ok(Reader(state: state))
+}
+
+// Open a protected store for reading, as `read` does, and check it against its
+// checkpoint as `open` does (ADR 0053). An older store has no checkpoint and
+// is read with `read`.
+pub fn read_protected<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability) -> Result<Reader<T>, StoreError> {
+    let state = load(read, schedule(key), codec)?
+    if state.fresh && !state.protected {
+        // No store is there. A checkpoint past sequence 0 says that one was.
+        if sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))? {
+            let signed = read_checkpoint(cp)?
+            if signed.seq > 0 {
+                return Err(bad_checkpoint("a checkpoint is there but the store is not: it was deleted, or the checkpoint is another store's"))
+            }
+        }
+        return Ok(Reader(state: state))
+    }
+    check_protected(read, cp, state)?
     Ok(Reader(state: state))
 }
 
@@ -1490,8 +1573,15 @@ pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Rea
 // A second writer, from this program or another, gets `Io` with `L0001`.
 // After an `Err` from `put` or `delete`, drop the store and open it again:
 // the log may or may not hold the record.
-pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
-    open_with_mode(read, dir, key, codec, StoreMode.Sealed, body)
+// With a checkpoint capability (ADR 0053): a store that is not there is created, with its marker, an empty
+// log and a first checkpoint; one that is there is checked against its
+// checkpoint, which the capability `cp` reaches and signs, and refused with
+// `Checkpoint` (`S0010`) when its log is shorter than the checkpoint or differs
+// at the checkpoint's sequence, when the checkpoint is missing, changed or
+// signed by another key, and when the store is older and has no checkpoint.
+// Each `put` and `delete` keeps a new checkpoint before it returns `Ok`.
+pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    open_with_mode(read, dir, key, codec, cp, StoreMode.Sealed, body)
 }
 
 // Append the tag that closes a session of an Authenticated store: the last
@@ -1499,7 +1589,7 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
 // record `opened_at` or before, which this session did not write (so a log
 // is never tagged by a session that wrote nothing, and a tail that no tag
 // covers is not vouched for by one that only read it).
-fn close_tag(dir: DirWrite, read: DirRead, prk: Secret<Bytes>, opened_at: Int) -> Result<(), StoreError> {
+fn close_tag(dir: DirWrite, cp: CheckpointCapability, read: DirRead, prk: Secret<Bytes>, opened_at: Int) -> Result<(), StoreError> {
     let text = match read_log(read)? {
         Some(t) => t
         None => {
@@ -1548,17 +1638,20 @@ fn close_tag(dir: DirWrite, read: DirRead, prk: Secret<Bytes>, opened_at: Int) -
     let file = dir.restrict_to_file(Path.new("log"))
     let id = hash(body)
     sync_io(file.append("{id} {body}\n"))?
-    sync_io(file.sync())
+    sync_io(file.sync())?
+    write_checkpoint(cp, seq + 1, id)
 }
 
 // Open the store as `open` does, for a program that names the mode the store
-// must have. A store with no records yet is created in `mode`; one that has
-// some must already be in it, or the open is `Mode` (`S0010`). This version
-// builds `Sealed` and `Authenticated`; `Plain` is `Mode` too, and nothing is
-// written: a plaintext store is never the result of a default. `open` is
-// this call with `Sealed`. An Authenticated store ends the session with a
-// tag over the chain when the session wrote.
-pub fn open_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, mode: StoreMode, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+// must have. A store with no records yet is created in `mode`, with a marker
+// and a signed checkpoint like any new store (ADR 0053, ADR 0055): a plaintext
+// store is protected too. One that has records must already be in `mode`, or
+// the open is `Mode` (`S0011`). This version builds `Sealed` and
+// `Authenticated`; `Plain` is `Mode` too, and nothing is written: a plaintext
+// store is never the result of a default. `open` is this call with `Sealed`.
+// An Authenticated store ends the session with a tag over the chain when the
+// session wrote, and a checkpoint at the tag.
+pub fn open_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, mode: StoreMode, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
     if !mode.built() {
         let name = mode.name()
         return Err(StoreError.Mode(0, "the {name} mode is not built in this version"))
@@ -1567,6 +1660,18 @@ pub fn open_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, co
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
         var state = recover(read, prk, codec, floor)?
+        if state.fresh {
+            create_protected(read, locked, cp, state)?
+        } else {
+            if !state.protected {
+                return Err(StoreError.Checkpoint(0, "the store has no checkpoint: it is an older store, opened with open_unprotected"))
+            }
+            finish_creation(cp, state)?
+            check_protected(read, cp, state)?
+            if state.torn {
+                rewrite(locked, state.kept)?
+            }
+        }
         if state.seq == 0 {
             state.mode = mode
         } else if state.mode.name() != mode.name() {
@@ -1574,15 +1679,38 @@ pub fn open_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, co
             let want = mode.name()
             return Err(StoreError.Mode(0, "the store is {have}, and the program asked for {want}"))
         }
-        if state.fresh || state.torn {
-            rewrite(locked, state.kept)?
-        }
         let opened_at = state.seq
-        let result = body(Store(dir: locked, prk: prk, codec: codec, state: state))
+        let result = body(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state))
         if mode.keyed() {
-            close_tag(locked, read, prk, opened_at)?
+            close_tag(locked, cp, read, prk, opened_at)?
         }
         Ok(result)
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
+// Open an older store for writing, without a checkpoint: one made before
+// ADR 0053, which has no `protected` marker. It never creates a store, and
+// a protected store is refused with `Checkpoint` (`S0010`). Where the
+// store is older, `describe` says rollback protection is off.
+pub fn open_unprotected<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    let floor = capability_label()
+    let prk = schedule(key)
+    let locked = dir.with_lock(|locked: DirWrite| {
+        let state = recover(read, prk, codec, floor)?
+        if state.protected {
+            return Err(StoreError.Checkpoint(0, "the store is protected: open it with its checkpoint capability"))
+        }
+        if state.fresh {
+            return Err(StoreError.Checkpoint(0, "a new store needs a checkpoint capability: use open"))
+        }
+        if state.torn {
+            rewrite(locked, state.kept)?
+        }
+        Ok(body(Store(cp: None, dir: locked, prk: prk, codec: codec, state: state)))
     })
     match locked {
         Ok(inner) => inner
@@ -1607,8 +1735,9 @@ pub struct Description {
     // `sealed` (every record sealed under the store key) or `authenticated`
     // (records in the clear, with a keyed tag every 64 records and at close).
     pub mode: String,
-    // Whether a signed checkpoint guards the log against being cut back.
-    // Always `false` until checkpoints exist (a later spec).
+    // Whether a signed checkpoint guards the log against being cut back:
+    // `true` for a store made with a checkpoint capability, `false` ("rollback
+    // protection off") for an older store.
     pub rollback_protection: Bool,
 }
 
@@ -1628,7 +1757,7 @@ impl Description {
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: state.mode.name(), rollback_protection: false)
+    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: state.mode.name(), rollback_protection: state.protected)
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
@@ -1808,6 +1937,206 @@ fn rewrite(dir: DirWrite, kept: Untrusted<String>) -> Result<(), StoreError> {
     sync_io(dir.sync())
 }
 
+// ---- The checkpoint (ADR 0053) --------------------------------------------
+//
+// A checkpoint is a sequence number and the head hash at that sequence,
+// signed with Ed25519 by the checkpoint capability's key and kept in a file of
+// its own directory, `checkpoint`, as canonical JSON: `seq`, `head` and
+// `sig`. The store's own directory holds only the `protected` marker, which
+// names the key's public half. Open checks the checkpoint against the log; a
+// commit replaces it, through a temporary file, a sync, a `rename` and a
+// directory sync, after the log's sync and before the write is acknowledged,
+// the order of `formal/tla/store-log.md`.
+
+// The message that a checkpoint's signature covers.
+fn checkpoint_message(seq: Int, head: Untrusted<String>) -> Bytes {
+    copied("oska.store.checkpoint.v1 {seq} {head}".to_bytes())
+}
+
+// The marker's text: the checkpoint key's public half, as hex.
+fn marker_text(cp: CheckpointCapability) -> String {
+    let public = cp.key.public_key().to_bytes().to_hex()
+    "oska.store.protected.v1 {public}\n"
+}
+
+// Keep a new checkpoint at `seq` and `head`.
+fn write_checkpoint(cp: CheckpointCapability, seq: Int, head: Untrusted<String>) -> Result<(), StoreError> {
+    let signature = cp.key.sign(checkpoint_message(seq, head)).to_hex()
+    let text = json.encode(json.Value.Object([
+        number("seq", seq),
+        json.Member(key: "head", value: json.Value.Text(head)),
+        json.Member(key: "sig", value: json.Value.Text(signature)),
+    ]))
+    let tmp = Path.new("checkpoint.tmp")
+    sync_io(cp.dir.write(tmp, "{text}\n"))?
+    sync_io(cp.dir.restrict_to_file(tmp).sync())?
+    sync_io(cp.dir.rename(tmp, Path.new(CHECKPOINT_FILE)))?
+    sync_io(cp.dir.sync())
+}
+
+// A checkpoint that was read and whose signature holds.
+struct Signed {
+    seq: Int,
+    head: Untrusted<String>,
+}
+
+fn bad_checkpoint(why: String) -> StoreError {
+    StoreError.Checkpoint(0, why)
+}
+
+fn read_checkpoint(cp: CheckpointCapability) -> Result<Signed, StoreError> {
+    let present = sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))?
+    if !present {
+        return Err(bad_checkpoint("the checkpoint is missing"))
+    }
+    let text = match cp.read.read_to_string(Path.new(CHECKPOINT_FILE)) {
+        Ok(t) => t
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    let value = match json.parse(text) {
+        Ok(v) => v
+        Err(_) => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    let seq = match value.int("seq") {
+        Some(n) => n
+        None => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    let head = match value.text("head") {
+        Some(h) => h
+        None => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    let signature = match value.text("sig") {
+        Some(sig) => sig
+        None => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    let raw = match Bytes.from_hex(signature) {
+        Some(b) => b
+        None => {
+            return Err(bad_checkpoint("the checkpoint is not readable"))
+        }
+    }
+    if !ed25519.verify(cp.key.public_key(), checkpoint_message(seq, head), raw) {
+        return Err(StoreError.Checkpoint(0, "the checkpoint's signature does not verify: it was changed, or another key signed it"))
+    }
+    Ok(Signed(seq: seq, head: head))
+}
+
+// The hash of record `seq`, from the lines the log still holds: `None` for
+// a record before the log's front.
+fn head_at<T>(state: State<T>, seq: Int) -> Option<Untrusted<String>> {
+    if seq == 0 {
+        return Some(FIRST)
+    }
+    if seq == state.seq {
+        return Some(state.head)
+    }
+    if seq < state.first {
+        return None
+    }
+    let lines = state.kept.split("\n")
+    let at = seq - state.first
+    if at >= lines.len() {
+        return None
+    }
+    match lines.at(at).split_once(" ") {
+        Some(parts) => Some(parts.at(0))
+        None => None
+    }
+}
+
+// Check the store `state` against its checkpoint: the checkpoint's sequence is
+// at most the store's, and the hash at that sequence is the signed one.
+fn check_checkpoint<T>(cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
+    let signed = read_checkpoint(cp)?
+    let at = signed.seq
+    let have = state.seq
+    if have - at > 1 {
+        return Err(StoreError.Checkpoint(at, "the checkpoint is at {at} but the store has {have} records: a commit leaves it at most one record behind, so this checkpoint is older than the store allows"))
+    }
+    if at > have {
+        return Err(StoreError.Checkpoint(at, "the store has {have} records and the checkpoint is at {at}: the log was cut short, or an older copy of the directory was put back"))
+    }
+    match head_at(state, at) {
+        Some(h) => {
+            if h != signed.head {
+                return Err(StoreError.Checkpoint(at, "the record at {at} is not the one the checkpoint signed: the store is not the one that was checkpointed"))
+            }
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+// The store in `state` is protected: its marker names this capability's key
+// and its checkpoint holds.
+fn check_protected<T>(read: DirRead, cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
+    if !state.protected {
+        return Err(StoreError.Checkpoint(0, "the store has no checkpoint: it is an older store, opened with open_unprotected"))
+    }
+    check_marker(read, cp)?
+    check_checkpoint(cp, state)
+}
+
+fn check_marker(read: DirRead, cp: CheckpointCapability) -> Result<(), StoreError> {
+    let marker = match read.read_to_string(Path.new(MARKER)) {
+        Ok(t) => t
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    if marker != marker_text(cp) {
+        return Err(bad_checkpoint("the store belongs to another checkpoint key"))
+    }
+    Ok(())
+}
+
+// Make a new protected store: its marker, an empty log and a first
+// checkpoint, in this order, so that a crash at any step leaves a store that
+// the next call finishes (`finish_creation`). A checkpoint past sequence 0
+// that is already there refuses it: a store deleted whole must not be able to
+// clear its own checkpoint.
+fn create_protected<T>(read: DirRead, dir: DirWrite, cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
+    if sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))? {
+        let signed = read_checkpoint(cp)?
+        if signed.seq > 0 {
+            return Err(bad_checkpoint("a checkpoint is there but the store is not: it was deleted, or the checkpoint is another store's"))
+        }
+    }
+    if state.protected {
+        check_marker(read, cp)?
+    } else {
+        let tmp = Path.new("protected.tmp")
+        sync_io(dir.write(tmp, marker_text(cp)))?
+        sync_io(dir.restrict_to_file(tmp).sync())?
+        sync_io(dir.rename(tmp, Path.new(MARKER)))?
+        sync_io(dir.sync())?
+    }
+    rewrite(dir, "")?
+    write_checkpoint(cp, 0, FIRST)
+}
+
+// A store of no records whose creation a crash cut short, after its log and
+// before its first checkpoint: the checkpoint is written now. A missing
+// checkpoint of a store with records is not this and is refused.
+fn finish_creation<T>(cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
+    if state.seq == 0 && state.protected {
+        if !sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))? {
+            return write_checkpoint(cp, 0, FIRST)
+        }
+    }
+    Ok(())
+}
+
 fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
     match result {
         Ok(()) => Ok(())
@@ -1938,6 +2267,10 @@ impl<T> Store<T> {
         let file = self.dir.restrict_to_file(Path.new("log"))
         sync_io(file.append("{id} {body}\n"))?
         sync_io(file.sync())?
+        match self.cp {
+            Some(cp) => write_checkpoint(cp, self.state.seq + 1, id)?
+            None => {}
+        }
         self.state.seq = self.state.seq + 1
         self.state.head = id
         self.state.last = "{id} {body}"
@@ -1983,6 +2316,10 @@ impl<T> Store<T> {
         sync_io(self.dir.restrict_to_file(tmp).sync())?
         sync_io(self.dir.rename(tmp, Path.new("snapshot")))?
         sync_io(self.dir.sync())?
+        match self.cp {
+            Some(cp) => write_checkpoint(cp, self.state.seq, self.state.head)?
+            None => {}
+        }
         if self.state.first < self.state.seq {
             rewrite(self.dir, self.state.last)?
             self.state.first = self.state.seq

@@ -23,6 +23,10 @@ fi
 # The tokeniser and its regular-expression engine, exactly as package-lock.json
 # pins them (by hash), with no install scripts.
 (cd "$here/vscode" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error)
+# Every package is pinned, hashed and listed (ADR 0067), and the extension's
+# package and launcher do what the spec says (ticket #1238).
+node "$here/vscode/test/pins.mjs" "$here"
+node --test "$here/vscode/test/pins.test.mjs" "$here/vscode/test/launch.test.mjs" >/dev/null
 node "$here/vscode/test/corpus.mjs" "$oskac" "$root"
 
 # The tree-sitter grammar (ticket #1240): the committed parser source is what

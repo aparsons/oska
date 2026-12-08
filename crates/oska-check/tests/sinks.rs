@@ -211,7 +211,7 @@ fn the_database_url_rejects_untrusted_text() {
 fn untrusted_text_is_accepted_as_process_arguments() {
     assert_ok(
         "use std.proc\n\
-         fn f(spawn: Spawn, branch: Untrusted<String>) -> Result<proc.Output, proc.ProcError> {\n    \
+         fn f(spawn: proc.Spawn, branch: Untrusted<String>) -> Result<proc.Output, proc.ProcError> {\n    \
          proc.run(spawn, \"git\", [\"log\", branch])\n}",
     );
 }
@@ -220,7 +220,7 @@ fn untrusted_text_is_accepted_as_process_arguments() {
 fn untrusted_text_is_rejected_as_the_program_name() {
     assert_errors(
         "use std.proc\n\
-         fn f(spawn: Spawn, program: Untrusted<String>) -> Result<proc.Output, proc.ProcError> {\n    \
+         fn f(spawn: proc.Spawn, program: Untrusted<String>) -> Result<proc.Output, proc.ProcError> {\n    \
          proc.run(spawn, program, [])\n}",
         &[("E0300", "program")],
     );

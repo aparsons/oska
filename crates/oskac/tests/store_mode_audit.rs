@@ -26,24 +26,24 @@ fn from_value(v: json.Value) -> Option<Int> {
     v.int("n")
 }
 
-fn default_mode(read: DirRead, dir: DirWrite, key: Secret<Bytes>) -> Result<Int, store.StoreError> {
-    store.open(read, dir, key, store.Codec.new(to_value, from_value), |s: store.Store<Int>| { s.len() })
+fn default_mode(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.CheckpointCapability) -> Result<Int, store.StoreError> {
+    store.open(read, dir, key, store.Codec.new(to_value, from_value), cp, |s: store.Store<Int>| { s.len() })
 }
 
-fn sealed(read: DirRead, dir: DirWrite, key: Secret<Bytes>) -> Result<Int, store.StoreError> {
-    store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), store.StoreMode.Sealed, |s: store.Store<Int>| { s.len() })
+fn sealed(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.CheckpointCapability) -> Result<Int, store.StoreError> {
+    store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), cp, store.StoreMode.Sealed, |s: store.Store<Int>| { s.len() })
 }
 
-fn authenticated(read: DirRead, dir: DirWrite, key: Secret<Bytes>) -> Result<Int, store.StoreError> {
-    store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), store.StoreMode.Authenticated, |s: store.Store<Int>| { s.len() })
+fn authenticated(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.CheckpointCapability) -> Result<Int, store.StoreError> {
+    store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), cp, store.StoreMode.Authenticated, |s: store.Store<Int>| { s.len() })
 }
 
-fn plain(read: DirRead, dir: DirWrite, key: Secret<Bytes>) -> Result<Int, store.StoreError> {
-    store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), store.StoreMode.Plain, |s: store.Store<Int>| { s.len() })
+fn plain(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.CheckpointCapability) -> Result<Int, store.StoreError> {
+    store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), cp, store.StoreMode.Plain, |s: store.Store<Int>| { s.len() })
 }
 
-fn chosen(read: DirRead, dir: DirWrite, key: Secret<Bytes>, mode: store.StoreMode) -> Result<Int, store.StoreError> {
-    store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), mode, |s: store.Store<Int>| { s.len() })
+fn chosen(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.CheckpointCapability, mode: store.StoreMode) -> Result<Int, store.StoreError> {
+    store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), cp, mode, |s: store.Store<Int>| { s.len() })
 }
 
 fn main(io: Stdout) -> Result<(), IoError> {

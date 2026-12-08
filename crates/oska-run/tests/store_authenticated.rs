@@ -23,7 +23,8 @@ const WRONG_KEY: &str = "Secret.new(\"another key\".to_bytes())";
 
 fn program(key: &str, body: &str) -> String {
     format!(
-        r#"use std.json
+        r#"use std.ed25519
+use std.json
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -41,10 +42,22 @@ fn from_value(v: json.Value) -> Option<Item> {{
     Some(Item(name: name, qty: qty))
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {key}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -68,7 +81,7 @@ fn puts(key: &str, mode: &str, n: usize) -> String {
     program(
         key,
         &format!(
-            r#"    let r = store.open_with_mode(read, dir, key, codec, store.StoreMode.{mode}, |s: store.Store<Item>| {{
+            r#"    let r = store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.{mode}, |s: store.Store<Item>| {{
         var st = s
         var i = 1
         while i <= {n} {{
@@ -92,7 +105,7 @@ fn reads(key: &str, mode: &str) -> String {
     program(
         key,
         &format!(
-            r#"    let r = store.open_with_mode(read, dir, key, codec, store.StoreMode.{mode}, |s: store.Store<Item>| {{
+            r#"    let r = store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.{mode}, |s: store.Store<Item>| {{
         var st = s
         let seen = match st.get("k2") {{
             Some(item) => "{{item.qty}}"
@@ -127,7 +140,7 @@ fn lines(host: &FakeHost) -> Vec<String> {
 }
 
 fn world(n: usize) -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(stdout(&mut host, &puts(KEY, "Authenticated", n)), "done\n");
     host
 }
@@ -207,7 +220,7 @@ fn a_store_reads_back_and_a_second_session_writes_on() {
         &mut host,
         &program(
             KEY,
-            "    let r = store.open_with_mode(read, dir, key, codec, store.StoreMode.Authenticated, |s: store.Store<Item>| { s.len() })\n    match r {\n        Ok(n) => io.println(\"{n}\")?\n        Err(e) => io.println(json.encode(e.to_json()))?\n    }",
+            "    let r = store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.Authenticated, |s: store.Store<Item>| { s.len() })\n    match r {\n        Ok(n) => io.println(\"{n}\")?\n        Err(e) => io.println(json.encode(e.to_json()))?\n    }",
         ),
     );
     assert_eq!(
@@ -275,7 +288,7 @@ fn the_window_after_the_last_tag_is_at_most_n_records() {
     let edited = forged(&open_tail, 66, &|b| {
         b.replacen("\"qty\":66", "\"qty\":99", 1)
     });
-    let mut host = with_lines(FakeHost::new().with_dir("data"), &edited);
+    let mut host = with_lines(FakeHost::new().with_dir("data").with_dir("cp"), &edited);
     let out = stdout(&mut host, &describe(KEY));
     assert!(out.contains("\"records\":66"), "the tail is read: {out}");
 
@@ -283,7 +296,7 @@ fn the_window_after_the_last_tag_is_at_most_n_records() {
     // cut after it.
     let cut = lines[..65].to_vec();
     let edited = forged(&cut, 63, &|b| b.replacen("\"qty\":64", "\"qty\":99", 1));
-    let mut host = with_lines(FakeHost::new().with_dir("data"), &edited);
+    let mut host = with_lines(FakeHost::new().with_dir("data").with_dir("cp"), &edited);
     let out = stdout(&mut host, &describe(KEY));
     assert!(out.contains("\"code\":\"S0003\""), "{out}");
     assert!(out.contains("\"line\":65"), "{out}");
@@ -299,7 +312,7 @@ fn a_raised_label_in_the_file_reads_as_corrupt() {
         let edited = forged(&lines, 0, &|b| {
             b.replacen("\"class\":\"public\"", &format!("\"class\":\"{class}\""), 1)
         });
-        let mut host = with_lines(FakeHost::new().with_dir("data"), &edited);
+        let mut host = with_lines(FakeHost::new().with_dir("data").with_dir("cp"), &edited);
         let out = stdout(&mut host, &describe(KEY));
         assert!(out.contains("\"code\":\"S0002\""), "{class}: {out}");
         assert!(out.contains("\"line\":1"), "{class}: {out}");
@@ -321,18 +334,18 @@ fn the_store_key_never_reaches_the_directory() {
 #[test]
 fn the_mode_asked_for_must_be_the_mode_the_store_has() {
     // Authenticated asked of a Sealed store, and Sealed (the default of
-    // `open`) of an Authenticated one, are `S0010`, and write nothing.
-    let mut sealed = FakeHost::new().with_dir("data");
+    // `open`) of an Authenticated one, are `S0011`, and write nothing.
+    let mut sealed = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(stdout(&mut sealed, &puts(KEY, "Sealed", 2)), "done\n");
     let before = log(&sealed);
     let out = stdout(&mut sealed, &puts(KEY, "Authenticated", 1));
-    assert!(out.contains("\"code\":\"S0010\""), "{out}");
+    assert!(out.contains("\"code\":\"S0011\""), "{out}");
     assert_eq!(log(&sealed), before);
 
     let mut auth = world(2);
     let before = log(&auth);
     let out = stdout(&mut auth, &puts(KEY, "Sealed", 1));
-    assert!(out.contains("\"code\":\"S0010\""), "{out}");
+    assert!(out.contains("\"code\":\"S0011\""), "{out}");
     assert_eq!(log(&auth), before);
 }
 
@@ -343,8 +356,31 @@ fn a_record_that_changes_the_mode_inside_the_log_is_refused() {
     let edited = forged(&lines, 1, &|b| {
         b.replacen("\"mode\":\"authenticated\"", "\"mode\":\"sealed\"", 1)
     });
-    let mut host = with_lines(FakeHost::new().with_dir("data"), &edited);
+    let mut host = with_lines(FakeHost::new().with_dir("data").with_dir("cp"), &edited);
     let out = stdout(&mut host, &describe(KEY));
-    assert!(out.contains("\"code\":\"S0010\""), "{out}");
+    assert!(out.contains("\"code\":\"S0011\""), "{out}");
     assert!(out.contains("\"line\":2"), "{out}");
+}
+
+#[test]
+fn an_authenticated_store_is_protected_by_a_checkpoint_like_any_new_store() {
+    // ADR 0053, ADR 0055: a plaintext store has a signed checkpoint too, so
+    // cutting the log at a record boundary (which no tag can show) is refused
+    // with `S0010`, and nothing is written.
+    let mut host = world(2);
+    let out = stdout(&mut host, &describe(KEY));
+    assert!(out.contains("\"rollback_protection\":true"), "{out}");
+    assert!(out.contains("\"mode\":\"authenticated\""), "{out}");
+    assert!(
+        host.file("cp/checkpoint").is_some(),
+        "the checkpoint is kept"
+    );
+
+    let all = lines(&host);
+    assert_eq!(all.len(), 3, "two records and the closing tag");
+    let mut cut = with_lines(host, &all[..2]);
+    let before = log(&cut);
+    let out = stdout(&mut cut, &puts(KEY, "Authenticated", 1));
+    assert!(out.contains("\"code\":\"S0010\""), "{out}");
+    assert_eq!(log(&cut), before, "nothing is written");
 }

@@ -24,7 +24,8 @@ const KEY: &str = "Secret.new(\"snapshot key\".to_bytes())";
 
 fn program(body: &str) -> String {
     format!(
-        r#"use std.json
+        r#"use std.ed25519
+use std.json
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -63,10 +64,22 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {KEY}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
 {body}
@@ -76,7 +89,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
-const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+const SHOW_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             let how = rd.opened()
             io.println("opened: {how}")?
@@ -94,7 +107,7 @@ fn writing(ops: &str) -> String {
 
 fn writing_with(codec: &str, ops: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, {codec}, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, {codec}, cp, |s: store.Store<Item>| {{
         var st = s
 {ops}
         "done"
@@ -114,7 +127,7 @@ const SNAPSHOT: &str = "        let _ = st.snapshot()\n";
 const COMPRESSED: &str = "        let _ = st.snapshot_compressed()\n";
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 fn stdout(host: &mut FakeHost, body: &str) -> String {
@@ -244,7 +257,7 @@ fn many(n: usize) -> String {
     ops
 }
 
-const COUNT_ALL: &str = r#"    match store.read(read, key, codec) {
+const COUNT_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             let how = rd.opened()
             let n = rd.len()

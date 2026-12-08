@@ -13,6 +13,8 @@
 // and is signature-only. The comment block directly above a `pub` item is
 // its description in the API reference.
 
+use std.budget
+
 // A model client. It reaches the model over the network, so it is
 // capability-bearing, and its field is private, so it can't be forged.
 pub cap struct Model { conn: NetConnect }

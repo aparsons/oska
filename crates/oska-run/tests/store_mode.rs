@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `std.store`'s mode (#1102, spec #1072, ADR 0055): every record's header
 //! names the store's mode, a new store is Sealed unless the program asks,
-//! a mode this version does not build or know is refused with `S0010`, and
+//! a mode this version does not build or know is refused with `S0011`, and
 //! `describe` shows the mode. The programs are Oska programs; each also runs
 //! natively on Linux and must print the same (`common/mod.rs`). What they
 //! print is the golden file `tests/golden/store_mode.txt`.
@@ -22,7 +22,8 @@ use std::path::Path;
 
 fn program(body: &str) -> String {
     format!(
-        r#"use std.json
+        r#"use std.ed25519
+use std.json
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -40,10 +41,22 @@ fn from_value(v: json.Value) -> Option<Item> {{
     Some(Item(name: name, qty: qty))
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("store key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -57,7 +70,7 @@ const DESCRIBE: &str = r#"    match store.describe(read, key, codec) {
         Err(e) => io.println(json.encode(e.to_json()))?
     }"#;
 
-const PUT: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const PUT: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("c", Item(name: "c", qty: 3))
         "done"
@@ -69,7 +82,7 @@ const PUT: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Sto
 
 fn put_in(mode: &str) -> String {
     format!(
-        r#"    let r = store.open_with_mode(read, dir, key, codec, store.StoreMode.{mode}, |s: store.Store<Item>| {{
+        r#"    let r = store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.{mode}, |s: store.Store<Item>| {{
         var st = s
         let _ = st.put("c", Item(name: "c", qty: 3))
         "done"
@@ -119,7 +132,7 @@ fn rewritten(line: &str, from: &str, to: &str) -> String {
 }
 
 fn world_with_mode(to: &str) -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     stdout(&mut host, PUT);
     let line = log(&host).expect("the log");
     let changed = rewritten(
@@ -132,7 +145,7 @@ fn world_with_mode(to: &str) -> FakeHost {
 
 #[test]
 fn a_new_store_is_sealed_and_its_header_names_the_mode() {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(stdout(&mut host, PUT), "done\n");
     let log = log(&host).expect("the log");
     assert!(log.contains("\"mode\":\"sealed\""), "{log}");
@@ -141,15 +154,15 @@ fn a_new_store_is_sealed_and_its_header_names_the_mode() {
 
 #[test]
 fn asking_for_plain_is_refused_and_writes_nothing() {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     let out = stdout(&mut host, &put_in("Plain"));
-    assert!(out.contains("\"code\":\"S0010\""), "{out}");
+    assert!(out.contains("\"code\":\"S0011\""), "{out}");
     assert_eq!(log(&host), None, "nothing is written");
 }
 
 #[test]
 fn asking_for_sealed_is_the_default() {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(stdout(&mut host, &put_in("Sealed")), "done\n");
     assert!(log(&host).expect("the log").contains("\"mode\":\"sealed\""));
 }
@@ -159,10 +172,10 @@ fn a_mode_this_version_does_not_know_is_refused_with_a_typed_error() {
     let mut host = world_with_mode("\"mode\":\"glass\"");
     let before = log(&host);
     let out = stdout(&mut host, DESCRIBE);
-    assert!(out.contains("\"code\":\"S0010\""), "{out}");
+    assert!(out.contains("\"code\":\"S0011\""), "{out}");
     assert!(out.contains("not one this version knows"), "{out}");
     assert!(out.contains("\"line\":1"), "{out}");
-    assert!(stdout(&mut host, PUT).contains("\"code\":\"S0010\""));
+    assert!(stdout(&mut host, PUT).contains("\"code\":\"S0011\""));
     assert_eq!(log(&host), before, "nothing is written");
 }
 
@@ -171,7 +184,7 @@ fn plain_in_a_header_is_refused_and_a_mode_that_is_not_a_name_too() {
     for to in ["\"mode\":\"plain\"", "\"mode\":7"] {
         let mut host = world_with_mode(to);
         let out = stdout(&mut host, DESCRIBE);
-        assert!(out.contains("\"code\":\"S0010\""), "{to}: {out}");
+        assert!(out.contains("\"code\":\"S0011\""), "{to}: {out}");
     }
 }
 
@@ -185,7 +198,7 @@ fn authenticated_in_the_header_of_a_sealed_record_is_a_corrupt_log() {
 
 #[test]
 fn a_mode_taken_out_of_a_header_makes_the_record_not_open() {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     stdout(&mut host, PUT);
     let line = log(&host).expect("the log");
     let old = rewritten(
@@ -202,7 +215,7 @@ fn a_mode_taken_out_of_a_header_makes_the_record_not_open() {
 #[test]
 fn describe_prints_as_the_golden_file_says() {
     let mut out = String::new();
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     out.push_str("== empty store\n");
     out.push_str(&stdout(&mut host, DESCRIBE));
     stdout(&mut host, PUT);
@@ -210,7 +223,7 @@ fn describe_prints_as_the_golden_file_says() {
     out.push_str(&stdout(&mut host, DESCRIBE));
     out.push_str("\n== a plaintext mode asked for\n");
     out.push_str(&stdout(
-        &mut FakeHost::new().with_dir("data"),
+        &mut FakeHost::new().with_dir("data").with_dir("cp"),
         &put_in("Plain"),
     ));
     for (name, to) in [

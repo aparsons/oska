@@ -5,7 +5,7 @@
 //! hash function ([`Sha256`]), and writes or reads the file's text.
 //!
 //! - `E0426`: the lockfile text is not a lockfile: not JSON, a missing,
-//!   unknown or mistyped key, a hash or commit that is not hex, or packages
+//!   unknown or mistyped key, an edition that is not known (ADR 0052), a hash or commit that is not hex, or packages
 //!   that are not sorted bytewise by URL.
 //! - `E0427`: the lockfile's `format` is not 1.
 //! - `E0428`: a cached package is not what the lockfile says: its hash (or
@@ -18,15 +18,16 @@
 use oska_syntax::{Diagnostic, Span};
 
 use crate::codes;
+use crate::manifest::EDITIONS;
 use crate::package_cache::{is_plain, CachedFile, PackageFiles};
 
 /// A SHA-256 function: the digest of the bytes. `oskac` passes its own.
 pub type Sha256 = fn(&[u8]) -> [u8; 32];
 
 /// The lockfile's format version.
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 
-/// The mode every listed file has (ADR 0042): format 1 has no other.
+/// The mode every listed file has (ADR 0042): format 2 has no other.
 pub const MODE: &str = "100644";
 
 /// The file name of the lockfile, beside `oska.toml`.
@@ -130,6 +131,9 @@ pub fn listing_hash(files: &[CachedFile], sha256: Sha256) -> Result<String, Diag
 pub struct LockEntry {
     pub url: String,
     pub version: String,
+    /// The package's edition (ADR 0052): the `edition` of its manifest,
+    /// or the current one when it has none.
+    pub edition: String,
     /// 40 hex digits.
     pub commit: String,
     /// 64 hex digits: the hash of the canonical listing.
@@ -140,10 +144,11 @@ pub struct LockEntry {
 
 impl LockEntry {
     /// The entry for the cached `package` at `url` and `version`, with its
-    /// own `authority` (sorted here) and its listing hashed with `sha256`.
+    /// `edition` and own `authority` (sorted here) and its listing hashed with `sha256`.
     pub fn of(
         url: &str,
         version: &str,
+        edition: &str,
         package: &PackageFiles,
         authority: &[String],
         sha256: Sha256,
@@ -154,6 +159,7 @@ impl LockEntry {
         Ok(LockEntry {
             url: url.to_string(),
             version: version.to_string(),
+            edition: edition.to_string(),
             commit: package.commit.clone(),
             sha256: listing_hash(&package.files, sha256)?,
             authority,
@@ -223,6 +229,7 @@ impl Lockfile {
             for (key, value) in [
                 ("url", &e.url),
                 ("version", &e.version),
+                ("edition", &e.edition),
                 ("commit", &e.commit),
                 ("sha256", &e.sha256),
             ] {
@@ -264,8 +271,8 @@ impl Lockfile {
                     codes::LOCKFILE_FORMAT,
                     format!(
                         "`{LOCKFILE_PATH}` has format {n}, and this `oskac` reads format \
-                         {FORMAT} only; use the `oskac` that wrote it, or delete the file to \
-                         write it again"
+                         {FORMAT} only; delete `{LOCKFILE_PATH}` and run `oskac check` (or `run`, \
+                         `test` or `build`) to write it again, or use the `oskac` that wrote it"
                     ),
                 ))
             }
@@ -280,8 +287,11 @@ impl Lockfile {
             let Json::Object(fields) = item else {
                 return Err(bad("a package is not an object".into()));
             };
-            exact_keys(fields, &["url", "version", "commit", "sha256", "authority"])
-                .map_err(&bad)?;
+            exact_keys(
+                fields,
+                &["url", "version", "edition", "commit", "sha256", "authority"],
+            )
+            .map_err(&bad)?;
             let text_of = |key: &str| match fields.iter().find(|(k, _)| k == key) {
                 Some((_, Json::String(s))) if !s.is_empty() => Ok(s.clone()),
                 _ => Err(format!("`{key}` is missing or not a text")),
@@ -309,9 +319,19 @@ impl Lockfile {
             if authority.windows(2).any(|w| w[0] >= w[1]) {
                 return Err(bad("`authority` is not sorted without repeats".into()));
             }
+            let url = text_of("url").map_err(&bad)?;
+            let edition = text_of("edition").map_err(&bad)?;
+            if !EDITIONS.contains(&edition.as_str()) {
+                return Err(bad(format!(
+                    "`{url}` has edition `{edition}`, which this `oskac` does not know (it \
+                     knows {})",
+                    EDITIONS.map(|e| format!("`{e}`")).join(", ")
+                )));
+            }
             let entry = LockEntry {
-                url: text_of("url").map_err(&bad)?,
+                url,
                 version: text_of("version").map_err(&bad)?,
+                edition,
                 commit: hex_of("commit", 40).map_err(&bad)?,
                 sha256: hex_of("sha256", 64).map_err(&bad)?,
                 authority,

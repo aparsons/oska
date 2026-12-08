@@ -6,6 +6,7 @@
 // computes what each reaches.
 use std.json
 use std.mcp
+use std.proc.{Spawn}
 
 cap struct Hints {
     notes: DirRead,

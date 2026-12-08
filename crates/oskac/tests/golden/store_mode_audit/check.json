@@ -3,18 +3,18 @@
   "functions": [
     {"name":"to_value","authority":[],"via":[],"pure":true},
     {"name":"from_value","authority":[],"via":[],"pure":true},
-    {"name":"default_mode","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]}],"pure":false},
-    {"name":"sealed","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]}],"pure":false},
-    {"name":"authenticated","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]}],"pure":false},
-    {"name":"plain","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]}],"pure":false},
-    {"name":"chosen","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]}],"pure":false},
+    {"name":"default_mode","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
+    {"name":"sealed","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
+    {"name":"authenticated","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
+    {"name":"plain","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
+    {"name":"chosen","authority":["DirRead","DirWrite"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["DirRead","DirWrite"]}],"pure":false},
     {"name":"main","authority":["Stdout"],"via":[{"param":"io","capabilities":["Stdout"]}],"pure":false}
   ],
   "audit": [
-    {"function":"sealed","kind":"store_mode_sealed","path":"main.osk","span":{"start":486,"end":620}},
-    {"function":"authenticated","kind":"store_mode_authenticated","path":"main.osk","span":{"start":730,"end":871}},
-    {"function":"plain","kind":"store_mode_plain","path":"main.osk","span":{"start":973,"end":1106}},
-    {"function":"chosen","kind":"store_mode_computed","path":"main.osk","span":{"start":1232,"end":1348}}
+    {"function":"sealed","kind":"store_mode_sealed","path":"main.osk","span":{"start":554,"end":692}},
+    {"function":"authenticated","kind":"store_mode_authenticated","path":"main.osk","span":{"start":834,"end":979}},
+    {"function":"plain","kind":"store_mode_plain","path":"main.osk","span":{"start":1113,"end":1250}},
+    {"function":"chosen","kind":"store_mode_computed","path":"main.osk","span":{"start":1408,"end":1528}}
   ],
   "attenuations": [],
   "contracts": [],

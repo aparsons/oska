@@ -116,7 +116,7 @@ fn store_mode_site(callee: &Callee, args: &[Expr]) -> Option<AuditKind> {
     if name.rsplit('.').next() != Some("open_with_mode") || !name.contains("store") {
         return None;
     }
-    let mode = args.get(4)?;
+    let mode = args.get(5)?;
     Some(match &mode.kind {
         ExprKind::Construct { ctor, .. } if ctor.ty.ends_with("StoreMode") => {
             match ctor.variant.as_deref() {
