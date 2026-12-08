@@ -19,6 +19,7 @@ mod common;
 
 use common::run_differential;
 use oska_run::{run, FakeHost};
+use std::sync::Mutex;
 
 const KEY: &str = "Secret.new(\"snapshot key\".to_bytes())";
 
@@ -128,6 +129,39 @@ const COMPRESSED: &str = "        let _ = st.snapshot_compressed()\n";
 
 fn world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
+}
+
+/// A store that one session of `ops` made, with its checkpoint. Every commit
+/// signs, which is slow in the interpreter, so each distinct `ops` is run
+/// once and its files (log, marker, checkpoint) are copied into a fresh host
+/// for every test that starts from it.
+fn built(ops: &str) -> FakeHost {
+    static BUILT: Mutex<Vec<(String, [String; 3])>> = Mutex::new(Vec::new());
+    // The lock is held while a store is built, so two tests that need the
+    // same one build it once.
+    let mut cache = BUILT.lock().expect("the cache");
+    let found = cache
+        .iter()
+        .find(|(made, _)| made == ops)
+        .map(|(_, files)| files.clone());
+    let [log, marker, checkpoint] = found.unwrap_or_else(|| {
+        let mut host = world();
+        assert_eq!(stdout(&mut host, &writing(ops)), "done\n");
+        let files = [
+            host.file("data/log").expect("the log").to_string(),
+            host.file("data/protected").expect("the marker").to_string(),
+            host.file("cp/checkpoint")
+                .expect("the checkpoint")
+                .to_string(),
+        ];
+        cache.push((ops.to_string(), files.clone()));
+        files
+    });
+    drop(cache);
+    world()
+        .with_file("data/log", &log)
+        .with_file("data/protected", &marker)
+        .with_file("cp/checkpoint", &checkpoint)
 }
 
 fn stdout(host: &mut FakeHost, body: &str) -> String {
@@ -247,14 +281,13 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     assert_eq!(out.stdout, "");
 }
 
-/// `n` similar records `k1`.. in one write, so the snapshot has much to
-/// compress.
+/// `n` similar records `key1`.. in one batch (one record, one signature), so
+/// the snapshot has much to compress.
 fn many(n: usize) -> String {
-    let mut ops = String::new();
-    for i in 1..=n {
-        ops.push_str(&put(&format!("key{i}"), i64::try_from(i).expect("small")));
-    }
-    ops
+    format!(
+        "        var ws: List<store.Write<Item>> = []\n        for i in 1..{} {{\n            ws.push(store.Write.put(\"key{{i}}\", Item(name: \"key{{i}}\", qty: i)))\n        }}\n        let _ = st.batch(ws)\n",
+        n + 1
+    )
 }
 
 const COUNT_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
@@ -272,10 +305,10 @@ const COUNT_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) 
 
 #[test]
 fn compression_is_off_unless_the_program_asks_for_it() {
-    let mut plain = world();
-    stdout(&mut plain, &writing(&format!("{}{SNAPSHOT}", many(150))));
-    let mut packed = world();
-    stdout(&mut packed, &writing(&format!("{}{COMPRESSED}", many(150))));
+    let mut plain = built(&many(150));
+    stdout(&mut plain, &writing(SNAPSHOT));
+    let mut packed = built(&many(150));
+    stdout(&mut packed, &writing(COMPRESSED));
     let plain_size = plain.file("data/snapshot").expect("snapshot").len();
     let packed_size = packed.file("data/snapshot").expect("snapshot").len();
     assert!(
@@ -291,12 +324,12 @@ fn compression_is_off_unless_the_program_asks_for_it() {
 
 #[test]
 fn a_store_opens_and_reads_the_same_with_and_without_compression() {
-    let mut plain = world();
-    stdout(&mut plain, &writing(&format!("{}{SNAPSHOT}", many(150))));
-    let mut packed = world();
+    let mut plain = built(&many(150));
+    stdout(&mut plain, &writing(SNAPSHOT));
+    let mut packed = built(&many(150));
     stdout(
         &mut packed,
-        &writing(&format!("{}{COMPRESSED}{}", many(150), put("tail", 9))),
+        &writing(&format!("{COMPRESSED}{}", put("tail", 9))),
     );
     let a = stdout(&mut plain, COUNT_ALL);
     let b = stdout(&mut packed, COUNT_ALL);
@@ -354,8 +387,10 @@ fn a_large_label_group_is_split_into_units_of_at_most_64_kib() {
     let mut host = world();
     // 400 records of about 200 bytes each: more than one unit of one label.
     let pad = "x".repeat(180);
+    // One batch: one record and one signature, so the test does not sign 400
+    // times; the snapshot it writes is the same.
     let ops = format!(
-        "        for i in 1..401 {{\n            let _ = st.put(\"key{{i}}\", Item(name: \"{pad}{{i}}\", qty: i))\n        }}\n"
+        "        var ws: List<store.Write<Item>> = []\n        for i in 1..401 {{\n            ws.push(store.Write.put(\"key{{i}}\", Item(name: \"{pad}{{i}}\", qty: i)))\n        }}\n        let _ = st.batch(ws)\n"
     );
     assert_eq!(
         stdout(&mut host, &writing(&format!("{ops}{COMPRESSED}"))),
@@ -392,14 +427,8 @@ const BOMB_RESULT: &str =
     "store: corrupt log: line 1: the log starts at record 3 and the snapshot is damaged";
 
 fn a_good_store() -> FakeHost {
-    let mut host = world();
-    let ops = format!(
-        "{}{}{}{COMPRESSED}{}",
-        put("k1", 1),
-        put("k2", 2),
-        put("k3", 3),
-        put("k4", 4)
-    );
+    let mut host = built(&format!("{}{}{}", put("k1", 1), put("k2", 2), put("k3", 3)));
+    let ops = format!("{COMPRESSED}{}", put("k4", 4));
     assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
     host
 }
