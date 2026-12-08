@@ -125,6 +125,23 @@ Take these points with the promise:
 - A second writer fails at once: `store.open` gives `StoreError.Io` (`S0001`), and its message names `L0001` and the held lock. The lock is `DirWrite.with_lock`, and the operating system frees it when the program stops.
 - On Windows, no documented call makes a rename durable. The store calls the directory sync, and the guarantee there rests on what NTFS does. See the [runtime notes](../runtime.md).
 
+## A batch
+
+`st.batch(writes)` writes several records as one. `writes` is a list of `store.Write.put(key, value)` and `store.Write.delete(key)`, applied in order, so a later write of the same key wins. The whole batch is one record of the log: one append and one sync, however many writes it holds (ADR 0053). A crash leaves all of the batch or none of it, because the record is one line under one hash and a torn last line is dropped when the store opens (the `NoHalfBatch` invariant of the `StoreLog` model). On one machine, four `put`s cost four syncs of the log and a batch of the same four cost one (`crates/oska-run/tests/store_batch.rs` counts them).
+
+```oska fragment
+fn save(st: store.Store<Item>) -> Result<(), store.StoreError> {
+    var st = st
+    st.batch([
+        store.Write.put("a", Item(name: "a", qty: 1)),
+        store.Write.put("b", Item(name: "b", qty: 2)),
+        store.Write.delete("c"),
+    ])
+}
+```
+
+A batch that fails writes nothing and leaves the `Store` as it was: more than 10,000 writes is `S0011`, a record over 8 MiB is `S0008`, and a failed file operation is `S0001` (then drop the store and open it again, as after a `put`). A batch of no writes writes nothing. A batch record has format version 3, so a build that does not know batches refuses a store that has one with `S0009`; a store that never batches stays in version 2.
+
 ## Crashes and damage
 
 A crash can leave the last line of the log cut short. When a writer opens the store, it drops a last line that has no line break at its end, and it does this through a temporary file and a `rename`. A reader ignores such a line and does not change the file. Both keep every record that was acknowledged.
@@ -146,7 +163,7 @@ A signed checkpoint would detect this. It is a later spec.
 {"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true}
 ```
 
-`format` is the format version of the newest record: `2` for a record with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2. A header that names a version above the one this build reads, below 1, or that is not a whole number is `S0009`; the error reports `0` as the version when the header's value is not a whole number. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `true` when the store has a signed checkpoint and `false` for a store made before checkpoints, so a program that must not run on a store that can be cut back can refuse on it.
+`format` is the format version of the newest record: `3` for a batch, `2` for a `put` or `delete` with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2; only a batch is written in version 3, so a store that never batches stays readable by a build that reads versions 1 and 2, and a build that does not know batches refuses a store that has one with `S0009`. A header that names a version above the one this build reads, below 1, or that is not a whole number is `S0009`; the error reports `0` as the version when the header's value is not a whole number. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `true` when the store has a signed checkpoint and `false` for a store made before checkpoints, so a program that must not run on a store that can be cut back can refuse on it.
 
 `store.verify(read, key)` checks every file of the store and writes nothing. It checks each line's hash, its link to the line before, its sequence number and its seal, and the snapshot's hash, seal and link to the log. It needs the store key, because a seal is checked with the key, and it shows no record's content. Run it on a copy of a backup. Damage is not an `Err`: it is the report, a `store.Report`, with `to_json()`:
 
@@ -172,6 +189,7 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
 | `S0009` | `Format` | A record's header names a format version this version does not read. Nothing is read or repaired. | Update `oskac`, or leave the store. |
 | `S0010` | `Checkpoint` | The store does not match its signed checkpoint: it has fewer records than the checkpoint says, its head differs, the checkpoint is missing, damaged or signed by another key, or the store was opened for reading without the checkpoint capability. Nothing is read or repaired. | Restore the store from a backup, or open it with the right `CheckpointCapability`. A store that was made before checkpoints is read with `store.read`. |
+| `S0011` | `Batch` | A batch holds more than 10,000 writes. It is refused before anything is written and the store is unchanged. | Split the batch. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -240,13 +258,13 @@ Before spec #1043 a `put` cost about 0.65 ms and an open about 0.33 ms a record,
 
 What the figures say:
 
-- **A `put` costs about half a millisecond**, most of it the sync that makes the write durable. A program that writes in bursts gets 2,000 writes a second at most, and cannot batch them yet.
+- **A `put` costs about half a millisecond**, most of it the sync that makes the write durable. A program that writes in bursts gets 2,000 writes a second at most with `put`; `batch` writes several records with one sync (see "A batch").
 - **An open costs about a quarter of a millisecond for each record in the log.** A snapshot makes it read only the records after the snapshot, but the snapshot itself is read whole and every live record goes into memory. An open of 100,000 records takes about half a minute. A program that opens often should snapshot, and a store of this size is near the end of what the store is for.
 - **A scan reads every live record**, and there is no index. Its own cost is small next to the open.
 - **Memory** is the live records, as Oska values, plus the log text of the last open. Plan for a few times the size of the data.
 - **8 MiB at most** for one record, and for the snapshot of all live records together (`S0008`). A `put` or `snapshot` over that is refused before anything is written, because the store reads each of them with `json.parse`, which has that limit. A store whose live records are over 8 MiB cannot take a snapshot, so its open reads the whole log. Before this check a larger snapshot was written and then could not be read.
 - **One writer.** A second writer fails with `S0001` and `L0001`. Many readers can read at once. A store is not a queue between programs.
-- **No replication, no transactions across records, no batch.** A crash keeps every acknowledged write, but not a group of writes as one.
+- **No replication and no transactions that read and then write.** A crash keeps every acknowledged write, and a `batch` is kept whole or not at all, but there is no way to group a read with writes.
 
 Leave the store, and use an external database such as SQLite or a server, when:
 

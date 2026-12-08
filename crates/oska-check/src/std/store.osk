@@ -5,7 +5,7 @@
 // A store is a directory with one file, `log`: an append-only log of
 // records, one per line. Each line is the SHA-256 of the rest of the line
 // in hex, a space, the record's header, a space, and its seal. The header is
-// canonical JSON (`std.json`) in the clear: the format version (`2`; a record
+// canonical JSON (`std.json`) in the clear: the format version (`2`, or `3` for a batch; a record
 // with none is version 1, as before ADR 0053), the sequence number, the hash of
 // the previous line (64 zeros for the first), the record's label (its
 // classification, `public` until ADR 0029 is built, and its trust flag).
@@ -97,8 +97,20 @@ use std.sha2
 
 // The newest format version, the one a record is written in. A record whose
 // header has no `format` is version 1, as every record was before ADR 0053;
-// a header that names a version above this one is `Format` (`S0009`).
+// a header that names a version above `NEWEST` is `Format` (`S0009`).
 const FORMAT: Int = 2
+
+// The format version of a batch record (ADR 0053, ticket #1082): one record
+// that holds several writes. Only a batch is written in it, so a store that
+// never batches stays readable by a version that reads 1 and 2, and a version
+// that does not know batches refuses a store that has one (`S0009`) instead
+// of misreading it. `NEWEST` is the newest version this one reads.
+const BATCH_FORMAT: Int = 3
+const NEWEST: Int = 3
+
+// The most writes one batch holds: a batch is one record, read whole, so its
+// size is bounded as a record's is (`json.MAX_LENGTH`), and by this count too.
+const MAX_BATCH: Int = 10000
 
 // The file in a store's directory that marks it as protected by a checkpoint,
 // and the file in the checkpoint directory that holds the checkpoint.
@@ -157,10 +169,14 @@ pub enum StoreError {
     // signed by another key, or the store is opened without the capability
     // that it needs. Nothing is read or repaired.
     Checkpoint(Int, String),
+    // `S0011`: a batch was refused before anything was written: the number
+    // of its writes and the reason (a batch holds at most `MAX_BATCH`
+    // writes). The store is unchanged.
+    Batch(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0010`, one for each variant.
+    // The error's stable code: `S0001` to `S0011`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -173,6 +189,7 @@ impl StoreError {
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
             StoreError.Checkpoint(_, _) => "S0010"
+            StoreError.Batch(_, _) => "S0011"
         }
     }
 
@@ -190,6 +207,7 @@ impl StoreError {
             StoreError.Limit(_, _) => "A record or snapshot is too large"
             StoreError.Format(_, _) => "The store's format version is not known"
             StoreError.Checkpoint(_, _) => "The store does not match its checkpoint"
+            StoreError.Batch(_, _) => "A batch was refused"
         }
     }
 
@@ -202,6 +220,7 @@ impl StoreError {
             StoreError.Snapshot(line, _) => line
             StoreError.Format(line, _) => line
             StoreError.Checkpoint(_, _) => 0
+            StoreError.Batch(_, _) => 0
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -222,8 +241,9 @@ impl StoreError {
             StoreError.Budget(live, budget) => "{live} live records, budget {budget}"
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
-            StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
+            StoreError.Format(_, version) => "format version {version}, this version reads 1 to {NEWEST}"
             StoreError.Checkpoint(_, why) => why
+            StoreError.Batch(count, why) => "{count} writes: {why}"
         }
     }
 
@@ -247,6 +267,10 @@ impl StoreError {
                 let why = self.reason()
                 "store: checkpoint: {why}"
             }
+            StoreError.Batch(_, _) => {
+                let why = self.reason()
+                "store: batch refused: {why}"
+            }
             _ => damaged(self.line(), self.reason())
         }
     }
@@ -254,7 +278,7 @@ impl StoreError {
     // The error as a problem document (RFC 9457): `type` (`urn:oska:store:`
     // and the code), `title`, `detail` (the message), `code`, and `line`
     // (when the error is about a line), `live` and `budget` (for `Budget`),
-    // `size` and `limit` (for `Limit`), `format` (for `Format`), `sequence` (for `Checkpoint`, when it names one). The detail of an `Io`
+    // `size` and `limit` (for `Limit`), `format` (for `Format`), `sequence` (for `Checkpoint`, when it names one), `writes` (for `Batch`). The detail of an `Io`
     // error holds the operating system's text, so it is untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
@@ -283,6 +307,9 @@ impl StoreError {
                 if sequence > 0 {
                     members.push(number("sequence", sequence))
                 }
+            }
+            StoreError.Batch(count, _) => {
+                members.push(number("writes", count))
             }
             _ => {}
         }
@@ -438,6 +465,25 @@ impl<T> Codec<T> {
     // label says so to every reader.
     pub fn validated(to_value: fn(T) -> json.Value, from_value: fn(json.Value) -> Option<T>) -> Codec<T> {
         Codec(to_value: to_value, from_value: from_value, trust: Trust.Trusted)
+    }
+}
+
+// One write of a batch (`Store.batch`): a `put` of a value under a key, or a
+// `delete` of the key.
+pub struct Write<T> {
+    key: Untrusted<String>,
+    value: Option<T>,
+}
+
+impl<T> Write<T> {
+    // A write that puts `value` under `key`.
+    pub fn put(key: Untrusted<String>, value: T) -> Write<T> {
+        Write(key: key, value: Some(value))
+    }
+
+    // A write that removes the record under `key`.
+    pub fn delete(key: Untrusted<String>) -> Write<T> {
+        Write(key: key, value: None)
     }
 }
 
@@ -640,11 +686,11 @@ fn derive(prk: Secret<Bytes>, seq: Int, purpose: String) -> Option<Secret<Bytes>
     hkdf.expand(prk, "{purpose} {seq}".to_bytes(), 32)
 }
 
-fn header_of(seq: Int, prev: Untrusted<String>, label: Label) -> Untrusted<String> {
+fn header_of(format: Int, seq: Int, prev: Untrusted<String>, label: Label) -> Untrusted<String> {
     let class = label.classification.name()
     let trust = label.trust.name()
     json.encode(json.Value.Object([
-        json.Member(key: "format", value: json.Value.Number(json.Number.from_int(FORMAT))),
+        json.Member(key: "format", value: json.Value.Number(json.Number.from_int(format))),
         json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(seq))),
         json.Member(key: "prev", value: json.Value.Text(prev)),
         json.Member(key: "class", value: json.Value.Text(class)),
@@ -681,8 +727,9 @@ fn seal(prk: Secret<Bytes>, seq: Int, key_purpose: String, nonce_purpose: String
     Ok("{header} {nonce_hex}{sealed_hex}")
 }
 
-// The line's text after its hash: the header, a space, and the seal.
-fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>) -> Result<Untrusted<String>, StoreError> {
+// One write as JSON: its operation, its key and, for a `put`, its value.
+// It is a record's whole content, or one entry of a batch's content.
+fn write_value(op: String, name: Untrusted<String>, value: Option<json.Value>) -> json.Value {
     var members = [
         json.Member(key: "op", value: json.Value.Text(op)),
         json.Member(key: "key", value: json.Value.Text(name)),
@@ -693,12 +740,22 @@ fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, 
         }
         None => {}
     }
-    let text = json.encode(json.Value.Object(members))
+    json.Value.Object(members)
+}
+
+// The line's text after its hash: the header, a space, and the seal.
+fn body_of(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>) -> Result<Untrusted<String>, StoreError> {
+    sealed_content(prk, seq, prev, label, FORMAT, write_value(op, name, value))
+}
+
+// The text after the hash of the record that holds `content`, in `format`.
+fn sealed_content(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, format: Int, content: json.Value) -> Result<Untrusted<String>, StoreError> {
+    let text = json.encode(content)
     if text.byte_len() > json.MAX_LENGTH {
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
     }
     let plain = Secret.new(copied(text.to_bytes()))
-    seal(prk, seq, "key", "nonce", header_of(seq, prev, label), plain)
+    seal(prk, seq, "key", "nonce", header_of(format, seq, prev, label), plain)
 }
 
 // The label in an authenticated header, or `None` if it is missing or names
@@ -718,7 +775,7 @@ fn format_of(head: json.Value, line: Int) -> Result<Int, StoreError> {
         Some(_) => {
             match head.int("format") {
                 Some(v) => {
-                    if v >= 1 && v <= FORMAT {
+                    if v >= 1 && v <= NEWEST {
                         Ok(v)
                     } else {
                         Err(StoreError.Format(line, v))
@@ -810,6 +867,9 @@ struct Checked {
     stored: json.Value,
     written: Label,
     format: Int,
+    // For a batch: its writes, in order. Empty for a `put` or a `delete`.
+    batch: Bool,
+    entries: List<json.Value>,
 }
 
 fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
@@ -861,13 +921,25 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
             return Err(content(number, "the label is not one this version knows"))
         }
     }
+    let op = value.text("op")
+    if op == Some("batch") {
+        if format < BATCH_FORMAT {
+            return Err(content(number, "a batch in a format that has none"))
+        }
+        let entries = match value.list("entries") {
+            Some(l) => l
+            None => {
+                return Err(content(number, "a batch without entries"))
+            }
+        }
+        return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, batch: true, entries: entries))
+    }
     let name = match value.text("key") {
         Some(k) => k
         None => {
             return Err(content(number, "no key"))
         }
     }
-    let op = value.text("op")
     if op == Some("put") {
         let stored = match value.get("value") {
             Some(v) => v
@@ -875,12 +947,54 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a put without a value"))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, batch: false, entries: []))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, batch: false, entries: []))
     } else {
         Err(content(number, "an unknown operation"))
     }
+}
+
+// One write that a record holds: a put with its stored value, or a delete.
+struct Op {
+    name: Untrusted<String>,
+    put: Bool,
+    stored: json.Value,
+}
+
+// The writes of a checked record, in order: one for a `put` or a `delete`,
+// the entries for a batch.
+fn ops_of(c: Checked, number: Int) -> Result<List<Op>, StoreError> {
+    if !c.batch {
+        return Ok([Op(name: c.name, put: c.put, stored: c.stored)])
+    }
+    if c.entries.len() > MAX_BATCH {
+        return Err(content(number, "a batch of more writes than the store takes"))
+    }
+    var ops = []
+    for entry in c.entries {
+        let op = entry.text("op")
+        let name = match entry.text("key") {
+            Some(k) => k
+            None => {
+                return Err(content(number, "a batch write without a key"))
+            }
+        }
+        if op == Some("put") {
+            let stored = match entry.get("value") {
+                Some(v) => v
+                None => {
+                    return Err(content(number, "a put without a value"))
+                }
+            }
+            ops.push(Op(name: name, put: true, stored: stored))
+        } else if op == Some("delete") {
+            ops.push(Op(name: name, put: false, stored: entry))
+        } else {
+            return Err(content(number, "an unknown operation"))
+        }
+    }
+    Ok(ops)
 }
 
 // Read the log text into a state. `lenient` is not a mode: the torn last
@@ -967,19 +1081,21 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             break
         }
         let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
-        if c.put {
-            match codec.decode(c.stored) {
-                Some(t) => {
-                    state.index.put(c.name, t)
-                    state.labels.put(c.name, higher(c.written, floor))
+        for op in ops_of(c, number)? {
+            if op.put {
+                match codec.decode(op.stored) {
+                    Some(t) => {
+                        state.index.put(op.name, t)
+                        state.labels.put(op.name, higher(c.written, floor))
+                    }
+                    None => {
+                        return Err(content(number, "the value is not of the store's type"))
+                    }
                 }
-                None => {
-                    return Err(content(number, "the value is not of the store's type"))
-                }
+            } else {
+                let _ = state.index.remove(op.name)
+                let _ = state.labels.remove(op.name)
             }
-        } else {
-            let _ = state.index.remove(c.name)
-            let _ = state.labels.remove(c.name)
         }
         state.seq = state.seq + 1
         state.head = c.id
@@ -1838,6 +1954,58 @@ impl<T> Store<T> {
         self.commit(body)?
         let _ = self.state.index.remove(key)
         let _ = self.state.labels.remove(key)
+        Ok(())
+    }
+
+    // Write several records as one: every `put` and `delete` of `writes`,
+    // in order, becomes one record of the log, appended with one write and
+    // made durable with one sync (ADR 0053), and only then does the call
+    // return `Ok`. The batch is atomic: a crash leaves all of it or none of
+    // it, because the record is one line with one hash, and a torn last line
+    // is dropped on open. A later write of the same key wins. A batch with
+    // no writes writes nothing. A batch that fails (`S0001` for the file,
+    // `S0008` for a record over 8 MiB, `S0011` for more than 10,000 writes)
+    // writes nothing and leaves the store as it was. A store that has a
+    // batch is written in format 3, which an older version refuses (`S0009`).
+    pub fn batch(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+        let count = writes.len()
+        if count == 0 {
+            return Ok(())
+        }
+        if count > MAX_BATCH {
+            return Err(StoreError.Batch(count, "a batch holds at most {MAX_BATCH} writes"))
+        }
+        let label = self.new_label()
+        var entries = []
+        for w in writes {
+            match w.value {
+                Some(v) => {
+                    entries.push(write_value("put", w.key, Some(self.codec.encode(v))))
+                }
+                None => {
+                    entries.push(write_value("delete", w.key, None))
+                }
+            }
+        }
+        let content = json.Value.Object([
+            json.Member(key: "op", value: json.Value.Text("batch")),
+            json.Member(key: "entries", value: json.Value.List(entries)),
+        ])
+        let body = sealed_content(self.prk, self.state.seq + 1, self.state.head, label, BATCH_FORMAT, content)?
+        self.commit(body)?
+        self.state.format = BATCH_FORMAT
+        for w in writes {
+            match w.value {
+                Some(v) => {
+                    self.state.index.put(w.key, v)
+                    self.state.labels.put(w.key, label)
+                }
+                None => {
+                    let _ = self.state.index.remove(w.key)
+                    let _ = self.state.labels.remove(w.key)
+                }
+            }
+        }
         Ok(())
     }
 

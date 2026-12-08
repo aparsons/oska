@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `std.store`'s batch (#1082, spec #1044, ADR 0053): several writes as one
+//! record, one append and one sync, all or nothing. The programs are Oska
+//! programs. The ordinary tests also run natively on Linux and must print the
+//! same (`common/mod.rs`); the crash and failure sweeps run on the interpreter
+//! over `oska_run::CrashHost` (`formal/tla/store-log.md`, `NoHalfBatch`). The
+//! sweeps use an unprotected store, because a protected one signs with
+//! Ed25519, which is slow in the interpreter.
+
+mod common;
+
+use common::run_differential;
+use oska_run::{run, CrashHost, FakeHost, Host, Tears};
+
+/// The record type and its codec, and `main` with `io`, `read` and `dir`
+/// on `/data`; `body` runs inside it.
+fn program(body: &str) -> String {
+    format!(
+        r#"use std.json
+use std.store
+
+struct Item {{ name: Untrusted<String>, qty: Int }}
+
+fn to_value(item: Item) -> json.Value {{
+    json.Value.Object([
+        json.Member(key: "name", value: json.Value.Text(item.name)),
+        json.Member(key: "qty", value: json.Value.Number(json.Number.from_int(item.qty))),
+    ])
+}}
+
+fn from_value(v: json.Value) -> Option<Item> {{
+    let name = v.text("name")?
+    let qty = v.int("qty")?
+    Some(Item(name: name, qty: qty))
+}}
+
+fn item(n: Int) -> Item {{
+    Item(name: "i", qty: n)
+}}
+
+fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> {{
+    match rd.get(key) {{
+        Some(item) => {{
+            let n = item.qty
+            io.println("{{key}}={{n}}")?
+        }}
+        None => io.println("{{key}}=-")?
+    }}
+    Ok(())
+}}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
+    let read = fs.read_only().restrict_to("/data")
+    let dir = fs.write_only().restrict_to("/data")
+    let key = Secret.new("store key".to_bytes())
+    let codec = store.Codec.new(to_value, from_value)
+{body}
+    Ok(())
+}}
+"#
+    )
+}
+
+/// Print every key `k1` to `k5`, or the error.
+const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+        Ok(rd) => {
+            show(io, rd, "k1")?
+            show(io, rd, "k2")?
+            show(io, rd, "k3")?
+            show(io, rd, "k4")?
+            show(io, rd, "k5")?
+        }
+        Err(e) => io.println(e.message())?
+    }"#;
+
+/// Open for writing and run `ops`, then print "done" or the error.
+fn writing(ops: &str) -> String {
+    format!(
+        r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
+        var st = s
+{ops}
+        "done"
+    }})
+    match r {{
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }}"#
+    )
+}
+
+/// A log written before ADR 0053 (no `format` in the headers; a new store
+/// needs a checkpoint capability, and a protected store signs with Ed25519,
+/// which is slow in the interpreter): `put a`, `put b`, `delete a`, under the
+/// key "store key".
+const OLD_LOG: [&str; 3] = [
+    r#"68c1e4f98f068b9abb7d8b66d6360bc8a6bd6ef6f55f6e3a826f32df5d6529c9 {"seq":1,"prev":"0000000000000000000000000000000000000000000000000000000000000000","class":"public","trust":"untrusted"} eb44a2de5138a594200213e6363320e33d690589fa2ed539ae3e37026e16b524b3db8d47110652e8cfe84b42011e7310ec40675bd904296b92267490096b552c28994f8655f5560495da010c32d306"#,
+    r#"7133330b446b635e6b97ddfdff67793e20f4793fde09335c95a611c8c1f5d38d {"seq":2,"prev":"68c1e4f98f068b9abb7d8b66d6360bc8a6bd6ef6f55f6e3a826f32df5d6529c9","class":"public","trust":"untrusted"} 72ad7880ba12e6f7bf608a5405659fe2829be4f060ff77b67f35c38db021183eeb34307f7b76e76faa0c7f002166d63ee609740e8d578f8e2210179aec5d8eaeaa3d0af0d6436fe695d45b34b1ae10"#,
+    r#"542d8c314bc6ad6f183882baaf48040a4d7f8f0de774bc5452e9876d82e8e283 {"seq":3,"prev":"7133330b446b635e6b97ddfdff67793e20f4793fde09335c95a611c8c1f5d38d","class":"public","trust":"untrusted"} 74e7fd93ac0bc753235bb753f81cf6021a432374d6e7c15a9785fa54dda04a8809eed9165124e0600d4f2c7ed6a424d6f428df9a10"#,
+];
+
+/// How many records the base store holds: the three of `OLD_LOG` and a
+/// `delete b` that leaves it with no live record.
+const BASE: usize = 4;
+
+/// An unprotected store with no live record and `BASE` records in its log.
+fn world() -> FakeHost {
+    let mut host = FakeHost::new()
+        .with_dir("data")
+        .with_file("data/log", &format!("{}\n", OLD_LOG.join("\n")));
+    let out = run_differential(
+        &mut host,
+        &program(&writing("        let _ = st.delete(\"b\")\n")),
+        &[],
+    );
+    assert_eq!(out.stdout, "done\n", "{out:#?}");
+    host
+}
+
+fn copy(host: &FakeHost) -> FakeHost {
+    FakeHost::from_world(host.world())
+}
+
+fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run_differential(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+fn log_lines(host: &FakeHost) -> Vec<String> {
+    host.file("data/log")
+        .map(|t| t.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// How many times the log file was synced so far.
+fn log_syncs(host: &FakeHost) -> usize {
+    host.syncs()
+        .iter()
+        .filter(|s| s.starts_with("file ") && s.ends_with("data/log"))
+        .count()
+}
+
+/// A batch of puts and a delete, as the body of a `writing` program.
+const BATCH: &str = r#"        let r = st.batch([
+            store.Write.put("k1", item(1)),
+            store.Write.put("k2", item(2)),
+            store.Write.put("k3", item(3)),
+            store.Write.delete("k1"),
+            store.Write.put("k2", item(20)),
+        ])
+        if r.is_err() {
+            return "batch failed"
+        }"#;
+
+#[test]
+fn a_batch_applies_in_order_and_survives_a_restart() {
+    let mut host = world();
+    assert_eq!(stdout(&mut host, &writing(BATCH)), "done\n");
+    let shown = "k1=-\nk2=20\nk3=3\nk4=-\nk5=-\n";
+    assert_eq!(stdout(&mut host, SHOW_ALL), shown);
+    // One record, in format 3, whatever its size.
+    let log = log_lines(&host);
+    assert_eq!(log.len(), BASE + 1, "{log:#?}");
+    assert!(log[BASE].contains(r#""format":3"#), "{}", log[BASE]);
+    // A later write chains onto it, and the writer sees the batch.
+    let more = "        let n = st.len()\n        let _ = st.put(\"k4\", item(n))\n";
+    assert_eq!(stdout(&mut host, &writing(more)), "done\n");
+    assert_eq!(
+        stdout(&mut host, SHOW_ALL),
+        "k1=-\nk2=20\nk3=3\nk4=2\nk5=-\n"
+    );
+    assert_eq!(log_lines(&host).len(), BASE + 2);
+}
+
+#[test]
+fn describe_and_snapshot_see_a_batch() {
+    let mut host = world();
+    let ops = format!("{BATCH}\n        let _ = st.snapshot()\n");
+    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+    let describe = r#"    match store.describe(read, key, codec) {
+        Ok(d) => io.println(json.encode(d.to_json()))?
+        Err(e) => io.println(e.message())?
+    }"#;
+    let text = stdout(&mut host, describe);
+    assert!(text.contains(r#""format":3"#), "{text}");
+    assert!(text.contains(r#""sequence":5"#), "{text}");
+    assert!(text.contains(r#""records":2"#), "{text}");
+    assert_eq!(
+        stdout(&mut host, SHOW_ALL),
+        "k1=-\nk2=20\nk3=3\nk4=-\nk5=-\n"
+    );
+}
+
+#[test]
+fn a_store_that_never_batches_stays_in_format_two() {
+    let mut host = world();
+    let ops = "        let _ = st.put(\"k1\", item(1))\n";
+    assert_eq!(stdout(&mut host, &writing(ops)), "done\n");
+    assert!(log_lines(&host)[BASE].contains(r#""format":2"#));
+}
+
+#[test]
+fn an_empty_batch_writes_nothing() {
+    let mut host = world();
+    let ops = "        let _ = st.put(\"k1\", item(1))\n        let _ = st.batch([])\n";
+    assert_eq!(stdout(&mut host, &writing(ops)), "done\n");
+    assert_eq!(log_lines(&host).len(), BASE + 1);
+}
+
+#[test]
+fn a_batch_costs_one_sync_where_the_same_puts_cost_one_each() {
+    let mut host = world();
+
+    let mut single = copy(&host);
+    let single_ops: String = (1..=4)
+        .map(|i| format!("        let _ = st.put(\"k{i}\", item({i}))\n"))
+        .collect();
+    let before = log_syncs(&single);
+    assert_eq!(stdout(&mut single, &writing(&single_ops)), "done\n");
+    let singles = log_syncs(&single) - before;
+
+    let batch_ops = r#"        let _ = st.batch([
+            store.Write.put("k1", item(1)),
+            store.Write.put("k2", item(2)),
+            store.Write.put("k3", item(3)),
+            store.Write.put("k4", item(4)),
+        ])
+"#;
+    let before = log_syncs(&host);
+    assert_eq!(stdout(&mut host, &writing(batch_ops)), "done\n");
+    let batched = log_syncs(&host) - before;
+
+    // The open of an existing store syncs the log once too (it is the same
+    // for both), so the writes cost the rest.
+    println!("four puts: {singles} log syncs; one batch of four: {batched} log syncs");
+    assert_eq!(batched + 3, singles, "singles {singles}, batch {batched}");
+    assert_eq!(log_lines(&host).len(), BASE + 1, "one record for the batch");
+    assert_eq!(log_lines(&single).len(), BASE + 4);
+    assert_eq!(
+        stdout(&mut host, SHOW_ALL),
+        stdout(&mut single, SHOW_ALL),
+        "a batch and the same puts give the same records"
+    );
+}
+
+#[test]
+fn a_batch_of_too_many_writes_is_a_typed_error_and_writes_nothing() {
+    let mut host = world();
+    let ops = r#"        let _ = st.put("k1", item(1))
+        var writes: List<store.Write<Item>> = []
+        var i = 0
+        while i < 10001 {
+            writes.push(store.Write.put("k2", item(i)))
+            i = i + 1
+        }
+        match st.batch(writes) {
+            Ok(_) => {
+                return "ok"
+            }
+            Err(e) => {
+                let code = e.code()
+                let message = e.message()
+                return "{code} {message}"
+            }
+        }"#;
+    let out = stdout(&mut host, &writing(ops));
+    assert_eq!(
+        out,
+        "S0011 store: batch refused: 10001 writes: a batch holds at most 10000 writes\n"
+    );
+    assert_eq!(log_lines(&host).len(), BASE + 1, "only the put");
+    assert_eq!(
+        stdout(&mut host, SHOW_ALL),
+        "k1=1\nk2=-\nk3=-\nk4=-\nk5=-\n"
+    );
+}
+
+#[test]
+fn a_batch_over_the_record_limit_is_s0008_and_writes_nothing() {
+    let mut host = world();
+    // Two values of about 5 MiB each: together over 8 MiB (`json.MAX_LENGTH`).
+    let ops = r#"        let _ = st.put("k1", item(1))
+        let big = "x".repeat(5000000)
+        let r = st.batch([
+            store.Write.put("k2", Item(name: big, qty: 2)),
+            store.Write.put("k3", Item(name: big, qty: 3)),
+        ])
+        match r {
+            Ok(_) => {
+                return "ok"
+            }
+            Err(e) => {
+                return e.code()
+            }
+        }"#;
+    let mut host_one = copy(&host);
+    let out = run(
+        &program(&writing(ops)),
+        &mut host_one,
+        &["prog.osk".to_string()],
+    );
+    assert_eq!(out.stdout, "S0008\n", "{out:#?}");
+    assert_eq!(log_lines(&host_one).len(), BASE + 1, "only the put");
+    assert_eq!(
+        stdout(&mut host, SHOW_ALL),
+        "k1=-\nk2=-\nk3=-\nk4=-\nk5=-\n"
+    );
+}
+
+/// What a store holds after the single put and then the batch of the crash
+/// program: nothing, the put, or the put with the whole batch applied.
+fn state_after(n: usize) -> String {
+    [
+        "k1=-\nk2=-\nk3=-\nk4=-\nk5=-\n",
+        "k1=1\nk2=-\nk3=-\nk4=-\nk5=-\n",
+        "k1=-\nk2=2\nk3=3\nk4=-\nk5=-\n",
+    ][n]
+        .to_string()
+}
+
+fn crash_program() -> String {
+    let ops = r#"        let _ = st.put("k1", item(1))
+        let _ = io.println("ack 1")
+        let _ = st.batch([
+            store.Write.put("k2", item(2)),
+            store.Write.put("k3", item(3)),
+            store.Write.delete("k1"),
+        ])
+        let _ = io.println("ack 2")"#;
+    program(&writing(ops))
+}
+
+/// Recover from `fs`: open for writing, then read. The state it shows.
+fn recovered(fs: FakeHost) -> String {
+    let mut host = fs;
+    let open = run(&program(&writing("")), &mut host, &["prog.osk".to_string()]);
+    assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
+    let shown = run(&program(SHOW_ALL), &mut host, &["prog.osk".to_string()]);
+    assert_eq!(shown.exit_code, 0, "{shown:#?}");
+    shown.stdout
+}
+
+#[test]
+fn a_crash_that_tears_a_batch_leaves_none_of_it_applied() {
+    let mut host = CrashHost::new(world());
+    let out = run(&crash_program(), &mut host, &["prog.osk".to_string()]);
+    assert_eq!(out.stdout, "ack 1\nack 2\ndone\n", "{out:#?}");
+    let recording = host.into_recording();
+    let mut crashes = 0;
+    let mut torn_batches = 0;
+    let mut whole_batches = 0;
+    recording.for_each_crash(Tears::Half, |crash| {
+        crashes += 1;
+        let acked = crash
+            .printed
+            .iter()
+            .filter(|l| l.starts_with("ack "))
+            .count();
+        let torn = crash
+            .fs
+            .file("data/log")
+            .is_some_and(|t| !t.is_empty() && !t.ends_with('\n'));
+        let state = recovered(copy(&crash.fs));
+        // Only the states of the prefixes: the batch is whole or absent, and
+        // an acknowledged write is never lost. Never `k2` without `k3`, or
+        // `k1` deleted without them.
+        let allowed: Vec<String> = (acked..=2).map(state_after).collect();
+        assert!(
+            allowed.contains(&state),
+            "after {}: acknowledged {acked}, recovered\n{state}",
+            crash.describe()
+        );
+        if torn
+            && crash
+                .fs
+                .file("data/log")
+                .is_some_and(|t| t.contains(r#""format":3"#))
+        {
+            torn_batches += 1;
+            assert_eq!(
+                state,
+                state_after(1),
+                "a torn batch leaves none of it: {}",
+                crash.describe()
+            );
+        }
+        if state == state_after(2) {
+            whole_batches += 1;
+        }
+    });
+    assert!(crashes > 5, "every step has crashes: {crashes}");
+    assert!(torn_batches > 0, "some crash tears the batch's line");
+    assert!(whole_batches > 0, "some crash keeps the whole batch");
+}
+
+#[test]
+fn an_io_error_at_any_file_operation_leaves_the_batch_whole_or_absent() {
+    let src = program(&writing(BATCH));
+    let base = world();
+    let mut count = CrashHost::new(copy(&base));
+    let out = run(&src, &mut count, &["prog.osk".to_string()]);
+    assert_eq!(out.stdout, "done\n", "{out:#?}");
+    let operations = count.operations();
+    assert!(operations > 3, "{operations}");
+    let mut failed = 0;
+    for n in 0..operations {
+        let mut host = CrashHost::new(copy(&base)).failing_at(n);
+        let out = run(&src, &mut host, &["prog.osk".to_string()]);
+        let mut fs = copy(host.fs());
+        let state = recovered_state(&mut fs);
+        let whole = "k1=-\nk2=20\nk3=3\nk4=-\nk5=-\n";
+        let none = "k1=-\nk2=-\nk3=-\nk4=-\nk5=-\n";
+        assert!(
+            state == whole || state == none,
+            "failing operation {n}: {state}\n{out:#?}"
+        );
+        if state == none {
+            failed += 1;
+            assert!(
+                out.stdout.starts_with("store: ") || out.stdout == "batch failed\n",
+                "a failed batch is an error, not an `ok`: {out:#?}"
+            );
+        }
+    }
+    assert!(failed > 0, "some failure stops the batch");
+}
+
+/// The state of a store opened by a reader, `none` for no store at all.
+fn recovered_state(fs: &mut FakeHost) -> String {
+    let shown = run(&program(SHOW_ALL), fs, &["prog.osk".to_string()]);
+    if shown.stdout.starts_with("store: ") {
+        return "k1=-\nk2=-\nk3=-\nk4=-\nk5=-\n".to_string();
+    }
+    shown.stdout
+}
