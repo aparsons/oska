@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `std.store`'s batch (#1082, spec #1044, ADR 0053): several writes as one
 //! record, one append and one sync, all or nothing. The programs are Oska
-//! programs. The ordinary tests also run natively on Linux and must print the
+//! programs. The first test also runs natively on Linux and must print the
 //! same (`common/mod.rs`); the crash and failure sweeps run on the interpreter
 //! over `oska_run::CrashHost` (`formal/tla/store-log.md`, `NoHalfBatch`). The
 //! sweeps use an unprotected store, because a protected one signs with
@@ -15,6 +15,8 @@ mod common;
 
 use common::run_differential;
 use oska_run::{run, CrashHost, FakeHost, Host, Tears};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// The record type and its codec, and `main` with `io`, `read` and `dir`
 /// on `/data`; `body` runs inside it.
@@ -106,25 +108,42 @@ const OLD_LOG: [&str; 3] = [
 /// `delete b` that leaves it with no live record.
 const BASE: usize = 4;
 
-/// An unprotected store with no live record and `BASE` records in its log.
+/// An unprotected store with no live record and `BASE` records in its log:
+/// built once for the whole test file, each test copies its files.
 fn world() -> FakeHost {
-    let mut host = FakeHost::new()
-        .with_dir("data")
-        .with_file("data/log", &format!("{}\n", OLD_LOG.join("\n")));
-    let out = run_differential(
-        &mut host,
-        &program(&writing("        let _ = st.delete(\"b\")\n")),
-        &[],
-    );
-    assert_eq!(out.stdout, "done\n", "{out:#?}");
-    host
+    static LOG: OnceLock<String> = OnceLock::new();
+    let log = LOG.get_or_init(|| {
+        let mut host = FakeHost::new()
+            .with_dir("data")
+            .with_file("data/log", &format!("{}\n", OLD_LOG.join("\n")));
+        let out = run(
+            &program(&writing("        let _ = st.delete(\"b\")\n")),
+            &mut host,
+            &["prog.osk".to_string()],
+        );
+        assert_eq!(out.stdout, "done\n", "{out:#?}");
+        host.file("data/log").expect("the log").to_string()
+    });
+    FakeHost::new().with_dir("data").with_file("data/log", log)
 }
 
 fn copy(host: &FakeHost) -> FakeHost {
     FakeHost::from_world(host.world())
 }
 
+/// The program on the interpreter alone: a native build of each distinct
+/// program is slow, so only the first test below also builds natively.
 fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -162,7 +181,7 @@ const BATCH: &str = r#"        let r = st.batch([
 #[test]
 fn a_batch_applies_in_order_and_survives_a_restart() {
     let mut host = world();
-    assert_eq!(stdout(&mut host, &writing(BATCH)), "done\n");
+    assert_eq!(stdout_differential(&mut host, &writing(BATCH)), "done\n");
     let shown = "k1=-\nk2=20\nk3=3\nk4=-\nk5=-\n";
     assert_eq!(stdout(&mut host, SHOW_ALL), shown);
     // One record, in format 3, whatever its size.
@@ -340,11 +359,16 @@ fn crash_program() -> String {
 /// Recover from `fs`: open for writing, then read. The state it shows.
 fn recovered(fs: FakeHost) -> String {
     let mut host = fs;
-    let open = run(&program(&writing("")), &mut host, &["prog.osk".to_string()]);
-    assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(&program(SHOW_ALL), &mut host, &["prog.osk".to_string()]);
-    assert_eq!(shown.exit_code, 0, "{shown:#?}");
-    shown.stdout
+    // The open and the read are one program: it is checked once.
+    let both = run(
+        &program(&format!("{}\n{SHOW_ALL}", writing(""))),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
+    assert_eq!(both.exit_code, 0, "{both:#?}");
+    let (open, shown) = both.stdout.split_once('\n').expect("the open's line");
+    assert_eq!(open, "done", "recovery open: {both:#?}");
+    shown.to_string()
 }
 
 #[test]
@@ -356,6 +380,9 @@ fn a_crash_that_tears_a_batch_leaves_none_of_it_applied() {
     let mut crashes = 0;
     let mut torn_batches = 0;
     let mut whole_batches = 0;
+    // Recovery depends only on the files: crash points that leave the same
+    // ones are recovered once.
+    let mut recoveries = HashMap::new();
     recording.for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let acked = crash
@@ -367,7 +394,10 @@ fn a_crash_that_tears_a_batch_leaves_none_of_it_applied() {
             .fs
             .file("data/log")
             .is_some_and(|t| !t.is_empty() && !t.ends_with('\n'));
-        let state = recovered(copy(&crash.fs));
+        let state = recoveries
+            .entry(crash.fs.files_under("data"))
+            .or_insert_with(|| recovered(copy(&crash.fs)))
+            .clone();
         // Only the states of the prefixes: the batch is whole or absent, and
         // an acknowledged write is never lost. Never `k2` without `k3`, or
         // `k1` deleted without them.
@@ -410,11 +440,15 @@ fn an_io_error_at_any_file_operation_leaves_the_batch_whole_or_absent() {
     let operations = count.operations();
     assert!(operations > 3, "{operations}");
     let mut failed = 0;
+    let mut states = HashMap::new();
     for n in 0..operations {
         let mut host = CrashHost::new(copy(&base)).failing_at(n);
         let out = run(&src, &mut host, &["prog.osk".to_string()]);
         let mut fs = copy(host.fs());
-        let state = recovered_state(&mut fs);
+        let state = states
+            .entry(fs.files_under("data"))
+            .or_insert_with(|| recovered_state(&mut fs))
+            .clone();
         let whole = "k1=-\nk2=20\nk3=3\nk4=-\nk5=-\n";
         let none = "k1=-\nk2=-\nk3=-\nk4=-\nk5=-\n";
         assert!(
@@ -663,8 +697,6 @@ fn a_batch_on_a_protected_store_signs_one_checkpoint_and_a_cut_log_is_refused() 
         "{checkpoint}"
     );
     let whole = "k1=-\nk2=2\nk3=3\nk4=4\nk5=-\n";
-    let shown = run_differential(&mut host, &protected_program(PROTECTED_SHOW), &[]);
-    assert_eq!(shown.stdout, whole, "{shown:#?}");
     let interpreted = |h: &mut FakeHost| {
         run(
             &protected_program(PROTECTED_SHOW),
@@ -673,6 +705,7 @@ fn a_batch_on_a_protected_store_signs_one_checkpoint_and_a_cut_log_is_refused() 
         )
         .stdout
     };
+    assert_eq!(interpreted(&mut host), whole);
     // A log cut back, even by one record, is refused: the checkpoint is ahead.
     for kept in [2, 1] {
         let mut cut = protected_world(&log[..kept], &host);

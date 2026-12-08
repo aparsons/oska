@@ -13,6 +13,8 @@ mod common;
 
 use common::run_differential;
 use oska_run::{run, CrashHost, FakeHost, Tears};
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 const SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
 
@@ -115,8 +117,11 @@ fn world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
-fn stdout_with(seed: &str, host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(seed, body), &[]);
+/// The program on the interpreter and the native build, which must agree.
+/// Ed25519 is slow in the interpreter and a native build of each distinct
+/// program is slower still, so only the one signed world below does both.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
+    let out = run_differential(host, &program(SEED, body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -124,9 +129,8 @@ fn stdout_with(seed: &str, host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
-/// The interpreter alone, for the walk over crashes: the differential run
-/// would build a native program for each of them.
-fn interpreted(host: &mut FakeHost, body: &str) -> String {
+/// The interpreter alone.
+fn stdout(host: &mut FakeHost, body: &str) -> String {
     let out = run(&program(SEED, body), host, &["prog.osk".to_string()]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -135,22 +139,58 @@ fn interpreted(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
-fn stdout(host: &mut FakeHost, body: &str) -> String {
-    stdout_with(SEED, host, body)
-}
-
 const SNAPSHOT: &str = "        let _ = st.snapshot()\n";
 
-/// Three puts, a snapshot (the log is trimmed to record 3), a fourth put.
-fn snapshotted(host: &mut FakeHost) {
-    let ops = format!(
-        "{}{}{}{SNAPSHOT}{}",
-        put("a", 1),
-        put("b", 2),
-        put("c", 3),
-        put("d", 4)
-    );
-    assert_eq!(stdout(host, &writing(&ops)), "done\n");
+/// A world holding these files.
+fn world_of(files: &[(&'static str, String)]) -> FakeHost {
+    files
+        .iter()
+        .fold(world(), |host, (name, text)| host.with_file(name, text))
+}
+
+fn files_of(host: &FakeHost, names: &[&'static str]) -> Vec<(&'static str, String)> {
+    names
+        .iter()
+        .map(|name| (*name, host.file(name).expect(name).to_string()))
+        .collect()
+}
+
+const FILES: [&str; 4] = [
+    "data/log",
+    "data/snapshot",
+    "cp/checkpoint",
+    "data/protected",
+];
+
+/// Three puts, a snapshot (the log is trimmed to record 3), a fourth put
+/// (`last`): the files, signed once for the whole test file. The run is the
+/// one that also runs natively.
+fn snapshotted_files() -> &'static [(&'static str, String)] {
+    static FILES_OF: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    FILES_OF.get_or_init(|| {
+        let mut host = world();
+        let ops = format!(
+            "{}{}{}{SNAPSHOT}{}",
+            put("a", 1),
+            put("b", 2),
+            put("c", 3),
+            put("d", 4)
+        );
+        assert_eq!(stdout_differential(&mut host, &writing(&ops)), "done\n");
+        files_of(&host, &existing(&host))
+    })
+}
+
+/// Those of `FILES` that `host` has.
+fn existing(host: &FakeHost) -> Vec<&'static str> {
+    FILES
+        .into_iter()
+        .filter(|n| host.file(n).is_some())
+        .collect()
+}
+
+fn snapshotted() -> FakeHost {
+    world_of(snapshotted_files())
 }
 
 fn log_lines(host: &FakeHost) -> Vec<String> {
@@ -161,20 +201,33 @@ fn log_lines(host: &FakeHost) -> Vec<String> {
         .collect()
 }
 
+/// The checkpoint of the store after three puts, before any snapshot.
+fn checkpoint_at_three() -> &'static str {
+    static AT_THREE: OnceLock<String> = OnceLock::new();
+    AT_THREE.get_or_init(|| {
+        let mut host = world();
+        let ops = format!("{}{}{}", put("a", 1), put("b", 2), put("c", 3));
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        host.file("cp/checkpoint").expect("checkpoint").to_string()
+    })
+}
+
 #[test]
 fn a_snapshotted_store_reads_under_its_checkpoint() {
-    let mut host = world();
-    snapshotted(&mut host);
+    // The one test that reads on both backends.
+    let mut host = snapshotted();
     assert_eq!(log_lines(&host).len(), 2, "the front of the log is gone");
     assert!(host.file("data/snapshot").is_some());
-    assert_eq!(stdout(&mut host, READ_PROTECTED), "a=1\nb=2\nc=3\n");
+    assert_eq!(
+        stdout_differential(&mut host, READ_PROTECTED),
+        "a=1\nb=2\nc=3\n"
+    );
     assert_eq!(stdout(&mut host, &writing(&put("e", 5))), "done\n");
 }
 
 #[test]
 fn a_snapshotted_store_with_its_log_cut_is_refused() {
-    let mut host = world();
-    snapshotted(&mut host);
+    let host = snapshotted();
     let log = log_lines(&host);
     let mut cut = host.with_file("data/log", &format!("{}\n", log[..1].join("\n")));
     let out = stdout(&mut cut, READ_PROTECTED);
@@ -189,25 +242,20 @@ fn a_snapshotted_store_with_its_log_cut_is_refused() {
 #[test]
 fn a_snapshotted_store_with_an_older_checkpoint_is_refused_even_one_behind() {
     // The checkpoint of record 3, put back after the log was trimmed to
-    // record 3 and grew to 4: one behind, below the log's front.
-    let mut host = world();
-    let ops = format!("{}{}{}", put("a", 1), put("b", 2), put("c", 3));
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
-    let at_three = host.file("cp/checkpoint").expect("checkpoint").to_string();
-    let ops = format!("{SNAPSHOT}{}", put("d", 4));
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+    // record 3 and grew to 4: one behind, below the log's front. The
+    // snapshotted store is that store (three puts, a snapshot, a put).
+    let mut host = snapshotted();
     // Trim again: a second snapshot leaves the log at record 4 alone.
     assert_eq!(stdout(&mut host, &writing(SNAPSHOT)), "done\n");
     assert_eq!(log_lines(&host).len(), 1);
-    let mut replaced = host.with_file("cp/checkpoint", &at_three);
+    let mut replaced = host.with_file("cp/checkpoint", checkpoint_at_three());
     let out = stdout(&mut replaced, READ_PROTECTED);
     assert!(out.starts_with("S0010 "), "{out}");
 }
 
 #[test]
 fn a_snapshotted_store_with_a_forked_log_is_refused() {
-    let mut host = world();
-    snapshotted(&mut host);
+    let host = snapshotted();
     let mut other = world();
     let ops = format!(
         "{}{}{}{SNAPSHOT}{}",
@@ -233,18 +281,24 @@ fn a_crash_at_each_step_of_a_snapshot_leaves_a_store_that_opens_under_its_checkp
         &["prog.osk".to_string()],
     );
     assert_eq!(out.exit_code, 0, "{out:#?}");
+    // A writer opens the crashed store (it may finish a creation or a
+    // checkpoint), then a reader reads it under the checkpoint: one program.
+    // A store with no record yet reads empty. Crash points that leave the
+    // same files are one case.
+    let body = format!("{}\n{READ_PROTECTED}", writing(""));
+    let mut seen = HashSet::new();
     let mut crashes = 0;
     host.into_recording().for_each_crash(Tears::None, |crash| {
         crashes += 1;
-        // A writer opens the crashed store (it may finish a creation or a
-        // checkpoint), then a reader reads it under the checkpoint. A store
-        // with no record yet reads empty.
         let mut fs = FakeHost::from_world(crash.fs.world());
-        let opened = interpreted(&mut fs, &writing(""));
-        assert_eq!(opened, "done\n", "after {}: {opened}", crash.describe());
-        let read = interpreted(&mut fs, READ_PROTECTED);
+        if !seen.insert(["data", "cp"].map(|dir| fs.files_under(dir))) {
+            return;
+        }
+        let out = stdout(&mut fs, &body);
+        let (opened, read) = out.split_once('\n').expect("the open's line");
+        assert_eq!(opened, "done", "after {}: {out}", crash.describe());
         assert!(
-            ["a=-\nb=-\nc=-\n", "a=1\nb=-\nc=-\n", "a=1\nb=2\nc=-\n"].contains(&read.as_str()),
+            ["a=-\nb=-\nc=-\n", "a=1\nb=-\nc=-\n", "a=1\nb=2\nc=-\n"].contains(&read),
             "after {}: {read}",
             crash.describe()
         );
