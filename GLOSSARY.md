@@ -212,6 +212,10 @@ _Avoid_: key bytes, secret buffer (for a private or symmetric key)
 The property of code that no conditional branch or memory address depends on a secret value, and no secret is a divisor or a shift amount, so the path the code takes and the memory it touches do not reveal the secret. It holds for native code, not for the interpreter, and not for what the hardware does with the instructions.
 _Avoid_: timing-safe, side-channel free
 
+**Default AEAD**:
+The authenticated encryption mode that `std.aead` uses when a program names none: AES-GCM-SIV, which leaks only that two messages were equal when a nonce repeats. A program can name another mode, and FIPS mode refuses the default. Decided in ADR 0070 and not built yet.
+_Avoid_: default cipher, default algorithm
+
 **Classification**:
 A flag on text and bytes that says how far the data may travel: `Public`, `Internal`, `Confidential` or `Restricted`, in that order. Decided in ADR 0029 and built; it is separate from an untrusted value and from a secret value, and a value can have any combination.
 _Avoid_: sensitivity level, label, tainted, sensitive
