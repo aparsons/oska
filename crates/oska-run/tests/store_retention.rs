@@ -133,6 +133,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
         }}
     }}
     let codec = store.Codec.new(to_value, from_value)
+    let vcodec = store.Codec.validated(to_value, from_value)
     let hist = store.History.new(read, "")
     let kread = fs.read_only().restrict_to("/keys")
     let khome = fs.write_only().restrict_to("/keys")
@@ -519,6 +520,78 @@ fn an_unusable_policy_is_refused_before_the_store_is_made_and_a_made_store_keeps
     assert_eq!(run_on(&mut made, &protected_writer("", "")), "\n");
 }
 
+/// The text of a retention policy file, sealed under `KEY` as the store seals
+/// it, for `plain` (the policy's JSON): an attacker who holds the store key
+/// writes one like it. Printed by an Oska program, so the sealing is the
+/// language's own.
+fn forged_policy_file(plain: &str) -> String {
+    let plain_hex: String = plain.bytes().map(|b| format!("{b:02x}")).collect();
+    let src = format!(
+        r#"use std.chacha20poly1305
+use std.hkdf
+use std.json
+use std.sha2
+
+fn main(io: Stdout) -> Result<(), IoError> {{
+    let prk = hkdf.extract(Secret.new("oska.store.v1".to_bytes()), Secret.new("{KEY}".to_bytes()))
+    let enc = hkdf.expand(prk, "retention key 0".to_bytes(), 32)
+    let nonce = Bytes.from_hex("000000000000000000000000").unwrap_or(Bytes.new())
+    let header = json.encode(json.Value.Object([json.Member(key: "kind", value: json.Value.Text("retention"))]))
+    match enc {{
+        Some(k) => {{
+            match chacha20poly1305.seal(k, nonce, header.to_bytes(), Secret.new(Bytes.from_hex("{plain_hex}").unwrap_or(Bytes.new()))) {{
+                Some(sealed) => {{
+                    let nonce_hex = nonce.to_hex()
+                    let sealed_hex = sealed.expose().to_hex()
+                    let body = "{{header}} {{nonce_hex}}{{sealed_hex}}"
+                    let id = sha2.sha256(body.to_bytes()).to_hex()
+                    io.println("{{id}} {{body}}")?
+                }}
+                None => io.println("no seal")?
+            }}
+        }}
+        None => io.println("no key")?
+    }}
+    Ok(())
+}}
+"#
+    );
+    let mut host = FakeHost::new();
+    let out = run_differential(&mut host, &src, &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{out:#?}"
+    );
+    out.stdout
+}
+
+/// `line` (a policy file's `hash body` line) with its hash made right for its body again.
+fn rehashed(line: &str) -> String {
+    let body = line
+        .trim_end()
+        .split_once(' ')
+        .expect("hash and body")
+        .1
+        .to_string();
+    let src = format!(
+        r#"use std.sha2
+
+fn main(io: Stdout) -> Result<(), IoError> {{
+    let raw = Bytes.from_hex("{}").unwrap_or(Bytes.new())
+    let body = raw.to_text().unwrap_or("")
+    let id = sha2.sha256(raw).to_hex()
+    io.println("{{id}} {{body}}")?
+    Ok(())
+}}
+"#,
+        body.bytes().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let mut host = FakeHost::new();
+    let out = run_differential(&mut host, &src, &[]);
+    assert!(out.exit_code == 0, "{out:#?}");
+    out.stdout
+}
+
 #[test]
 fn a_changed_policy_file_is_not_read() {
     let host = retaining(KEEP_2);
@@ -527,8 +600,14 @@ fn a_changed_policy_file_is_not_read() {
         .expect("policy file")
         .to_string();
     let steps = history_after("a");
+    let reads = |file: &str| {
+        let mut changed = copy(&host).with_file("data/retention", file);
+        run_on(&mut changed, &reader(&steps))
+    };
+    // The file as written reads.
+    assert_eq!(reads(&text), "[]\n");
     // Another key does not open it.
-    let mut other_key = copy(&host).with_file("data/retention", &text);
+    let mut other_key = copy(&host);
     let out = run_on(
         &mut other_key,
         &reader(&steps).replace(
@@ -540,20 +619,167 @@ fn a_changed_policy_file_is_not_read() {
         out.starts_with("store: corrupt log: the record does not open"),
         "{out}"
     );
-    // A changed byte breaks the hash; so does a cut file.
-    let flipped = text.replacen('a', "b", 1).replacen('0', "1", 1);
-    let mut changed = copy(&host).with_file("data/retention", &flipped);
-    let out = run_on(&mut changed, &reader(&steps));
+    // A hash that is not the body's.
+    let (_, rest) = text.split_once(' ').expect("hash and body");
+    let wrong_hash = format!("{} {rest}", "0".repeat(64));
+    assert_eq!(
+        reads(&wrong_hash),
+        "store: retention: the retention policy file does not match its hash\n"
+    );
+    // A body edited in its seal, with the hash made right again: the seal breaks, not the hash.
+    let (hash, body) = text.trim_end().split_once(' ').expect("hash and body");
+    let last = body.len() - 1;
+    let flipped = if body.ends_with('0') { "1" } else { "0" };
+    let edited = format!("{hash} {}{flipped}\n", &body[..last]);
+    let out = reads(&rehashed(&edited));
     assert!(
-        out.starts_with("store: retention: the retention policy file"),
+        out.starts_with("store: corrupt log: the record does not open"),
         "{out}"
     );
-    let mut cut = copy(&host).with_file("data/retention", &text[..text.len() / 2]);
-    let out = run_on(&mut cut, &reader(&steps));
-    assert!(
-        out.starts_with("store: retention: the retention policy file"),
-        "{out}"
+    // A cut file.
+    assert_eq!(
+        reads(&text[..text.len() / 2]),
+        "store: retention: the retention policy file is not one line\n"
     );
+    // A file the store key made, whose policy is out of range, is refused with S0024 and not read as a policy.
+    let forged = forged_policy_file(r#"{"keep":{"kind":"versions","n":5000},"classes":[]}"#);
+    assert_eq!(
+        reads(&forged),
+        "store: retention: keep 5000 versions: the number is from 1 to 1000\n"
+    );
+    // The same forging with a number in range reads: the forger can set a policy, which is why the file's permissions are the store's.
+    let allowed = forged_policy_file(r#"{"keep":{"kind":"versions","n":7},"classes":[]}"#);
+    let steps = "            lines.push(st.describe().retention)";
+    let mut changed = copy(&host).with_file("data/retention", &allowed);
+    assert_eq!(run_on(&mut changed, &reader(steps)), "last 7 versions\n");
+}
+
+/// A protected store of one record made with `KEEP_2`, as its files are.
+fn protected_made() -> FakeHost {
+    let mut made = world();
+    assert_eq!(
+        run_on(&mut made, &protected_writer(KEEP_2, &put("a", 1))),
+        "\n"
+    );
+    made
+}
+
+#[test]
+fn a_deleted_policy_file_is_refused_by_open_retaining_and_reverts_a_plain_open() {
+    let made = protected_made();
+    let mut world = self::world();
+    for name in [
+        "data/log",
+        "data/snapshot",
+        "data/protected",
+        "cp/checkpoint",
+    ] {
+        if let Some(text) = made.file(name) {
+            world = world.with_file(name, text);
+        }
+    }
+    assert!(world.file("data/retention").is_none());
+    let describe = "        lines.push(st.describe().retention)";
+    // The program that names the policy it depends on is refused.
+    let out = run_on(&mut world, &protected_writer(KEEP_2, describe));
+    assert_eq!(
+        out,
+        "store: retention: the store was created with retention current, not last 2 versions\n"
+    );
+    // A plain open reverts to the default: documented, and the checkpoint does not cover the file.
+    let out = run_on(&mut world, &protected_writer("", describe));
+    assert_eq!(out, "current\n");
+}
+
+#[test]
+fn a_policy_file_left_by_a_crash_with_no_store_is_replaced_by_the_next_creation() {
+    // The policy file is written first, so a crash leaves it alone in the directory.
+    let made = protected_made();
+    let only_file = || {
+        world().with_file(
+            "data/retention",
+            made.file("data/retention").expect("policy file"),
+        )
+    };
+    let describe = "        lines.push(st.describe().retention)";
+    let mut host = only_file();
+    let out = run_on(
+        &mut host,
+        &protected_writer("store.Retention.last_versions(3)", describe),
+    );
+    assert_eq!(out, "last 3 versions\n");
+    // The default replaces it too, with a default file rather than leaving the old policy.
+    let mut host = only_file();
+    assert_eq!(
+        run_on(&mut host, &protected_writer("", describe)),
+        "current\n"
+    );
+    let out = run_on(&mut host, &protected_writer("", describe));
+    assert_eq!(out, "current\n");
+}
+
+#[test]
+fn a_kept_tombstone_sits_between_the_versions_either_side_of_a_revival() {
+    let mut host = retaining("store.Retention.last_versions(3)");
+    let steps = format!(
+        "{}{}{}{SNAPSHOT}{}",
+        put("a", 1),
+        "        let _ = st.delete(\"a\")\n",
+        put("a", 3),
+        history("a")
+    );
+    let expected = "ok\n[3 put - 3 | 2 delete - - | 1 put - 1]\n";
+    assert_eq!(run_on(&mut host, &writer(&steps)), expected);
+    // After a reopen, and after a write and another snapshot that takes the oldest out.
+    assert_eq!(
+        run_on(&mut host, &reader(&history_after("a"))),
+        "[3 put - 3 | 2 delete - - | 1 put - 1]\n"
+    );
+    let steps = format!("{}{SNAPSHOT}{}", put("a", 4), history("a"));
+    assert_eq!(
+        run_on(&mut host, &writer(&steps)),
+        "ok\n[4 put - 4 | 3 put - 3 | 2 delete - -]\n"
+    );
+}
+
+#[test]
+fn a_kept_version_reads_at_the_label_it_had_before_retention_dropped_what_followed() {
+    // A trusted write, an untrusted one, a trusted one: the first two read untrusted. The snapshot keeps two versions and a reopen reads them back with the same labels.
+    let trusted = |value: i64| {
+        format!(
+            "    let w = store.open_unprotected(read, dir, key, vcodec, |s: store.Store<Item>| {{\n        var st = s\n        let _ = st.put(\"a\", item({value}))\n        \"\"\n    }})\n    match w {{\n        Ok(_) => {{}}\n        Err(e) => io.println(e.message())?\n    }}\n"
+        )
+    };
+    let labelled = |host: &mut FakeHost| {
+        let body = r#"    match store.read(read, key, codec) {
+        Ok(st) => {
+            var lines: List<Untrusted<String>> = []
+            match st.history(hist, "a", 0, 20) {
+                Ok(p) => {
+                    for v in p.items {
+                        let trust = if v.label.is_trusted() { "trusted" } else { "untrusted" }
+                        lines.push("{v.seq} {trust}")
+                    }
+                }
+                Err(e) => lines.push(e.message())
+            }
+            io.println("\n".join(lines))?
+        }
+        Err(e) => io.println(e.message())?
+    }"#;
+        run_on(host, body)
+    };
+    let mut host = retaining(KEEP_2);
+    let first = format!("{}{}", trusted(1), "");
+    assert_eq!(run_on(&mut host, &first), "");
+    let steps = format!("{}{}", put("a", 2), "");
+    assert_eq!(run_on(&mut host, &writer(&steps)), "\n");
+    assert_eq!(run_on(&mut host, &trusted(3)), "");
+    // Before the snapshot: 1 and 2 read untrusted, 3 trusted.
+    assert_eq!(labelled(&mut host), "3 trusted\n2 untrusted\n1 untrusted\n");
+    assert_eq!(run_on(&mut host, &writer(SNAPSHOT)), "ok\n");
+    // After it, and after a reopen: the kept version 2 still reads untrusted.
+    assert_eq!(labelled(&mut host), "3 trusted\n2 untrusted\n");
 }
 
 #[test]
@@ -754,12 +980,21 @@ fn a_crash_at_each_step_of_a_snapshot_with_retention_leaves_a_store_that_opens()
 }
 
 #[test]
-fn a_crash_at_each_step_of_a_snapshot_with_retention_under_a_checkpoint_leaves_a_store_that_opens()
-{
-    // Three writes of `a` under a checkpoint, then the snapshot is the crashed run. A short history, because every commit signs and every open verifies.
+fn a_crash_at_each_step_of_a_second_snapshot_under_a_checkpoint_leaves_a_store_that_opens_and_snapshots_again(
+) {
+    // Three writes under a checkpoint, a snapshot that keeps two, a fourth write: the snapshot under crash is the second, over a snapshot and the record after it, so the checkpoint is written before the snapshot is renamed over another. A short history, because every commit signs and every open verifies.
     let mut start = world();
-    let steps = format!("{}{}{}", put("a", 1), put("a", 2), put("a", 3));
-    assert_eq!(run_on(&mut start, &protected_writer(KEEP_2, &steps)), "\n");
+    let steps = format!(
+        "{}{}{}{SNAPSHOT}{}",
+        put("a", 1),
+        put("a", 2),
+        put("a", 3),
+        put("a", 4)
+    );
+    assert_eq!(
+        run_on(&mut start, &protected_writer(KEEP_2, &steps)),
+        "ok\n"
+    );
     let mut host = CrashHost::new(FakeHost::from_world(start.world()));
     let out = run(
         &program(&protected_writer("", SNAPSHOT)),
@@ -768,20 +1003,31 @@ fn a_crash_at_each_step_of_a_snapshot_with_retention_under_a_checkpoint_leaves_a
     );
     assert_eq!(out.exit_code, 0, "{out:#?}");
     let mut crashes = 0;
-    host.into_recording().for_each_crash(Tears::None, |crash| {
+    host.into_recording().for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
-        // A writer opens the crashed store under its checkpoint, then a reader reads it under the checkpoint.
+        // A writer opens the crashed store under its checkpoint, and a reader reads it under the checkpoint: the old files give versions 4, 3 and 2, the new 4 and 3.
         let opened = interpreted(&mut fs, &protected_writer("", ""));
         assert_eq!(opened, "\n", "after {}: {opened}", crash.describe());
         let read = interpreted(&mut fs, &protected_reader(&history_after("a")));
         assert!(
             [
-                "[3 put - 3 | 2 put - 2 | 1 put - 1]\n",
-                "[3 put - 3 | 2 put - 2]\n"
+                "[4 put - 4 | 3 put - 3 | 2 put - 2]\n",
+                "[4 put - 4 | 3 put - 3]\n"
             ]
             .contains(&read.as_str()),
             "after {}: {read}",
+            crash.describe()
+        );
+        // The snapshot again, from whatever the crash left: it ends at the same two versions.
+        let again = interpreted(
+            &mut fs,
+            &protected_writer("", &format!("{SNAPSHOT}{}", history("a"))),
+        );
+        assert_eq!(
+            again,
+            "ok\n[4 put - 4 | 3 put - 3]\n",
+            "after {}: {again}",
             crash.describe()
         );
     });
