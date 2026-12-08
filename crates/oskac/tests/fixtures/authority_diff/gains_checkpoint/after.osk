@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// The helper gains a checkpoint capability: authority over the store's
+// rollback protection, a widening.
+use std.store
+
+fn keep(dir: DirWrite, cp: store.CheckpointCapability) -> Result<(), IoError> {
+    dir.sync()
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}
