@@ -14,13 +14,38 @@ use oska_run::{run, CrashHost, FakeHost, Tears};
 
 pub const KEY: &str = "Secret.new(\"hardening key\".to_bytes())";
 
+pub const CAPABILITY: &str = r#"fn capability(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}
+
+"#;
+
 /// `main` with `io`, `read` and `dir` on `/data`, `key` and an untrusted
 /// codec for `Item`; `body` runs inside it.
+///
+/// The checkpoint capability `cp` costs an Ed25519 key derivation in the
+/// interpreter each time a program runs, so it is made only for a body that
+/// uses it (a `legacy` body does not).
 pub fn program(body: &str) -> String {
+    let uses_cp = body.contains(", cp");
+    let ed25519 = if uses_cp { "use std.ed25519\n" } else { "" };
+    let capability = if uses_cp { CAPABILITY } else { "" };
+    let cp = if uses_cp {
+        "    let cp = match capability(fs) {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
+"
+    } else {
+        ""
+    };
     format!(
         r#"use std.json
-use std.ed25519
-use std.store
+{ed25519}use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
 
@@ -37,23 +62,11 @@ fn from_value(v: json.Value) -> Option<Item> {{
     Some(Item(name: name, qty: qty))
 }}
 
-fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
-    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
-    let signer = ed25519.SigningKey.from_seed(seed)?
-    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
-}}
-
-fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
+{capability}fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {KEY}
-    let cp = match capability(fs) {{
-        Some(c) => c
-        None => {{
-            return Ok(())
-        }}
-    }}
-    let codec = store.Codec.new(to_value, from_value)
+{cp}    let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
 }}
@@ -357,13 +370,20 @@ pub fn crashes_that_lose_a_write(
     let recording = host.into_recording();
     let mut crashes = 0;
     let mut lost = 0;
+    let mut seen = std::collections::HashSet::new();
     recording.for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let acked = crash.printed.iter().filter(|l| l.trim() == "ack").count();
         let mut fs = FakeHost::from_world(crash.fs.world());
-        // Recover as a writer would, then read.
-        let reopened = printed(&mut fs, &shape(&writer(&[])));
-        let shown = printed(&mut fs, &shape(SHOW));
+        // Crash points that leave the same files and the same acknowledged
+        // writes recover alike: one case each.
+        if !seen.insert((acked, fs.files_under("data"), fs.files_under("cp"))) {
+            return;
+        }
+        // Recover as a writer would, then read: one program, so the
+        // program is checked and the checkpoint key derived once.
+        let both = printed(&mut fs, &shape(&format!("{}\n{SHOW}", writer(&[]))));
+        let (reopened, shown) = both.split_once('\n').expect("the reopen's line");
         let ok =
             !reopened.starts_with("open ") && history[acked..].iter().any(|m| m.shown() == shown);
         if !ok {

@@ -60,6 +60,7 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
 
     let mut typed = 0;
     let mut silent = 0;
+    let mut shown_after = std::collections::HashMap::new();
     for n in 0..total {
         let mut host = CrashHost::new(old_world()).failing_at(n);
         let out = run(&program(&body), &mut host, &args());
@@ -87,8 +88,14 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         // No acknowledged write is lost, and nothing else appears: the
         // store holds what was acknowledged, or that and the write that
         // failed (it may or may not have reached the file).
+        // The read depends only on the files, and many failures leave the
+        // same ones: each distinct set is read once.
         let mut after = FakeHost::from_world(host.fs().world());
-        let shown = printed(&mut after, &legacy(SHOW));
+        let files = (after.files_under("data"), after.files_under("cp"));
+        let shown = shown_after
+            .entry(files)
+            .or_insert_with(|| printed(&mut after, &legacy(SHOW)))
+            .clone();
         // The failed write is the next one, unless the failure was in the
         // open, or in the snapshot (which writes no record).
         let step = failure

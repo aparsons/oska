@@ -159,7 +159,20 @@ pub fn old_world() -> FakeHost {
     world().with_file("data/log", &log)
 }
 
+/// The program on the interpreter alone: Ed25519 is slow there, and a native
+/// build of each distinct program is slower still, so only the first test
+/// also builds natively.
 pub fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+pub fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -338,19 +351,16 @@ pub fn acked(printed: &[String]) -> usize {
 /// without the `opened` line, and that line.
 pub fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
-    let open = run(
-        &program(&legacy(&writing(""))),
+    // The open and the read are one program: it is checked once.
+    let both = run(
+        &program(&legacy(&format!("{}\n{SHOW_ALL}", writing("")))),
         &mut host,
         &["prog.osk".to_string()],
     );
-    assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(
-        &program(&legacy(SHOW_ALL)),
-        &mut host,
-        &["prog.osk".to_string()],
-    );
-    assert_eq!(shown.exit_code, 0, "{shown:#?}");
-    let (opened, rest) = shown.stdout.split_once('\n').expect("opened line");
+    assert_eq!(both.exit_code, 0, "{both:#?}");
+    let (open, shown_text) = both.stdout.split_once('\n').expect("the open's line");
+    assert_eq!(open, "done", "recovery open: {both:#?}");
+    let (opened, rest) = shown_text.split_once('\n').expect("opened line");
     // The text before the colon, and a store never shows its labels here.
     let rest = rest
         .lines()

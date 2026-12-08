@@ -32,7 +32,9 @@ fn random_puts_deletes_snapshots_and_reopens_agree_with_a_model() {
         let mut history: Vec<Op> = Vec::new();
         for session in 0..4 {
             let ops: Vec<Op> = (0..rng.below(8) + 2).map(|_| random_op(&mut rng)).collect();
-            let out = printed(&mut host, &legacy(&writer(&ops)));
+            // The session and the reopen's read are one program: the files
+            // the session leaves are what the read starts from.
+            let both = printed(&mut host, &legacy(&format!("{}\n{SHOW}", writer(&ops))));
             let expected: String = ops
                 .iter()
                 .map(|op| match op {
@@ -42,12 +44,11 @@ fn random_puts_deletes_snapshots_and_reopens_agree_with_a_model() {
                 .collect::<String>()
                 + "done\n";
             history.extend(ops.iter().cloned());
+            let (out, shown) = both.split_at(expected.len().min(both.len()));
             assert_eq!(out, expected, "seed {seed}, session {session}: {history:?}");
             for op in &ops {
                 model.apply(op);
             }
-            // A reopen: a new run reads the files the last one left.
-            let shown = printed(&mut host, &legacy(SHOW));
             assert_eq!(
                 shown,
                 model.shown(),

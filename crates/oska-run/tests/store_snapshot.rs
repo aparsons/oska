@@ -31,7 +31,7 @@ fn a_snapshot_drops_the_logs_front_and_open_reads_the_snapshot_and_the_tail() {
         host.file("data/snapshot.tmp").is_none(),
         "the temporary file is renamed away"
     );
-    assert_eq!(stdout(&mut host, SHOW_ALL), ALL_FOUR);
+    assert_eq!(stdout_differential(&mut host, SHOW_ALL), ALL_FOUR);
     // The writer opens from it too, and goes on from the chain.
     assert_eq!(stdout(&mut host, &writing(&put("k5", 5))), "done\n");
     assert_eq!(log(&host).len(), 3);

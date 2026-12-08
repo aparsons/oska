@@ -82,7 +82,19 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
+/// The program on the interpreter alone: a native build of each distinct
+/// program is slow, so only the first test below also builds natively.
 fn run_with(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+fn run_with_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -181,7 +193,7 @@ fn a_record_written_from_untrusted_text_is_untrusted_on_disk_and_after_a_restart
         "{lines:?}"
     );
     assert_eq!(
-        run_with(&mut host, SHOW_ALL),
+        run_with_differential(&mut host, SHOW_ALL),
         "alpha: public untrusted\nbeta: public trusted\ngamma: none\n"
     );
 }
@@ -327,7 +339,7 @@ fn the_label_of_a_record_a_wrong_key_cannot_open_is_not_shown() {
         .with_dir("cp")
         .with_file("data/log", &format!("{}\n", lines.join("\n")));
     let src = program(SHOW_ALL).replace(KEY, "Secret.new(\"other key\".to_bytes())");
-    let out = run_differential(&mut other, &src, &[]);
+    let out = run(&src, &mut other, &["prog.osk".to_string()]);
     assert!(
         out.stdout.starts_with("store: corrupt log: line 1:"),
         "{out:#?}"
