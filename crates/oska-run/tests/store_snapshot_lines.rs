@@ -2,7 +2,7 @@
 //! `std.store`'s snapshot written as many lines (#1088, spec #1045, ADR
 //! 0040): a first line says how many lines there are, each other line holds
 //! one live record and is sealed on its own, a damaged line is a typed
-//! error that names it (`S0012`), the format version is 3, and a store made
+//! error that names it (`S0012`), the format version is 4, and a store made
 //! before, with a one-line snapshot, still opens with the same records. The
 //! programs are Oska programs; each also runs natively on Linux and must
 //! print the same (`common/mod.rs`).
@@ -284,7 +284,7 @@ fn a_snapshot_is_many_lines_each_sealed_on_its_own() {
     for (i, line) in lines.iter().enumerate() {
         let (hash, rest) = line.split_once(' ').expect("hash and rest");
         assert_eq!(hash, sha256_hex(rest), "line {}", i + 1);
-        assert!(rest.contains("\"format\":3"), "{rest}");
+        assert!(rest.contains("\"format\":4"), "{rest}");
         assert!(rest.contains(&format!("\"line\":{}", i + 1)), "{rest}");
         assert!(rest.contains("\"lines\":3"), "{rest}");
         assert!(rest.contains("\"seq\":4"), "{rest}");
@@ -300,20 +300,20 @@ fn a_snapshot_is_many_lines_each_sealed_on_its_own() {
 #[test]
 fn the_format_version_marks_the_new_shape() {
     let mut host = new_world();
-    // The records written now are version 3, and so are the snapshot's lines.
+    // The records written now are version 4, and so are the snapshot's lines.
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":3,\"sequence\":5,\"records\":3,\"snapshot\":4,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
+        "{\"format\":4,\"sequence\":5,\"records\":3,\"snapshot\":4,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
     );
     let log = host.file("data/log").expect("log").to_string();
     assert!(log
         .lines()
         .last()
         .expect("a record")
-        .contains("\"format\":3,"));
+        .contains("\"format\":4,"));
     // A snapshot that names a version above this one is refused at its line.
     let mut lines = snapshot_lines(&host);
-    lines[0] = lines[0].replace("\"format\":3", "\"format\":9");
+    lines[0] = lines[0].replace("\"format\":4", "\"format\":9");
     let rehashed = {
         let (_, rest) = lines[0].split_once(' ').expect("hash and rest");
         format!("{} {rest}", sha256_hex(rest))

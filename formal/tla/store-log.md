@@ -80,6 +80,8 @@ Not caught: removing only the directory `sync` after the snapshot's rename. The 
 
 The log is a sequence of segment files. To close the active one, the engine syncs it and starts a new file (`CloseSegment`), so a closed segment never loses a record to a crash (`ClosedSegmentsDurable`). Dropping the log's front still removes whole closed segments, as the assumption above says.
 
+The checkpoint across segments (ADR 0054, ticket #1095) needs no new variable. A cut at a segment boundary and a missing last segment leave the first `k` records, which `Tamper` already models for every `k` (a cut at a boundary is one of them), and `CheckCheckpoint` refuses it when `k < cpSeq` (`StoreLogNoCheckpointCheck` shows that it must). The engine signs the checkpoint on every commit, so it covers the last record of a segment when the segment closes. A missing middle segment breaks the chain, so open stops at the hole or refuses; the engine refuses it with a typed error. The model was not changed for this ticket, and TLC was not run here (it is not installed in this environment).
+
 ## The operation order the file API must offer
 
 The prelude needs these confined capability methods (ADR 0008), each on the interpreter and every native backend (ADR 0014), and the engine must call them in this order.

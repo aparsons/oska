@@ -367,6 +367,6 @@ fn describe_says_rollback_protection_is_on() {
     }"#;
     assert_eq!(
         stdout(&mut host, body),
-        "{\"format\":3,\"sequence\":3,\"records\":3,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true}\n"
+        "{\"format\":4,\"sequence\":3,\"records\":3,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true}\n"
     );
 }

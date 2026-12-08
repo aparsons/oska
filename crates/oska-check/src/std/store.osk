@@ -113,8 +113,18 @@ const SNAPSHOT_AFTER_BYTES: Int = 1048576
 // a header that names a version above this one is `Format` (`S0009`).
 // Version 3 is the snapshot written as many lines (spec #1045, ticket
 // #1088): a new snapshot's lines name it, and a one-line snapshot, which has
-// no `lines` in its header, is still read.
-const FORMAT: Int = 3
+// no `lines` in its header, is still read. Version 4 is the log in segments
+// (ADR 0054, ticket #1095): a record written now names it, so a store that
+// may be in several files is one that an older version refuses (`S0009`)
+// and never reads as a short log. A store of one `log` file and records of
+// version 1 to 3 still opens, and is one segment.
+const FORMAT: Int = 4
+
+// The size, in bytes, at which the writer closes the active segment and
+// starts the next (ADR 0054). A segment is closed when it holds this much or
+// more before a record is written, so one is a little over the limit at most
+// by one record.
+const SEGMENT_AFTER_BYTES: Int = 4194304
 
 // The file in a store's directory that marks it as protected by a checkpoint,
 // and the file in the checkpoint directory that holds the checkpoint.
@@ -504,6 +514,15 @@ struct State<T> {
     after_bytes: Int,
     format: Int,
     protected: Bool,
+    // The segments of the log (ADR 0054): the file the writer appends to,
+    // the record it starts at (`0` for the first file, `log`, whatever it
+    // starts at), the bytes of whole lines in it, the files before it, and
+    // the size at which the writer starts the next.
+    active: String,
+    active_first: Int,
+    active_bytes: Int,
+    closed: List<String>,
+    seg_limit: Int,
 }
 
 // A snapshot that was read and checked: the live records and their labels
@@ -525,7 +544,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false)
+    State(index: Map.new(), labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES)
 }
 
 // A declared in-memory hash index (ticket #1092): the field's value, as
@@ -1404,6 +1423,13 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
 // `size` is what the file held when it was opened: a record appended since
 // is not read, as a reader sees the records that were acknowledged when it
 // opened.
+//
+// It reads a log in segments as one (ADR 0054): when a file is done and there
+// is a next one, it goes on there. A closed segment must end in a whole line
+// and hold a record, and a cut or empty one that is not the last is `Chain`.
+// `fresh` says that the line just given is the first of its file, `name` and
+// `cur_first` name the file it is in, and `served` is the bytes of the whole
+// lines given from it, which is where a torn tail is cut back to.
 cap struct Lines {
     read: DirRead,
     path: Path,
@@ -1413,6 +1439,83 @@ cap struct Lines {
     next: Int,
     done: Bool,
     torn: Bool,
+    files: List<Seg>,
+    cur: Int,
+    name: String,
+    cur_first: Int,
+    starting: Bool,
+    fresh: Bool,
+    served: Int,
+    given: Int,
+}
+
+// A segment file of the log: its name, the record it starts at (`0` for
+// `log`, the first file of a store that was not segmented or of a new one)
+// and its size when it was listed.
+struct Seg {
+    name: String,
+    first: Int,
+    size: Int,
+}
+
+// The name of the segment that starts at record `first`: `log.` and 12
+// digits, so that names sort in the order of the records.
+fn segment_name(first: Int) -> String {
+    let digits = "{first}"
+    let pad = 12 - digits.len()
+    let zeros = if pad > 0 { "0".repeat(pad) } else { "" }
+    "log.{zeros}{digits}"
+}
+
+// The segments in the directory, in order: `log` if it is there, then the
+// `log.<first record>` files by their first record. A name that is not
+// exactly one of these (`log.tmp`, `log.1`) is not a segment and is left
+// alone.
+fn list_segments(read: DirRead) -> Result<List<Seg>, StoreError> {
+    let names = match read.list_dir(Path.new(".")) {
+        Ok(n) => n
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    var legacy = false
+    var firsts: List<Int> = []
+    let first_file: Untrusted<String> = "log"
+    for name in names {
+        if name == first_file {
+            legacy = true
+        } else {
+            match name.strip_prefix("log.") {
+                Some(rest) => {
+                    match rest.parse_int() {
+                        Some(n) => {
+                            let want: Untrusted<String> = segment_name(n)
+                            if n >= 1 && want == name {
+                                firsts.push(n)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    var segs: List<Seg> = []
+    if legacy {
+        segs.push(seg_of(read, "log", 0)?)
+    }
+    for n in firsts {
+        segs.push(seg_of(read, segment_name(n), n)?)
+    }
+    Ok(segs)
+}
+
+fn seg_of(read: DirRead, name: String, first: Int) -> Result<Seg, StoreError> {
+    match read.metadata(Path.new(name)) {
+        Ok(meta) => Ok(Seg(name: name, first: first, size: meta.size))
+        Err(e) => Err(StoreError.Io(e))
+    }
 }
 
 // Bytes read at a time. The StoreLog model reads two records at a time
@@ -1421,7 +1524,13 @@ const CHUNK: Int = 32768
 
 // The file at `path`, from its first byte to `size`, as lines.
 fn lines_of(read: DirRead, path: Path, size: Int) -> Lines {
-    Lines(read: read, path: path, size: size, at: 0, lines: [], next: 0, done: false, torn: false)
+    Lines(read: read, path: path, size: size, at: 0, lines: [], next: 0, done: false, torn: false, files: [], cur: 0, name: "", cur_first: 0, starting: true, fresh: false, served: 0, given: 0)
+}
+
+// The log's segments, `segs` (at least one), as one run of lines.
+fn seg_lines(read: DirRead, segs: List<Seg>) -> Lines {
+    let first = segs.at(0)
+    Lines(read: read, path: Path.new(first.name), size: first.size, at: 0, lines: [], next: 0, done: false, torn: false, files: segs, cur: 0, name: first.name, cur_first: first.first, starting: true, fresh: false, served: 0, given: 0)
 }
 
 // The whole file at `path`, as lines.
@@ -1437,7 +1546,28 @@ impl Lines {
     fn line(var self) -> Result<Option<Untrusted<String>>, StoreError> {
         while self.next >= self.lines.len() {
             if self.done {
-                return Ok(None)
+                if self.cur + 1 >= self.files.len() {
+                    return Ok(None)
+                }
+                let at = self.given + 1
+                let name = self.name
+                if self.torn {
+                    return Err(chain(at, "the segment {name} is closed and ends in a cut line"))
+                }
+                if self.starting {
+                    return Err(chain(at, "the segment {name} is closed and holds no record"))
+                }
+                self.cur = self.cur + 1
+                let seg = self.files.at(self.cur)
+                self.path = Path.new(seg.name)
+                self.size = seg.size
+                self.at = 0
+                self.done = false
+                self.torn = false
+                self.name = seg.name
+                self.cur_first = seg.first
+                self.starting = true
+                self.served = 0
             }
             self.lines = []
             self.next = 0
@@ -1445,6 +1575,10 @@ impl Lines {
         }
         let line = self.lines.at(self.next)
         self.next = self.next + 1
+        self.fresh = self.starting
+        self.starting = false
+        self.given = self.given + 1
+        self.served = self.served + line.byte_len() + 1
         Ok(Some(line))
     }
 
@@ -1538,6 +1672,20 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
             }
         }
         let number = n + 1
+        if lines.fresh {
+            // The first line of a segment: it is the one its name says, and
+            // the one after the last of the segment before (a segment that
+            // is missing, put back from elsewhere or out of order is not).
+            let s = first_seq(line)
+            let named = lines.cur_first
+            if named > 0 && s != named {
+                return Err(chain(number, "the segment {named} starts at record {s}: it was renamed or moved"))
+            }
+            if n > 0 && s != first + n {
+                let want = first + n
+                return Err(chain(number, "the segment before this one does not lead to it: record {want} should come next and this segment starts at record {s}: a segment is missing or out of order"))
+            }
+        }
         if n == 0 {
             first = first_seq(line)
             match found.snap {
@@ -1564,7 +1712,6 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
             }
         }
         n = n + 1
-        state.kept = state.kept + line.byte_len() + 1
         state.last = line
         if snapped && n <= at {
             continue
@@ -1632,34 +1779,47 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
         }
         None => {}
     }
+    // The last segment that was read is the active one, and a torn tail is
+    // cut back to the whole lines in it.
+    if lines.served == 0 && lines.cur_first > 0 && lines.cur_first != first + n {
+        let named = lines.cur_first
+        let want = first + n
+        return Err(chain(n + 1, "the last segment starts at record {named} and record {want} should come next: a segment is missing"))
+    }
     state.torn = lines.torn
+    state.kept = lines.served
+    state.active = lines.name
+    state.active_first = lines.cur_first
+    state.active_bytes = lines.served
+    var closed: List<String> = []
+    var i = 0
+    while i < lines.cur {
+        closed.push(lines.files.at(i).name)
+        i = i + 1
+    }
+    state.closed = closed
     Ok(state)
 }
 
-// Whether the log file is there.
-fn log_present(read: DirRead) -> Result<Bool, StoreError> {
-    match read.exists(Path.new("log")) {
-        Ok(p) => Ok(p)
-        Err(e) => Err(StoreError.Io(e))
-    }
-}
-
-// The log's text, and whether the file is there. `verify` reads the log
-// whole; `open` reads it in chunks.
+// The log's text, and whether any segment is there. `verify` reads the log
+// whole, its segments one after the other; `open` reads it in chunks.
 fn read_log(read: DirRead) -> Result<Option<Untrusted<String>>, StoreError> {
-    let present = match read.exists(Path.new("log")) {
-        Ok(p) => p
-        Err(e) => {
-                return Err(StoreError.Io(e))
-            }
-    }
-    if !present {
+    let segs = list_segments(read)?
+    if segs.len() == 0 {
         return Ok(None)
     }
-    match read.read_to_string(Path.new("log")) {
-        Ok(text) => Ok(Some(text))
-        Err(e) => Err(StoreError.Io(e))
+    var text: Untrusted<String> = ""
+    for seg in segs {
+        match read.read_to_string(Path.new(seg.name)) {
+            Ok(t) => {
+                text = "{text}{t}"
+            }
+            Err(e) => {
+                return Err(StoreError.Io(e))
+            }
+        }
     }
+    Ok(Some(text))
 }
 
 // The snapshot, if it is there and checks. It is many lines, each sealed on
@@ -2108,9 +2268,9 @@ fn sync_exists(result: Result<Bool, IoError>) -> Result<Bool, StoreError> {
 
 fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
     let found = find_snapshot(read, prk, codec, floor)?
-    if log_present(read)? {
-        let log = open_lines(read, Path.new("log"))?
-        replay(log, prk, codec, floor, found)
+    let segs = list_segments(read)?
+    if segs.len() > 0 {
+        replay(seg_lines(read, segs), prk, codec, floor, found)
     } else {
         if found.snap.is_some() || found.why.len() > 0 {
             return Err(StoreError.Snapshot(0, "the log is missing, and a snapshot is there"))
@@ -2183,7 +2343,7 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
             finish_creation(cp, state)?
             check_protected(read, cp, state)?
             if state.torn {
-                rewrite_prefix(read, locked, state.kept)?
+                rewrite_prefix(read, locked, state.active, state.kept)?
             }
         }
         Ok(body(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state)))
@@ -2210,7 +2370,7 @@ pub fn open_unprotected<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, 
             return Err(StoreError.Checkpoint(0, "a new store needs a checkpoint capability: use open"))
         }
         if state.torn {
-            rewrite_prefix(read, locked, state.kept)?
+            rewrite_prefix(read, locked, state.active, state.kept)?
         }
         Ok(body(Store(cp: None, dir: locked, prk: prk, codec: codec, state: state)))
     })
@@ -2431,15 +2591,15 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
     Ok(report)
 }
 
-// Replace the log with its first `kept` bytes, which end at a line break (or
+// Replace the segment `name` with its first `kept` bytes, which end at a line break (or
 // with an empty log when `kept` is `0`), through a temporary file, so a crash
 // leaves the old log or the new one: write, sync the data, rename, sync the
 // directory. The bytes are copied a chunk at a time.
-fn rewrite_prefix(read: DirRead, dir: DirWrite, kept: Int) -> Result<(), StoreError> {
+fn rewrite_prefix(read: DirRead, dir: DirWrite, name: String, kept: Int) -> Result<(), StoreError> {
     let tmp = Path.new("log.tmp")
     sync_io(dir.write(tmp, ""))?
     if kept > 0 {
-        var lines = lines_of(read, Path.new("log"), kept)
+        var lines = lines_of(read, Path.new(name), kept)
         // The lines go out a read chunk's worth at a time. `append` takes
         // text, not bytes, so the lines are copied as text.
         var batch: List<Untrusted<String>> = []
@@ -2466,7 +2626,7 @@ fn rewrite_prefix(read: DirRead, dir: DirWrite, kept: Int) -> Result<(), StoreEr
         }
     }
     sync_io(dir.restrict_to_file(tmp).sync())?
-    sync_io(dir.rename(tmp, Path.new("log")))?
+    sync_io(dir.rename(tmp, Path.new(name)))?
     sync_io(dir.sync())
 }
 
@@ -2946,11 +3106,47 @@ impl<T> Store<T> {
         self.state.after_bytes = bytes
     }
 
+    // Set the size at which the writer closes the active segment and starts
+    // the next (ADR 0054): a record is written to a new segment when the
+    // active one holds this many bytes or more. The default is 4 MiB. It is
+    // a setting of this writer, as `snapshot_after` is, and is not kept in the
+    // store.
+    pub fn segment_after(var self, bytes: Int) {
+        self.state.seg_limit = bytes
+    }
+
+    // Close the active segment and start the next at record `first`, which
+    // holds `line`, in this order (the model's `CloseSegment`): sync the
+    // active segment, so the closed one is durable; write the new file with
+    // its first record; sync that file's data; sync the directory, so its
+    // name is. A crash before the last step leaves the old segment and
+    // possibly an empty or cut new one, which open takes (a cut tail is
+    // dropped, an empty last segment is the active one).
+    fn roll(var self, first: Int, line: Untrusted<String>) -> Result<(), StoreError> {
+        sync_io(self.dir.restrict_to_file(Path.new(self.state.active)).sync())?
+        let name = segment_name(first)
+        let next = Path.new(name)
+        sync_io(self.dir.write(next, line))?
+        sync_io(self.dir.restrict_to_file(next).sync())?
+        sync_io(self.dir.sync())?
+        self.state.closed.push(self.state.active)
+        self.state.active = name
+        self.state.active_first = first
+        self.state.active_bytes = line.byte_len()
+        Ok(())
+    }
+
     fn commit(var self, body: Untrusted<String>) -> Result<(), StoreError> {
         let id = hash(body)
-        let file = self.dir.restrict_to_file(Path.new("log"))
-        sync_io(file.append("{id} {body}\n"))?
-        sync_io(file.sync())?
+        let line = "{id} {body}\n"
+        if self.state.active_bytes > 0 && self.state.active_bytes >= self.state.seg_limit {
+            self.roll(self.state.seq + 1, line)?
+        } else {
+            let file = self.dir.restrict_to_file(Path.new(self.state.active))
+            sync_io(file.append(line))?
+            sync_io(file.sync())?
+            self.state.active_bytes = self.state.active_bytes + line.byte_len()
+        }
         match self.cp {
             Some(cp) => write_checkpoint(cp, self.state.seq + 1, id)?
             None => {}
@@ -2973,6 +3169,7 @@ impl<T> Store<T> {
     // at any step opens to a prefix of the acknowledged writes. The log is
     // replaced as a whole through a temporary file and a `rename`, so
     // dropping its front is atomic and, after the directory sync, durable.
+    // A log in segments drops its closed segments instead (ADR 0054).
     // A store with no records writes nothing.
     pub fn snapshot(var self) -> Result<(), StoreError> {
         if self.state.seq == 0 {
@@ -2988,9 +3185,22 @@ impl<T> Store<T> {
             Some(cp) => write_checkpoint(cp, self.state.seq, self.state.head)?
             None => {}
         }
-        if self.state.first < self.state.seq {
+        if self.state.closed.len() > 0 {
+            // The log is in segments: drop the closed ones, oldest first, so
+            // that a crash leaves the newer ones, which still start at or
+            // before the snapshot's record. The active segment is kept
+            // whole: a segment's name is its first record, so it is not
+            // rewritten.
+            for name in self.state.closed {
+                sync_io(self.dir.remove_file(Path.new(name)))?
+            }
+            sync_io(self.dir.sync())?
+            self.state.closed = []
+            self.state.first = self.state.active_first
+        } else if self.state.first < self.state.seq && self.state.active == "log" {
             rewrite(self.dir, self.state.last)?
             self.state.first = self.state.seq
+            self.state.active_bytes = self.state.last.byte_len() + 1
         }
         Ok(())
     }

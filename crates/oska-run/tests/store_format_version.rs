@@ -169,15 +169,15 @@ fn a_new_store_writes_its_format_version_and_describe_shows_it() {
         source_stdout(&mut host, &with_capability(PUT_NEW)),
         "done\n"
     );
-    assert!(lines(&host)[0].contains("\"format\":3,"));
+    assert!(lines(&host)[0].contains("\"format\":4,"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":3,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true}\n"
+        "{\"format\":4,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true}\n"
     );
 }
 
 #[test]
-fn a_store_made_before_the_version_still_opens_and_then_grows_in_version_3() {
+fn a_store_made_before_the_version_still_opens_and_then_grows_in_version_4() {
     let mut host = old_world();
     assert_eq!(
         stdout(&mut host, DESCRIBE),
@@ -186,7 +186,7 @@ fn a_store_made_before_the_version_still_opens_and_then_grows_in_version_3() {
     assert_eq!(stdout(&mut host, PUT), "done\n");
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":3,\"sequence\":4,\"records\":2,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
+        "{\"format\":4,\"sequence\":4,\"records\":2,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
     );
 }
 
@@ -197,13 +197,13 @@ fn an_unknown_version_is_refused_with_a_typed_error_that_names_it() {
     let mut host = host.with_file("data/log", &format!("{changed}\n"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "S0009 store: corrupt log: line 1: format version 9, this version reads 1 to 3\n"
+        "S0009 store: corrupt log: line 1: format version 9, this version reads 1 to 4\n"
     );
     // Open for writing is refused the same way, and nothing is written.
     let before = host.file("data/log").map(str::to_string);
     assert_eq!(
         stdout(&mut host, PUT),
-        "S0009 store: corrupt log: line 1: format version 9, this version reads 1 to 3\n"
+        "S0009 store: corrupt log: line 1: format version 9, this version reads 1 to 4\n"
     );
     assert_eq!(host.file("data/log").map(str::to_string), before);
 }
@@ -219,6 +219,6 @@ fn a_version_that_is_not_a_whole_number_is_refused_too() {
     let mut host = host.with_file("data/log", &format!("{changed}\n"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "S0009 store: corrupt log: line 1: format version 0, this version reads 1 to 3\n"
+        "S0009 store: corrupt log: line 1: format version 0, this version reads 1 to 4\n"
     );
 }

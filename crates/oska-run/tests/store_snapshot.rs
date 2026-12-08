@@ -364,7 +364,7 @@ fn a_snapshot_is_sealed_like_a_record() {
     }
     let line = snap.lines().next().expect("line");
     let (_, body) = line.split_once(' ').expect("hash and body");
-    assert!(body.contains("\"format\":3"), "{body}");
+    assert!(body.contains("\"format\":4"), "{body}");
     assert!(body.contains("\"lines\":4"), "{body}");
     // The header names the record it ends at and links to it.
     let log = log(&host);
