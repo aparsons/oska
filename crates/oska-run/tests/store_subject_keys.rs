@@ -3,7 +3,7 @@
 //! in a sealed store a record may name a subject, and its value is sealed
 //! under a random key of that subject's own. The keys sit in `keyring.osk`
 //! beside the log, wrapped under a key that the erasure capability holds in a
-//! directory of its own, outside the store's. Destroying a subject's key (`erase`, #1122) makes its records unreadable in
+//! directory of its own, outside the store's. Destroying a subject's key (`erase`) makes its records unreadable in
 //! the store and in a backup of it.
 //!
 //! The attack tests are the point of the file: an attacker with the store key

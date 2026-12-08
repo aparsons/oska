@@ -108,7 +108,7 @@ _Avoid_: tool permissions, tool annotations (for this concept)
 
 **Pre-state value**:
 A value in a postcondition captured with `old(...)` when the function is entered, before a mutating method changes its receiver.
-_Avoid_: snapshot, previous value
+_Avoid_: previous value
 
 **Program input**:
 Data given to `main` that grants no authority, such as `Args`.
@@ -278,7 +278,7 @@ _Avoid_: converter, adapter
 
 **Migration**:
 The one-time move of a store to its codec's schema version (`open_migrating`): a `migrate` record in the chain naming the old and new fingerprints and the actor, then a snapshot at the new version. Reading an older record through an upcaster is not a migration; it rewrites nothing.
-_Avoid_: upgrade (that is giving a store a checkpoint), conversion
+_Avoid_: conversion
 
 **Schema fingerprint**:
 The SHA-256 of a schema's structure (kinds, field names and order, which fields are required, string choices) with its descriptions left out, written in the header beside the schema version. A record whose fingerprint is not the one of its version's schema is refused, because the schema changed and the version did not.
@@ -298,7 +298,7 @@ _Avoid_: user key, record key
 
 **Legal hold**:
 A state of a subject's keyring entry, put with `hold` and lifted with `release` through the erasure capability, each a log record with the actor and a reason code. A held subject cannot be erased or redacted (`Held`, `S0026`) and its replaced records are kept by retention at a snapshot. `describe` counts held subjects. It is a rule of the store, not a guard against a copy of the wrapping key.
-_Avoid_: freeze, lock
+_Avoid_: freeze
 
 **Wrapping key**:
 The random 256-bit key, held by the erasure capability and never in the store's directory, from which each subject key's wrapping key is derived. Erasure is only as strong as the destruction of it and of every copy of the capability's directory.
@@ -306,7 +306,7 @@ _Avoid_: master key, store key (that is another key)
 
 **Version**:
 One write or delete of a key that history still holds: its revision (the sequence number), its operation (`put`, or `delete` for a tombstone), its actor and its label as read, which is joined with the labels of every later version of the key and the store's floor, and for a put its value.
-_Avoid_: revision (that is the number), snapshot, record
+_Avoid_: revision (that is the number)
 
 **Restore**:
 Writing an old version of a key again as a new write, with `restore` or `restore_if` (the latter only if the key is still at a revision). The old version stays. The new write has the joined label of the version as read and never a lower one. A redacted or erased version cannot be restored (`Redacted`, `Erased`).
@@ -322,7 +322,7 @@ _Avoid_: author, user id
 
 **Tombstone**:
 The record that a `delete` writes. It hides the key from reads and shows in the change feed as a deleted change with a label that joins its own with the label of what it removed. The store keeps it until the next snapshot. It is not a soft delete in the schema, and not an erasure.
-_Avoid_: soft delete, erasure
+_Avoid_: soft delete
 
 **Retention policy**:
 The rule, chosen when a store is created, that says which old versions of a record a snapshot keeps: only the current version (the default), the last k versions of each key, the versions of the last M sequence numbers, or a rule for each classification. A subject on legal hold is exempt: a snapshot keeps its replaced records. It is shown in `describe`. A snapshot is the only place where versions are dropped.

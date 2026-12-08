@@ -215,6 +215,8 @@ pub enum StoreError {
     Redacted(Int),
     // `S0019`: a version was asked for whose subject was erased (ADR 0057): the
     // sequence number. As `Redacted`, and not undone. Nothing was written.
+    // Never raised today: a version of an erased subject reads as `Redacted`
+    // (`S0018`). The code is reserved.
     Erased(Int),
     // `S0024`: a redaction was refused: the sequence number and the reason (ADR
     // 0056). The version is the key's current one (delete or overwrite the key
@@ -242,8 +244,8 @@ pub enum StoreError {
     // older schema version, which a snapshot would write as the newer (write
     // it again with `put_subject`). A store whose records cannot be upcast to
     // the codec is `Incompatible` (the codec's chain) or `Schema` (a record),
-    // as for any open. S0026 to S0029 are reserved for #1122 (subject
-    // holds), on another branch, so the code is S0030.
+    // as for any open. The code is S0030 because S0026 to S0029 are
+    // taken by hold and release.
     Migration(String),
     // `S0011`: a batch was refused before anything was written: the number
     // of its writes and the reason (a batch holds at most `MAX_BATCH`
@@ -2531,11 +2533,6 @@ fn subjects_of(read: DirRead, erasure: Option<Erasure>) -> Result<Subjects, Stor
         }
     }
     Ok(Subjects(names: names, access: access, held: held_in(ring)))
-}
-
-// A call that has no subjects: every subject record is locked or erased.
-fn no_subjects(read: DirRead) -> Result<Subjects, StoreError> {
-    subjects_of(read, None)
 }
 
 // The authenticated data of a subject's sealed value: the sequence number, the
