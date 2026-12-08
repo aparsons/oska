@@ -3,15 +3,15 @@
 {"ok":true,"lines":0,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == three writes and a delete
-{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true}
 {"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == after a snapshot
-{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
+{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true}
 {"ok":true,"lines":1,"torn":false,"snapshot":"good","bad_seq":0,"code":"","why":""}
 
 == a torn last line
-{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":true}
 {"ok":true,"lines":2,"torn":true,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == a changed record
