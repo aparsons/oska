@@ -83,7 +83,7 @@ fn a_snapshot_with_a_line_longer_than_any_is_damaged_and_the_log_stands_in() {
     );
     let report = said.next().expect("report");
     assert!(
-        report.starts_with("{\"ok\":false,") && report.contains("\"code\":\"S0013\""),
+        report.starts_with("{\"ok\":false,") && report.contains("\"code\":\"S0032\""),
         "{out}"
     );
 }

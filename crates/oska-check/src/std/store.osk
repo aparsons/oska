@@ -49,7 +49,7 @@
 // then one line for each live record, each sealed on its own under keys of
 // its own and naming the hash of the line before it, so the snapshot can be
 // checked one line at a time and a damaged line is found by its number
-// (`S0013`). A snapshot of one sealed line, from before format 3, is still
+// (`S0032`). A snapshot of one sealed line, from before format 3, is still
 // read. The order is the one in `formal/tla/store-log.md`:
 // write `snapshot.tmp`, sync it, rename it, sync the directory, and only
 // then drop the log's front: a log of one file `log` is replaced by its last
@@ -228,17 +228,17 @@ pub enum StoreError {
     // of its writes and the reason (a batch holds at most `MAX_BATCH`
     // writes). The store is unchanged.
     Batch(Int, String),
-    // `S0012`: an indexed scan named an index that was not declared: the
+    // `S0031`: an indexed scan named an index that was not declared: the
     // name.
     NoIndex(String),
-    // `S0013`: a line of the snapshot is damaged: the snapshot's line (the
+    // `S0032`: a line of the snapshot is damaged: the snapshot's line (the
     // first is `1`) and the reason. The snapshot is many lines, each sealed
     // on its own, and this names the first that does not check.
     SnapshotLine(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0013`, one for each variant.
+    // The error's stable code: `S0001` to `S0011`, `S0031` and `S0032` (the codes between are taken by the store history spec), one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -252,8 +252,8 @@ impl StoreError {
             StoreError.Format(_, _) => "S0009"
             StoreError.Checkpoint(_, _) => "S0010"
             StoreError.Batch(_, _) => "S0011"
-            StoreError.NoIndex(_) => "S0012"
-            StoreError.SnapshotLine(_, _) => "S0013"
+            StoreError.NoIndex(_) => "S0031"
+            StoreError.SnapshotLine(_, _) => "S0032"
         }
     }
 
@@ -3562,7 +3562,7 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
                 if bad.line > 0 {
                     let at = bad.line
                     report.snapshot = "damaged: line {at}: {why}"
-                    report = damage(report, 0, "S0013", "the snapshot is damaged at line {at}: {why}")
+                    report = damage(report, 0, "S0032", "the snapshot is damaged at line {at}: {why}")
                 } else {
                     report.snapshot = "damaged: {why}"
                     report = damage(report, 0, "S0005", "the snapshot is damaged: {why}")

@@ -695,11 +695,11 @@ fn a_flip_in_a_closed_segment_and_in_a_snapshot_line_is_refused_too() {
     assert_eq!(stdout(&mut host, snap), "snapshot\n");
     let out = tampered(&mut host, READER, "snapshot", 2, "seal", 0);
     assert!(out.contains("k0: 1\n"), "{out}");
-    assert!(out.contains("k1: S0013 "), "{out}");
+    assert!(out.contains("k1: S0032 "), "{out}");
     assert!(out.contains("k2: 3\n"), "{out}");
     assert_eq!(stdout(&mut other, snap), "snapshot\n");
     let out = tampered(&mut other, READER, "snapshot", 3, "move", 1);
-    assert!(out.contains("k2: S0013 "), "{out}");
+    assert!(out.contains("k2: S0032 "), "{out}");
     assert!(out.contains("k0: 1\n"), "{out}");
 }
 
