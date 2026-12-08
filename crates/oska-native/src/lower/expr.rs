@@ -166,6 +166,9 @@ impl Body<'_, '_> {
         if let Some(value) = self.html_intrinsic(name, values, expr)? {
             return Ok(Some(value));
         }
+        if let Some(value) = self.embedded_intrinsic(name, values, expr)? {
+            return Ok(Some(value));
+        }
         if name == "todo" {
             let todo = self.panic_static(panics::TODO, panics::NOT_WRITTEN, span)?;
             self.push(Inst::Jump(todo));
