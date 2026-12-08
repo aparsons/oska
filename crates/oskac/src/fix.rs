@@ -158,6 +158,7 @@ fn fix_target(read: Read, flags: Flags) -> ExitCode {
             &target.refused,
             CheckOptions {
                 release: flags.release,
+                ..CheckOptions::default()
             },
         )
     };

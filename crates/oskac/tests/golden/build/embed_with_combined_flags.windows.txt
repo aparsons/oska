@@ -1,0 +1,6 @@
+$ oskac build hello.osk --embed greeting.txt=greeting --embed-compress --embed-encrypt=file:key.bin --embed-obscure
+exit: 0
+--- stdout
+--- stderr
+--- written
+hello.exe

@@ -84,6 +84,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -96,7 +98,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -261,6 +271,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -273,7 +285,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -438,6 +458,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -450,7 +472,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -615,6 +645,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -627,7 +659,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]

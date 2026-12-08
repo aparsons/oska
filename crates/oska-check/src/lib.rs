@@ -99,7 +99,7 @@ pub use lockfile::{
 };
 pub use manifest::{
     check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
-    Approval, Dependency, Manifest, CURRENT_EDITION, EDITIONS,
+    Approval, Dependency, EmbedEntry, Manifest, CURRENT_EDITION, EDITIONS,
 };
 pub use package::{
     check_file, check_package, not_a_package, run_of_library, symlink_refused, Locator,
@@ -274,13 +274,19 @@ pub(crate) mod codes {
     pub const LOCK_UNWRITABLE: &str = "E0436";
     pub const WASM_REFUSED: &str = "E0437";
     pub const MANIFEST_EDITION: &str = "E0439";
+    pub const EMBEDDED_ASSET_NOT_LITERAL: &str = "E0440";
+    pub const EMBEDDED_ASSET_UNKNOWN: &str = "E0441";
 }
 
 /// Options that change what is checked.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckOptions {
     /// Checking for a release build: `--release`.
     pub release: bool,
+    /// The build's embedded-asset names (ADR 0060, `--embed` and
+    /// `[[embed]]`, ticket #1172), which `std.embedded.asset`'s literal
+    /// argument is checked against. Empty when the build embeds nothing.
+    pub embedded_assets: Vec<String>,
 }
 
 /// The result of checking a module.
@@ -1028,6 +1034,7 @@ fn check_source(
     let mut findings = body::Findings {
         diagnostics,
         modules,
+        embedded_assets: options.embedded_assets.clone(),
         ..body::Findings::default()
     };
     body::module(src, module, &decls, &items, &mut findings);

@@ -59,6 +59,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
+    let no_embedding = crate::embed::Embedding::default();
     let run = RunOptions {
         limits: line.limits,
         // The grant `run` compares with, before it runs anything.
@@ -66,6 +67,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             Some(Gate::Grant(file)) => Some(file),
             _ => None,
         },
+        // Set below, in the `"run"` arm alone: every other use of `run`
+        // (`check`, `profile`, `oskac run -`) embeds nothing.
+        embedding: &no_embedding,
     };
     if flags.no_cache
         && !matches!(
@@ -156,6 +160,23 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         if flags.json {
             outln!(
                 "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--allow-variable-time belongs to `oskac build --target wasm32` alone\"}}"
+            );
+        } else {
+            eprint!("{USAGE}");
+        }
+        return ExitCode::from(2);
+    }
+    // Only `build` takes the embedded-asset flags (ADR 0060, ticket
+    // #1172): `oskac run` embeds a package's `[[embed]]` manifest alone
+    // (ticket #1179), never a `--embed` flag of its own.
+    let has_embed_flags = !line.embed.is_empty()
+        || flags.embed_compress
+        || flags.embed_obscure
+        || line.embed_encrypt.is_some();
+    if has_embed_flags && positional.first() != Some(&"build") {
+        if flags.json {
+            outln!(
+                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--embed, --embed-compress, --embed-encrypt and --embed-obscure belong to `oskac build` alone\"}}"
             );
         } else {
             eprint!("{USAGE}");
@@ -259,6 +280,32 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             &line.program_args,
         ),
         ["run", rest @ ..] if rest.len() <= 1 => {
+            // `oskac run` takes no `--embed` flag of its own (rejected
+            // above): a package's `[[embed]]` manifest alone decides
+            // what it embeds (ADR 0060, ticket #1179), so the same
+            // program embeds the same assets whichever command builds
+            // or runs it.
+            let manifest_embeds = crate::embed::manifest_embeds(rest.first().copied());
+            let embedding =
+                match crate::embed::resolve(crate::embed::Flags::default(), &manifest_embeds) {
+                    Ok(embedding) => embedding,
+                    Err(message) => return usage_error(&message, flags.json),
+                };
+            // The native build `oskac run` runs is not wired to embed
+            // assets yet (ticket #1179): only the interpreter is, so a
+            // program with any embedded asset needs `--interpret` for
+            // now.
+            if !embedding.assets.is_empty() && crate::native::native_target(flags).is_some() {
+                return usage_error(
+                    "this program embeds assets ([[embed]] in oska.toml), which `oskac run` \
+                     does not build into a native executable yet; run it with `--interpret`",
+                    flags.json,
+                );
+            }
+            let run = RunOptions {
+                embedding: &embedding,
+                ..run
+            };
             on_target(Command::Run(run), rest.first(), flags, &line.program_args)
         }
         ["test", rest @ ..] if rest.len() <= 1 => on_target(
@@ -295,10 +342,22 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 Ok(target) => target,
                 Err(refusal) => return build::refuse(&[refusal], flags.json, ExitCode::from(2)),
             };
+            let embed_flags = crate::embed::Flags {
+                embed: &line.embed,
+                compress: flags.embed_compress,
+                encrypt: line.embed_encrypt.as_deref(),
+                obscure: flags.embed_obscure,
+            };
+            let manifest_embeds = crate::embed::manifest_embeds(rest.first().copied());
+            let embedding = match crate::embed::resolve(embed_flags, &manifest_embeds) {
+                Ok(embedding) => embedding,
+                Err(message) => return usage_error(&message, flags.json),
+            };
             let options = build::Options {
                 output: line.output.as_deref(),
                 target,
                 allow_variable_time: flags.allow_variable_time,
+                embedding: &embedding,
             };
             on_target(Command::Build(options), rest.first(), flags, &[])
         }
@@ -343,4 +402,19 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Print `message` as a build error (the embedded-asset flags and
+/// `[[embed]]` manifest's, ADR 0060, ticket #1172), and return exit code
+/// 2, as every other usage error before the program is read does.
+fn usage_error(message: &str, json: bool) -> ExitCode {
+    if json {
+        outln!(
+            "{{\"ok\":false,\"error\":\"usage\",\"message\":\"{}\"}}",
+            oska_syntax::json_escape(message)
+        );
+    } else {
+        eprintln!("error: {message}");
+    }
+    ExitCode::from(2)
 }

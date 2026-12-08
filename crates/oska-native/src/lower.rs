@@ -80,6 +80,7 @@ mod contracts;
 mod coverage;
 mod data;
 mod debug;
+mod embedded;
 mod expr;
 mod float;
 mod html;
