@@ -1314,6 +1314,95 @@ pub fn upgrade<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
     }
 }
 
+// The authority to replace a store's checkpoint key when its signing key is
+// lost (ADR 0053): the directory that still holds the store's signed
+// checkpoint, and the public half of the lost key, which the store's `protected`
+// marker names. It holds no secret. It is a separate capability from the
+// checkpoint capability, so the authority report shows a program that holds it
+// as a widening of its own, and it is given to the person who runs a recovery,
+// never to a program that only keeps a store.
+pub cap struct KeyRecovery {
+    read: DirRead,
+    public: ed25519.PublicKey,
+}
+
+impl KeyRecovery {
+    // The recovery capability for the checkpoint directory that `read`
+    // reaches, whose checkpoint the key `public` signed.
+    pub fn new(read: DirRead, public: ed25519.PublicKey) -> KeyRecovery {
+        KeyRecovery(read: read, public: public)
+    }
+}
+
+// Move a protected store to a new checkpoint key on purpose (ADR 0053). It
+// needs the old key: `old` must be the capability the store is protected by, so
+// the store's marker must name its key and its checkpoint must verify and match
+// the log, exactly as an open checks them. It then signs a checkpoint at the
+// store's last record with the key of `new`, kept in the directory that `new`
+// reaches, and names the new key in the marker. A store that `old` does not
+// protect, an older store and a directory with no store are refused with
+// `Checkpoint` (`S0010`) and nothing is written. After it the old key's
+// checkpoint is refused: `open` and `read_protected` with `old` say the store
+// belongs to another checkpoint key. A crash part way leaves a store that
+// this call, run again with the same two capabilities, finishes.
+pub fn replace_key<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, old: CheckpointCapability, new: CheckpointCapability) -> Result<(), StoreError> {
+    replace_with(read, dir, key, codec, old.read, old.key.public_key(), new)
+}
+
+// Move a protected store to a new checkpoint key when the old signing key is
+// lost, with the recovery capability `lost` in place of the old key. It checks
+// what `replace_key` checks, with the public half of the lost key: the marker
+// names it and the checkpoint `lost` reaches verifies against it and matches
+// the log, so a store that was rolled back is still refused. The new key is
+// then installed as `replace_key` does it.
+pub fn recover_key<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, lost: KeyRecovery, new: CheckpointCapability) -> Result<(), StoreError> {
+    replace_with(read, dir, key, codec, lost.read, lost.public, new)
+}
+
+fn replace_with<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, old_read: DirRead, old_public: ed25519.PublicKey, new: CheckpointCapability) -> Result<(), StoreError> {
+    let floor = capability_label()
+    let prk = schedule(key)
+    let locked = dir.with_lock(|locked: DirWrite| {
+        let state = recover(read, prk, codec, floor)?
+        if state.fresh {
+            return Err(bad_checkpoint("there is no store to replace the key of"))
+        }
+        if !state.protected {
+            return Err(bad_checkpoint("the store has no checkpoint key to replace: it is an older store"))
+        }
+        let marker = match read.read_to_string(Path.new(MARKER)) {
+            Ok(t) => t
+            Err(e) => {
+                return Err(StoreError.Io(e))
+            }
+        }
+        let old_marker = marker_for(old_public)
+        // A marker that already names the new key is a replacement that a
+        // crash cut short: its checkpoint is still the old key's.
+        if marker != old_marker && marker != marker_text(new) {
+            return Err(bad_checkpoint("the store belongs to another checkpoint key"))
+        }
+        let signed = read_checkpoint_of(old_read, old_public)?
+        check_signed(signed, state)?
+        if state.torn {
+            rewrite(locked, state.kept)?
+        }
+        if marker == old_marker {
+            let tmp = Path.new("protected.tmp")
+            sync_io(locked.write(tmp, marker_text(new)))?
+            sync_io(locked.restrict_to_file(tmp).sync())?
+            sync_io(locked.rename(tmp, Path.new(MARKER)))?
+            sync_io(locked.sync())?
+        }
+        write_checkpoint(new, state.seq, state.head)?
+        Ok(())
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
 // What a store is: the answer of `describe`. No record's content, key or
 // label is in it.
 pub struct Description {
@@ -1548,7 +1637,11 @@ fn checkpoint_message(seq: Int, head: Untrusted<String>) -> Bytes {
 
 // The marker's text: the checkpoint key's public half, as hex.
 fn marker_text(cp: CheckpointCapability) -> String {
-    let public = cp.key.public_key().to_bytes().to_hex()
+    marker_for(cp.key.public_key())
+}
+
+fn marker_for(key: ed25519.PublicKey) -> String {
+    let public = key.to_bytes().to_hex()
     "oska.store.protected.v1 {public}\n"
 }
 
@@ -1578,11 +1671,17 @@ fn bad_checkpoint(why: String) -> StoreError {
 }
 
 fn read_checkpoint(cp: CheckpointCapability) -> Result<Signed, StoreError> {
-    let present = sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))?
+    read_checkpoint_of(cp.read, cp.key.public_key())
+}
+
+// The checkpoint in the directory `read` reaches, verified against the public
+// key `public`: the half of a key that checks a signature and cannot make one.
+fn read_checkpoint_of(read: DirRead, public: ed25519.PublicKey) -> Result<Signed, StoreError> {
+    let present = sync_exists(read.exists(Path.new(CHECKPOINT_FILE)))?
     if !present {
         return Err(bad_checkpoint("the checkpoint is missing"))
     }
-    let text = match cp.read.read_to_string(Path.new(CHECKPOINT_FILE)) {
+    let text = match read.read_to_string(Path.new(CHECKPOINT_FILE)) {
         Ok(t) => t
         Err(e) => {
             return Err(StoreError.Io(e))
@@ -1618,7 +1717,7 @@ fn read_checkpoint(cp: CheckpointCapability) -> Result<Signed, StoreError> {
             return Err(bad_checkpoint("the checkpoint is not readable"))
         }
     }
-    if !ed25519.verify(cp.key.public_key(), checkpoint_message(seq, head), raw) {
+    if !ed25519.verify(public, checkpoint_message(seq, head), raw) {
         return Err(StoreError.Checkpoint(0, "the checkpoint's signature does not verify: it was changed, or another key signed it"))
     }
     Ok(Signed(seq: seq, head: head))
@@ -1651,6 +1750,11 @@ fn head_at<T>(state: State<T>, seq: Int) -> Option<Untrusted<String>> {
 // at most the store's, and the hash at that sequence is the signed one.
 fn check_checkpoint<T>(cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
     let signed = read_checkpoint(cp)?
+    check_signed(signed, state)
+}
+
+// Check the store `state` against a checkpoint that was read and verified.
+fn check_signed<T>(signed: Signed, state: State<T>) -> Result<(), StoreError> {
     let at = signed.seq
     let have = state.seq
     if have - at > 1 {
