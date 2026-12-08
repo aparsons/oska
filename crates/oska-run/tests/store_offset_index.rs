@@ -31,8 +31,8 @@
 
 mod common;
 
-use common::{run_differential, PROGRAM_PATH};
 use common::assert_refused;
+use common::{run_differential, PROGRAM_PATH};
 use oska_run::{run_with_limits, FakeHost, Limits, RunOutcome};
 
 const KEY: &str = "Secret.new(\"offset key\".to_bytes())";
@@ -529,7 +529,14 @@ fn a_protected_store_opens_on_demand_writes_and_reopens_with_its_checkpoint() {
 /// Write three records (`k0`, `k1`, `k2`, one line each, all the same
 /// length) and, in one program, open on demand, change line `at` of `file`
 /// by `mode`, and read each key, printing what each read said.
-fn tampered(host: &mut FakeHost, open: &str, file: &str, at: usize, mode: &str, from: usize) -> String {
+fn tampered(
+    host: &mut FakeHost,
+    open: &str,
+    file: &str,
+    at: usize,
+    mode: &str,
+    from: usize,
+) -> String {
     let body = format!(
         r#"    let r = {open}
     match r {{

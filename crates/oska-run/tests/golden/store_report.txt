@@ -71,8 +71,8 @@ S0008
 store: too large to read back: 9000000 bytes, limit 8388608
 {"type":"urn:oska:store:S0008","title":"A record or snapshot is too large","detail":"store: too large to read back: 9000000 bytes, limit 8388608","code":"S0008","size":9000000,"limit":8388608}
 S0009
-store: corrupt log: line 1: format version 9, this version reads 1 to 4
-{"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 4","code":"S0009","line":1,"format":9}
+store: corrupt log: line 1: format version 9, this version reads 1 to 5
+{"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 5","code":"S0009","line":1,"format":9}
 S0011
 store: no index named by_name
 {"type":"urn:oska:store:S0011","title":"An index was not declared","detail":"store: no index named by_name","code":"S0011"}

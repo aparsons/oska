@@ -241,7 +241,7 @@ The capability that holds the signing key and the place of a store's checkpoint,
 _Avoid_: signing key, anchor
 
 **Store segment**:
-One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built yet, and neither is the merge or the hint file. A segment is read on demand by the offset index.
+One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built, and neither is the hint file; the merge is built (ticket #1097). A segment is read on demand by the offset index.
 _Avoid_: shard, chunk, log file (alone)
 
 **Read chunk**:
@@ -253,15 +253,15 @@ The in-memory map from each key of a store to where its record's line is (file, 
 _Avoid_: key directory, persisted index
 
 **Active segment**:
-The one store segment the writer appends to. It is closed, and the next one started, when it passes the segment size limit (4 MiB by default, set per open by the writer). A merge, not built yet, never takes it. Decided in ADR 0054.
+The one store segment the writer appends to. It is closed, and the next one started, when it passes the segment size limit (4 MiB by default, set per open by the writer). A merge never takes it. Decided in ADR 0054.
 _Avoid_: current file, head file
 
 **Merge**:
-The writer's replacement of a run of adjacent closed segments by one segment, which drops dead records and keeps each live record's sealed line unchanged. It runs with the store key and never moves a checkpoint down. Decided in ADR 0054. Not built yet.
+The writer's replacement of a run of adjacent closed segments by one segment, which drops dead records and keeps each live record's sealed line unchanged. It runs with the store key and never moves a checkpoint down. `Store.merge()` takes all the closed segments (and does nothing when the active segment is empty); a merge that a crash cut short leaves merged-away segments that open does not read. Decided in ADR 0054, built in ticket #1097.
 _Avoid_: compaction, vacuum, snapshot (a snapshot is the store's own compact copy of its records)
 
 **Skip line**:
-A sealed line in a merged segment that stands for a run of dropped records: the first and last sequence number of the run and the record hash at its end, and nothing about what the records held. It keeps the hash chain checkable across the gap. Decided in ADR 0054. Not built yet.
+A sealed line in a merged segment that stands for a run of dropped records: the first and last sequence number of the run and the record hash at its end, and nothing about what the records held. It keeps the hash chain checkable across the gap. Decided in ADR 0054, built in ticket #1097.
 _Avoid_: tombstone, gap marker
 
 **Hint file**:
@@ -269,7 +269,7 @@ A cache beside a closed segment, `hint.<first record>`, that lists for each key 
 _Avoid_: index file, annotation
 
 **Block**:
-A run of consecutive live records in a merged segment that share one label and one writer, ended whenever either changes and at a skip line. It is the only unit that compression or export may take. Decided in ADR 0054. Not built yet.
+A run of consecutive live records in a merged segment that share one label and one writer, ended whenever either changes and at a skip line. It is the only unit that compression or export may take. A record carries no writer in this build, so a block is a run of one label; `Merged.blocks` lists them. Decided in ADR 0054, built in ticket #1097.
 _Avoid_: chunk, page
 
 **Store mode**:

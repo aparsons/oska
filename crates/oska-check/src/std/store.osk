@@ -123,6 +123,13 @@ const SNAPSHOT_AFTER_BYTES: Int = 1048576
 // protected store. A log of version 1 to 3 still opens here, as one segment.
 const FORMAT: Int = 4
 
+// The version a skip line names (ADR 0054, ticket #1097), and no other line:
+// a store that holds a merged segment is one a build before the merge
+// refuses with `S0009`, not one it reads as a damaged chain. A record, and a
+// snapshot, are still written in `FORMAT`; `describe` reports the highest
+// version any record holds.
+const SKIP_FORMAT: Int = 5
+
 // The size, in bytes, at which the writer closes the active segment and
 // starts the next (ADR 0054). A segment is closed when it holds this much or
 // more before a record is written, so one is a little over the limit at most
@@ -264,7 +271,7 @@ impl StoreError {
             StoreError.Budget(live, budget) => "{live} live records, budget {budget}"
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
-            StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
+            StoreError.Format(_, version) => "format version {version}, this version reads 1 to {SKIP_FORMAT}"
             StoreError.Checkpoint(_, why) => why
             StoreError.NoIndex(name) => "no index named {name}"
             StoreError.SnapshotLine(_, why) => why
@@ -547,6 +554,11 @@ cap struct State<T> {
     // and the closed segments that open found no usable hint for.
     net: SegNet,
     wanted: List<Seg>,
+    // Closed segments that hold a skip line: no hint file stands for them.
+    no_hint: List<String>,
+    // Segments a merged one holds whole, left by a crash in a merge: open
+    // does not read them and a writer removes them (ADR 0054, ticket #1097).
+    stale: List<String>,
 }
 
 // Where a live record is, for the read-on-demand mode: the file, the byte
@@ -595,7 +607,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES, net: new_net(true), wanted: [])
+    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES, net: new_net(true), wanted: [], no_hint: [], stale: [])
 }
 
 fn same_label(a: Label, b: Label) -> Bool {
@@ -1328,6 +1340,7 @@ impl CheckpointCapability {
 // which holds the lock.
 pub cap struct Store<T> {
     cp: Option<CheckpointCapability>,
+    read: DirRead,
     dir: DirWrite,
     prk: Secret<Bytes>,
     codec: Codec<T>,
@@ -1456,7 +1469,7 @@ fn format_of(head: json.Value, line: Int) -> Result<Int, StoreError> {
         Some(_) => {
             match head.int("format") {
                 Some(v) => {
-                    if v >= 1 && v <= FORMAT {
+                    if v >= 1 && v <= SKIP_FORMAT {
                         Ok(v)
                     } else {
                         Err(StoreError.Format(line, v))
@@ -1548,6 +1561,11 @@ struct Checked {
     stored: json.Value,
     written: Label,
     format: Int,
+    // `0` for a record. For a skip line (ADR 0054, ticket #1097), the last
+    // sequence number of the records it stands for, and `end` is the hash of
+    // that record, which the next line's `prev` names.
+    skip: Int,
+    end: Untrusted<String>,
 }
 
 fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
@@ -1592,6 +1610,12 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
             return Err(StoreError.WrongKey(number))
         }
     }
+    match head.int("skip") {
+        Some(last) => {
+            return skip_checked(head, value, parts.at(0), number, seq, last, format)
+        }
+        None => {}
+    }
     // The header is authenticated now, so its label is the writer's.
     let written = match label_of(head) {
         Some(l) => l
@@ -1613,11 +1637,114 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a put without a value"))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, skip: 0, end: ""))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, skip: 0, end: ""))
     } else {
         Err(content(number, "an unknown operation"))
+    }
+}
+
+// A skip line (ADR 0054, ticket #1097) stands in a merged segment for a run
+// of records the merge dropped: the run's first sequence number is the line's
+// own, `last` is the run's last, and `end` is the hash of the run's last
+// record, which the next line's `prev` names. Both are in the header, which
+// is the seal's authenticated data, and again in the sealed content, which
+// says no key, label or size of what was dropped. `head` is the parsed header
+// and `value` the opened content of a line whose seal opened.
+fn skip_checked(head: json.Value, value: json.Value, id: Untrusted<String>, number: Int, seq: Int, last: Int, format: Int) -> Result<Checked, StoreError> {
+    if last < seq {
+        return Err(chain(number, "a skip line ends before it starts"))
+    }
+    let end = match head.text("end") {
+        Some(e) => e
+        None => {
+            return Err(chain(number, "a skip line has no end hash"))
+        }
+    }
+    if value.text("op") != Some("skip") || value.int("last") != Some(last) || value.text("end") != Some(end) {
+        return Err(content(number, "a skip line that does not say what its header says"))
+    }
+    let written = Label(classification: Classification.Public, trust: Trust.Untrusted)
+    Ok(Checked(id: id, name: "", put: false, stored: value, written: written, format: format, skip: last, end: end))
+}
+
+// The text of a skip line for records `first` to `last`, which follow the
+// record whose hash is `prev` and end at the record whose hash is `end`.
+fn skip_line(prk: Secret<Bytes>, first: Int, last: Int, prev: Untrusted<String>, end: Untrusted<String>) -> Result<Untrusted<String>, StoreError> {
+    let text = json.encode(json.Value.Object([
+        json.Member(key: "op", value: json.Value.Text("skip")),
+        json.Member(key: "key", value: json.Value.Text("")),
+        number("last", last),
+        json.Member(key: "end", value: json.Value.Text(end)),
+    ]))
+    let plain = Secret.new(copied(text.to_bytes()))
+    let header = json.encode(json.Value.Object([
+        json.Member(key: "format", value: json.Value.Number(json.Number.from_int(SKIP_FORMAT))),
+        json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(first))),
+        json.Member(key: "prev", value: json.Value.Text(prev)),
+        number("skip", last),
+        json.Member(key: "end", value: json.Value.Text(end)),
+    ]))
+    let body = seal(prk, first, "key", "nonce", header, plain)?
+    let id = hash(body)
+    Ok("{id} {body}")
+}
+
+// The hash a line's header says precedes it (`FIRST` when it does not read).
+// It checks nothing: the merge has checked the line.
+fn prev_of(line: Untrusted<String>) -> Untrusted<String> {
+    let parts = match line.split_once(" ") {
+        Some(p) => p
+        None => {
+            return FIRST
+        }
+    }
+    let halves = match parts.at(1).split_once(" ") {
+        Some(p) => p
+        None => {
+            return FIRST
+        }
+    }
+    match json.parse(halves.at(0)) {
+        Ok(v) => {
+            match v.text("prev") {
+                Some(t) => t
+                None => FIRST
+            }
+        }
+        Err(_) => FIRST
+    }
+}
+
+// The last sequence number a line covers: a skip line's `last`, a record's
+// own, `0` for a line that does not read. It checks nothing, as `first_seq`
+// does. A normal line holds no `"skip":` outside its seal, so the text test
+// keeps the usual line from being parsed twice.
+fn last_seq(line: Untrusted<String>) -> Int {
+    if !line.contains("\"skip\":") {
+        return first_seq(line)
+    }
+    let parts = match line.split_once(" ") {
+        Some(p) => p
+        None => {
+            return 0
+        }
+    }
+    let halves = match parts.at(1).split_once(" ") {
+        Some(p) => p
+        None => {
+            return 0
+        }
+    }
+    match json.parse(halves.at(0)) {
+        Ok(v) => {
+            match v.int("skip") {
+                Some(n) => n
+                None => 0
+            }
+        }
+        Err(_) => 0
     }
 }
 
@@ -1920,17 +2047,34 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
         }
     }
     var first = 1
-    // The log's line (counted from 0) that the snapshot ends at.
-    var at = 0
     var snapped = false
+    // Whether the line the snapshot ends at has been read.
+    var reached = false
     var n = 0
+    // The records the lines read so far stand for: a line is one, a skip line
+    // (ADR 0054, ticket #1097) many. The next record is `first + pos`.
+    var pos = 0
+    // A segment whose records a merged one before it already holds (a crash
+    // between a merge's rename and its removals) is not read: `ignoring` while
+    // its lines go by, and its name is kept in `stale` for the writer to remove.
+    var ignoring = false
+    var stale: List<String> = []
+    // What a stale segment is checked against: the next record's sequence
+    // number and the hash of the line before it.
+    var stale_seq = 0
+    var stale_head: Option<Untrusted<String>> = None
+    // The highest format version of any line read, which `describe` shows.
+    var top = 0
     while true {
         // A closed segment with a good hint file is not read (ticket #1098).
         // Only after the snapshot's own record, so a segment that the
         // snapshot covers, wholly or in part, is read as always.
         match lines.upcoming() {
             Some(seg) => {
-                if found.snap.is_none() || (snapped && n > at) {
+                // A segment that a merged one before it holds whole is no
+                // candidate: its first record is behind the next one.
+                let candidate = seg.first == 0 || seg.first == state.seq + 1
+                if candidate && (found.snap.is_none() || (snapped && reached)) {
                     if lazy {
                         match read_hint(lines.read, prk, seg, state.seq + 1, state.head) {
                             Some(h) => {
@@ -1940,6 +2084,10 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                                 }
                                 state.apply_hint(h, floor)
                                 n = n + h.count
+                                pos = pos + h.count
+                                if h.format > top {
+                                    top = h.format
+                                }
                                 continue
                             }
                             None => {
@@ -1961,6 +2109,7 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
         }
         let number = n + 1
         if lines.fresh {
+            ignoring = false
             // The first line of a segment: it is the one its name says, and
             // the one after the last of the segment before (a segment that
             // is missing, put back from elsewhere or out of order is not).
@@ -1969,10 +2118,33 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
             if named > 0 && s != named {
                 return Err(chain(number, "the segment {named} starts at record {s}: it was renamed or moved"))
             }
-            if n > 0 && s != first + n {
-                let want = first + n
+            if n > 0 && s < first + pos {
+                ignoring = true
+                stale_seq = s
+                stale_head = None
+                stale.push(lines.name)
+            } else if n > 0 && s != first + pos {
+                let want = first + pos
                 return Err(chain(number, "the segment before this one does not lead to it: record {want} should come next and this segment starts at record {s}: a segment is missing or out of order"))
             }
+        }
+        if ignoring {
+            // A segment a merged one before it holds whole is not read, and a
+            // writer removes it, so it is checked first: every line must be a
+            // genuine line of this store's history (hash, seal under the
+            // store key, sequence number and link), and the segment must end
+            // inside the records already read. One that is not is refused and
+            // never removed.
+            let covered = first + pos - 1
+            let c = check_line(line, number, stale_seq, stale_head, prk)?
+            let last = if c.skip > 0 { c.skip } else { stale_seq }
+            if last > covered {
+                let named = lines.name
+                return Err(chain(number, "the segment {named} overlaps the one before it and is not inside it"))
+            }
+            stale_seq = last + 1
+            stale_head = Some(if c.skip > 0 { c.end } else { c.id })
+            continue
         }
         if n == 0 {
             first = first_seq(line)
@@ -1985,7 +2157,6 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                     if first > ends {
                         return Err(disagree(1, "the log starts at record {first}, after the record {ends} that the snapshot ends at"))
                     }
-                    at = ends - first
                     snapped = true
                 }
                 None => {
@@ -2001,23 +2172,45 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
         }
         n = n + 1
         state.last = line
-        if snapped && n <= at {
-            continue
+        let start = first + pos
+        let is_skip = line.contains("\"skip\":")
+        let line_last = if is_skip { last_seq(line) } else { start }
+        if line_last < start {
+            return Err(chain(number, "the skip line does not read"))
         }
-        if snapped && n == at + 1 {
+        pos = line_last - first + 1
+        if snapped && !reached {
             match found.snap {
                 Some(snap) => {
-                    let parts = match line.split_once(" ") {
-                        Some(p) => p
-                        None => {
-                            return Err(chain(at + 1, "no hash"))
+                    let ends = snap.seq
+                    if line_last < ends {
+                        continue
+                    }
+                    reached = true
+                    if line_last != ends {
+                        return Err(disagree(number, "the snapshot ends at record {ends}, inside a run of records a merge dropped"))
+                    }
+                    var tip: Untrusted<String> = ""
+                    var version = 0
+                    if is_skip {
+                        let c = check_line(line, number, start, None, prk)?
+                        tip = c.end
+                        version = c.format
+                    } else {
+                        let parts = match line.split_once(" ") {
+                            Some(p) => p
+                            None => {
+                                return Err(chain(number, "no hash"))
+                            }
                         }
+                        if hash(parts.at(1)) != parts.at(0) {
+                            return Err(chain(number, "the hash does not match the record"))
+                        }
+                        tip = parts.at(0)
+                        version = line_format(parts.at(1), number)?
                     }
-                    if hash(parts.at(1)) != parts.at(0) {
-                        return Err(chain(at + 1, "the hash does not match the record"))
-                    }
-                    if parts.at(0) != snap.head {
-                        return Err(disagree(at + 1, "the record is not the one the snapshot ends at"))
+                    if tip != snap.head {
+                        return Err(disagree(number, "the record is not the one the snapshot ends at"))
                     }
                     state.index = snap.index
                     state.locs = snap.locs
@@ -2027,7 +2220,10 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                     for entry in snap.labels.entries() {
                         state.labels.put(entry.key, higher(entry.value, floor))
                     }
-                    state.format = line_format(parts.at(1), at + 1)?
+                    state.format = version
+                    if version > top {
+                        top = version
+                    }
                     state.seq = snap.seq
                     state.head = snap.head
                     state.first = first
@@ -2039,6 +2235,19 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
             continue
         }
         let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
+        if c.skip > 0 {
+            // Records a merge dropped: the chain goes on from the hash at
+            // their end, and none of them is live. A merged segment has no
+            // hint file (ticket #1098), so none is wanted for it.
+            state.unwant(lines.name)
+            state.seq = c.skip
+            state.head = c.end
+            state.format = c.format
+            if c.format > top {
+                top = c.format
+            }
+            continue
+        }
         if c.put {
             match codec.decode(c.stored) {
                 Some(t) => {
@@ -2066,6 +2275,12 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
         state.since = state.since + 1
         state.since_bytes = state.since_bytes + line.byte_len() + 1
         state.format = c.format
+        if c.format > top {
+            top = c.format
+        }
+    }
+    if top > state.format {
+        state.format = top
     }
     match found.snap {
         Some(snap) => {
@@ -2073,7 +2288,7 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
             if n == 0 {
                 return Err(disagree(1, "the log has no records, and the snapshot ends at record {ends}"))
             }
-            if n <= at {
+            if !reached {
                 return Err(disagree(1, "the snapshot ends at record {ends}, which the log does not reach"))
             }
         }
@@ -2081,9 +2296,9 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
     }
     // The last segment that was read is the active one, and a torn tail is
     // cut back to the whole lines in it.
-    if lines.served == 0 && lines.cur_first > 0 && lines.cur_first != first + n {
+    if lines.served == 0 && lines.cur_first > 0 && lines.cur_first != first + pos {
         let named = lines.cur_first
-        let want = first + n
+        let want = first + pos
         return Err(chain(n + 1, "the last segment starts at record {named} and record {want} should come next: a segment is missing"))
     }
     state.torn = lines.torn
@@ -2094,13 +2309,17 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
     var closed: List<String> = []
     var i = 0
     while i < lines.cur {
-        closed.push(lines.files.at(i).name)
+        let name = lines.files.at(i).name
+        if !stale.contains(name) {
+            closed.push(name)
+        }
         i = i + 1
     }
     state.closed = closed
     // The writer knows the active segment's records only when it is empty:
     // a segment that was read at open is not noted record by record.
     state.net = new_net(lines.served == 0)
+    state.stale = stale
     Ok(state)
 }
 
@@ -2112,9 +2331,27 @@ fn read_log(read: DirRead) -> Result<Option<Untrusted<String>>, StoreError> {
         return Ok(None)
     }
     var text: Untrusted<String> = ""
+    // The record the next segment should start at (`0` before the first).
+    var next = 0
     for seg in segs {
         match read.read_to_string(Path.new(seg.name)) {
             Ok(t) => {
+                let whole = t.split("\n")
+                if whole.len() > 1 && next > 0 {
+                    // A segment that a merged one before it holds whole (a
+                    // crash in a merge) is not part of the log.
+                    let first = first_seq(whole.at(0))
+                    let last = last_seq(whole.at(whole.len() - 2))
+                    if first >= 1 && first < next && last >= 1 && last < next {
+                        continue
+                    }
+                }
+                if whole.len() > 1 {
+                    let last = last_seq(whole.at(whole.len() - 2))
+                    if last >= 1 {
+                        next = last + 1
+                    }
+                }
                 text = "{text}{t}"
             }
             Err(e) => {
@@ -2696,9 +2933,10 @@ fn open_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Secret<Bytes>,
             if state.torn {
                 rewrite_prefix(read, locked, state.active, state.kept)?
             }
+            cleanup_merge(read, locked, state.stale)?
             refresh_hints(read, locked, prk, state)
         }
-        Ok(body(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state)))
+        Ok(body(Store(cp: Some(cp), read: read, dir: locked, prk: prk, codec: codec, state: state)))
     })
     match locked {
         Ok(inner) => inner
@@ -2733,8 +2971,9 @@ fn open_unprotected_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Se
         if state.torn {
             rewrite_prefix(read, locked, state.active, state.kept)?
         }
+        cleanup_merge(read, locked, state.stale)?
         refresh_hints(read, locked, prk, state)
-        Ok(body(Store(cp: None, dir: locked, prk: prk, codec: codec, state: state)))
+        Ok(body(Store(cp: None, read: read, dir: locked, prk: prk, codec: codec, state: state)))
     })
     match locked {
         Ok(inner) => inner
@@ -2745,8 +2984,9 @@ fn open_unprotected_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Se
 // What a store is: the answer of `describe`. No record's content, key or
 // label is in it.
 pub struct Description {
-    // The format version of the newest record: `1` for a record written
-    // before ADR 0053, `2` for one with a version in its header.
+    // The highest format version any record holds: `1` for a record written
+    // before ADR 0053, `2` for one with a version in its header, and `5` once
+    // a merge left a skip line.
     pub format: Int,
     // The sequence number of the last record, `0` for a store with none.
     pub sequence: Int,
@@ -2910,6 +3150,9 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
     }
     var at_id = ""
     var n = 0
+    // The next record's sequence number, and the last one that checked.
+    var expect = first
+    var reached = 0
     var broken = false
     while n < count {
         let line = lines.at(n)
@@ -2921,13 +3164,24 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
             }
             break
         }
-        let seq = first + number - 1
+        let seq = expect
         match check_line(line, number, seq, prev, prk) {
             Ok(c) => {
-                prev = Some(c.id)
                 report.lines = number
-                if has_snapshot && seq == ends {
-                    at_id = c.id
+                if c.skip > 0 {
+                    prev = Some(c.end)
+                    expect = c.skip + 1
+                    reached = c.skip
+                    if has_snapshot && c.skip == ends {
+                        at_id = c.end
+                    }
+                } else {
+                    prev = Some(c.id)
+                    expect = seq + 1
+                    reached = seq
+                    if has_snapshot && seq == ends {
+                        at_id = c.id
+                    }
                 }
             }
             Err(e) => {
@@ -2943,7 +3197,7 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
     if has_snapshot {
         if first > ends {
             report = damage(report, 0, "S0005", "the log starts at record {first}, after the record {ends} that the snapshot ends at")
-        } else if ends - first > count - 2 {
+        } else if ends > reached {
             report = damage(report, 0, "S0005", "the snapshot ends at record {ends}, which the log does not reach")
         } else if at_id != ends_at {
             report = damage(report, ends, "S0005", "the record is not the one the snapshot ends at")
@@ -3611,6 +3865,7 @@ impl<T> Store<T> {
             self.state.snap_head = self.state.head
             self.state.snap_total = self.state.labels.len() + 1
         }
+        self.state.snapshot = self.state.seq
         sync_io(self.dir.sync())?
         match self.cp {
             Some(cp) => write_checkpoint(cp, self.state.seq, self.state.head)?
@@ -3718,6 +3973,357 @@ fn snapshot_line<T>(prk: Secret<Bytes>, state: State<T>, n: Int, total: Int, lin
     let body = seal(prk, state.seq, "snapshot line key {n}", "snapshot line nonce {n}", header, plain)?
     let id = hash(body)
     Ok("{id} {body}")
+}
+
+// ---- Merging closed segments (ADR 0054, ticket #1097) ---------------------
+//
+// A merge replaces the closed segments by one that holds only the records
+// that are still live, so the dead ones (a key's older versions, a deleted
+// key) stop costing space and open time. The live records keep their lines
+// as they were, with their sequence numbers, seals and links, so nothing is
+// re-sealed and the chain is the same; each run of dropped records is one
+// sealed skip line that names the hash at its end. The order is the
+// snapshot's: write `merge.tmp`, sync it, rename it over the first closed
+// segment (its name is the first record, which the output starts at too),
+// sync the directory, then remove the other inputs, oldest first, with a
+// directory sync after each. A crash before the rename leaves the inputs; a
+// crash after it leaves an output that holds the inputs left, which open
+// does not read and a writer removes.
+
+// A run of live records of one label that a merge wrote in a row (a block):
+// the sequence numbers of its first and last record and their label. A block
+// ends when the label changes and at a skip line, so no merged unit holds two
+// labels. A store records no writer on a record, so the label is the whole
+// rule here.
+pub struct MergeBlock {
+    pub first: Int,
+    pub last: Int,
+    pub label: Label,
+}
+
+// What a merge did: the closed segments it replaced (`0` when it found
+// nothing to do), the records it kept and the ones it dropped, and the
+// blocks of the merged segment.
+pub struct Merged {
+    pub segments: Int,
+    pub kept: Int,
+    pub dropped: Int,
+    pub blocks: List<MergeBlock>,
+}
+
+// The merged segment, written and synced as `merge.tmp`, and where each
+// live record is in it.
+struct Merging {
+    merged: Merged,
+    placed: Map<Untrusted<String>, Loc>,
+    name: String,
+}
+
+fn nothing_merged() -> Merged {
+    Merged(segments: 0, kept: 0, dropped: 0, blocks: [])
+}
+
+// The record a segment named `name` starts at: `0` for `log`.
+fn seg_first(name: String) -> Int {
+    match name.strip_prefix("log.") {
+        Some(rest) => {
+            match rest.parse_int() {
+                Some(n) => n
+                None => 0
+            }
+        }
+        None => 0
+    }
+}
+
+// Remove what a merge that a crash cut short left: `merge.tmp`, and the
+// segments `stale` names (oldest first, each removal made durable before the
+// next). Never a file that open reads.
+fn cleanup_merge(read: DirRead, dir: DirWrite, stale: List<String>) -> Result<(), StoreError> {
+    if sync_exists(read.exists(Path.new("merge.tmp")))? {
+        sync_io(dir.remove_file(Path.new("merge.tmp")))?
+        sync_io(dir.sync())?
+    }
+    for name in stale {
+        let _ = dir.remove_file(Path.new(hint_name(hint_first(name, 0))))
+        sync_io(dir.remove_file(Path.new(name)))?
+        sync_io(dir.sync())?
+    }
+    Ok(())
+}
+
+fn spill(file: FileWrite, batch: List<Untrusted<String>>) -> Result<(), StoreError> {
+    let text = "\n".join(batch)
+    sync_io(file.append("{text}\n"))
+}
+
+// Read the closed segments twice and write the merged one to `merge.tmp`:
+// the first pass checks every line and finds, for each key, its last record
+// in the run; the active segment gives the keys written after it. A record
+// is dead when its key has a later record, and a `delete` that is a key's
+// last record is dead only when no earlier record can be shadowed by it: the
+// run starts at record 1 and there is no snapshot. `None` when there is
+// nothing to drop and one segment to keep.
+fn write_merge<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State<T>) -> Result<Option<Merging>, StoreError> {
+    var segs: List<Seg> = []
+    for name in state.closed {
+        segs.push(seg_of(read, name, seg_first(name))?)
+    }
+    var latest: Map<Untrusted<String>, Int> = Map.new()
+    var head: Option<Untrusted<String>> = None
+    var seq = 0
+    var total = 0
+    var run_first = 0
+    // The record the snapshot ends at: a merge keeps it, dead or not, so that
+    // open can still check it against the snapshot's `head`; a skip line that
+    // stood for it could not be told from a dropped record (and the snapshot's
+    // end would lie inside a run).
+    let ends = if state.snapshot > state.snap_seq { state.snapshot } else { state.snap_seq }
+    var ends_seen = 0
+    var n = 0
+    var pass = seg_lines(read, segs)
+    while true {
+        let line = match pass.line()? {
+            Some(l) => l
+            None => {
+                break
+            }
+        }
+        n = n + 1
+        let want = if n == 1 { first_seq(line) } else { seq + 1 }
+        if n == 1 {
+            run_first = want
+            if want < 1 {
+                return Err(chain(1, "the first record does not read"))
+            }
+        }
+        let c = check_line(line, n, want, head, prk)?
+        if c.skip > 0 {
+            seq = c.skip
+            head = Some(c.end)
+        } else {
+            seq = want
+            head = Some(c.id)
+            latest.put(c.name, if c.put { want } else { 0 - want })
+            if want == ends {
+                ends_seen = if c.put { want } else { 0 - want }
+            }
+            total = total + 1
+        }
+    }
+    var later: Map<Untrusted<String>, Bool> = Map.new()
+    var tail = lines_of(read, Path.new(state.active), state.active_bytes)
+    var tail_seq = state.active_first
+    while true {
+        let line = match tail.line()? {
+            Some(l) => l
+            None => {
+                break
+            }
+        }
+        let c = check_line(line, tail_seq, tail_seq, None, prk)?
+        later.put(c.name, true)
+        tail_seq = tail_seq + 1
+    }
+    // A `delete` that is a key's last record says the key is gone, and the
+    // records it hides may be before the run: in an older segment (then the
+    // run does not start at record 1) or in the snapshot (then a snapshot
+    // file exists). Only when neither can hold the key is the delete itself
+    // dead; otherwise it stays, or the key would be live again.
+    let drop_deletes = run_first == 1 && !sync_exists(read.exists(Path.new("snapshot")))?
+    var kept = 0
+    for entry in latest.entries() {
+        let live = later.get(entry.key).is_none() && (entry.value > 0 || !drop_deletes)
+        if live {
+            kept = kept + 1
+        }
+    }
+    var dropped = total - kept
+    if ends_seen != 0 && dropped > 0 {
+        // The record at the snapshot's end is kept when it is dead.
+        var live_ends = false
+        for entry in latest.entries() {
+            if entry.value == ends_seen && later.get(entry.key).is_none() && (entry.value > 0 || !drop_deletes) {
+                live_ends = true
+            }
+        }
+        if !live_ends {
+            kept = kept + 1
+            dropped = dropped - 1
+        }
+    }
+    if dropped == 0 && segs.len() == 1 {
+        return Ok(None)
+    }
+    let out = segs.at(0).name
+    let tmp = Path.new("merge.tmp")
+    sync_io(dir.write(tmp, ""))?
+    let file = dir.restrict_to_file(tmp)
+    var batch: List<Untrusted<String>> = []
+    var batched = 0
+    var at = 0
+    var placed: Map<Untrusted<String>, Loc> = Map.new()
+    var blocks: List<MergeBlock> = []
+    var open_block = false
+    var block = MergeBlock(first: 0, last: 0, label: Label(classification: Classification.Public, trust: Trust.Untrusted))
+    var skip_first = 0
+    var skip_last = 0
+    var skip_prev: Untrusted<String> = FIRST
+    var skip_end: Untrusted<String> = FIRST
+    var chain_head: Untrusted<String> = FIRST
+    var chain_seq = 0
+    var m = 0
+    var again = seg_lines(read, segs)
+    while true {
+        let line = match again.line()? {
+            Some(l) => l
+            None => {
+                break
+            }
+        }
+        m = m + 1
+        let want = if m == 1 { first_seq(line) } else { chain_seq + 1 }
+        let prev = if m == 1 { None } else { Some(chain_head) }
+        let c = check_line(line, m, want, prev, prk)?
+        var dead = true
+        if c.skip > 0 {
+            if skip_first == 0 {
+                skip_first = want
+                skip_prev = if m == 1 { prev_of(line) } else { chain_head }
+            }
+            skip_last = c.skip
+            skip_end = c.end
+            chain_seq = c.skip
+            chain_head = c.end
+        } else {
+            let signed = if c.put { want } else { 0 - want }
+            dead = later.get(c.name).is_some() || latest.get(c.name) != Some(signed) || (!c.put && drop_deletes)
+            if want == ends {
+                dead = false
+            }
+            if dead {
+                if skip_first == 0 {
+                    skip_first = want
+                    skip_prev = if m == 1 { prev_of(line) } else { chain_head }
+                }
+                skip_last = want
+                skip_end = c.id
+            }
+            chain_seq = want
+            chain_head = c.id
+        }
+        if !dead {
+            if skip_first > 0 {
+                let text = skip_line(prk, skip_first, skip_last, skip_prev, skip_end)?
+                batch.push(text)
+                batched = batched + text.byte_len() + 1
+                at = at + text.byte_len() + 1
+                skip_first = 0
+                if open_block {
+                    blocks.push(block)
+                    open_block = false
+                }
+            }
+            if open_block && !same_label(block.label, c.written) {
+                blocks.push(block)
+                open_block = false
+            }
+            if open_block {
+                block.last = want
+            } else {
+                block = MergeBlock(first: want, last: want, label: c.written)
+                open_block = true
+            }
+            if c.put {
+                placed.put(c.name, Loc(file: out, at: at, len: line.byte_len(), seq: want, line: 0, id: c.id))
+            }
+            batch.push(line)
+            batched = batched + line.byte_len() + 1
+            at = at + line.byte_len() + 1
+        }
+        if batched >= CHUNK {
+            spill(file, batch)?
+            batch = []
+            batched = 0
+        }
+    }
+    if skip_first > 0 {
+        batch.push(skip_line(prk, skip_first, skip_last, skip_prev, skip_end)?)
+        if open_block {
+            blocks.push(block)
+            open_block = false
+        }
+    }
+    if open_block {
+        blocks.push(block)
+    }
+    if batch.len() > 0 {
+        spill(file, batch)?
+    }
+    sync_io(file.sync())?
+    Ok(Some(Merging(merged: Merged(segments: segs.len(), kept: kept, dropped: dropped, blocks: blocks), placed: placed, name: out)))
+}
+
+impl<T> Store<T> {
+    // Merge the closed segments into one that holds only the live records
+    // (ADR 0054): the versions of a key that a later record replaced, and a
+    // deleted key, are dropped, and each run of dropped records is left as one
+    // sealed skip line, so the chain, the sequence numbers and the signed
+    // checkpoint hold as before. The live records are copied as they are and
+    // are never opened or sealed again. The active segment is never merged,
+    // so a store with no closed segment, or none with a record to drop and
+    // one segment to keep, changes nothing. The order is the snapshot's
+    // (write `merge.tmp`, sync, rename, sync the directory, remove the other
+    // inputs oldest first, a directory sync after each), so a crash at any
+    // step leaves a store that opens with every live record. `Merged.blocks`
+    // lists the runs of one label that the output holds. A reader made with
+    // `read_only` or `read_large` before a merge reads from files it removes.
+    pub fn merge(var self) -> Result<Merged, StoreError> {
+        if self.state.closed.len() == 0 || self.state.active_bytes == 0 {
+            return Ok(nothing_merged())
+        }
+        let plan = match write_merge(self.read, self.dir, self.prk, self.state)? {
+            Some(p) => p
+            None => {
+                return Ok(nothing_merged())
+            }
+        }
+        let out = plan.name
+        let names = self.state.closed
+        // The hints of the segments that go are removed first: a merged
+        // segment holds skip lines, which a hint does not describe, and the
+        // first input's name is the output's, so its old hint would stand
+        // for a file that is not the one it was made for.
+        for name in names {
+            let _ = self.dir.remove_file(Path.new(hint_name(hint_first(name, self.state.first))))
+        }
+        sync_io(self.dir.rename(Path.new("merge.tmp"), Path.new(out)))?
+        var rest: List<String> = []
+        var i = 1
+        while i < names.len() {
+            rest.push(names.at(i))
+            i = i + 1
+        }
+        self.state.closed = [out]
+        self.state.stale = rest
+        if self.state.fetcher.is_some() {
+            for entry in plan.placed.entries() {
+                match self.state.locs.get(entry.key) {
+                    Some(old) => {
+                        if old.seq == entry.value.seq {
+                            self.state.locs.put(entry.key, entry.value)
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        sync_io(self.dir.sync())?
+        cleanup_merge(self.read, self.dir, rest)?
+        self.state.stale = []
+        self.state.format = SKIP_FORMAT
+        Ok(plan.merged)
+    }
 }
 
 // ---- Hint files (ADR 0054, ticket #1098) -----------------------------------
@@ -3872,31 +4478,6 @@ struct Hint {
     entries: List<HEntry>,
 }
 
-// What the link in a record's header names, or empty when it does not read.
-fn prev_of(line: Untrusted<String>) -> Untrusted<String> {
-    let parts = match line.split_once(" ") {
-        Some(p) => p
-        None => {
-            return ""
-        }
-    }
-    let halves = match parts.at(1).split_once(" ") {
-        Some(p) => p
-        None => {
-            return ""
-        }
-    }
-    match json.parse(halves.at(0)) {
-        Ok(v) => {
-            match v.text("prev") {
-                Some(p) => p
-                None => ""
-            }
-        }
-        Err(_) => ""
-    }
-}
-
 // The entries a segment left, in the order of `ins`.
 fn hint_entries(net: SegNet) -> List<HEntry> {
     var out: List<HEntry> = []
@@ -4007,6 +4588,20 @@ impl<T> Store<T> {
 }
 
 impl<T> State<T> {
+    // Forget that the segment `name` wants a hint file.
+    fn unwant(var self, name: String) {
+        var rest: List<Seg> = []
+        for seg in self.wanted {
+            if seg.name != name {
+                rest.push(seg)
+            }
+        }
+        self.wanted = rest
+        if !self.no_hint.contains(name) {
+            self.no_hint.push(name)
+        }
+    }
+
     // Take what a hint says of the segment after the records so far, as
     // replaying the segment's records would. Only for a state that reads on
     // demand: the hint holds no value.
@@ -4098,7 +4693,10 @@ fn hint_line_at(read: DirRead, prk: Secret<Bytes>, name: String, at: Int, len: I
     }
     match check_line(text, seq, seq, Some(prev), prk) {
         Ok(c) => {
-            if c.id == id {
+            // A hint never stands for a skip line (a merged segment): the
+            // line is a different kind of line, and its link onward is its
+            // end hash, not its own.
+            if c.skip == 0 && c.id == id {
                 Some(text)
             } else {
                 None
@@ -4258,6 +4856,9 @@ fn build_hint(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, seg: Seg) -> Res
         }
         match c {
             Some(k) => {
+                if k.skip > 0 {
+                    return Err(chain(n, "a merged segment has no hint file"))
+                }
                 let len = line.byte_len()
                 net.note(k.name, k.put, k.written, Loc(file: seg.name, at: at, len: len, seq: first + n - 1, line: 0, id: k.id), prev)
                 tail_prev = link
@@ -4288,8 +4889,10 @@ fn refresh_hints<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: Sta
     }
     var keep: List<Untrusted<String>> = []
     for name in state.closed {
-        let kept: Untrusted<String> = hint_name(hint_first(name, state.first))
-        keep.push(kept)
+        if !state.no_hint.contains(name) {
+            let kept: Untrusted<String> = hint_name(hint_first(name, state.first))
+            keep.push(kept)
+        }
     }
     match read.list_dir(Path.new(".")) {
         Ok(names) => {

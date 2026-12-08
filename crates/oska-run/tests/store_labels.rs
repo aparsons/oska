@@ -380,8 +380,7 @@ fn a_store_read_on_demand_gives_the_labels_the_records_were_written_with() {
     }"#;
     assert_eq!(
         run_with(&mut host, scan),
-        "alpha: public untrusted\nbeta: public trusted\n"
-            .replace(": ", " ")
+        "alpha: public untrusted\nbeta: public trusted\n".replace(": ", " ")
     );
 }
 

@@ -1210,3 +1210,234 @@ fn state_after_scan(n: usize) -> String {
     }
     out
 }
+
+// ---- hint files and a merge (#1097) -----------------------------------------------------------
+
+const MERGE: &str = "        let _ = st.merge()\n";
+
+fn is_skip(line: &str) -> bool {
+    line.contains("\"skip\":")
+}
+
+/// `multi()` after a writer merged its closed segments.
+fn merged_multi() -> FakeHost {
+    static FILES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let mut host = multi();
+        assert!(hints(&host).len() >= 4);
+        assert_eq!(stdout(&mut host, &writing(MERGE)), "done\n");
+        host.files_under("data")
+    });
+    from_files(files)
+}
+
+/// What a full replay gives for `merged_multi()`: the same values, and the
+/// scan in the order of the records the merge kept.
+fn merged_reference() -> String {
+    static OUT: OnceLock<String> = OnceLock::new();
+    OUT.get_or_init(|| {
+        let mut host = merged_multi();
+        stdout(&mut host, &read_full())
+    })
+    .clone()
+}
+
+#[test]
+fn a_merge_removes_the_hints_of_the_segments_it_replaces_and_makes_none_for_the_merged_one() {
+    let mut host = merged_multi();
+    // One closed segment (the merged one, which holds skip lines) and the
+    // active one; no hint stands for either.
+    let segs = segments(&host);
+    assert_eq!(segs.len(), 2, "{segs:?}");
+    assert!(lines(&host, &segs[0]).iter().any(|l| is_skip(l)));
+    assert!(hints(&host).is_empty(), "{:?}", hints(&host));
+    assert_eq!(stdout(&mut host, &read_large()), merged_reference());
+    // A writer's open does not make one for it either, and what it reads is
+    // the same.
+    assert_eq!(stdout(&mut host, &writing(NOTHING)), "done\n");
+    assert!(hints(&host).is_empty(), "{:?}", hints(&host));
+    assert_eq!(stdout(&mut host, &read_large()), merged_reference());
+    assert_eq!(stdout(&mut host, &read_full()), merged_reference());
+}
+
+#[test]
+fn a_hint_from_before_a_merge_is_ignored_and_removed_with_the_merged_segment() {
+    // The hints of the segments a merge replaced, put back (a restore, or a
+    // merge cut short before it removed them): the merged segment has the
+    // first replaced segment's name, so its old hint sits beside it.
+    let before = multi();
+    let merged = merged_multi();
+    let mut host = copy(&merged);
+    for name in hints(&before) {
+        host = replaced(&host, &name, &text(&before, &name));
+    }
+    assert!(!hints(&host).is_empty());
+    assert_eq!(through(&host), merged_reference());
+    // A writer's open removes them all: the merged segment holds skip lines
+    // and has no hint, the others stand for no segment.
+    assert_eq!(stdout(&mut host, &writing(NOTHING)), "done\n");
+    assert!(hints(&host).is_empty(), "{:?}", hints(&host));
+    assert_eq!(stdout(&mut host, &read_large()), merged_reference());
+}
+
+#[test]
+fn a_hint_never_stands_for_a_segment_with_a_skip_line_whatever_its_name_or_content() {
+    // Every hint of the old store planted over every name, beside a merged
+    // store: none is used for the merged segment (a skip line is its first
+    // or last line, or inside it), and a read is the reference.
+    let before = multi();
+    let merged = merged_multi();
+    let any: Vec<String> = hints(&before);
+    for from in &any {
+        for to in &any {
+            let attacked = replaced(&merged, to, &text(&before, from));
+            assert_eq!(through(&attacked), merged_reference(), "{from} over {to}");
+        }
+    }
+    // A merged store whose merged segment is cut or extended is refused
+    // as it is without hints.
+    let segs = segments(&merged);
+    let mut cut = lines(&merged, &segs[0]);
+    cut.pop();
+    let attacked = replaced(&merged, &segs[0], &format!("{}\n", cut.join("\n")));
+    let with = through(&attacked);
+    let bare = through(&without(&attacked, |name| name.starts_with("hint.")));
+    assert_eq!(with, bare);
+    assert!(
+        with.starts_with("S0002 ") || with.starts_with("S0005 "),
+        "{with}"
+    );
+}
+
+#[test]
+fn hints_are_rebuilt_after_a_merge_for_the_segments_that_are_not_merged() {
+    let mut host = merged_multi();
+    // More records, closing new segments after the merge; the writer notes
+    // them and keeps their hints, and a later open makes any that are
+    // missing, but never one for the merged segment.
+    let ops = format!(
+        "{NO_POLICY}{}{}{}{}{}{}{}{}",
+        limit(500),
+        put("k4", 40),
+        put("k5", 41),
+        put("k6", 42),
+        delete("k7"),
+        put("k8", 43),
+        put("k9", 44),
+        put("k4", 45),
+    );
+    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+    // The first segment the session closed was already there when it opened,
+    // so its hint is made by the next writer's open.
+    assert_eq!(stdout(&mut host, &writing(NOTHING)), "done\n");
+    let segs = segments(&host);
+    assert!(segs.len() >= 4, "{segs:?}");
+    // The merged segment (the first) and the active one have no hint.
+    let made = hints(&host);
+    assert!(!made.is_empty());
+    assert!(!made.contains(&"hint.000000000001".to_string()), "{made:?}");
+    let want = stdout(&mut host, &read_full());
+    assert_eq!(stdout(&mut host, &read_large()), want);
+    // Every hint removed: the next writer makes the same ones again.
+    let originals: BTreeMap<String, String> = made
+        .iter()
+        .map(|name| (name.clone(), text(&host, name)))
+        .collect();
+    let mut bare = without(&host, |name| name.starts_with("hint."));
+    assert_eq!(stdout(&mut bare, &writing(NOTHING)), "done\n");
+    let rebuilt: BTreeMap<String, String> = hints(&bare)
+        .into_iter()
+        .map(|name| (name.clone(), text(&bare, &name)))
+        .collect();
+    assert_eq!(rebuilt, originals);
+    assert_eq!(stdout(&mut bare, &read_large()), want);
+    // A merge again: the new segments go into the merged one, and their
+    // hints go with them.
+    let mut again = copy(&host);
+    assert_eq!(stdout(&mut again, &writing(MERGE)), "done\n");
+    assert!(hints(&again).is_empty(), "{:?}", hints(&again));
+    // The values are the same; the scan is in the order of the kept records.
+    let after = stdout(&mut again, &read_full());
+    assert_eq!(stdout(&mut again, &read_large()), after);
+    assert_eq!(
+        after.lines().take(11).collect::<Vec<_>>(),
+        want.lines().take(11).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_hints_or_without() {
+    let mut host = CrashHost::new(multi());
+    let out = run(
+        &program(&writing(MERGE)),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
+    assert_eq!(out.stdout, "done\n", "{out:#?}");
+    let recording = host.into_recording();
+    let mut seen = HashSet::new();
+    let mut crashes = 0;
+    let mut half = 0;
+    // A crash before the rename leaves the store as it was; after it, the
+    // merged one, whose scan is in the order of the records it kept.
+    let allowed = [reference(), merged_reference()];
+    recording.for_each_crash(Tears::Half, |crash| {
+        let files = crash.fs.files_under("data");
+        if !seen.insert(files.clone()) {
+            return;
+        }
+        crashes += 1;
+        let present = files.keys().any(|name| name.starts_with("hint."));
+        let has_merge_tmp = files.contains_key("merge.tmp");
+        let stale = segments(&crash.fs).len() > 2 && present;
+        if has_merge_tmp || stale {
+            half += 1;
+        }
+        // The store as the crash left it, and with its hints taken away.
+        for bare in [false, true] {
+            let mut fs = copy(&crash.fs);
+            if bare {
+                fs = without(&fs, |name| name.starts_with("hint."));
+            }
+            let read = run(&program(&read_large()), &mut fs, &["prog.osk".to_string()]);
+            assert!(
+                allowed.contains(&read.stdout),
+                "{} bare={bare}",
+                crash.describe()
+            );
+            let open = run(
+                &program(&writing(NOTHING)),
+                &mut fs,
+                &["prog.osk".to_string()],
+            );
+            assert_eq!(open.stdout, "done\n", "{} bare={bare}", crash.describe());
+            let read = run(&program(&read_large()), &mut fs, &["prog.osk".to_string()]);
+            assert!(
+                allowed.contains(&read.stdout),
+                "{} bare={bare}",
+                crash.describe()
+            );
+            let full = run(&program(&read_full()), &mut fs, &["prog.osk".to_string()]);
+            assert!(
+                allowed.contains(&full.stdout),
+                "{} bare={bare}",
+                crash.describe()
+            );
+            // No hint is left for a segment that is not there, or for a
+            // merged one.
+            for name in hints(&fs) {
+                let first = name.trim_start_matches("hint.");
+                let seg = if first == "000000000001" {
+                    "log".to_string()
+                } else {
+                    format!("log.{first}")
+                };
+                let kept = segments(&fs).contains(&seg);
+                let skipping = kept && lines(&fs, &seg).iter().any(|l| is_skip(l));
+                assert!(kept && !skipping, "{} left {name}", crash.describe());
+            }
+        }
+    });
+    assert!(crashes > 10, "{crashes}");
+    assert!(half >= 1, "no crash fell inside a merge");
+}
