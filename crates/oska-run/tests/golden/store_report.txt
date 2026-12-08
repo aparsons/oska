@@ -127,4 +127,7 @@ store: already held: the subject is already on hold
 S0029
 store: no actor: a keyring change names its actor: call set_actor first
 {"type":"urn:oska:store:S0029","title":"A keyring change names no actor","detail":"store: no actor: a keyring change names its actor: call set_actor first","code":"S0029"}
+S0030
+store: migration refused: a migration names its actor
+{"type":"urn:oska:store:S0030","title":"The migration was refused","detail":"store: migration refused: a migration names its actor","code":"S0030"}
 

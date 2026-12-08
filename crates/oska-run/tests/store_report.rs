@@ -191,6 +191,7 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.NotHeld,
         store.StoreError.AlreadyHeld,
         store.StoreError.NoActor,
+        store.StoreError.Migration("a migration names its actor"),
     ]
     for e in errors {
         io.println(e.code())?

@@ -38,9 +38,10 @@ use oska_run::{
 };
 
 /// `source` with every checkpoint-protected store call of the store tests
-/// (`store.open(read, dir, key, C, cp, ` and `store.read_protected(read, key,
-/// C, cp)`) turned into its call for a store with no checkpoint
-/// (`store.open_unprotected` and `store.read`).
+/// (`store.open(read, dir, key, C, cp, `, `store.open_migrating(read, dir,
+/// key, C, cp, ` and `store.read_protected(read, key, C, cp)`) turned into its
+/// call for a store with no checkpoint (`store.open_unprotected`,
+/// `store.open_unprotected_migrating` and `store.read`).
 ///
 /// A protected store signs a checkpoint on every commit and verifies one on
 /// every open, which the interpreter does in some 0.3 s each. A test that is
@@ -53,6 +54,11 @@ pub fn without_checkpoint(source: &str) -> String {
         source,
         "store.open(read, dir, key, ",
         "store.open_unprotected(read, dir, key, ",
+    );
+    let source = drop_checkpoint(
+        &source,
+        "store.open_migrating(read, dir, key, ",
+        "store.open_unprotected_migrating(read, dir, key, ",
     );
     drop_checkpoint(
         &source,

@@ -274,7 +274,11 @@ _Avoid_: migration number, revision (a revision is a sequence number)
 
 **Upcaster**:
 A declared step from one schema version to the next, given as the schema the old version was written with and either a function from the old JSON to the new, or no function (`Upcaster.direct`) when the change is compatible by Avro's rules, which the store checks when it opens (`Incompatible`, `S0017`). A read applies them in order, and nothing is rewritten on disk.
-_Avoid_: migration, converter, adapter
+_Avoid_: converter, adapter
+
+**Migration**:
+The one-time move of a store to its codec's schema version (`open_migrating`): a `migrate` record in the chain naming the old and new fingerprints and the actor, then a snapshot at the new version. Reading an older record through an upcaster is not a migration; it rewrites nothing.
+_Avoid_: upgrade (that is giving a store a checkpoint), conversion
 
 **Schema fingerprint**:
 The SHA-256 of a schema's structure (kinds, field names and order, which fields are required, string choices) with its descriptions left out, written in the header beside the schema version. A record whose fingerprint is not the one of its version's schema is refused, because the schema changed and the version did not.
