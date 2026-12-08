@@ -54,6 +54,34 @@
 #               (100k takes about 20 minutes, more than a CI job has) and
 #               OSKA_BENCH_STORE_RUNS=3 the runs (the stores are slow to
 #               build, so the default is 3, or `runs` when that is less).
+#
+#               The large stores (spec #1045, ticket #1099) are an opt-in. They
+#               run unprotected (no rollback checkpoint): a put into a
+#               protected store signs one with ed25519, 23 ms of CPU, so
+#               a million would take hours. A store is created protected by
+#               one put, and its marker is removed before the timed puts.
+#               The phases above (put, grow) are protected.
+#               OSKA_BENCH_STORE_LARGE="1000000" runs, for each size, the
+#               phases large_put (N puts over N/2 keys, so half the records
+#               are dead, into a store opened on demand with no snapshot, in
+#               segments of 4 MiB), large_open (an open on demand, with the
+#               hint files), large_open_nohint (the same with the hint files
+#               removed), large_scan (a scan of the live records that finds
+#               10) and large_merge (`merge()` of the closed segments). Each
+#               runs ONCE (OSKA_BENCH_STORE_LARGE_RUNS=1 is the default; a
+#               merge can only run once on a store) and the put alone takes
+#               about 15 minutes at 1M records on a 4-core x86_64 machine, and
+#               the store takes a few hundred MB of disk: run it detached,
+#               with a long timeout, never in CI. The store is built by
+#               large_put and the other phases copy it. OSKA_BENCH_STORE_LARGE
+#               is read apart from OSKA_BENCH_STORE_SIZES, and
+#               OSKA_BENCH_ONLY=store with OSKA_BENCH_STORE_SIZES="" and
+#               OSKA_BENCH_STORE_PHASES="" runs the large stores alone. Peak
+#               memory is not printed: run an executable's open with
+#               `python3 -c 'import resource,subprocess,sys;
+#               subprocess.run(sys.argv[1:]);print(resource.getrusage(
+#               resource.RUSAGE_CHILDREN).ru_maxrss)' <exe>` in a copy of the
+#               store (the guide's "Limits" section gives the figures).
 
 set -euo pipefail
 
@@ -187,6 +215,9 @@ best() {
       echo "bench-native.sh: $label: a timed run exited with status $status" >&2
       exit 1
     fi
+    # A phase that cannot run untimed first (a merge changes the store) has no
+    # `expected` yet: its first run is the one the others must match.
+    [ -e "$expected" ] || cp "$work/run.out" "$expected"
     if ! cmp -s "$expected" "$work/run.out"; then
       echo "bench-native.sh: $label: a timed run printed different output" >&2
       diff "$expected" "$work/run.out" | head -5 >&2 || true
@@ -332,6 +363,72 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             Ok(n) => io.println("seg {n}")?
             Err(e) => io.println(e.message())?
         }
+    } else if PHASE == "big_seed" {
+        // One protected put creates the store (a new store needs the
+        // checkpoint capability); the script then removes the marker.
+        let r = store.open(read, dir, key, codec, cp, |s: store.Store<Rec>| {
+            var st = s
+            let _ = st.put("key 0", Rec(id: 0, tag: "seed"))
+            st.len()
+        })
+        match r {
+            Ok(n) => io.println("big_seed {n}")?
+            Err(e) => io.println(e.message())?
+        }
+    } else if PHASE == "big" {
+        let r = store.open_large_unprotected(read, dir, key, codec, |s: store.Store<Rec>| {
+            var st = s
+            st.snapshot_after(0, 0)
+            for i in 0..N {
+                let k = i % KEYS
+                let _ = st.put("key {k}", Rec(id: i, tag: "record {i}"))
+            }
+            st.len()
+        })
+        match r {
+            Ok(n) => io.println("big {n}")?
+            Err(e) => io.println(e.message())?
+        }
+    } else if PHASE == "big_open" {
+        match store.read_large(read, key, codec) {
+            Ok(rd) => {
+                let n = rd.len()
+                io.println("big_open {n}")?
+            }
+            Err(e) => io.println(e.message())?
+        }
+    } else if PHASE == "big_scan" {
+        match store.read_large(read, key, codec) {
+            Ok(rd) => {
+                match rd.scan(store.Query.all().int_ge(|r: Rec| r.id, N - 10), N + 1) {
+                    Ok(rows) => {
+                        let n = rows.len()
+                        io.println("big_scan {n}")?
+                    }
+                    Err(e) => io.println(e.message())?
+                }
+            }
+            Err(e) => io.println(e.message())?
+        }
+    } else if PHASE == "big_merge" {
+        let r = store.open_large_unprotected(read, dir, key, codec, |s: store.Store<Rec>| {
+            var st = s
+            st.snapshot_after(0, 0)
+            match st.merge() {
+                Ok(m) => {
+                    let segs = m.segments
+                    let kept = m.kept
+                    let dropped = m.dropped
+                    let blocks = m.blocks.len()
+                    "merged {segs} segments, kept {kept}, dropped {dropped}, {blocks} blocks"
+                }
+                Err(_) => "merge failed"
+            }
+        })
+        match r {
+            Ok(text) => io.println(text)?
+            Err(e) => io.println(e.message())?
+        }
     } else if PHASE == "open_seg" || PHASE == "open_seg_nohint" {
         match store.read_large_protected(read, key, codec, cp) {
             Ok(rd) => {
@@ -450,10 +547,71 @@ echo "std.store, native, best CPU time of $store_runs runs (spec #1043):"
 echo
 echo "| Workload | Records | CPU time | Wall time | CPU per record |"
 echo "| -------- | ------: | -------: | --------: | -------------: |"
-for n in ${OSKA_BENCH_STORE_SIZES:-1000 10000}; do
-  for phase in ${OSKA_BENCH_STORE_PHASES:-put open scan snapshot grow open_grown}; do
+for n in ${OSKA_BENCH_STORE_SIZES-1000 10000}; do
+  for phase in ${OSKA_BENCH_STORE_PHASES-put open scan snapshot grow open_grown}; do
     result=$(store_phase "$phase" "$n")
     awk -v p="$phase" -v n="$n" -v c="${result% *}" -v w="${result#* }" \
       'BEGIN { printf "| %-8s | %7d | %5d ms | %6d ms | %11.1f us |\n", p, n, c, w, c * 1000 / n }'
   done
 done
+
+
+# The large stores (ticket #1099): an opt-in, see the header. The store that
+# large_put builds is kept in `big-cache-N` for the phases after it.
+large_phase() {
+  local phase="$1" n="$2" keys=$(($2 / 2)) cache base exe data
+  [ "$keys" -lt 1 ] && keys=1
+  cache="$work/big-cache-$n"
+  data="$work/store-data"
+  case "$phase" in
+  large_put)
+    rm -rf "$cache"
+    mkdir -p "$cache/data" "$cache/cp"
+    exe=$(store_exe big "$n" "$keys")
+    # A put into a protected store signs a checkpoint, about 23 ms of CPU
+    # (ed25519), so a million puts would take hours. The store is created
+    # protected with one untimed put, its marker is removed, and the N puts
+    # that are timed run on it unprotected (no checkpoint, so no rollback
+    # protection: the log, its hash chain and the seals are the same).
+    (cd "$cache" && "$(store_exe big_seed "$n" "$keys")" >/dev/null 2>&1)
+    rm -f "$cache/data/protected"
+    rm -f "$work/store.expected"
+    large_build() { (cd "$cache" && "$exe"); }
+    runs=1 best "$work/store.expected" "store large_put $n" large_build
+    ;;
+  *)
+    case "$phase" in
+    large_open | large_open_nohint) base=big_open ;;
+    large_scan) base=big_scan ;;
+    large_merge) base=big_merge ;;
+    esac
+    exe=$(store_exe "$base" "$n" "$keys")
+    rm -rf "$data"
+    cp -r "$cache" "$data"
+    # Without the hint files, the same open reads every record.
+    [ "$phase" = large_open_nohint ] && rm -f "$data"/data/hint.*
+    rm -f "$work/store.expected"
+    # Run once, from the store: the first run is the one timed, because a
+    # merge changes the store.
+    (cd "$data" && runs=1 best "$work/store.expected" "store $phase $n" "$exe")
+    rm -rf "$data"
+    ;;
+  esac
+}
+
+large_sizes="${OSKA_BENCH_STORE_LARGE:-}"
+if [ -n "$large_sizes" ]; then
+  echo
+  echo "std.store on demand, native, large stores, one run each (spec #1045, ticket #1099):"
+  echo
+  echo "| Workload | Records | CPU time | Wall time | CPU per record |"
+  echo "| -------- | ------: | -------: | --------: | -------------: |"
+  for n in $large_sizes; do
+    for phase in large_put large_open large_open_nohint large_scan large_merge; do
+      result=$(large_phase "$phase" "$n")
+      awk -v p="$phase" -v n="$n" -v c="${result% *}" -v w="${result#* }" \
+        'BEGIN { printf "| %-16s | %7d | %5d ms | %6d ms | %11.1f us |\n", p, n, c, w, c * 1000 / n }'
+    done
+    rm -rf "$work/big-cache-$n"
+  done
+fi
