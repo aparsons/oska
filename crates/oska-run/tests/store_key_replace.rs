@@ -353,3 +353,59 @@ fn a_crash_at_each_step_of_a_replacement_leaves_a_store_that_the_same_call_finis
     });
     assert!(crashes > 3, "{crashes}");
 }
+
+/// A copy of the store of three with the files named in `drop` left out.
+fn without(host: &FakeHost, drop: &[&str]) -> FakeHost {
+    let mut out = world();
+    for name in ["data/log", "data/protected", "cp/checkpoint"] {
+        if !drop.contains(&name) {
+            out = out.with_file(name, host.file(name).expect(name));
+        }
+    }
+    out
+}
+
+#[test]
+fn deleting_the_marker_makes_the_store_open_unprotected_and_describe_says_so() {
+    let host = store_of_three();
+    let mut bare = without(&host, &["data/protected"]);
+    let describe = r#"    match store.describe(read, key, codec) {
+        Ok(d) => io.println(json.encode(d.to_json()))?
+        Err(e) => io.println(e.code())?
+    }"#;
+    let text = stdout(&mut bare, describe);
+    assert!(text.contains(r#""rollback_protection":false"#), "{text}");
+    let plain = r#"    match store.read(read, key, codec) {
+        Ok(rd) => {
+            show(io, rd, "a")?
+            show(io, rd, "c")?
+        }
+        Err(e) => io.println(e.code())?
+    }"#;
+    assert_eq!(stdout(&mut bare, plain), "a=1\nc=3\n");
+    let opened = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
+        s.len()
+    })
+    match r {
+        Ok(n) => io.println("{n}")?
+        Err(e) => io.println(e.code())?
+    }"#;
+    assert_eq!(stdout(&mut bare, opened), "3\n");
+    // A program that must not accept this opens with the marker required.
+    let out = stdout(&mut bare, &reading("old"));
+    assert!(out.starts_with("S0010 "), "{out}");
+}
+
+#[test]
+fn a_store_whose_checkpoint_file_is_missing_is_not_replaced_or_recovered() {
+    let host = store_of_three();
+    let mut missing = without(&host, &["cp/checkpoint"]);
+    let out = stdout(&mut missing, &replace("old", "new"));
+    assert!(out.starts_with("S0010 "), "{out}");
+    let out = stdout(&mut missing, &recover("lost", "new"));
+    assert!(out.starts_with("S0010 "), "{out}");
+    assert!(
+        missing.file("cp2/checkpoint").is_none(),
+        "nothing was signed"
+    );
+}

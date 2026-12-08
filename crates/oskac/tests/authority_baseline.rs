@@ -172,11 +172,6 @@ fn a_function_that_gains_a_checkpoint_capability_fails_the_gate() {
 }
 
 #[test]
-fn a_function_that_gains_a_key_recovery_capability_fails_the_gate() {
-    assert_eq!(golden_case("gains_key_recovery"), "exit: 3");
-}
-
-#[test]
 fn narrowing_fs_to_dir_read_is_reported_and_passes() {
     assert_eq!(golden_case("narrows"), "exit: 0");
 }

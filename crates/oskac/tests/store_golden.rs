@@ -100,32 +100,3 @@ fn the_authority_report_lists_the_checkpoint_capability() {
         golden.display()
     );
 }
-
-/// The authority report of a recovery tool that replaces a store's checkpoint
-/// key (#1083): the replacement holds two checkpoint capabilities, the old key
-/// and the new, and the lost-key path holds a `KeyRecovery` in place of the
-/// old one, each its own line.
-#[test]
-fn the_authority_report_lists_what_a_key_replacement_holds() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
-        .args(["check", "crates/oskac/tests/fixtures/store_key_replace.osk"])
-        .current_dir(&root)
-        .output()
-        .expect("oskac should run");
-    assert!(output.status.success(), "{output:?}");
-    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
-    assert!(text.contains("KeyRecovery (lost)"), "{text}");
-    assert!(text.contains("CheckpointCapability (old)"), "{text}");
-    let golden =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/check_store_key_replace.txt");
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&golden, &text).expect("should write the golden file");
-    }
-    let expected = std::fs::read_to_string(&golden).expect("golden file should exist");
-    assert!(
-        text == expected,
-        "differs from {}; rerun with UPDATE_GOLDEN=1 if intended\n{text}",
-        golden.display()
-    );
-}

@@ -6,6 +6,10 @@
 //! over `oska_run::CrashHost` (`formal/tla/store-log.md`, `NoHalfBatch`). The
 //! sweeps use an unprotected store, because a protected one signs with
 //! Ed25519, which is slow in the interpreter.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 
@@ -435,4 +439,246 @@ fn recovered_state(fs: &mut FakeHost) -> String {
         return "k1=-\nk2=-\nk3=-\nk4=-\nk5=-\n".to_string();
     }
     shown.stdout
+}
+
+// ---- format version: the highest of any record held -----------------------------------------
+
+/// Print the format that `describe` reports, from `store.describe`.
+const FORMAT_NOW: &str = r#"    match store.describe(read, key, codec) {
+        Ok(d) => {
+            let f = d.format
+            io.println("format {f}")?
+        }
+        Err(e) => io.println(e.message())?
+    }"#;
+
+#[test]
+fn describe_reports_the_highest_format_of_any_record_held() {
+    let mut host = world();
+    assert_eq!(stdout(&mut host, FORMAT_NOW), "format 2\n");
+    // A batch and then a put: the live writer reports 3 at once.
+    let ops = format!(
+        "{BATCH}\n        let live = st.describe().format\n        let _ = st.put(\"k4\", item(4))\n        let after = st.describe().format\n        let _ = st.put(\"k5\", item(live * 10 + after))\n"
+    );
+    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+    // The last record is a put in format 2, and a reopen still says 3.
+    assert_eq!(stdout(&mut host, FORMAT_NOW), "format 3\n");
+    assert_eq!(
+        stdout(&mut host, SHOW_ALL),
+        "k1=-\nk2=20\nk3=3\nk4=4\nk5=33\n",
+        "the writer saw 3 before and after the put"
+    );
+    // A snapshot after the batch keeps it: the log then holds only the put.
+    let snap = "        let _ = st.snapshot()\n";
+    assert_eq!(stdout(&mut host, &writing(snap)), "done\n");
+    assert_eq!(log_lines(&host).len(), 1, "the log's front was dropped");
+    assert_eq!(stdout(&mut host, FORMAT_NOW), "format 3\n");
+    // And a later put, then a reopen from the snapshot and the log's tail.
+    let more = "        let _ = st.put(\"k1\", item(1))\n";
+    assert_eq!(stdout(&mut host, &writing(more)), "done\n");
+    assert_eq!(stdout(&mut host, FORMAT_NOW), "format 3\n");
+}
+
+// ---- a batch record in a format that has none -----------------------------------------------
+
+/// Writes `/data/log` with one record, sealed under "store key" as the store
+/// does it, whose header says format 2 and whose content is a batch.
+const FORGE: &str = r#"use std.chacha20poly1305
+use std.hkdf
+use std.json
+use std.sha2
+
+fn copied(data: Untrusted<Bytes>) -> Bytes {
+    var out = Bytes.new()
+    for i in 0..data.len() {
+        out.push(data.at(i))
+    }
+    out
+}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    let dir = fs.write_only().restrict_to("/data")
+    let prk = hkdf.extract(Secret.new("oska.store.v1".to_bytes()), Secret.new("store key".to_bytes()))
+    let enc = hkdf.expand(prk, "key 1".to_bytes(), 32)
+    let nonce_key = hkdf.expand(prk, "nonce 1".to_bytes(), 32)
+    match enc {
+        Some(e) => match nonce_key {
+            Some(n) => {
+                let content = json.encode(json.Value.Object([
+                    json.Member(key: "op", value: json.Value.Text("batch")),
+                    json.Member(key: "entries", value: json.Value.List([])),
+                ]))
+                let plain = Secret.new(copied(content.to_bytes()))
+                var material = n
+                material.append(plain)
+                let nonce = sha2.sha256_secret(material).slice(0, 12).expose()
+                let header = json.encode(json.Value.Object([
+                    json.Member(key: "format", value: json.Value.Number(json.Number.from_int(2))),
+                    json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(1))),
+                    json.Member(key: "prev", value: json.Value.Text("0000000000000000000000000000000000000000000000000000000000000000")),
+                    json.Member(key: "class", value: json.Value.Text("public")),
+                    json.Member(key: "trust", value: json.Value.Text("untrusted")),
+                ]))
+                match chacha20poly1305.seal(e, nonce, copied(header.to_bytes()), plain) {
+                    Some(sealed) => {
+                        let nonce_hex = nonce.to_hex()
+                        let sealed_hex = sealed.expose().to_hex()
+                        let body = "{header} {nonce_hex}{sealed_hex}"
+                        let id = sha2.sha256(body.to_bytes()).to_hex()
+                        let _ = dir.write(Path.new("log"), "{id} {body}\n")
+                        io.println("forged")?
+                    }
+                    None => io.println("no seal")?
+                }
+            }
+            None => io.println("no key")?
+        }
+        None => io.println("no key")?
+    }
+    Ok(())
+}
+"#;
+
+#[test]
+fn a_batch_record_in_a_header_format_below_three_is_content_s0004() {
+    let mut host = FakeHost::new().with_dir("data");
+    let out = run(FORGE, &mut host, &["prog.osk".to_string()]);
+    assert_eq!(out.stdout, "forged\n", "{out:#?}");
+    let shown = stdout(&mut host, SHOW_ALL);
+    assert_eq!(
+        shown,
+        "store: corrupt log: line 1: a batch in a format that has none\n"
+    );
+}
+
+// ---- a protected store ----------------------------------------------------------------------
+
+fn protected_program(body: &str) -> String {
+    let base = program("");
+    let head = base.split("fn main").next().expect("the program's head");
+    format!(
+        r#"use std.ed25519
+{head}
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
+    let read = fs.read_only().restrict_to("/data")
+    let dir = fs.write_only().restrict_to("/data")
+    let key = Secret.new("store key".to_bytes())
+    let codec = store.Codec.new(to_value, from_value)
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
+{body}
+    Ok(())
+}}
+"#
+    )
+}
+
+/// Open a protected store and write its first `records` records: a put, a
+/// batch of two puts, and a batch of a put and a delete.
+fn protected_write(records: usize) -> String {
+    let ops = [
+        "        let _ = st.put(\"k1\", Item(name: \"k1\", qty: 1))\n",
+        "        let _ = st.batch([store.Write.put(\"k2\", item(2)), store.Write.put(\"k3\", item(3))])\n",
+        "        let _ = st.batch([store.Write.put(\"k4\", item(4)), store.Write.delete(\"k1\")])\n",
+    ];
+    format!(
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
+        var st = s
+{}        "done"
+    }})
+    match r {{
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }}"#,
+        ops[..records].concat()
+    )
+}
+
+const PROTECTED_SHOW: &str = r#"    match store.read_protected(read, key, codec, cp) {
+        Ok(rd) => {
+            show(io, rd, "k1")?
+            show(io, rd, "k2")?
+            show(io, rd, "k3")?
+            show(io, rd, "k4")?
+            show(io, rd, "k5")?
+        }
+        Err(e) => {
+            let code = e.code()
+            io.println(code)?
+        }
+    }"#;
+
+fn protected_world(log: &[String], like: &FakeHost) -> FakeHost {
+    let mut out = FakeHost::new().with_dir("data").with_dir("cp");
+    for name in ["data/protected", "cp/checkpoint"] {
+        out = out.with_file(name, like.file(name).expect(name));
+    }
+    out.with_file("data/log", &format!("{}\n", log.join("\n")))
+}
+
+#[test]
+fn a_batch_on_a_protected_store_signs_one_checkpoint_and_a_cut_log_is_refused() {
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+    let out = run(
+        &protected_program(&protected_write(3)),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
+    assert_eq!(out.stdout, "done\n", "{out:#?}");
+    let log = log_lines(&host);
+    assert_eq!(log.len(), 3, "a put and two batches: {log:#?}");
+    // The checkpoint is at the last record, whose hash is the line's first word.
+    let checkpoint = host.file("cp/checkpoint").expect("the checkpoint");
+    let head = log[2].split(' ').next().expect("hash");
+    assert!(checkpoint.contains(r#""seq":3"#), "{checkpoint}");
+    assert!(
+        checkpoint.contains(&format!(r#""head":"{head}""#)),
+        "{checkpoint}"
+    );
+    let whole = "k1=-\nk2=2\nk3=3\nk4=4\nk5=-\n";
+    let shown = run_differential(&mut host, &protected_program(PROTECTED_SHOW), &[]);
+    assert_eq!(shown.stdout, whole, "{shown:#?}");
+    // A log cut back, even by one record, is refused: the checkpoint is ahead.
+    for kept in [2, 1] {
+        let mut cut = protected_world(&log[..kept], &host);
+        let shown = run_differential(&mut cut, &protected_program(PROTECTED_SHOW), &[]);
+        assert_eq!(shown.stdout, "S0010\n", "{kept} records kept: {shown:#?}");
+    }
+    // A checkpoint one record behind the log is how a crash between the
+    // log's sync and the checkpoint's write looks, and it opens.
+    let older = |records: usize| {
+        let mut h = FakeHost::new().with_dir("data").with_dir("cp");
+        let out = run(
+            &protected_program(&protected_write(records)),
+            &mut h,
+            &["prog.osk".to_string()],
+        );
+        assert_eq!(out.stdout, "done\n", "{out:#?}");
+        h
+    };
+    let behind_by_one = older(2);
+    let mut lagging = protected_world(&log, &host).with_file(
+        "cp/checkpoint",
+        behind_by_one.file("cp/checkpoint").expect("checkpoint"),
+    );
+    let shown = run_differential(&mut lagging, &protected_program(PROTECTED_SHOW), &[]);
+    assert_eq!(shown.stdout, whole, "{shown:#?}");
+    // Two records behind is refused.
+    let behind_by_two = older(1);
+    let mut stale = protected_world(&log, &host).with_file(
+        "cp/checkpoint",
+        behind_by_two.file("cp/checkpoint").expect("checkpoint"),
+    );
+    let shown = run_differential(&mut stale, &protected_program(PROTECTED_SHOW), &[]);
+    assert_eq!(shown.stdout, "S0010\n", "{shown:#?}");
 }
