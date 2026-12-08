@@ -14,12 +14,29 @@ mod common;
 
 use common::run_differential;
 use oska_run::{run, CrashHost, FakeHost, Tears};
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 const SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
 
 /// `main` with `io`, `read` and `dir` on `/data`, the checkpoint capability
 /// `cp` on `/cp`, signed with the key of `seed`; `body` runs inside it.
+///
+/// The capability costs an Ed25519 key derivation in the interpreter each
+/// time a program runs, so a body that does not use `cp` runs without it.
 fn program(seed: &str, body: &str) -> String {
+    let main_body = if body.contains(", cp") {
+        format!(
+            r#"    match capability(fs, "{seed}") {{
+        Some(cp) => {{
+{body}
+        }}
+        None => io.println("no key")?
+    }}"#
+        )
+    } else {
+        body.to_string()
+    };
     format!(
         r#"use std.ed25519
 use std.json
@@ -62,12 +79,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("store key".to_bytes())
     let codec = store.Codec.new(to_value, from_value)
-    match capability(fs, "{seed}") {{
-        Some(cp) => {{
-{body}
-        }}
-        None => io.println("no key")?
-    }}
+{main_body}
     Ok(())
 }}
 "#
@@ -116,18 +128,11 @@ fn world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
-fn stdout_with(seed: &str, host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(seed, body), &[]);
-    assert!(
-        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
-        "{body}: {out:#?}"
-    );
-    out.stdout
-}
-
-/// The interpreter alone, for the walk over crashes: the differential run
-/// would build a native program for each of them.
-fn interpreted(host: &mut FakeHost, body: &str) -> String {
+/// The program on the interpreter alone: Ed25519 is slow there, and a native
+/// build of each distinct program is slower still, so only the upgrade in
+/// `an_upgrade_turns_protection_on_and_the_same_store_then_refuses_a_cut_log`
+/// also builds natively.
+fn stdout(host: &mut FakeHost, body: &str) -> String {
     let out = run(&program(SEED, body), host, &["prog.osk".to_string()]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -136,8 +141,14 @@ fn interpreted(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
-fn stdout(host: &mut FakeHost, body: &str) -> String {
-    stdout_with(SEED, host, body)
+/// The same on the interpreter and the native build, which must agree.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
+    let out = run_differential(host, &program(SEED, body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
 }
 
 const DESCRIBE: &str = r#"    match store.describe(read, key, codec) {
@@ -171,9 +182,21 @@ const OLD_WRITE: &str = r#"    let r = store.open_unprotected(read, dir, key, co
         }
     }"#;
 
-fn three_records(host: &mut FakeHost) {
-    let ops = format!("{}{}{}", put("a", 1), put("b", 2), put("c", 3));
-    assert_eq!(stdout(host, &writing(&ops)), "done\n");
+/// The store of three records with a checkpoint, signed once for the whole
+/// test file: each test copies its files into a world of its own.
+fn three_records() -> FakeHost {
+    static FILES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    FILES
+        .get_or_init(|| {
+            let mut host = world();
+            let ops = format!("{}{}{}", put("a", 1), put("b", 2), put("c", 3));
+            assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+            ["data/log", "data/protected", "cp/checkpoint"]
+                .map(|name| (name, host.file(name).expect(name).to_string()))
+                .to_vec()
+        })
+        .iter()
+        .fold(world(), |host, (name, text)| host.with_file(name, text))
 }
 
 /// The store of `host` as one made before checkpoints is: its log, with no
@@ -196,8 +219,7 @@ const ON: &str = "{\"format\":2,\"sequence\":3,\"records\":3,\"snapshot\":0,\"mo
 
 #[test]
 fn an_older_store_opens_without_a_capability_and_says_rollback_protection_is_off() {
-    let mut full = world();
-    three_records(&mut full);
+    let full = three_records();
     let mut old = older(&full);
     assert_eq!(stdout(&mut old, DESCRIBE), OFF);
     assert_eq!(stdout(&mut old, OLD_WRITE), "done\n");
@@ -218,10 +240,9 @@ const READ_OLD: &str = r#"    match store.read(read, key, codec) {
 
 #[test]
 fn an_upgrade_turns_protection_on_and_the_same_store_then_refuses_a_cut_log() {
-    let mut full = world();
-    three_records(&mut full);
+    let full = three_records();
     let mut old = older(&full);
-    assert_eq!(stdout(&mut old, UPGRADE), "upgraded\n");
+    assert_eq!(stdout_differential(&mut old, UPGRADE), "upgraded\n");
     assert_eq!(stdout(&mut old, DESCRIBE), ON);
     assert_eq!(stdout(&mut old, READ_PROTECTED), "a=1\nb=2\nc=3\n");
     assert_eq!(stdout(&mut old, &writing(&put("d", 4))), "done\n");
@@ -234,8 +255,7 @@ fn an_upgrade_turns_protection_on_and_the_same_store_then_refuses_a_cut_log() {
 
 #[test]
 fn a_store_is_upgraded_once_and_an_empty_directory_has_nothing_to_upgrade() {
-    let mut full = world();
-    three_records(&mut full);
+    let full = three_records();
     let mut again = full;
     let out = stdout(&mut again, UPGRADE);
     assert_eq!(
@@ -252,8 +272,7 @@ fn a_store_is_upgraded_once_and_an_empty_directory_has_nothing_to_upgrade() {
 
 #[test]
 fn a_protected_store_opened_without_the_capability_is_an_error_not_a_downgrade() {
-    let mut host = world();
-    three_records(&mut host);
+    let mut host = three_records();
     let out = stdout(&mut host, OLD_WRITE);
     assert_eq!(
         out,
@@ -267,8 +286,7 @@ fn a_protected_store_opened_without_the_capability_is_an_error_not_a_downgrade()
 
 #[test]
 fn an_upgrade_does_not_sign_over_a_store_that_a_deleted_marker_made_look_older() {
-    let mut host = world();
-    three_records(&mut host);
+    let host = three_records();
     // The attacker cuts the log to record 1 and deletes the marker, so that
     // the store looks like an older one. The checkpoint is still at 3.
     let log = log_lines(&host);
@@ -289,8 +307,7 @@ fn an_upgrade_does_not_sign_over_a_store_that_a_deleted_marker_made_look_older()
 
 #[test]
 fn a_crash_at_each_step_of_an_upgrade_leaves_a_store_that_upgrades_or_is_protected() {
-    let mut full = world();
-    three_records(&mut full);
+    let full = three_records();
     let mut host = CrashHost::new(older(&full));
     let out = run(
         &program(SEED, UPGRADE),
@@ -298,23 +315,28 @@ fn a_crash_at_each_step_of_an_upgrade_leaves_a_store_that_upgrades_or_is_protect
         &["prog.osk".to_string()],
     );
     assert_eq!(out.stdout, "upgraded\n", "{out:#?}");
+    let mut seen = HashSet::new();
     let mut crashes = 0;
     host.into_recording().for_each_crash(Tears::None, |crash| {
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
-        // A crash before the marker leaves an older store that upgrades; after
-        // it the store is protected and reads under its checkpoint.
-        if fs.file("data/protected").is_none() {
-            let out = interpreted(&mut fs, UPGRADE);
-            assert_eq!(out, "upgraded\n", "after {}: {out}", crash.describe());
+        // Crash points that leave the same files are one case.
+        if !seen.insert(["data", "cp"].map(|dir| fs.files_under(dir))) {
+            return;
         }
-        let read = interpreted(&mut fs, READ_PROTECTED);
-        assert_eq!(
-            read,
-            "a=1\nb=2\nc=3\n",
-            "after {}: {read}",
-            crash.describe()
-        );
+        // A crash before the marker leaves an older store that upgrades; after
+        // it the store is protected and reads under its checkpoint. One
+        // program does both.
+        let (body, expected) = if fs.file("data/protected").is_none() {
+            (
+                format!("{UPGRADE}\n{READ_PROTECTED}"),
+                "upgraded\na=1\nb=2\nc=3\n",
+            )
+        } else {
+            (READ_PROTECTED.to_string(), "a=1\nb=2\nc=3\n")
+        };
+        let out = stdout(&mut fs, &body);
+        assert_eq!(out, expected, "after {}: {out}", crash.describe());
     });
     assert!(crashes > 3, "{crashes}");
 }

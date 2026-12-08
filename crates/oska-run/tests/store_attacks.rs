@@ -53,13 +53,36 @@ use std::sync::OnceLock;
 const KEY: &str = "Secret.new(\"attack key\".to_bytes())";
 const WRONG_KEY: &str = "Secret.new(\"another key\".to_bytes())";
 
+const CAPABILITY: &str = r#"fn capability(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}
+
+"#;
+
+const CP: &str = r#"    let cp = match capability(fs) {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
+"#;
+
 /// `main` with `io`, `read` and `dir` on `/data`, `key` (the expression
 /// given) and an untrusted codec; `body` runs inside it.
+///
+/// The checkpoint capability `cp` costs an Ed25519 key derivation in the
+/// interpreter each time a program runs, so it is made only for a body that
+/// uses it (a `legacy` body does not).
 fn program(key: &str, body: &str) -> String {
+    let uses_cp = body.contains(", cp");
+    let ed25519 = if uses_cp { "use std.ed25519\n" } else { "" };
+    let capability = if uses_cp { CAPABILITY } else { "" };
+    let cp = if uses_cp { CP } else { "" };
     format!(
         r#"use std.json
-use std.ed25519
-use std.store
+{ed25519}use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
 
@@ -97,23 +120,11 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
-fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
-    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
-    let signer = ed25519.SigningKey.from_seed(seed)?
-    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
-}}
-
-fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
+{capability}fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {key}
-    let cp = match capability(fs) {{
-        Some(c) => c
-        None => {{
-            return Ok(())
-        }}
-    }}
-    let codec = store.Codec.new(to_value, from_value)
+{cp}    let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
 }}
@@ -492,19 +503,16 @@ fn acked(printed: &[String]) -> usize {
 /// without the `opened` line and the labels, and that line.
 fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
-    let open = run(
-        &program(KEY, &legacy(&writing(""))),
+    // The open and the read are one program: it is checked once.
+    let both = run(
+        &program(KEY, &legacy(&format!("{}\n{SHOW_ALL}", writing("")))),
         &mut host,
         &["prog.osk".to_string()],
     );
-    assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(
-        &program(KEY, &legacy(SHOW_ALL)),
-        &mut host,
-        &["prog.osk".to_string()],
-    );
-    assert_eq!(shown.exit_code, 0, "{shown:#?}");
-    let (opened, rest) = shown.stdout.split_once('\n').expect("opened line");
+    assert_eq!(both.exit_code, 0, "{both:#?}");
+    let (open, shown) = both.stdout.split_once('\n').expect("the open's line");
+    assert_eq!(open, "done", "recovery open: {both:#?}");
+    let (opened, rest) = shown.split_once('\n').expect("opened line");
     let rest = rest
         .lines()
         .map(|l| l.trim_end_matches(" untrusted"))
@@ -522,10 +530,18 @@ fn a_crash_sweep_over_put_delete_and_snapshot_recovers_to_a_prefix() {
     let mut crashes = 0;
     let mut from_snapshot = 0;
     let mut trimmed = 0;
+    // Recovery depends only on the files: crash points that leave the same
+    // ones are recovered once.
+    let mut recoveries = std::collections::HashMap::new();
     recording.for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let n = acked(&crash.printed);
-        let (state, opened) = recovered(FakeHost::from_world(crash.fs.world()));
+        let fs = FakeHost::from_world(crash.fs.world());
+        let files = (fs.files_under("data"), fs.files_under("cp"));
+        let (state, opened) = recoveries
+            .entry(files)
+            .or_insert_with(|| recovered(fs))
+            .clone();
         let allowed: Vec<String> = (n..=4).map(state_after).collect();
         assert!(
             allowed.contains(&state),
