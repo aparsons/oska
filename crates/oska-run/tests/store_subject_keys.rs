@@ -3,8 +3,7 @@
 //! in a sealed store a record may name a subject, and its value is sealed
 //! under a random key of that subject's own. The keys sit in `keyring.osk`
 //! beside the log, wrapped under a key that the erasure capability holds in a
-//! directory of its own, outside the store's. Destroying a subject's key (the
-//! primitive that erasure, #1122, is built on) makes its records unreadable in
+//! directory of its own, outside the store's. Destroying a subject's key (`erase`, #1122) makes its records unreadable in
 //! the store and in a backup of it.
 //!
 //! The attack tests are the point of the file: an attacker with the store key
@@ -25,7 +24,7 @@
 //! | store bound into the wrapping key, its authenticated data and the salt lookup | the store removed from all three | `an_entry_moved_to_another_subject_or_store_does_not_unwrap`, `a_keyring_that_does_not_read_...` |
 //! | subject bound into the same three | the subject removed from all three | `an_entry_moved_...`, `an_erased_subject_is_unreadable_...`, `a_snapshot_keeps_...`, `a_subjects_records_open_...` |
 //! | the authenticated data of the wrapped key alone | store and subject removed from `wrap_aad` only | none: the derived wrapping key and the salt lookup bind the same fields, so the data is defence in depth that no test sees alone |
-//! | erasure drops the capability's salt | `destroy_subject` keeps the salt | `an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring` |
+//! | erasure drops the capability's salt | `erase` keeps the salt | `an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring` |
 //! | erasure removes the wrapped key | the entry keeps `wrapped` | the same test (the keyring file still holds it) |
 //! | a snapshot drops an erased subject's records | the snapshot keeps them | `a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone` |
 //! | a subject is locked without the capability | `get_subject` of a locked record gives `Ok(None)` | `a_subjects_records_open_with_the_capability_and_fail_without_it` and several more |
@@ -327,11 +326,12 @@ fn an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyrin
     let old_log = text_of(&host, "data/log");
     let old_state = text_of(&host, "keys/erasure.state");
 
-    let erase = r#"        lines.push(done(st.destroy_subject(erasure, "alice")))
+    let erase = r#"        st.set_actor("admin")
+        lines.push(done(st.erase(erasure, "alice", store.RedactReason.SubjectRequest)))
         lines.push(shown(st.get_subject("a1")))
         lines.push(shown(st.get_subject("b1")))
-        lines.push(done(st.destroy_subject(erasure, "alice")))
-        lines.push(done(st.destroy_subject(erasure, "nobody")))
+        lines.push(done(st.erase(erasure, "alice", store.RedactReason.SubjectRequest)))
+        lines.push(done(st.erase(erasure, "nobody", store.RedactReason.SubjectRequest)))
         lines.push(done(st.put_subject(erasure, random, "alice", "a3", item(1))))"#;
     let erased = "S0022 store: subject erased: the subject's key was destroyed";
     assert_eq!(
@@ -386,13 +386,14 @@ fn an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyrin
         run_in(&mut own, "mine", &reader(READ)),
         format!("{locked}\n{locked}\nnone\n")
     );
-    // 4. The old log and old keyring together change nothing.
+    // 4. The old log and old keyring together are a rolled-back store: the erasure is a record
+    //    of the chain now, so the checkpoint is ahead of the old log and refuses it.
     let mut whole = world_from(&host)
         .with_file("data/keyring.osk", &old_ring)
         .with_file("data/log", &old_log);
     assert_eq!(
         run_on(&mut whole, &reader(READ)),
-        format!("{locked}\nqty 8\nnone\n")
+        "store: checkpoint: the store has 3 records and the checkpoint is at 4: the log was cut short, or an older copy of the directory was put back\n"
     );
 
     // The limit, stated: a copy of the capability's own directory from before
@@ -455,7 +456,8 @@ fn the_wrapping_key_and_the_subject_keys_never_reach_the_store_directory_or_a_pr
     printed.push_str(&run_on(
         &mut host,
         &writer(
-            r#"        lines.push(done(st.destroy_subject(erasure, "alice")))
+            r#"        st.set_actor("admin")
+        lines.push(done(st.erase(erasure, "alice", store.RedactReason.SubjectRequest)))
         lines.push(shown(st.get_subject("a1")))
         lines.push(shown(st.get_subject("b1")))
         lines.push(done(st.snapshot()))"#,
@@ -531,7 +533,9 @@ fn a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone() {
     assert_eq!(
         run_on(
             &mut host,
-            &writer("        lines.push(done(st.destroy_subject(erasure, \"alice\")))")
+            &writer(
+                "        st.set_actor(\"admin\")\n        lines.push(done(st.erase(erasure, \"alice\", store.RedactReason.SubjectRequest)))"
+            )
         ),
         "ok\n"
     );

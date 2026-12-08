@@ -172,7 +172,7 @@ fn a_new_store_writes_its_format_version_and_describe_shows_it() {
     assert!(lines(&host)[0].contains("\"format\":2,"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":2,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true,\"retention\":\"current\"}\n"
+        "{\"format\":2,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true,\"retention\":\"current\",\"held\":0}\n"
     );
 }
 
@@ -181,12 +181,12 @@ fn a_store_made_before_the_version_still_opens_and_then_grows_in_version_2() {
     let mut host = old_world();
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":1,\"sequence\":3,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"current\"}\n"
+        "{\"format\":1,\"sequence\":3,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"current\",\"held\":0}\n"
     );
     assert_eq!(stdout(&mut host, PUT), "done\n");
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":2,\"sequence\":4,\"records\":2,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"current\"}\n"
+        "{\"format\":2,\"sequence\":4,\"records\":2,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"current\",\"held\":0}\n"
     );
 }
 

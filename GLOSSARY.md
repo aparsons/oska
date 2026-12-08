@@ -285,11 +285,11 @@ The authority to read the past of a store's keys with `history` and `get_at`, ap
 _Avoid_: audit capability, read-history flag
 
 **Erasure capability**:
-The authority that holds the wrapping key of a store's subject keys, in a directory of its own outside the store's: `store.Erasure`. Writing a subject's records and destroying a subject's key need it; reading the past does not give it, and it does not give the past. Apart from the history capability and the checkpoint capability (ADR 0057).
+The authority that holds the wrapping key of a store's subject keys, in a directory of its own outside the store's: `store.Erasure`. Writing a subject's records and destroying (`erase`), holding and releasing a subject need it; reading the past does not give it, and it does not give the past. Apart from the history capability and the checkpoint capability (ADR 0057).
 _Avoid_: key manager, delete capability
 
 **Subject key**:
-A random key that seals one subject's records in a sealed store. It is kept in the keyring wrapped under the wrapping key and is unwrapped only in memory; destroying it erases the subject's records from the store and from every copy of it (`put_subject`, `destroy_subject`).
+A random key that seals one subject's records in a sealed store. It is kept in the keyring wrapped under the wrapping key and is unwrapped only in memory; destroying it (`erase`) erases the subject's records from the store and from every copy of it (`put_subject`, `erase`).
 _Avoid_: user key, record key
 
 **Wrapping key**:
@@ -325,12 +325,16 @@ Taking one older version's body out of what the store reads, with `redact` and t
 _Avoid_: scrub, wipe
 
 **Subject key**:
-A random key for one subject, such as a person, an agent or a document, that seals that subject's records in a Sealed store. Destroying it makes the records unreadable in every copy, backups included. It sits in a keyring wrapped by a key that the erasure capability holds. Not built yet.
+A random key for one subject, such as a person, an agent or a document, that seals that subject's records in a Sealed store. Destroying it makes the records unreadable in every copy, backups included. It sits in a keyring wrapped by a key that the erasure capability holds.
 _Avoid_: user key, per-record key
 
 **Erasure capability**:
-The capability that holds the key that wraps the subject keys, and so the right to erase a subject. It is kept apart from the checkpoint capability and appears as its own line in the authority report. Not built yet.
+The capability that holds the key that wraps the subject keys, and so the right to erase a subject. It is kept apart from the checkpoint capability and appears as its own line in the authority report.
 _Avoid_: delete permission, admin key
+
+**Legal hold**:
+A state of a subject's keyring entry, put with `hold` and lifted with `release` through the erasure capability, each a log record with the actor and a reason code. A held subject cannot be erased or redacted (`Held`, `S0026`) and its replaced records are kept by retention at a snapshot. `describe` counts held subjects. It is a rule of the store, not a guard against a copy of the wrapping key.
+_Avoid_: freeze, lock
 
 **Record label**:
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag and the classification (ADR 0029).

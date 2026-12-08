@@ -457,7 +457,7 @@ fn describe_shows_the_policy_and_a_reader_sees_it_too() {
             lines.push(json.encode(st.describe().to_json()))"#;
         let out = run_on(&mut host, &reader(steps));
         let json = format!(
-            "{{\"format\":2,\"sequence\":0,\"records\":0,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"{shown}\"}}"
+            "{{\"format\":2,\"sequence\":0,\"records\":0,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"{shown}\",\"held\":0}}"
         );
         assert_eq!(out, format!("{shown}\n{json}\n"), "{policy}");
     }

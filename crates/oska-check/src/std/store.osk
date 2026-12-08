@@ -239,10 +239,14 @@ pub enum StoreError {
     // of its writes and the reason (a batch holds at most `MAX_BATCH`
     // writes). The store is unchanged.
     Batch(Int, String),
+    // `S0026`: the subject is on legal hold (ADR 0057): an erasure or a
+    // redaction of it was refused, and nothing was changed. Release the hold
+    // first (`release`), which is its own record with an actor and a reason.
+    Held,
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0025`, one for each variant.
+    // The error's stable code: `S0001` to `S0026`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -270,6 +274,7 @@ impl StoreError {
             StoreError.Checkpoint(_, _) => "S0010"
             StoreError.Retention(_) => "S0025"
             StoreError.Batch(_, _) => "S0011"
+            StoreError.Held => "S0026"
         }
     }
 
@@ -302,6 +307,7 @@ impl StoreError {
             StoreError.Checkpoint(_, _) => "The store does not match its checkpoint"
             StoreError.Retention(_) => "The retention policy cannot be used"
             StoreError.Batch(_, _) => "A batch was refused"
+            StoreError.Held => "The subject is on legal hold"
         }
     }
 
@@ -333,6 +339,7 @@ impl StoreError {
             StoreError.Erased(_) => 0
             StoreError.NotRedactable(_, _) => 0
             StoreError.Retention(_) => 0
+            StoreError.Held => 0
         }
     }
 
@@ -369,6 +376,7 @@ impl StoreError {
             StoreError.Checkpoint(_, why) => why
             StoreError.Retention(why) => why
             StoreError.Batch(count, why) => "{count} writes: {why}"
+            StoreError.Held => "the subject is on hold: release it first"
         }
     }
 
@@ -456,6 +464,10 @@ impl StoreError {
             StoreError.Batch(_, _) => {
                 let why = self.reason()
                 "store: batch refused: {why}"
+            }
+            StoreError.Held => {
+                let why = self.reason()
+                "store: held: {why}"
             }
             _ => damaged(self.line(), self.reason())
         }
@@ -625,8 +637,8 @@ impl ClassRule {
 // `describe`, and applied at each snapshot, which is the only place where
 // versions are dropped. The default is `Retention.current()`: only the current
 // version of each live key, as before this policy existed. A redacted
-// version's mark always stays, and a held subject's versions are exempt (a
-// later ticket, ADR 0057).
+// version's mark always stays, and the records of a subject on hold are exempt
+// (ADR 0057): a snapshot keeps the ones that a later write or delete replaced.
 pub struct Retention {
     fallback: Keep,
     rules: List<ClassRule>,
@@ -1147,6 +1159,38 @@ struct State<T> {
     format: Int,
     redactions: List<Redaction>,
     protected: Bool,
+    // The keyring changes the log names (hold, release, erase), oldest first.
+    events: List<KeyEvent>,
+    // The subject records that a later write or delete replaced, which a
+    // snapshot keeps for a subject on hold (ADR 0057) and drops for any other.
+    past: List<SubOld>,
+    // How many subjects are on hold, from the keyring.
+    held: Int,
+}
+
+// A keyring change as the log records it (ADR 0057): the sequence number of
+// the record, the operation (`hold`, `release` or `erase`), the subject, the
+// reason's code and the actor of the store that wrote it. It holds no key and no
+// body. The store keeps the events of the log after its last snapshot, and the
+// snapshot keeps the ones before.
+pub struct KeyEvent {
+    pub seq: Int,
+    pub op: String,
+    pub subject: Untrusted<String>,
+    pub reason: String,
+    pub actor: Untrusted<String>,
+}
+
+// A subject's record that a later write or delete replaced: as it was in the log,
+// still sealed under the subject's key, so a snapshot that keeps it for a
+// subject on hold holds nothing that erasure cannot reach.
+struct SubOld {
+    key: Untrusted<String>,
+    seq: Int,
+    subject: Untrusted<String>,
+    kver: Int,
+    sealed: Untrusted<String>,
+    label: Label,
 }
 
 // A redaction as the log records it (ADR 0056): the sequence number of the
@@ -1173,6 +1217,8 @@ struct Snap<T> {
     actors: Map<Untrusted<String>, Untrusted<String>>,
     subjects: Map<Untrusted<String>, SubRec<T>>,
     redactions: List<Redaction>,
+    events: List<KeyEvent>,
+    past: List<SubOld>,
     marks: List<Version<T>>,
     older: List<Version<T>>,
     // The highest format of any record the snapshot covers, when it names
@@ -1194,8 +1240,24 @@ struct Found<T> {
     why: String,
 }
 
+impl<T> State<T> {
+    // Take the subject's record under `key` out of the live records, if there is one: a later write or a delete replaces it. It goes to `past` still sealed, so that a snapshot can keep it for a subject on hold (ADR 0057). An erased subject's record has nothing left to keep.
+    fn supersede(var self, key: Untrusted<String>) {
+        match self.subjects.remove(key) {
+            Some(r) => {
+                if r.why != 2 {
+                    let label = self.labels.get(key).unwrap_or(self.floor)
+                    let seq = self.revs.get(key).unwrap_or(0)
+                    self.past.push(SubOld(key: key, seq: seq, subject: r.subject, kver: r.kver, sealed: r.sealed, label: label))
+                }
+            }
+            None => {}
+        }
+    }
+}
+
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), subjects: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, policy: Retention.current(), anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, redactions: [], protected: false)
+    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), subjects: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, policy: Retention.current(), anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, redactions: [], protected: false, events: [], past: [], held: 0)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -1569,7 +1631,7 @@ fn retained_versions<T>(state: State<T>) -> Map<Untrusted<String>, List<Version<
             }
             later = Some(label)
             var keeps = true
-            // A held subject's versions are exempt from retention (ADR 0057, #1122): that rule goes here.
+            // A subject's records are not versions here (`history` has none of them), so the exemption of a subject on hold (ADR 0057) is not in this rule: `held_past` keeps the records that a later write or delete replaced.
             if !v.redacted {
                 keeps = live && counted == 0
                 if !keeps {
@@ -1850,6 +1912,8 @@ enum Access {
 struct Subjects {
     names: List<Untrusted<String>>,
     access: List<Access>,
+    // How many subjects the keyring has on hold.
+    held: Int,
 }
 
 // A subject's live record in a state: the sealed value as it is in the log
@@ -2103,6 +2167,47 @@ fn read_held(grant: Erasure) -> Result<Held, StoreError> {
     Ok(Held(wrapping: wrapping, salts: salts))
 }
 
+// Whether `subject` is on hold in `ring`.
+fn is_held(ring: Option<Keyring>, subject: Untrusted<String>) -> Bool {
+    match ring {
+        Some(r) => {
+            match find_entry(r, subject) {
+                Some(e) => e.state == "held"
+                None => false
+            }
+        }
+        None => false
+    }
+}
+
+// How many subjects of `ring` are on hold.
+fn held_in(ring: Keyring) -> Int {
+    var n = 0
+    for e in ring.entries {
+        if e.state == "held" {
+            n = n + 1
+        }
+    }
+    n
+}
+
+// `ring` with the entry of `subject` in `state`: `erased` removes its wrapped key.
+fn ring_with(ring: Keyring, subject: Untrusted<String>, state: String) -> Keyring {
+    var entries = []
+    for e in ring.entries {
+        if e.subject == subject {
+            if state == "erased" {
+                entries.push(Slot(subject: e.subject, kver: e.kver, wrapped: "", state: "erased"))
+            } else {
+                entries.push(Slot(subject: e.subject, kver: e.kver, wrapped: e.wrapped, state: state))
+            }
+        } else {
+            entries.push(e)
+        }
+    }
+    Keyring(id: ring.id, entries: entries)
+}
+
 fn find_entry(ring: Keyring, subject: Untrusted<String>) -> Option<Slot> {
     for e in ring.entries {
         if e.subject == subject {
@@ -2179,7 +2284,7 @@ fn subjects_of(read: DirRead, erasure: Option<Erasure>) -> Result<Subjects, Stor
     let ring = match read_keyring(read)? {
         Some(r) => r
         None => {
-            return Ok(Subjects(names: names, access: access))
+            return Ok(Subjects(names: names, access: access, held: 0))
         }
     }
     var held = Held(wrapping: None, salts: [])
@@ -2206,7 +2311,7 @@ fn subjects_of(read: DirRead, erasure: Option<Erasure>) -> Result<Subjects, Stor
             }
         }
     }
-    Ok(Subjects(names: names, access: access))
+    Ok(Subjects(names: names, access: access, held: held_in(ring)))
 }
 
 // A call that has no subjects: every subject record is locked or erased.
@@ -2350,7 +2455,13 @@ fn create_subject(grant: Erasure, dir: DirWrite, ring: Keyring, random: Random, 
         let sk = random.secure_bytes(32)
         let salt = reveal(random.secure_bytes(32)).to_hex()
         let wrapped = wrap_key(wrapping, id, subject, KEY_VERSION, salt, sk)?
-        var salts = held.salts
+        // A salt that a crash left (written before its keyring entry) is replaced, not doubled: the state must name each salt once.
+        var salts: List<Salt> = []
+        for old in held.salts {
+            if !(old.store == id && old.subject == subject && old.kver == KEY_VERSION) {
+                salts.push(old)
+            }
+        }
         salts.push(Salt(store: id, subject: subject, kver: KEY_VERSION, salt: salt))
         write_whole(home, "erasure.state", held_text(Held(wrapping: Some(wrapping), salts: salts)), true)?
         var entries = ring.entries
@@ -2696,6 +2807,9 @@ struct Checked {
     sealed: Untrusted<String>,
     target: Int,
     reason: String,
+    // `hold`, `release` or `erase` for a keyring change, else empty (`name` is
+    // empty and `subject` is the subject).
+    act: String,
     batch: Bool,
     // For a batch: its writes, in order. Empty for a `put` or a `delete`.
     entries: List<json.Value>,
@@ -2771,7 +2885,36 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                 return Err(content(number, "a batch without entries"))
             }
         }
-        return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", batch: true, entries: entries))
+        return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", act: "", batch: true, entries: entries))
+    }
+    if op == Some("hold") || op == Some("release") || op == Some("erase") {
+        // A keyring change (ADR 0057): the subject, a reason code this version knows and the actor. It has no key and no body.
+        let subject = match value.text("subject") {
+            Some(t) => t
+            None => {
+                return Err(content(number, "a keyring change without a subject"))
+            }
+        }
+        let known = match value.text("reason") {
+            Some(r) => RedactReason.parse(r)
+            None => None
+        }
+        let why = match known {
+            Some(r) => r.code()
+            None => {
+                return Err(content(number, "a keyring change with no reason this version knows"))
+            }
+        }
+        if actor.len() == 0 {
+            return Err(content(number, "a keyring change with no actor"))
+        }
+        var act = "hold"
+        if op == Some("release") {
+            act = "release"
+        } else if op == Some("erase") {
+            act = "erase"
+        }
+        return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: subject, kver: 0, sealed: "", target: 0, reason: why, act: act, batch: false, entries: []))
     }
     let name = match value.text("key") {
         Some(k) => k
@@ -2802,12 +2945,12 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                         return Err(content(number, "a subject's record without a sealed value"))
                     }
                 }
-                return Ok(Checked(id: parts.at(0), name: name, put: true, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: subject, kver: kver, sealed: sealed, target: 0, reason: "", batch: false, entries: []))
+                return Ok(Checked(id: parts.at(0), name: name, put: true, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: subject, kver: kver, sealed: sealed, target: 0, reason: "", act: "", batch: false, entries: []))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", batch: false, entries: []))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", act: "", batch: false, entries: []))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", batch: false, entries: []))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", act: "", batch: false, entries: []))
     } else if op == Some("redact") {
         // A redaction (ADR 0056): the version it names is before this record, and its reason is a code this version knows. It has no body.
         let target = match value.int("target") {
@@ -2832,7 +2975,7 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         if actor.len() == 0 {
             return Err(content(number, "a redaction with no actor"))
         }
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: target, reason: why, batch: false, entries: []))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: target, reason: why, act: "", batch: false, entries: []))
     } else {
         Err(content(number, "an unknown operation"))
     }
@@ -2889,6 +3032,7 @@ fn ops_of(c: Checked, number: Int) -> Result<List<Op>, StoreError> {
 fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>, subjects: Subjects) -> Result<State<T>, StoreError> {
     var state: State<T> = empty_state(floor)
     state.fresh = false
+    state.held = subjects.held
     // The highest format of any record: it starts below every format, and a
     // log with no record is in `FORMAT`.
     state.format = 0
@@ -2936,6 +3080,8 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             }
             state.index = snap.index
             state.subjects = snap.subjects
+            state.events = snap.events
+            state.past = snap.past
             state.revs = snap.revs
             for entry in snap.labels.entries() {
                 state.labels.put(entry.key, higher(entry.value, floor))
@@ -2993,7 +3139,10 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             break
         }
         let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
-        if c.target > 0 {
+        if c.act.len() > 0 {
+            // A keyring change (hold, release, erase) is a chain event and changes no record: the keyring is outside the log, so the log keeps the event for whoever reads the history of the store (ADR 0057).
+            state.events.push(KeyEvent(seq: state.seq + 1, op: c.act, subject: c.subject, reason: c.reason, actor: c.actor))
+        } else if c.target > 0 {
             // A redaction changes no key's value or revision: it marks one older version (ADR 0056). It must name a retained version of the same key that `redact` would accept, else the log is not one this store wrote.
             let before = state.versions.remove(c.name).unwrap_or([])
             match redactable(before, c.target) {
@@ -3010,13 +3159,14 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                 if op.put && c.subject.len() > 0 {
                     let rec = resolve(subjects, codec, c.schema, c.print, op.name, c.subject, c.kver, state.seq + 1, c.sealed, number)?
                     let _ = state.index.remove(op.name)
+                    state.supersede(op.name)
                     state.subjects.put(op.name, rec)
                     state.labels.put(op.name, higher(c.written, floor))
                     state.revs.put(op.name, state.seq + 1)
                     let _ = state.gone.remove(op.name)
                 } else if op.put {
                     let t = read_value(codec, c.schema, c.print, op.stored, number)?
-                    let _ = state.subjects.remove(op.name)
+                    state.supersede(op.name)
                     state.index.put(op.name, t)
                     state.labels.put(op.name, higher(c.written, floor))
                     state.revs.put(op.name, state.seq + 1)
@@ -3025,7 +3175,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                     state.versions.put(op.name, appended(before, Version(key: op.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t), redacted: false), state.keep))
                 } else {
                     let _ = state.index.remove(op.name)
-                    let _ = state.subjects.remove(op.name)
+                    state.supersede(op.name)
                     let label = tomb_label(state, op.name, higher(c.written, floor))
                     let _ = state.labels.remove(op.name)
                     let _ = state.revs.remove(op.name)
@@ -3155,6 +3305,69 @@ fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead
     Ok(SnapHead(seq: seq, head: prev, content: content))
 }
 
+// The keyring changes a snapshot kept (ADR 0057), or the reason it is damaged.
+fn parse_events(content: json.Value) -> Result<List<KeyEvent>, String> {
+    var out: List<KeyEvent> = []
+    match content.list("keyring_events") {
+        Some(items) => {
+            for item in items {
+                let at = item.int("seq")
+                let op = item.text("op")
+                let subject = item.text("subject")
+                let actor = item.text("actor")
+                let known = match item.text("reason") {
+                    Some(r) => RedactReason.parse(r)
+                    None => None
+                }
+                if at.is_none() || subject.is_none() || actor.is_none() || known.is_none() || !(op == Some("hold") || op == Some("release") || op == Some("erase")) {
+                    return Err("a keyring change that does not read")
+                }
+                var act = "hold"
+                if op == Some("release") {
+                    act = "release"
+                } else if op == Some("erase") {
+                    act = "erase"
+                }
+                let code = match known {
+                    Some(r) => r.code()
+                    None => "other"
+                }
+                out.push(KeyEvent(seq: at.unwrap_or(0), op: act, subject: subject.unwrap_or(""), reason: code, actor: actor.unwrap_or("")))
+            }
+        }
+        None => {}
+    }
+    Ok(out)
+}
+
+// The records of subjects on hold that a snapshot kept, or the reason it is damaged.
+fn parse_held_records(content: json.Value) -> Result<List<SubOld>, String> {
+    var out: List<SubOld> = []
+    match content.list("held_records") {
+        Some(items) => {
+            for item in items {
+                let key = item.text("key")
+                let at = item.int("seq")
+                let subject = item.text("subject")
+                let kver = item.int("kver")
+                let sealed = item.text("sealed")
+                if key.is_none() || at.is_none() || subject.is_none() || kver.is_none() || sealed.is_none() {
+                    return Err("a held record that does not read")
+                }
+                let label = match label_of(item) {
+                    Some(l) => l
+                    None => {
+                        return Err("a held record with a label this version does not know")
+                    }
+                }
+                out.push(SubOld(key: key.unwrap_or(""), seq: at.unwrap_or(0), subject: subject.unwrap_or(""), kver: kver.unwrap_or(0), sealed: sealed.unwrap_or(""), label: label))
+            }
+        }
+        None => {}
+    }
+    Ok(out)
+}
+
 fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, subjects: Subjects) -> Result<Found<T>, StoreError> {
     let opened = match snapshot_head(text, prk) {
         Ok(h) => h
@@ -3184,7 +3397,7 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
         }
         None => {}
     }
-    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new(), redactions: [], marks: [], older: [], format: covered)
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new(), redactions: [], events: [], past: [], marks: [], older: [], format: covered)
     for record in records {
         let name = match record.text("key") {
             Some(k) => k
@@ -3296,6 +3509,22 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             }
         }
         None => {}
+    }
+    match parse_events(content) {
+        Ok(list) => {
+            snap.events = list
+        }
+        Err(why) => {
+            return Ok(Found(snap: None, why: why))
+        }
+    }
+    match parse_held_records(content) {
+        Ok(list) => {
+            snap.past = list
+        }
+        Err(why) => {
+            return Ok(Found(snap: None, why: why))
+        }
     }
     // The older versions that retention kept (ADR 0056), each with its body unless it is a tombstone.
     match content.list("versions") {
@@ -3586,7 +3815,7 @@ fn open_policy<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Co
 
 // `open`, with the erasure capability (ADR 0057): the store can then open the
 // records of the subjects whose keys the capability holds, write records for
-// a subject (`put_subject`) and destroy a subject's keys (`destroy_subject`).
+// a subject (`put_subject`) and erase a subject (`erase`, `hold`, `release`).
 // Without it a store cannot do any of these. It takes the checkpoint
 // capability as `open` does, so a store with subject keys is protected.
 pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, erasure: Erasure, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
@@ -3802,11 +4031,13 @@ pub struct Description {
     // versions`, `last 100 sequences` or a rule for each classification. A
     // snapshot keeps what it says (ADR 0056).
     pub retention: String,
+    // How many subjects are on legal hold (ADR 0057). A hold is not a secret.
+    pub held: Int,
 }
 
 impl Description {
     // The description as JSON: `format`, `sequence`, `records`, `snapshot`,
-    // `mode`, `rollback_protection` and `retention`.
+    // `mode`, `rollback_protection`, `retention` and `held`.
     pub fn to_json(self) -> json.Value {
         json.Value.Object([
             number("format", self.format),
@@ -3816,12 +4047,13 @@ impl Description {
             json.Member(key: "mode", value: json.Value.Text(self.mode)),
             json.Member(key: "rollback_protection", value: json.Value.Bool(self.rollback_protection)),
             json.Member(key: "retention", value: json.Value.Text(self.retention)),
+            number("held", self.held),
         ])
     }
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: state.format, sequence: state.seq, records: state.index.len() + state.subjects.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: state.protected, retention: state.policy.describe())
+    Description(format: state.format, sequence: state.seq, records: state.index.len() + state.subjects.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: state.protected, retention: state.policy.describe(), held: state.held)
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
@@ -4293,6 +4525,14 @@ impl<T> Reader<T> {
         self.state.redactions
     }
 
+    // Every keyring change the log names (`hold`, `release`, `erase`), oldest
+    // first: the sequence number of its record, the operation, the subject, the
+    // reason's code and the actor (ADR 0057). It holds no key, and a snapshot
+    // keeps the ones before it.
+    pub fn keyring_events(self) -> List<KeyEvent> {
+        self.state.events
+    }
+
     // The retained versions of `key`, newest first, each with its revision
     // (`seq`), operation, actor and label as read (joined with the labels of
     // the later versions), as `Store.history` gives them.
@@ -4372,6 +4612,14 @@ impl<T> Store<T> {
     // A snapshot keeps them, as an optional member of its content.
     pub fn redactions(self) -> List<Redaction> {
         self.state.redactions
+    }
+
+    // Every keyring change the log names (`hold`, `release`, `erase`), oldest
+    // first: the sequence number of its record, the operation, the subject, the
+    // reason's code and the actor (ADR 0057). It holds no key, and a snapshot
+    // keeps the ones before it.
+    pub fn keyring_events(self) -> List<KeyEvent> {
+        self.state.events
     }
 
     // The retained versions of `key`, newest first, that were written before
@@ -4530,6 +4778,7 @@ impl<T> Store<T> {
         let body = seal(self.prk, seq, "key", "nonce", header_of(FORMAT, seq, self.state.head, label, self.codec), Secret.new(copied(content_text.to_bytes())))?
         self.commit(body)?
         let _ = self.state.index.remove(key)
+        self.state.supersede(key)
         self.state.subjects.put(key, SubRec(subject: subject, kver: KEY_VERSION, sealed: sealed, value: Some(value), why: 0))
         self.state.labels.put(key, label)
         self.state.revs.put(key, self.state.seq)
@@ -4545,55 +4794,151 @@ impl<T> Store<T> {
         subject_read(self.state, key)
     }
 
-    // Destroy `subject`'s key: the primitive that erasure is built on (ADR
-    // 0057, ticket #1122 adds the log record, the reason code and the hold
-    // check on top of it). It sets the keyring entry to `erased` and removes
-    // the wrapped key, writes the keyring (sync, rename), and only then drops
-    // the erasure capability's salt for the subject and writes its state. The
+    // Erase `subject` (ADR 0057): destroy its key, so its records cannot be read
+    // in this store or in any copy of it. The order is the ADR's: write the log
+    // record that names the erasure (the operation `erase`, the subject, the
+    // reason's code and the actor of this store, which must be named with
+    // `set_actor`), set the keyring entry to `erased` and remove its wrapped
+    // key (write a new file, sync, rename), and only then ask the erasure
+    // capability to drop its own copy of the subject's state (its salt). The
     // wrapping key stays: it wraps other subjects. From then on the subject's
-    // records read as `SubjectErased` (`S0022`) in this store and in a copy of it, and
-    // a copy of the old keyring does not unwrap the key, because the salt it
-    // needs is gone. A second call is `SubjectErased` too (and drops a salt that a
-    // crash left). `Locked` with no erasure capability, `Keyring` (`S0023`)
-    // for a subject with no entry or on hold.
-    pub fn destroy_subject(var self, grant: Erasure, subject: Untrusted<String>) -> Result<(), StoreError> {
-        let ring = match self.ring {
-            Some(r) => r
-            None => {
-                return Err(keyring_error("the store has no keyring"))
-            }
-        }
+    // records read as `SubjectErased` (`S0022`), in a snapshot as in the log,
+    // and a copy of the old keyring does not unwrap the key, because the salt it
+    // needs is gone. The records keep their sequence number, key, label, size
+    // and hash, so the chain and the checkpoint still verify. A snapshot taken
+    // later drops the erased subject's sealed values, and the records a hold had
+    // kept.
+    //
+    // A second erasure of the same subject is `SubjectErased` too, and drops a
+    // salt that a crash left. A subject on hold is `Held` (`S0026`) and nothing
+    // changes. `Keyring` (`S0023`) for a subject with no entry, a store with no
+    // actor or an erasure capability whose state cannot be used. After an
+    // `Err`, drop the store and open it again: a crash or a failure after the
+    // log record leaves the subject readable, and `erase` run again finishes.
+    //
+    // A copy that holds the old keyring, the wrapping key and the capability's
+    // salt, all taken before the erasure, can still unwrap the subject:
+    // erasure cannot reach it (see the guide).
+    pub fn erase(var self, grant: Erasure, subject: Untrusted<String>, reason: RedactReason) -> Result<(), StoreError> {
+        let _ = read_held(grant)?
+        let ring = self.need_ring()?
         let entry = match find_entry(ring, subject) {
             Some(e) => e
             None => {
                 return Err(keyring_error("the keyring has no such subject"))
             }
         }
+        if entry.state == "erased" {
+            drop_salt(grant, ring.id, subject)?
+            return Err(StoreError.SubjectErased)
+        }
         if entry.state == "held" {
-            return Err(keyring_error("the subject is on hold"))
+            return Err(StoreError.Held)
         }
-        if entry.state == "active" {
-            var entries = []
-            for e in ring.entries {
-                if e.subject == subject {
-                    entries.push(Slot(subject: e.subject, kver: e.kver, wrapped: "", state: "erased"))
-                } else {
-                    entries.push(e)
-                }
-            }
-            let next = Keyring(id: ring.id, entries: entries)
-            write_whole(self.dir, "keyring.osk", keyring_text(next), false)?
-            self.ring = Some(next)
-            for found in self.state.subjects.entries() {
-                if found.value.subject == subject {
-                    self.state.subjects.put(found.key, SubRec(subject: subject, kver: found.value.kver, sealed: "", value: None, why: 2))
-                }
+        self.key_change("erase", subject, reason)?
+        let next = ring_with(ring, subject, "erased")
+        write_whole(self.dir, "keyring.osk", keyring_text(next), false)?
+        self.ring = Some(next)
+        for found in self.state.subjects.entries() {
+            if found.value.subject == subject {
+                self.state.subjects.put(found.key, SubRec(subject: subject, kver: found.value.kver, sealed: "", value: None, why: 2))
             }
         }
-        drop_salt(grant, ring.id, subject)?
+        var past: List<SubOld> = []
+        for old in self.state.past {
+            if old.subject != subject {
+                past.push(old)
+            }
+        }
+        self.state.past = past
+        drop_salt(grant, ring.id, subject)
+    }
+
+    // Put `subject` on legal hold (ADR 0057): it is then exempt from retention at
+    // a snapshot (the records that a later write or delete replaced stay in the
+    // snapshot, sealed) and from `erase` and `redact`, which are `Held`
+    // (`S0026`). It writes a log record (the operation `hold`, the subject, the
+    // reason's code and the actor, which must be named with `set_actor`) and
+    // then the keyring with the entry in the state `held`. A hold is not a
+    // secret: `describe` counts the subjects on hold. Release does not erase.
+    // `SubjectErased` for an erased subject, `Keyring` (`S0023`) for a subject
+    // with no entry, one that is already on hold, or a store with no actor.
+    pub fn hold(var self, grant: Erasure, subject: Untrusted<String>, reason: RedactReason) -> Result<(), StoreError> {
+        let _ = read_held(grant)?
+        let ring = self.need_ring()?
+        let entry = match find_entry(ring, subject) {
+            Some(e) => e
+            None => {
+                return Err(keyring_error("the keyring has no such subject"))
+            }
+        }
         if entry.state == "erased" {
             return Err(StoreError.SubjectErased)
         }
+        if entry.state == "held" {
+            return Err(keyring_error("the subject is already on hold"))
+        }
+        self.key_change("hold", subject, reason)?
+        let next = ring_with(ring, subject, "held")
+        write_whole(self.dir, "keyring.osk", keyring_text(next), false)?
+        self.ring = Some(next)
+        self.state.held = held_in(next)
+        Ok(())
+    }
+
+    // Lift the hold on `subject` (ADR 0057), as a log record with the operation
+    // `release`, the subject, the reason's code and the actor. The subject is
+    // then subject to retention at the next snapshot and may be erased or
+    // redacted. Errors as `hold`, with `Keyring` (`S0023`) for a subject that is
+    // not on hold.
+    pub fn release(var self, grant: Erasure, subject: Untrusted<String>, reason: RedactReason) -> Result<(), StoreError> {
+        let _ = read_held(grant)?
+        let ring = self.need_ring()?
+        let entry = match find_entry(ring, subject) {
+            Some(e) => e
+            None => {
+                return Err(keyring_error("the keyring has no such subject"))
+            }
+        }
+        if entry.state == "erased" {
+            return Err(StoreError.SubjectErased)
+        }
+        if entry.state != "held" {
+            return Err(keyring_error("the subject is not on hold"))
+        }
+        self.key_change("release", subject, reason)?
+        let next = ring_with(ring, subject, "active")
+        write_whole(self.dir, "keyring.osk", keyring_text(next), false)?
+        self.ring = Some(next)
+        self.state.held = held_in(next)
+        Ok(())
+    }
+
+    fn need_ring(self) -> Result<Keyring, StoreError> {
+        match self.ring {
+            Some(r) => Ok(r)
+            None => Err(keyring_error("the store has no keyring"))
+        }
+    }
+
+    // Append the record of a keyring change: the operation, the subject, the
+    // reason's code and the actor. It holds no key. The change to the keyring
+    // follows, so a crash between the two leaves the keyring as it was.
+    fn key_change(var self, op: String, subject: Untrusted<String>, reason: RedactReason) -> Result<(), StoreError> {
+        if self.actor.len() == 0 {
+            return Err(keyring_error("a keyring change names its actor: call set_actor first"))
+        }
+        let at = self.state.seq + 1
+        let members = [
+            json.Member(key: "op", value: json.Value.Text(op)),
+            json.Member(key: "subject", value: json.Value.Text(subject)),
+            json.Member(key: "reason", value: json.Value.Text(reason.code())),
+            json.Member(key: "actor", value: json.Value.Text(self.actor)),
+        ]
+        let text = json.encode(json.Value.Object(members))
+        let body = seal(self.prk, at, "key", "nonce", header_of(FORMAT, at, self.state.head, self.new_label(), self.codec), Secret.new(copied(text.to_bytes())))?
+        self.commit(body)?
+        self.state.events.push(KeyEvent(seq: self.state.seq, op: op, subject: subject, reason: reason.code(), actor: self.actor))
         Ok(())
     }
 
@@ -4609,7 +4954,7 @@ impl<T> Store<T> {
     fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<(), StoreError> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         self.commit(body)?
-        let _ = self.state.subjects.remove(key)
+        self.state.supersede(key)
         if self.state.format < FORMAT {
             self.state.format = FORMAT
         }
@@ -4637,7 +4982,7 @@ impl<T> Store<T> {
             self.state.format = FORMAT
         }
         let _ = self.state.index.remove(key)
-        let _ = self.state.subjects.remove(key)
+        self.state.supersede(key)
         let tomb = tomb_label(self.state, key, label)
         let _ = self.state.labels.remove(key)
         let _ = self.state.revs.remove(key)
@@ -4693,6 +5038,15 @@ impl<T> Store<T> {
     // may still be in the files: call `snapshot` again.
     pub fn redact(var self, grant: Erasure, key: Untrusted<String>, seq: Int, reason: RedactReason) -> Result<(), StoreError> {
         let _held = read_held(grant)?
+        // A subject on hold is not redacted (ADR 0057). A subject's records have no versions of their own, so this reaches the key whose current record is a held subject's.
+        match self.state.subjects.get(key) {
+            Some(r) => {
+                if is_held(self.ring, r.subject) {
+                    return Err(StoreError.Held)
+                }
+            }
+            None => {}
+        }
         redactable(self.state.versions.get(key).unwrap_or([]), seq)?
         if self.actor.len() == 0 {
             return Err(StoreError.NotRedactable(seq, "a redaction names its actor: call set_actor first"))
@@ -4764,7 +5118,7 @@ impl<T> Store<T> {
         for w in writes {
             match w.value {
                 Some(v) => {
-                    let _ = self.state.subjects.remove(w.key)
+                    self.state.supersede(w.key)
                     self.state.index.put(w.key, v)
                     self.state.labels.put(w.key, label)
                     self.state.revs.put(w.key, at)
@@ -4774,7 +5128,7 @@ impl<T> Store<T> {
                 }
                 None => {
                     let _ = self.state.index.remove(w.key)
-                    let _ = self.state.subjects.remove(w.key)
+                    self.state.supersede(w.key)
                     let tomb = tomb_label(self.state, w.key, label)
                     let _ = self.state.labels.remove(w.key)
                     let _ = self.state.revs.remove(w.key)
@@ -4828,7 +5182,8 @@ impl<T> Store<T> {
             return Ok(())
         }
         let kept = retained_versions(self.state)
-        let text = snapshot_text(self.prk, self.codec, self.state, kept)?
+        let past = held_past(self.state.past, self.ring)
+        let text = snapshot_text(self.prk, self.codec, self.state, kept, past)?
         let tmp = Path.new("snapshot.tmp")
         sync_io(self.dir.write(tmp, text))?
         sync_io(self.dir.restrict_to_file(tmp).sync())?
@@ -4848,6 +5203,7 @@ impl<T> Store<T> {
         self.state.retained = self.state.seq
         // The versions the policy dropped are gone from memory as they are from the files.
         self.state.versions = kept
+        self.state.past = past
         Ok(())
     }
 }
@@ -4871,8 +5227,29 @@ fn expect_revision<T>(state: State<T>, key: Untrusted<String>, expected: Int) ->
     Ok(())
 }
 
-// The text of the snapshot of `state`, with the versions `kept` by retention.
-fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>, kept: Map<Untrusted<String>, List<Version<T>>>) -> Result<Untrusted<String>, StoreError> {
+// The subject records in `past` that a snapshot keeps: those of a subject that is on hold in `ring` (ADR 0057). Any other replaced record is dropped, as retention drops an older version. An erased subject is never on hold.
+fn held_past(past: List<SubOld>, ring: Option<Keyring>) -> List<SubOld> {
+    var out: List<SubOld> = []
+    match ring {
+        Some(r) => {
+            for old in past {
+                match find_entry(r, old.subject) {
+                    Some(e) => {
+                        if e.state == "held" {
+                            out.push(old)
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+// The text of the snapshot of `state`, with the versions `kept` by retention and the subject records `past` that a hold keeps.
+fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>, kept: Map<Untrusted<String>, List<Version<T>>>, past: List<SubOld>) -> Result<Untrusted<String>, StoreError> {
     var records = []
     for entry in state.index.entries() {
         let label = match state.labels.get(entry.key) {
@@ -4938,6 +5315,36 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>, kept: 
             items.push(json.Value.Object(item))
         }
         members.push(json.Member(key: "redactions", value: json.Value.List(items)))
+    }
+    // The keyring changes the log named (hold, release, erase), written only when there are some, so a store that never had one writes the snapshot it always did.
+    if state.events.len() > 0 {
+        var items = []
+        for ev in state.events {
+            items.push(json.Value.Object([
+                number("seq", ev.seq),
+                json.Member(key: "op", value: json.Value.Text(ev.op)),
+                json.Member(key: "subject", value: json.Value.Text(ev.subject)),
+                json.Member(key: "reason", value: json.Value.Text(ev.reason)),
+                json.Member(key: "actor", value: json.Value.Text(ev.actor)),
+            ]))
+        }
+        members.push(json.Member(key: "keyring_events", value: json.Value.List(items)))
+    }
+    // The records of a subject on hold that a later write or delete replaced, still sealed under the subject's key, so that erasure reaches them.
+    if past.len() > 0 {
+        var items = []
+        for old in past {
+            items.push(json.Value.Object([
+                json.Member(key: "key", value: json.Value.Text(old.key)),
+                number("seq", old.seq),
+                json.Member(key: "subject", value: json.Value.Text(old.subject)),
+                number("kver", old.kver),
+                json.Member(key: "sealed", value: json.Value.Text(old.sealed)),
+                json.Member(key: "class", value: json.Value.Text(old.label.classification.name())),
+                json.Member(key: "trust", value: json.Value.Text(old.label.trust.name())),
+            ]))
+        }
+        members.push(json.Member(key: "held_records", value: json.Value.List(items)))
     }
     // The older versions that the policy kept, with their bodies (the snapshot is sealed as a whole), written only when there are some, so the default policy writes the snapshot it always did. A key's current version is its record above, and a redacted version is a mark among the redactions.
     var older = []

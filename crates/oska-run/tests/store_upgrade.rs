@@ -191,8 +191,8 @@ fn log_lines(host: &FakeHost) -> Vec<String> {
         .collect()
 }
 
-const OFF: &str = "{\"format\":2,\"sequence\":3,\"records\":3,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"current\"}\n";
-const ON: &str = "{\"format\":2,\"sequence\":3,\"records\":3,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true,\"retention\":\"current\"}\n";
+const OFF: &str = "{\"format\":2,\"sequence\":3,\"records\":3,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"current\",\"held\":0}\n";
+const ON: &str = "{\"format\":2,\"sequence\":3,\"records\":3,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true,\"retention\":\"current\",\"held\":0}\n";
 
 #[test]
 fn an_older_store_opens_without_a_capability_and_says_rollback_protection_is_off() {
