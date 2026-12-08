@@ -599,6 +599,21 @@ impl Emitter {
                 self.asm.lock_cmpxchg(mem, n);
                 self.write(*dst, RAX);
             }
+            Inst::ThreadPointer { dst } => {
+                let r = self.target(*dst, RAX);
+                self.asm.load_fs0(r);
+                self.write(*dst, r);
+            }
+            Inst::SetThreadPointer { src } => {
+                // The block's first word holds its own address, which
+                // `fs:[0]` reads back; then `arch_prctl(ARCH_SET_FS, src)`.
+                let s = self.read(*src, R10);
+                self.asm.store(Size::Q, offset(s, 0), s);
+                self.read_into(RSI, *src);
+                self.asm.constant(RDI, 0x1002);
+                self.asm.constant(RAX, 158);
+                self.asm.syscall();
+            }
             Inst::Call { dst, callee, args } => {
                 self.arguments(args);
                 let at = self.asm.call();
