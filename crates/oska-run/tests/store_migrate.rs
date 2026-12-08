@@ -127,6 +127,58 @@ fn v3() -> store.Codec<Item> {{
     store.Codec.new(v2_to, from_value).versioned(3, v2_schema(), [store.Upcaster.new(2, strict_schema(), unchanged)])
 }}
 
+fn v3_from_1() -> store.Codec<Item> {{
+    store.Codec.new(v2_to, from_value).versioned(3, v2_schema(), [store.Upcaster.new(1, v1_schema(), add_note), store.Upcaster.new(2, strict_schema(), unchanged)])
+}}
+
+fn subject_write(cp: store.CheckpointCapability, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Item>, erasure: store.Erasure, random: Random, qty: Int) -> Untrusted<String> {{
+    let r = store.open_with(read, dir, key, codec, cp, erasure, |s: store.Store<Item>| {{
+        var st = s
+        match st.put_subject(erasure, random, "alice", "a1", item("a1", qty)) {{
+            Ok(()) => "wrote"
+            Err(e) => failed(e)
+        }}
+    }})
+    match r {{
+        Ok(text) => text
+        Err(e) => failed(e)
+    }}
+}}
+
+fn plain_snapshot(cp: store.CheckpointCapability, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: store.Codec<Item>) -> Untrusted<String> {{
+    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
+        var st = s
+        match st.snapshot() {{
+            Ok(()) => "snapshot"
+            Err(e) => failed(e)
+        }}
+    }})
+    match r {{
+        Ok(text) => text
+        Err(e) => failed(e)
+    }}
+}}
+
+fn subject_read(cp: store.CheckpointCapability, read: DirRead, key: Secret<Bytes>, codec: store.Codec<Item>, erasure: store.Erasure) -> Untrusted<String> {{
+    match store.read_with(read, key, codec, cp, erasure) {{
+        Ok(st) => {{
+            match st.get_subject("a1") {{
+                Ok(Some(i)) => show(i)
+                Ok(None) => "none"
+                Err(e) => failed(e)
+            }}
+        }}
+        Err(e) => failed(e)
+    }}
+}}
+
+fn opened_of(cp: store.CheckpointCapability, read: DirRead, key: Secret<Bytes>, codec: store.Codec<Item>) -> Untrusted<String> {{
+    match store.read_protected(read, key, codec, cp) {{
+        Ok(st) => st.opened()
+        Err(e) => failed(e)
+    }}
+}}
+
 fn unchanged(v: json.Value) -> Option<json.Value> {{
     Some(v)
 }}
@@ -251,11 +303,12 @@ fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
     Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
 }}
 
-fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
+fn main(io: Stdout, fs: Fs, random: Random) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("migrate key".to_bytes())
     let hist = store.History.new(read, "")
+    let erasure = store.Erasure.new(fs.read_only().restrict_to("/keys"), fs.write_only().restrict_to("/keys"))
     let cp = match capability(fs) {{
         Some(c) => c
         None => {{
@@ -305,11 +358,15 @@ fn world() -> FakeHost {
     FakeHost::new()
         .with_dir("data")
         .with_dir("cp")
+        .with_dir("keys")
         .with_file("data/log", "")
 }
 
 fn protected_world() -> FakeHost {
-    FakeHost::new().with_dir("data").with_dir("cp")
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_dir("keys")
 }
 
 fn copy(host: &FakeHost) -> FakeHost {
@@ -368,10 +425,9 @@ fn a_migration_appends_a_migrate_record_and_writes_a_snapshot_at_the_new_version
         "a 1 upcast\nb 2 upcast\n[m3 v1>v2 by ada true] snapshot 3\n"
     );
     // The snapshot is at version 2: the old codec cannot read it.
-    let out = run_on(&mut host, &dump("v1"));
-    assert!(
-        out.contains("schema version 2: newer than the codec's version 1"),
-        "{out}"
+    assert_eq!(
+        run_on(&mut host, &dump("v1")),
+        "S0016 store: unreadable schema: schema version 2: newer than the codec's version 1\n"
     );
     // A second migration of the same store has nothing to do: no record, no snapshot.
     let before = copy(&host);
@@ -466,12 +522,9 @@ fn an_incompatible_or_unreadable_change_is_refused_with_a_typed_error_and_nothin
     let mut tried = copy(&host);
     assert!(run_on(&mut tried, &migrate("v2", "ada")).starts_with("[m3"));
     let done = copy(&tried);
-    let out = run_on(&mut tried, &migrate("v1", "ada"));
-    assert!(
-        out.starts_with(
-            "S0016 store: corrupt log: line 1: schema version 2: newer than the codec's version 1"
-        ) || out.contains("schema version 2: newer than the codec's version 1"),
-        "{out}"
+    assert_eq!(
+        run_on(&mut tried, &migrate("v1", "ada")),
+        "S0016 store: unreadable schema: schema version 2: newer than the codec's version 1\n"
     );
     assert_eq!(tried.files_under("data"), done.files_under("data"));
 }
@@ -539,8 +592,8 @@ fn the_migration_snapshot_applies_the_retention_policy_and_writes_the_kept_versi
 }
 
 #[test]
-fn the_migrate_record_takes_a_sequence_number_that_a_sequence_window_counts() {
-    // Three writes, and a window of the last two sequence numbers. A snapshot at sequence 3 keeps the versions at 2 and 3; the migration's snapshot is at sequence 4, so its window is 3 and 4, and the version at 2 goes.
+fn the_migrate_record_does_not_cost_a_sequence_window_any_history() {
+    // Three writes, and a window of the last two sequence numbers. A snapshot at sequence 3 keeps the versions at 2 and 3. The migrate record takes sequence 4, but a migration must not cost history beyond the policy: the window of the migration's snapshot is counted as if the record were not there, so it keeps the same two.
     let mut host = retaining(WINDOW_2, 3);
     let mut plain = copy(&host);
     let steps = "    let _ = store.open_unprotected(read, dir, key, v1(), |s: store.Store<Item>| {\n        var st = s\n        st.snapshot()\n    })\n";
@@ -552,7 +605,7 @@ fn the_migrate_record_takes_a_sequence_number_that_a_sequence_window_counts() {
     let steps = format!("{}{}", migrate("v2", "ada"), history_of("v2", "a"));
     assert_eq!(
         run_on(&mut host, &steps),
-        "[m4 v1>v2 by ada true] seq 4 snapshot 4 format 2\n[3 put - 3 upcast]\n"
+        "[m4 v1>v2 by ada true] seq 4 snapshot 4 format 2\n[3 put - 3 upcast | 2 put - 2 upcast]\n"
     );
 }
 
@@ -631,4 +684,337 @@ fn a_migration_under_a_checkpoint_signs_at_the_snapshots_sequence_and_a_rolled_b
         out.starts_with("S0005 ") || out.starts_with("S0010 "),
         "{out}"
     );
+}
+
+// ---- a migrate record that a crash left, and a later codec -------------------------------
+
+/// The world a crash of `open_migrating` leaves with the `migrate` record in the log and no snapshot: the first crash of a sweep whose log has three lines and which has no snapshot file.
+fn pending_world() -> FakeHost {
+    let mut host = CrashHost::new(old_store());
+    let out = run(
+        &without_checkpoint(&program(&migrate("v2", "ada"))),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
+    assert_eq!(out.exit_code, 0, "{out:#?}");
+    let mut found = None;
+    host.into_recording().for_each_crash(Tears::None, |crash| {
+        let fs = FakeHost::from_world(crash.fs.world());
+        if found.is_none()
+            && fs.file("data/snapshot").is_none()
+            && fs.file("data/log").is_some_and(|l| l.lines().count() == 3)
+        {
+            found = Some(fs);
+        }
+    });
+    found.expect("a crash between the migrate record and the snapshot")
+}
+
+#[test]
+fn a_migrate_left_by_a_crash_is_finished_by_its_own_codec_and_superseded_by_a_newer_one() {
+    // The same codec: the snapshot alone, no second record.
+    let mut host = pending_world();
+    assert_eq!(
+        run_on(&mut host, &migrate("v2", "bob")),
+        "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\n"
+    );
+    // A newer codec: the crashed record was to version 2, so this is another migration, from version 2.
+    let mut host = pending_world();
+    assert_eq!(
+        run_on(&mut host, &migrate("v3_from_1", "bob")),
+        "[m3 v1>v2 by ada true; m4 v2>v3 by bob true] seq 4 snapshot 4 format 2\n"
+    );
+    assert_eq!(
+        run_on(&mut host, &dump("v3_from_1")),
+        "a 1 upcast\nb 2 upcast\n[m3 v1>v2 by ada true; m4 v2>v3 by bob true] snapshot 4\n"
+    );
+    // A plain open that writes after the crash, then a migration: the log still holds version 1 records, so a second record for the same version change is written. One logical migration can leave two records; the chain shows both with their actors.
+    let mut host = pending_world();
+    let steps = format!("{}{}", write("v2", "c", 3), migrate("v2", "bob"));
+    assert_eq!(
+        run_on(&mut host, &steps),
+        "wrote\n[m3 v1>v2 by ada true; m5 v1>v2 by bob true] seq 5 snapshot 5 format 2\n"
+    );
+}
+
+// ---- subject records ---------------------------------------------------------------------
+
+/// A protected store with one subject record written by version 1, on the interpreter (the subject's key is random).
+fn subject_store() -> FakeHost {
+    let mut host = protected_world();
+    let body = "    io.println(subject_write(cp, read, dir, key, v1(), erasure, random, 7))?\n";
+    let out = run(&program(body), &mut host, &["prog.osk".to_string()]);
+    check(&out, body);
+    assert_eq!(out.stdout, "wrote\n");
+    host
+}
+
+fn interpreted_protected(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    check(&out, body);
+    out.stdout
+}
+
+const SUBJECT_REFUSED: &str = "S0030 store: migration refused: a subject's record was written at an older schema version, which a snapshot would not upcast: write it again with put_subject\n";
+
+#[test]
+fn a_subject_record_at_an_older_version_is_refused_by_a_migration_and_by_a_plain_snapshot() {
+    let mut host = subject_store();
+    let before = host.files_under("data");
+    let before_cp = host.files_under("cp");
+    // The migration is refused before anything is written, the torn-tail repair and the policy file included.
+    let out = interpreted_protected(&mut host, &migrate("v2", "ada"));
+    assert_eq!(out, SUBJECT_REFUSED);
+    // A plain snapshot at version 2 over the live version 1 record would write it as version 2 and read it back without its upcaster: it is refused too.
+    let out = interpreted_protected(
+        &mut host,
+        "    io.println(plain_snapshot(cp, read, dir, key, v2()))?\n",
+    );
+    assert_eq!(out, SUBJECT_REFUSED);
+    assert_eq!(host.files_under("data"), before);
+    assert_eq!(host.files_under("cp"), before_cp);
+    // The record still reads, upcast, with the erasure capability.
+    let out = interpreted_protected(
+        &mut host,
+        "    io.println(subject_read(cp, read, key, v2(), erasure))?\n",
+    );
+    assert_eq!(out, "a1 7 upcast\n");
+    // Written again at version 2, the record is current: a snapshot takes it and it reads the same.
+    let steps = "    io.println(subject_write(cp, read, dir, key, v2(), erasure, random, 8))?\n    io.println(plain_snapshot(cp, read, dir, key, v2()))?\n    io.println(subject_read(cp, read, key, v2(), erasure))?\n";
+    assert_eq!(
+        interpreted_protected(&mut host, steps),
+        "wrote\nsnapshot\na1 8 new\n"
+    );
+}
+
+#[test]
+fn an_unprotected_migration_refuses_a_store_with_a_subject_record_too() {
+    let protected = subject_store();
+    let log = protected.file("data/log").expect("log").to_string();
+    let mut host = world().with_file("data/log", &log);
+    let before = host.files_under("data");
+    assert_eq!(run_on(&mut host, &migrate("v2", "ada")), SUBJECT_REFUSED);
+    // The lock file is made by every open; nothing else is written.
+    let mut after = host.files_under("data");
+    after.remove(".oska-lock");
+    assert_eq!(after, before);
+}
+
+// ---- forged records ----------------------------------------------------------------------
+
+/// The line `hash header nonce+seal` that Oska's own sealing makes for `plain` under the key of purpose `purpose` (`key 2`, `snapshot key 1`), for the store key of these tests. An attacker who holds the store key writes one like it, so only the rules of replay stand in the way.
+fn forged_line(header: &str, plain: &str, purpose: &str) -> String {
+    let hex = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let src = format!(
+        r#"use std.chacha20poly1305
+use std.hkdf
+use std.sha2
+
+fn main(io: Stdout) -> Result<(), IoError> {{
+    let prk = hkdf.extract(Secret.new("oska.store.v1".to_bytes()), Secret.new("migrate key".to_bytes()))
+    let enc = hkdf.expand(prk, "{purpose}".to_bytes(), 32)
+    let nonce = Bytes.from_hex("000000000000000000000001").unwrap_or(Bytes.new())
+    let header = Bytes.from_hex("{}").unwrap_or(Bytes.new())
+    match enc {{
+        Some(k) => {{
+            match chacha20poly1305.seal(k, nonce, header, Secret.new(Bytes.from_hex("{}").unwrap_or(Bytes.new()))) {{
+                Some(sealed) => {{
+                    let nonce_hex = nonce.to_hex()
+                    let sealed_hex = sealed.expose().to_hex()
+                    let head_text = header.to_text().unwrap_or("")
+                    let body = "{{head_text}} {{nonce_hex}}{{sealed_hex}}"
+                    let id = sha2.sha256(body.to_bytes()).to_hex()
+                    io.println("{{id}} {{body}}")?
+                }}
+                None => io.println("no seal")?
+            }}
+        }}
+        None => io.println("no key")?
+    }}
+    Ok(())
+}}
+"#,
+        hex(header),
+        hex(plain)
+    );
+    let mut host = FakeHost::new();
+    let out = run_differential(&mut host, &src, &[]);
+    check(&out, "forged_line");
+    out.stdout.trim_end().to_string()
+}
+
+/// The header of the log's last line with its sequence number and link made those of the record after it.
+fn next_header(log: &str) -> (String, String) {
+    let last = log.lines().last().expect("a line");
+    let (id, rest) = last.split_once(' ').expect("hash and body");
+    let header = rest.split_once(' ').expect("header and seal").0;
+    let seq: u64 = header
+        .split("\"seq\":")
+        .nth(1)
+        .and_then(|t| t.split(',').next())
+        .and_then(|n| n.parse().ok())
+        .expect("seq");
+    let prev = header
+        .split("\"prev\":\"")
+        .nth(1)
+        .and_then(|t| t.split('"').next())
+        .expect("prev");
+    let next = header
+        .replace(&format!("\"seq\":{seq}"), &format!("\"seq\":{}", seq + 1))
+        .replace(prev, id);
+    let print = header
+        .split("\"fingerprint\":\"")
+        .nth(1)
+        .and_then(|t| t.split('"').next())
+        .expect("fingerprint")
+        .to_string();
+    (next, print)
+}
+
+#[test]
+fn a_tampered_migrate_record_is_content_with_its_reason_and_a_good_one_reads() {
+    // A store of one record written by version 2; a forged `migrate` is the second.
+    let mut made = world();
+    assert_eq!(run_on(&mut made, &write("v2", "a", 1)), "wrote\n");
+    let log = made.file("data/log").expect("log").to_string();
+    let (header, print) = next_header(&log);
+    let from_older = "\"from\":1,\"from_print\":\"old\"";
+    let cases: [(String, &str); 7] = [
+        (
+            format!("{{\"op\":\"migrate\",\"from_print\":\"old\",\"to\":2,\"to_print\":\"{print}\",\"actor\":\"ada\"}}"),
+            "a migration that does not name the older version it is from",
+        ),
+        (
+            format!("{{\"op\":\"migrate\",\"from\":1,\"to\":2,\"to_print\":\"{print}\",\"actor\":\"ada\"}}"),
+            "a migration that does not name the older version it is from",
+        ),
+        (
+            format!("{{\"op\":\"migrate\",\"from\":2,\"from_print\":\"old\",\"to\":2,\"to_print\":\"{print}\",\"actor\":\"ada\"}}"),
+            "a migration that does not name the older version it is from",
+        ),
+        (
+            format!("{{\"op\":\"migrate\",{from_older},\"to\":3,\"to_print\":\"{print}\",\"actor\":\"ada\"}}"),
+            "a migration whose new version is not the one of its header",
+        ),
+        (
+            format!("{{\"op\":\"migrate\",{from_older},\"to\":2,\"to_print\":\"other\",\"actor\":\"ada\"}}"),
+            "a migration whose new version is not the one of its header",
+        ),
+        (
+            format!("{{\"op\":\"migrate\",{from_older},\"to\":2,\"to_print\":\"{print}\"}}"),
+            "a migration with no actor",
+        ),
+        (
+            format!("{{\"op\":\"migrate\",{from_older},\"to\":2,\"to_print\":\"{print}\",\"actor\":\"ada\"}}"),
+            "",
+        ),
+    ];
+    for (plain, reason) in cases {
+        let line = forged_line(&header, &plain, "key 2");
+        let mut host = copy(&made).with_file("data/log", &format!("{log}{line}\n"));
+        let out = run_on(&mut host, &dump("v2"));
+        if reason.is_empty() {
+            // The same record, whole: a migration in the chain (`from_print` is any text: the record is checked for its shape).
+            assert_eq!(
+                out, "a 1 new\nmissing\n[m2 v1>v2 by ada true] snapshot 0\n",
+                "{plain}"
+            );
+        } else {
+            assert_eq!(
+                out,
+                format!("S0004 store: corrupt log: line 2: {reason}\n"),
+                "{plain}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_snapshot_whose_migrations_member_is_malformed_is_damaged_and_a_good_one_reads() {
+    let mut made = world();
+    assert_eq!(run_on(&mut made, &write("v2", "a", 1)), "wrote\n");
+    let log = made.file("data/log").expect("log").to_string();
+    let id = log.split(' ').next().expect("hash").to_string();
+    let header = format!("{{\"seq\":1,\"prev\":\"{id}\",\"kind\":\"snapshot\"}}");
+    let cases = [
+        (
+            "[{\"seq\":1}]",
+            "log (the snapshot is damaged: a migration that does not read)",
+        ),
+        (
+            "[{\"seq\":1,\"from\":1}]",
+            "log (the snapshot is damaged: a migration that does not read)",
+        ),
+        (
+            "[{\"seq\":1,\"from\":0,\"to\":1,\"actor\":\"ada\"}]",
+            "snapshot",
+        ),
+    ];
+    for (migrations, opened) in cases {
+        let plain = format!("{{\"records\":[],\"migrations\":{migrations}}}");
+        let line = forged_line(&header, &plain, "snapshot key 1");
+        let mut host = copy(&made).with_file("data/snapshot", &format!("{line}\n"));
+        let out = run_on(&mut host, "    match store.read(read, key, v2()) {\n        Ok(st) => io.println(st.opened())?\n        Err(e) => io.println(failed(e))?\n    }\n");
+        assert_eq!(out, format!("{opened}\n"), "{migrations}");
+    }
+}
+
+// ---- protected stores --------------------------------------------------------------------
+
+#[test]
+fn an_unprotected_migration_refuses_a_protected_store_and_a_reader_lists_the_chain() {
+    let mut host = protected_world();
+    assert_eq!(run_protected(&mut host, &write("v1", "a", 1)), "wrote\n");
+    let before = host.files_under("data");
+    let body = "    let r = store.open_unprotected_migrating(read, dir, key, v2(), \"ada\", |s: store.Store<Item>| { 1 })\n    match r {\n        Ok(_) => io.println(\"opened\")?\n        Err(e) => io.println(failed(e))?\n    }\n";
+    assert_eq!(
+        run_protected(&mut host, body),
+        "S0010 store: checkpoint: the store is protected: open it with its checkpoint capability\n"
+    );
+    assert_eq!(host.files_under("data"), before);
+    // A migration under the capability, and a reader (a `Reader`, not a `Store`) lists the chain.
+    assert_eq!(
+        run_protected(&mut host, &migrate("v2", "ada")),
+        "[m2 v1>v2 by ada true] seq 2 snapshot 2 format 2\n"
+    );
+    assert_eq!(
+        run_protected(&mut host, &dump("v2")),
+        "a 1 upcast\nmissing\n[m2 v1>v2 by ada true] snapshot 2\n"
+    );
+}
+
+#[test]
+fn a_crash_at_each_step_of_a_migration_under_a_checkpoint_leaves_a_store_that_opens() {
+    // Two records written by version 1 under a checkpoint; every step of the migration is a crash, among them the checkpoint written at the snapshot's sequence and the snapshot renamed after it. A short store, because every commit signs and every open verifies.
+    let mut start = protected_world();
+    let steps = format!("{}{}", write("v1", "a", 1), write("v1", "b", 2));
+    assert_eq!(run_protected(&mut start, &steps), "wrote\nwrote\n");
+    let mut host = CrashHost::new(copy(&start));
+    let out = run(
+        &program(&migrate("v2", "ada")),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
+    assert_eq!(out.exit_code, 0, "{out:#?}");
+    let mut crashes = 0;
+    host.into_recording().for_each_crash(Tears::None, |crash| {
+        crashes += 1;
+        let mut fs = FakeHost::from_world(crash.fs.world());
+        // The store opens under its checkpoint and reads at version 2.
+        let read = interpreted_protected(&mut fs, &dump("v2"));
+        assert!(
+            read.starts_with(AFTER),
+            "after {}: {read}",
+            crash.describe()
+        );
+        // The migration again: one record in the chain, and the snapshot ends at it.
+        let again = interpreted_protected(&mut fs, &migrate("v2", "ada"));
+        assert_eq!(
+            again,
+            "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\n",
+            "after {}: {again}",
+            crash.describe()
+        );
+    });
+    assert!(crashes > 5, "{crashes}");
 }

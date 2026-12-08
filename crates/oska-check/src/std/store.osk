@@ -235,12 +235,15 @@ pub enum StoreError {
     // policy is chosen when it is created and never changed. Nothing was
     // written.
     Retention(String),
-    // `S0030`: a migration was refused before anything was written (ADR
-    // 0056 amendment, #1125): the reason. The actor is empty (a migration
-    // names who ran it), or the codec declares no schema version, so there is
-    // nothing to migrate to. A store whose records cannot be upcast to the
-    // codec is `Incompatible` (the codec's chain) or `Schema` (a record), as
-    // for any open. Nothing was written.
+    // `S0030`: a migration, or a snapshot, was refused before it wrote
+    // anything (ADR 0056 amendment, #1125): the reason. The actor is empty (a
+    // migration names who ran it), the codec declares no schema version, so
+    // there is nothing to migrate to, or a subject's record was written at an
+    // older schema version, which a snapshot would write as the newer (write
+    // it again with `put_subject`). A store whose records cannot be upcast to
+    // the codec is `Incompatible` (the codec's chain) or `Schema` (a record),
+    // as for any open. S0026 to S0029 are reserved for #1122 (subject
+    // holds), on another branch, so the code is S0030.
     Migration(String),
     // `S0011`: a batch was refused before anything was written: the number
     // of its writes and the reason (a batch holds at most `MAX_BATCH`
@@ -1591,7 +1594,7 @@ fn appended<T>(list: List<Version<T>>, v: Version<T>, keep: Int) -> List<Version
 // version carries its label joined with the labels of every later version of
 // the key, dropped or not, so that dropping a later version never lowers what
 // an older one reads as. A key with nothing kept has no entry.
-fn retained_versions<T>(state: State<T>) -> Map<Untrusted<String>, List<Version<T>>> {
+fn retained_versions<T>(state: State<T>, edge: Int) -> Map<Untrusted<String>, List<Version<T>>> {
     var out: Map<Untrusted<String>, List<Version<T>>> = Map.new()
     for entry in state.versions.entries() {
         let list = entry.value
@@ -1616,7 +1619,7 @@ fn retained_versions<T>(state: State<T>) -> Map<Untrusted<String>, List<Version<
                     keeps = match state.policy.keep_for(label.classification) {
                         Keep.Current => false
                         Keep.LastVersions(n) => counted < n
-                        Keep.LastSequences(n) => v.seq > state.seq - n
+                        Keep.LastSequences(n) => v.seq > edge - n
                     }
                 }
                 counted = counted + 1
@@ -1902,6 +1905,8 @@ struct SubRec<T> {
     sealed: Untrusted<String>,
     value: Option<T>,
     why: Int,
+    // The record was written at a schema other than the codec's: a snapshot would write it as the codec's (#1125).
+    stale: Bool,
 }
 
 fn keyring_error(why: String) -> StoreError {
@@ -2311,6 +2316,7 @@ fn open_inner(sk: Secret<Bytes>, seq: Int, aad: Untrusted<String>, sealed_hex: U
 // open, else locked or erased. A record that names an open subject but does
 // not open under its key is `WrongKey`: it was changed.
 fn resolve<T>(subjects: Subjects, codec: Codec<T>, schema: Int, print: Untrusted<String>, name: Untrusted<String>, subject: Untrusted<String>, kver: Int, seq: Int, sealed: Untrusted<String>, line: Int) -> Result<SubRec<T>, StoreError> {
+    let stale = codec.tagged && (schema != codec.version || print != fingerprint(codec.schema))
     var access = Access.Locked
     var at = 0
     while at < subjects.names.len() {
@@ -2328,10 +2334,10 @@ fn resolve<T>(subjects: Subjects, codec: Codec<T>, schema: Int, print: Untrusted
                 }
             }
             let t = read_value(codec, schema, print, stored, line)?
-            Ok(SubRec(subject: subject, kver: kver, sealed: sealed, value: Some(t), why: 0))
+            Ok(SubRec(subject: subject, kver: kver, sealed: sealed, value: Some(t), why: 0, stale: stale))
         }
-        Access.Locked => Ok(SubRec(subject: subject, kver: kver, sealed: sealed, value: None, why: 1))
-        Access.Erased => Ok(SubRec(subject: subject, kver: kver, sealed: "", value: None, why: 2))
+        Access.Locked => Ok(SubRec(subject: subject, kver: kver, sealed: sealed, value: None, why: 1, stale: stale))
+        Access.Erased => Ok(SubRec(subject: subject, kver: kver, sealed: "", value: None, why: 2, stale: false))
     }
 }
 
@@ -3059,11 +3065,17 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             break
         }
         let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
-        state = note_schema(state, codec, current, c)
+        if codec.tagged && (c.schema != codec.version || c.print != current) {
+            state.old = Some(Tag(version: c.schema, print: c.print))
+        }
+        state.pending = c.migrate
         if c.migrate {
             // A migration changes no key: it is a mark in the chain (#1125).
+            state.migrations.push(migration_of(c, state.seq + 1))
         } else if c.target > 0 {
-            state = apply_redaction(state, c, number)?
+            let before = state.versions.remove(c.name).unwrap_or([])
+            state.versions.put(c.name, redacted_list(before, c.target, number)?)
+            state.redactions.push(Redaction(seq: state.seq + 1, key: c.name, target: c.target, reason: c.reason, actor: c.actor))
         } else {
             // Each write of a record, a batch's too, gets the revision and the version that a single write at this sequence number gets.
             for op in ops_of(c, number)? {
@@ -3112,34 +3124,20 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
     Ok(state)
 }
 
-// A redaction changes no key's value or revision: it marks one older version (ADR 0056). It must name a retained version of the same key that `redact` would accept, else the log is not one this store wrote.
-fn apply_redaction<T>(before: State<T>, c: Checked, number: Int) -> Result<State<T>, StoreError> {
-    var state = before
-    let versions = state.versions.remove(c.name).unwrap_or([])
-    match redactable(versions, c.target) {
+// The versions of a key once `target` is redacted: it must be a retained version that `redact` would accept, else the log is not one this store wrote (ADR 0056).
+fn redacted_list<T>(list: List<Version<T>>, target: Int, number: Int) -> Result<List<Version<T>>, StoreError> {
+    match redactable(list, target) {
         Ok(_) => {}
         Err(_) => {
             return Err(content(number, "a redaction of a version that is not a retained, redactable version of its key"))
         }
     }
-    state.versions.put(c.name, redacted_in(versions, c.target))
-    state.redactions.push(Redaction(seq: state.seq + 1, key: c.name, target: c.target, reason: c.reason, actor: c.actor))
-    Ok(state)
+    Ok(redacted_in(list, target))
 }
 
-// What a record says of the store's schema: a tag other than the codec's is
-// something to migrate, and a `migrate` record is a migration in the chain,
-// pending until a snapshot covers it (#1125).
-fn note_schema<T>(before: State<T>, codec: Codec<T>, current: Untrusted<String>, c: Checked) -> State<T> {
-    var state = before
-    if codec.tagged && (c.schema != codec.version || c.print != current) {
-        state.old = Some(Tag(version: c.schema, print: c.print))
-    }
-    state.pending = c.migrate
-    if c.migrate {
-        state.migrations.push(Migration(seq: state.seq + 1, from: c.stored.int("from").unwrap_or(0), from_print: c.stored.text("from_print").unwrap_or(""), to: c.schema, to_print: c.print, actor: c.actor))
-    }
-    state
+// The migration that a `migrate` record is, at sequence number `seq`.
+fn migration_of(c: Checked, seq: Int) -> Migration {
+    Migration(seq: seq, from: c.stored.int("from").unwrap_or(0), from_print: c.stored.text("from_print").unwrap_or(""), to: c.schema, to_print: c.print, actor: c.actor)
 }
 
 // The log's text, and whether the file is there.
@@ -3723,8 +3721,9 @@ pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: 
 // `actor`, who ran it), and a `snapshot` is taken, which writes every live
 // record, and every older version that the retention policy keeps, at the
 // codec's version. The snapshot applies the policy as any snapshot does, and
-// the `migrate` record takes a sequence number, so with `last_sequences(n)` the
-// window counts it. A store that holds nothing older than the codec's version
+// the `migrate` record takes a sequence number but the window of
+// `last_sequences(n)` does not count it (the window is that of a snapshot just before the
+// migration). A store that holds nothing older than the codec's version
 // writes nothing. A crash at any step leaves a store that opens: before the
 // `migrate` record, the store is as it was; after it, the next
 // `open_migrating` takes the snapshot without a second record; a snapshot
@@ -3732,27 +3731,24 @@ pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: 
 // its sequence number with its actor (`Store.migrations`), and the signed
 // checkpoint covers the migration's snapshot as it covers any.
 //
-// Refused before anything is written: `Migration` (`S0030`) for an empty
-// actor, a codec that declares no schema version, and a store that holds
-// subject records (their sealed values are not re-sealed); `Incompatible`
+// Refused before a `migrate` record or a snapshot is written: `Migration`
+// (`S0030`) for an empty actor, a codec that declares no schema version, and
+// a subject's record written at an older version (its sealed value is not
+// upcast by a snapshot: write it again with `put_subject`); `Incompatible`
 // (`S0017`) for a codec whose versions break the compatibility rules;
 // `Schema` (`S0016`) or `Content` (`S0004`) for a record that no upcaster
 // reads. A store with a newer version than the codec's is `Schema`. A build
 // from before this record refuses a store with a `migrate` record with
 // `Content` (`S0004`), as for redaction.
 pub fn open_migrating<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, actor: Untrusted<String>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
-    if actor.len() == 0 {
-        return Err(StoreError.Migration("a migration names its actor"))
-    }
-    if !codec.tagged {
-        return Err(StoreError.Migration("the codec declares no schema version: use Codec.versioned"))
-    }
+    check_migration_request(codec, actor)?
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
         let subjects = subjects_of(read, None)?
         let ring = read_keyring(read)?
         var state = recover(read, prk, codec, floor, subjects)?
+        refuse_stale_subjects(state)?
         state.policy = choose_policy(read, locked, prk, state, None)?
         if state.fresh {
             create_protected(read, locked, cp, state)?
@@ -3779,18 +3775,14 @@ pub fn open_migrating<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, co
 // `open_migrating` for a store with no checkpoint (one made before ADR 0053,
 // opened with `open_unprotected`).
 pub fn open_unprotected_migrating<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, actor: Untrusted<String>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
-    if actor.len() == 0 {
-        return Err(StoreError.Migration("a migration names its actor"))
-    }
-    if !codec.tagged {
-        return Err(StoreError.Migration("the codec declares no schema version: use Codec.versioned"))
-    }
+    check_migration_request(codec, actor)?
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
         let subjects = subjects_of(read, None)?
         let ring = read_keyring(read)?
         let state = recover(read, prk, codec, floor, subjects)?
+        refuse_stale_subjects(state)?
         if state.protected {
             return Err(StoreError.Checkpoint(0, "the store is protected: open it with its checkpoint capability"))
         }
@@ -4739,7 +4731,7 @@ impl<T> Store<T> {
         let body = seal(self.prk, seq, "key", "nonce", header_of(FORMAT, seq, self.state.head, label, self.codec), Secret.new(copied(content_text.to_bytes())))?
         self.commit(body)?
         let _ = self.state.index.remove(key)
-        self.state.subjects.put(key, SubRec(subject: subject, kver: KEY_VERSION, sealed: sealed, value: Some(value), why: 0))
+        self.state.subjects.put(key, SubRec(subject: subject, kver: KEY_VERSION, sealed: sealed, value: Some(value), why: 0, stale: false))
         self.state.labels.put(key, label)
         self.state.revs.put(key, self.state.seq)
         let _ = self.state.gone.remove(key)
@@ -4795,7 +4787,7 @@ impl<T> Store<T> {
             self.ring = Some(next)
             for found in self.state.subjects.entries() {
                 if found.value.subject == subject {
-                    self.state.subjects.put(found.key, SubRec(subject: subject, kver: found.value.kver, sealed: "", value: None, why: 2))
+                    self.state.subjects.put(found.key, SubRec(subject: subject, kver: found.value.kver, sealed: "", value: None, why: 2, stale: false))
                 }
             }
         }
@@ -5007,6 +4999,7 @@ impl<T> Store<T> {
         }
         self.state.seq = self.state.seq + 1
         self.state.head = id
+        self.state.pending = false
         self.state.last = "{id} {body}"
         if self.state.anchor.len() == 0 {
             self.state.anchor = id
@@ -5019,22 +5012,21 @@ impl<T> Store<T> {
     // and take the snapshot. A `migrate` that a crash left with no snapshot
     // after it is finished with the snapshot alone.
     fn migrate_step(var self, actor: Untrusted<String>) -> Result<(), StoreError> {
-        if self.state.old.is_none() && !self.state.pending {
-            return Ok(())
-        }
-        for entry in self.state.subjects.entries() {
-            if entry.value.why != 2 {
-                return Err(StoreError.Migration("the store holds subject records, whose sealed values a migration does not re-seal"))
+        let print = fingerprint(self.codec.schema)
+        // A `migrate` that a crash left with no snapshot is finished with the snapshot alone, unless it was to another version than this codec's (a crash, then a newer codec): that one is a migration of its own.
+        var pending = self.state.pending
+        if pending && self.state.migrations.len() > 0 {
+            if self.state.migrations.at(self.state.migrations.len() - 1).to_print != print {
+                pending = false
             }
         }
-        if !self.state.pending {
+        if !pending {
             let was = match self.state.old {
                 Some(t) => t
                 None => {
                     return Ok(())
                 }
             }
-            let print = fingerprint(self.codec.schema)
             let at = self.state.seq + 1
             let members = [
                 json.Member(key: "op", value: json.Value.Text("migrate")),
@@ -5048,8 +5040,8 @@ impl<T> Store<T> {
             let body = seal(self.prk, at, "key", "nonce", header_of(FORMAT, at, self.state.head, self.new_label(), self.codec), Secret.new(copied(text.to_bytes())))?
             self.commit(body)?
             self.state.migrations.push(Migration(seq: at, from: was.version, from_print: was.print, to: self.codec.version, to_print: print, actor: actor))
-            self.state.pending = true
         }
+        self.state.pending = true
         self.snapshot()?
         self.state.snapshot = self.state.seq
         self.state.pending = false
@@ -5079,7 +5071,10 @@ impl<T> Store<T> {
         if self.state.seq == 0 {
             return Ok(())
         }
-        let kept = retained_versions(self.state)
+        refuse_stale_subjects(self.state)?
+        // A `migrate` record that no snapshot covers yet is the one this snapshot is for: it takes a sequence number but is not history, so the window of `last_sequences` is counted as if it were not there (#1125).
+        let edge = if self.state.pending { self.state.seq - 1 } else { self.state.seq }
+        let kept = retained_versions(self.state, edge)
         let text = snapshot_text(self.prk, self.codec, self.state, kept)?
         let tmp = Path.new("snapshot.tmp")
         sync_io(self.dir.write(tmp, text))?
@@ -5119,6 +5114,27 @@ fn expect_revision<T>(state: State<T>, key: Untrusted<String>, expected: Int) ->
     let actual = revision(state, key)
     if actual != expected {
         return Err(StoreError.Conflict(expected, actual))
+    }
+    Ok(())
+}
+
+// A snapshot writes every record at the codec's schema version. A subject's record keeps its value sealed as it was written, so one written at an older version would be read back as the newer: refuse, before anything is written (`Migration`, `S0030`). Write it again with `put_subject`.
+fn refuse_stale_subjects<T>(state: State<T>) -> Result<(), StoreError> {
+    for entry in state.subjects.entries() {
+        if entry.value.why != 2 && entry.value.stale {
+            return Err(StoreError.Migration("a subject's record was written at an older schema version, which a snapshot would not upcast: write it again with put_subject"))
+        }
+    }
+    Ok(())
+}
+
+// What `open_migrating` needs of its arguments, checked before the store is touched.
+fn check_migration_request<T>(codec: Codec<T>, actor: Untrusted<String>) -> Result<(), StoreError> {
+    if actor.len() == 0 {
+        return Err(StoreError.Migration("a migration names its actor"))
+    }
+    if !codec.tagged {
+        return Err(StoreError.Migration("the codec declares no schema version: use Codec.versioned"))
     }
     Ok(())
 }
