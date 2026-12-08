@@ -341,7 +341,15 @@ fn build_run(src: &str, threads: bool) -> (i32, String) {
     }
     .expect("the program lowers");
     let text = target.emit(&module).expect("the module is emitted");
-    let bytes = target.file(&*text, &module.rodata, module.data_size, module.stack);
+    let bytes = target.file(
+        &*text,
+        &module.rodata,
+        module.data_size,
+        module.stack,
+        &[],
+        None,
+        None,
+    );
     let dir = std::env::temp_dir().join(format!(
         "oska-threaded-{}-{}",
         std::process::id(),
