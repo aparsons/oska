@@ -1191,10 +1191,41 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         if format < BATCH_FORMAT {
             return Err(content(number, "a batch in a format that has none"))
         }
-        let entries = match value.list("entries") {
-            Some(l) => l
+        // A compressed batch (ticket #1108) has `units` in place of
+        // `entries`: each unit's text is a list of entries, under the size
+        // bound that `unpack_unit` enforces. The batch is one record, so
+        // its units share the record's one label and one writer.
+        var entries: List<json.Value> = []
+        match value.list("units") {
+            Some(units) => {
+                match value.get("entries") {
+                    Some(_) => {
+                        return Err(content(number, "a batch with both entries and units"))
+                    }
+                    None => {}
+                }
+                for unit in units {
+                    let inside = match unpack_unit(unit, "entries") {
+                        Ok(r) => r
+                        Err(why) => {
+                            return Err(content(number, why))
+                        }
+                    }
+                    for e in inside {
+                        entries.push(e)
+                    }
+                    if entries.len() > MAX_BATCH {
+                        return Err(content(number, "a batch of more writes than the store takes"))
+                    }
+                }
+            }
             None => {
-                return Err(content(number, "a batch without entries"))
+                entries = match value.list("entries") {
+                    Some(l) => l
+                    None => {
+                        return Err(content(number, "a batch without entries"))
+                    }
+                }
             }
         }
         return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, mode: mode, tag: false, batch: true, entries: entries))
@@ -1499,6 +1530,62 @@ fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead
     Ok(SnapHead(seq: seq, head: prev, content: content))
 }
 
+// The list a compression unit holds under `member` (`records` for a
+// snapshot, `entries` for a batch). A unit has `size`, the size of its text,
+// and `block`, the text as a block of `std.block`. The size is inside the
+// seal (or the chain, in a plaintext store) and is the bound that
+// decompression gets: a block that gives more, or fewer, bytes than the size
+// is refused. `Err` is the reason the unit does not check.
+fn unpack_unit(unit: json.Value, member: String) -> Result<List<json.Value>, String> {
+    let size = match unit.int("size") {
+        Some(n) => n
+        None => {
+            return Err("a unit without a size")
+        }
+    }
+    if size < 0 {
+        return Err("a unit with a size below zero")
+    }
+    let packed = match unit.text("block") {
+        Some(t) => t
+        None => {
+            return Err("a unit without a block")
+        }
+    }
+    let raw = match Bytes.from_hex(packed) {
+        Some(b) => b
+        None => {
+            return Err("a unit block that is not hex")
+        }
+    }
+    let unpacked = match block.decompress(raw, size) {
+        Ok(b) => b
+        Err(e) => {
+            let code = e.code()
+            return Err("a unit block that does not decompress ({code})")
+        }
+    }
+    if unpacked.len() != size {
+        return Err("a unit block that is not the size it says")
+    }
+    let text = match unpacked.to_text() {
+        Some(t) => t
+        None => {
+            return Err("a unit that is not text")
+        }
+    }
+    let parsed = match json.parse(text) {
+        Ok(v) => v
+        Err(_) => {
+            return Err("a unit that is not JSON")
+        }
+    }
+    match parsed.list(member) {
+        Some(r) => Ok(r)
+        None => Err("a unit with no {member}")
+    }
+}
+
 // A record of a snapshot with its label, before it is decoded.
 struct SnapItem {
     record: json.Value,
@@ -1524,53 +1611,10 @@ fn snapshot_items(content: json.Value) -> Result<List<SnapItem>, String> {
                         return Err("a label this version does not know")
                     }
                 }
-                let size = match unit.int("size") {
-                    Some(n) => n
-                    None => {
-                        return Err("a unit without a size")
-                    }
-                }
-                if size < 0 {
-                    return Err("a unit with a size below zero")
-                }
-                let packed = match unit.text("block") {
-                    Some(t) => t
-                    None => {
-                        return Err("a unit without a block")
-                    }
-                }
-                let raw = match Bytes.from_hex(packed) {
-                    Some(b) => b
-                    None => {
-                        return Err("a unit block that is not hex")
-                    }
-                }
-                let unpacked = match block.decompress(raw, size) {
-                    Ok(b) => b
-                    Err(e) => {
-                        let code = e.code()
-                        return Err("a unit block that does not decompress ({code})")
-                    }
-                }
-                if unpacked.len() != size {
-                    return Err("a unit block that is not the size it says")
-                }
-                let text = match unpacked.to_text() {
-                    Some(t) => t
-                    None => {
-                        return Err("a unit that is not text")
-                    }
-                }
-                let parsed = match json.parse(text) {
-                    Ok(v) => v
-                    Err(_) => {
-                        return Err("a unit that is not JSON")
-                    }
-                }
-                let inside = match parsed.list("records") {
-                    Some(r) => r
-                    None => {
-                        return Err("a unit with no records")
+                let inside = match unpack_unit(unit, "records") {
+                    Ok(r) => r
+                    Err(why) => {
+                        return Err(why)
                     }
                 }
                 for record in inside {
@@ -2574,6 +2618,23 @@ impl<T> Store<T> {
     // writes nothing and leaves the store as it was. A store that has a
     // batch is written in format 3, which an older version refuses (`S0009`).
     pub fn batch(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+        self.write_batch(writes, false)
+    }
+
+    // Write a batch as `batch` does, with its writes compressed (ADR 0055,
+    // ticket #1108). Compression is off unless a program calls this. A batch
+    // is one record with one label and one writer (the store's, under its
+    // lock), so a unit never mixes trust, classification or writers. The
+    // writes go in units of at most 64 KiB of text, each carrying the size of
+    // its text inside the record's seal (in a plaintext store, inside the
+    // hash chain), and opening refuses a unit that gives any other size, so a
+    // forged size is no decompression bomb (`S0004`). A store reads the same
+    // with and without compression, and the log may hold both kinds.
+    pub fn batch_compressed(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+        self.write_batch(writes, true)
+    }
+
+    fn write_batch(var self, writes: List<Write<T>>, compress: Bool) -> Result<(), StoreError> {
         let count = writes.len()
         if count == 0 {
             return Ok(())
@@ -2593,10 +2654,17 @@ impl<T> Store<T> {
                 }
             }
         }
-        let content = json.Value.Object([
-            json.Member(key: "op", value: json.Value.Text("batch")),
-            json.Member(key: "entries", value: json.Value.List(entries)),
-        ])
+        let content = if compress {
+            json.Value.Object([
+                json.Member(key: "op", value: json.Value.Text("batch")),
+                json.Member(key: "units", value: json.Value.List(batch_units(entries)?)),
+            ])
+        } else {
+            json.Value.Object([
+                json.Member(key: "op", value: json.Value.Text("batch")),
+                json.Member(key: "entries", value: json.Value.List(entries)),
+            ])
+        }
         let body = sealed_content(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, BATCH_FORMAT, content)?
         self.commit(body)?
         if self.state.format < BATCH_FORMAT {
@@ -2701,6 +2769,43 @@ fn unit_of(label: Label, records: List<json.Value>) -> Result<json.Value, StoreE
     Ok(json.Value.Object([
         json.Member(key: "class", value: json.Value.Text(label.classification.name())),
         json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
+        json.Member(key: "size", value: json.Value.Number(json.Number.from_int(text.byte_len()))),
+        json.Member(key: "block", value: json.Value.Text(packed.to_hex())),
+    ]))
+}
+
+// The compression units of a batch's entries: each holds at most `UNIT`
+// bytes of text (an entry larger than that is a unit of its own), as a size
+// and a hex block. The label is the batch record's.
+fn batch_units(entries: List<json.Value>) -> Result<List<json.Value>, StoreError> {
+    var units: List<json.Value> = []
+    var group: List<json.Value> = []
+    var used = 12
+    for entry in entries {
+        let n = json.encode(entry).byte_len() + 1
+        if group.len() > 0 && used + n > UNIT {
+            units.push(batch_unit(group)?)
+            group = []
+            used = 12
+        }
+        group.push(entry)
+        used = used + n
+    }
+    if group.len() > 0 {
+        units.push(batch_unit(group)?)
+    }
+    Ok(units)
+}
+
+fn batch_unit(entries: List<json.Value>) -> Result<json.Value, StoreError> {
+    let text = json.encode(json.Value.Object([json.Member(key: "entries", value: json.Value.List(entries))]))
+    let packed = match block.compress(text.to_bytes()) {
+        Some(b) => b
+        None => {
+            return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
+        }
+    }
+    Ok(json.Value.Object([
         json.Member(key: "size", value: json.Value.Number(json.Number.from_int(text.byte_len()))),
         json.Member(key: "block", value: json.Value.Text(packed.to_hex())),
     ]))
