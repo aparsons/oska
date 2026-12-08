@@ -190,10 +190,10 @@ Date of access: 2026-12-08. Data: `gh api` REST, `ci.yml` runs on `main` created
 | Measure | 12-05 review | 12-08 data |
 | --- | --- | --- |
 | Slowest successful job on `main` | macOS | macOS again: 2,381 to 3,290 s in the 7 runs read (arm64 or Intel `rest`) |
-| Longest runner queue | macOS, median 1,350 to 3,260 s | macOS Intel, 1,290 to 2,456 s (5 of 6 runs read) |
+| Longest runner queue | macOS, median 1,350 to 3,260 s | macOS Intel, 1,290 to 2,456 s (Intel native or rest in 6 of 7 runs read) |
 | Linux shard time | `rest-1` cancelled at 30 min in 5 runs | `rest-1` 1,370 s, `rest-2` 1,240 s, `rest-3` 1,126 s; no Linux shard cancelled in the 7 runs read |
 | Cancelled `main` run | macOS 60-minute limit, 3 runs | run 47926785336: `macos (macos-15-intel, x86_64, rest)` cancelled at its limit after a 1,468 s queue and 3,607 s of running |
-| Red `main` runs 12-05 to 12-08 | 4 in a row on 12-03/04 | 7 failed of 34: 5 on 12-05 (before the fixes), then 47693086725 and 47704845854 (`scripts`), 47735333346 (`rest-3`); `main` was green again by the next push each time |
+| Red `main` runs 12-05 to 12-08 | 4 in a row on 12-03/04 | 7 failed of 34: 4 on 12-05 (not read), then 47693086725 and 47704845854 (`scripts`), 47735333346 (`rest-3`); `main` was green again by the next push each time |
 
 **Inference:** the Linux timeout problem is fixed by #1214; the macOS problem is not. macOS still runs on every `main` push (jobs named `macos (...)` in runs on 12-07 and 12-08), still has the longest queue and still sets the run's finish time, and one run was killed at 60 minutes. Change 3 of the review (move macOS off the push-to-`main` fan-out, or run it on a schedule) is now the biggest open speed item.
 
