@@ -115,4 +115,7 @@ store: keyring: the keyring is not JSON
 S0025
 store: retention: keep 0 versions: the number is from 1 to 1000
 {"type":"urn:oska:store:S0025","title":"The retention policy cannot be used","detail":"store: retention: keep 0 versions: the number is from 1 to 1000","code":"S0025"}
+S0030
+store: migration refused: a migration names its actor
+{"type":"urn:oska:store:S0030","title":"The migration was refused","detail":"store: migration refused: a migration names its actor","code":"S0030"}
 

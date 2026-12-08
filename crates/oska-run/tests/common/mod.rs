@@ -54,6 +54,11 @@ pub fn without_checkpoint(source: &str) -> String {
         "store.open(read, dir, key, ",
         "store.open_unprotected(read, dir, key, ",
     );
+    let source = drop_checkpoint(
+        &source,
+        "store.open_migrating(read, dir, key, ",
+        "store.open_unprotected_migrating(read, dir, key, ",
+    );
     drop_checkpoint(
         &source,
         "store.read_protected(read, key, ",
