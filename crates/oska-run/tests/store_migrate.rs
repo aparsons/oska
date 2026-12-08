@@ -412,7 +412,7 @@ fn a_migration_appends_a_migrate_record_and_writes_a_snapshot_at_the_new_version
     assert!(host.file("data/snapshot").is_none());
     // The migrate record is sequence 3, the snapshot ends at it, and the format version is the one the store had.
     let out = run_on(&mut host, &migrate("v2", "ada"));
-    assert_eq!(out, "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\n");
+    assert_eq!(out, "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n");
     assert!(host.file("data/snapshot").is_some());
     assert_eq!(
         log_lines(&host).len(),
@@ -432,7 +432,7 @@ fn a_migration_appends_a_migrate_record_and_writes_a_snapshot_at_the_new_version
     // A second migration of the same store has nothing to do: no record, no snapshot.
     let before = copy(&host);
     let out = run_on(&mut host, &migrate("v2", "bob"));
-    assert_eq!(out, "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\n");
+    assert_eq!(out, "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n");
     assert_eq!(
         host.files_under("data"),
         before.files_under("data"),
@@ -453,7 +453,7 @@ fn the_chain_keeps_each_migration_and_its_actor_across_later_writes_and_snapshot
     // The second migration starts from version 2: records of the log written at 2 are read, and the snapshot ends at the new record.
     assert_eq!(
         run_on(&mut host, &steps),
-        "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\nwrote\n[m3 v1>v2 by ada true; m5 v2>v3 by bob true] seq 5 snapshot 5 format 2\na 10 new\nb 2 upcast\n[m3 v1>v2 by ada true; m5 v2>v3 by bob true] snapshot 5\n"
+        "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\nwrote\n[m3 v1>v2 by ada true; m5 v2>v3 by bob true] seq 5 snapshot 5 format 6\na 10 new\nb 2 upcast\n[m3 v1>v2 by ada true; m5 v2>v3 by bob true] snapshot 5\n"
     );
     // A snapshot by a plain `open` keeps the chain too.
     let steps = format!(
@@ -577,14 +577,14 @@ fn the_migration_snapshot_applies_the_retention_policy_and_writes_the_kept_versi
     );
     assert_eq!(
         run_on(&mut host, &steps),
-        "wrote\nwrote\nwrote\n[m4 v1>v2 by ada true] seq 4 snapshot 4 format 2\n[3 put - 3 upcast]\n"
+        "wrote\nwrote\nwrote\n[m4 v1>v2 by ada true] seq 4 snapshot 4 format 6\n[3 put - 3 upcast]\n"
     );
     // A policy that keeps three versions keeps them, each upcast and written at version 2.
     let mut host = retaining(KEEP_3, 4);
     let steps = format!("{}{}", migrate("v2", "ada"), history_of("v2", "a"));
     assert_eq!(
         run_on(&mut host, &steps),
-        "[m5 v1>v2 by ada true] seq 5 snapshot 5 format 2\n[4 put - 4 upcast | 3 put - 3 upcast | 2 put - 2 upcast]\n"
+        "[m5 v1>v2 by ada true] seq 5 snapshot 5 format 6\n[4 put - 4 upcast | 3 put - 3 upcast | 2 put - 2 upcast]\n"
     );
     // The policy is the store's own: describe shows it, and the old codec cannot read what was kept.
     let out = run_on(&mut host, &history_of("v1", "a"));
@@ -605,7 +605,7 @@ fn the_migrate_record_does_not_cost_a_sequence_window_any_history() {
     let steps = format!("{}{}", migrate("v2", "ada"), history_of("v2", "a"));
     assert_eq!(
         run_on(&mut host, &steps),
-        "[m4 v1>v2 by ada true] seq 4 snapshot 4 format 2\n[3 put - 3 upcast | 2 put - 2 upcast]\n"
+        "[m4 v1>v2 by ada true] seq 4 snapshot 4 format 6\n[3 put - 3 upcast | 2 put - 2 upcast]\n"
     );
 }
 
@@ -641,7 +641,7 @@ fn a_crash_at_each_step_of_a_migration_leaves_a_store_that_opens_and_migrates_ag
         let again = interpreted(&mut fs, &migrate("v2", "ada"));
         assert_eq!(
             again,
-            "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\n",
+            "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n",
             "after {}: {again}",
             crash.describe()
         );
@@ -668,7 +668,7 @@ fn a_migration_under_a_checkpoint_signs_at_the_snapshots_sequence_and_a_rolled_b
     );
     assert!(before.1.contains("\"seq\":2"), "{}", before.1);
     let out = run_protected(&mut host, &migrate("v2", "ada"));
-    assert_eq!(out, "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\n");
+    assert_eq!(out, "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n");
     // The checkpoint is at the migration snapshot's sequence number, as for any snapshot.
     let checkpoint = host.file("cp/checkpoint").expect("checkpoint");
     assert!(checkpoint.contains("\"seq\":3"), "{checkpoint}");
@@ -716,13 +716,13 @@ fn a_migrate_left_by_a_crash_is_finished_by_its_own_codec_and_superseded_by_a_ne
     let mut host = pending_world();
     assert_eq!(
         run_on(&mut host, &migrate("v2", "bob")),
-        "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\n"
+        "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n"
     );
     // A newer codec: the crashed record was to version 2, so this is another migration, from version 2.
     let mut host = pending_world();
     assert_eq!(
         run_on(&mut host, &migrate("v3_from_1", "bob")),
-        "[m3 v1>v2 by ada true; m4 v2>v3 by bob true] seq 4 snapshot 4 format 2\n"
+        "[m3 v1>v2 by ada true; m4 v2>v3 by bob true] seq 4 snapshot 4 format 6\n"
     );
     assert_eq!(
         run_on(&mut host, &dump("v3_from_1")),
@@ -733,7 +733,7 @@ fn a_migrate_left_by_a_crash_is_finished_by_its_own_codec_and_superseded_by_a_ne
     let steps = format!("{}{}", write("v2", "c", 3), migrate("v2", "bob"));
     assert_eq!(
         run_on(&mut host, &steps),
-        "wrote\n[m3 v1>v2 by ada true; m5 v1>v2 by bob true] seq 5 snapshot 5 format 2\n"
+        "wrote\n[m3 v1>v2 by ada true; m5 v1>v2 by bob true] seq 5 snapshot 5 format 6\n"
     );
 }
 
@@ -975,7 +975,7 @@ fn an_unprotected_migration_refuses_a_protected_store_and_a_reader_lists_the_cha
     // A migration under the capability, and a reader (a `Reader`, not a `Store`) lists the chain.
     assert_eq!(
         run_protected(&mut host, &migrate("v2", "ada")),
-        "[m2 v1>v2 by ada true] seq 2 snapshot 2 format 2\n"
+        "[m2 v1>v2 by ada true] seq 2 snapshot 2 format 6\n"
     );
     assert_eq!(
         run_protected(&mut host, &dump("v2")),
@@ -1011,7 +1011,7 @@ fn a_crash_at_each_step_of_a_migration_under_a_checkpoint_leaves_a_store_that_op
         let again = interpreted_protected(&mut fs, &migrate("v2", "ada"));
         assert_eq!(
             again,
-            "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 2\n",
+            "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n",
             "after {}: {again}",
             crash.describe()
         );

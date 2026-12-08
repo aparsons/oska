@@ -110,6 +110,17 @@ const FORMAT: Int = 2
 const BATCH_FORMAT: Int = 3
 const NEWEST: Int = 3
 
+// The format version of a snapshot that holds history: older versions, redactions,
+// keyring events, held records or migrations, or a store whose retention policy
+// is not the default (spec #1073). An older version ignores those members and
+// would drop them at its next snapshot, which breaks a legal hold and the
+// retention policy, so it must refuse the store instead (`S0009`). Only a
+// snapshot that holds history carries it, so a store that uses none of these
+// stays in format 2 and writes the snapshot it always did. The numbers 4 and 5
+// are claimed by the parallel spec #1045 and 3 is the batch's, so this is 6;
+// a snapshot in 4 or 5 is refused here as any unknown version is.
+const HISTORY_FORMAT: Int = 6
+
 // The most writes one batch holds: a batch is one record, read whole, so its
 // size is bounded as a record's is (`json.MAX_LENGTH`), and by this count too.
 const MAX_BATCH: Int = 10000
@@ -389,7 +400,13 @@ impl StoreError {
             StoreError.Budget(live, budget) => "{live} live records, budget {budget}"
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
-            StoreError.Format(_, version) => "format version {version}, this version reads 1 to {NEWEST}"
+            StoreError.Format(line, version) => {
+                if line == 0 {
+                    "the snapshot is in format version {version}, this version reads 1 to {NEWEST} and {HISTORY_FORMAT}"
+                } else {
+                    "format version {version}, this version reads 1 to {NEWEST}"
+                }
+            }
             StoreError.Conflict(expected, actual) => "expected revision {expected}, the key is at revision {actual}"
             StoreError.TooOld(requested, retained) => "asked after {requested}, the store keeps changes after {retained}"
             StoreError.Denied => "the capability does not cover this key in this store"
@@ -3623,6 +3640,10 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
     var covered = 0
     match content.int("format") {
         Some(f) => {
+            // The snapshot is authenticated by now, so a version this one does not read is refused, not a damaged snapshot to fall back from.
+            if f < 1 || (f > NEWEST && f != HISTORY_FORMAT) {
+                return Err(StoreError.Format(0, f))
+            }
             covered = f
         }
         None => {}
@@ -3981,6 +4002,22 @@ pub fn open_retaining<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, co
     open_policy(read, dir, key, codec, cp, Some(retention), body)
 }
 
+// A store whose retention policy is not the default, and that has records, is
+// opened only after a snapshot in `HISTORY_FORMAT` exists (spec #1073). The
+// `retention` file is not something an older version reads, and a policy takes
+// effect only at a snapshot, so the snapshot's format is what makes an older
+// version refuse the store (`S0009`) instead of snapshotting it under the
+// default policy and dropping its history. The first open after the policy is
+// set writes that snapshot, once: it is then in the store's format. A store
+// with no records has nothing to drop yet; its first snapshot carries the format.
+fn history_sealed<T>(store: Store<T>) -> Result<Store<T>, StoreError> {
+    var sealed = store
+    if sealed.state.seq > 0 && sealed.state.format < HISTORY_FORMAT && !sealed.state.policy.same(Retention.current()) {
+        sealed.snapshot()?
+    }
+    Ok(sealed)
+}
+
 // The policy of the store that `state` is, after a call that may name one.
 // A store that is not there is created with it, so the file is written before
 // the store's first file, and a crash leaves a directory that the next call
@@ -4032,7 +4069,8 @@ fn open_policy<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Co
                 rewrite(locked, state.kept)?
             }
         }
-        Ok(body(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
+        let store = history_sealed(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring))?
+        Ok(body(store))
     })
     match locked {
         Ok(inner) => inner
@@ -4076,7 +4114,8 @@ pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: 
                 rewrite(locked, state.kept)?
             }
         }
-        Ok(body(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
+        let store = history_sealed(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring))?
+        Ok(body(store))
     })
     match locked {
         Ok(inner) => inner
@@ -4195,7 +4234,8 @@ pub fn open_unprotected<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, 
         if state.torn {
             rewrite(locked, state.kept)?
         }
-        Ok(body(Store(cp: None, dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring)))
+        let store = history_sealed(Store(cp: None, dir: locked, prk: prk, codec: codec, state: state, actor: "", mode: "sealed", ring: ring))?
+        Ok(body(store))
     })
     match locked {
         Ok(inner) => inner
@@ -5583,6 +5623,8 @@ impl<T> Store<T> {
         let kept = retained_versions(self.state, edge)
         let past = held_past(self.state.past, self.ring, self.state.events)
         let text = snapshot_text(self.prk, self.codec, self.state, kept, past)?
+        // The snapshot's format is the store's from now on, as `describe` says.
+        let format = snapshot_format(self.state, kept_older(self.state, kept), past.len() > 0)
         let tmp = Path.new("snapshot.tmp")
         sync_io(self.dir.write(tmp, text))?
         sync_io(self.dir.restrict_to_file(tmp).sync())?
@@ -5597,6 +5639,7 @@ impl<T> Store<T> {
             self.state.first = self.state.seq
         }
         self.state.anchor = line_id(self.state.last)
+        self.state.format = format
         // The deletes before the snapshot are no longer kept, here as after a reopen.
         self.state.gone = Map.new()
         self.state.retained = self.state.seq
@@ -5697,6 +5740,30 @@ fn migrations_value(migrations: List<Migration>) -> json.Value {
         ]))
     }
     json.Value.List(items)
+}
+
+// The format a snapshot of `state` is written in: the highest format of any record, and `HISTORY_FORMAT` when the snapshot holds history (older versions, redactions, keyring events, held records, migrations) or the store's policy is not the default.
+fn snapshot_format<T>(state: State<T>, older: Bool, held: Bool) -> Int {
+    var format = state.format
+    if format < HISTORY_FORMAT && (older || held || state.redactions.len() > 0 || state.events.len() > 0 || state.migrations.len() > 0 || !state.policy.same(Retention.current())) {
+        format = HISTORY_FORMAT
+    }
+    format
+}
+
+// Whether a snapshot of `state` holds an older version of a key: a version in `kept` that is neither redacted (a mark among the redactions) nor a live key's current one (its record).
+fn kept_older<T>(state: State<T>, kept: Map<Untrusted<String>, List<Version<T>>>) -> Bool {
+    for entry in kept.entries() {
+        let live = state.index.get(entry.key).is_some()
+        var at = 0
+        for v in entry.value {
+            at = at + 1
+            if !(v.redacted || (live && at == entry.value.len())) {
+                return true
+            }
+        }
+    }
+    false
 }
 
 // The text of the snapshot of `state`, with the versions `kept` by retention and the subject records `past` that a hold keeps.
@@ -5837,8 +5904,9 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>, kept: 
         members.push(json.Member(key: "schema", value: json.Value.Number(json.Number.from_int(codec.version))))
         members.push(json.Member(key: "fingerprint", value: json.Value.Text(fingerprint(codec.schema))))
     }
-    if state.format > FORMAT {
-        members.push(json.Member(key: "format", value: json.Value.Number(json.Number.from_int(state.format))))
+    let format = snapshot_format(state, kept_older(state, kept), past.len() > 0)
+    if format > FORMAT {
+        members.push(json.Member(key: "format", value: json.Value.Number(json.Number.from_int(format))))
     }
     let content = json.Value.Object(members)
     let text = json.encode(content)
