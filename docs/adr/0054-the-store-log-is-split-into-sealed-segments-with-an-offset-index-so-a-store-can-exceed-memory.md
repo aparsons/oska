@@ -19,6 +19,18 @@ ADR 0040 keeps the whole log in one file, reads it whole on open and holds every
 - **Queries and budgets.** A scan reads each record it touches from disk, so its budget counts bytes read as well as records examined (spec #1045), and an index of step 1 stays in memory and holds the highest label of any record it covers.
 - **The model comes first.** `formal/tla/StoreLog.tla` gains segments (it already has `CloseSegment`), skip lines, the merge steps in the order above, and the checkpoint at a segment boundary, with these invariants: the checkpoint's sequence never decreases; an acknowledged write is never lost by a merge unless a later write or a delete replaced it; the checkpoint's hash is always found in the chain after any prefix of the merge steps and any crash; no merged block holds two labels or two writers. The engine follows the model (ADR 0040).
 
+## As built (ticket #1095)
+
+The first step, the log in segments, is built, and it differs from the text above in these ways. Where they differ, this section is the design.
+
+- **Names.** The first segment of a store stays the file `log`, whatever record it starts at. Later segments are `log.<first seq, 12 digits>`. A store of one `log` file is one segment and is never renamed. Open reads them in order, `log` first.
+- **No sealed segment header line.** A segment has no header. What it checks instead: the first record's sequence number must be the one in the segment's name (`log` is exempt), it must follow the last record of the segment before, and every record is checked by its own seal, sequence number and chain link as before. A segment that is missing, out of order, renamed, empty or cut (when it is not the last) is `S0002`. What this is weaker at: a segment is not bound to its name by a seal, so a person with the key could still build a consistent store, and the head hash and the last sequence number of a segment are not stored where a hint file could check them. No ticket owns a sealed header now.
+- **The size is a per-open setter.** `st.segment_after(bytes)` (default 4 MiB). It is not stored at create and `describe` does not show it.
+- **Checkpoint.** It is still signed on every commit, so it is at a segment boundary whenever a segment closes; no separate checkpoint at close is written.
+- **Snapshot.** It removes the closed segments, oldest first, with a directory sync after each, and keeps the active segment whole (its name is its first record, so it is not rewritten). A store of one `log` file is still replaced by its last record.
+- **Format version.** `FORMAT` is 4. An older build reads only `log`, so it refuses a store whose `log` holds a version 4 record, but a store that rolled before one landed in `log` looks to it like a shorter history, which only the checkpoint of a protected store catches.
+- **Not built:** the offset index and ranged reads, hint files, merge, skip lines, blocks.
+
 ## Why
 
 The record format already has what a segmented log needs: records are separately sealed and immutable, and the chain is a property of the log, not of one file. So a segment is a slice of the log, a merge is the snapshot's own order applied to a set of files (write, sync, rename, sync the directory, remove), and the offset index is the in-memory map from each key to its place on disk that Bitcask-style logs keep. Keeping the sealed lines verbatim through a merge, and replacing only the dropped ones by skip lines, is what lets the signed checkpoint of ADR 0053 stay checkable: re-sealing would change every hash, and dropping silently would leave the check with nothing to match. Moving live sealed lines without opening them keeps the merge inside the authority of the writer and keeps a merge from becoming a place where labels are mixed.

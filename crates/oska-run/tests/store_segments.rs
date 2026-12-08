@@ -414,6 +414,10 @@ fn a_missing_first_segment_is_refused() {
     let mut host = without(&segmented(), FIRST_SEGMENT);
     let out = stdout(&mut host, &read_old());
     assert!(out.starts_with("S0005 "), "{out}");
+    assert!(
+        out.contains("the log starts at record 6 and the snapshot is missing"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -581,6 +585,10 @@ fn a_missing_segment_is_refused_with_a_checkpoint() {
     let mut host = protected_without(&[FIRST_SEGMENT]);
     let out = stdout(&mut host, &read_protected());
     assert!(out.starts_with("S0005 "), "{out}");
+    assert!(
+        out.contains("the log starts at record 2 and the snapshot is missing"),
+        "{out}"
+    );
 }
 
 // ---- crash -----------------------------------------------------------------------------
@@ -729,4 +737,130 @@ fn a_crash_that_leaves_an_empty_or_cut_new_segment_opens_and_the_store_goes_on()
         assert_eq!(segments(&host), [FIRST_SEGMENT, SEG_6, SEG_7, SEG_8]);
         assert_eq!(stdout(&mut host, VERIFY), "verify ok\n");
     }
+}
+
+// ---- what an older build sees, and a lost new file ---------------------------------------
+
+#[test]
+fn an_older_build_that_reads_only_the_file_log_sees_a_shorter_history_after_a_roll() {
+    // The claim the guide makes and no more. An older build reads only the
+    // file `log`. A store of version 1 to 3 records that rolls before a
+    // version 4 record reaches `log` leaves `log` as it was: the older build
+    // reads it as a valid shorter history, with no error, and only a
+    // checkpoint could tell. (The fixture's records are version 1.)
+    let mut host = old_world();
+    let ops = format!("{TINY}{}", put("k4", 10));
+    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+    assert_eq!(segments(&host), [FIRST_SEGMENT, SEG_6]);
+    let log = host.file("data/log").expect("log").to_string();
+    assert_eq!(
+        log,
+        include_str!("fixtures/store_v0_log/log"),
+        "the roll leaves `log` untouched"
+    );
+    assert!(
+        !log.contains("\"format\":"),
+        "no record of version 4 in `log`"
+    );
+    let mut old_view = world().with_file("data/log", &log);
+    assert_eq!(stdout(&mut old_view, &read_old()), OLD_STATE);
+    // A record of version 4 appended to `log` itself (no roll yet) is what an
+    // older build refuses with `S0009`: it names a version above 3.
+    let mut host = old_world();
+    assert_eq!(stdout(&mut host, &writing(&put("k4", 10))), "done\n");
+    assert_eq!(segments(&host), [FIRST_SEGMENT]);
+    let last = lines(&host, FIRST_SEGMENT).pop().expect("record");
+    assert!(last.contains("\"format\":4,"), "{last}");
+}
+
+#[test]
+fn a_new_segment_whose_name_a_crash_lost_leaves_a_store_that_opens_and_goes_on() {
+    // `CrashHost` makes a new file's name durable at once, so it cannot lose
+    // one; this is the state it would be: the closed segment's end, with the
+    // new segment's file missing (the roll syncs the directory before the
+    // write is acknowledged, so nothing acknowledged was in it).
+    let mut host = without(&segmented(), SEG_8);
+    assert_eq!(
+        stdout(&mut host, &read_old()),
+        "k1=3\nk2=-\nk3=4\nk4=10\nk5=11\nlen 4\n"
+    );
+    let ops = format!("{TINY}{}", put("k2", 7));
+    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+    assert_eq!(segments(&host), [FIRST_SEGMENT, SEG_6, SEG_7, SEG_8]);
+    assert_eq!(stdout(&mut host, VERIFY), "verify ok\n");
+    assert_eq!(
+        stdout(&mut host, &read_old()),
+        "k1=3\nk2=7\nk3=4\nk4=10\nk5=11\nlen 5\n"
+    );
+}
+
+#[test]
+fn a_crash_around_the_checkpoint_write_after_a_roll_leaves_a_protected_store_that_opens() {
+    // A protected store of three records, one put more that rolls to a new
+    // segment and signs the checkpoint, and a crash at every step of both.
+    // Between the roll and the checkpoint the store is one record ahead of
+    // its checkpoint, which open allows; it never refuses a store that only
+    // crashed.
+    let ops = format!(
+        "{TINY}{}        let _ = io.println(\"ack 1\")\n",
+        put("k4", 4)
+    );
+    let mut crashing = CrashHost::new(protected_without(&[]));
+    let out = run(
+        &program(&writing_protected(&ops)),
+        &mut crashing,
+        &["prog.osk".to_string()],
+    );
+    assert_eq!(out.stdout, "ack 1\ndone\n", "{out:#?}");
+    let mut seen = HashSet::new();
+    let mut checked = 0;
+    crashing
+        .into_recording()
+        .for_each_crash(Tears::Half, |crash| {
+            let n = acked(&crash.printed);
+            let mut files = crash.fs.files_under("data");
+            files.extend(
+                crash
+                    .fs
+                    .files_under("cp")
+                    .into_iter()
+                    .map(|(k, v)| (format!("cp/{k}"), v)),
+            );
+            if !seen.insert((n, files)) {
+                return;
+            }
+            checked += 1;
+            let mut host = copy(&crash.fs);
+            let read = run(
+                &program(&read_protected()),
+                &mut host,
+                &["prog.osk".to_string()],
+            );
+            let state = read.stdout;
+            let before = P_STATE.to_string();
+            let after = "k1=1\nk2=2\nk3=3\nk4=4\nk5=-\nlen 4\n".to_string();
+            let allowed = if n == 1 {
+                vec![after]
+            } else {
+                vec![before, after]
+            };
+            assert!(
+                allowed.contains(&state),
+                "after {}: acknowledged {n}, read\n{state}",
+                crash.describe()
+            );
+            // The writer opens it too, and takes the next write.
+            let wrote = run(
+                &program(&writing_protected(&put("k5", 5))),
+                &mut host,
+                &["prog.osk".to_string()],
+            );
+            assert_eq!(
+                wrote.stdout,
+                "done\n",
+                "after {}: {wrote:#?}",
+                crash.describe()
+            );
+        });
+    assert!(checked >= 5, "{checked}");
 }

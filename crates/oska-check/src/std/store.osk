@@ -2,10 +2,11 @@
 // `std.store`: an embedded store of typed records, written in Oska (ADR 0040,
 // spec #842). A module sees it only after `use std.store`.
 //
-// A store is a directory with one file, `log`: an append-only log of
-// records, one per line. Each line is the SHA-256 of the rest of the line
+// A store is a directory with a log of records, one per line, in one file,
+// `log`, or in segments (`log` then `log.<first record>`, ADR 0054; the
+// segments are read as one log). The log is append-only. Each line is the SHA-256 of the rest of the line
 // in hex, a space, the record's header, a space, and its seal. The header is
-// canonical JSON (`std.json`) in the clear: the format version (`3`; a record
+// canonical JSON (`std.json`) in the clear: the format version (`4`; a record
 // with none is version 1, as before ADR 0053), the sequence number, the hash of
 // the previous line (64 zeros for the first), the record's label (its
 // classification, `public` until ADR 0029 is built, and its trust flag).
@@ -114,10 +115,12 @@ const SNAPSHOT_AFTER_BYTES: Int = 1048576
 // Version 3 is the snapshot written as many lines (spec #1045, ticket
 // #1088): a new snapshot's lines name it, and a one-line snapshot, which has
 // no `lines` in its header, is still read. Version 4 is the log in segments
-// (ADR 0054, ticket #1095): a record written now names it, so a store that
-// may be in several files is one that an older version refuses (`S0009`)
-// and never reads as a short log. A store of one `log` file and records of
-// version 1 to 3 still opens, and is one segment.
+// (ADR 0054, ticket #1095): a record written now names it. An older build
+// reads only the file `log`, so it refuses (`S0009`) a store whose `log`
+// already holds a version 4 record, but a store that rolled into `log.<n>`
+// while `log` held only records of version 1 to 3 looks to an older build
+// like a shorter history: only the checkpoint catches that, and only in a
+// protected store. A log of version 1 to 3 still opens here, as one segment.
 const FORMAT: Int = 4
 
 // The size, in bytes, at which the writer closes the active segment and
@@ -1505,7 +1508,7 @@ fn list_segments(read: DirRead) -> Result<List<Seg>, StoreError> {
     if legacy {
         segs.push(seg_of(read, "log", 0)?)
     }
-    for n in firsts {
+    for n in firsts.sorted() {
         segs.push(seg_of(read, segment_name(n), n)?)
     }
     Ok(segs)
@@ -2591,9 +2594,9 @@ pub fn verify(read: DirRead, key: Secret<Bytes>) -> Result<Report, StoreError> {
     Ok(report)
 }
 
-// Replace the segment `name` with its first `kept` bytes, which end at a line break (or
-// with an empty log when `kept` is `0`), through a temporary file, so a crash
-// leaves the old log or the new one: write, sync the data, rename, sync the
+// Replace the segment `name` with its first `kept` bytes (a line break ends
+// them; `0` gives an empty file), through a temporary file, so a crash
+// leaves the old file or the new one: write, sync, rename, sync the
 // directory. The bytes are copied a chunk at a time.
 fn rewrite_prefix(read: DirRead, dir: DirWrite, name: String, kept: Int) -> Result<(), StoreError> {
     let tmp = Path.new("log.tmp")
@@ -3186,16 +3189,24 @@ impl<T> Store<T> {
             None => {}
         }
         if self.state.closed.len() > 0 {
-            // The log is in segments: drop the closed ones, oldest first, so
-            // that a crash leaves the newer ones, which still start at or
-            // before the snapshot's record. The active segment is kept
+            // The log is in segments: drop the closed ones, oldest first,
+            // each removal made durable before the next, so that a crash
+            // leaves a run of the newest ones, never one with a hole, and
+            // they still start at or before the snapshot's record. `closed`
+            // holds what is left, if a removal fails. The active segment is kept
             // whole: a segment's name is its first record, so it is not
             // rewritten.
-            for name in self.state.closed {
-                sync_io(self.dir.remove_file(Path.new(name)))?
+            while self.state.closed.len() > 0 {
+                sync_io(self.dir.remove_file(Path.new(self.state.closed.at(0))))?
+                sync_io(self.dir.sync())?
+                var rest: List<String> = []
+                var i = 1
+                while i < self.state.closed.len() {
+                    rest.push(self.state.closed.at(i))
+                    i = i + 1
+                }
+                self.state.closed = rest
             }
-            sync_io(self.dir.sync())?
-            self.state.closed = []
             self.state.first = self.state.active_first
         } else if self.state.first < self.state.seq && self.state.active == "log" {
             rewrite(self.dir, self.state.last)?

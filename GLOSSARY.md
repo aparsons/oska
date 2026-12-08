@@ -241,7 +241,7 @@ The capability that holds the signing key and the place of a store's checkpoint,
 _Avoid_: signing key, anchor
 
 **Store segment**:
-One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments, and each segment has a sealed header. Decided in ADR 0054. Not built yet.
+One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built yet, and neither is the merge.
 _Avoid_: shard, chunk, log file (alone)
 
 **Read chunk**:
@@ -253,7 +253,7 @@ The in-memory map from each key of a store to its segment, offset, length and la
 _Avoid_: key directory, persisted index
 
 **Active segment**:
-The one store segment the writer appends to. It is closed, and the next one started, when it passes the segment size limit (4 MiB by default). A merge never takes it. Decided in ADR 0054. Not built yet.
+The one store segment the writer appends to. It is closed, and the next one started, when it passes the segment size limit (4 MiB by default, set per open by the writer). A merge, not built yet, never takes it. Decided in ADR 0054.
 _Avoid_: current file, head file
 
 **Merge**:
