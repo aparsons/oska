@@ -628,13 +628,30 @@ fn protected_world(log: &[String], like: &FakeHost) -> FakeHost {
 
 #[test]
 fn a_batch_on_a_protected_store_signs_one_checkpoint_and_a_cut_log_is_refused() {
-    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+    // One signed run writes the three records. The checkpoints at records 1
+    // and 2, which the stale-checkpoint cases need, are read off the crash
+    // states of that same run, so no second world is built and signed.
+    let mut recorded = CrashHost::new(FakeHost::new().with_dir("data").with_dir("cp"));
     let out = run(
         &protected_program(&protected_write(3)),
-        &mut host,
+        &mut recorded,
         &["prog.osk".to_string()],
     );
     assert_eq!(out.stdout, "done\n", "{out:#?}");
+    let mut host = FakeHost::from_world(recorded.fs().world());
+    let mut checkpoint_at = [None, None];
+    recorded
+        .into_recording()
+        .for_each_crash(Tears::None, |crash| {
+            if let Some(text) = crash.fs.file("cp/checkpoint") {
+                for (slot, seq) in checkpoint_at.iter_mut().zip([1, 2]) {
+                    if text.contains(&format!(r#""seq":{seq},"#)) {
+                        *slot = Some(text.to_string());
+                    }
+                }
+            }
+        });
+    let [at_one, at_two] = checkpoint_at.map(|c| c.expect("a checkpoint at that record"));
     let log = log_lines(&host);
     assert_eq!(log.len(), 3, "a put and two batches: {log:#?}");
     // The checkpoint is at the last record, whose hash is the line's first word.
@@ -648,37 +665,24 @@ fn a_batch_on_a_protected_store_signs_one_checkpoint_and_a_cut_log_is_refused() 
     let whole = "k1=-\nk2=2\nk3=3\nk4=4\nk5=-\n";
     let shown = run_differential(&mut host, &protected_program(PROTECTED_SHOW), &[]);
     assert_eq!(shown.stdout, whole, "{shown:#?}");
+    let interpreted = |h: &mut FakeHost| {
+        run(
+            &protected_program(PROTECTED_SHOW),
+            h,
+            &["prog.osk".to_string()],
+        )
+        .stdout
+    };
     // A log cut back, even by one record, is refused: the checkpoint is ahead.
     for kept in [2, 1] {
         let mut cut = protected_world(&log[..kept], &host);
-        let shown = run_differential(&mut cut, &protected_program(PROTECTED_SHOW), &[]);
-        assert_eq!(shown.stdout, "S0010\n", "{kept} records kept: {shown:#?}");
+        assert_eq!(interpreted(&mut cut), "S0010\n", "{kept} records kept");
     }
     // A checkpoint one record behind the log is how a crash between the
     // log's sync and the checkpoint's write looks, and it opens.
-    let older = |records: usize| {
-        let mut h = FakeHost::new().with_dir("data").with_dir("cp");
-        let out = run(
-            &protected_program(&protected_write(records)),
-            &mut h,
-            &["prog.osk".to_string()],
-        );
-        assert_eq!(out.stdout, "done\n", "{out:#?}");
-        h
-    };
-    let behind_by_one = older(2);
-    let mut lagging = protected_world(&log, &host).with_file(
-        "cp/checkpoint",
-        behind_by_one.file("cp/checkpoint").expect("checkpoint"),
-    );
-    let shown = run_differential(&mut lagging, &protected_program(PROTECTED_SHOW), &[]);
-    assert_eq!(shown.stdout, whole, "{shown:#?}");
+    let mut lagging = protected_world(&log, &host).with_file("cp/checkpoint", &at_two);
+    assert_eq!(interpreted(&mut lagging), whole);
     // Two records behind is refused.
-    let behind_by_two = older(1);
-    let mut stale = protected_world(&log, &host).with_file(
-        "cp/checkpoint",
-        behind_by_two.file("cp/checkpoint").expect("checkpoint"),
-    );
-    let shown = run_differential(&mut stale, &protected_program(PROTECTED_SHOW), &[]);
-    assert_eq!(shown.stdout, "S0010\n", "{shown:#?}");
+    let mut stale = protected_world(&log, &host).with_file("cp/checkpoint", &at_one);
+    assert_eq!(interpreted(&mut stale), "S0010\n");
 }

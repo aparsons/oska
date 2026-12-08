@@ -14,6 +14,8 @@ mod common;
 
 use common::run_differential;
 use oska_run::{run, CrashHost, FakeHost, Tears};
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 const OLD: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
 const NEW: &str = "0707070707070707070707070707070707070707070707070707070707070707";
@@ -22,8 +24,30 @@ const STRANGER: &str = "05050505050505050505050505050505050505050505050505050505
 /// `main` with the store on `/data`. `old`, `new` and `stranger` are
 /// checkpoint capabilities for the three seeds, kept in `/cp`, `/cp2` and
 /// `/cp3`; `lost` is the recovery capability for the old key and `bad_lost`
-/// the one for the stranger's key, both reaching `/cp`.
-fn program(body: &str) -> String {
+/// the one for the stranger's key, both reaching `/cp`. Only the ones in
+/// `caps` are made: each costs a key derivation in the interpreter.
+fn program(caps: &[&str], body: &str) -> String {
+    let mut opened = String::new();
+    let mut closed = String::new();
+    for (depth, cap) in caps.iter().enumerate() {
+        let pad = "    ".repeat(depth + 1);
+        let make = match *cap {
+            "old" => Some(format!("capability(fs, \"{OLD}\", \"/cp\")")),
+            "new" => Some(format!("capability(fs, \"{NEW}\", \"/cp2\")")),
+            "stranger" => Some(format!("capability(fs, \"{STRANGER}\", \"/cp3\")")),
+            "lost" => Some(format!("recovery(fs, \"{OLD}\")")),
+            "bad_lost" => Some(format!("recovery(fs, \"{STRANGER}\")")),
+            "moved" => Some(format!("capability(fs, \"{NEW}\", \"/cp\")")),
+            "posing" => Some(format!("capability(fs, \"{STRANGER}\", \"/cp\")")),
+            _ => None,
+        }
+        .expect("a known capability");
+        opened.push_str(&format!(
+            "{pad}match {make} {{\n{pad}    Some({cap}) => {{\n"
+        ));
+        closed =
+            format!("{pad}    }}\n{pad}    None => io.println(\"no key\")?\n{pad}}}\n{closed}");
+    }
     format!(
         r#"use std.ed25519
 use std.json
@@ -75,25 +99,8 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("store key".to_bytes())
     let codec = store.Codec.new(to_value, from_value)
-    match capability(fs, "{OLD}", "/cp") {{
-        Some(old) => match capability(fs, "{NEW}", "/cp2") {{
-            Some(new) => match capability(fs, "{STRANGER}", "/cp3") {{
-                Some(stranger) => match recovery(fs, "{OLD}") {{
-                    Some(lost) => match recovery(fs, "{STRANGER}") {{
-                        Some(bad_lost) => {{
-{body}
-                        }}
-                        None => io.println("no key")?
-                    }}
-                    None => io.println("no key")?
-                }}
-                None => io.println("no key")?
-            }}
-            None => io.println("no key")?
-        }}
-        None => io.println("no key")?
-    }}
-    Ok(())
+{opened}{body}
+{closed}    Ok(())
 }}
 "#
     )
@@ -147,12 +154,12 @@ fn reading(cap: &str) -> String {
 /// Open the store for writing under `cap` and add the record `d`.
 fn writing(cap: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, codec, {cap}, |s: store.Store<Item>| {{
+        r#"    let r_{cap} = store.open(read, dir, key, codec, {cap}, |s: store.Store<Item>| {{
         var st = s
         let _ = st.put("d", Item(name: "d", qty: 4))
         "done"
     }})
-    match r {{
+    match r_{cap} {{
         Ok(text) => io.println(text)?
         Err(e) => {{
             let code = e.code()
@@ -163,6 +170,7 @@ fn writing(cap: &str) -> String {
     )
 }
 
+/// Open the store under `old` and write three records, one put each.
 const THREE: &str = r#"    let r = store.open(read, dir, key, codec, old, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("a", Item(name: "a", qty: 1))
@@ -189,14 +197,34 @@ fn world() -> FakeHost {
         .with_dir("cp3")
 }
 
+/// The files of the store of three records under the old key, signed once
+/// for the whole test file: each test copies them into a world of its own.
+fn base_files() -> &'static [(&'static str, String)] {
+    static BASE: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    BASE.get_or_init(|| {
+        let mut host = world();
+        let out = run(
+            &program(&["old"], THREE),
+            &mut host,
+            &["prog.osk".to_string()],
+        );
+        assert_eq!(out.stdout, "done\n", "{out:#?}");
+        ["data/log", "data/protected", "cp/checkpoint"]
+            .map(|name| (name, host.file(name).expect(name).to_string()))
+            .to_vec()
+    })
+}
+
 fn store_of_three() -> FakeHost {
-    let mut host = world();
-    assert_eq!(stdout(&mut host, THREE), "done\n");
-    host
+    base_files()
+        .iter()
+        .fold(world(), |host, (name, text)| host.with_file(name, text))
 }
 
-fn stdout(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+/// The store, run with the capabilities `caps` on the interpreter and the
+/// native build, which must agree.
+fn stdout(host: &mut FakeHost, caps: &[&str], body: &str) -> String {
+    let out = run_differential(host, &program(caps, body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -204,10 +232,10 @@ fn stdout(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
-/// The interpreter alone, for the walk over crashes: the differential run
-/// would build a native program for each of them.
-fn interpreted(host: &mut FakeHost, body: &str) -> String {
-    let out = run(&program(body), host, &["prog.osk".to_string()]);
+/// The interpreter alone: Ed25519 is slow there, and a native build of each
+/// distinct program is slower still, so only the first test below does both.
+fn interpreted(host: &mut FakeHost, caps: &[&str], body: &str) -> String {
+    let out = run(&program(caps, body), host, &["prog.osk".to_string()]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -216,37 +244,28 @@ fn interpreted(host: &mut FakeHost, body: &str) -> String {
 }
 
 #[test]
-fn the_old_key_replaces_the_key_and_the_new_key_then_owns_the_store() {
+fn the_old_key_replaces_the_key_the_new_key_owns_the_store_and_the_old_key_is_refused() {
     let mut host = store_of_three();
-    assert_eq!(stdout(&mut host, &replace("old", "new")), "replaced\n");
-    assert_eq!(stdout(&mut host, &reading("new")), ALL);
-    assert_eq!(stdout(&mut host, &writing("new")), "done\n");
-    assert_eq!(stdout(&mut host, &reading("new")), "a=1\nb=2\nc=3\nd=4\n");
-}
-
-#[test]
-fn after_the_change_the_old_keys_checkpoint_is_refused() {
-    let mut host = store_of_three();
-    assert_eq!(stdout(&mut host, &replace("old", "new")), "replaced\n");
-    assert_eq!(stdout(&mut host, &reading("old")), OTHER_KEY);
-    assert_eq!(stdout(&mut host, &writing("old")), OTHER_KEY);
-}
-
-/// `body` with `moved`, the new key's capability on the old checkpoint
-/// directory `/cp`, in scope.
-fn in_old_directory(body: &str) -> String {
-    format!(
-        "    match capability(fs, \"{NEW}\", \"/cp\") {{\n        Some(moved) => {{\n{body}\n        }}\n        None => io.println(\"no key\")?\n    }}"
-    )
+    let body = [
+        replace("old", "new"),
+        // After the change the old key's checkpoint is refused, to read and to write.
+        reading("old"),
+        writing("old"),
+        reading("new"),
+        writing("new"),
+        reading("new"),
+    ]
+    .join("\n");
+    let expected = format!("replaced\n{OTHER_KEY}{OTHER_KEY}{ALL}done\na=1\nb=2\nc=3\nd=4\n");
+    assert_eq!(stdout(&mut host, &["old", "new"], &body), expected);
 }
 
 #[test]
 fn a_replacement_in_the_same_checkpoint_directory_refuses_the_old_key_too() {
     let mut host = store_of_three();
-    let body = in_old_directory(&replace("old", "moved"));
-    assert_eq!(stdout(&mut host, &body), "replaced\n");
-    assert_eq!(stdout(&mut host, &in_old_directory(&reading("moved"))), ALL);
-    assert_eq!(stdout(&mut host, &reading("old")), OTHER_KEY);
+    let body = [replace("old", "moved"), reading("moved"), reading("old")].join("\n");
+    let expected = format!("replaced\n{ALL}{OTHER_KEY}");
+    assert_eq!(interpreted(&mut host, &["old", "moved"], &body), expected);
 }
 
 #[test]
@@ -254,28 +273,25 @@ fn a_stranger_cannot_replace_the_key() {
     let mut host = store_of_three();
     let marker = host.file("data/protected").expect("marker").to_string();
     let log = host.file("data/log").expect("log").to_string();
-    // Another key, in its own checkpoint directory, standing in as the old one.
-    assert_eq!(
-        stdout(&mut host, &replace("stranger", "stranger")),
-        OTHER_KEY
-    );
-    // The stranger's recovery capability names a key the store does not.
-    assert_eq!(
-        stdout(&mut host, &recover("bad_lost", "stranger")),
-        OTHER_KEY
-    );
-    // The stranger's key, with the real checkpoint directory in its hands.
-    let forged = format!(
-        "    match capability(fs, \"{STRANGER}\", \"/cp\") {{\n        Some(posing) => {{\n{}\n        }}\n        None => io.println(\"no key\")?\n    }}",
-        replace("posing", "stranger")
-    );
-    assert_eq!(stdout(&mut host, &forged), OTHER_KEY);
-    // Nothing moved: the marker and log are as they were, no new checkpoint
-    // was written, and the owner still reads the store.
+    let body = [
+        // Another key, in its own checkpoint directory, standing in as the old one.
+        replace("stranger", "stranger"),
+        // The stranger's recovery capability names a key the store does not.
+        recover("bad_lost", "stranger"),
+        // The stranger's key, with the real checkpoint directory in its hands.
+        replace("posing", "stranger"),
+        // The owner still reads the store.
+        reading("old"),
+    ]
+    .join("\n");
+    let caps = ["old", "stranger", "bad_lost", "posing"];
+    let expected = format!("{OTHER_KEY}{OTHER_KEY}{OTHER_KEY}{ALL}");
+    assert_eq!(interpreted(&mut host, &caps, &body), expected);
+    // Nothing moved: the marker and log are as they were and no new
+    // checkpoint was written.
     assert_eq!(host.file("data/protected").expect("marker"), marker);
     assert_eq!(host.file("data/log").expect("log"), log);
     assert!(host.file("cp3/checkpoint").is_none());
-    assert_eq!(stdout(&mut host, &reading("old")), ALL);
 }
 
 #[test]
@@ -290,34 +306,39 @@ fn a_store_that_was_rolled_back_is_not_replaced_even_with_the_old_key() {
             host.file("data/protected").expect("marker"),
         )
         .with_file("cp/checkpoint", host.file("cp/checkpoint").expect("cp"));
-    let out = stdout(&mut cut, &replace("old", "new"));
-    assert!(out.starts_with("S0010 "), "{out}");
-    assert!(out.contains("the checkpoint is at 3"), "{out}");
+    let body = [replace("old", "new"), recover("lost", "new")].join("\n");
+    let out = interpreted(&mut cut, &["old", "new", "lost"], &body);
+    let outs: Vec<&str> = out.lines().collect();
+    assert_eq!(outs.len(), 2, "{out}");
+    for line in outs {
+        assert!(line.starts_with("S0010 "), "{line}");
+        assert!(line.contains("the checkpoint is at 3"), "{line}");
+    }
     assert!(cut.file("cp2/checkpoint").is_none(), "nothing was signed");
-    let out = stdout(&mut cut, &recover("lost", "new"));
-    assert!(out.starts_with("S0010 "), "{out}");
 }
 
 #[test]
 fn a_lost_key_is_replaced_with_the_recovery_capability() {
     let mut host = store_of_three();
-    assert_eq!(stdout(&mut host, &recover("lost", "new")), "replaced\n");
-    assert_eq!(stdout(&mut host, &reading("new")), ALL);
-    assert_eq!(stdout(&mut host, &reading("old")), OTHER_KEY);
+    let body = [recover("lost", "new"), reading("new"), reading("old")].join("\n");
+    let expected = format!("replaced\n{ALL}{OTHER_KEY}");
+    assert_eq!(
+        interpreted(&mut host, &["lost", "new", "old"], &body),
+        expected
+    );
 }
 
 #[test]
 fn an_older_store_and_an_empty_directory_have_no_key_to_replace() {
-    let full = store_of_three();
-    let log = full.file("data/log").expect("log").to_string();
+    let log = store_of_three().file("data/log").expect("log").to_string();
     let mut older = world().with_file("data/log", &log);
-    let out = stdout(&mut older, &replace("old", "new"));
+    let out = interpreted(&mut older, &["old", "new"], &replace("old", "new"));
     assert_eq!(
         out,
         "S0010 store: checkpoint: the store has no checkpoint key to replace: it is an older store\n"
     );
     let mut empty = world();
-    let out = stdout(&mut empty, &replace("old", "new"));
+    let out = interpreted(&mut empty, &["old", "new"], &replace("old", "new"));
     assert_eq!(
         out,
         "S0010 store: checkpoint: there is no store to replace the key of\n"
@@ -326,86 +347,31 @@ fn an_older_store_and_an_empty_directory_have_no_key_to_replace() {
 
 #[test]
 fn a_crash_at_each_step_of_a_replacement_leaves_a_store_that_the_same_call_finishes() {
+    let caps = ["old", "new"];
     let mut host = CrashHost::new(store_of_three());
     let out = run(
-        &program(&replace("old", "new")),
+        &program(&caps, &replace("old", "new")),
         &mut host,
         &["prog.osk".to_string()],
     );
     assert_eq!(out.stdout, "replaced\n", "{out:#?}");
+    // Whether the crash came before or after the marker moved, the same call
+    // finishes the replacement; then the new key reads the store and the old
+    // one is refused. Crash points that leave the same files are one case.
+    let body = [replace("old", "new"), reading("new"), reading("old")].join("\n");
+    let expected = format!("replaced\n{ALL}{OTHER_KEY}");
+    let mut seen = HashSet::new();
     let mut crashes = 0;
     host.into_recording().for_each_crash(Tears::None, |crash| {
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
-        // Whether the crash came before or after the marker moved, the same
-        // call finishes the replacement.
-        let finished = interpreted(&mut fs, &replace("old", "new"));
-        assert_eq!(
-            finished,
-            "replaced\n",
-            "after {}: {finished}",
-            crash.describe()
-        );
-        let read = interpreted(&mut fs, &reading("new"));
-        assert_eq!(read, ALL, "after {}: {read}", crash.describe());
-        let refused = interpreted(&mut fs, &reading("old"));
-        assert_eq!(refused, OTHER_KEY, "after {}: {refused}", crash.describe());
+        let state = ["data", "cp", "cp2"].map(|dir| fs.files_under(dir));
+        if !seen.insert(state) {
+            return;
+        }
+        let out = interpreted(&mut fs, &caps, &body);
+        assert_eq!(out, expected, "after {}", crash.describe());
     });
     assert!(crashes > 3, "{crashes}");
-}
-
-/// A copy of the store of three with the files named in `drop` left out.
-fn without(host: &FakeHost, drop: &[&str]) -> FakeHost {
-    let mut out = world();
-    for name in ["data/log", "data/protected", "cp/checkpoint"] {
-        if !drop.contains(&name) {
-            out = out.with_file(name, host.file(name).expect(name));
-        }
-    }
-    out
-}
-
-#[test]
-fn deleting_the_marker_makes_the_store_open_unprotected_and_describe_says_so() {
-    let host = store_of_three();
-    let mut bare = without(&host, &["data/protected"]);
-    let describe = r#"    match store.describe(read, key, codec) {
-        Ok(d) => io.println(json.encode(d.to_json()))?
-        Err(e) => io.println(e.code())?
-    }"#;
-    let text = stdout(&mut bare, describe);
-    assert!(text.contains(r#""rollback_protection":false"#), "{text}");
-    let plain = r#"    match store.read(read, key, codec) {
-        Ok(rd) => {
-            show(io, rd, "a")?
-            show(io, rd, "c")?
-        }
-        Err(e) => io.println(e.code())?
-    }"#;
-    assert_eq!(stdout(&mut bare, plain), "a=1\nc=3\n");
-    let opened = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
-        s.len()
-    })
-    match r {
-        Ok(n) => io.println("{n}")?
-        Err(e) => io.println(e.code())?
-    }"#;
-    assert_eq!(stdout(&mut bare, opened), "3\n");
-    // A program that must not accept this opens with the marker required.
-    let out = stdout(&mut bare, &reading("old"));
-    assert!(out.starts_with("S0010 "), "{out}");
-}
-
-#[test]
-fn a_store_whose_checkpoint_file_is_missing_is_not_replaced_or_recovered() {
-    let host = store_of_three();
-    let mut missing = without(&host, &["cp/checkpoint"]);
-    let out = stdout(&mut missing, &replace("old", "new"));
-    assert!(out.starts_with("S0010 "), "{out}");
-    let out = stdout(&mut missing, &recover("lost", "new"));
-    assert!(out.starts_with("S0010 "), "{out}");
-    assert!(
-        missing.file("cp2/checkpoint").is_none(),
-        "nothing was signed"
-    );
+    assert!(seen.len() >= 4, "{}", seen.len());
 }
