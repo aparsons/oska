@@ -4,11 +4,11 @@
 == after a write
 {"format":2,"sequence":1,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true}
 
-== a plaintext mode asked for
-{"type":"urn:oska:store:S0024","title":"The store's mode cannot be used","detail":"store: the plain mode is not built in this version","code":"S0024"}
+== a plain store written
+done
 
 == an unknown mode
 {"type":"urn:oska:store:S0024","title":"The store's mode cannot be used","detail":"store: corrupt log: line 1: the mode is not one this version knows","code":"S0024","line":1}
 
 == plain in a header
-{"type":"urn:oska:store:S0024","title":"The store's mode cannot be used","detail":"store: corrupt log: line 1: the plain mode is not built in this version","code":"S0024","line":1}
+{"type":"urn:oska:store:S0002","title":"The log's chain is broken","detail":"store: corrupt log: line 1: the content is not JSON","code":"S0002","line":1}
