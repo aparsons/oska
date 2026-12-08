@@ -77,6 +77,16 @@
 #               is read apart from OSKA_BENCH_STORE_SIZES, and
 #               OSKA_BENCH_ONLY=store with OSKA_BENCH_STORE_SIZES="" and
 #               OSKA_BENCH_STORE_PHASES="" runs the large stores alone. Peak
+#               OSKA_BENCH_STORE_INDEX="100000" runs the ordered-index
+#               benchmark (ticket #1093) at each size, once, on an
+#               unprotected store opened on demand: the open alone (ix_open),
+#               then, inside one open, timed with the clock, the declaration
+#               of `index_ordered_int`, 20 range queries of 100 records
+#               through the index and 3 by a filtered `scan`, and 20 pages of
+#               100 rows through `scan_ordered` and 3 by `order_by_int` with
+#               `scan_page`. Takes about 6 minutes at 100,000. Use with
+#               OSKA_BENCH_ONLY=store and empty OSKA_BENCH_STORE_SIZES and
+#               OSKA_BENCH_STORE_PHASES.
 #               memory is not printed: run an executable's open with
 #               `python3 -c 'import resource,subprocess,sys;
 #               subprocess.run(sys.argv[1:]);print(resource.getrusage(
@@ -613,5 +623,165 @@ if [ -n "$large_sizes" ]; then
         'BEGIN { printf "| %-16s | %7d | %5d ms | %6d ms | %11.1f us |\n", p, n, c, w, c * 1000 / n }'
     done
     rm -rf "$work/big-cache-$n"
+  done
+fi
+
+# The ordered-index workload (ticket #1093): a second, small program, because
+# the one above is near the size `oskac build` can compile. It opens the
+# unprotected store of N records that `big` builds (KEYS = N, so every record
+# is live and has id = its number) as a writer, since only a writer can
+# declare an index, and times inside that one open, with the clock: the
+# declaration of `index_ordered_int`, then 20 range queries of 100 records
+# through `scan_range_int` and 3 by a `scan` with a filter, then 20 pages of
+# 100 rows through `scan_ordered` and 3 by `order_by_int` with `scan_page`
+# (which reads and sorts every record). It prints the total milliseconds and
+# the rows of each, so the script reports the mean of a query and the number
+# of queries after which the declaration pays for itself. The open's own time
+# is `ix_open`, the same program with no loop, run beside it.
+cat >"$work/storeix.osk" <<'EOF'
+use std.json
+use std.store
+
+const PHASE: String = "@PHASE@"
+const N: Int = @N@
+
+struct Rec { id: Int, tag: Untrusted<String> }
+
+fn to_value(r: Rec) -> json.Value {
+    json.Value.Object([
+        json.Member(key: "id", value: json.Value.Number(json.Number.from_int(r.id))),
+        json.Member(key: "tag", value: json.Value.Text(r.tag)),
+    ])
+}
+
+fn from_value(v: json.Value) -> Option<Rec> {
+    let id = v.int("id")?
+    let tag = v.text("tag")?
+    Some(Rec(id: id, tag: tag))
+}
+
+fn range_idx(st: store.Store<Rec>, lo: Int, reps: Int) -> Int {
+    var rows = 0
+    for _ in 0..reps {
+        rows = match st.scan_range_int("id", lo, lo + 99, store.Query.all(), N + 1) {
+            Ok(r) => r.len()
+            Err(_) => -1
+        }
+    }
+    rows
+}
+
+fn range_scan(st: store.Store<Rec>, lo: Int, reps: Int) -> Int {
+    var rows = 0
+    for _ in 0..reps {
+        rows = match st.scan(store.Query.all().int_ge(|r: Rec| r.id, lo).int_le(|r: Rec| r.id, lo + 99), N + 1) {
+            Ok(r) => r.len()
+            Err(_) => -1
+        }
+    }
+    rows
+}
+
+fn page_idx(st: store.Store<Rec>, reps: Int) -> Int {
+    var rows = 0
+    for _ in 0..reps {
+        rows = match st.scan_ordered("id", store.Query.all(), N + 1, 100, false, None) {
+            Ok(p) => p.rows.len()
+            Err(_) => -1
+        }
+    }
+    rows
+}
+
+fn page_scan(st: store.Store<Rec>, reps: Int) -> Int {
+    var rows = 0
+    for _ in 0..reps {
+        rows = match st.scan_page(store.Query.all().order_by_int(|r: Rec| r.id, false), N + 1, 100, None) {
+            Ok(p) => p.rows.len()
+            Err(_) => -1
+        }
+    }
+    rows
+}
+
+fn timed(s: store.Store<Rec>, clock: Clock) -> String {
+    var st = s
+    let lo = N / 2
+    let t0 = clock.now_millis()
+    st.index_ordered_int("id", |r: Rec| r.id)
+    let t1 = clock.now_millis()
+    let a = range_idx(st, lo, 20)
+    let t2 = clock.now_millis()
+    let b = range_scan(st, lo, 3)
+    let t3 = clock.now_millis()
+    let c = page_idx(st, 20)
+    let t4 = clock.now_millis()
+    let d = page_scan(st, 3)
+    let t5 = clock.now_millis()
+    let decl = t1 - t0
+    let ri = t2 - t1
+    let rs = t3 - t2
+    let pi = t4 - t3
+    let ps = t5 - t4
+    "declare {decl} ms\nrange_idx x20 {ri} ms rows {a}\nrange_scan x3 {rs} ms rows {b}\npage_idx x20 {pi} ms rows {c}\npage_scan x3 {ps} ms rows {d}"
+}
+
+fn main(io: Stdout, fs: Fs, clock: Clock) -> Result<(), IoError> {
+    let read = fs.read_only().restrict_to("data")
+    let dir = fs.write_only().restrict_to("data")
+    let key = Secret.new("bench key".to_bytes())
+    let codec = store.Codec.new(to_value, from_value)
+    let r = store.open_large_unprotected(read, dir, key, codec, |s: store.Store<Rec>| {
+        var st = s
+        st.snapshot_after(0, 0)
+        if PHASE == "ix_open" {
+            let n = st.len()
+            "open {n}"
+        } else {
+            timed(st, clock)
+        }
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }
+    Ok(())
+}
+EOF
+
+# The index workload at `n` records: build the store once (unprotected, as the
+# large stores are), time the open alone (ix_open), then run the timed program
+# once on a copy and print its own figures.
+index_phases() {
+  local n="$1" cache="$work/ix-cache-$n" data="$work/store-data" phase
+  rm -rf "$cache"
+  mkdir -p "$cache/data" "$cache/cp"
+  (cd "$cache" && "$(store_exe big_seed "$n" "$n")" >/dev/null 2>&1)
+  rm -f "$cache/data/protected"
+  (cd "$cache" && "$(store_exe big "$n" "$n")" >/dev/null 2>&1)
+  for phase in ix_open ix; do
+    sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" "$work/storeix.osk" >"$work/$phase.osk"
+    "$oskac" build "$work/$phase.osk" -o "$work/$phase.exe" >&2
+    rm -rf "$data"
+    cp -r "$cache" "$data"
+    if [ "$phase" = ix_open ]; then
+      rm -f "$work/store.expected"
+      result=$(cd "$data" && runs=1 best "$work/store.expected" "store $phase $n" "$work/$phase.exe")
+      echo "ix_open: ${result% *} ms CPU, ${result#* } ms wall, $n records"
+    else
+      # The output is the times, so it is not compared between runs.
+      (cd "$data" && "$work/$phase.exe")
+    fi
+  done
+  rm -rf "$data" "$cache"
+}
+
+index_sizes="${OSKA_BENCH_STORE_INDEX:-}"
+if [ -n "$index_sizes" ]; then
+  echo
+  echo "std.store ordered index, native, unprotected store opened on demand, timed inside one open, one run (ticket #1093):"
+  echo
+  for n in $index_sizes; do
+    index_phases "$n"
   done
 fi
