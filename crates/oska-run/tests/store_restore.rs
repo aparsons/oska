@@ -15,7 +15,7 @@
 
 mod common;
 
-use common::{assert_refused, run_differential};
+use common::{assert_refused, run_differential, without_checkpoint};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -185,8 +185,24 @@ fn reader(steps: &str) -> String {
     )
 }
 
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    run_program(host, body, false)
+}
+
+/// Runs `body` as written, on a store under a checkpoint.
+fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
+    let source = program(body);
+    let source = if protected {
+        source
+    } else {
+        without_checkpoint(&source)
+    };
+    let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -194,7 +210,19 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
+/// An empty store with no checkpoint. Every open and every commit of a
+/// protected store signs, which the interpreter does in some 0.3 s each, and
+/// what most of these tests check does not depend on the checkpoint; an
+/// empty log is what `open_unprotected` takes for an existing store. The
+/// `protected_*` tests run the same on a store under a checkpoint.
 fn world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", "")
+}
+
+fn protected_world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
@@ -295,6 +323,26 @@ fn restore_names_the_actor_of_the_restoring_store() {
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "ok\n2 put erin public untrusted 1\n"
+    );
+}
+
+/// A restore on a store under a checkpoint, and a reader of it after.
+#[test]
+fn restore_on_a_protected_store_is_a_new_write_the_checkpoint_covers() {
+    let mut host = protected_world();
+    let steps = format!(
+        "{LIFE}\n{}",
+        r#"        lines.push(unit(st.restore(hist, "a", 2)))
+        lines.push(show("revision", st.get_rev("a")))"#
+    );
+    assert_eq!(
+        run_protected(&mut host, &writer(&steps)),
+        "ok\nrevision 6\n"
+    );
+    let steps = r#"            lines.push(page(st.history(hist, "a", 0, 2)))"#;
+    assert_eq!(
+        run_protected(&mut host, &reader(steps)),
+        "[6 put - public untrusted 2 | 4 put dave public untrusted 3] more=true next=4\n"
     );
 }
 

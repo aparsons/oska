@@ -37,6 +37,50 @@ use oska_run::{
     TestReport, UNSUPPORTED_EXIT_CODE,
 };
 
+/// `source` with every checkpoint-protected store call of the store tests
+/// (`store.open(read, dir, key, C, cp, ` and `store.read_protected(read, key,
+/// C, cp)`) turned into its call for a store with no checkpoint
+/// (`store.open_unprotected` and `store.read`).
+///
+/// A protected store signs a checkpoint on every commit and verifies one on
+/// every open, which the interpreter does in some 0.3 s each. A test that is
+/// not about the checkpoint runs on a store with no checkpoint instead:
+/// `open_unprotected` never creates a store, so such a test starts from a
+/// world whose `data/log` is an empty file. Calls with another capability name
+/// or `open_with` (a store with subject keys is always protected) are left.
+pub fn without_checkpoint(source: &str) -> String {
+    let source = drop_checkpoint(
+        source,
+        "store.open(read, dir, key, ",
+        "store.open_unprotected(read, dir, key, ",
+    );
+    drop_checkpoint(
+        &source,
+        "store.read_protected(read, key, ",
+        "store.read(read, key, ",
+    )
+}
+
+/// Replace each `from` with `to` and delete the next `, cp` after it.
+fn drop_checkpoint(source: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    for (i, piece) in source.split(from).enumerate() {
+        if i == 0 {
+            out.push_str(piece);
+            continue;
+        }
+        out.push_str(to);
+        match piece.find(", cp") {
+            Some(at) if !piece[..at].contains('\n') => {
+                out.push_str(&piece[..at]);
+                out.push_str(&piece[at + ", cp".len()..]);
+            }
+            _ => out.push_str(piece),
+        }
+    }
+    out
+}
+
 /// The program path every helper passes as `args[0]`.
 pub const PROGRAM_PATH: &str = "prog.osk";
 

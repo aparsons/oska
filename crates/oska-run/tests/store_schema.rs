@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::run_differential;
+use common::{run_differential, without_checkpoint};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -277,8 +277,24 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    run_program(host, body, false)
+}
+
+/// Runs `body` as written, on a store under a checkpoint.
+fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
+    let source = program(body);
+    let source = if protected {
+        source
+    } else {
+        without_checkpoint(&source)
+    };
+    let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -286,7 +302,19 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
+/// An empty store with no checkpoint. Every open and every commit of a
+/// protected store signs, which the interpreter does in some 0.3 s each, and
+/// what most of these tests check does not depend on the checkpoint; an
+/// empty log is what `open_unprotected` takes for an existing store. The
+/// `protected_*` tests run the same on a store under a checkpoint.
 fn world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", "")
+}
+
+fn protected_world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
@@ -320,6 +348,28 @@ fn a_versioned_record_carries_its_schema_version_and_fingerprint_in_the_header()
         !log.contains("schema") && !log.contains("fingerprint"),
         "{log}"
     );
+}
+
+/// A schema upgrade on a store under a checkpoint: an old record reads
+/// through an upcaster, a new one is written beside it, and both read back.
+#[test]
+fn a_protected_store_reads_an_old_record_through_an_upcaster() {
+    let mut host = protected_world();
+    let out = run_protected(
+        &mut host,
+        "    io.println(write(cp, read, dir, key, v1(), \"a\", 3))?",
+    );
+    assert_eq!(out, "wrote\n");
+    let out = run_protected(
+        &mut host,
+        "    io.println(write(cp, read, dir, key, v2_direct(), \"b\", 4))?",
+    );
+    assert_eq!(out, "wrote\n");
+    let out = run_protected(
+        &mut host,
+        "    io.println(dump(cp, read, key, v2_direct(), [\"a\", \"b\", \"c\"]))?",
+    );
+    assert_eq!(out, "a 3 none\nb 4 new\nmissing\n");
 }
 
 #[test]
@@ -604,8 +654,9 @@ fn a_codec_that_breaks_the_rules_is_incompatible_before_any_record_is_read() {
             format!("S0016 store: incompatible schema: {why}\n"),
             "{codec}"
         );
+        // The store has no checkpoint, so its log starts as an empty file.
         assert!(
-            host.file("data/log").is_none(),
+            host.file("data/log").is_none_or(|log| log.is_empty()),
             "{codec}: nothing is written"
         );
     }

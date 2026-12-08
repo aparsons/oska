@@ -18,7 +18,7 @@
 
 mod common;
 
-use common::{assert_refused, run_differential};
+use common::{assert_refused, run_differential, without_checkpoint};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -166,8 +166,24 @@ fn reader(steps: &str) -> String {
     )
 }
 
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    run_program(host, body, false)
+}
+
+/// Runs `body` as written, on a store under a checkpoint.
+fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
+    let source = program(body);
+    let source = if protected {
+        source
+    } else {
+        without_checkpoint(&source)
+    };
+    let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -175,7 +191,19 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
+/// An empty store with no checkpoint. Every open and every commit of a
+/// protected store signs, which the interpreter does in some 0.3 s each, and
+/// what most of these tests check does not depend on the checkpoint; an
+/// empty log is what `open_unprotected` takes for an existing store. The
+/// `protected_*` tests run the same on a store under a checkpoint.
 fn world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", "")
+}
+
+fn protected_world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
@@ -209,6 +237,23 @@ fn versions_come_newest_first_with_revision_operation_actor_and_a_delete_is_one(
 [5 put - public untrusted 9] more=false next=0
 [] more=false next=0
 revision 4
+"
+    );
+}
+
+/// The same listing on a store under a checkpoint, written and then read
+/// back by a reader that holds the checkpoint capability.
+#[test]
+fn versions_of_a_protected_store_come_newest_first_through_a_reopen() {
+    let mut host = protected_world();
+    run_protected(&mut host, &writer(LIFE));
+    let steps = r#"            lines.push(page(st.history(hist, "a", 0, 10)))
+            lines.push(one(st.get_at(hist, "a", 2)))"#;
+    assert_eq!(
+        run_protected(&mut host, &reader(steps)),
+        "\
+[4 put dave public untrusted 3 | 3 delete carol public untrusted - | 2 put bob public untrusted 2 | 1 put alice public untrusted 1] more=false next=0
+2 put bob public untrusted 2
 "
     );
 }
@@ -361,6 +406,8 @@ fn the_versions_kept_per_key_can_be_lowered_and_the_oldest_go_first() {
 
 #[test]
 fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
+    // This test stays on a store under a checkpoint: it opens the other store
+    // through the same `read`, which a store with no checkpoint would refuse.
     // Another store lives in /other, an empty directory is /empty: a capability
     // over either is `Denied` for this store.
     let mut host = FakeHost::new()
@@ -385,7 +432,7 @@ fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
         Ok(_) => io.println("written")?
         Err(e) => io.println(e.message())?
     }"#;
-    assert_eq!(run_on(&mut host, write_other), "written\n");
+    assert_eq!(run_protected(&mut host, write_other), "written\n");
     let steps = r#"        let _ = st.put("a", item(1))
         let other = store.History.new(fs.read_only().restrict_to("/other"), "")
         let empty = store.History.new(fs.read_only().restrict_to("/empty"), "")
@@ -398,7 +445,7 @@ fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
     let denied =
         "S0013 store: history denied: the capability does not cover this key in this store";
     assert_eq!(
-        run_on(&mut host, &body),
+        run_protected(&mut host, &body),
         format!(
             "[1 put - public untrusted 1] more=false next=0\n{denied}\n{denied}\n{denied}\n{denied}\n"
         )
@@ -408,7 +455,7 @@ fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
             lines.push(page(st.history(hist, "a", 0, 10)))
             lines.push(page(st.history(other, "a", 0, 10)))"#;
     assert_eq!(
-        run_on(&mut host, &reader(steps)),
+        run_protected(&mut host, &reader(steps)),
         format!("[1 put - public untrusted 1] more=false next=0\n{denied}\n")
     );
 }

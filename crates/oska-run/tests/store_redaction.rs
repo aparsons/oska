@@ -20,7 +20,7 @@
 
 mod common;
 
-use common::{assert_refused, run_differential};
+use common::{assert_refused, run_differential, without_checkpoint};
 use oska_run::{run, CrashHost, FakeHost, Tears};
 use std::path::Path;
 
@@ -186,8 +186,24 @@ fn reader(steps: &str) -> String {
     )
 }
 
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    run_program(host, body, false)
+}
+
+/// Runs `body` as written, on a store under a checkpoint.
+fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
+    let source = program(body);
+    let source = if protected {
+        source
+    } else {
+        without_checkpoint(&source)
+    };
+    let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -195,7 +211,17 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
+/// An empty store with no checkpoint. Every open and every commit of a
+/// protected store signs, which the interpreter does in some 0.3 s each, and
+/// what most of these tests check (the chain, the redaction, a crash at
+/// every step) does not depend on the checkpoint; an empty log is what
+/// `open_unprotected` takes for an existing store. The `protected_*` test
+/// runs the redaction on a store under a checkpoint.
 fn world() -> FakeHost {
+    protected_world().with_file("data/log", "")
+}
+
+fn protected_world() -> FakeHost {
     FakeHost::new()
         .with_dir("data")
         .with_dir("cp")
@@ -461,6 +487,26 @@ fn redact_takes_the_body_out_of_the_live_files_and_a_backup_keeps_it() {
     assert!(backup_log.lines().any(|l| l == first));
 }
 
+/// A redaction on a store under a checkpoint: the redaction record is
+/// signed into the checkpoint, and the store reads and verifies after it.
+#[test]
+fn a_redaction_on_a_protected_store_is_unreadable_and_the_chain_verifies() {
+    let mut host = protected_world();
+    let steps = format!("{LIFE}\n{REDACT_1}");
+    assert_eq!(run_protected(&mut host, &writer(&steps)), "ok\n");
+    let steps = r#"            lines.push(one(st.get_at(hist, "a", 1)))
+            lines.push(redactions(st.redactions()))
+            lines.push(report(read, key))"#;
+    assert_eq!(
+        run_protected(&mut host, &reader(steps)),
+        "\
+S0017 store: redacted: the body of the version at sequence 1 was redacted
+[5 a 1 subject_request erin]
+{\"ok\":true,\"lines\":1,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":1}
+"
+    );
+}
+
 #[test]
 fn a_store_that_never_redacted_verifies_with_none_redacted() {
     let mut host = world();
@@ -659,7 +705,7 @@ fn crash_program() -> String {
         let _ = io.println("ack redaction")
         let _ = st.snapshot()
         let _ = io.println("ack snapshot")"#;
-    program(&format!(
+    without_checkpoint(&program(&format!(
         r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {steps}
@@ -669,7 +715,7 @@ fn crash_program() -> String {
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }}"#
-    ))
+    )))
 }
 
 /// What a recovery shows: it opens for writing, reads the key, version 1 and
@@ -698,7 +744,11 @@ const RECOVER: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: s
 
 fn recovered(fs: &FakeHost) -> Vec<String> {
     let mut host = FakeHost::from_world(fs.world());
-    let out = run(&program(RECOVER), &mut host, &["prog.osk".to_string()]);
+    let out = run(
+        &without_checkpoint(&program(RECOVER)),
+        &mut host,
+        &["prog.osk".to_string()],
+    );
     assert_eq!(out.exit_code, 0, "{out:#?}");
     out.stdout.lines().map(str::to_string).collect()
 }
@@ -775,7 +825,11 @@ fn a_crash_while_recovering_a_redaction_still_leaves_a_store_that_opens() {
         }
         // Recover on a crash host that redacts again, and crash that everywhere.
         let mut again = CrashHost::new(FakeHost::from_world(crash.fs.world()));
-        let out = run(&program(RECOVER), &mut again, &["prog.osk".to_string()]);
+        let out = run(
+            &without_checkpoint(&program(RECOVER)),
+            &mut again,
+            &["prog.osk".to_string()],
+        );
         assert_eq!(out.exit_code, 0, "{out:#?}");
         again
             .into_recording()
