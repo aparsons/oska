@@ -4,6 +4,34 @@
 
 The [inventory example](examples/store_inventory.md) is a whole program. This page explains its calls and says what the store does not do.
 
+## Delete, soft delete, erasure
+
+Three things are easy to confuse. Read this before you promise anyone that data is gone.
+
+| | What it is | What it does | What it does not do |
+| --- | --- | --- | --- |
+| **Tombstone** | The version that `delete` writes. | Hides the key from reads, and `changes_since` lists it as a deleted change. `history` shows it until the next snapshot. | It removes no bytes. The earlier versions stay in the log until a snapshot drops them, and in every copy of the store. |
+| **Soft delete** | A field in your own record, such as `deleted: true`. | Whatever your program reads it to mean. | To the store it is a normal write. The record, and every older version of it, stays. |
+| **Erasure** | `erase(erasure, subject, reason)`: the store destroys a subject's key. | The subject's records, in the store and in every copy of it, can no longer be opened, because nothing holds the key that opens them. | It does not reach a copy of the capability's directory made before the erasure, a program's memory, or freed blocks, and the metadata of the records stays. See [What erasure can and cannot do](#what-erasure-can-and-cannot-do). |
+
+Redaction (`redact`) is a fourth, smaller thing: it takes the body of one older version out of the files, and nothing else. Retention is the rule that says which older versions a snapshot keeps; the default keeps only the current version of each live key. A legal hold makes a subject exempt from both erasure and retention until it is released.
+
+Which tool do I want?
+
+| You want to | Use | Needs |
+| --- | --- | --- |
+| Remove a key from reads | `delete` | The store |
+| Mark a record as hidden in your own schema | A field of your record | Nothing |
+| Look at what changed, or at the past | `changes_since`, `history`, `get_at`, `diff` | `history` needs the history capability |
+| Put an old version back | `restore_if` (or `restore`) | The history capability and the open store |
+| Take the body out of one older version, and keep the rest | `redact` | The erasure capability, a named actor |
+| Make one person's data unreadable everywhere | `put_subject` when you write it, `erase` later | The erasure capability, a sealed store, a named actor |
+| Keep old versions for longer, or not at all | A retention policy, chosen when the store is created | `open_retaining` |
+| Stop an erasure or redaction while a case is open | `hold`, then `release` | The erasure capability, a named actor |
+| Prove nothing was cut off the end of the log | A signed checkpoint | The checkpoint capability |
+
+Tests: `crates/oska-run/tests/store_history.rs::versions_come_newest_first_with_revision_operation_actor_and_a_delete_is_one`, `store_changes.rs::a_key_is_listed_once_at_its_last_change_and_a_delete_is_a_change`, `store_retention.rs::the_default_keeps_only_the_current_version_as_today`, `store_redaction.rs::a_redacted_version_is_unreadable_and_the_chain_verifies`, `store_erase.rs::after_erase_the_subjects_records_are_unreadable_in_every_copy` and `store_erase.rs::a_held_subject_cannot_be_erased_or_redacted_and_nothing_changes`.
+
 ## What a store is
 
 A store is one directory. It holds these files:
@@ -167,7 +195,7 @@ The hash chain alone does not show that records were removed from the end of the
 - Someone cuts the log exactly at a line break. The last records are gone.
 - Someone cuts the last line, so that it has no line break. The store takes this for a torn write and drops it.
 
-A store with a signed checkpoint (see above) detects both when the cut is two or more records deep (`S0010`). A store with no checkpoint opens without an error, and a cut of one record, which the checkpoint may trail by, is not seen.
+A store with a signed checkpoint (see [Open a store](#open-a-store)) detects both when the cut is two or more records deep (`S0010`). A store with no checkpoint opens without an error, and a cut of one record, which the checkpoint may trail by, is not seen.
 
 ## Describe and verify
 
@@ -211,7 +239,7 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0016` | `Schema` | A record's schema version cannot be read: the codec has no upcaster from it, it is newer than the codec's, the codec declares none, or the record's fingerprint is not the one of that version's schema. Nothing is read or repaired. `to_json` has `schema`, the version in the header. | Update the program, add the upcaster, or fix the schema that changed without a new version. |
 | `S0017` | `Incompatible` | The codec's schema versions break the compatibility rules. It is raised when the store opens, before any record is read. `to_json` has `from`. | Make the change compatible, or write the upcaster as a function. |
 | `S0018` | `Redacted` | A version was asked for (`get_at`, `diff`, `restore`) whose body was redacted: it keeps its sequence number, key and label and has no body. Nothing was written. `to_json` has `seq`. | Read another version, or do without the body. |
-| `S0019` | `Erased` | As `Redacted`, for a version whose subject was erased. It is not undone. `to_json` has `seq`. Not raised yet: subject records have no versions in `history`, and an erased subject's records read as `SubjectErased` (`S0022`). | Read another version, or do without the body. |
+| `S0019` | `Erased` | As `Redacted`, for a version whose subject was erased. It is not undone. `to_json` has `seq`. Not raised today: subject records have no versions in `history`, and an erased subject's records read as `SubjectErased` (`S0022`). | Read another version, or do without the body. |
 | `S0020` | `NotSealed` | `subjects_allowed` was asked of a mode other than `sealed`, or `put_subject` of a store that is not sealed. Nothing was written. | Use a sealed store, or keep the record without a subject. |
 | `S0021` | `Locked` | A subject's records cannot be opened or written: the store or reader has no erasure capability, or the capability does not hold the key that wraps the subject's key (it is lost, or another store's), or the keyring has no entry for the subject (`erase`, `hold` and `release` of an unknown subject). Nothing was read. | Give the erasure capability that holds the key, or accept that the data is lost. |
 | `S0022` | `SubjectErased` | The subject was erased: its key is destroyed. Its records cannot be read and none can be written for it, and a second `erase`, a `hold` or a `release` of it says so. Not undone. | Nothing. |
@@ -326,7 +354,7 @@ Only `open_migrating` leaves a record. A plain `snapshot` (or `redact`, which ta
 
 **Refusals.** An incompatible codec is `Incompatible` (`S0017`), a store with a version that no upcaster reads is `Schema` (`S0016`), an upcaster that refuses a value is `Content` (`S0004`), and a store newer than the codec is `Schema`. No `migrate` record or snapshot is written for any of these. `Migration` (`S0030`) is for an empty actor, a codec with no schema version, and a subject's record that was written at an older version: its value stays sealed under the subject key and a snapshot cannot upcast it, so `open_migrating` and a plain `snapshot` (and so `redact`) refuse until the record is written again with `put_subject`. These are refused before the torn tail is repaired and before a missing store or policy file is created. Subject records therefore never migrate by themselves: a store that holds one stays "needing a migration" until it is rewritten. A crash leaves a store that opens at every step: before the `migrate` record the store is as it was; once the snapshot is renamed into place the migration is done.
 
-**Older builds.** The format version is unchanged. A build from before this release refuses a log that holds a `migrate` record with `Content` (`S0004`), as for a redaction. It does not refuse the snapshot: after the snapshot truncates the log's front, such a build opens the store, ignores the snapshot's `migrations` member, and drops the chain at its own next snapshot.
+A build from before this release refuses a log that holds a `migrate` record (`S0004`), as for a redaction, and ignores the snapshot's `migrations` member: see [Older builds](#older-builds).
 
 ## History
 
@@ -342,7 +370,7 @@ let one = st.get_at(grant, "notes/a", 12)          // the version written at seq
 
 **Bounded, with a cursor.** `history(grant, key, before, limit)` gives at most `limit` versions, never more than 1000, newest first, that were written before sequence number `before` (`before` of 0 or below means from the newest). A `limit` below 1 is an empty page. `more` says that older versions remain, and `next` is the `before` to ask with for the next page. `get_at` finds the version written at exactly that sequence number, else `NoVersion` (`S0015`).
 
-**A delete is a version.** `delete` writes a tombstone and keeps the earlier versions. Three different things are easy to confuse. A **tombstone** is the version a `delete` writes, and history shows it. A **soft delete** is a field in your own record, such as `deleted: true`, that your program reads; to the store it is a normal write. An **erasure** removes data so that it cannot be read again; `delete` is not one (erasure is a later ticket of spec #1073). Do not assume that a `delete` removes anything from history.
+**A delete is a version.** `delete` writes a tombstone and keeps the earlier versions until a snapshot drops them. A tombstone is not a soft delete and not an erasure: see [Delete, soft delete, erasure](#delete-soft-delete-erasure). Do not assume that a `delete` removes anything from history.
 
 **Labels join across versions.** A version's label as read is the join of its own label, the labels of every later version of the same key (a tombstone included) and the store's floor, the label of the capability that opened the store: the trust flag is untrusted if any of them is untrusted, and the classification is the highest. The history capability has no label of its own and adds nothing to the join. The join is computed when the version is read and never stored, so a later write at a higher label raises the label of every older version. A downgrade never shows older data below its class. The newest version has only its own label and the floor. Only `public` exists until data classification (ADR 0029) is built, and the floor is always the lowest label, so today the tests exercise the join through the trust flag; the classification and the floor are the same code with a higher rank.
 
@@ -352,7 +380,7 @@ let one = st.get_at(grant, "notes/a", 12)          // the version written at seq
 
 **No format version for the actor.** The actor is an optional member of the sealed content of a record, and an optional member `actor` of a snapshot's record, written only when one was named. The readers ignore a member they do not know, and read a record or snapshot with none as an empty actor, so a log or snapshot written before history opens as it did and `format` stays 2 (ADR 0053 asks for a new version only when a reader would misread a file). A store that names no actor writes the bytes it always did. A store that does, read by a version of `oskac` from before history, reads without the actor. A test opens a log written before this change and one snapshot without an actor.
 
-**What is retained, and where it is kept.** Versions are kept in memory while the store is open and are rebuilt when it opens: from the log after the last snapshot, and from the snapshot for the rest. The log's line format does not change (the actor is an optional member of the sealed content), and a snapshot's records gain an optional `actor`. Retention is applied at a snapshot, and the default policy keeps only the current version of each live key. So with the default policy, after a snapshot (in the same session or after a reopen) `history` of a live key gives one version, the current one, with its actor, and a deleted key has none: its tombstone goes with its older versions, as `changes_since` already says. Before the first snapshot every version since the log began is there. A policy that keeps more is chosen when the store is created: see Retention policy below.
+**What is retained, and where it is kept.** Versions are kept in memory while the store is open and are rebuilt when it opens: from the log after the last snapshot, and from the snapshot for the rest. The log's line format does not change (the actor is an optional member of the sealed content), and a snapshot's records gain an optional `actor`. Retention is applied at a snapshot, and the default policy keeps only the current version of each live key. So with the default policy, after a snapshot (in the same session or after a reopen) `history` of a live key gives one version, the current one, with its actor, and a deleted key has none: its tombstone goes with its older versions, as `changes_since` already says. Before the first snapshot every version since the log began is there. A policy that keeps more is chosen when the store is created: see [Retention policy](#retention-policy).
 
 ## Diff and restore
 
@@ -362,7 +390,7 @@ let one = st.get_at(grant, "notes/a", 12)          // the version written at seq
 
 `restore_if(grant, key, seq, expected)` is `restore` that writes only when the key is still at revision `expected` (`0` for a key with no record), as `put_if`; otherwise `Conflict` (`S0012`) and nothing is written. **Prefer it.** A restore usually follows a look at the current record, and a plain `restore` would silently replace a write that someone made after that look. Read `get_rev`, decide, and restore with the revision. `restore` is for a program that owns the key and wants the old version back whatever is there.
 
-**Redacted and erased versions.** `get_at`, `diff` and `restore` (and `restore_if`) of a redacted version return `Redacted` (`S0018`) and write nothing; see [Redaction](#redaction). `Erased` (`S0019`, a version whose subject was erased) is raised by ticket #1122 (erasure), which is not built yet.
+**Redacted and erased versions.** `get_at`, `diff` and `restore` (and `restore_if`) of a redacted version return `Redacted` (`S0018`) and write nothing; see [Redaction](#redaction). `Erased` (`S0019`) is not raised today: a subject's records have no versions in `history`, so there is no version of an erased subject to ask for.
 
 **Restore under a store floor.** `restore` never writes below the store's floor, because it joins with the label a `put` through the store gets. Only the trust flag can differ today (every class is `public`, and the floor is the lowest label), so the tests pin the trust flag only; a floor above `public` is not expressible yet.
 
@@ -381,13 +409,13 @@ st.redact(erasure, "notes/a", 12, store.RedactReason.SubjectRequest)?
 
 **Ok means the body is out of the files.** The version's own line is not rewritten in place: its hash is the hash of its sealed text, and the next record links to it, so rewriting it would break the chain. (This deviates from the wording of ADR 0056, which has the line rewritten and marked; the coordinator amends the ADR.) So `redact` appends the record, marks the version, and then takes a `snapshot`, which drops the log's front, where the sealed body was. When `redact` returns `Ok`, neither `log` nor `snapshot` holds it. **The snapshot has the effect of any snapshot**: it applies the store's retention policy (see [Retention policy](#retention-policy)), so under the default every other version that is not a live key's current one goes too, and a deleted key's history with it. Redacted versions stay as marks (sequence number, key, operation, actor and label, no body), so they keep reading as `Redacted`. If the snapshot fails (`S0001`, `S0008`) after the record was written, `redact` returns that error: the redaction is in the log and the version is marked, and a later `snapshot` removes the body.
 
-**The snapshot keeps the redactions.** A snapshot has an optional `redactions` member: for each redaction its record's sequence number, key, target, reason code and actor, and the redacted version's operation, actor and label. A reader that predates it ignores the member (as it ignores `rev` and `actor`), and a store that never redacted writes the snapshot it always did, so there is no format bump for it. `redactions()` and `verify`'s `redacted` therefore survive snapshots and reopens. Each redaction adds a small entry that no later snapshot drops, so the member grows with the number of redactions.
+**The snapshot keeps the redactions.** A snapshot has an optional `redactions` member: for each redaction its record's sequence number, key, target, reason code and actor, and the redacted version's operation, actor and label. A store that never redacted writes the snapshot it always did. `redactions()` and `verify`'s `redacted` therefore survive snapshots and reopens. Each redaction adds a small entry that no later snapshot drops, so the member grows with the number of redactions.
 
 **What cannot be redacted.** The key's current version (delete or overwrite the key, then redact the older version), a tombstone (it has no body), a version that is already redacted and a store with no actor are `NotRedactable` (`S0024`). A sequence number the key has no retained version at, including one that an earlier snapshot dropped, is `NoVersion` (`S0015`). Nothing is written for an error. Replay applies the same rules: a log with a redaction record of a version of another key, of a key's current version, of a version that is not there or with no actor is `Content` (`S0004`).
 
 **A subject on hold.** `redact` of a key whose current record belongs to a subject on legal hold is `Held` (`S0026`) and changes nothing. Subject records have no versions in `history` today, so for any other subject `redact` does not reach them: it finds no version (`S0015`).
 
-**Old bytes.** Redaction does not remove bytes from an earlier backup, and the file system does not overwrite freed blocks: a copy of the store taken before the redaction, and the blocks of the old log, still hold the sealed body, which opens with the store key. Only subject keys (#1121) make data unreadable in a backup.
+**Old bytes.** Redaction does not remove bytes from an earlier backup, and the file system does not overwrite freed blocks: a copy of the store taken before the redaction, and the blocks of the old log, still hold the sealed body, which opens with the store key. Only an erasure makes data unreadable in a backup: see [What erasure can and cannot do](#what-erasure-can-and-cannot-do).
 
 **A crash.** A redaction is one appended and synced record, then the steps of a snapshot. A crash before the record's sync leaves a store without it (or a torn last line, which open drops); after it, a store with it, whose body may still be in the log until the snapshot's rename and trim. `crates/oska-run/tests/store_redaction.rs` crashes a run of puts, a redaction and the snapshot at every step: recovery opens, verifies, and never shows a version whose redaction was acknowledged. Redacting again after a crash is safe: it succeeds, or says that the version is already redacted or gone.
 
@@ -407,7 +435,7 @@ A store's **retention policy** says which old versions a snapshot keeps. It is c
 
 **One policy for the life of the store.** Calling `open_retaining` on a store that already exists is fine only with the policy the store has. Any other policy, including one on a store made with `store.open`, is `Retention` (`S0025`), and so is a number out of range or two rules for one classification. `store.open` opens a store of any policy and uses the store's own. `store.open_with` (subject keys) cannot choose a policy yet: it creates a store with the default.
 
-**The policy file.** The policy is the file `retention` in the store directory, sealed under the store key, so a change to its bytes does not open. A store with no file has the default, so a default store and a store made before retention have none. The file is not covered by the checkpoint: whoever can delete it, or put back an older copy, changes the policy that plain `store.open` uses for the next snapshot, and with the default policy that snapshot drops versions. `open_retaining` with the policy you expect refuses such a store with `S0024`, so a program that depends on its retention opens with it every time. Keep the directory's permissions as the store's.
+**The policy file.** The policy is the file `retention` in the store directory, sealed under the store key, so a change to its bytes does not open. A store with no file has the default, so a default store and a store made before retention have none. The file is not covered by the checkpoint: whoever can delete it, or put back an older copy, changes the policy that plain `store.open` uses for the next snapshot, and with the default policy that snapshot drops versions. `open_retaining` with the policy you expect refuses such a store with `S0025`, so a program that depends on its retention opens with it every time. Keep the directory's permissions as the store's.
 
 **At a snapshot.** A snapshot is the only place where versions are dropped. It writes the snapshot beside the old files, writes the signed checkpoint at the snapshot's sequence number, and only then renames the snapshot into place and drops the log's front, so a crash at any step opens, and a store that was cut or rolled back after a snapshot is still refused by its checkpoint. The versions the policy keeps are written in the snapshot, sealed with it, in an optional member `versions`; a default store writes the snapshot it always did. Each kept version keeps the label it reads at, joined with every later version's, even when a later version is dropped. A build from before retention ignores the member and the file, so it reads only current versions and its next snapshot drops the rest. A redacted version always stays as a mark, and `redact` takes its own snapshot, so it applies the policy as of the redaction record's sequence number.
 
@@ -478,7 +506,7 @@ Before spec #1043 a `put` cost about 0.65 ms and an open about 0.33 ms a record,
 
 What the figures say:
 
-- **A `put` costs about half a millisecond**, most of it the sync that makes the write durable. A program that writes in bursts gets 2,000 writes a second at most with `put`; `batch` writes several records with one sync (see "A batch").
+- **A `put` costs about half a millisecond**, most of it the sync that makes the write durable. A program that writes in bursts gets 2,000 writes a second at most with `put`; `batch` writes several records with one sync (see [A batch](#a-batch)).
 - **An open costs about a quarter of a millisecond for each record in the log.** A snapshot makes it read only the records after the snapshot, but the snapshot itself is read whole and every live record goes into memory. An open of 100,000 records takes about half a minute. A program that opens often should snapshot, and a store of this size is near the end of what the store is for.
 - **A scan reads every live record**, and there is no index. Its own cost is small next to the open.
 - **Memory** is the live records, as Oska values, plus the log text of the last open. Plan for a few times the size of the data.
@@ -499,7 +527,7 @@ Leave the store, and use an external database such as SQLite or a server, when:
 - **No validation claim for encryption at rest.** The seal uses ChaCha20-Poly1305 and HKDF, written in Oska. The code is hand-written and has not been audited by anyone outside the project ([ADR 0012](../adr/0012-tls-git-and-crypto-are-written-in-oska.md)). The compliance reports list encryption at rest as a self-assessment item ([ADR 0017](../adr/0017-compliance-reports-are-self-assessments.md)). Nothing says that the store is validated or conforming.
 - **No timing promise on the interpreter.** Constant time holds for native code only.
 - **No hidden structure.** The file shows how many records there are, how big each one is, and each header. The seal hides keys and values.
-- **No tamper evidence for the end of the log**, as above, and no signed checkpoint.
+- **No tamper evidence for the end of the log without a signed checkpoint**, as above. A store with one detects a cut of two or more records.
 - **One writer.** A second writer is out of scope.
 - **No indexes, no search, no replication, no key rotation.**
 - **No classification above `public`** until data classification is built.
@@ -534,9 +562,8 @@ store.open_with(read, dir, key, codec, cp, erasure, |s: store.Store<Item>| {
 
 **Sealed stores only.** Only a sealed store encrypts a body, so only it can hold subject keys. `subjects_allowed(mode)` gives `NotSealed` (`S0020`) for every other mode, and `put_subject` asks it of the store's mode. The sealed mode is the only one that exists so far; the plain and authenticated modes of spec #1072 will make that refusal reachable from `open`.
 
-**What is not there yet.** Read this before you rely on it.
+**Known limits.** Read [What erasure can and cannot do](#what-erasure-can-and-cannot-do) before you rely on this. Two more:
 
-- **The keyring is not covered by the log or the checkpoint.** A change to it writes no log record, and nothing hashes it into the chain. A person who can write to the store's directory can delete an `erased` entry, or put an older keyring back, and the store does not notice. Putting an old keyring back does not bring an erased subject back, because the salt is gone from the capability's state, but deleting the `erased` entry makes the subject read as `Locked` instead of `Erased`. Covering the keyring with the chain and the checkpoint stays the target. The log does name each hold, release and erasure (below), but a person who can write to the directory can still put an older keyring back unseen.
 - **`erase`, `hold` and `release` take any erasure capability.** Anyone who can build a `store.Erasure` over the directory (and has the store open for writing, with an actor named) can call them. The capability cannot yet be narrowed to a set of subjects, and rotation of the wrapping key is not built.
 - **The `NotSealed` refusal is only reachable through `subjects_allowed(mode)`.** Every store is sealed today, so `put_subject` never refuses on its own mode. The other modes, and the refusal from `open`, come with #1072.
 
@@ -548,28 +575,39 @@ store.open_with(read, dir, key, codec, cp, erasure, |s: store.Store<Item>| {
 
 - **A hold is judged at snapshot time, against the live keyring and the log.** A record that a later write or `delete` replaced is kept only if its subject is on hold when the snapshot is taken. Records that were superseded and snapshotted before the hold are already gone, and the hold does not bring them back.
 - **`redact` returns `Held` for any key whose current record is a held subject's**, and `NoVersion` for a key that holds no record of a held subject, because subject records have no versions in `history`.
-- **An older build that rewrites a snapshot loses the hold's records and events, silently.** A build from before this change ignores the snapshot's `keyring_events` and `held_records` members and writes the next snapshot without them: the hold's replaced records are dropped from the files and the chain events before that snapshot are no longer listed. Nothing warns. Do not open a store that has a hold, or a record of an erasure, with an older build.
+- **An older build loses the hold's records and events.** See [Older builds](#older-builds).
 
 A hold is not a secret: `describe().held` counts the subjects on hold, and `Reader` and `store.describe` give the same count. Release does not erase. The hold is only a rule of the store: it does not stop a person with host access who copied the wrapping key. `Store.keyring_events()` and `Reader.keyring_events()` list every hold, release and erasure of the log and of the snapshots before it, each with its sequence number, subject, reason code and actor. They are chain events; they hold no key.
 
-**What the attack test shows.** After `erase`: a copy of the store directory taken before it, with no erasure capability state, reads nothing (`Locked`); the same copy with the capability's state as it is after the erasure reads nothing of the erased subject, because its salt is gone; a copy taken after it reads nothing. A copy taken before it together with a backup of the capability's state from before it (the wrapping key and the salts) still reads the subject: erasure cannot reach that backup. Decide whether to keep one before the first subject is written.
+## What erasure can and cannot do
 
-**Format version.** `hold`, `release` and `erase` are new operations in the log. The format version stays as it is; a build before this change refuses such a record with `S0004` ("an unknown operation"), as for a redaction. A snapshot gains the optional members `keyring_events` and `held_records`; an older build ignores them and loses the hold's records and events from a snapshot it rewrites (see the limits above), so do not open a store that has a hold with an older build.
+An erasure destroys a subject's key. Everything below follows from that: data that a copy holds only as ciphertext is gone with the key, and data that a copy holds in any other form is not.
 
-**Erasure is only as strong as the destruction of the wrapping key and of the other copies.** These copies exist, and the guide says it in the same words everywhere:
+**What it does.** After `erase`, the subject's records read as `SubjectErased` (`S0022`) in the store, after a reopen, in a snapshot and in every copy of the store directory: a copy taken before it, with no erasure state, reads nothing (`Locked`); a copy with the capability's state as it is after the erasure reads nothing, because the subject's salt is gone; a copy taken after it reads nothing. The chain still verifies. A lost wrapping key loses the data on purpose: if the capability's directory is lost, every subject sealed under it is unreadable in the store and in every backup, the store still opens, and records with no subject stay readable. A program that opens with a new capability gets `Locked` for every old subject, and the first `put_subject` of a new subject makes a new wrapping key.
 
-- The erasure capability's own directory (`erasure.state`): the wrapping key and the salts. Erasing a subject drops its salt there. A salt is needed to unwrap a subject's key, so an old copy of the store's directory, with its old keyring, does not unwrap an erased subject even when the wrapping key is still held.
-- An operator's backup of that directory. A backup of it taken before the erasure, together with an old keyring, still unwraps the subject: erasure cannot reach it. Decide whether to keep one before the first subject is written. A backup of the wrapping key is a copy that erasure cannot reach.
-- A backup or copy of the store's directory. It holds the ciphertext and the wrapped keys and not the wrapping key, so on its own it reads nothing, with or without the store key. This is the design: destroy the key and every copy of the directory erases with it.
-- A program's memory and anything it wrote elsewhere. A program that read a record before the erasure may still hold it.
-- Freed blocks. Oska does not overwrite freed blocks of a disk. Only a destroyed key erases them.
-- Metadata stays: the key, the label, the sequence number and the time of an erased subject's records.
+**What it cannot do.**
 
-**A lost wrapping key loses the data, on purpose.** If the capability's directory is lost, every subject sealed under it is unreadable in the store and in every backup, and nothing recovers it. The store still opens, the chain still verifies, and records with no subject stay readable. A program that opens with a new capability gets `Locked` for every old subject, and the first `put_subject` of a new subject makes a new wrapping key.
+- **Copies and backups of the capability's directory.** `erasure.state` holds the wrapping key and the salts. A backup of it taken before the erasure, together with an old keyring, still unwraps the subject, and erasure cannot reach it. Decide whether to keep one before the first subject is written.
+- **Copies and backups of the store's directory** hold the ciphertext and the wrapped keys and not the wrapping key, so on their own they read nothing, with or without the store key. This is the design. A copy made with the capability's directory from before the erasure is the case above. A redaction is not like this: a copy of the store taken before it still holds the body, sealed under the store key alone.
+- **The wrapping key.** Erasure is only as strong as the destruction of it and of every copy of its directory. The hold is a rule of the store: it does not stop a person with host access who copied the wrapping key.
+- **Freed blocks.** Oska does not overwrite the freed blocks of a disk. A redacted or dropped body that was in the log's old blocks stays there, sealed under the store key. Only a destroyed subject key erases them.
+- **A program's memory and anything it wrote elsewhere.** A program that read a record before the erasure may still hold it.
+- **Metadata.** The key, the label, the sequence number and the size of an erased subject's records stay, and so do the reason code and the actor of the erasure, a hold or a redaction.
+- **A subject's records before the first `put_subject`.** A record written without a subject is an ordinary record and is not erased. A subject's record over a key that holds plain versions is refused (`S0012`), because `history` would still show them.
+
+**Redaction, erasure and retention.** Redaction takes one older version's body out of the live files of one store, and keeps a mark; it does not touch a backup. Erasure makes every sealed copy of a subject's records unreadable and keeps the records' headers. Retention drops older versions at a snapshot and is the only rule that drops a tombstone. The default policy keeps only the current version of each live key and nothing of a deleted key, so a store that never chose another policy already keeps no history past its next snapshot. A snapshot never removes a held subject's records: the hold lasts until `release`.
+
+### Older builds
+
+A build from before redaction, retention, subject keys and migration reads the files it knows and ignores the rest. It ignores the snapshot members `redactions`, `versions`, `keyring_events`, `held_records` and `migrations`, and the `retention` file, and drops them at its own next snapshot, silently: the redaction marks, the kept versions, the hold's replaced records and the chain events before that snapshot are gone from the files. It refuses a log that holds a `redact`, `hold`, `release`, `erase` or `migrate` record (`S0004`), so the damage is done only when such a record was already folded into a snapshot. Do not open a store that has used these features with an older build. This paragraph describes the code today, and it will change if the format version is raised for these members.
+
+**The keyring and the checkpoint.** The keyring is not covered by the log's chain or by the signed checkpoint. A change to it writes no log record of its own, and nothing hashes it. A person who can write to the store's directory can delete an `erased` entry or put an older keyring back, and the store does not notice. An old keyring does not bring an erased subject back, because the salt is gone from the capability's state, but deleting the `erased` entry makes the subject read as `Locked` instead of `SubjectErased`. The log does name each hold, release and erasure, and a store that is opened for writing finishes what the log names. The signed checkpoint does not yet cover the subject keys: it covers the number and the head of the log only. Covering the keyring with the chain and the checkpoint stays the target.
+
+Tests: `crates/oska-run/tests/store_erase.rs::after_erase_the_subjects_records_are_unreadable_in_every_copy`, `store_subject_keys.rs::an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring`, `store_subject_keys.rs::a_lost_wrapping_key_loses_the_subjects_and_leaves_the_rest_of_the_store_open`, `store_subject_keys.rs::a_subject_record_is_refused_over_a_key_with_plain_versions_and_history_shows_no_subject_value`, `store_redaction.rs::redact_takes_the_body_out_of_the_live_files_and_a_backup_keeps_it`, `store_retention.rs::the_default_keeps_only_the_current_version_as_today`, `store_erase.rs::a_held_subject_is_not_dropped_by_retention_and_its_records_stay_sealed`, `store_erase.rs::a_held_subject_cannot_be_erased_or_redacted_and_nothing_changes` and `store_erase.rs::a_hold_the_log_names_and_the_keyring_lacks_is_finished_on_open_and_a_snapshot_keeps_the_records`. No test covers an older build, the freed-blocks statement, the unchecked keyring, or the checkpoint's reach over subject keys: those are statements about the code, not checked.
 
 **Subject records and the format version.** Subject records do not change the format version, which stays 2. A record of a subject has no `value` in its sealed content: it has `subject`, `kver` and `sealed`, and a snapshot's record has the same members. A build before this change refuses such a record (`S0004`, "a put without a value") or treats the snapshot as damaged (falling back to the log, or `S0005`), so it never reads one wrongly (ADR 0053 asks for a new version only when a reader would misread a file). The keyring file has a format version of its own, `1`.
 
-**Errors.** `S0020` to `S0023` and `S0026` to `S0029` (see the table above). None holds a key.
+**Errors.** `S0020` to `S0023` and `S0026` to `S0030` (see the table above). None holds a key.
 
 ## Platforms
 
