@@ -7,11 +7,6 @@
 //! same when the store is opened again from its log (the replay of a batch
 //! record) and, after a snapshot, as the default retention keeps them. Each
 //! program runs on the interpreter and natively (`common/mod.rs`).
-#![expect(
-    clippy::expect_used,
-    reason = "test code: a failed expect fails the test"
-)]
-
 mod common;
 
 use common::{run_differential, without_checkpoint};
