@@ -5,10 +5,12 @@
 //! its hash and its label) and no value, so that a store opened with
 //! `open_large` or `read_large` need not read the segment. The hint is a
 //! cache and never decides: open uses it only when it opens under the key,
-//! names the same head hash as the segment, and links to the log around it,
-//! and it is otherwise ignored and rebuilt. These tests show:
+//! is the segment's size and starts and ends with the segment's first and last
+//! record (which open reads in full), and links to the log around it, and it is
+//! otherwise ignored and rebuilt. These tests show:
 //!
-//! - what a hint holds: no value, no key, no label in the clear;
+//! - what a hint holds: a fixed header and a seal, and no value, key or label
+//!   in the clear in any form;
 //! - what open does with it: a segment that a hint stands for is not read
 //!   (damage in a record no key points at is not found by open, and is by a
 //!   full read), and what is read is what a full replay gives, including the
@@ -36,8 +38,8 @@
 
 mod common;
 
-use common::run_differential;
-use oska_run::{run, CrashHost, FakeHost, Tears};
+use common::{run_differential, PROGRAM_PATH};
+use oska_run::{run, run_with_limits, CrashHost, FakeHost, Limits, RunOutcome, Tears};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
@@ -418,28 +420,147 @@ fn a_hint_file_holds_no_value_no_key_and_no_label() {
     }
 }
 
-#[test]
-fn a_hint_holds_nothing_the_log_does_not_already_show() {
-    // Every 64-character hash in a hint is the hash of a line of the log.
-    let host = multi();
-    let mut hashes: HashSet<String> = HashSet::new();
-    for name in segments(&host) {
-        for line in lines(&host, &name) {
-            hashes.insert(line.split(' ').next().expect("hash").to_string());
+/// `text` as base64 (standard alphabet, or the url-safe one), without padding.
+fn base64(bytes: &[u8], url: bool) -> String {
+    let alphabet: &[u8; 64] = if url {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    } else {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    };
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..=chunk.len() {
+            out.push(char::from(alphabet[((n >> (18 - 6 * i)) & 63) as usize]));
         }
     }
-    for name in hints(&host) {
-        for line in text(&host, &name).lines() {
-            let header = line.split(' ').nth(1).expect("header");
-            for part in header.split('"') {
-                if part.len() == 64 && part.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    // `link` names a hint line before it: not in the log.
-                    continue;
+    out
+}
+
+fn from_hex(text: &str) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2), "odd hex: {text}");
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// What the hint says about itself in the clear, as a list of `(name, value)`
+/// of its header, checked to be exactly what a hint line has.
+fn header_of(header: &str) -> Vec<(String, String)> {
+    let inner = header
+        .strip_prefix('{')
+        .and_then(|h| h.strip_suffix('}'))
+        .expect("a JSON object");
+    inner
+        .split(',')
+        .map(|member| {
+            let (name, value) = member.split_once(':').expect("a member");
+            (
+                name.trim_matches('"').to_string(),
+                value.trim_matches('"').to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_hint_file_is_a_fixed_header_and_a_seal_and_the_seal_hides_every_record_content() {
+    let host = multi();
+    let names = hints(&host);
+    assert!(names.len() >= 4, "{names:?}");
+    // What the records hold or are named: a key, a value, a label.
+    let needles = [
+        "customer-ledger-7",
+        "SECRET-VALUE-customer-ledger-7",
+        "SECRET-VALUE-k4",
+        "SECRET-VALUE",
+        "ledger",
+        "classification",
+        "untrusted",
+        "Untrusted",
+        "Public",
+        "public",
+    ];
+    for name in names {
+        let hint = text(&host, &name);
+        let whole = hint.as_bytes();
+        let lines: Vec<&str> = hint.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            // A line is `<64 hex> <header> <hex of nonce and seal>`.
+            let parts: Vec<&str> = line.split(' ').collect();
+            assert_eq!(parts.len(), 3, "{name} line {}: {line}", i + 1);
+            assert_eq!(parts[0].len(), 64, "{line}");
+            assert!(parts[0].bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
+            let header = header_of(parts[1]);
+            let keys: Vec<&str> = header.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(keys, ["kind", "first", "line", "lines", "link"], "{line}");
+            assert_eq!(header[0].1, "hint");
+            for (k, v) in &header[1..4] {
+                assert!(
+                    !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()),
+                    "{k}={v}"
+                );
+            }
+            assert_eq!(header[2].1, (i + 1).to_string(), "{line}");
+            assert_eq!(header[3].1, lines.len().to_string(), "{line}");
+            assert_eq!(header[4].1.len(), 64, "{line}");
+            assert!(header[4].1.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
+            assert!(
+                !parts[2].is_empty() && parts[2].bytes().all(|b| b.is_ascii_hexdigit()),
+                "{line}"
+            );
+            // Nonce and seal, decoded: the bytes hold none of it either.
+            let sealed = from_hex(parts[2]);
+            for needle in needles {
+                assert!(
+                    !sealed.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                    "{name} line {} holds `{needle}` once decoded",
+                    i + 1
+                );
+            }
+        }
+        for needle in needles {
+            let bytes = needle.as_bytes();
+            let mut forms: Vec<(String, String)> = vec![
+                ("utf-8".into(), needle.to_string()),
+                (
+                    "hex".into(),
+                    bytes.iter().map(|b| format!("{b:02x}")).collect(),
+                ),
+                (
+                    "HEX".into(),
+                    bytes.iter().map(|b| format!("{b:02X}")).collect(),
+                ),
+            ];
+            // Base64 of the needle at each of the three alignments: with
+            // 0, 1 or 2 bytes before it, the characters that depend on only
+            // the needle's bytes.
+            for pad in 0..3 {
+                for url in [false, true] {
+                    let mut shifted = vec![b'#'; pad];
+                    shifted.extend_from_slice(bytes);
+                    let all = base64(&shifted, url);
+                    let skip = (pad * 8).div_ceil(6);
+                    let end = all.len() - 1;
+                    assert!(skip < end);
+                    forms.push((
+                        format!("base64 +{pad} url={url}"),
+                        all[skip..end].to_string(),
+                    ));
                 }
+            }
+            for (form, want) in forms {
+                assert!(
+                    !whole.windows(want.len()).any(|w| w == want.as_bytes()),
+                    "{name} holds `{needle}` as {form}"
+                );
             }
         }
     }
-    assert!(!hashes.is_empty());
 }
 
 // ---- what open does with it -----------------------------------------------------------------
@@ -860,6 +981,192 @@ fn a_missing_or_damaged_hint_is_rebuilt_by_the_next_writer_as_the_writer_made_it
         .with_file("data/hint.tmp", "x\n");
     assert_eq!(stdout(&mut orphans, &writing(NOTHING)), "done\n");
     assert_eq!(hints(&orphans), hints(&host));
+}
+
+#[test]
+fn a_writer_removes_only_the_hint_files_it_makes_and_no_other_file_of_the_directory() {
+    let mut host = multi();
+    let before = hints(&host);
+    // Not ours: a user's file that starts with `hint.`, and names that are
+    // near ours but not the name of a hint file.
+    let theirs = [
+        "hint.notes",
+        "hint.1",
+        "hint.0000000000001",
+        "hint.00000000000a",
+        "hint.",
+        "hint.000000000001.bak",
+    ];
+    for name in theirs {
+        host = host.with_file(&format!("data/{name}"), "mine\n");
+    }
+    // Ours and not wanted: a hint of no segment, and a left-over temporary.
+    host = host
+        .with_file("data/hint.000000000999", "stale\n")
+        .with_file("data/hint.tmp", "half\n");
+    assert_eq!(stdout(&mut host, &writing(&put("k1", 5))), "done\n");
+    let after = hints(&host);
+    for name in theirs {
+        assert_eq!(text(&host, name), "mine\n", "{name} was changed");
+    }
+    assert!(
+        !after.contains(&"hint.000000000999".to_string()),
+        "{after:?}"
+    );
+    assert!(!after.contains(&"hint.tmp".to_string()), "{after:?}");
+    for name in &before {
+        assert!(after.contains(name), "{name} is gone: {after:?}");
+    }
+    // And a read still gives what it gave.
+    let out = stdout(&mut host, &read_large());
+    assert!(out.contains("k1=5 "), "{out}");
+}
+
+#[test]
+fn a_hint_of_a_segment_of_keys_too_long_for_one_line_is_written_in_lines_that_fit() {
+    // 14 keys of 40,000 bytes, segments of about five of them. A line of a hint may not pass
+    // json.MAX_LENGTH (8 MiB), and the writer groups entries by what their
+    // keys can take (a line holds up to 256 KiB of that), so a segment of 256
+    // such keys, whose entries are over 10 MiB, is written in lines that fit.
+    // Building that segment takes the interpreter, in a debug build, over
+    // twenty minutes (about six seconds a key); 14 keys show the grouping
+    // (one line for all of a segment's keys before the cap) in a minute.
+    let ops = format!(
+        "{NO_POLICY}{}{}",
+        limit(500_000),
+        r#"        let pad = "k".repeat(40000)
+        for i in 0..14 {
+            let _ = st.put("{pad}{i}", Item(name: "v", qty: i))
+        }
+        let _ = st.put("after", Item(name: "v", qty: 1))
+"#
+    );
+    let mut host = world().with_file("data/log", "");
+    assert_eq!(quick(&mut host, &writing(&ops)), "done\n");
+    let names = hints(&host);
+    assert!(!names.is_empty(), "{:?}", segments(&host));
+    let hint = lines(&host, &names[0]);
+    // The first line and a line for each key (a key counts for 240,000 bytes
+    // against the 262,144 of a line, so no two share one).
+    assert!(hint.len() > 3, "{} lines", hint.len());
+    let longest = hint.iter().map(String::len).max().expect("lines");
+    assert!(longest < 1_000_000, "a line of {longest} bytes");
+    let show = r#"    match store.read_large(read, key, codec) {
+        Ok(rd) => {
+            let n = rd.len()
+            io.println("len {n}")?
+            let pad = "k".repeat(40000)
+            for i in [0, 7, 13] {
+                match rd.try_get("{pad}{i}") {
+                    Ok(Some(item)) => {
+                        let q = item.qty
+                        io.println("{i}={q}")?
+                    }
+                    _ => io.println("{i}=-")?
+                }
+            }
+        }
+        Err(e) => {
+            let code = e.code()
+            io.println("ERR {code}")?
+        }
+    }"#;
+    let want = "len 15\n0=0\n7=7\n13=13\n";
+    assert_eq!(quick(&mut copy(&host), show), want);
+    // It is used: with its first line made unreadable the store still opens
+    // the same, by reading the log in full.
+    let mut damaged = flipped(&host, &names[0], 20);
+    assert_eq!(quick(&mut damaged, show), want);
+}
+
+/// Run `body` under `--max-memory=limit`, on the interpreter, the one with
+/// the meter.
+fn under_limit(host: &mut FakeHost, body: &str, limit: u64) -> RunOutcome {
+    let limits = Limits {
+        max_memory: Some(limit),
+        ..Limits::NONE
+    };
+    run_with_limits(&program(body), host, &[PROGRAM_PATH.to_string()], limits)
+}
+
+#[test]
+fn what_a_writer_notes_for_the_hint_costs_about_a_kilobyte_for_each_key_of_the_segment() {
+    // 200 keys in one segment on demand: the writer holds an entry for each
+    // until the segment closes. Compared with the same puts in segments of a
+    // few records, which hold a few entries at a time, the difference is what
+    // the notes take. Measured by the interpreter's meter at 400 keys when
+    // this was written: 1,450,000 bytes in one segment, 1,050,000 in small
+    // ones, so about 1,000 bytes a key; a store read in memory notes nothing.
+    let n = 200;
+    let puts = format!(
+        r#"        for i in 0..{n} {{
+            let _ = st.put("key-{{i}}", Item(name: "v", qty: i))
+        }}
+        st.len()
+"#
+    );
+    let need = |segment: &str| {
+        let body = format!(
+            r#"    let r = store.open_large_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
+        var st = s
+        st.snapshot_after(0, 0)
+{segment}
+{puts}
+    }})
+    match r {{
+        Ok(n) => io.println("{{n}}")?
+        Err(e) => io.println(e.message())?
+    }}"#
+        );
+        // The smallest limit, to 25,000, that the puts fit (a search by
+        // halving: the puts that fit one limit fit every larger one).
+        let fits = |k: u64| {
+            let mut host = world().with_file("data/log", "");
+            let out = under_limit(&mut host, &body, k * 25_000);
+            out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
+        };
+        let (mut lo, mut hi) = (1, 128);
+        assert!(fits(hi), "the puts fit no limit up to {}", hi * 25_000);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if fits(mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo * 25_000
+    };
+    let one_segment = need("");
+    let many_segments = need("        st.segment_after(2000)");
+    // 200 keys at about 1,000 bytes: 200,000, and a step of the search.
+    assert!(
+        one_segment <= many_segments + 300_000,
+        "one segment {one_segment}, many {many_segments}"
+    );
+}
+
+#[test]
+fn a_writer_that_made_the_store_makes_the_hints_of_the_segments_it_closes() {
+    // No file at all: open_large makes the store, and its first
+    // segments close in the same session, with a hint each and no later open.
+    let ops = format!(
+        "{NO_POLICY}{}{}{}{}{}",
+        limit(300),
+        put("a", 1),
+        put("b", 2),
+        put("a", 3),
+        put("c", 4)
+    );
+    let mut host = world();
+    assert_eq!(quick(&mut host, &writing_protected(&ops)), "done\n");
+    assert!(segments(&host).len() >= 3, "{:?}", segments(&host));
+    assert_eq!(
+        hints(&host).len(),
+        segments(&host).len() - 1,
+        "{:?}",
+        hints(&host)
+    );
 }
 
 #[test]

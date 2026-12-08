@@ -296,6 +296,7 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
     assert!(total > 15, "the run makes many file operations: {total}");
 
     let mut typed = 0;
+    let mut silent = 0;
     for n in 0..total {
         let mut host = CrashHost::new(old_world()).failing_at(n);
         let out = run(&program(&body), &mut host, &args());
@@ -305,10 +306,12 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         );
         let (acked, failure) = outcome(&out.stdout);
         // The error is typed: an `S0001`, never a panic or a lost message.
-        // One exception: the directory listing that housekeeping of hint
-        // files (#1098) makes after open is a speed-up and its failure is
-        // ignored, so the run goes on and holds every write.
+        // One exception, and one operation only (checked below): the
+        // directory listing that housekeeping of hint files (#1098) makes
+        // after open is a speed-up and its failure is ignored, so the run
+        // goes on, holds every write, and the store reads as the full history.
         let Some(failure) = failure else {
+            silent += 1;
             assert_eq!(acked, 4, "operation {n} failed silently:\n{}", out.stdout);
             let mut after = FakeHost::from_world(host.fs().world());
             let shown = printed(&mut after, &legacy(SHOW));
@@ -341,6 +344,10 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         );
     }
     assert_eq!(typed, total);
+    assert_eq!(
+        silent, 1,
+        "exactly one operation, the hint housekeeping's directory listing, may fail without an error"
+    );
 }
 
 /// The same for reads: an error while opening a store that has a log and a

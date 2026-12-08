@@ -251,10 +251,13 @@ fn show(open: &str) -> String {
 const READ_EAGER: &str = "store.read(read, key, codec)";
 const READ_LARGE: &str = "store.read_large(read, key, codec)";
 
-/// The limit of the memory tests (raised from 300,000 by #1098: the store's
-/// code grew): far below the live records (60 records of
-/// 8,000 bytes is 480,000), above a few chunks and the index.
-const LIMIT: u64 = 340_000;
+/// The limit of the memory tests (raised from 300,000 by #1098): far below the
+/// live records (60 records of 8,000 bytes is 480,000), above a few chunks and
+/// the index. Measured to 10,000 bytes, the first test needs more than 280,000
+/// and at most 300,000 on the spec branch, and more than 300,000 and at most
+/// 310,000 with hint files: the store's code is larger, and the program's
+/// values are what the meter counts.
+const LIMIT: u64 = 310_000;
 
 #[test]
 fn a_store_larger_than_the_memory_limit_opens_and_serves_reads() {

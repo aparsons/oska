@@ -465,23 +465,34 @@ fn a_put_changes_the_ordered_index_in_place() {
     // put would be charged and run it out (the hash index's puts need twice
     // as much, as `var buckets = idx.buckets` copies its `Map`).
     let n = 400;
+    // The smallest limit, to 10,000, that the puts fit: a search by halving,
+    // as the puts that fit one limit fit every larger one.
     let need = |index: &str| {
-        (1..400)
-            .map(|k| k * 50_000)
-            .find(|limit| {
-                let out = puts_under(index, n, *limit);
-                out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
-            })
-            .expect("the puts fit some limit")
+        let fits = |k: u64| {
+            let out = puts_under(index, n, k * 10_000);
+            out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
+        };
+        let (mut lo, mut hi) = (1, 1024);
+        assert!(fits(hi), "the puts fit no limit up to {}", hi * 10_000);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if fits(mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo * 10_000
     };
     let base = need("");
     let with = need(r#"st.index_ordered_int("qty", qty_of)"#);
-    // The index's own entries cost something; a copy of it per put would cost
-    // many times the whole limit. Both runs also pay for what each put notes
-    // for the segment's hint file (#1098) and for the merge code (#1097), so
-    // the slack is 500,000 bytes (the old search stepped by 250,000).
+    // The index's own entries cost 220,000 bytes on the spec branch before
+    // hint files (780,000 without an index, 990,000 with, measured to 10,000)
+    // and 210,000 with them; a copy of the index per put would cost many times
+    // the limit. The old comparison, `with <= base`, passed only because the
+    // search stepped by 250,000.
     assert!(
-        with <= base + 500_000,
+        with <= base + 250_000,
         "{base} without an index, {with} with"
     );
 }

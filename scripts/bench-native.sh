@@ -43,6 +43,10 @@
 #               256 KiB with no snapshot (use N of 10000 or more, or
 #               there is no closed segment), then an open on demand
 #               (`read_large`) with the hint files and with them removed.
+#               open_seg_k50, open_seg_k50_nohint, ... give the number of
+#               keys the puts go over: a hint saves what the records of a
+#               key that a later record replaced cost, so the gain follows
+#               the records for each key.
 #               The table has the per-record cost.
 #               OSKA_BENCH_ONLY=store runs only these, and
 #               OSKA_BENCH_STORE_PHASES="put open" only those phases.
@@ -246,6 +250,7 @@ use std.store
 
 const PHASE: String = "@PHASE@"
 const N: Int = @N@
+const KEYS: Int = @KEYS@
 
 struct Rec { id: Int, tag: Untrusted<String> }
 
@@ -318,7 +323,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             st.snapshot_after(0, 0)
             st.segment_after(262144)
             for i in 0..N {
-                let k = i % 100
+                let k = i % KEYS
                 let _ = st.put("key {k}", Rec(id: i, tag: "record {i}"))
             }
             st.len()
@@ -373,10 +378,11 @@ EOF
 
 # Build the store program for one phase and size, and print its path.
 store_exe() {
-  local phase="$1" n="$2"
-  sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" "$work/store.osk" >"$work/store-$phase-$n.osk"
-  "$oskac" build "$work/store-$phase-$n.osk" -o "$work/store-$phase-$n.exe" >&2
-  echo "$work/store-$phase-$n.exe"
+  local phase="$1" n="$2" keys="${3:-100}"
+  local name="store-$phase-$n-k$keys"
+  sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" -e "s/@KEYS@/$keys/" "$work/store.osk" >"$work/$name.osk"
+  "$oskac" build "$work/$name.osk" -o "$work/$name.exe" >&2
+  echo "$work/$name.exe"
 }
 
 # One timed `put` run: the program in a directory of its own, with an empty
@@ -394,7 +400,17 @@ fresh_put() {
 # built first, untimed, in `$work/store-data/data`.
 store_phase() {
   local phase="$1" n="$2" exe
-  exe=$(store_exe "$phase" "$n")
+  # The hint-file phases take the number of keys the puts go over as a suffix:
+  # open_seg_k50, open_seg_k50_nohint (100 keys with none).
+  local keys=100 base="$phase"
+  case "$phase" in
+  open_seg*)
+    case "$phase" in *_k[0-9]*) keys=$(echo "$phase" | sed 's/.*_k\([0-9][0-9]*\).*/\1/') ;; esac
+    base=open_seg
+    case "$phase" in *_nohint) base=open_seg_nohint ;; esac
+    ;;
+  esac
+  exe=$(store_exe "$base" "$n" "$keys")
   if [ "$phase" = put ] || [ "$phase" = grow ]; then
     fresh_put "$exe" >"$work/store.expected" 2>&1
     runs="$store_runs" best "$work/store.expected" "store put $n" fresh_put "$exe"
@@ -403,11 +419,23 @@ store_phase() {
     mkdir -p "$data/data" "$data/cp"
     local build=put
     [ "$phase" = open_grown ] && build=grow
-    case "$phase" in open_seg | open_seg_nohint) build=seg ;; esac
-    (cd "$data" && "$(store_exe "$build" "$n")" >/dev/null 2>&1)
+    case "$phase" in
+    open_seg*)
+      # The store the puts leave is slow to build and the same for the phases
+      # of one number of keys: build it once and copy it.
+      local cache="$work/seg-cache-$n-k$keys"
+      if [ ! -d "$cache" ]; then
+        mkdir -p "$cache/data" "$cache/cp"
+        (cd "$cache" && "$(store_exe seg "$n" "$keys")" >/dev/null 2>&1)
+      fi
+      rm -r "$data"
+      cp -r "$cache" "$data"
+      ;;
+    *) (cd "$data" && "$(store_exe "$build" "$n")" >/dev/null 2>&1) ;;
+    esac
     cd "$data"
     # Without the hint files, the same open reads every record.
-    [ "$phase" = open_seg_nohint ] && rm -f data/hint.*
+    case "$phase" in *_nohint) rm -f data/hint.* ;; esac
     "$exe" >"$work/store.expected" 2>&1
     runs="$store_runs" best "$work/store.expected" "store $phase $n" "$exe"
     cd "$work"

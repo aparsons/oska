@@ -559,6 +559,8 @@ cap struct State<T> {
     // Segments a merged one holds whole, left by a crash in a merge: open
     // does not read them and a writer removes them (ADR 0054, ticket #1097).
     stale: List<String>,
+    // Whether the store is read on demand, the one that notes and uses hints.
+    hinting: Bool,
 }
 
 // Where a live record is, for the read-on-demand mode: the file, the byte
@@ -607,7 +609,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES, net: new_net(true), wanted: [], no_hint: [], stale: [])
+    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES, net: new_net(true), wanted: [], no_hint: [], stale: [], hinting: false)
 }
 
 fn same_label(a: Label, b: Label) -> Bool {
@@ -2816,6 +2818,7 @@ fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
     let segs = list_segments(read)?
     if segs.len() > 0 {
         var state = replay(seg_lines(read, segs), prk, codec, floor, found, lazy)?
+        state.hinting = lazy
         if lazy {
             state.fetcher = Some(Fetcher(read: read, prk: prk, codec: codec))
         }
@@ -2824,7 +2827,9 @@ fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
         if found.snap.is_some() || found.why.len() > 0 {
             return Err(StoreError.Snapshot(0, "the log is missing, and a snapshot is there"))
         }
-        Ok(empty_state(floor))
+        var fresh = empty_state(floor)
+        fresh.hinting = lazy
+        Ok(fresh)
     }
 }
 
@@ -3707,7 +3712,12 @@ impl<T> Store<T> {
         let old = self.old_value(key)?
         let prev = self.state.head
         let loc = self.commit(body)?
-        self.state.net.note(key, true, label, loc, prev)
+        // Only a store read on demand uses hints, so only it keeps what the
+        // segment left of each key (memory for about one entry for each key
+        // written to the active segment, at most one segment's records).
+        if self.state.hinting {
+            self.state.net.note(key, true, label, loc, prev)
+        }
         self.state.indexes = idx_change(self.state.indexes, key, old, Some(value))
         self.state.change_ordered(key, old, Some(value))
         if self.state.fetcher.is_some() {
@@ -3729,7 +3739,9 @@ impl<T> Store<T> {
         let old = self.old_value(key)?
         let prev = self.state.head
         let loc = self.commit(body)?
-        self.state.net.note(key, false, label, loc, prev)
+        if self.state.hinting {
+            self.state.net.note(key, false, label, loc, prev)
+        }
         self.state.indexes = idx_change(self.state.indexes, key, old, None)
         self.state.change_ordered(key, old, None)
         let _ = self.state.index.remove(key)
@@ -4363,6 +4375,11 @@ impl<T> Store<T> {
 
 // Entries in one line of a hint file.
 const HINT_ENTRIES_PER_LINE: Int = 256
+// A hint line stays well under json.MAX_LENGTH: entries are grouped by the
+// size a key can take once escaped (six bytes for each, at worst) plus the
+// fields, up to this many bytes a line. One entry larger than a line holds is
+// a line of its own; one larger than json.MAX_LENGTH cannot be hinted.
+const HINT_LINE_BYTES: Int = 262144
 
 // The name of the hint file of the segment that starts at record `first`.
 fn hint_name(first: Int) -> String {
@@ -4529,8 +4546,25 @@ fn hint_line(prk: Secret<Bytes>, first: Int, n: Int, total: Int, link: Untrusted
 // the directory synced, as every file of the store is replaced.
 fn write_hint(dir: DirWrite, prk: Secret<Bytes>, h: Hint) -> Result<(), StoreError> {
     let per = HINT_ENTRIES_PER_LINE
-    let groups = (h.entries.len() + per - 1) / per
-    let total = 1 + groups
+    var ends: List<Int> = []
+    var room = 0
+    var count = 0
+    var at = 0
+    while at < h.entries.len() {
+        let cost = h.entries.at(at).key.byte_len() * 6 + 512
+        if count > 0 && (count >= per || room + cost > HINT_LINE_BYTES) {
+            ends.push(at)
+            room = 0
+            count = 0
+        }
+        room = room + cost
+        count = count + 1
+        at = at + 1
+    }
+    if count > 0 {
+        ends.push(at)
+    }
+    let total = 1 + ends.len()
     let head = json.Value.Object([
         number("first", h.first),
         number("last", h.last),
@@ -4553,10 +4587,10 @@ fn write_hint(dir: DirWrite, prk: Secret<Bytes>, h: Hint) -> Result<(), StoreErr
     var link = hash(first_line)
     var n = 2
     var i = 0
-    while i < h.entries.len() {
+    for stop in ends {
         var members: List<json.Value> = []
         var j = i
-        while j < h.entries.len() && j < i + per {
+        while j < stop {
             members.push(hint_entry_json(h.entries.at(j)))
             j = j + 1
         }
@@ -4883,6 +4917,26 @@ fn build_hint(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, seg: Seg) -> Res
 // files that stand for no closed segment (a segment a snapshot removed, or a
 // write that was cut short). A hint is only a speed-up, so nothing here can
 // fail the open.
+// Only the names this store writes are ours to remove: hint.tmp and hint. plus
+// twelve digits. Any other file next to the log, even one named hint.notes, is
+// the user's and stays.
+fn ours(name: Untrusted<String>) -> Bool {
+    if name == "hint.tmp" {
+        return true
+    }
+    match name.strip_prefix("hint.") {
+        Some(rest) => {
+            match rest.parse_int() {
+                Some(n) => {
+                    let canonical: Untrusted<String> = hint_name(n)
+                    canonical == name
+                }
+                None => false
+            }
+        }
+        None => false
+    }
+}
 fn refresh_hints<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State<T>) {
     for seg in state.wanted {
         let _ = build_hint(read, dir, prk, seg)
@@ -4897,7 +4951,7 @@ fn refresh_hints<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: Sta
     match read.list_dir(Path.new(".")) {
         Ok(names) => {
             for name in names {
-                if name.starts_with("hint.") && !keep.contains(name) {
+                if ours(name) && !keep.contains(name) {
                     let _ = dir.remove_file(Path.from(name))
                 }
             }

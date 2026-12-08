@@ -249,7 +249,7 @@ The run of bytes of one store file (the log or the snapshot) that open reads at 
 _Avoid_: segment, block, page
 
 **Offset index**:
-The in-memory map from each key of a store to where its record's line is (file, byte offset, length, sequence number, line hash) and its label, so that a value is read from disk when asked for and not held in memory, and checked against that hash and label when it is read. It is rebuilt on every open and never trusted from disk. Built as an opt-in (`store.open_large`, `read_large`) in ticket #1096, ADR 0054. A hint file lets open skip a closed segment.
+The in-memory map from each key of a store to where its record's line is (file, byte offset, length, sequence number, line hash) and its label, so that a value is read from disk when asked for and not held in memory, and checked against that hash and label when it is read. It is rebuilt on every open: from the records, or, for a closed segment that has a hint file that opens under the key and agrees with the segment's size and its first and last record, from the hint, which is checked and never decides what a read returns. Built as an opt-in (`store.open_large`, `read_large`) in ticket #1096, ADR 0054. A hint file lets open skip a closed segment.
 _Avoid_: key directory, persisted index
 
 **Active segment**:
