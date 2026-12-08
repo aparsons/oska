@@ -1,17 +1,17 @@
 == empty store
-{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false,"retention":"current"}
 {"ok":true,"lines":0,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":"","redacted":0}
 
 == three writes and a delete
-{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true}
+{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true,"retention":"current"}
 {"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":"","redacted":0}
 
 == after a snapshot
-{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true}
+{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true,"retention":"current"}
 {"ok":true,"lines":1,"torn":false,"snapshot":"good","bad_seq":0,"code":"","why":"","redacted":0}
 
 == a torn last line
-{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":true}
+{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":true,"retention":"current"}
 {"ok":true,"lines":2,"torn":true,"snapshot":"none","bad_seq":0,"code":"","why":"","redacted":0}
 
 == a changed record
@@ -112,4 +112,7 @@ store: subject erased: the subject's key was destroyed
 S0023
 store: keyring: the keyring is not JSON
 {"type":"urn:oska:store:S0023","title":"The keyring cannot be used","detail":"store: keyring: the keyring is not JSON","code":"S0023"}
+S0025
+store: retention: keep 0 versions: the number is from 1 to 1000
+{"type":"urn:oska:store:S0025","title":"The retention policy cannot be used","detail":"store: retention: keep 0 versions: the number is from 1 to 1000","code":"S0025"}
 
