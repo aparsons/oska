@@ -31,7 +31,7 @@ This changes the allocator, the reference counts and the entry code that every p
 ## Plan
 
 1. Atomic add and compare-and-swap in the IR and both assemblers, with encoding tests. No behaviour change.
-2. Per-thread arenas with a remote-free list, behind the flag, tested on one thread with a simulated remote free.
+2. Per-thread arenas with a remote-free list, behind the flag, tested on one thread with a simulated remote free. Split in three, below.
 3. Per-thread depth and panic slot, behind the flag.
 4. `rt_sys_clone` and `rt_sys_futex` on Linux x86_64, then aarch64.
 5. Worker pool and scan in `std.rt` and `tasks.rs`; the differential suite `native_parallel` against the interpreter.
@@ -51,3 +51,11 @@ This changes the allocator, the reference counts and the entry code that every p
 - **Test both paths on one machine.** A hidden build option forces the flag to 0, so CI on a v8.1 runner exercises the loops. Both forms run in the differential suite and the stress test.
 - **x86_64** has one form (`lock xadd`, `lock cmpxchg`) and no flag.
 - Cost: a few more bytes per atomic site and one extra data word. A later change can drop the branch for a build that targets v8.1 only.
+
+## Step 2 in three parts (2026-12-05)
+
+The runtime's writable words (`rt.osk`, "Memory") are one block shared by the whole process. Per-thread arenas need a block of the thread's own, found from a thread pointer.
+
+- **2a, the thread pointer (done in the PR that adds this section).** `Inst::ThreadPointer` and `Inst::SetThreadPointer`: on Linux x86_64 the pointer is the FS base (`arch_prctl`, read as `mov r, fs:[0]`); on aarch64 it is `tpidr_el0` (`mrs`, `msr`). The block's first word holds its own address, so both targets read it the same way. The main thread keeps the process's own block, so a program that never starts a worker never sets a pointer and runs as today. macOS and Windows come with #971.
+- **2b, per-thread words.** Words that must be per thread, from the list in `rt.osk`: 0 to 9 and 40 to 44 (free lists and the chunk), 22 and 23 (the kept large mapping), 24 to 27 (deferred drops), 50 (the call stack, whose depth register `r15` is already per thread). Words that stay shared and read-only after start: 10 to 12 (arguments, environment). Words that a pure task never touches, because they belong to effects it cannot perform: 13 to 21 (the standard streams and `Random`), 32 to 38 and 52 to 53 (the test host and approvals), 45 to 49 (Windows handles and console), 51 (budgets). Words that need care: 28 (the one-byte texts are made on first use, so they must be made before a worker starts), 29 and 30 (the fault report), and 39, 54, 55 (the limits), which ADR 0046 already keeps on one thread by running every task in order under a limit. 2b moves the per-thread words behind a `thread_block()` function that returns the thread pointer for a worker and the process block for the main thread, with a build flag so programs without parallel tasks keep today's code.
+- **2c, arenas and remote frees.** A chunk is 1 MiB and aligned to 1 MiB, so a block's chunk header, found by masking its address, names the arena that owns it. `free` on an object of another arena pushes it, with an atomic compare-and-swap, onto that arena's remote-free stack; the owner drains the stack when its free list runs dry. A large object has its own mapping and is returned to the system by whoever frees it. An arena of a thread that ends is handed to the pool, not unmapped, because objects of other threads may still point into it.

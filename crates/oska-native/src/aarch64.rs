@@ -671,6 +671,18 @@ impl Emitter {
                 }
                 self.write(*dst, X16);
             }
+            Inst::ThreadPointer { dst } => {
+                let r = self.target(*dst, X9);
+                self.put(mrs_tpidr_el0(r));
+                self.write(*dst, r);
+            }
+            Inst::SetThreadPointer { src } => {
+                // The block's first word holds its own address, as on
+                // x86_64; then the thread pointer register.
+                let s = self.read(*src, X9);
+                self.put(0xf900_0000 | s << 5 | s);
+                self.put(msr_tpidr_el0(s));
+            }
             Inst::Call { dst, callee, args } => {
                 self.arguments(args);
                 self.calls.push((self.words.len(), *callee));
@@ -986,6 +998,17 @@ fn fmov_to_double(fd: u32, rn: u32) -> u32 {
 /// `fcmp d<fn>, d<fm>`.
 fn fcmp(fn_: u32, fm: u32) -> u32 {
     0x1e60_2000 | fm << 16 | fn_ << 5
+}
+
+/// `mrs xt, tpidr_el0`: the thread pointer register, which user code reads
+/// and writes.
+fn mrs_tpidr_el0(rt: u32) -> u32 {
+    0xd53b_d040 | rt
+}
+
+/// `msr tpidr_el0, xt`.
+fn msr_tpidr_el0(rt: u32) -> u32 {
+    0xd51b_d040 | rt
 }
 
 /// `ldaxr xt, [xn]`: load the word with acquire ordering and mark the
