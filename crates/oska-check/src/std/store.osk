@@ -1718,6 +1718,46 @@ pub fn open_unprotected<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, 
     }
 }
 
+// Give an older store a checkpoint (ADR 0053): one made before checkpoints,
+// which has no `protected` marker. It takes the lock, checks the log as an
+// open does, signs a checkpoint at the store's last record and then writes
+// the marker, so a crash between the two leaves an older store whose
+// upgrade can be run again. A store that is already protected, and a
+// directory with no store, are refused with `Checkpoint` (`S0010`). A
+// checkpoint that is already there must match the store: a log cut back, or
+// an older copy put in place, with its marker deleted, is not signed over.
+// After it, `open` and `read_protected` refuse a cut log.
+pub fn upgrade<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability) -> Result<(), StoreError> {
+    let floor = capability_label()
+    let prk = schedule(key)
+    let locked = dir.with_lock(|locked: DirWrite| {
+        let state = recover(read, prk, codec, floor)?
+        if state.protected {
+            return Err(StoreError.Checkpoint(0, "the store already has a checkpoint"))
+        }
+        if state.fresh {
+            return Err(StoreError.Checkpoint(0, "there is no store to upgrade"))
+        }
+        if state.torn {
+            rewrite(locked, state.kept)?
+        }
+        if sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))? {
+            check_checkpoint(cp, state)?
+        }
+        write_checkpoint(cp, state.seq, state.head)?
+        let tmp = Path.new("protected.tmp")
+        sync_io(locked.write(tmp, marker_text(cp)))?
+        sync_io(locked.restrict_to_file(tmp).sync())?
+        sync_io(locked.rename(tmp, Path.new(MARKER)))?
+        sync_io(locked.sync())?
+        Ok(())
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
 // What a store is: the answer of `describe`. No record's content, key or
 // label is in it.
 pub struct Description {
@@ -2072,7 +2112,9 @@ fn check_checkpoint<T>(cp: CheckpointCapability, state: State<T>) -> Result<(), 
                 return Err(StoreError.Checkpoint(at, "the record at {at} is not the one the checkpoint signed: the store is not the one that was checkpointed"))
             }
         }
-        None => {}
+        None => {
+            return Err(StoreError.Checkpoint(at, "the checkpoint is at {at}, before the first record the log holds: it is older than the store, which a snapshot only trims after it writes the checkpoint at its end"))
+        }
     }
     Ok(())
 }
