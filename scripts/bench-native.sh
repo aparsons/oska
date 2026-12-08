@@ -77,6 +77,17 @@
 #               is read apart from OSKA_BENCH_STORE_SIZES, and
 #               OSKA_BENCH_ONLY=store with OSKA_BENCH_STORE_SIZES="" and
 #               OSKA_BENCH_STORE_PHASES="" runs the large stores alone. Peak
+#               OSKA_BENCH_STORE_INDEX="100000" runs the ordered-index phases
+#               (ticket #1093) at each size: the open of an unprotected store
+#               with no index (ix_open), with `index_ordered_int` declared
+#               (ix_decl: the difference is the cost of declaring, a full
+#               pass), a range query of 100 records through the index
+#               (ix_range) and by a filtered `scan` (ix_range_scan), and the
+#               first 100 rows in order through `scan_ordered` (ix_page) and
+#               by `order_by_int` with `scan_page` (ix_page_scan). Each phase
+#               includes its open; subtract ix_open or ix_decl to get the
+#               query. Use with OSKA_BENCH_ONLY=store and empty
+#               OSKA_BENCH_STORE_SIZES and OSKA_BENCH_STORE_PHASES.
 #               memory is not printed: run an executable's open with
 #               `python3 -c 'import resource,subprocess,sys;
 #               subprocess.run(sys.argv[1:]);print(resource.getrusage(
@@ -613,5 +624,133 @@ if [ -n "$large_sizes" ]; then
         'BEGIN { printf "| %-16s | %7d | %5d ms | %6d ms | %11.1f us |\n", p, n, c, w, c * 1000 / n }'
     done
     rm -rf "$work/big-cache-$n"
+  done
+fi
+
+# The ordered-index workloads (ticket #1093): a second, small program, because
+# the one above is near the size `oskac build` can compile. It opens the
+# unprotected store of N records that `big` builds (KEYS = N, so every record
+# is live and has id = its number) as a writer, since only a writer can
+# declare an index. Phases: ix_open (open, no index: the baseline),
+# ix_decl (open and declare `index_ordered_int`: the declaration is the
+# difference), ix_range / ix_range_scan (100 matching records, through
+# `scan_range_int` / by a `scan` with a filter), ix_page / ix_page_scan (the
+# first 100 rows in id order, through `scan_ordered` / by `order_by_int` and
+# `scan_page`, which reads and sorts every record).
+cat >"$work/storeix.osk" <<'EOF'
+use std.json
+use std.store
+
+const PHASE: String = "@PHASE@"
+const N: Int = @N@
+
+struct Rec { id: Int, tag: Untrusted<String> }
+
+fn to_value(r: Rec) -> json.Value {
+    json.Value.Object([
+        json.Member(key: "id", value: json.Value.Number(json.Number.from_int(r.id))),
+        json.Member(key: "tag", value: json.Value.Text(r.tag)),
+    ])
+}
+
+fn from_value(v: json.Value) -> Option<Rec> {
+    let id = v.int("id")?
+    let tag = v.text("tag")?
+    Some(Rec(id: id, tag: tag))
+}
+
+fn run(st: store.Store<Rec>) -> String {
+    let lo = N / 2
+    let hi = lo + 99
+    if PHASE == "ix_range" {
+        match st.scan_range_int("id", lo, hi, store.Query.all(), N + 1) {
+            Ok(rows) => {
+                let n = rows.len()
+                "range {n}"
+            }
+            Err(_) => "failed"
+        }
+    } else if PHASE == "ix_range_scan" {
+        match st.scan(store.Query.all().int_ge(|r: Rec| r.id, lo).int_le(|r: Rec| r.id, hi), N + 1) {
+            Ok(rows) => {
+                let n = rows.len()
+                "range {n}"
+            }
+            Err(_) => "failed"
+        }
+    } else if PHASE == "ix_page" {
+        match st.scan_ordered("id", store.Query.all(), N + 1, 100, false, None) {
+            Ok(page) => {
+                let n = page.rows.len()
+                "page {n}"
+            }
+            Err(_) => "failed"
+        }
+    } else if PHASE == "ix_page_scan" {
+        match st.scan_page(store.Query.all().order_by_int(|r: Rec| r.id, false), N + 1, 100, None) {
+            Ok(page) => {
+                let n = page.rows.len()
+                "page {n}"
+            }
+            Err(_) => "failed"
+        }
+    } else {
+        let n = st.len()
+        "open {n}"
+    }
+}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    let read = fs.read_only().restrict_to("data")
+    let dir = fs.write_only().restrict_to("data")
+    let key = Secret.new("bench key".to_bytes())
+    let codec = store.Codec.new(to_value, from_value)
+    let r = store.open_large_unprotected(read, dir, key, codec, |s: store.Store<Rec>| {
+        var st = s
+        st.snapshot_after(0, 0)
+        if PHASE == "ix_decl" || PHASE == "ix_range" || PHASE == "ix_page" {
+            st.index_ordered_int("id", |r: Rec| r.id)
+        }
+        run(st)
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }
+    Ok(())
+}
+EOF
+
+# The index phases at `n` records: build the store once (unprotected, as the
+# large stores are), then time each phase on a copy, once per run.
+index_phases() {
+  local n="$1" cache="$work/ix-cache-$n" data="$work/store-data" phase exe
+  rm -rf "$cache"
+  mkdir -p "$cache/data" "$cache/cp"
+  (cd "$cache" && "$(store_exe big_seed "$n" "$n")" >/dev/null 2>&1)
+  rm -f "$cache/data/protected"
+  (cd "$cache" && "$(store_exe big "$n" "$n")" >/dev/null 2>&1)
+  for phase in ix_open ix_decl ix_range ix_range_scan ix_page ix_page_scan; do
+    sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" "$work/storeix.osk" >"$work/$phase.osk"
+    "$oskac" build "$work/$phase.osk" -o "$work/$phase.exe" >&2
+    rm -rf "$data"
+    cp -r "$cache" "$data"
+    rm -f "$work/store.expected"
+    result=$(cd "$data" && runs="$store_runs" best "$work/store.expected" "store $phase $n" "$work/$phase.exe")
+    awk -v p="$phase" -v n="$n" -v c="${result% *}" -v w="${result#* }" -v o="$(cat "$work/store.expected")" \
+      'BEGIN { printf "| %-13s | %7d | %5d ms | %6d ms | %s |\n", p, n, c, w, o }'
+  done
+  rm -rf "$data" "$cache"
+}
+
+index_sizes="${OSKA_BENCH_STORE_INDEX:-}"
+if [ -n "$index_sizes" ]; then
+  echo
+  echo "std.store ordered index, native, unprotected store opened on demand, best CPU time of $store_runs runs (ticket #1093):"
+  echo
+  echo "| Workload      | Records | CPU time | Wall time | Output |"
+  echo "| ------------- | ------: | -------: | --------: | ------ |"
+  for n in $index_sizes; do
+    index_phases "$n"
   done
 fi
