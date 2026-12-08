@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.embedded`: assets the build carries inside the compiled program
+// (ADR 0060, `oskac build --embed`). `use std.embedded`, then write
+// `embedded.asset("name")` for an asset the build embeds, and
+// `embedded.read(handle)` for its bytes.
+//
+// - **The name is a structural position.** `asset` takes a literal
+//   string, checked against the build's `--embed` flags and `oska.toml`
+//   `[[embed]]` table. A name that was never embedded, or an argument
+//   that is not a literal, fails to check: never a runtime fallback.
+// - **The handle is opaque.** `asset` returns an `EmbeddedAssetHandle`,
+//   which names one embedded asset. `read` turns a handle into the
+//   asset's bytes: the original bytes of the file passed to `--embed`,
+//   on every platform and in the interpreter alike (ticket #1178). It
+//   needs no file-system capability: the bytes travel inside the
+//   program itself.
+// - `read` never panics. Its only failure today is `EmbeddedError`, a
+//   decode error from a manifest or payload that was corrupted after the
+//   build (a later ticket's `--embed-encrypt` and `--embed-compress` add
+//   their own failure codes to it).
+
+// For maintainers: like the prelude, this file is parsed in prelude mode
+// and is signature-only: every function here is a backend or runtime
+// intrinsic (`body/calls.rs` special-cases `asset`'s argument; `read`'s
+// and `asset`'s own behavior come from `oska-native`'s and `oska-run`'s
+// intrinsic tables, keyed by these names). The comment block directly
+// above a `pub` item is its description in the API reference.
+
+// One embedded asset, named at build time and checked against the
+// build's `--embed` flags and `[[embed]]` manifest. Make one with
+// `asset`, never directly: its field is private, so a module outside
+// the prelude cannot construct one from an unchecked name.
+pub struct EmbeddedAssetHandle { name: String }
+
+// The embedded asset named `name`: a literal string, checked at compile
+// time against the build's `--embed` flags and `[[embed]]` manifest. A
+// name the build never embeds, or an argument that is not a literal
+// string, fails to check (the checker special-cases this call,
+// `body/calls.rs`; nothing here enforces it at run time).
+pub fn asset(name: String) -> EmbeddedAssetHandle
+
+// `handle`'s asset, decoded from the manifest the build baked into the
+// program (`oska-native`'s `elf.rs`, `macho.rs` and `pe.rs` document its
+// byte layout; the interpreter reads the same bytes from the build's
+// `--embed` flags instead of a compiled binary). `Err(EmbeddedError)`
+// only when the manifest or payload is corrupted: a name `asset` checked
+// is always in the manifest a correctly built program carries, so this
+// is not a "not found" error.
+pub fn read(handle: EmbeddedAssetHandle) -> Result<Bytes, EmbeddedError>
+
+// Why `read` could not decode an embedded asset: the manifest or payload
+// was corrupted after the build (an offset or a length that reaches past
+// the payload's end, or a manifest cut short).
+pub struct EmbeddedError { pub code: String, pub message: String }

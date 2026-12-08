@@ -143,6 +143,7 @@ fn log_lines(host: &FakeHost) -> Vec<String> {
 fn log_syncs(host: &FakeHost) -> usize {
     host.syncs()
         .iter()
+        .map(|s| s.replace('\\', "/"))
         .filter(|s| s.starts_with("file ") && s.ends_with("data/log"))
         .count()
 }

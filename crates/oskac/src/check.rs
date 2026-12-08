@@ -36,7 +36,16 @@ pub(crate) fn check_source(
     gate: Option<Gate>,
     store: Option<&cache::Store>,
 ) -> ExitCode {
-    let check = || oska_check::check_file(path, src, oska_check::CheckOptions { release });
+    let check = || {
+        oska_check::check_file(
+            path,
+            src,
+            oska_check::CheckOptions {
+                release,
+                ..oska_check::CheckOptions::default()
+            },
+        )
+    };
     match gate {
         Some(_) => finish_check(&check(), json, path, gate),
         None => cache::Cached::new(store, cache::file_sources(path, src))

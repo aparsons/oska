@@ -313,6 +313,12 @@ pub static STD_MODULES: &[StdModule] = &[
         sink_literal: None,
         written_in_oska: true,
     },
+    StdModule {
+        path: "std.embedded",
+        source: include_str!("std/embedded.osk"),
+        sink_literal: None,
+        written_in_oska: false,
+    },
 ];
 
 /// The `std` modules written in Oska whose `pub` names are prelude names:

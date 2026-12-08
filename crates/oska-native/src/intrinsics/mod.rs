@@ -57,6 +57,18 @@ pub enum Runtime {
     Identity,
     /// The address of the runtime's writable data.
     Globals,
+    /// The address of the embedded-asset manifest ([`crate::ir::Symbol::Embedded`],
+    /// ADR 0060, ticket #1178): right after `rodata`, the file format's
+    /// own writer appends it. 0 when the build embeds nothing, which
+    /// generated code never reaches (the checker never lets a program
+    /// name an asset the build does not embed).
+    Embedded,
+    /// One past the embedded-asset manifest and payload's last byte
+    /// ([`crate::ir::Symbol::EmbeddedEnd`], ticket #1178): the bound
+    /// `embedded_read`'s scan checks every read against, so a corrupted
+    /// length or offset inside the manifest never reads past it. Equal
+    /// to `Embedded` when the build embeds nothing.
+    EmbeddedEnd,
     /// How many more calls may nest (`Inst::Depth`).
     Depth,
     /// Which host the process runs on: always 0, the real OS, in a
