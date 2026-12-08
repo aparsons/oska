@@ -25,7 +25,11 @@
 //! `oska_run::CrashHost`. Programs that make no key run on the interpreter and
 //! natively (`common/mod.rs`) and must print the same; a step that makes a key
 //! draws it from the generator, which differs between the two, so those run on
-//! the interpreter only.
+//! the interpreter only. Erase, hold, release, the refusals, the events and the
+//! reconciliation run natively as well through `run_differential` (`run_on`, which
+//! starts from a store whose keys the interpreter made); only the steps that make
+//! a key (`run_fixed`, the attack test's writes) and the crash sweep are
+//! interpreter-only.
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![expect(
     clippy::expect_used,
@@ -275,6 +279,10 @@ const ERASED: &str = "S0022 store: subject erased: the subject's key was destroy
 const LOCKED: &str =
     "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
 const HELD: &str = "S0026 store: held: the subject is on hold: release it first";
+const NO_ACTOR: &str =
+    "S0029 store: no actor: a keyring change names its actor: call set_actor first";
+const NOT_HELD: &str = "S0027 store: not held: the subject is not on hold";
+const ALREADY_HELD: &str = "S0028 store: already held: the subject is already on hold";
 
 /// Alice's records `a1` and `a2`, bob's `b1`, a plain record `p`, by `admin`.
 const WRITE: &str = r#"        st.set_actor("admin")
@@ -386,11 +394,7 @@ fn a_second_erase_reports_already_erased_and_the_rest_is_refused_with_a_typed_er
         lines.push(done(st.put_subject(erasure, random, "bob", "b2", item(2))))"#;
     assert_eq!(
         run_on(&mut host, &writer(steps)),
-        format!(
-            "S0023 store: keyring: a keyring change names its actor: call set_actor first\n\
-             S0023 store: keyring: the keyring has no such subject\n\
-             ok\n{ERASED}\n{ERASED}\nok\n"
-        )
+        format!("{NO_ACTOR}\n{LOCKED}\nok\n{ERASED}\n{ERASED}\nok\n")
     );
     // Nothing was written for bob's refused erasure: his entry is whole.
     let ring = text_of(&host, "data/keyring.osk");
@@ -455,9 +459,7 @@ fn a_held_subject_cannot_be_erased_or_redacted_and_nothing_changes() {
         lines.push("{d.held}")"#;
     assert_eq!(
         run_on(&mut host, &writer(held)),
-        "ok\nS0023 store: keyring: the subject is already on hold\n\
-         S0023 store: keyring: the keyring has no such subject\n\
-         S0023 store: keyring: the subject is not on hold\n1\n"
+        format!("ok\n{ALREADY_HELD}\n{LOCKED}\n{NOT_HELD}\n1\n")
     );
     let ring = text_of(&host, "data/keyring.osk");
     assert!(ring.contains("\"state\":\"held\""), "{ring}");
@@ -588,6 +590,92 @@ fn a_held_subject_is_not_dropped_by_retention_and_its_records_stay_sealed() {
     );
 }
 
+#[test]
+fn a_hold_the_log_names_and_the_keyring_lacks_is_finished_on_open_and_a_snapshot_keeps_the_records()
+{
+    let life = r#"        st.set_actor("admin")
+        lines.push(done(st.put_subject(erasure, random, "alice", "a1", item(1))))
+        lines.push(done(st.put_subject(erasure, random, "alice", "a1", item(2))))"#;
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(life)), "ok\nok\n");
+    let keyring_before = text_of(&host, "data/keyring.osk");
+    let hold = r#"        st.set_actor("hana")
+        lines.push(done(st.hold(erasure, "alice", store.RedactReason.Legal)))"#;
+    assert_eq!(run_on(&mut host, &writer(hold)), "ok\n");
+    // The crash: the log record is there, the keyring is as it was before the hold.
+    let mut host = host.with_file("data/keyring.osk", &keyring_before);
+    let open = r#"        st.set_actor("hana")
+        let d = st.describe()
+        lines.push("{d.held}")
+        lines.push(done(st.delete("a1")))
+        lines.push(done(st.snapshot()))
+        lines.push(done(st.hold(erasure, "alice", store.RedactReason.Legal)))"#;
+    assert_eq!(
+        run_on(&mut host, &writer(open)),
+        format!("1\nok\nok\n{ALREADY_HELD}\n")
+    );
+    assert!(
+        text_of(&host, "data/keyring.osk").contains("\"state\":\"held\""),
+        "the keyring says held"
+    );
+    // The record the delete replaced stays in the snapshot: it is larger than one without the hold.
+    let mut plain = world();
+    assert_eq!(run_fixed(&mut plain, &writer(life)), "ok\nok\n");
+    let steps = r#"        lines.push(done(st.delete("a1")))
+        lines.push(done(st.snapshot()))"#;
+    assert_eq!(run_on(&mut plain, &writer(steps)), "ok\nok\n");
+    assert!(
+        text_of(&host, "data/snapshot").len() > text_of(&plain, "data/snapshot").len() + 200,
+        "the held record was dropped"
+    );
+}
+
+#[test]
+fn an_erasure_the_log_names_and_the_keyring_lacks_is_finished_on_open_without_a_second_record() {
+    let mut host = world();
+    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\nok\n");
+    let keyring_before = text_of(&host, "data/keyring.osk");
+    let steps = r#"        st.set_actor("admin")
+        lines.push(done(st.erase(erasure, "alice", store.RedactReason.SubjectRequest)))"#;
+    assert_eq!(run_on(&mut host, &writer(steps)), "ok\n");
+    // The crash: the log names the erasure, the keyring and the capability's state are as before it.
+    let mut host = host.with_file("data/keyring.osk", &keyring_before);
+    let again = r#"        st.set_actor("admin")
+        lines.push(done(st.erase(erasure, "alice", store.RedactReason.SubjectRequest)))
+        lines.push(done(st.put_subject(erasure, random, "alice", "a3", item(1))))
+        lines.push(events(st.keyring_events()))"#;
+    assert_eq!(
+        run_on(&mut host, &writer(again)),
+        format!("{ERASED}\n{ERASED}\n5 erase alice subject_request admin\n")
+    );
+    assert!(text_of(&host, "data/keyring.osk").contains("\"wrapped\":\"\",\"state\":\"erased\""));
+    assert!(
+        !text_of(&host, "keys/erasure.state").contains("alice"),
+        "the salt was dropped"
+    );
+}
+
+#[test]
+fn a_salt_a_crash_left_before_its_keyring_entry_is_replaced_not_doubled() {
+    // The capability's state is written before the keyring: a crash between the two leaves bob's
+    // salt with no entry. Writing bob again must not make the state name his salt twice.
+    let mut host = world();
+    let alice = r#"        st.set_actor("admin")
+        lines.push(done(st.put_subject(erasure, random, "alice", "a1", item(1))))"#;
+    assert_eq!(run_fixed(&mut host, &writer(alice)), "ok\n");
+    let keyring_one = text_of(&host, "data/keyring.osk");
+    let bob = r#"        st.set_actor("admin")
+        lines.push(done(st.put_subject(erasure, random, "bob", "b1", item(2))))"#;
+    assert_eq!(run_fixed(&mut host, &writer(bob)), "ok\n");
+    let mut host = host.with_file("data/keyring.osk", &keyring_one);
+    let steps = r#"        st.set_actor("admin")
+        lines.push(done(st.put_subject(erasure, random, "bob", "b2", item(3))))
+        lines.push(done(st.erase(erasure, "bob", store.RedactReason.Mistake)))"#;
+    assert_eq!(run_fixed(&mut host, &writer(steps)), "ok\nok\n");
+    let state = text_of(&host, "keys/erasure.state");
+    assert!(state.contains("alice") && !state.contains("bob"), "{state}");
+}
+
 // ---- crashes ------------------------------------------------------------------------------
 
 /// Two subjects written, then alice erased, each step acknowledged by a printed line.
@@ -629,6 +717,8 @@ const RECOVER: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: s
         let _ = io.println("erase {e}")
         let f = done(st.put_subject(erasure, random, "alice", "a8", item(7)))
         let _ = io.println("after {f}")
+        let end = events(st.keyring_events())
+        let _ = io.println("final {end}")
         "done"
     })
     match r {
@@ -702,11 +792,29 @@ fn a_crash_at_every_step_of_an_erasure_leaves_a_store_that_opens_and_never_half_
                 "after {at}: the capability still holds alice's salt"
             );
         }
-        if alice == "alice ok" {
-            readable += 1;
-        } else {
+        // The log and the keyring never disagree once the store is open: a writer that opens finishes
+        // an erasure that the log names, so alice reads as erased exactly when the log says so.
+        let logged = shown[0].contains(" erase alice subject_request admin");
+        assert_eq!(
+            alice == &format!("alice {ERASED}"),
+            logged,
+            "after {at}: the log says {logged} and alice reads {alice}: {shown:?}"
+        );
+        if logged {
             erased += 1;
+        } else {
+            readable += 1;
         }
+        // The erasure is one record of the chain, however many times it was asked for.
+        let last = shown
+            .iter()
+            .find(|l| l.starts_with("final "))
+            .expect("final");
+        assert_eq!(
+            last.matches(" erase alice ").count(),
+            1,
+            "after {at}: {last}"
+        );
         // The keyring entry is destroyed only after the log named the erasure.
         let host = FakeHost::from_world(crash.fs.world());
         let ring = host.file("data/keyring.osk").unwrap_or_default();
@@ -725,7 +833,7 @@ fn a_crash_at_every_step_of_an_erasure_leaves_a_store_that_opens_and_never_half_
         }
     });
     assert!(crashes > 20, "every step has crashes: {crashes}");
-    assert!(readable > 0, "some crash falls before the keyring changes");
+    assert!(readable > 0, "some crash falls before the log record");
     assert!(erased > 0, "some crash falls after it");
     assert!(
         salt_left > 0,

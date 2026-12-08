@@ -118,4 +118,13 @@ store: retention: keep 0 versions: the number is from 1 to 1000
 S0026
 store: held: the subject is on hold: release it first
 {"type":"urn:oska:store:S0026","title":"The subject is on legal hold","detail":"store: held: the subject is on hold: release it first","code":"S0026"}
+S0027
+store: not held: the subject is not on hold
+{"type":"urn:oska:store:S0027","title":"The subject is not on legal hold","detail":"store: not held: the subject is not on hold","code":"S0027"}
+S0028
+store: already held: the subject is already on hold
+{"type":"urn:oska:store:S0028","title":"The subject is already on legal hold","detail":"store: already held: the subject is already on hold","code":"S0028"}
+S0029
+store: no actor: a keyring change names its actor: call set_actor first
+{"type":"urn:oska:store:S0029","title":"A keyring change names no actor","detail":"store: no actor: a keyring change names its actor: call set_actor first","code":"S0029"}
 

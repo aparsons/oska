@@ -337,7 +337,7 @@ fn an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyrin
     assert_eq!(
         run_on(&mut host, &writer(erase)),
         format!(
-            "ok\n{erased}\nqty 8\n{erased}\nS0023 store: keyring: the keyring has no such subject\n{erased}\n"
+            "ok\n{erased}\nqty 8\n{erased}\nS0021 store: subject locked: the erasure capability does not hold the key for this subject\n{erased}\n"
         )
     );
     // The keyring no longer holds the wrapped key.

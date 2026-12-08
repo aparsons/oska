@@ -292,6 +292,10 @@ _Avoid_: key manager, delete capability
 A random key that seals one subject's records in a sealed store. It is kept in the keyring wrapped under the wrapping key and is unwrapped only in memory; destroying it (`erase`) erases the subject's records from the store and from every copy of it (`put_subject`, `erase`).
 _Avoid_: user key, record key
 
+**Legal hold**:
+A state of a subject's keyring entry, put with `hold` and lifted with `release` through the erasure capability, each a log record with the actor and a reason code. A held subject cannot be erased or redacted (`Held`, `S0026`) and its replaced records are kept by retention at a snapshot. `describe` counts held subjects. It is a rule of the store, not a guard against a copy of the wrapping key.
+_Avoid_: freeze, lock
+
 **Wrapping key**:
 The random 256-bit key, held by the erasure capability and never in the store's directory, from which each subject key's wrapping key is derived. Erasure is only as strong as the destruction of it and of every copy of the capability's directory.
 _Avoid_: master key, store key (that is another key)
@@ -317,24 +321,12 @@ The record that a `delete` writes. It hides the key from reads and shows in the 
 _Avoid_: soft delete, erasure
 
 **Retention policy**:
-The rule, chosen when a store is created, that says which old versions of a record a snapshot keeps: only the current version (the default), the last k versions of each key, the versions of the last M sequence numbers, or a rule for each classification. It is shown in `describe`. A snapshot is the only place where versions are dropped.
+The rule, chosen when a store is created, that says which old versions of a record a snapshot keeps: only the current version (the default), the last k versions of each key, the versions of the last M sequence numbers, or a rule for each classification. A subject on legal hold is exempt: a snapshot keeps its replaced records. It is shown in `describe`. A snapshot is the only place where versions are dropped.
 _Avoid_: expiry, TTL, history setting
 
 **Redaction**:
 Taking one older version's body out of what the store reads, with `redact` and the erasure capability. The redaction is itself a record in the log with its actor and a reason code, so the chain stays valid; the version keeps its sequence number, key and label and reads as `Redacted`. The sealed body leaves the live files at the next snapshot, and stays in earlier backups and freed blocks. It is not a delete, which writes a tombstone and keeps the earlier versions.
 _Avoid_: scrub, wipe
-
-**Subject key**:
-A random key for one subject, such as a person, an agent or a document, that seals that subject's records in a Sealed store. Destroying it makes the records unreadable in every copy, backups included. It sits in a keyring wrapped by a key that the erasure capability holds.
-_Avoid_: user key, per-record key
-
-**Erasure capability**:
-The capability that holds the key that wraps the subject keys, and so the right to erase a subject. It is kept apart from the checkpoint capability and appears as its own line in the authority report.
-_Avoid_: delete permission, admin key
-
-**Legal hold**:
-A state of a subject's keyring entry, put with `hold` and lifted with `release` through the erasure capability, each a log record with the actor and a reason code. A held subject cannot be erased or redacted (`Held`, `S0026`) and its replaced records are kept by retention at a snapshot. `describe` counts held subjects. It is a rule of the store, not a guard against a copy of the wrapping key.
-_Avoid_: freeze, lock
 
 **Record label**:
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag and the classification (ADR 0029).
