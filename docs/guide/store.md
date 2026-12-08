@@ -40,9 +40,12 @@ The module has one audit site. It is the place where a sealed or opened secret b
 
 A record type is a struct. A `Codec` says how a record becomes a `json.Value` and how it comes back. `from_value` gives `None` for JSON that it does not accept. The store then refuses to open (`StoreError.Content`, code `S0004`).
 
-`store.open(read, dir, key, codec, body)` takes a read capability and a write capability for the same directory. It takes the lock and calls `body` with a `store.Store<T>`. It gives `Ok` of what `body` returns. It releases the lock when `body` returns. `store.read(read, key, codec)` opens a store for reading only.
+`store.open(read, dir, key, codec, cp, body)` takes a read capability and a write capability for the same directory, and a `store.CheckpointCapability` `cp`. It takes the lock and calls `body` with a `store.Store<T>`. It gives `Ok` of what `body` returns. It releases the lock when `body` returns. `store.read_protected(read, key, codec, cp)` opens a store for reading only and checks it against its checkpoint.
+
+The checkpoint is a signed note of how many records the store has. It lives in a directory of its own, not in the store directory, so a copy of the store directory alone cannot be cut back to an older state unseen. `store.CheckpointCapability.new(read, dir, key)` takes a read and a write capability for that other directory and an `ed25519.SigningKey`. A new store needs one. The checkpoint may trail the log by one record, because a crash can land between the log sync and the checkpoint write, so a store rolled back by exactly one acknowledged write is not seen; two or more is `S0010`. The marker that says a store is protected sits in the store directory: whoever can delete it makes `store.open_unprotected` and `store.read` open the store with no check, and `describe` then reports `rollback_protection` as `false`. A program that must not accept that opens with `store.open` or `store.read_protected`, which refuse a store with no marker. A store made before checkpoints has none: open it with `store.open_unprotected` and read it with `store.read`.
 
 ```oska
+use std.ed25519
 use std.json
 use std.store
 
@@ -66,20 +69,29 @@ fn main(io: Stdout, fs: Fs, env: Env) -> Result<(), IoError> {
     let dir = fs.write_only().restrict_to("notes")
     let key = env.secret("NOTES_KEY").to_bytes()
     let codec = store.Codec.new(to_value, from_value)
-    let opened = store.open(read, dir, key, codec, |s: store.Store<Note>| {
-        var notes = s
-        let _ = notes.put("first", Note(text: "buy milk", pinned: false))
-        notes.len()
-    })
-    match opened {
-        Ok(n) => io.println("{n} notes")?
-        Err(e) => io.println(e.message())?
+    let signer = ed25519.SigningKey.from_seed(env.secret("NOTES_SIGNING_SEED").to_bytes())
+    match signer {
+        Some(signing) => {
+            let cp_read = fs.read_only().restrict_to("notes-checkpoint")
+            let cp_dir = fs.write_only().restrict_to("notes-checkpoint")
+            let cp = store.CheckpointCapability.new(cp_read, cp_dir, signing)
+            let opened = store.open(read, dir, key, codec, cp, |s: store.Store<Note>| {
+                var notes = s
+                let _ = notes.put("first", Note(text: "buy milk", pinned: false))
+                notes.len()
+            })
+            match opened {
+                Ok(n) => io.println("{n} notes")?
+                Err(e) => io.println(e.message())?
+            }
+        }
+        None => io.println("the signing seed is not 32 bytes")?
     }
     Ok(())
 }
 ```
 
-The directory must exist. `store.read` on a directory with no `log` file gives an empty store.
+Both directories must exist. `store.read` on a directory with no `log` file gives an empty store.
 
 Inside `body`, a `Store<T>` has these methods:
 
@@ -127,10 +139,10 @@ A signed checkpoint would detect this. It is a later spec.
 `store.describe(read, key, codec)` says what a store is, with the same capability and key as a read, and no more authority. `Reader.describe()` and `Store.describe()` give the same answer for a store that is already open. The answer is a `store.Description`, and `to_json()` gives it as JSON:
 
 ```json
-{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":false}
+{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true}
 ```
 
-`format` is the format version of the newest record: `2` for a record with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2. A header that names a version above the one this build reads, below 1, or that is not a whole number is `S0009`; the error reports `0` as the version when the header's value is not a whole number. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `false` until a signed checkpoint exists, so a program that must not run on a store that can be cut back can refuse on it.
+`format` is the format version of the newest record: `2` for a record with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2. A header that names a version above the one this build reads, below 1, or that is not a whole number is `S0009`; the error reports `0` as the version when the header's value is not a whole number. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `true` when the store has a signed checkpoint and `false` for a store made before checkpoints, so a program that must not run on a store that can be cut back can refuse on it.
 
 `store.verify(read, key)` checks every file of the store and writes nothing. It checks each line's hash, its link to the line before, its sequence number and its seal, and the snapshot's hash, seal and link to the log. It needs the store key, because a seal is checked with the key, and it shows no record's content. Run it on a copy of a backup. Damage is not an `Err`: it is the report, a `store.Report`, with `to_json()`:
 
@@ -155,6 +167,7 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0007` | `Seal` | The store could not seal a record. It has not happened with a key that opened a record. | Report it. |
 | `S0008` | `Limit` | A record, or a snapshot of all live records, is larger than 8 MiB (`json.MAX_LENGTH`), which is the most the store can read back. The write is refused and nothing changes. | Store smaller records, or leave the store. |
 | `S0009` | `Format` | A record's header names a format version this version does not read. Nothing is read or repaired. | Update `oskac`, or leave the store. |
+| `S0010` | `Checkpoint` | The store does not match its signed checkpoint: it has fewer records than the checkpoint says, its head differs, the checkpoint is missing, damaged or signed by another key, or the store was opened for reading without the checkpoint capability. Nothing is read or repaired. | Restore the store from a backup, or open it with the right `CheckpointCapability`. A store that was made before checkpoints is read with `store.read`. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
