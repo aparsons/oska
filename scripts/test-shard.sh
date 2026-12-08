@@ -66,11 +66,17 @@ heavy_of() { # SET SHARD
     "musl sites-1") echo "oska-run:acme_issue oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:store_log" ;;
     "musl sites-2") echo "oska-run:store_snapshot oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:acme_storage oska-run:store_sealed" ;;
     "musl acme") echo "oska-run:acme_core oska-run:ecdsa_sign oska-run:jws oska-run:acme_renewal" ;;
-    # Pinned to rest shards to even them out (their times above): the other
-    # leftover targets alternate by position, as on Windows.
-    "musl rest-1") echo "oska-run:x509_csr oska-run:regex_limits oska-run:acme_eab oska-run:crash_fs" ;;
-    "musl rest-2") echo "oska-run:text_toolkit oska-run:scopes oska-run:store_queries" ;;
-    "musl rest-3") echo "oska-run:std_math_exact oska-run:float_text oska-run:store_labels" ;;
+    # Pinned to rest shards to even them out: the other leftover targets
+    # alternate by position, as on Windows. Rebalanced 2026-12-08 from the CI
+    # logs of main (run 48011597506 and 47985970356, per-binary seconds): the
+    # store tests had grown (store_hardening 395 s, store_checkpoint 224 s,
+    # store_batch 222 s, store_snapshot_checkpoint 217 s, store_queries 194 s)
+    # and `musl rest-2` ran into the 30-minute limit. Every binary of 30 s or
+    # more is pinned, largest first to the lightest shard, so the three shards
+    # hold some 21 minutes of binaries each.
+    "musl rest-1") echo "oska-run:store_hardening oska-run:store_report oska-run:std_math_exact oska-run:bytes_ops oska-run:postconditions oska-run:std_math_int oska-run:std_math_float oska-sys:mem_symbols" ;;
+    "musl rest-2") echo "oska-run:store_checkpoint oska-run:store_upgrade oska-run:acme_eab oska-run:scopes oska-run:store_attacks oska-sys:wording oska-run:core oska-run:oska_core_closures oska-run:data" ;;
+    "musl rest-3") echo "oska-run:store_batch oska-run:store_snapshot_checkpoint oska-run:x509_csr oska-run:regex_limits oska-run:http_post oska-sys:wording_by_code oska-run:store_format_version oska-run:file_ops" ;;
     # The ACME tests (spec #824) are some 10 minutes of test binaries, more
     # than the two `rest` shards could take on with their own 14 minutes.
     "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
@@ -82,10 +88,13 @@ heavy_of() { # SET SHARD
     # slowest binaries are store_snapshot 130 s, native_sockets 125 s,
     # x509_csr 81 s, front_door 61 s, native_tls 56 s and regex_limits 54 s.
     # The slowest ones that are pinned (listed here) keep the shards level;
-    # the other targets alternate by position, as on Windows.
-    "linux rest-1") echo "oskac:native_sockets oska-run:text_toolkit oskac:native_x509 oskac:native_http oska-run:postconditions oskac:native_ecdsa" ;;
-    "linux rest-2") echo "oskac:native_tls oska-run:lean_reference oska-run:oska_core oska-run:oska_core_closures oska-run:core oskac:native_kex_primitives" ;;
-    "linux rest-3") echo "oska-run:scopes oskac:native_p256" ;;
+    # the other targets alternate by position, as on Windows. Rebalanced
+    # 2026-12-08 the same way as musl, from the mean of x86_64 and arm: `rest-1`
+    # took 26 minutes on x86_64 against 14 for the others, with store_hardening
+    # 159 s, store_log 129 s and store_batch 70 s; each shard now holds some 20.
+    "linux rest-1") echo "oska-run:store_hardening oska-run:store_snapshot_checkpoint oska-run:store_batch oskac:front_door oska-run:store_checkpoint oska-run:std_math_exact oska-run:scopes oskac:native_http oskac:native_conversions" ;;
+    "linux rest-2") echo "oskac:native_sockets oska-run:store_snapshot oska-run:store_report oska-run:regex_limits oska-run:store_attacks oskac:self_check oska-sys:wording oska-run:lean_reference oskac:native_contracts" ;;
+    "linux rest-3") echo "oska-run:store_log oska-sys:wording_by_code oska-run:x509_csr oskac:native_tls oskac:native_ints oska-run:store_upgrade oska-sys:mem_symbols oskac:self_update oska-run:windows_names" ;;
     # Linux `native`: some 490 s of tests in 7 binaries (CI run 45908735193),
     # in two shards of about 250 s each; the native_tests corpus cases run in
     # the same CORPUS_SPLIT slices as on macOS.
