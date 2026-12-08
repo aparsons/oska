@@ -371,9 +371,9 @@ fn describe_says_rollback_protection_is_on() {
     );
 }
 
-/// A checkpoint capability built from narrowed directories keeps to them
+/// A checkpoint capability built from attenuated directories keeps to them
 /// (#1080): the checkpoint is written under `/cp/inner`, never beside it,
-/// and a directory capability narrowed to `/cp/inner` cannot name `/cp`
+/// and a directory capability attenuated to `/cp/inner` cannot name `/cp`
 /// through `..`, so the holder cannot reach the store's other checkpoints.
 #[test]
 fn a_narrowed_checkpoint_capability_cannot_widen() {

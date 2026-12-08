@@ -72,11 +72,6 @@ fn capability_entry(ty: &Ty) -> String {
     }
 }
 
-/// What `ty` reaches. Type arguments are expanded, and so are the fields
-/// of structs and enums, with their generics bound to the arguments. A
-/// type parameter named in `bounded` reaches itself; any other reaches
-/// nothing. `expanding` holds the types being expanded, so recursive types
-/// end.
 /// Whether `name` is `std.store`'s `CheckpointCapability`, as the checker
 /// names it in a package or in a single file.
 fn is_checkpoint_capability(name: &str) -> bool {
@@ -86,6 +81,11 @@ fn is_checkpoint_capability(name: &str) -> bool {
     )
 }
 
+/// What `ty` reaches. Type arguments are expanded, and so are the fields
+/// of structs and enums, with their generics bound to the arguments. A
+/// type parameter named in `bounded` reaches itself; any other reaches
+/// nothing. `expanding` holds the types being expanded, so recursive types
+/// end.
 fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>) -> Reach {
     match ty {
         Ty::Fn { cap, .. } => Reach {

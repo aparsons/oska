@@ -46,7 +46,7 @@ The checkpoint is a signed note of how many records the store has. It lives in a
 
 To give such a store a checkpoint, call `store.upgrade(read, dir, key, codec, cp)`. It checks the log, signs a checkpoint at the last record and then writes the marker, so a crash half way leaves an older store that can be upgraded again. After it, `store.open` and `store.read_protected` refuse a log that was cut back. `upgrade` refuses a store that already has a checkpoint and a directory with no store (`S0010`). If a checkpoint is already in the checkpoint directory, it must match the store: someone who cuts the log and deletes the marker cannot have the cut log signed over (`crates/oska-run/tests/store_upgrade.rs`). A store that has a checkpoint, opened with `store.open_unprotected` or read with `store.read`, is an error (`S0010`), not a downgrade.
 
-`oskac check` lists the checkpoint capability as its own line, `CheckpointCapability (cp)`, for a function that holds one, beside the narrowing of the directories it was built from. A function that gains one is a widening against an authority baseline (`oskac check --baseline`).
+`oskac check` lists the checkpoint capability as its own line, `CheckpointCapability (cp)`, for a function that holds one, beside the attenuation of the directories it was built from. A function that gains one is a widening against an authority baseline (`oskac check --baseline`).
 
 ```oska
 use std.ed25519
