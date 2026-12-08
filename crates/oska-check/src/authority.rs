@@ -76,13 +76,14 @@ fn capability_entry(ty: &Ty) -> String {
 /// name the checker gives them in a package or in a single file, and the line
 /// each shows. A type has its line because of what it is, not because of how
 /// a program got it: a `History` made with `narrow` is the same line.
-const STORE_LINES: [(&str, &str, &str); 2] = [
+const STORE_LINES: [(&str, &str, &str); 3] = [
     (
         "pkg.std.store.CheckpointCapability",
         "store.CheckpointCapability",
         "CheckpointCapability",
     ),
     ("pkg.std.store.History", "store.History", "History"),
+    ("pkg.std.store.Erasure", "store.Erasure", "Erasure"),
 ];
 
 /// The report line of a `std.store` type that has one of its own.
@@ -125,9 +126,9 @@ fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>
                 DeclKind::Primitive | DeclKind::Trait => Reach::default(),
                 // A store capability is its own line in the report, not the
                 // directories and the key it holds (ADR 0053 for the
-                // checkpoint, ADR 0056 for history): a program that gains one
-                // has gained that authority, which the baseline shows as a
-                // widening.
+                // checkpoint, ADR 0056 for history, ADR 0057 for erasure): a
+                // program that gains one has gained that authority, which the
+                // baseline shows as a widening.
                 DeclKind::Data if store_line(name).is_some() => Reach {
                     capabilities: store_line(name).map(str::to_string).into_iter().collect(),
                     generics: Vec::new(),

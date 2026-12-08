@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+fn audit: pure
+fn main: Stdout (io)
+baseline: <baseline>
+  narrowed fn audit: -Erasure
+--- stderr
