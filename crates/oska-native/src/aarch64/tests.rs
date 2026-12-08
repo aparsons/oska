@@ -3597,3 +3597,27 @@ fn an_atomic_compare_and_swap_is_one_casal_where_armv8_1_is_chosen() {
         "mov x16, x3; casal x16, x4, [x2]; mov x5, x16",
     );
 }
+
+#[test]
+fn the_thread_pointer_is_tpidr_el0() {
+    // MRS Xt, TPIDR_EL0 (0xd53bd040, Rt at 0); MSR TPIDR_EL0, Xt (0xd51bd040); and the
+    // block's own address stored at its first word, STR Xt, [Xt].
+    check(
+        "mrs x2, tpidr_el0",
+        &[Reg(2)],
+        Inst::ThreadPointer { dst: 0 },
+        &[0xd53b_d042],
+    );
+    check(
+        "str x3, [x3]; msr tpidr_el0, x3",
+        &[Reg(3)],
+        Inst::SetThreadPointer { src: 0 },
+        &[0xf900_0063, 0xd51b_d043],
+    );
+    check(
+        "ldr x9, [sp]; str x9, [x9]; msr tpidr_el0, x9",
+        &[Slot(0)],
+        Inst::SetThreadPointer { src: 0 },
+        &[0xf940_03e9, 0xf900_0129, 0xd51b_d049],
+    );
+}

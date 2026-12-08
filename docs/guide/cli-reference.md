@@ -605,7 +605,7 @@ Then it removes `bin` and the Oska home if they are left empty, and it never tou
 
 ## `oskac lsp`
 
-`oskac lsp` runs the language server: the Language Server Protocol, version 3.17, over standard input and output, for an editor or a coding agent. It takes no argument and no flag, and it answers until the client sends `shutdown` and `exit`, or closes its input. See the [language server guide](language-server.md) for what it answers and how to set up an editor.
+`oskac lsp` runs the language server: the Language Server Protocol, version 3.17, over standard input and output, for an editor or a coding agent. It takes no argument and no flag, and it answers until the client sends `shutdown` and `exit`, or closes its input. See the [language server guide](language-server.md) for what it answers and how to set up an editor, including the signed VS Code extension (`oska-vscode.vsix`) and the tree-sitter grammar for Helix and Neovim.
 
 - It reads the files of the packages the client opened, and the client's unsaved text, and writes no file. It opens no network connection, starts no program and never runs the code it reads.
 - Standard output holds protocol messages and nothing else. Standard error may hold a short note.

@@ -22,6 +22,7 @@ const WRONG: &str = "Secret.new(\"wrong key\".to_bytes())";
 fn program(key: &str, body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -50,10 +51,22 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {key}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -62,7 +75,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
-const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+const SHOW_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             show(io, rd, "alpha")?
             show(io, rd, "beta")?
@@ -70,7 +83,7 @@ const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
         Err(e) => io.println(e.message())?
     }"#;
 
-const PUT_TWO: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const PUT_TWO: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("alpha", Item(name: "Zebediah", qty: 7))
         let _ = st.put("beta", Item(name: "Zebediah", qty: 8))
@@ -90,10 +103,23 @@ fn run_with(host: &mut FakeHost, key: &str, body: &str) -> String {
     out.stdout
 }
 
-/// A world with two records sealed under `RIGHT`.
+/// A world with two records sealed under `RIGHT`. Built once for the file:
+/// every commit signs a checkpoint, which the interpreter does slowly, and
+/// the tests only read or damage what the build wrote.
 fn sealed_world() -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
-    assert_eq!(run_with(&mut host, RIGHT, PUT_TWO), "done\n");
+    static BUILT: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+    let files = BUILT.get_or_init(|| {
+        let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+        assert_eq!(run_with(&mut host, RIGHT, PUT_TWO), "done\n");
+        ["data/log", "data/protected", "cp/checkpoint"]
+            .into_iter()
+            .filter_map(|name| host.file(name).map(|text| (name, text.to_string())))
+            .collect()
+    });
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+    for (name, text) in files {
+        host = host.with_file(name, text);
+    }
     host
 }
 
@@ -133,6 +159,7 @@ fn body_of(line: &str) -> &str {
 fn opens_with(key: &str, lines: &[String]) -> String {
     let mut host = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", &format!("{}\n", lines.join("\n")));
     run_with(&mut host, key, SHOW_ALL)
 }
@@ -173,7 +200,7 @@ fn the_right_key_reads_the_records_back_after_a_restart() {
 
 #[test]
 fn the_same_record_under_the_same_name_is_sealed_differently_each_time() {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     let twice = PUT_TWO
         .replace(
             "Item(name: \"Zebediah\", qty: 8)",
@@ -227,7 +254,7 @@ fn a_wrong_key_fails_even_when_only_the_last_record_is_sealed_under_it() {
     // Records one and two under the right key, a third appended under
     // another: the open fails on the third and shows nothing.
     let mut host = sealed_world();
-    let more = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let more = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("gamma", Item(name: "x", qty: 1))
         "done"
@@ -238,7 +265,7 @@ fn a_wrong_key_fails_even_when_only_the_last_record_is_sealed_under_it() {
     }"#;
     // A reader's open with the wrong key fails at line 1, so build the
     // third record under the wrong key on a log that holds only it.
-    let mut other = FakeHost::new().with_dir("data");
+    let mut other = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(run_with(&mut other, WRONG, more), "done\n");
     let third = log(&other);
     let mut lines = log(&host);
@@ -348,7 +375,7 @@ fn a_plain_text_key_is_not_accepted() {
     let src = program("\"right key\"", SHOW_ALL);
     let out = run(
         &src,
-        &mut FakeHost::new().with_dir("data"),
+        &mut FakeHost::new().with_dir("data").with_dir("cp"),
         &["prog.osk".to_string()],
     );
     assert!(!out.diagnostics.is_empty(), "{out:#?}");

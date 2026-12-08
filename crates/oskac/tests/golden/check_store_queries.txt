@@ -4,5 +4,5 @@ crates/oskac/tests/fixtures/store_queries_bad.osk:11:47: error[E0220]: expected 
 crates/oskac/tests/fixtures/store_queries_bad.osk:16:15: error[E0228]: `store.Reader<Item>` has no method `put` (bytes 381..384)
 fn unknown_field: pure
 fn wrong_type: pure
-fn read_only_cannot_write: DirWrite (s)
+fn read_only_cannot_write: DirRead, DirWrite (s)
 fn main: pure

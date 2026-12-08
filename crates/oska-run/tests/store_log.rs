@@ -20,6 +20,7 @@ use oska_run::{run, CrashHost, FakeHost, Tears};
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -48,10 +49,22 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("store key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
@@ -61,7 +74,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 }
 
 /// Print every key `k1` to `k4`, or the error.
-const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+const SHOW_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             show(io, rd, "k1")?
             show(io, rd, "k2")?
@@ -74,7 +87,7 @@ const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
 /// Open for writing and run `ops`, then print "done" or the error.
 fn writing(ops: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {ops}
         "done"
@@ -91,7 +104,7 @@ fn put(key: &str, qty: i64) -> String {
 }
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
 }
 
 fn stdout(host: &mut FakeHost, body: &str) -> String {
@@ -101,6 +114,17 @@ fn stdout(host: &mut FakeHost, body: &str) -> String {
         "{body}: {out:#?}"
     );
     out.stdout
+}
+
+/// A new world with the marker and the checkpoint of `host`'s store, and no log.
+fn protected_like(host: &FakeHost) -> FakeHost {
+    let mut out = world();
+    for name in ["data/protected", "cp/checkpoint"] {
+        if let Some(text) = host.file(name) {
+            out = out.with_file(name, text);
+        }
+    }
+    out
 }
 
 fn copy(host: &FakeHost) -> FakeHost {
@@ -160,7 +184,8 @@ fn the_log_is_a_chain_of_hashed_records() {
 #[test]
 fn a_second_writer_is_refused_while_the_first_holds_the_store() {
     let mut host = world();
-    let ops = "        let again = store.open(read, dir, key, codec, |t: store.Store<Item>| 1)\n\
+    let ops =
+        "        let again = store.open(read, dir, key, codec, cp, |t: store.Store<Item>| 1)\n\
          match again {\n\
          \x20   Ok(_) => { let _ = io.println(\"second writer\") }\n\
          \x20   Err(e) => { let _ = io.println(e.message()) }\n\
@@ -168,7 +193,7 @@ fn a_second_writer_is_refused_while_the_first_holds_the_store() {
     // The inner open runs inside the outer one's closure, which holds the
     // lock. `io` is captured, so the closure is a `cap fn`.
     let body = format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
 {ops}        0
     }})
     match r {{
@@ -186,7 +211,7 @@ fn a_reader_changes_nothing_and_ignores_a_torn_last_line() {
     let host = world_with_log(2);
     let log = host.file("data/log").expect("log").to_string();
     let torn = format!("{log}abc123 {{\"seq\":3,\"pr");
-    let mut host = world().with_file("data/log", &torn);
+    let mut host = protected_like(&host).with_file("data/log", &torn);
     assert_eq!(stdout(&mut host, SHOW_ALL), "k1=1\nk2=2\nk3=-\nk4=-\n");
     assert_eq!(host.file("data/log"), Some(torn.as_str()));
 }
@@ -195,7 +220,7 @@ fn a_reader_changes_nothing_and_ignores_a_torn_last_line() {
 fn opening_for_writing_cuts_a_torn_last_line_off_and_goes_on() {
     let host = world_with_log(2);
     let log = host.file("data/log").expect("log").to_string();
-    let mut host = world().with_file("data/log", &format!("{log}abc123 {{\"seq\":3"));
+    let mut host = protected_like(&host).with_file("data/log", &format!("{log}abc123 {{\"seq\":3"));
     assert_eq!(stdout(&mut host, &writing(&put("k3", 3))), "done\n");
     assert_eq!(stdout(&mut host, SHOW_ALL), "k1=1\nk2=2\nk3=3\nk4=-\n");
     assert_eq!(lines(&host).len(), 3);
@@ -314,7 +339,7 @@ fn crash_program() -> String {
         let _ = st.put("k3", Item(name: "c", qty: 3))
         let _ = io.println("ack 4")"#;
     program(&format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {ops}
         "done"

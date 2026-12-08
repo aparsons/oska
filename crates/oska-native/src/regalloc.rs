@@ -254,6 +254,7 @@ fn intervals(function: &Function) -> Vec<Option<Interval>> {
                 Inst::Call { .. }
                     | Inst::CallIndirect { .. }
                     | Inst::Syscall { .. }
+                    | Inst::SetThreadPointer { .. }
                     | Inst::LibCall { .. }
             )
         })

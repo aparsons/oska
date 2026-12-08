@@ -353,6 +353,21 @@ pub enum Inst {
         expected: Temp,
         new: Temp,
     },
+    /// `dst =` this thread's pointer: the address last given to
+    /// [`Inst::SetThreadPointer`] on this thread, which the allocator's
+    /// per-thread state hangs from. Only valid after one was set on this
+    /// thread: reading before it is undefined.
+    ThreadPointer {
+        dst: Temp,
+    },
+    /// Make `src`, the address of a block of memory the program owns, this
+    /// thread's pointer. The block's first word is written with `src`
+    /// itself first, so every target reads the pointer the same way. It is a
+    /// system call on x86_64 (`arch_prctl`), so `src`'s register is not
+    /// kept across it, as for [`Inst::Syscall`].
+    SetThreadPointer {
+        src: Temp,
+    },
     /// `dst = callee(args...)`. At most [`MAX_ARGS`] arguments.
     Call {
         dst: Temp,
@@ -499,6 +514,7 @@ impl Inst {
             | Inst::Load { dst, .. }
             | Inst::AtomicAdd { dst, .. }
             | Inst::AtomicCas { dst, .. }
+            | Inst::ThreadPointer { dst }
             | Inst::Call { dst, .. }
             | Inst::CallIndirect { dst, .. }
             | Inst::Syscall { dst, .. }
@@ -519,6 +535,7 @@ impl Inst {
             | Inst::Addr { dst, .. }
             | Inst::Second { dst }
             | Inst::Depth { dst }
+            | Inst::ThreadPointer { dst }
             | Inst::EntrySp { dst } => each(dst),
             Inst::Copy { dst, src } | Inst::Secret { dst, src } | Inst::Expose { dst, src } => {
                 each(dst);
@@ -580,6 +597,7 @@ impl Inst {
                 args.iter_mut().for_each(each);
             }
             Inst::JumpIfZero { cond, .. } => each(cond),
+            Inst::SetThreadPointer { src } => each(src),
             Inst::CallOnStack { stack, .. } => each(stack),
             Inst::Return(value) => each(value),
             Inst::ReturnPair { value, second } => {
@@ -623,6 +641,7 @@ impl Inst {
                 .chain(args.iter().copied())
                 .collect(),
             Inst::JumpIfZero { cond, .. } => vec![*cond],
+            Inst::SetThreadPointer { src } => vec![*src],
             Inst::CallOnStack { stack, .. } => vec![*stack],
             Inst::Return(value) => vec![*value],
             Inst::ReturnPair { value, second } => vec![*value, *second],
@@ -630,6 +649,7 @@ impl Inst {
             | Inst::Second { .. }
             | Inst::EntrySp { .. }
             | Inst::Depth { .. }
+            | Inst::ThreadPointer { .. }
             | Inst::Addr { .. }
             | Inst::Label(_)
             | Inst::Jump(_)
