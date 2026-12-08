@@ -17,10 +17,15 @@
 // breaks it, and checking the chain needs no key.
 //
 // Mode (ADR 0055). Each header names the store's mode (`sealed`; a header
-// with none is sealed). This version builds Sealed and Authenticated: a
-// header that names another mode, or a name it does not know, is `Mode`
+// with none is sealed). This version builds Sealed, Authenticated and Plain: a
+// header that names a name it does not know is `Mode`
 // (`S0024`), refused before the record is opened. A log has one mode: a
 // record that names another than the one before it is `Mode` too.
+//
+// Plain (ticket #1103) is Authenticated without the tags and without a key:
+// records in the clear, only `Public`, protected by the chain and the signed
+// checkpoint. It guards against accidents, and against rollback only up to
+// the last checkpoint; an edit with the chain rebuilt is not found.
 //
 // Authenticated (ADR 0055, ticket #1104). The record's content follows its
 // header in the clear, as JSON, in place of the seal. Nothing is secret, so
@@ -401,9 +406,8 @@ pub enum Classification {
 // How a store protects its records on disk, fixed when the store is created
 // and written in every record's header (ADR 0055). `Sealed` is the default:
 // each record is sealed under the store key. `Authenticated` and `Plain` are
-// the plaintext modes. This version builds `Sealed` and `Authenticated`: a
-// program that asks for `Plain`, or a file whose header names it, gets `Mode`
-// (`S0024`), so no program gets a plaintext store by accident.
+// the plaintext modes. A store is `Sealed` unless the program asks for
+// another mode, so no program gets a plaintext store by accident.
 pub enum StoreMode {
     Sealed,
     Authenticated,
@@ -438,7 +442,7 @@ impl StoreMode {
         match self {
             StoreMode.Sealed => true
             StoreMode.Authenticated => true
-            StoreMode.Plain => false
+            StoreMode.Plain => true
         }
     }
 
@@ -1791,9 +1795,8 @@ fn close_tag(dir: DirWrite, cp: CheckpointCapability, read: DirRead, prk: Secret
 // must have. A store with no records yet is created in `mode`, with a marker
 // and a signed checkpoint like any new store (ADR 0053, ADR 0055): a plaintext
 // store is protected too. One that has records must already be in `mode`, or
-// the open is `Mode` (`S0024`). This version builds `Sealed` and
-// `Authenticated`; `Plain` is `Mode` too, and nothing is written: a plaintext
-// store is never the result of a default. `open` is this call with `Sealed`.
+// the open is `Mode` (`S0024`). A plaintext store is never the result of a
+// default. `open` is this call with `Sealed`.
 // An Authenticated store ends the session with a tag over the chain when the
 // session wrote, and a checkpoint at the tag.
 pub fn open_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, mode: StoreMode, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {

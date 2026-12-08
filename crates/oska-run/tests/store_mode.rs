@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `std.store`'s mode (#1102, spec #1072, ADR 0055): every record's header
 //! names the store's mode, a new store is Sealed unless the program asks,
-//! a mode this version does not build or know is refused with `S0024`, and
+//! a mode this version does not know is refused with `S0024`, and
 //! `describe` shows the mode. The programs are Oska programs; each also runs
 //! natively on Linux and must print the same (`common/mod.rs`). What they
 //! print is the golden file `tests/golden/store_mode.txt`.
@@ -153,11 +153,10 @@ fn a_new_store_is_sealed_and_its_header_names_the_mode() {
 }
 
 #[test]
-fn asking_for_plain_is_refused_and_writes_nothing() {
+fn asking_for_plain_makes_a_plain_store() {
     let mut host = FakeHost::new().with_dir("data").with_dir("cp");
-    let out = stdout(&mut host, &put_in("Plain"));
-    assert!(out.contains("\"code\":\"S0024\""), "{out}");
-    assert_eq!(log(&host), None, "nothing is written");
+    assert_eq!(stdout(&mut host, &put_in("Plain")), "done\n");
+    assert!(log(&host).expect("the log").contains("\"mode\":\"plain\""));
 }
 
 #[test]
@@ -180,12 +179,18 @@ fn a_mode_this_version_does_not_know_is_refused_with_a_typed_error() {
 }
 
 #[test]
-fn plain_in_a_header_is_refused_and_a_mode_that_is_not_a_name_too() {
-    for to in ["\"mode\":\"plain\"", "\"mode\":7"] {
-        let mut host = world_with_mode(to);
-        let out = stdout(&mut host, DESCRIBE);
-        assert!(out.contains("\"code\":\"S0024\""), "{to}: {out}");
-    }
+fn a_mode_that_is_not_a_name_is_refused() {
+    let mut host = world_with_mode("\"mode\":7");
+    let out = stdout(&mut host, DESCRIBE);
+    assert!(out.contains("\"code\":\"S0024\""), "{out}");
+}
+
+#[test]
+fn plain_in_the_header_of_a_sealed_record_is_a_corrupt_log() {
+    // The seal is hex, not the clear JSON a Plain record has.
+    let mut host = world_with_mode("\"mode\":\"plain\"");
+    let out = stdout(&mut host, DESCRIBE);
+    assert!(out.contains("\"code\":\"S0002\""), "{out}");
 }
 
 #[test]
@@ -221,7 +226,7 @@ fn describe_prints_as_the_golden_file_says() {
     stdout(&mut host, PUT);
     out.push_str("\n== after a write\n");
     out.push_str(&stdout(&mut host, DESCRIBE));
-    out.push_str("\n== a plaintext mode asked for\n");
+    out.push_str("\n== a plain store written\n");
     out.push_str(&stdout(
         &mut FakeHost::new().with_dir("data").with_dir("cp"),
         &put_in("Plain"),
