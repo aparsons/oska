@@ -14,7 +14,7 @@
 //! so an index never changes meaning.
 
 use super::navigate::OffsetMap;
-use super::position::{position_of, Encoding};
+use super::position::Encoding;
 use super::workspace::Workspace;
 use oska_check::position::{Entry, Kind, Role};
 use oska_syntax::{Span, TokenKind};
@@ -118,10 +118,83 @@ struct Piece {
     modifiers: u32,
 }
 
-/// The pieces the lexer classes, in source order. `None` when the text
-/// does not lex.
-fn pieces(text: &str, names: Names) -> Option<Vec<Piece>> {
-    let (tokens, comments) = oska_syntax::lex_with_comments(text).ok()?;
+/// The most tokens a reply carries. At most about 60 bytes each as JSON,
+/// so a reply stays far under the 32 MiB a client reads (`frame.rs`), and a
+/// file built to have millions of tokens gets the first of them.
+const MAX_TOKENS: usize = 400_000;
+
+/// The largest document the server lexes for tokens. A bigger one gets an
+/// empty reply: its lexed tokens alone would take more memory than the
+/// feature is worth.
+const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
+
+/// How many broken lines the lexer skips in one document before the rest
+/// of it goes uncoloured. Each one costs a lex of the text after it.
+const MAX_RECOVERIES: usize = 256;
+
+/// The tokens and comments of `text`, whether or not it lexes. A line the
+/// lexer cannot read keeps the tokens before the error on it, and the text
+/// after that line is lexed again, so one unfinished line does not take
+/// the colour of the rest of the file.
+fn lex_lossy(text: &str) -> (Vec<oska_syntax::Token>, Vec<oska_syntax::Comment>) {
+    let mut tokens = Vec::new();
+    let mut comments = Vec::new();
+    let mut base = 0;
+    let shift = |span: Span, base: usize| Span {
+        start: span.start + base,
+        end: span.end + base,
+    };
+    let mut add = |lexed: (Vec<oska_syntax::Token>, Vec<oska_syntax::Comment>),
+                   base: usize,
+                   tokens: &mut Vec<oska_syntax::Token>| {
+        for mut token in lexed.0 {
+            token.span = shift(token.span, base);
+            tokens.push(token);
+        }
+        for mut comment in lexed.1 {
+            comment.span = shift(comment.span, base);
+            comments.push(comment);
+        }
+    };
+    for _ in 0..=MAX_RECOVERIES {
+        let rest = &text[base..];
+        let error = match oska_syntax::lex_with_comments(rest) {
+            Ok(lexed) => {
+                add(lexed, base, &mut tokens);
+                break;
+            }
+            Err(error) => error,
+        };
+        let mut at = error.span.start.min(rest.len());
+        while !rest.is_char_boundary(at) {
+            at -= 1;
+        }
+        let line_start = rest[..at].rfind('\n').map_or(0, |n| n + 1);
+        let line_end = rest[at..].find('\n').map_or(rest.len(), |n| at + n);
+        // The tokens before the error on its line, or failing that the
+        // lines before it.
+        match oska_syntax::lex_with_comments(&rest[..at]) {
+            Ok(lexed) => add(lexed, base, &mut tokens),
+            Err(_) => {
+                if let Ok(lexed) = oska_syntax::lex_with_comments(&rest[..line_start]) {
+                    add(lexed, base, &mut tokens);
+                }
+            }
+        }
+        base += line_end.max(1).min(rest.len());
+        if base >= text.len() {
+            break;
+        }
+    }
+    (tokens, comments)
+}
+
+/// The pieces the lexer classes, in source order, at most [`MAX_TOKENS`].
+fn pieces(text: &str, names: Names) -> Vec<Piece> {
+    if text.len() > MAX_DOCUMENT_BYTES {
+        return Vec::new();
+    }
+    let (tokens, comments) = lex_lossy(text);
     let mut pieces: Vec<Piece> = Vec::new();
     for token in tokens {
         let (class, modifiers) = match &token.kind {
@@ -149,7 +222,8 @@ fn pieces(text: &str, names: Names) -> Option<Vec<Piece>> {
         modifiers: 0,
     }));
     pieces.sort_by_key(|p| p.span.start);
-    Some(pieces)
+    pieces.truncate(MAX_TOKENS);
+    pieces
 }
 
 /// The flat `data` array of a reply: five numbers per token (line and
@@ -159,40 +233,61 @@ fn pieces(text: &str, names: Names) -> Option<Vec<Piece>> {
 pub(super) fn data(text: &str, encoding: Encoding, names: Names) -> Vec<u32> {
     let mut data = Vec::new();
     let (mut last_line, mut last_start) = (0usize, 0usize);
-    for piece in pieces(text, names).unwrap_or_default() {
+    // Pieces are in source order, so the position is carried forward from
+    // the last one rather than counted from the start of the text each
+    // time, which would make a long file quadratic.
+    let mut cursor = Cursor::default();
+    for piece in pieces(text, names) {
         let mut at = piece.span.start;
         let end = piece.span.end.min(text.len());
         while at < end {
             let line_end = text[at..end].find('\n').map_or(end, |n| at + n);
             let line = text[at..line_end].trim_end_matches('\r');
-            if !line.is_empty() {
-                let start = position_of(text, at, encoding);
-                let length: usize = line
-                    .chars()
-                    .map(|c| match encoding {
-                        Encoding::Utf8 => c.len_utf8(),
-                        Encoding::Utf16 => c.len_utf16(),
-                    })
-                    .sum();
-                let delta_start = if start.line == last_line {
-                    start.character.saturating_sub(last_start)
+            if !line.is_empty() && at >= cursor.byte {
+                cursor.advance(text, at, encoding);
+                let length: usize = line.chars().map(|c| encoding.width(c)).sum();
+                let delta_start = if cursor.line == last_line {
+                    cursor.character.saturating_sub(last_start)
                 } else {
-                    start.character
+                    cursor.character
                 };
                 data.extend([
-                    to_u32(start.line.saturating_sub(last_line)),
+                    to_u32(cursor.line.saturating_sub(last_line)),
                     to_u32(delta_start),
                     to_u32(length),
                     piece.class,
                     piece.modifiers,
                 ]);
-                last_line = start.line;
-                last_start = start.character;
+                last_line = cursor.line;
+                last_start = cursor.character;
             }
             at = line_end + 1;
         }
     }
     data
+}
+
+/// A position that only moves forward through a text.
+#[derive(Default)]
+struct Cursor {
+    byte: usize,
+    line: usize,
+    character: usize,
+}
+
+impl Cursor {
+    /// Move to byte `to`, a character boundary at or after the cursor.
+    fn advance(&mut self, text: &str, to: usize, encoding: Encoding) {
+        for c in text[self.byte..to].chars() {
+            if c == '\n' {
+                self.line += 1;
+                self.character = 0;
+            } else {
+                self.character += encoding.width(c);
+            }
+        }
+        self.byte = to;
+    }
 }
 
 fn to_u32(n: usize) -> u32 {
@@ -284,8 +379,18 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_does_not_lex_has_no_tokens() {
-        assert!(data("\"unterminated", Encoding::Utf16, &|_| None).is_empty());
+    fn a_line_that_does_not_lex_costs_only_its_own_tokens() {
+        let text = "let a = 1\nlet b = \"unterminated\nlet c = 2\n";
+        let got = data(text, Encoding::Utf16, &|_| None);
+        // Line 0 whole, line 1 up to the string, line 2 whole.
+        assert_eq!(
+            got,
+            [
+                0, 0, 3, KEYWORD, 0, 0, 8, 1, NUMBER, 0, // let a = 1
+                1, 0, 3, KEYWORD, 0, // let b =, the string is lost
+                1, 0, 3, KEYWORD, 0, 0, 8, 1, NUMBER, 0, // let c = 2
+            ]
+        );
     }
 
     #[test]
