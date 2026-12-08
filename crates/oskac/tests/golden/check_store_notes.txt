@@ -1,0 +1,14 @@
+fn to_value: pure
+fn from_value: pure
+fn show: Stdout (io), DirRead (notes)
+fn checkpoint: Fs (fs)
+  crates/oskac/tests/fixtures/store_notes.osk:44:16: Fs -> FsRead: read_only (bytes 1493..1507)
+  crates/oskac/tests/fixtures/store_notes.osk:44:16: FsRead -> DirRead: restrict_to "notes-checkpoint" (bytes 1493..1539)
+  crates/oskac/tests/fixtures/store_notes.osk:45:15: Fs -> FsWrite: write_only (bytes 1554..1569)
+  crates/oskac/tests/fixtures/store_notes.osk:45:15: FsWrite -> DirWrite: restrict_to "notes-checkpoint" (bytes 1554..1601)
+fn work: Stdout (io), DirRead (read), DirWrite (dir), CheckpointCapability (cp)
+fn main: Stdout (io), Fs (fs)
+  crates/oskac/tests/fixtures/store_notes.osk:87:16: Fs -> FsRead: read_only (bytes 2839..2853)
+  crates/oskac/tests/fixtures/store_notes.osk:87:16: FsRead -> DirRead: restrict_to "notes" (bytes 2839..2874)
+  crates/oskac/tests/fixtures/store_notes.osk:88:15: Fs -> FsWrite: write_only (bytes 2889..2904)
+  crates/oskac/tests/fixtures/store_notes.osk:88:15: FsWrite -> DirWrite: restrict_to "notes" (bytes 2889..2925)

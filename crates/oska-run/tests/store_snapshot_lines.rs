@@ -2,7 +2,7 @@
 //! `std.store`'s snapshot written as many lines (#1088, spec #1045, ADR
 //! 0040): a first line says how many lines there are, each other line holds
 //! one live record and is sealed on its own, a damaged line is a typed
-//! error that names it (`S0012`), the format version is 4, and a store made
+//! error that names it (`S0013`), its lines name format version 4, and a store made
 //! before, with a one-line snapshot, still opens with the same records. The
 //! programs are Oska programs; each also runs natively on Linux and must
 //! print the same (`common/mod.rs`).
@@ -300,17 +300,18 @@ fn a_snapshot_is_many_lines_each_sealed_on_its_own() {
 #[test]
 fn the_format_version_marks_the_new_shape() {
     let mut host = new_world();
-    // The records written now are version 4, and so are the snapshot's lines.
+    // The snapshot's lines are version 4; the records written now are version
+    // 2, and `describe` shows the highest version of a record, not of a line.
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":4,\"sequence\":5,\"records\":3,\"snapshot\":4,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
+        "{\"format\":2,\"sequence\":5,\"records\":3,\"snapshot\":4,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
     );
     let log = host.file("data/log").expect("log").to_string();
     assert!(log
         .lines()
         .last()
         .expect("a record")
-        .contains("\"format\":4,"));
+        .contains("\"format\":2,"));
     // A snapshot that names a version above this one is refused at its line.
     let mut lines = snapshot_lines(&host);
     lines[0] = lines[0].replace("\"format\":4", "\"format\":9");
@@ -322,7 +323,7 @@ fn the_format_version_marks_the_new_shape() {
     let mut bad = with_snapshot(&host, &joined(&lines));
     let out = stdout(&mut bad, SHOW);
     assert!(
-        out.starts_with("S0012 1 store: corrupt snapshot: line 1:"),
+        out.starts_with("S0013 1 store: corrupt snapshot: line 1:"),
         "{out}"
     );
 }
@@ -339,7 +340,7 @@ fn a_damaged_snapshot_line_is_a_typed_error_that_names_the_line() {
             let out = stdout(&mut broken, SHOW);
             let at = i + 1;
             assert!(
-                out.starts_with(&format!("S0012 {at} store: corrupt snapshot: line {at}: ")),
+                out.starts_with(&format!("S0013 {at} store: corrupt snapshot: line {at}: ")),
                 "line {at}: {out}"
             );
             assert!(!out.contains("k1="), "no partial data: {out}");
@@ -356,11 +357,11 @@ fn a_damaged_snapshot_line_is_a_typed_error_that_names_the_line() {
     let out = stdout(&mut broken, json);
     assert!(
         out.starts_with(
-            "{\"type\":\"urn:oska:store:S0012\",\"title\":\"A snapshot line is damaged\""
+            "{\"type\":\"urn:oska:store:S0013\",\"title\":\"A snapshot line is damaged\""
         ),
         "{out}"
     );
-    assert!(out.contains("\"code\":\"S0012\",\"line\":3"), "{out}");
+    assert!(out.contains("\"code\":\"S0013\",\"line\":3"), "{out}");
     // A writer refuses it too, and leaves the files alone.
     let before = (
         broken.file("data/log").map(str::to_string),
@@ -418,7 +419,7 @@ fn a_line_that_is_dropped_moved_repeated_or_cut_is_named() {
         let mut broken = with_snapshot(&host, &text);
         let out = stdout(&mut broken, SHOW);
         assert!(
-            out.starts_with(&format!("S0012 {at} store: corrupt snapshot: line {at}: ")),
+            out.starts_with(&format!("S0013 {at} store: corrupt snapshot: line {at}: ")),
             "{what}: {out}"
         );
     }
@@ -437,7 +438,7 @@ fn a_line_from_another_snapshot_does_not_fit() {
     let mut mixed = with_snapshot(&host, &joined(&lines));
     let out = stdout(&mut mixed, SHOW);
     assert!(
-        out.starts_with("S0012 2 store: corrupt snapshot: line 2: "),
+        out.starts_with("S0013 2 store: corrupt snapshot: line 2: "),
         "{out}"
     );
 }
@@ -488,7 +489,7 @@ fn verify_names_the_damaged_snapshot_line() {
     let out = stdout(&mut broken, VERIFY);
     assert!(out.contains("\"ok\":false"), "{out}");
     assert!(out.contains("\"snapshot\":\"damaged: line 3: "), "{out}");
-    assert!(out.contains("\"code\":\"S0012\""), "{out}");
+    assert!(out.contains("\"code\":\"S0013\""), "{out}");
 }
 
 #[test]
@@ -542,7 +543,7 @@ fn a_snapshot_written_under_another_key_does_not_open() {
     let mut replayed = with_snapshot(&host, &foreign);
     let out = stdout(&mut replayed, SHOW);
     assert!(
-        out.starts_with("S0012 1 store: corrupt snapshot: line 1: it does not open"),
+        out.starts_with("S0013 1 store: corrupt snapshot: line 1: it does not open"),
         "{out}"
     );
     assert!(!out.contains("k1="), "no partial data: {out}");

@@ -169,15 +169,15 @@ fn a_new_store_writes_its_format_version_and_describe_shows_it() {
         source_stdout(&mut host, &with_capability(PUT_NEW)),
         "done\n"
     );
-    assert!(lines(&host)[0].contains("\"format\":4,"));
+    assert!(lines(&host)[0].contains("\"format\":2,"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":4,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true}\n"
+        "{\"format\":2,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true}\n"
     );
 }
 
 #[test]
-fn a_store_made_before_the_version_still_opens_and_then_grows_in_version_4() {
+fn a_store_made_before_the_version_still_opens_and_then_grows_in_version_2() {
     let mut host = old_world();
     assert_eq!(
         stdout(&mut host, DESCRIBE),
@@ -186,7 +186,7 @@ fn a_store_made_before_the_version_still_opens_and_then_grows_in_version_4() {
     assert_eq!(stdout(&mut host, PUT), "done\n");
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":4,\"sequence\":4,\"records\":2,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
+        "{\"format\":2,\"sequence\":4,\"records\":2,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
     );
 }
 

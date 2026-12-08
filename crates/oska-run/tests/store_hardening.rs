@@ -637,7 +637,7 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
                     || read.starts_with("read S0003")
                     || read.starts_with("read S0004")
                     || read.starts_with("read S0005")
-                    || read.starts_with("read S0012"),
+                    || read.starts_with("read S0013"),
                 "{context}"
             );
             typed += 1;
@@ -660,7 +660,7 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
             );
         } else {
             assert!(
-                ["S0002", "S0003", "S0004", "S0005", "S0012"]
+                ["S0002", "S0003", "S0004", "S0005", "S0013"]
                     .iter()
                     .any(|code| verify == format!("verify {code}")),
                 "{context}verify gave no code"

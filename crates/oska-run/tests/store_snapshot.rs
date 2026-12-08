@@ -506,7 +506,7 @@ fn a_damaged_snapshot_with_a_trimmed_log_is_an_error_with_no_data() {
     ] {
         let mut bad = with_snapshot(&host, &bad_text);
         let out = stdout(&mut bad, SHOW_ALL);
-        // The error is S0012, and it names the snapshot's line.
+        // The error is S0013, and it names the snapshot's line.
         assert!(out.starts_with("store: corrupt snapshot: line 2:"), "{out}");
         assert!(!out.contains("k1="), "no partial data: {out}");
         // A writer refuses it too, and leaves the files alone.

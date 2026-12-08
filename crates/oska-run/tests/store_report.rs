@@ -173,6 +173,7 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.Seal("no record key"),
         store.StoreError.Limit(9000000, 8388608),
         store.StoreError.Format(1, 9),
+        store.StoreError.Batch(10001, "a batch holds at most 10000 writes"),
         store.StoreError.NoIndex("by_name"),
         store.StoreError.SnapshotLine(3, "the hash does not match the snapshot"),
     ]

@@ -267,7 +267,7 @@ fn a_store_that_passes_the_limit_goes_on_in_a_new_segment_and_reads_back_as_one_
     for name in [SEG_6, SEG_7, SEG_8] {
         let seg = lines(&host, name);
         assert_eq!(seg.len(), 1, "{name}");
-        assert!(seg[0].contains("\"format\":4,"), "{name}: {}", seg[0]);
+        assert!(seg[0].contains("\"format\":2,"), "{name}: {}", seg[0]);
     }
     assert!(!lines(&host, FIRST_SEGMENT)[0].contains("\"format\""));
     let mut host = host;
@@ -292,7 +292,7 @@ fn a_store_that_passes_the_limit_goes_on_in_a_new_segment_and_reads_back_as_one_
 }
 
 #[test]
-fn the_format_version_marks_the_segmented_shape_and_an_old_store_still_opens() {
+fn the_format_version_does_not_mark_segments_and_an_old_store_still_opens() {
     // A store of one `log` file with records of format 1: opened, read,
     // described as version 1, and it takes a write.
     let mut host = old_world();
@@ -300,17 +300,17 @@ fn the_format_version_marks_the_segmented_shape_and_an_old_store_still_opens() {
     assert!(stdout(&mut host, DESCRIBE).starts_with("{\"format\":1,"));
     assert_eq!(stdout(&mut host, &writing(&put("k4", 9))), "done\n");
     assert_eq!(segments(&host), [FIRST_SEGMENT]);
-    // The record written now is format 4, the version that marks segments,
-    // even while the store is one file.
-    assert!(stdout(&mut host, DESCRIBE).starts_with("{\"format\":4,"));
-    // Once a segment is closed, the store is one an older version refuses
-    // (it reads formats 1 to 3 only, `S0009`), not one it would read as a
-    // short log: the first record of the second segment is format 4.
+    // The record written now is format 2, as on a store that is one file:
+    // only a batch, a many-line snapshot and a skip line name a higher version.
+    assert!(stdout(&mut host, DESCRIBE).starts_with("{\"format\":2,"));
+    // Once a segment is closed, nothing in a version marks it: the first
+    // record of the second segment is format 2 too.
     let ops = format!("{TINY}{}", put("k5", 8));
     assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
     assert_eq!(segments(&host).len(), 2);
     let second = segments(&host).remove(1);
-    assert!(lines(&host, &second)[0].contains("\"format\":4,"));
+    assert!(lines(&host, &second)[0].contains("\"format\":2,"));
+    assert!(stdout(&mut host, DESCRIBE).starts_with("{\"format\":2,"));
     assert_eq!(
         stdout(&mut host, &read_old()),
         "k1=3\nk2=-\nk3=4\nk4=9\nk5=8\nlen 4\n"
@@ -744,10 +744,10 @@ fn a_crash_that_leaves_an_empty_or_cut_new_segment_opens_and_the_store_goes_on()
 #[test]
 fn an_older_build_that_reads_only_the_file_log_sees_a_shorter_history_after_a_roll() {
     // The claim the guide makes and no more. An older build reads only the
-    // file `log`. A store of version 1 to 3 records that rolls before a
-    // version 4 record reaches `log` leaves `log` as it was: the older build
-    // reads it as a valid shorter history, with no error, and only a
-    // checkpoint could tell. (The fixture's records are version 1.)
+    // file `log`, and segments are not marked by a version. A store that
+    // rolls leaves `log` as it was: the older build reads it as a valid
+    // shorter history, with no error, and only a checkpoint could tell. (The
+    // fixture's records are version 1.)
     let mut host = old_world();
     let ops = format!("{TINY}{}", put("k4", 10));
     assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
@@ -760,17 +760,17 @@ fn an_older_build_that_reads_only_the_file_log_sees_a_shorter_history_after_a_ro
     );
     assert!(
         !log.contains("\"format\":"),
-        "no record of version 4 in `log`"
+        "a record of version 1 stays as it was"
     );
     let mut old_view = world().with_file("data/log", &log);
     assert_eq!(stdout(&mut old_view, &read_old()), OLD_STATE);
-    // A record of version 4 appended to `log` itself (no roll yet) is what an
-    // older build refuses with `S0009`: it names a version above 3.
+    // A record appended to `log` itself (no roll yet) is version 2, which an
+    // older build reads: nothing is refused for a store that segments only.
     let mut host = old_world();
     assert_eq!(stdout(&mut host, &writing(&put("k4", 10))), "done\n");
     assert_eq!(segments(&host), [FIRST_SEGMENT]);
     let last = lines(&host, FIRST_SEGMENT).pop().expect("record");
-    assert!(last.contains("\"format\":4,"), "{last}");
+    assert!(last.contains("\"format\":2,"), "{last}");
 }
 
 #[test]

@@ -72,6 +72,21 @@ fn capability_entry(ty: &Ty) -> String {
     }
 }
 
+/// Whether `name` is `std.store`'s `CheckpointCapability`, as the checker
+/// names it in a package or in a single file.
+fn is_checkpoint_capability(name: &str) -> bool {
+    matches!(
+        name,
+        "pkg.std.store.CheckpointCapability" | "store.CheckpointCapability"
+    )
+}
+
+/// Whether `name` is `std.store`'s `KeyRecovery`, the authority to replace a
+/// store's checkpoint key when the signing key is lost.
+fn is_key_recovery(name: &str) -> bool {
+    matches!(name, "pkg.std.store.KeyRecovery" | "store.KeyRecovery")
+}
+
 /// What `ty` reaches. Type arguments are expanded, and so are the fields
 /// of structs and enums, with their generics bound to the arguments. A
 /// type parameter named in `bounded` reaches itself; any other reaches
@@ -95,6 +110,23 @@ fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>
                     bearing: true,
                 },
                 DeclKind::Primitive | DeclKind::Trait => Reach::default(),
+                // The store's checkpoint capability (ADR 0053) is its own line
+                // in the report, not the directories and the signing key it
+                // holds: a program that gains one has gained authority over
+                // a store's rollback protection, which the baseline shows as
+                // a widening.
+                DeclKind::Data if is_checkpoint_capability(name) => Reach {
+                    capabilities: vec!["CheckpointCapability".to_string()],
+                    generics: Vec::new(),
+                    bearing: true,
+                },
+                // So is the recovery capability that replaces a lost key: a
+                // program that gains it can move a store to a key of its own.
+                DeclKind::Data if is_key_recovery(name) => Reach {
+                    capabilities: vec!["KeyRecovery".to_string()],
+                    generics: Vec::new(),
+                    bearing: true,
+                },
                 DeclKind::Data => {
                     let mut total = Reach::default();
                     if !expanding.iter().any(|e| e == name) {

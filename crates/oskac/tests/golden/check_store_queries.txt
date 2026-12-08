@@ -8,5 +8,5 @@ fn unknown_field: pure
 fn wrong_type: pure
 fn wrong_type_in_text_contains: pure
 fn wrong_type_in_or: pure
-fn read_only_cannot_write: DirRead, DirWrite (s)
+fn read_only_cannot_write: CheckpointCapability, DirRead, DirWrite (s)
 fn main: pure

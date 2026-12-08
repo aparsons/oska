@@ -67,3 +67,36 @@ fn a_small_program_keeps_notes_across_runs_and_both_backends_agree() {
         golden.display()
     );
 }
+
+/// The authority report of a program that opens a new store lists the
+/// checkpoint capability as its own line (ADR 0053, #1080), beside the
+/// directories it was narrowed to.
+#[test]
+fn the_authority_report_lists_the_checkpoint_capability() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args(["check", "crates/oskac/tests/fixtures/store_notes.osk"])
+        .current_dir(&root)
+        .output()
+        .expect("oskac should run");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert!(
+        text.contains("CheckpointCapability (cp)"),
+        "the capability is a line of its own: {text}"
+    );
+    assert!(
+        text.contains("restrict_to \"notes-checkpoint\""),
+        "the directory it holds is narrowed in the open: {text}"
+    );
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/check_store_notes.txt");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &text).expect("should write the golden file");
+    }
+    let expected = std::fs::read_to_string(&golden).expect("golden file should exist");
+    assert!(
+        text == expected,
+        "differs from {}; rerun with UPDATE_GOLDEN=1 if intended\n{text}",
+        golden.display()
+    );
+}

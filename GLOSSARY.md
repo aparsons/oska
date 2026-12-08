@@ -237,7 +237,7 @@ A signed pair of a sequence number and the head hash of a store's log at that se
 _Avoid_: save point, backup, anchor
 
 **Checkpoint capability**:
-The capability that holds the signing key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
+The capability that holds the checkpoint key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
 _Avoid_: signing key, anchor
 
 **Store segment**:
@@ -271,6 +271,18 @@ _Avoid_: index file, annotation
 **Block**:
 A run of consecutive live records in a merged segment that share one label and one writer, ended whenever either changes and at a skip line. It is the only unit that compression or export may take. A record carries no writer in this build, so a block is a run of one label; `Merged.blocks` lists them. Decided in ADR 0054, built in ticket #1097.
 _Avoid_: chunk, page
+
+**Checkpoint key**:
+The Ed25519 key that signs a store's checkpoint. It is held by the checkpoint capability and its public half is named in the store's marker. It is replaced on purpose with `store.replace_key`, or with a key recovery when it is lost.
+_Avoid_: signing key, store key (that is the key that seals records)
+
+**Key recovery**:
+The `KeyRecovery` capability: it names a lost checkpoint key by its public half and lets `store.recover_key` move the store to a new checkpoint key after checking the checkpoint and the log. It shows in the authority report as its own line, and a function that gains one is a widening. Give it only to the person who runs a recovery.
+_Avoid_: recovery key, signing key, admin key
+
+**Batch**:
+Several writes of a store as one record: one append and one sync, so a crash keeps all of them or none. Written with `Store.batch`, in format version 3. A merge keeps a batch's line whole, and an offset index gives all its keys the one place.
+_Avoid_: transaction, group commit
 
 **Store mode**:
 How a store protects its records on disk, fixed when the store is created and shown by `describe` and in the authority report. Sealed (the default) encrypts and authenticates each record with the store key. Authenticated writes records in the clear and makes the log tamper-evident with the hash chain and a keyed tag. Plain writes records in the clear and relies on the hash chain and the checkpoint. Authenticated and Plain stores accept only `Public` records. Not built yet.

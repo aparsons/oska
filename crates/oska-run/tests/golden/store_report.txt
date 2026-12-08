@@ -1,17 +1,17 @@
 == empty store
-{"format":4,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
 {"ok":true,"lines":0,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == three writes and a delete
-{"format":4,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true}
+{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true}
 {"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == after a snapshot
-{"format":4,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true}
+{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true}
 {"ok":true,"lines":1,"torn":false,"snapshot":"good","bad_seq":0,"code":"","why":""}
 
 == a torn last line
-{"format":4,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":true}
+{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":true}
 {"ok":true,"lines":2,"torn":true,"snapshot":"none","bad_seq":0,"code":"","why":""}
 
 == a changed record
@@ -74,9 +74,12 @@ S0009
 store: corrupt log: line 1: format version 9, this version reads 1 to 5
 {"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 5","code":"S0009","line":1,"format":9}
 S0011
-store: no index named by_name
-{"type":"urn:oska:store:S0011","title":"An index was not declared","detail":"store: no index named by_name","code":"S0011"}
+store: batch refused: 10001 writes: a batch holds at most 10000 writes
+{"type":"urn:oska:store:S0011","title":"A batch was refused","detail":"store: batch refused: 10001 writes: a batch holds at most 10000 writes","code":"S0011","writes":10001}
 S0012
+store: no index named by_name
+{"type":"urn:oska:store:S0012","title":"An index was not declared","detail":"store: no index named by_name","code":"S0012"}
+S0013
 store: corrupt snapshot: line 3: the hash does not match the snapshot
-{"type":"urn:oska:store:S0012","title":"A snapshot line is damaged","detail":"store: corrupt snapshot: line 3: the hash does not match the snapshot","code":"S0012","line":3}
+{"type":"urn:oska:store:S0013","title":"A snapshot line is damaged","detail":"store: corrupt snapshot: line 3: the hash does not match the snapshot","code":"S0013","line":3}
 
