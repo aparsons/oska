@@ -143,7 +143,8 @@ fn log_lines(host: &FakeHost) -> Vec<String> {
 fn log_syncs(host: &FakeHost) -> usize {
     host.syncs()
         .iter()
-        .filter(|s| s.starts_with("file ") && s.ends_with("data/log"))
+        // A path shows with the host's separator, a backslash on Windows.
+        .filter(|s| s.starts_with("file ") && s.replace('\\', "/").ends_with("data/log"))
         .count()
 }
 
