@@ -370,3 +370,32 @@ fn describe_says_rollback_protection_is_on() {
         "{\"format\":2,\"sequence\":3,\"records\":3,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true}\n"
     );
 }
+
+/// A checkpoint capability built from narrowed directories keeps to them
+/// (#1080): the checkpoint is written under `/cp/inner`, never beside it,
+/// and a directory capability narrowed to `/cp/inner` cannot name `/cp`
+/// through `..`, so the holder cannot reach the store's other checkpoints.
+#[test]
+fn a_narrowed_checkpoint_capability_cannot_widen() {
+    let mut host = world().with_dir("cp/inner");
+    let narrowed = program(SEED, &writing(&put("a", 1)))
+        .replace("restrict_to(\"/cp\")", "restrict_to(\"/cp/inner\")");
+    let out = common::run_differential(&mut host, &narrowed, &[]);
+    assert_eq!(out.stdout, "done\n", "{out:#?}");
+    assert!(host.file("cp/inner/checkpoint").is_some());
+    assert!(host.file("cp/checkpoint").is_none(), "nothing beside it");
+    // The narrowed directory capability cannot name its parent.
+    let widen = r#"use std.json
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    let inner = fs.write_only().restrict_to("/cp/inner")
+    match inner.write(Path.new("../checkpoint"), "x") {
+        Ok(_) => io.println("wrote")?
+        Err(_) => io.println("refused")?
+    }
+    Ok(())
+}
+"#;
+    let out = common::run_differential(&mut host, widen, &[]);
+    assert_eq!(out.stdout, "refused\n", "{out:#?}");
+    assert!(host.file("cp/checkpoint").is_none());
+}
