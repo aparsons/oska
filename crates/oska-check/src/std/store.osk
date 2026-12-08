@@ -490,8 +490,24 @@ impl<T> Codec<T> {
 // What a log says once read: the live records by key, the sequence number
 // of the last record, the hash of the last line, and whether a torn last
 // line was found.
-struct State<T> {
+cap struct State<T> {
     index: Map<Untrusted<String>, T>,
+    // The read-on-demand mode (ADR 0054, ticket #1096): where each live
+    // record is on disk, and what it takes to read one. `index` then holds
+    // only the values of a snapshot of one line, which has no place to read
+    // them from; every other live record is in `locs` and is read, and
+    // checked, each time it is asked for. `labels` has a key for every live
+    // record in either mode, in the order of their first write.
+    locs: Map<Untrusted<String>, Loc>,
+    fetcher: Option<Fetcher<T>>,
+    // The snapshot the records with a `line` in their `Loc` are in: its
+    // sequence number, its link to the log and its number of lines.
+    snap_seq: Int,
+    snap_head: Untrusted<String>,
+    snap_total: Int,
+    // Why the last declared index could not be built (a record that did not
+    // read), which an indexed scan then says instead of `NoIndex`.
+    index_error: Option<StoreError>,
     labels: Map<Untrusted<String>, Label>,
     indexes: List<Idx<T>>,
     ordered: List<Oidx<T>>,
@@ -528,12 +544,34 @@ struct State<T> {
     seg_limit: Int,
 }
 
+// Where a live record is, for the read-on-demand mode: the file, the byte
+// the record's line starts at, its length without the line break, and the
+// record's sequence number. `line` is the number of the snapshot line that
+// holds it, or `0` for a record of the log.
+struct Loc {
+    file: String,
+    at: Int,
+    len: Int,
+    seq: Int,
+    line: Int,
+}
+
+// What a read on demand needs: the directory to read, the key schedule that
+// opens a record, and the codec that gives the value.
+cap struct Fetcher<T> {
+    read: DirRead,
+    prk: Secret<Bytes>,
+    codec: Codec<T>,
+}
+
 // A snapshot that was read and checked: the live records and their labels
 // as of record `seq`, whose line hashes to `head`.
 struct Snap<T> {
     seq: Int,
     head: Untrusted<String>,
     index: Map<Untrusted<String>, T>,
+    locs: Map<Untrusted<String>, Loc>,
+    total: Int,
     labels: Map<Untrusted<String>, Label>,
 }
 
@@ -547,7 +585,119 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES)
+    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES)
+}
+
+fn same_label(a: Label, b: Label) -> Bool {
+    a.classification.rank() == b.classification.rank() && a.trust.rank() == b.trust.rank()
+}
+
+// The value of the live record under `key`: the one held in memory, or in
+// the read-on-demand mode the one read from its place on disk now. It is
+// checked as a replayed record is (`read_loc`), so a file changed since the
+// open is `Err`, never a value. `Ok(None)` when there is no such record.
+fn value_of<T>(state: State<T>, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+    match state.index.get(key) {
+        Some(v) => {
+            return Ok(Some(v))
+        }
+        None => {}
+    }
+    match state.locs.get(key) {
+        Some(loc) => {
+            match state.fetcher {
+                Some(f) => {
+                    let v = read_loc(f, state, key, loc)?
+                    Ok(Some(v))
+                }
+                None => Ok(None)
+            }
+        }
+        None => Ok(None)
+    }
+}
+
+// Read the record at `loc` with a ranged read and check it as the replay
+// did: its hash, its sequence number, its seal and content, that it is a
+// `put` of `key`, that its label is the one the open indexed, and that its
+// value is of the store's type. The link to the record before it is not
+// checked again: the chain was checked whole at open, and the hash and the
+// sequence number that are checked now tie the line to its place in it. A
+// record of a snapshot is checked as `open_snapshot_line` checks it.
+fn read_loc<T>(f: Fetcher<T>, state: State<T>, key: Untrusted<String>, loc: Loc) -> Result<T, StoreError> {
+    let bytes = match f.read.read_bytes_at(Path.new(loc.file), loc.at, loc.len) {
+        Ok(b) => b
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    let line = match bytes.to_text() {
+        Some(t) => t
+        None => {
+            return Err(chain(loc.seq, "the record is not text"))
+        }
+    }
+    let want = match state.labels.get(key) {
+        Some(l) => l
+        None => state.floor
+    }
+    if loc.line > 0 {
+        return read_snapshot_loc(f, state, key, loc, line, want)
+    }
+    let c = check_line(line, loc.seq, loc.seq, None, f.prk)?
+    if !c.put || c.name != key {
+        return Err(chain(loc.seq, "the record is not the one the index names"))
+    }
+    if !same_label(higher(c.written, state.floor), want) {
+        return Err(chain(loc.seq, "the record's label is not the one it had at open"))
+    }
+    match f.codec.decode(c.stored) {
+        Some(t) => Ok(t)
+        None => Err(content(loc.seq, "the value is not of the store's type"))
+    }
+}
+
+fn read_snapshot_loc<T>(f: Fetcher<T>, state: State<T>, key: Untrusted<String>, loc: Loc, line: Untrusted<String>, want: Label) -> Result<T, StoreError> {
+    let n = loc.line
+    let sl = match snap_line(line, n) {
+        Ok(l) => l
+        Err(bad) => {
+            return Err(StoreError.SnapshotLine(n, bad.why))
+        }
+    }
+    let first: Untrusted<String> = FIRST
+    let link = match sl.header.text("link") {
+        Some(l) => l
+        None => first
+    }
+    let opened = match open_snapshot_line(sl, n, state.snap_total, state.snap_seq, state.snap_head, link, f.prk) {
+        Ok(c) => c
+        Err(bad) => {
+            return Err(StoreError.SnapshotLine(n, bad.why))
+        }
+    }
+    let d = match decode_record(opened, f.codec) {
+        Ok(d) => d
+        Err(bad) => {
+            return Err(StoreError.SnapshotLine(n, bad.why))
+        }
+    }
+    if d.name != key {
+        return Err(StoreError.SnapshotLine(n, "the record is not the one the index names"))
+    }
+    if !same_label(higher(d.written, state.floor), want) {
+        return Err(StoreError.SnapshotLine(n, "the record's label is not the one it had at open"))
+    }
+    Ok(d.value)
+}
+
+// The error an indexed scan gives for a name that is not declared: the
+// reason the declaration did not build, when there is one.
+fn no_index<T>(state: State<T>, name: String) -> StoreError {
+    match state.index_error {
+        Some(e) => e
+        None => StoreError.NoIndex(name)
+    }
 }
 
 // A declared in-memory hash index (ticket #1092): the field's value, as
@@ -628,7 +778,7 @@ fn scan_index<T>(state: State<T>, name: String, field: Untrusted<String>, query:
             }
             var rows = []
             for entry in bucket.entries() {
-                match state.index.get(entry.key) {
+                match value_of(state, entry.key)? {
                     Some(value) => {
                         if query.matches(value) {
                             let label = match state.labels.get(entry.key) {
@@ -644,14 +794,26 @@ fn scan_index<T>(state: State<T>, name: String, field: Untrusted<String>, query:
             return Ok(rows)
         }
     }
-    Err(StoreError.NoIndex(name))
+    Err(no_index(state, name))
 }
 
-// `state` with the index `name` declared over `of`, built from its records.
+// `state` with the index `name` declared over `of`, built from its records,
+// each read on demand in turn in that mode. A record that does not read
+// leaves the index undeclared and is what a scan through it says.
 fn declare_index<T>(state: State<T>, name: String, of: fn(T) -> Untrusted<String>) -> State<T> {
     var idx = Idx(name: name, of: of, buckets: Map.new())
-    for entry in state.index.entries() {
-        idx = idx_add(idx, entry.key, entry.value)
+    for entry in state.labels.entries() {
+        match value_of(state, entry.key) {
+            Ok(Some(value)) => {
+                idx = idx_add(idx, entry.key, value)
+            }
+            Ok(None) => {}
+            Err(e) => {
+                var failed = state
+                failed.index_error = Some(e)
+                return failed
+            }
+        }
     }
     var indexes = []
     for other in state.indexes {
@@ -662,6 +824,7 @@ fn declare_index<T>(state: State<T>, name: String, of: fn(T) -> Untrusted<String
     indexes.push(idx)
     var next = state
     next.indexes = indexes
+    next.index_error = None
     next
 }
 
@@ -768,9 +931,19 @@ impl<T> Oidx<T> {
 // records by one sort.
 fn declare_ordered<T>(state: State<T>, name: String, of: fn(T) -> OKey) -> State<T> {
     var entries = []
-    for entry in state.index.entries() {
-        let f = of(entry.value)
-        entries.push(OEntry(n: f.n, s: f.s, key: entry.key))
+    for entry in state.labels.entries() {
+        match value_of(state, entry.key) {
+            Ok(Some(value)) => {
+                let f = of(value)
+                entries.push(OEntry(n: f.n, s: f.s, key: entry.key))
+            }
+            Ok(None) => {}
+            Err(e) => {
+                var failed = state
+                failed.index_error = Some(e)
+                return failed
+            }
+        }
     }
     var ordered = []
     for other in state.ordered {
@@ -781,6 +954,7 @@ fn declare_ordered<T>(state: State<T>, name: String, of: fn(T) -> OKey) -> State
     ordered.push(Oidx(name: name, of: of, entries: entries.sorted_by(oentry_order)))
     var next = state
     next.ordered = ordered
+    next.index_error = None
     next
 }
 
@@ -808,20 +982,20 @@ impl<T> State<T> {
     }
 }
 
-fn row_at<T>(state: State<T>, query: Query<T>, key: Untrusted<String>) -> Option<Row<T>> {
-    match state.index.get(key) {
+fn row_at<T>(state: State<T>, query: Query<T>, key: Untrusted<String>) -> Result<Option<Row<T>>, StoreError> {
+    match value_of(state, key)? {
         Some(value) => {
             if query.matches(value) {
                 let label = match state.labels.get(key) {
                     Some(l) => l
                     None => state.floor
                 }
-                Some(Row(key: key, value: value, label: label))
+                Ok(Some(Row(key: key, value: value, label: label)))
             } else {
-                None
+                Ok(None)
             }
         }
-        None => None
+        None => Ok(None)
     }
 }
 
@@ -831,7 +1005,7 @@ fn find_ordered<T>(state: State<T>, name: String) -> Result<Oidx<T>, StoreError>
             return Ok(idx)
         }
     }
-    Err(StoreError.NoIndex(name))
+    Err(no_index(state, name))
 }
 
 // The rows whose indexed field is in `first..last` (the entries `first` up
@@ -844,7 +1018,7 @@ fn range_rows<T>(state: State<T>, idx: Oidx<T>, first: Int, last: Int, query: Qu
     var rows = []
     var i = first
     while i < last {
-        match row_at(state, query, idx.entries.at(i).key) {
+        match row_at(state, query, idx.entries.at(i).key)? {
             Some(row) => rows.push(row)
             None => {}
         }
@@ -892,7 +1066,7 @@ fn page_ordered<T>(state: State<T>, name: String, query: Query<T>, budget: Int, 
         let at = if descending { total - 1 - seen } else { seen }
         examined = examined + 1
         seen = seen + 1
-        match row_at(state, query, idx.entries.at(at).key) {
+        match row_at(state, query, idx.entries.at(at).key)? {
             Some(row) => rows.push(row)
             None => {}
         }
@@ -1044,18 +1218,22 @@ fn text_order(a: Untrusted<String>, b: Untrusted<String>) -> Ordering {
 // a scan would examine, not the rows it returns, so a query cannot read more
 // than the caller allowed. Nothing is returned on an error.
 fn scan_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
-    let live = state.index.len()
+    let live = state.labels.len()
     if live > budget {
         return Err(StoreError.Budget(live, budget))
     }
     var rows = []
-    for entry in state.index.entries() {
-        if query.matches(entry.value) {
-            let label = match state.labels.get(entry.key) {
-                Some(l) => l
-                None => state.floor
+    for entry in state.labels.entries() {
+        match value_of(state, entry.key) {
+            Ok(Some(value)) => {
+                if query.matches(value) {
+                    rows.push(Row(key: entry.key, value: value, label: entry.value))
+                }
             }
-            rows.push(Row(key: entry.key, value: entry.value, label: label))
+            Ok(None) => {}
+            Err(e) => {
+                return Err(e)
+            }
         }
     }
     match query.order {
@@ -1130,7 +1308,7 @@ pub cap struct Store<T> {
 }
 
 // A store open for reading.
-pub struct Reader<T> {
+pub cap struct Reader<T> {
     state: State<T>,
 }
 
@@ -1649,7 +1827,7 @@ impl Lines {
 // would find first is found first: a snapshot's disagreement with the log's
 // start is found at its first line, and one with its end, which needs every
 // line, at the end.
-fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>) -> Result<State<T>, StoreError> {
+fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>, lazy: Bool) -> Result<State<T>, StoreError> {
     var lines = log
     var state: State<T> = empty_state(floor)
     state.fresh = false
@@ -1735,6 +1913,10 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                         return Err(disagree(at + 1, "the record is not the one the snapshot ends at"))
                     }
                     state.index = snap.index
+                    state.locs = snap.locs
+                    state.snap_seq = snap.seq
+                    state.snap_head = snap.head
+                    state.snap_total = snap.total
                     for entry in snap.labels.entries() {
                         state.labels.put(entry.key, higher(entry.value, floor))
                     }
@@ -1753,7 +1935,14 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
         if c.put {
             match codec.decode(c.stored) {
                 Some(t) => {
-                    state.index.put(c.name, t)
+                    if lazy {
+                        // The value was decoded to check it and is not kept:
+                        // only where its line is, which `lines` knows.
+                        let _ = state.index.remove(c.name)
+                        state.locs.put(c.name, Loc(file: lines.name, at: lines.served - line.byte_len() - 1, len: line.byte_len(), seq: state.seq + 1, line: 0))
+                    } else {
+                        state.index.put(c.name, t)
+                    }
                     state.labels.put(c.name, higher(c.written, floor))
                 }
                 None => {
@@ -1762,6 +1951,7 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
             }
         } else {
             let _ = state.index.remove(c.name)
+            let _ = state.locs.remove(c.name)
             let _ = state.labels.remove(c.name)
         }
         state.seq = state.seq + 1
@@ -1830,7 +2020,7 @@ fn read_log(read: DirRead) -> Result<Option<Untrusted<String>>, StoreError> {
 // format 3, is read as it was. A snapshot that does not check is not an
 // error here: `why` and `line` say why and where (`line` is `0` for no
 // line), and the replay decides.
-fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<Found<T>, StoreError> {
+fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, lazy: Bool) -> Result<Found<T>, StoreError> {
     let present = match read.exists(Path.new("snapshot")) {
         Ok(p) => p
         Err(e) => {
@@ -1843,7 +2033,7 @@ fn find_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
     // Read in chunks when it checks. A snapshot that does not is read again
     // whole and found damaged by the same code `verify` uses, so that what is
     // said of it, and at which line, does not depend on how it was read.
-    match stream_snapshot(read, prk, codec) {
+    match stream_snapshot(read, prk, codec, lazy) {
         Some(found) => {
             return Ok(found)
         }
@@ -2118,7 +2308,7 @@ fn snapshot_found<T>(opened: SnapHead, codec: Codec<T>) -> Found<T> {
             return Found(snap: None, why: "no records", line: 0)
         }
     }
-    var snap: Snap<T> = Snap(seq: opened.seq, head: opened.head, index: Map.new(), labels: Map.new())
+    var snap: Snap<T> = Snap(seq: opened.seq, head: opened.head, index: Map.new(), locs: Map.new(), total: 0, labels: Map.new())
     var at = opened.base
     for record in records {
         match decode_record(record, codec) {
@@ -2142,7 +2332,7 @@ fn snapshot_found<T>(opened: SnapHead, codec: Codec<T>) -> Found<T> {
 // records, not the file's text and its opened content as well. `None` when
 // anything is wrong with it, or it cannot be read: the caller reads it whole
 // to say what. A snapshot that checks gives the same records here as there.
-fn stream_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Option<Found<T>> {
+fn stream_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, lazy: Bool) -> Option<Found<T>> {
     var lines = match open_lines(read, Path.new("snapshot")) {
         Ok(l) => l
         Err(_) => {
@@ -2195,7 +2385,7 @@ fn stream_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Opt
     if total < 1 || seq < 1 {
         return None
     }
-    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new())
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), locs: Map.new(), total: total, labels: Map.new())
     var link: Untrusted<String> = FIRST
     var n = 1
     while n <= total {
@@ -2231,7 +2421,12 @@ fn stream_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Opt
         } else {
             match decode_record(content, codec) {
                 Ok(d) => {
-                    snap.index.put(d.name, d.value)
+                    if lazy {
+                        // Decoded to check it, not kept: where its line is.
+                        snap.locs.put(d.name, Loc(file: "snapshot", at: lines.served - text.byte_len() - 1, len: text.byte_len(), seq: seq, line: n))
+                    } else {
+                        snap.index.put(d.name, d.value)
+                    }
                     snap.labels.put(d.name, d.written)
                 }
                 Err(_) => {
@@ -2256,8 +2451,8 @@ fn stream_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Opt
 
 // What the files say, through the snapshot when it checks, and whether the
 // store is protected (it has the `protected` marker of ADR 0053).
-fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
-    var state = recover_files(read, prk, codec, floor)?
+fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, lazy: Bool) -> Result<State<T>, StoreError> {
+    var state = recover_files(read, prk, codec, floor, lazy)?
     state.protected = sync_exists(read.exists(Path.new(MARKER)))?
     Ok(state)
 }
@@ -2269,11 +2464,15 @@ fn sync_exists(result: Result<Bool, IoError>) -> Result<Bool, StoreError> {
     }
 }
 
-fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label) -> Result<State<T>, StoreError> {
-    let found = find_snapshot(read, prk, codec, floor)?
+fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, lazy: Bool) -> Result<State<T>, StoreError> {
+    let found = find_snapshot(read, prk, codec, floor, lazy)?
     let segs = list_segments(read)?
     if segs.len() > 0 {
-        replay(seg_lines(read, segs), prk, codec, floor, found)
+        var state = replay(seg_lines(read, segs), prk, codec, floor, found, lazy)?
+        if lazy {
+            state.fetcher = Some(Fetcher(read: read, prk: prk, codec: codec))
+        }
+        Ok(state)
     } else {
         if found.snap.is_some() || found.why.len() > 0 {
             return Err(StoreError.Snapshot(0, "the log is missing, and a snapshot is there"))
@@ -2282,8 +2481,8 @@ fn recover_files<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: L
     }
 }
 
-fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Result<State<T>, StoreError> {
-    recover(read, prk, codec, capability_label())
+fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, lazy: Bool) -> Result<State<T>, StoreError> {
+    recover(read, prk, codec, capability_label(), lazy)
 }
 
 // Open the store in the directory `read` reaches, for reading only. A torn
@@ -2291,7 +2490,22 @@ fn load<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>) -> Result<State<T
 // an error (`S0002` to `S0005`). A reader never writes, takes no lock, and sees the records
 // that were acknowledged when it opened.
 pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Reader<T>, StoreError> {
-    let state = load(read, schedule(key), codec)?
+    read_with(false, read, key, codec)
+}
+
+// As `read`, but the reader reads each value from the file when it is asked
+// for (`get` and `try_get`, a scan), so that a store larger than memory can
+// be read: open checks every record and keeps the place of each live one,
+// not its value (ADR 0054). A read on demand is checked again, and a file
+// that was changed since is `Err` from `try_get` or a scan. The writer must
+// not take a snapshot while this reader is in use: it removes the segments
+// the reader reads from.
+pub fn read_large<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Reader<T>, StoreError> {
+    read_with(true, read, key, codec)
+}
+
+fn read_with<T>(lazy: Bool, read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Reader<T>, StoreError> {
+    let state = load(read, schedule(key), codec, lazy)?
     if state.protected {
         return Err(StoreError.Checkpoint(0, "the store is protected: read it with its checkpoint capability"))
     }
@@ -2302,7 +2516,16 @@ pub fn read<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Rea
 // checkpoint as `open` does (ADR 0053). An older store has no checkpoint and
 // is read with `read`.
 pub fn read_protected<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability) -> Result<Reader<T>, StoreError> {
-    let state = load(read, schedule(key), codec)?
+    read_protected_with(false, read, key, codec, cp)
+}
+
+// `read_protected` with reads on demand, as `read_large` does.
+pub fn read_large_protected<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability) -> Result<Reader<T>, StoreError> {
+    read_protected_with(true, read, key, codec, cp)
+}
+
+fn read_protected_with<T>(lazy: Bool, read: DirRead, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability) -> Result<Reader<T>, StoreError> {
+    let state = load(read, schedule(key), codec, lazy)?
     if state.fresh && !state.protected {
         // No store is there. A checkpoint past sequence 0 says that one was.
         if sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))? {
@@ -2333,10 +2556,25 @@ pub fn read_protected<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>, cp:
 // signed by another key, and when the store is older and has no checkpoint.
 // Each `put` and `delete` keeps a new checkpoint before it returns `Ok`.
 pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    open_with(false, read, dir, key, codec, cp, body)
+}
+
+// `open` with reads on demand (ADR 0054, ticket #1096): open checks every
+// record, as `open` does, and keeps in memory where each live record is, its
+// key and its label, not its value. `get`, `try_get`, a scan and a snapshot
+// read the value from the file when they need it, and check it again as a
+// replayed record is checked. Memory grows with the number of keys, so a
+// store larger than memory opens and serves reads. Everything else is as for
+// `open`, and a store written by either is read by the other.
+pub fn open_large<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    open_with(true, read, dir, key, codec, cp, body)
+}
+
+fn open_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor)?
+        let state = recover(read, prk, codec, floor, lazy)?
         if state.fresh {
             create_protected(read, locked, cp, state)?
         } else {
@@ -2362,10 +2600,19 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
 // a protected store is refused with `Checkpoint` (`S0010`). Where the
 // store is older, `describe` says rollback protection is off.
 pub fn open_unprotected<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    open_unprotected_with(false, read, dir, key, codec, body)
+}
+
+// `open_unprotected` with reads on demand, as `open_large` does.
+pub fn open_large_unprotected<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    open_unprotected_with(true, read, dir, key, codec, body)
+}
+
+fn open_unprotected_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor)?
+        let state = recover(read, prk, codec, floor, lazy)?
         if state.protected {
             return Err(StoreError.Checkpoint(0, "the store is protected: open it with its checkpoint capability"))
         }
@@ -2421,14 +2668,15 @@ impl Description {
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: state.format, sequence: state.seq, records: state.index.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: state.protected)
+    Description(format: state.format, sequence: state.seq, records: state.labels.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: state.protected)
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
 // same directory capability and store key, a reader's authority and nothing
 // more. A damaged store is an error, as for `read`; `verify` says where.
 pub fn describe<T>(read: DirRead, key: Secret<Bytes>, codec: Codec<T>) -> Result<Description, StoreError> {
-    let state = load(read, schedule(key), codec)?
+    // Read on demand: the answer needs no value, so none is kept.
+    let state = load(read, schedule(key), codec, true)?
     Ok(describe_state(state))
 }
 
@@ -2862,13 +3110,27 @@ fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
 
 impl<T> Reader<T> {
     // The record under `key`, or `None`.
+    // In a store opened for reads on demand, a record that cannot be read
+    // or does not check is `None` here, as an absent one is: use `try_get`
+    // to tell them apart.
     pub fn get(self, key: Untrusted<String>) -> Option<T> {
-        self.state.index.get(key)
+        match value_of(self.state, key) {
+            Ok(v) => v
+            Err(_) => None
+        }
+    }
+
+    // The record under `key`: `Ok(None)` when there is none, and `Err` when
+    // it is in the file and the read on demand fails or does not check (a
+    // changed byte is `S0002` or `S0003`, a file that cannot be read `S0001`).
+    // In a store that holds its values in memory it is `Ok` always.
+    pub fn try_get(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+        value_of(self.state, key)
     }
 
     // How many records there are.
     pub fn len(self) -> Int {
-        self.state.index.len()
+        self.state.labels.len()
     }
 
     // What the store is, as `describe` gives it.
@@ -2939,13 +3201,27 @@ impl<T> Reader<T> {
 
 impl<T> Store<T> {
     // The record under `key`, or `None`.
+    // In a store opened for reads on demand, a record that cannot be read
+    // or does not check is `None` here, as an absent one is: use `try_get`
+    // to tell them apart.
     pub fn get(self, key: Untrusted<String>) -> Option<T> {
-        self.state.index.get(key)
+        match value_of(self.state, key) {
+            Ok(v) => v
+            Err(_) => None
+        }
+    }
+
+    // The record under `key`: `Ok(None)` when there is none, and `Err` when
+    // it is in the file and the read on demand fails or does not check (a
+    // changed byte is `S0002` or `S0003`, a file that cannot be read `S0001`).
+    // In a store that holds its values in memory it is `Ok` always.
+    pub fn try_get(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+        value_of(self.state, key)
     }
 
     // How many records there are.
     pub fn len(self) -> Int {
-        self.state.index.len()
+        self.state.labels.len()
     }
 
     // What the store is, as `describe` gives it.
@@ -3060,10 +3336,18 @@ impl<T> Store<T> {
     pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
         let label = self.new_label()
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)))?
-        self.commit(body)?
-        self.state.indexes = idx_change(self.state.indexes, key, self.state.index.get(key), Some(value))
-        self.state.change_ordered(key, self.state.index.get(key), Some(value))
-        self.state.index.put(key, value)
+        // The record it replaces, for the indexes, is read before anything is
+        // written, so a record that does not read refuses the write.
+        let old = self.old_value(key)?
+        let loc = self.commit(body)?
+        self.state.indexes = idx_change(self.state.indexes, key, old, Some(value))
+        self.state.change_ordered(key, old, Some(value))
+        if self.state.fetcher.is_some() {
+            let _ = self.state.index.remove(key)
+            self.state.locs.put(key, loc)
+        } else {
+            self.state.index.put(key, value)
+        }
         self.state.labels.put(key, label)
         self.snapshot_by_policy()
         Ok(())
@@ -3074,13 +3358,24 @@ impl<T> Store<T> {
     pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
         let label = self.new_label()
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None)?
-        self.commit(body)?
-        self.state.indexes = idx_change(self.state.indexes, key, self.state.index.get(key), None)
-        self.state.change_ordered(key, self.state.index.get(key), None)
+        let old = self.old_value(key)?
+        let _ = self.commit(body)?
+        self.state.indexes = idx_change(self.state.indexes, key, old, None)
+        self.state.change_ordered(key, old, None)
         let _ = self.state.index.remove(key)
+        let _ = self.state.locs.remove(key)
         let _ = self.state.labels.remove(key)
         self.snapshot_by_policy()
         Ok(())
+    }
+
+    // The live value under `key` that the indexes hold, or `None` when no
+    // index is declared (a read on demand then has no use for it).
+    fn old_value(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+        if self.state.indexes.len() == 0 && self.state.ordered.len() == 0 {
+            return Ok(None)
+        }
+        value_of(self.state, key)
     }
 
     // The snapshot policy: after a commit, take a snapshot when the records
@@ -3139,17 +3434,21 @@ impl<T> Store<T> {
         Ok(())
     }
 
-    fn commit(var self, body: Untrusted<String>) -> Result<(), StoreError> {
+    // Append the record and return where its line is, for the read on demand.
+    fn commit(var self, body: Untrusted<String>) -> Result<Loc, StoreError> {
         let id = hash(body)
         let line = "{id} {body}\n"
+        var at = self.state.active_bytes
         if self.state.active_bytes > 0 && self.state.active_bytes >= self.state.seg_limit {
             self.roll(self.state.seq + 1, line)?
+            at = 0
         } else {
             let file = self.dir.restrict_to_file(Path.new(self.state.active))
             sync_io(file.append(line))?
             sync_io(file.sync())?
             self.state.active_bytes = self.state.active_bytes + line.byte_len()
         }
+        let loc = Loc(file: self.state.active, at: at, len: line.byte_len() - 1, seq: self.state.seq + 1, line: 0)
         match self.cp {
             Some(cp) => write_checkpoint(cp, self.state.seq + 1, id)?
             None => {}
@@ -3159,7 +3458,7 @@ impl<T> Store<T> {
         self.state.last = "{id} {body}"
         self.state.since = self.state.since + 1
         self.state.since_bytes = self.state.since_bytes + id.byte_len() + body.byte_len() + 2
-        Ok(())
+        Ok(loc)
     }
 
     // Write a snapshot of every live record and drop the log's front, so
@@ -3181,8 +3480,17 @@ impl<T> Store<T> {
         self.state.since = 0
         self.state.since_bytes = 0
         let tmp = Path.new("snapshot.tmp")
-        write_snapshot(self.dir, tmp, self.prk, self.codec, self.state)?
+        let placed = write_snapshot(self.dir, tmp, self.prk, self.codec, self.state)?
         sync_io(self.dir.rename(tmp, Path.new("snapshot")))?
+        if self.state.fetcher.is_some() {
+            // The records are in the snapshot now, and the log's front is
+            // about to go: each is read from its snapshot line from here on.
+            self.state.locs = placed
+            self.state.index = Map.new()
+            self.state.snap_seq = self.state.seq
+            self.state.snap_head = self.state.head
+            self.state.snap_total = self.state.labels.len() + 1
+        }
         sync_io(self.dir.sync())?
         match self.cp {
             Some(cp) => write_checkpoint(cp, self.state.seq, self.state.head)?
@@ -3224,31 +3532,44 @@ impl<T> Store<T> {
 // read and checked one line at a time, and a damaged line is found by its
 // number. Each line names the one before it, so a dropped, moved or
 // repeated line fails.
-fn write_snapshot<T>(dir: DirWrite, tmp: Path, prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<(), StoreError> {
-    let entries = state.index.entries()
+fn write_snapshot<T>(dir: DirWrite, tmp: Path, prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<Map<Untrusted<String>, Loc>, StoreError> {
+    let entries = state.labels.entries()
     let total = entries.len() + 1
     let first = snapshot_line(prk, state, 1, total, FIRST, json.Value.Object([number("records", total - 1)]))?
     sync_io(dir.write(tmp, "{first}\n"))?
     let file = dir.restrict_to_file(tmp)
     var link = hash(first)
     var n = 2
+    var at = first.byte_len() + 1
+    // Where each record went, for a store that reads on demand. Each value
+    // is read when its line is written (checked as any read is), so the
+    // memory held is one record, not the live records.
+    var placed: Map<Untrusted<String>, Loc> = Map.new()
     for entry in entries {
-        let label = match state.labels.get(entry.key) {
-            Some(l) => l
-            None => state.floor
+        let label = entry.value
+        let value = match value_of(state, entry.key)? {
+            Some(v) => v
+            None => {
+                return Err(StoreError.Seal("a live record has no value"))
+            }
         }
         let record = json.Value.Object([
             json.Member(key: "key", value: json.Value.Text(entry.key)),
             json.Member(key: "class", value: json.Value.Text(label.classification.name())),
             json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
-            json.Member(key: "value", value: codec.encode(entry.value)),
+            json.Member(key: "value", value: codec.encode(value)),
         ])
         let line = snapshot_line(prk, state, n, total, link, record)?
         sync_io(file.append("{line}\n"))?
+        if state.fetcher.is_some() {
+            placed.put(entry.key, Loc(file: "snapshot", at: at, len: line.byte_len(), seq: state.seq, line: n))
+        }
+        at = at + line.byte_len() + 1
         link = hash(line)
         n = n + 1
     }
-    sync_io(file.sync())
+    sync_io(file.sync())?
+    Ok(placed)
 }
 
 // Line `n` of `total` of the snapshot of `state`: the hash of the rest, a

@@ -456,6 +456,7 @@ const OUTSIDE_CODE: &[(&str, &str)] = &[
     ("std.p256_ops", "Entry"),
     ("std.sorted", "Set"),
     ("std.map", "Set"),
+    ("std.store", "Set"),
 ];
 
 /// The module path of `source`, when it is the text of `std.rt` or of a

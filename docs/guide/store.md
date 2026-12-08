@@ -99,13 +99,14 @@ Inside `body`, a `Store<T>` has these methods:
 - `get(key)` gives the record under `key`, or `None`.
 - `delete(key)` removes the record under `key`.
 - `len()` counts the live records.
+- `try_get(key)` is `get` that can say why a read failed. See [stores larger than memory](#stores-larger-than-memory).
 - `scan(query, budget)` gives the records that match a query. See [queries](#queries-and-scan-budgets).
 - `label(key)` gives the label of a record. See [labels](#labels-and-trust).
 - `snapshot()` writes a snapshot. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
-A `Reader<T>` has `get`, `len`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
+A `Reader<T>` has `get`, `try_get`, `len`, `label`, `scan`, `opened` and `describe`. It has no `put`, `delete` or `snapshot`. A call to one of them is a check error (`E0228`).
 
 A key is `Untrusted<String>`. A record's text fields are `Untrusted<String>` too.
 
@@ -235,11 +236,28 @@ Open reads the segments in order, `log` first, as one log through the chunked re
 
 The format version does not stop an older build from reading a segmented store as a shorter log. An older build reads only the file `log`. It refuses with `S0009` a store whose `log` already holds a record of version 4; a store that rolled into `log.<n>` while `log` held only records of version 1 to 3 looks to it like a shorter history, and only the checkpoint of a protected store catches that. Do not open a store with an older build after a newer one wrote it. A crash while a segment closes leaves the old segment, and perhaps an empty or cut new file, which open takes (the cut line is dropped, an empty last segment is the active one). A snapshot removes the closed segments, oldest first, syncing the directory after each removal so that a crash leaves the newest run and never a hole, and keeps the active one whole; a store whose log is the one `log` file still replaces it with its last record. A file in the directory that is not exactly `log` or `log.` and 12 digits (`log.tmp`, for one) is not a segment and is left alone.
 
-Not built yet from ADR 0054: the sealed segment header, the offset index and ranged reads, hint files, and merge. An open still reads every record after the snapshot, so a store is not yet larger than memory.
+Not built yet from ADR 0054: the sealed segment header, hint files, and merge. The offset index is built, as an opt-in: see [stores larger than memory](#stores-larger-than-memory).
+
+## Stores larger than memory
+
+`store.open`, `store.read` and the other opens hold every live value in memory, so a store is as large as that memory. For a store whose live records do not fit, open it with `store.open_large(read, dir, key, codec, cp, body)`, `store.open_large_unprotected(...)`, `store.read_large(read, key, codec)` or `store.read_large_protected(read, key, codec, cp)`. They take the same arguments as the ones without `_large`, check the log, the snapshot and the checkpoint exactly as they do (every record is read, its seal opened and its value decoded once), and then keep for each live record only its key, its label and **where its line is**: the file, the byte it starts at, its length and its sequence number. The value is dropped after the check. Memory then grows with the number of keys, not with the size of the values (ADR 0054). The files are the same as the other mode writes, so a store can be opened either way from one run to the next.
+
+A read goes to the file when it needs a value, with one ranged read (`DirRead.read_bytes_at`) of that line. It is checked as a replayed record is: the hash of the line, its sequence number, its seal, that it is a `put` of the key asked for, that its label is the one the open indexed (the label never comes from the file at read time), and that its value is of the store's type. A line of the snapshot is checked as the snapshot checks it (its hash and its seal, with its line number, the number of lines and the snapshot's sequence number and link). The link to the record before it is not checked again: the chain was checked whole at open, and the hash and the sequence number tie a line to its place in it. A byte changed in a file after the open is therefore an error on the read that needs it, never a changed value: `S0002` for a hash, a sequence number or a place that is not the record's, `S0003` for a seal, `S0012` for a snapshot line, `S0001` when the file is shorter or gone.
+
+- `try_get(key)` gives `Result<Option<T>, StoreError>`: `Ok(None)` when there is no record, `Err` when the read fails or does not check. `get(key)` is as before and gives `None` for a record that does not read, the same as for one that is absent, so in a large store use `try_get` where the difference matters.
+- A scan, a page and an indexed scan read the records they examine one at a time; they return `Err` for a record that does not read. Their budget counts records, as before: a scan of a store of more records than the budget is refused before any record is read, so a query cannot read more records than the caller allowed. It does not count bytes.
+- A hash or ordered index is built, when declared, by reading every record once (one at a time, so the memory held is the index); the index itself lives in memory as before. If a record does not read, the index is not built and a scan through it says why (the error of the record) instead of `S0011`.
+- `put` reads the record it replaces only when an index is declared, and before it writes anything: a record that does not read refuses the write.
+- `snapshot()` reads each live record and writes it, one at a time, so a snapshot of a store larger than memory needs no more memory than the keys. A snapshot does that for every `snapshot_after` limit, so a large store should set the limit high.
+- A `Reader` from `read_large` holds the key schedule and the directory capability to read with. It reads from the files as they were at open: a writer that takes a snapshot removes the closed segments it reads from, so a large reader must not be used while a writer snapshots the same store.
+- `store.describe` reads on demand, so it no longer holds the values.
+
+What it costs: a `get` is one file read and one decryption, instead of a lookup in memory, and open still reads and checks every record, so open time is unchanged; only the memory changes. The key index (key, label and place of each live record) must fit in memory. The memory limit test is `crates/oska-run/tests/store_offset_index.rs`.
+
 
 ## Limits and when to leave
 
-The store is for small data that one program owns: settings, notes, a work queue, an agent's memory. It reads the log and the snapshot in chunks when it opens, and keeps every live record in memory, so it gets slower and larger in proportion to the number of records. Measure on your own machine with `scripts/bench-native.sh` (`OSKA_BENCH_ONLY=store` runs only the store workloads, and `OSKA_BENCH_STORE_SIZES="1000 10000 100000"` adds the 100,000-record rows, which take about 20 minutes).
+The store is for small data that one program owns: settings, notes, a work queue, an agent's memory. It reads the log and the snapshot in chunks when it opens, and keeps every live record in memory (unless it is opened with `open_large`, see [stores larger than memory](#stores-larger-than-memory)), so it gets slower and larger in proportion to the number of records. Measure on your own machine with `scripts/bench-native.sh` (`OSKA_BENCH_ONLY=store` runs only the store workloads, and `OSKA_BENCH_STORE_SIZES="1000 10000 100000"` adds the 100,000-record rows, which take about 20 minutes).
 
 These figures are from one x86_64 Linux machine with 4 cores, a native executable, a small record (an integer and one short text), and the best CPU time of 2 runs. They are a guide, not a promise:
 

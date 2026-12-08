@@ -140,12 +140,15 @@ fn the_guide_documents_exactly_the_store_error_codes() {
 
 // ---- the key schedule's cache lives only as long as the open store (#1049) ----------------
 
-/// A `Reader` holds the state and nothing else: no key, no cache.
+/// A `Reader` holds the state and nothing else: no key, no cache. (The state holds
+/// the key schedule only when the store was opened `read_large`, in `fetcher`.)
 #[test]
 fn a_reader_holds_no_key_material() {
     let source = read("src/std/store.osk");
-    let fields = block(&source, "pub struct Reader<T> {");
+    let fields = block(&source, "pub cap struct Reader<T> {");
     assert_eq!(fields.trim(), "state: State<T>,", "{fields}");
-    let state = block(&source, "struct State<T> {");
+    // A reader from `read_large` holds the key schedule too, but only in the
+    // `Fetcher` that `State.fetcher` names, which is `None` in every other mode.
+    let state = block(&source, "cap struct State<T> {");
     assert!(!state.contains("Secret"), "{state}");
 }
