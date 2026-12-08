@@ -583,10 +583,20 @@ const VERIFY_AND_SHOW: &str = r#"    match store.verify(read, key) {
 fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
     let ops = fuzz_history();
     let history = prefixes(&ops);
-    let mut built = world();
-    assert_eq!(printed(&mut built, &writer(&ops)).lines().count(), 8);
-    let log = built.file("data/log").expect("log").to_string();
-    let snapshot = built.file("data/snapshot").expect("snapshot").to_string();
+    // Built with a checkpoint, then run as a store made before checkpoints:
+    // a cut at a record boundary is a valid shorter history there, which
+    // the fuzz accepts as a prefix; the checkpoint refuses it in
+    // `a_log_cut_at_a_record_boundary_is_refused_with_a_checkpoint`.
+    let mut protected = world();
+    assert_eq!(printed(&mut protected, &writer(&ops)).lines().count(), 8);
+    let log = protected.file("data/log").expect("log").to_string();
+    let snapshot = protected
+        .file("data/snapshot")
+        .expect("snapshot")
+        .to_string();
+    let built = world()
+        .with_file("data/log", &log)
+        .with_file("data/snapshot", &snapshot);
     let mut typed = 0;
     let mut good = 0;
     let rounds = seeds(40);
@@ -602,28 +612,21 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
             let bad = damaged(&mut rng, &snapshot, &log);
             host = host.with_file("data/snapshot", &bad);
         }
-        let out = printed(&mut host, VERIFY_AND_SHOW);
+        let out = printed(&mut host, &legacy(VERIFY_AND_SHOW));
         let (verify, read) = out.split_once('\n').expect("two parts");
         let context = format!("seed {seed} (replay with OSKA_STORE_SEED={seed}):\n{out}");
         if read.starts_with("read S00") || read.starts_with("scan S00") {
-            // A typed error, with the code of a damage, or of a store that is
-            // shorter than its checkpoint (`S0010`).
+            // A typed error, with the code of a damage.
             assert!(
                 read.starts_with("read S0002")
                     || read.starts_with("read S0003")
                     || read.starts_with("read S0004")
-                    || read.starts_with("read S0005")
-                    || read.starts_with("read S0010"),
+                    || read.starts_with("read S0005"),
                 "{context}"
             );
             typed += 1;
-            // `verify` agrees that something is wrong, unless the damage is
-            // a cut at a record boundary: a valid shorter history, which only
-            // the checkpoint sees.
-            assert!(
-                verify != "verify ok" || read.starts_with("read S0010"),
-                "{context}"
-            );
+            // `verify` agrees that something is wrong.
+            assert!(verify != "verify ok", "{context}");
         } else {
             // A read that worked shows a store that some prefix of the
             // history gives, never a mixture.
@@ -634,12 +637,12 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
             good += 1;
         }
         // A store that verifies is a store that reads.
-        if verify == "verify ok" && !read.starts_with("read S0010") {
+        if verify == "verify ok" {
             assert!(
                 history.iter().any(|m| m.shown() == read),
                 "{context}verified, but does not read as a prefix"
             );
-        } else if verify != "verify ok" {
+        } else {
             assert!(
                 verify.starts_with("verify S000"),
                 "{context}verify gave no code"
@@ -647,9 +650,7 @@ fn damaged_files_end_in_a_typed_error_or_a_store_that_some_history_gives() {
         }
     }
     if std::env::var("OSKA_STORE_SEED").is_err() {
-        // With a checkpoint most damage is refused: a cut that was a valid
-        // shorter history is `S0010`, so reads that work are rare.
-        assert!(typed > 0, "typed {typed}, good {good}");
+        assert!(typed > 0 && good > 0, "typed {typed}, good {good}");
     }
 }
 
