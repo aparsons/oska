@@ -901,10 +901,10 @@ fn arena(index: Int) -> Int {
 
 // The first thread's block, made before anything allocates (a program built
 // for threads only): a page that holds its own address and its arena's,
-// `arena`, here the runtime's own words.
-fn thread_start(arena: Int) {
+// `words`, here the runtime's own words.
+fn thread_start(words: Int) {
     let block = map(0, 4096, 3, private_anonymous())
-    rt_mem_store64(rt_mem_add(block, 8), arena)
+    rt_mem_store64(rt_mem_add(block, 8), words)
     let _ = rt_mem_set_thread_pointer(block)
 }
 
