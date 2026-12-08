@@ -305,7 +305,7 @@ The record that a `delete` writes. It hides the key from reads and shows in the 
 _Avoid_: soft delete, erasure
 
 **Retention policy**:
-The rule a snapshot applies to decide which old versions of a record the store keeps. The default keeps only the current version, and a policy that keeps more is chosen when the store is created. Not built yet.
+The rule a snapshot applies to decide which old versions of a record the store keeps. It is chosen when the store is created (`open_retaining`), kept in the store's directory and shown by `describe`: the default keeps only the current version, and the others keep the last k versions of each key, the versions of the last M sequence numbers, or a rule for each classification. A snapshot is the only place where versions are dropped; a dropped version is `NoVersion`.
 _Avoid_: expiry, TTL, history setting
 
 **Redaction**:

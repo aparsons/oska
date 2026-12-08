@@ -186,6 +186,7 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.Locked,
         store.StoreError.SubjectErased,
         store.StoreError.Keyring("the keyring is not JSON"),
+        store.StoreError.Retention("keep 0 versions: the number is from 1 to 1000"),
     ]
     for e in errors {
         io.println(e.code())?

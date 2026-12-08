@@ -214,10 +214,17 @@ pub enum StoreError {
     // signed by another key, or the store is opened without the capability
     // that it needs. Nothing is read or repaired.
     Checkpoint(Int, String),
+    // `S0024`: the retention policy cannot be used (ADR 0056): the reason. A
+    // number below 1 (or above the most versions a key keeps in memory), two
+    // rules for one classification, a policy file that does not read, or a
+    // policy that differs from the one the store was created with. A store's
+    // policy is chosen when it is created and never changed. Nothing was
+    // written.
+    Retention(String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0023`, one for each variant.
+    // The error's stable code: `S0001` to `S0024`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -243,6 +250,7 @@ impl StoreError {
             StoreError.Erased(_) => "S0018"
             StoreError.NotRedactable(_, _) => "S0023"
             StoreError.Checkpoint(_, _) => "S0010"
+            StoreError.Retention(_) => "S0024"
         }
     }
 
@@ -273,6 +281,7 @@ impl StoreError {
             StoreError.Erased(_) => "The version's subject was erased"
             StoreError.NotRedactable(_, _) => "The version cannot be redacted"
             StoreError.Checkpoint(_, _) => "The store does not match its checkpoint"
+            StoreError.Retention(_) => "The retention policy cannot be used"
         }
     }
 
@@ -302,6 +311,7 @@ impl StoreError {
             StoreError.Redacted(_) => 0
             StoreError.Erased(_) => 0
             StoreError.NotRedactable(_, _) => 0
+            StoreError.Retention(_) => 0
         }
     }
 
@@ -336,6 +346,7 @@ impl StoreError {
             StoreError.Erased(seq) => "the subject of the version at sequence {seq} was erased"
             StoreError.NotRedactable(seq, why) => "the version at sequence {seq}: {why}"
             StoreError.Checkpoint(_, why) => why
+            StoreError.Retention(why) => why
         }
     }
 
@@ -415,6 +426,10 @@ impl StoreError {
             StoreError.Checkpoint(_, _) => {
                 let why = self.reason()
                 "store: checkpoint: {why}"
+            }
+            StoreError.Retention(_) => {
+                let why = self.reason()
+                "store: retention: {why}"
             }
             _ => damaged(self.line(), self.reason())
         }
@@ -545,6 +560,190 @@ impl RedactReason {
         } else {
             None
         }
+    }
+}
+
+// What a snapshot keeps of one key's past (ADR 0056). The current version of a
+// live key is always kept, whatever the rule.
+pub enum Keep {
+    // Only the current version of a live key. A deleted key keeps nothing.
+    Current,
+    // The newest `n` versions of each key, a tombstone counting as one, so a
+    // deleted key keeps its tombstone and the versions before it.
+    LastVersions(Int),
+    // The versions written at one of the last `n` sequence numbers, that is
+    // after the snapshot's sequence number less `n`.
+    LastSequences(Int),
+}
+
+// The rule for one classification.
+pub struct ClassRule {
+    classification: Classification,
+    keep: Keep,
+}
+
+impl ClassRule {
+    // `keep` for the versions whose label, joined across the key's later
+    // versions, has `classification`.
+    pub fn new(classification: Classification, keep: Keep) -> ClassRule {
+        ClassRule(classification: classification, keep: keep)
+    }
+}
+
+// The retention policy of a store (ADR 0056): chosen when the store is
+// created, kept in the file `retention` (sealed under the store key), shown by
+// `describe`, and applied at each snapshot, which is the only place where
+// versions are dropped. The default is `Retention.current()`: only the current
+// version of each live key, as before this policy existed. A redacted
+// version's mark always stays, and a held subject's versions are exempt (a
+// later ticket, ADR 0057).
+pub struct Retention {
+    fallback: Keep,
+    rules: List<ClassRule>,
+}
+
+fn keep_text(keep: Keep) -> String {
+    match keep {
+        Keep.Current => "current"
+        Keep.LastVersions(n) => "last {n} versions"
+        Keep.LastSequences(n) => "last {n} sequences"
+    }
+}
+
+fn keep_value(keep: Keep) -> json.Value {
+    match keep {
+        Keep.Current => json.Value.Object([json.Member(key: "kind", value: json.Value.Text("current"))])
+        Keep.LastVersions(n) => json.Value.Object([json.Member(key: "kind", value: json.Value.Text("versions")), number("n", n)])
+        Keep.LastSequences(n) => json.Value.Object([json.Member(key: "kind", value: json.Value.Text("sequences")), number("n", n)])
+    }
+}
+
+fn keep_from(v: json.Value) -> Option<Keep> {
+    let kind = v.text("kind")?
+    if kind == "current" {
+        Some(Keep.Current)
+    } else if kind == "versions" {
+        Some(Keep.LastVersions(v.int("n")?))
+    } else if kind == "sequences" {
+        Some(Keep.LastSequences(v.int("n")?))
+    } else {
+        None
+    }
+}
+
+fn keep_check(keep: Keep) -> Result<(), StoreError> {
+    match keep {
+        Keep.Current => Ok(())
+        Keep.LastVersions(n) => {
+            if n < 1 || n > MAX_VERSIONS {
+                return Err(StoreError.Retention("keep {n} versions: the number is from 1 to {MAX_VERSIONS}"))
+            }
+            Ok(())
+        }
+        Keep.LastSequences(n) => {
+            if n < 1 {
+                return Err(StoreError.Retention("keep {n} sequences: the number is at least 1"))
+            }
+            Ok(())
+        }
+    }
+}
+
+impl Retention {
+    // Keep only the current version of each live key: the default.
+    pub fn current() -> Retention {
+        Retention(fallback: Keep.Current, rules: [])
+    }
+
+    // Keep the last `n` versions of each key, from 1 to 1000.
+    pub fn last_versions(n: Int) -> Retention {
+        Retention(fallback: Keep.LastVersions(n), rules: [])
+    }
+
+    // Keep the versions written in the last `n` sequence numbers before a
+    // snapshot, at least 1.
+    pub fn last_sequences(n: Int) -> Retention {
+        Retention(fallback: Keep.LastSequences(n), rules: [])
+    }
+
+    // One rule for each classification in `rules`, and `otherwise` for every
+    // other.
+    pub fn per_class(rules: List<ClassRule>, otherwise: Keep) -> Retention {
+        Retention(fallback: otherwise, rules: rules)
+    }
+
+    // The policy as one line of text, as `describe` shows it: `current`,
+    // `last 3 versions`, `last 100 sequences`, or `per class: public = last 3
+    // versions; otherwise current`.
+    pub fn describe(self) -> String {
+        if self.rules.len() == 0 {
+            return keep_text(self.fallback)
+        }
+        var parts: List<String> = []
+        for rule in self.rules {
+            let name = rule.classification.name()
+            let text = keep_text(rule.keep)
+            parts.push("{name} = {text}")
+        }
+        let other = keep_text(self.fallback)
+        let joined = "; ".join(parts)
+        "per class: {joined}; otherwise {other}"
+    }
+
+    fn check(self) -> Result<(), StoreError> {
+        keep_check(self.fallback)?
+        var seen: List<Int> = []
+        for rule in self.rules {
+            keep_check(rule.keep)?
+            let rank = rule.classification.rank()
+            for other in seen {
+                if other == rank {
+                    let name = rule.classification.name()
+                    return Err(StoreError.Retention("two rules for the classification {name}"))
+                }
+            }
+            seen.push(rank)
+        }
+        Ok(())
+    }
+
+    // The rule for versions of `classification`.
+    fn keep_for(self, classification: Classification) -> Keep {
+        for rule in self.rules {
+            if rule.classification.rank() == classification.rank() {
+                return rule.keep
+            }
+        }
+        self.fallback
+    }
+
+    fn to_value(self) -> json.Value {
+        var rules: List<json.Value> = []
+        for rule in self.rules {
+            rules.push(json.Value.Object([
+                json.Member(key: "class", value: json.Value.Text(rule.classification.name())),
+                json.Member(key: "keep", value: keep_value(rule.keep)),
+            ]))
+        }
+        json.Value.Object([
+            json.Member(key: "keep", value: keep_value(self.fallback)),
+            json.Member(key: "classes", value: json.Value.List(rules)),
+        ])
+    }
+
+    fn from_value(v: json.Value) -> Option<Retention> {
+        let fallback = keep_from(v.get("keep")?)?
+        var rules: List<ClassRule> = []
+        for item in v.list("classes")? {
+            let class = Classification.parse(item.text("class")?)?
+            rules.push(ClassRule(classification: class, keep: keep_from(item.get("keep")?)?))
+        }
+        Some(Retention(fallback: fallback, rules: rules))
+    }
+
+    // Whether `other` is the same policy.
+    fn same(self, other: Retention) -> Bool {
+        json.encode(self.to_value()) == json.encode(other.to_value())
     }
 }
 
@@ -883,6 +1082,7 @@ struct State<T> {
     subjects: Map<Untrusted<String>, SubRec<T>>,
     versions: Map<Untrusted<String>, List<Version<T>>>,
     keep: Int,
+    policy: Retention,
     anchor: Untrusted<String>,
     retained: Int,
     floor: Label,
@@ -925,6 +1125,7 @@ struct Snap<T> {
     subjects: Map<Untrusted<String>, SubRec<T>>,
     redactions: List<Redaction>,
     marks: List<Version<T>>,
+    older: List<Version<T>>,
 }
 
 // A key that was deleted after the snapshot (or since the log began): the
@@ -942,7 +1143,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), subjects: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, redactions: [], protected: false)
+    State(index: Map.new(), labels: Map.new(), revs: Map.new(), gone: Map.new(), subjects: Map.new(), versions: Map.new(), keep: MAX_VERSIONS, policy: Retention.current(), anchor: "", retained: 0, floor: floor, seq: 0, head: FIRST, torn: false, kept: "", fresh: true, first: 1, last: "", opened: "log", snapshot: 0, format: FORMAT, redactions: [], protected: false)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -1285,22 +1486,60 @@ fn appended<T>(list: List<Version<T>>, v: Version<T>, keep: Int) -> List<Version
     newest
 }
 
-// The newest version of each live key, and the redacted versions of every
-// key as marks, and nothing else: what the default retention keeps at a
-// snapshot. A deleted key has no live version, so its tombstone goes with its
-// older versions. A redacted version stays, with no body, so that it still
-// reads as `Redacted` and its redaction is in the snapshot.
-fn current_versions<T>(state: State<T>) -> Map<Untrusted<String>, List<Version<T>>> {
+// Whether the versions of `key` are exempt from retention. A held subject's
+// are (ADR 0057, ticket #1122), so this is the one place that ticket changes;
+// nothing holds a key yet.
+fn held<T>(state: State<T>, key: Untrusted<String>) -> Bool {
+    let _ = state.subjects.get(key)
+    false
+}
+
+// What a snapshot at the store's sequence number keeps of each key's versions,
+// by the store's retention policy (ADR 0056), oldest first: the current
+// version of every live key, the versions the policy's rule for their
+// classification keeps, and every redacted version as a mark. Each kept
+// version carries its label joined with the labels of every later version of
+// the key, dropped or not, so that dropping a later version never lowers what
+// an older one reads as. A key with nothing kept has no entry.
+fn retained_versions<T>(state: State<T>) -> Map<Untrusted<String>, List<Version<T>>> {
     var out: Map<Untrusted<String>, List<Version<T>>> = Map.new()
     for entry in state.versions.entries() {
-        var kept: List<Version<T>> = []
-        for v in entry.value {
-            if v.redacted {
-                kept.push(v)
+        let list = entry.value
+        let live = state.index.get(entry.key).is_some()
+        let exempt = held(state, entry.key)
+        var newest_first: List<Version<T>> = []
+        var later: Option<Label> = None
+        var counted = 0
+        var i = list.len()
+        while i > 0 {
+            i = i - 1
+            let v = list.at(i)
+            let label = match later {
+                Some(l) => higher(v.label, l)
+                None => v.label
+            }
+            later = Some(label)
+            var keeps = true
+            if !v.redacted && !exempt {
+                keeps = live && counted == 0
+                if !keeps {
+                    keeps = match state.policy.keep_for(label.classification) {
+                        Keep.Current => false
+                        Keep.LastVersions(n) => counted < n
+                        Keep.LastSequences(n) => v.seq > state.seq - n
+                    }
+                }
+                counted = counted + 1
+            }
+            if keeps {
+                newest_first.push(Version(key: v.key, seq: v.seq, op: v.op, actor: v.actor, label: label, value: v.value, redacted: v.redacted))
             }
         }
-        if state.index.get(entry.key).is_some() && entry.value.len() > 0 {
-            kept.push(entry.value.at(entry.value.len() - 1))
+        var kept: List<Version<T>> = []
+        var j = newest_first.len()
+        while j > 0 {
+            j = j - 1
+            kept.push(newest_first.at(j))
         }
         if kept.len() > 0 {
             out.put(entry.key, kept)
@@ -2573,7 +2812,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             for entry in snap.labels.entries() {
                 state.labels.put(entry.key, higher(entry.value, floor))
             }
-            // The snapshot holds each live key's current version and nothing older (retention, ADR 0056).
+            // The snapshot holds each live key's current version, and the older versions that its retention policy kept (ADR 0056).
             for entry in snap.index.entries() {
                 let actor = match snap.actors.get(entry.key) {
                     Some(a) => a
@@ -2583,6 +2822,11 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             }
             // The redactions the snapshot kept, and the redacted versions as marks among the key's versions (oldest first).
             state.redactions = snap.redactions
+            // The older versions that retention kept, among the key's versions by sequence number.
+            for older in snap.older {
+                let before = state.versions.remove(older.key).unwrap_or([])
+                state.versions.put(older.key, with_mark(before, Version(key: older.key, seq: older.seq, op: older.op, actor: older.actor, label: higher(older.label, floor), value: older.value, redacted: false)))
+            }
             for mark in snap.marks {
                 let before = state.versions.remove(mark.key).unwrap_or([])
                 state.versions.put(mark.key, with_mark(before, mark))
@@ -2792,7 +3036,7 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             return Ok(Found(snap: None, why: why))
         }
     }
-    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new(), redactions: [], marks: [])
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new(), redactions: [], marks: [], older: [])
     for record in records {
         let name = match record.text("key") {
             Some(k) => k
@@ -2905,7 +3149,122 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
         }
         None => {}
     }
+    // The older versions that retention kept (ADR 0056), each with its body unless it is a tombstone.
+    match content.list("versions") {
+        Some(items) => {
+            for item in items {
+                let key = item.text("key")
+                let at = item.int("seq")
+                let op = item.text("op")
+                if key.is_none() || at.is_none() || op.is_none() {
+                    return Ok(Found(snap: None, why: "a kept version that does not read"))
+                }
+                let label = match label_of(item) {
+                    Some(l) => l
+                    None => {
+                        return Ok(Found(snap: None, why: "a kept version with a label this version does not know"))
+                    }
+                }
+                let name = key.unwrap_or("")
+                var value: Option<T> = None
+                var written = "delete"
+                match item.get("value") {
+                    Some(stored) => {
+                        written = "put"
+                        match read_value(codec, tag.version, tag.print, stored, 0) {
+                            Ok(t) => {
+                                value = Some(t)
+                            }
+                            Err(StoreError.Content(_, _)) => {
+                                return Ok(Found(snap: None, why: "a value that is not of the store's type"))
+                            }
+                            Err(e) => {
+                                return Err(e)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                snap.older.push(Version(key: name, seq: at.unwrap_or(0), op: written, actor: item.text("actor").unwrap_or(""), label: label, value: value, redacted: false))
+            }
+        }
+        None => {}
+    }
     Ok(Found(snap: Some(snap), why: ""))
+}
+
+// The retention policy file (ADR 0056): one line, the hash of the rest, a
+// space, a header and the seal of the policy as JSON, under keys of their own,
+// so the file is authenticated by the store key as a snapshot is. A store
+// with no file has the default policy.
+const RETENTION_FILE: String = "retention"
+
+fn policy_text(prk: Secret<Bytes>, policy: Retention) -> Result<Untrusted<String>, StoreError> {
+    let plain = Secret.new(copied(json.encode(policy.to_value()).to_bytes()))
+    let header = json.encode(json.Value.Object([json.Member(key: "kind", value: json.Value.Text("retention"))]))
+    let body = seal(prk, 0, "retention key", "retention nonce", header, plain)?
+    let id = hash(body)
+    Ok("{id} {body}\n")
+}
+
+// Keep `policy` as the store's, through a temporary file and a `rename`, so a
+// crash leaves the old file or the new one.
+fn write_policy(dir: DirWrite, prk: Secret<Bytes>, policy: Retention) -> Result<(), StoreError> {
+    let text = policy_text(prk, policy)?
+    let tmp = Path.new("retention.tmp")
+    sync_io(dir.write(tmp, text))?
+    sync_io(dir.restrict_to_file(tmp).sync())?
+    sync_io(dir.rename(tmp, Path.new(RETENTION_FILE)))?
+    sync_io(dir.sync())
+}
+
+fn bad_policy(why: String) -> StoreError {
+    StoreError.Retention("the retention policy file {why}")
+}
+
+fn read_policy(read: DirRead, prk: Secret<Bytes>) -> Result<Retention, StoreError> {
+    if !sync_exists(read.exists(Path.new(RETENTION_FILE)))? {
+        return Ok(Retention.current())
+    }
+    let text = match read.read_to_string(Path.new(RETENTION_FILE)) {
+        Ok(t) => t
+        Err(e) => {
+            return Err(StoreError.Io(e))
+        }
+    }
+    let lines = text.split("\n")
+    if lines.len() != 2 || lines.at(1).len() > 0 {
+        return Err(bad_policy("is not one line"))
+    }
+    let parts = match lines.at(0).split_once(" ") {
+        Some(p) => p
+        None => {
+            return Err(bad_policy("has no hash"))
+        }
+    }
+    if hash(parts.at(1)) != parts.at(0) {
+        return Err(bad_policy("does not match its hash"))
+    }
+    let halves = match parts.at(1).split_once(" ") {
+        Some(p) => p
+        None => {
+            return Err(bad_policy("has no seal"))
+        }
+    }
+    let content = match unseal(prk, 0, "retention key", halves.at(0), halves.at(1)) {
+        Some(v) => v
+        None => {
+            return Err(StoreError.WrongKey(0))
+        }
+    }
+    let policy = match Retention.from_value(content) {
+        Some(p) => p
+        None => {
+            return Err(bad_policy("does not read"))
+        }
+    }
+    policy.check()?
+    Ok(policy)
 }
 
 // What the files say, through the snapshot when it checks, and whether the
@@ -2913,6 +3272,7 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
 fn recover<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, subjects: Subjects) -> Result<State<T>, StoreError> {
     var state = recover_files(read, prk, codec, floor, subjects)?
     state.protected = sync_exists(read.exists(Path.new(MARKER)))?
+    state.policy = read_policy(read, prk)?
     Ok(state)
 }
 
@@ -3003,12 +3363,59 @@ fn read_checked<T>(read: DirRead, cp: CheckpointCapability, state: State<T>) -> 
 // signed by another key, and when the store is older and has no checkpoint.
 // Each `put` and `delete` keeps a new checkpoint before it returns `Ok`.
 pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    open_policy(read, dir, key, codec, cp, None, body)
+}
+
+// `open`, with the retention policy that a new store is created with (ADR
+// 0056): the default keeps only the current version of each key,
+// `Retention.last_versions(3)` the last three, `Retention.last_sequences(100)`
+// the versions of the last hundred sequence numbers, and
+// `Retention.per_class(rules, otherwise)` a rule for each classification. The
+// policy is kept in the store's directory, shown by `describe` and applied by
+// each `snapshot`. It is chosen once: for a store that is already there it
+// must be the policy the store has, else the open is `Retention` (`S0024`),
+// and so is a policy that is not valid (a number below 1, two rules for one
+// classification). `open` opens a store of any policy.
+pub fn open_retaining<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, retention: Retention, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
+    open_policy(read, dir, key, codec, cp, Some(retention), body)
+}
+
+// The policy of the store that `state` is, after a call that may name one.
+// A store that is not there is created with it, so the file is written before
+// the store's first file, and a crash leaves a directory that the next call
+// creates the store in. The file is written for the default only when an
+// older attempt left one there.
+fn choose_policy<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State<T>, named: Option<Retention>) -> Result<Retention, StoreError> {
+    if !state.fresh {
+        match named {
+            Some(p) => {
+                p.check()?
+                if !p.same(state.policy) {
+                    let was = state.policy.describe()
+                    let asked = p.describe()
+                    return Err(StoreError.Retention("the store was created with retention {was}, not {asked}"))
+                }
+            }
+            None => {}
+        }
+        return Ok(state.policy)
+    }
+    let chosen = named.unwrap_or(Retention.current())
+    chosen.check()?
+    if !chosen.same(Retention.current()) || sync_exists(read.exists(Path.new(RETENTION_FILE)))? {
+        write_policy(dir, prk, chosen)?
+    }
+    Ok(chosen)
+}
+
+fn open_policy<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, named: Option<Retention>, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
         let subjects = subjects_of(read, None)?
         let ring = read_keyring(read)?
-        let state = recover(read, prk, codec, floor, subjects)?
+        var state = recover(read, prk, codec, floor, subjects)?
+        state.policy = choose_policy(read, locked, prk, state, named)?
         if state.fresh {
             create_protected(read, locked, cp, state)?
         } else {
@@ -3040,7 +3447,8 @@ pub fn open_with<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: 
     let locked = dir.with_lock(|locked: DirWrite| {
         let subjects = subjects_of(read, Some(erasure))?
         let ring = read_keyring(read)?
-        let state = recover(read, prk, codec, floor, subjects)?
+        var state = recover(read, prk, codec, floor, subjects)?
+        state.policy = choose_policy(read, locked, prk, state, None)?
         if state.fresh {
             create_protected(read, locked, cp, state)?
         } else {
@@ -3102,7 +3510,8 @@ pub fn upgrade<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor)?
+        let subjects = subjects_of(read, None)?
+        let state = recover(read, prk, codec, floor, subjects)?
         if state.protected {
             return Err(StoreError.Checkpoint(0, "the store already has a checkpoint"))
         }
@@ -3149,11 +3558,16 @@ pub struct Description {
     // `true` for a store made with a checkpoint capability, `false` ("rollback
     // protection off") for an older store.
     pub rollback_protection: Bool,
+    // The retention policy the store was created with, as
+    // `Retention.describe` says it: `current` (the default), `last 3
+    // versions`, `last 100 sequences` or a rule for each classification. A
+    // snapshot keeps what it says (ADR 0056).
+    pub retention: String,
 }
 
 impl Description {
     // The description as JSON: `format`, `sequence`, `records`, `snapshot`,
-    // `mode` and `rollback_protection`.
+    // `mode`, `rollback_protection` and `retention`.
     pub fn to_json(self) -> json.Value {
         json.Value.Object([
             number("format", self.format),
@@ -3162,12 +3576,13 @@ impl Description {
             number("snapshot", self.snapshot),
             json.Member(key: "mode", value: json.Value.Text(self.mode)),
             json.Member(key: "rollback_protection", value: json.Value.Bool(self.rollback_protection)),
+            json.Member(key: "retention", value: json.Value.Text(self.retention)),
         ])
     }
 }
 
 fn describe_state<T>(state: State<T>) -> Description {
-    Description(format: state.format, sequence: state.seq, records: state.index.len() + state.subjects.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: state.protected)
+    Description(format: state.format, sequence: state.seq, records: state.index.len() + state.subjects.len(), snapshot: state.snapshot, mode: "sealed", rollback_protection: state.protected, retention: state.policy.describe())
 }
 
 // Describe the store in the directory `read` reaches, as a read does: the
@@ -4060,29 +4475,37 @@ impl<T> Store<T> {
 
     // Write a snapshot of every live record and drop the log's front, so
     // the next open reads the snapshot and only the records after it. The
-    // order is the one in `formal/tla/store-log.md`: write the snapshot to
-    // `snapshot.tmp`, sync it, rename it over `snapshot`, sync the
-    // directory, and only then replace the log with its last record, the
-    // one the snapshot ends at (kept so that a snapshot taken away shows).
-    // The snapshot covers only records that `put` already synced. A crash
-    // at any step opens to a prefix of the acknowledged writes. The log is
-    // replaced as a whole through a temporary file and a `rename`, so
-    // dropping its front is atomic and, after the directory sync, durable.
-    // A store with no records writes nothing.
+    // order is the one in ADR 0056 and `formal/tla/store-log.md`: write the
+    // snapshot to `snapshot.tmp` and sync it, write the signed checkpoint at
+    // the snapshot's sequence number (a protected store), rename the snapshot
+    // over `snapshot`, sync the directory, and only then replace the log with
+    // its last record, the one the snapshot ends at (kept so that a snapshot
+    // taken away shows). A crash before the checkpoint leaves the old files;
+    // after it, a checkpoint that the old log also satisfies. The snapshot
+    // covers only records that `put` already synced. A crash at any step opens
+    // to a prefix of the acknowledged writes. The log is replaced as a whole
+    // through a temporary file and a `rename`, so dropping its front is atomic
+    // and, after the directory sync, durable. A store with no records writes
+    // nothing.
+    //
+    // The snapshot is the only place where versions are dropped (ADR 0056):
+    // it keeps what the store's retention policy says, `describe` shows the
+    // policy, and the default keeps each live key's current version only.
     pub fn snapshot(var self) -> Result<(), StoreError> {
         if self.state.seq == 0 {
             return Ok(())
         }
-        let text = snapshot_text(self.prk, self.codec, self.state)?
+        let kept = retained_versions(self.state)
+        let text = snapshot_text(self.prk, self.codec, self.state, kept)?
         let tmp = Path.new("snapshot.tmp")
         sync_io(self.dir.write(tmp, text))?
         sync_io(self.dir.restrict_to_file(tmp).sync())?
-        sync_io(self.dir.rename(tmp, Path.new("snapshot")))?
-        sync_io(self.dir.sync())?
         match self.cp {
             Some(cp) => write_checkpoint(cp, self.state.seq, self.state.head)?
             None => {}
         }
+        sync_io(self.dir.rename(tmp, Path.new("snapshot")))?
+        sync_io(self.dir.sync())?
         if self.state.first < self.state.seq {
             rewrite(self.dir, self.state.last)?
             self.state.first = self.state.seq
@@ -4091,8 +4514,8 @@ impl<T> Store<T> {
         // The deletes before the snapshot are no longer kept, here as after a reopen.
         self.state.gone = Map.new()
         self.state.retained = self.state.seq
-        // Retention (ADR 0056): the default keeps each live key's current version. Older versions and tombstones go, as they do after a reopen.
-        self.state.versions = current_versions(self.state)
+        // The versions the policy dropped are gone from memory as they are from the files.
+        self.state.versions = kept
         Ok(())
     }
 }
@@ -4116,8 +4539,8 @@ fn expect_revision<T>(state: State<T>, key: Untrusted<String>, expected: Int) ->
     Ok(())
 }
 
-// The text of the snapshot of `state`.
-fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Result<Untrusted<String>, StoreError> {
+// The text of the snapshot of `state`, with the versions `kept` by retention.
+fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>, kept: Map<Untrusted<String>, List<Version<T>>>) -> Result<Untrusted<String>, StoreError> {
     var records = []
     for entry in state.index.entries() {
         let label = match state.labels.get(entry.key) {
@@ -4170,7 +4593,7 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
             if r.actor.len() > 0 {
                 item.push(json.Member(key: "actor", value: json.Value.Text(r.actor)))
             }
-            for v in state.versions.get(r.key).unwrap_or([]) {
+            for v in kept.get(r.key).unwrap_or([]) {
                 if v.seq == r.target && v.redacted {
                     item.push(json.Member(key: "op", value: json.Value.Text(v.op)))
                     item.push(json.Member(key: "class", value: json.Value.Text(v.label.classification.name())))
@@ -4183,6 +4606,38 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>) -> Res
             items.push(json.Value.Object(item))
         }
         members.push(json.Member(key: "redactions", value: json.Value.List(items)))
+    }
+    // The older versions that the policy kept, with their bodies (the snapshot is sealed as a whole), written only when there are some, so the default policy writes the snapshot it always did. A key's current version is its record above, and a redacted version is a mark among the redactions.
+    var older = []
+    for entry in kept.entries() {
+        let live = state.index.get(entry.key).is_some()
+        var at = 0
+        for v in entry.value {
+            at = at + 1
+            if v.redacted || (live && at == entry.value.len()) {
+                continue
+            }
+            var item = [
+                json.Member(key: "key", value: json.Value.Text(v.key)),
+                number("seq", v.seq),
+                json.Member(key: "op", value: json.Value.Text(v.op)),
+                json.Member(key: "class", value: json.Value.Text(v.label.classification.name())),
+                json.Member(key: "trust", value: json.Value.Text(v.label.trust.name())),
+            ]
+            if v.actor.len() > 0 {
+                item.push(json.Member(key: "actor", value: json.Value.Text(v.actor)))
+            }
+            match v.value {
+                Some(t) => {
+                    item.push(json.Member(key: "value", value: codec.encode(t)))
+                }
+                None => {}
+            }
+            older.push(json.Value.Object(item))
+        }
+    }
+    if older.len() > 0 {
+        members.push(json.Member(key: "versions", value: json.Value.List(older)))
     }
     if codec.tagged {
         members.push(json.Member(key: "schema", value: json.Value.Number(json.Number.from_int(codec.version))))
