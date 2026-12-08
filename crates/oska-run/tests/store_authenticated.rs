@@ -17,6 +17,7 @@ mod common;
 
 use common::run_differential;
 use oska_run::{run, FakeHost};
+use std::sync::Mutex;
 
 const KEY: &str = "Secret.new(\"store key\".to_bytes())";
 const WRONG_KEY: &str = "Secret.new(\"another key\".to_bytes())";
@@ -139,10 +140,36 @@ fn lines(host: &FakeHost) -> Vec<String> {
     log(host).lines().map(str::to_string).collect()
 }
 
+/// An Authenticated store of `n` records with its checkpoint. Every commit
+/// signs, which is slow in the interpreter, so each size is built once and
+/// the files are copied into a fresh host for every test.
 fn world(n: usize) -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
-    assert_eq!(stdout(&mut host, &puts(KEY, "Authenticated", n)), "done\n");
-    host
+    static BUILT: Mutex<Vec<(usize, [String; 3])>> = Mutex::new(Vec::new());
+    let cached = BUILT
+        .lock()
+        .expect("the cache")
+        .iter()
+        .find(|(size, _)| *size == n)
+        .map(|(_, files)| files.clone());
+    let [log, marker, checkpoint] = cached.unwrap_or_else(|| {
+        let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+        assert_eq!(stdout(&mut host, &puts(KEY, "Authenticated", n)), "done\n");
+        let built = [
+            host.file("data/log").expect("the log").to_string(),
+            host.file("data/protected").expect("the marker").to_string(),
+            host.file("cp/checkpoint")
+                .expect("the checkpoint")
+                .to_string(),
+        ];
+        BUILT.lock().expect("the cache").push((n, built.clone()));
+        built
+    });
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", &log)
+        .with_file("data/protected", &marker)
+        .with_file("cp/checkpoint", &checkpoint)
 }
 
 /// The log's own hash, through the Oska program that computes it.
