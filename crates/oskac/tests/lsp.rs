@@ -1112,3 +1112,142 @@ fn a_name_that_looks_like_a_capability_in_a_comment_or_string_is_not_marked() {
     assert_eq!(token_at(&tokens, 0, 0), Some(("comment", "")));
     assert_eq!(token_at(&tokens, 2, 12), Some(("string", "")));
 }
+
+/// The decoded tokens of the open file at `path`, asked of a running
+/// editor.
+fn tokens_of_open_file(editor: &mut Editor, path: &std::path::Path) -> Vec<Token> {
+    let init_types = [
+        "keyword",
+        "string",
+        "number",
+        "comment",
+        "function",
+        "type",
+        "interface",
+        "property",
+        "variable",
+        "parameter",
+        "capability",
+        "enumMember",
+        "typeParameter",
+        "method",
+    ];
+    let params = format!(
+        "{{\"textDocument\":{{\"uri\":{}}}}}",
+        common::lsp::json_text(&common::lsp::file_uri(path))
+    );
+    let reply = editor.skip_diagnostics_then_call("textDocument/semanticTokens/full", &params);
+    let data: Vec<u64> = field(field(&reply, "result"), "data")
+        .as_array()
+        .expect("data")
+        .iter()
+        .map(number)
+        .collect();
+    let (mut line, mut start) = (0, 0);
+    data.chunks(5)
+        .map(|t| {
+            line += t[0];
+            start = if t[0] == 0 { start + t[1] } else { t[1] };
+            let modifiers = [(1, "definition"), (2, "authority")]
+                .iter()
+                .filter(|(bit, _)| t[4] & bit != 0)
+                .map(|(_, name)| *name)
+                .collect::<Vec<_>>()
+                .join("+");
+            (
+                line,
+                start,
+                t[2],
+                init_types[usize::try_from(t[3]).expect("index")].to_string(),
+                modifiers,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_intact_part_of_a_file_with_a_syntax_error_keeps_its_colour() {
+    let good = "fn double(n: Int) -> Int {\n    n + n\n}\n\nfn main() {}\n";
+    let broken = "fn double(n: Int) -> Int {\n    n + n\n}\n\nfn main() {\n    let = \n}\n";
+    let (dir, file) = package("lsp-sem-broken", good);
+    let mut editor = Editor::start(&dir);
+    editor.initialize_in(&dir, None);
+    editor.did_open(&file, good);
+    editor.next_diagnostics();
+    editor.did_change(&file, broken);
+    let tokens = tokens_of_open_file(&mut editor, &file);
+    // Names above the edit still come from the last good check.
+    assert_eq!(token_at(&tokens, 0, 3), Some(("function", "definition")));
+    assert_eq!(token_at(&tokens, 0, 10), Some(("parameter", "definition")));
+    assert_eq!(token_at(&tokens, 1, 4), Some(("parameter", "")));
+    // The broken line has its keyword from the lexer alone.
+    assert_eq!(token_at(&tokens, 5, 4), Some(("keyword", "")));
+}
+
+#[test]
+fn a_line_the_lexer_cannot_read_leaves_the_rest_of_the_file_coloured() {
+    let src = "fn main() {}\nlet s = \"oops\nlet n = 1\n";
+    let tokens = semantic_tokens("lsp-sem-lex-error", src, None);
+    let has = |line, character, class: &str| {
+        tokens
+            .iter()
+            .any(|t| t.0 == line && t.1 == character && t.3 == class)
+    };
+    assert!(has(0, 0, "keyword"));
+    assert!(has(1, 0, "keyword"));
+    assert!(has(2, 0, "keyword"));
+    assert!(has(2, 8, "number"));
+}
+
+#[test]
+fn a_stale_index_never_colours_a_file_of_another_package() {
+    let good = "fn double(n: Int) -> Int {\n    n + n\n}\n\nfn main() {}\n";
+    let broken = "fn double(n: Int) -> Int {\n    n + n\n}\n\nfn main( {}\n";
+    let root = Scratch::new("oskac", "lsp-sem-two-packages");
+    let mut files = Vec::new();
+    for name in ["a", "b"] {
+        std::fs::create_dir_all(root.join(name).join("src")).expect("src");
+        std::fs::write(root.join(name).join("oska.toml"), MANIFEST).expect("manifest");
+        let main = root.join(name).join("src").join("main.osk");
+        std::fs::write(&main, if name == "a" { good } else { broken }).expect("main.osk");
+        files.push(main);
+    }
+    let mut editor = Editor::start(&root);
+    editor.initialize_in(&root, None);
+    editor.did_open(&files[0], good);
+    editor.next_diagnostics();
+    // The same shape of file, in a package whose check made no index.
+    editor.did_open(&files[1], broken);
+    let tokens = tokens_of_open_file(&mut editor, &files[1]);
+    let named: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| !["keyword", "string", "number", "comment"].contains(&t.3.as_str()))
+        .collect();
+    assert!(
+        named.is_empty(),
+        "package a's names in package b: {named:?}"
+    );
+    // Package a itself is still coloured.
+    let a = tokens_of_open_file(&mut editor, &files[0]);
+    assert!(!a.is_empty(), "no tokens for package a");
+    assert_eq!(token_at(&a, 0, 3), Some(("function", "definition")));
+}
+
+#[test]
+fn a_file_built_to_make_millions_of_tokens_gets_a_bounded_reply() {
+    // 500 000 numbers in 1 MB: more than a reply carries.
+    let src = "1 ".repeat(500_000);
+    let (dir, file) = package("lsp-sem-huge", &src);
+    let mut editor = Editor::start(&dir);
+    editor.initialize_in(&dir, None);
+    editor.did_open(&file, &src);
+    let tokens = tokens_of_open_file(&mut editor, &file);
+    assert!(
+        !tokens.is_empty() && tokens.len() <= 400_000,
+        "{} tokens",
+        tokens.len()
+    );
+    // The server still answers.
+    let reply = editor.skip_diagnostics_then_call("shutdown", "null");
+    assert_eq!(reply.get("result"), Some(&JsonValue::Null));
+}
