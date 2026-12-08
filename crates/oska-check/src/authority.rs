@@ -81,6 +81,12 @@ fn is_checkpoint_capability(name: &str) -> bool {
     )
 }
 
+/// Whether `name` is `std.store`'s history capability `History`, as the
+/// checker names it in a package or in a single file.
+fn is_history_capability(name: &str) -> bool {
+    matches!(name, "pkg.std.store.History" | "store.History")
+}
+
 /// What `ty` reaches. Type arguments are expanded, and so are the fields
 /// of structs and enums, with their generics bound to the arguments. A
 /// type parameter named in `bounded` reaches itself; any other reaches
@@ -104,6 +110,16 @@ fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>
                     bearing: true,
                 },
                 DeclKind::Primitive | DeclKind::Trait => Reach::default(),
+                // The store's history capability (ADR 0056) is its own line
+                // in the report, not the directory it holds: reading the past
+                // is different authority from reading the store, and a program
+                // that gains one is a widening against a baseline. `narrow`
+                // gives another `History` over fewer keys, the same line.
+                DeclKind::Data if is_history_capability(name) => Reach {
+                    capabilities: vec!["History".to_string()],
+                    generics: Vec::new(),
+                    bearing: true,
+                },
                 // The store's checkpoint capability (ADR 0053) is its own line
                 // in the report, not the directories and the signing key it
                 // holds: a program that gains one has gained authority over

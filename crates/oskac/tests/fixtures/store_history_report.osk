@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// A program that holds a history capability, narrowed to the keys under
+// `notes/`. The authority report shows it as its own line, `History (past)`.
+use std.store
+
+fn past_of(fs: Fs) -> store.History {
+    let dir = fs.read_only().restrict_to("notes")
+    store.History.new(dir, "").narrow("notes/")
+}
+
+fn audit(io: Stdout, past: store.History) -> Result<(), IoError> {
+    io.println("history held")
+}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    audit(io, past_of(fs))
+}

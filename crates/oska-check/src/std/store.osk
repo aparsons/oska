@@ -3102,7 +3102,8 @@ pub fn upgrade<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
     let floor = capability_label()
     let prk = schedule(key)
     let locked = dir.with_lock(|locked: DirWrite| {
-        let state = recover(read, prk, codec, floor)?
+        let subjects = subjects_of(read, None)?
+        let state = recover(read, prk, codec, floor, subjects)?
         if state.protected {
             return Err(StoreError.Checkpoint(0, "the store already has a checkpoint"))
         }
