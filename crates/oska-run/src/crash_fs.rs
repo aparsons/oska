@@ -214,6 +214,10 @@ impl Host for CrashHost {
         self.fs.env_var(name)
     }
 
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        self.fs.embedded_asset(name)
+    }
+
     fn now_millis(&mut self) -> i128 {
         self.fs.now_millis()
     }
