@@ -363,18 +363,17 @@ The store is for data that one program owns: settings, notes, a work queue, an a
 
 The store held 775 MB: about 400 MB of log (4 MiB segments of about 10,400 records, 400 bytes a record) and about 375 MB of hint files. With two records for each key a hint file is nearly as large as its segment, because it holds an entry for every key the segment touched; it pays when a key has many records (see [hint files](#hint-files)), and one record for each key saves little. The open of 167 s is under 3 minutes for a million records; the in-memory modes, at 0.33 ms a record, would take about 6 minutes (extrapolated from the 10,000-record row, not measured) and hold every value.
 
-**Measured: an ordered index at 100,000 records.** `OSKA_BENCH_STORE_INDEX="100000" OSKA_BENCH_ONLY=store OSKA_BENCH_STORE_SIZES="" OSKA_BENCH_STORE_PHASES="" scripts/bench-native.sh 1` builds an unprotected store of 100,000 records (on demand, one record for each key, an integer `id` and a short text) and times each program on a copy, with its open, one run each, CPU time, on the machine above:
+**Measured: an ordered index at 100,000 records.** `OSKA_BENCH_STORE_INDEX="100000" OSKA_BENCH_ONLY=store OSKA_BENCH_STORE_SIZES="" OSKA_BENCH_STORE_PHASES="" scripts/bench-native.sh 1` builds an unprotected store of 100,000 records (on demand, one record for each key, an integer `id` and a short text), opens it once as a writer and times, with the clock inside that open, the declaration of `index_ordered_int` and then each query (one run, on the machine above; the clock counts milliseconds):
 
-| Workload (each includes the open of 100,000 records) | CPU time | Wall time |
-| --- | ---: | ---: |
-| open, no index | 27.0 s | 27.2 s |
-| open, `index_ordered_int` declared | 73.7 s | 74.4 s |
-| range of 100 records, `scan_range_int` on the index | 70.9 s | 71.6 s |
-| the same range, `scan` with `int_ge` and `int_le` (no index) | 64.6 s | 65.3 s |
-| first 100 rows in order, `scan_ordered` on the index | 63.7 s | 64.4 s |
-| the same page, `order_by_int` with `scan_page` (no index) | 67.3 s | 68.1 s |
+| Inside one open of 100,000 records | Repeats | Total | Per query |
+| --- | ---: | ---: | ---: |
+| declare `index_ordered_int` | 1 | 39.8 s | 39.8 s |
+| range of 100 records, `scan_range_int` on the index | 20 | 977 ms | 49 ms |
+| the same range, `scan` with `int_ge` and `int_le` | 3 | 135.5 s | 45.2 s |
+| page of 100 rows, `scan_ordered` on the index | 20 | 462 ms | 23 ms |
+| the same page, `order_by_int` with `scan_page` | 3 | 141.1 s | 47.0 s |
 
-Taking away the open, the full scan of the range costs 37.6 s and the scan and sort of the page 40.3 s (0.38 and 0.40 ms a record: every value is read from disk and decoded). The same two queries on the index cost nothing that this measurement can see: the programs that declare the index and then query it took 2.8 s and 10 s less than the one that only declares it, which is run-to-run noise, so the figure is an upper bound of a few seconds, not a number. **But declaring the index is the expensive part: 46.7 s (0.47 ms a record), more than one scan,** because it reads every record once (see "Queries and scan budgets"). An open that declares the index and runs one query is therefore no faster than an open and a scan (70.9 s against 64.6 s for the range, 63.7 s against 67.3 s for the page); the index pays when a program runs several ranges or pages, or `put`s, in one open. The ordered index does not make a cold start fast, and the figures are one run each, so a difference of a few seconds between two rows is not a result.
+The open alone, with no index and no query, took 28.6 s of CPU (28.8 s wall). **An indexed range is about 900 times faster than the scan and an indexed page about 2,000 times**, because the scan reads and decodes every record from disk (0.45 to 0.47 ms a record) and the index reads only the 100 rows it returns (0.2 to 0.5 ms each, so the 23 to 49 ms are those reads, not the search). **Declaring the index costs about one scan** (39.8 s, 0.40 ms a record, because it reads every record once; see "Queries and scan budgets"), so it pays for itself with the first query of an open that declares it: the break-even is one query (0.9 queries for the range and 0.85 for the page). An open that declares the index and runs a single query is therefore only about as fast as an open and a scan, and a program that opens, queries once and exits gets no gain (the ordered index does not make a cold start fast); a program that keeps the store open and runs many queries gets the figures above. An earlier run of the same benchmark measured a scan of 37.6 s and a declaration of 46.7 s, so the declaration and one scan are the same cost within the variation of one run. The figures are one run each of a store on a machine with other work on it.
 
 **Limits, with numbers:**
 
