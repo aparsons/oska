@@ -465,18 +465,23 @@ fn a_put_changes_the_ordered_index_in_place() {
     // put would be charged and run it out (the hash index's puts need twice
     // as much, as `var buckets = idx.buckets` copies its `Map`).
     let n = 400;
-    let mut base = 0;
-    for limit in (1..64).map(|k| k * 250_000) {
-        let out = puts_under("", n, limit);
-        if out.panic.is_none() && out.exit_code == 0 {
-            base = limit;
-            break;
-        }
-    }
-    assert!(base > 0);
-    let with = puts_under(r#"st.index_ordered_int("qty", qty_of)"#, n, base);
+    let need = |index: &str| {
+        (1..400)
+            .map(|k| k * 50_000)
+            .find(|limit| {
+                let out = puts_under(index, n, *limit);
+                out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
+            })
+            .expect("the puts fit some limit")
+    };
+    let base = need("");
+    let with = need(r#"st.index_ordered_int("qty", qty_of)"#);
+    // The index's own entries cost something; a copy of it per put would cost
+    // many times the whole limit. (The writer also notes each record for its
+    // hint file, #1098, which both runs pay, so the slack is one step of the
+    // old search, 250,000 bytes.)
     assert!(
-        with.panic.is_none() && with.exit_code == 0 && with.stdout == format!("{n}\n"),
-        "{base}: {with:#?}"
+        with <= base + 250_000,
+        "{base} without an index, {with} with"
     );
 }

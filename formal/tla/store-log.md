@@ -137,3 +137,7 @@ Looser than the model, and than a real disk:
 - No bit rot or edited file: that is the attack tests' job.
 
 An Oska test program under `oskac test` cannot use it yet: `t.fs` is a `FakeHost` inside `TestHost`, and a crash needs a new prelude seam (a capability to crash and reopen) in the checker, the interpreter and every native backend. It is left to a later ticket.
+
+## Hint files
+
+Hint files (ADR 0054, ticket #1098) need no model step. A hint is a cache that open verifies against the segment it stands for (its size, first record and last record) and ignores when it does not, so the state a store opens to is the one the log gives; no variable, action or invariant mentions it. The writer's order for one (temporary file, sync, rename, directory sync, after the segment is durable) is the snapshot's own. TLC was not run for this ticket (it is not installed in this environment).

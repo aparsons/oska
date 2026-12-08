@@ -38,7 +38,12 @@
 #               records), grow (N puts over 100 keys, so the policy
 #               snapshots as the log grows) and open_grown (open the store
 #               that grow left: the open time must stay flat as N grows,
-#               #1087). The table has the per-record cost.
+#               #1087), and, for hint files (#1098), open_seg and
+#               open_seg_nohint: N puts over 100 keys into segments of
+#               256 KiB with no snapshot (use N of 10000 or more, or
+#               there is no closed segment), then an open on demand
+#               (`read_large`) with the hint files and with them removed.
+#               The table has the per-record cost.
 #               OSKA_BENCH_ONLY=store runs only these, and
 #               OSKA_BENCH_STORE_PHASES="put open" only those phases.
 #               OSKA_BENCH_STORE_SIZES="1000 10000 100000" picks the sizes
@@ -235,6 +240,7 @@ fi
 # minutes at 100k records, and the figure that matters is what a program
 # built with `oskac build` costs. One program, one phase per build.
 cat >"$work/store.osk" <<'EOF'
+use std.ed25519
 use std.json
 use std.store
 
@@ -256,13 +262,25 @@ fn from_value(v: json.Value) -> Option<Rec> {
     Some(Rec(id: id, tag: tag))
 }
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("cp"), fs.write_only().restrict_to("cp"), signer))
+}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
     let read = fs.read_only().restrict_to("data")
     let dir = fs.write_only().restrict_to("data")
     let key = Secret.new("bench key".to_bytes())
     let codec = store.Codec.new(to_value, from_value)
+    let cp = match capability(fs) {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
     if PHASE == "put" {
-        let r = store.open(read, dir, key, codec, |s: store.Store<Rec>| {
+        let r = store.open(read, dir, key, codec, cp, |s: store.Store<Rec>| {
             var st = s
             for i in 0..N {
                 let _ = st.put("key {i}", Rec(id: i, tag: "record {i}"))
@@ -274,7 +292,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             Err(e) => io.println(e.message())?
         }
     } else if PHASE == "open" {
-        match store.read(read, key, codec) {
+        match store.read_protected(read, key, codec, cp) {
             Ok(rd) => {
                 let n = rd.len()
                 io.println("open {n}")?
@@ -282,7 +300,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             Err(e) => io.println(e.message())?
         }
     } else if PHASE == "grow" {
-        let r = store.open(read, dir, key, codec, |s: store.Store<Rec>| {
+        let r = store.open(read, dir, key, codec, cp, |s: store.Store<Rec>| {
             var st = s
             for i in 0..N {
                 let k = i % 100
@@ -294,8 +312,31 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             Ok(n) => io.println("grow {n}")?
             Err(e) => io.println(e.message())?
         }
+    } else if PHASE == "seg" || PHASE == "seg_hint" {
+        let r = store.open_large(read, dir, key, codec, cp, |s: store.Store<Rec>| {
+            var st = s
+            st.snapshot_after(0, 0)
+            st.segment_after(262144)
+            for i in 0..N {
+                let k = i % 100
+                let _ = st.put("key {k}", Rec(id: i, tag: "record {i}"))
+            }
+            st.len()
+        })
+        match r {
+            Ok(n) => io.println("seg {n}")?
+            Err(e) => io.println(e.message())?
+        }
+    } else if PHASE == "open_seg" || PHASE == "open_seg_nohint" {
+        match store.read_large_protected(read, key, codec, cp) {
+            Ok(rd) => {
+                let n = rd.len()
+                io.println("open_seg {n}")?
+            }
+            Err(e) => io.println(e.message())?
+        }
     } else if PHASE == "open_grown" {
-        match store.read(read, key, codec) {
+        match store.read_protected(read, key, codec, cp) {
             Ok(rd) => {
                 let n = rd.len()
                 io.println("open_grown {n}")?
@@ -303,7 +344,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             Err(e) => io.println(e.message())?
         }
     } else if PHASE == "scan" {
-        match store.read(read, key, codec) {
+        match store.read_protected(read, key, codec, cp) {
             Ok(rd) => {
                 match rd.scan(store.Query.all().int_ge(|r: Rec| r.id, 0), N + 1) {
                     Ok(rows) => {
@@ -316,7 +357,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             Err(e) => io.println(e.message())?
         }
     } else {
-        let r = store.open(read, dir, key, codec, |s: store.Store<Rec>| {
+        let r = store.open(read, dir, key, codec, cp, |s: store.Store<Rec>| {
             var st = s
             let _ = st.put("bench", Rec(id: 0, tag: "bench"))
             st.snapshot()
@@ -343,7 +384,7 @@ store_exe() {
 fresh_put() {
   local dir
   dir=$(mktemp -d "$work/put.XXXXXX")
-  mkdir "$dir/data"
+  mkdir "$dir/data" "$dir/cp"
   (cd "$dir" && "$1")
   rm -r "$dir"
 }
@@ -359,11 +400,14 @@ store_phase() {
     runs="$store_runs" best "$work/store.expected" "store put $n" fresh_put "$exe"
   else
     local data="$work/store-data"
-    mkdir -p "$data/data"
+    mkdir -p "$data/data" "$data/cp"
     local build=put
     [ "$phase" = open_grown ] && build=grow
+    case "$phase" in open_seg | open_seg_nohint) build=seg ;; esac
     (cd "$data" && "$(store_exe "$build" "$n")" >/dev/null 2>&1)
     cd "$data"
+    # Without the hint files, the same open reads every record.
+    [ "$phase" = open_seg_nohint ] && rm -f data/hint.*
     "$exe" >"$work/store.expected" 2>&1
     runs="$store_runs" best "$work/store.expected" "store $phase $n" "$exe"
     cd "$work"

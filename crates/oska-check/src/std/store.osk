@@ -542,6 +542,11 @@ cap struct State<T> {
     active_bytes: Int,
     closed: List<String>,
     seg_limit: Int,
+    // Hint files (ADR 0054, ticket #1098): what the writer knows of the
+    // active segment so far, for the hint it writes when the segment closes,
+    // and the closed segments that open found no usable hint for.
+    net: SegNet,
+    wanted: List<Seg>,
 }
 
 // Where a live record is, for the read-on-demand mode: the file, the byte
@@ -590,7 +595,7 @@ struct Found<T> {
 }
 
 fn empty_state<T>(floor: Label) -> State<T> {
-    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES)
+    State(index: Map.new(), locs: Map.new(), fetcher: None, snap_seq: 0, snap_head: FIRST, snap_total: 0, index_error: None, labels: Map.new(), indexes: [], ordered: [], floor: floor, seq: 0, head: FIRST, torn: false, kept: 0, fresh: true, first: 1, last: "", opened: "log", snapshot: 0, since: 0, since_bytes: 0, after_records: SNAPSHOT_AFTER_RECORDS, after_bytes: SNAPSHOT_AFTER_BYTES, format: FORMAT, protected: false, active: "log", active_first: 0, active_bytes: 0, closed: [], seg_limit: SEGMENT_AFTER_BYTES, net: new_net(true), wanted: [])
 }
 
 fn same_label(a: Label, b: Label) -> Bool {
@@ -1785,6 +1790,58 @@ impl Lines {
         Ok(Some(line))
     }
 
+    // The closed segment that the next call of `line` would start on, when
+    // there is one and a hint file may stand for it (ticket #1098): the
+    // current file is used up, or nothing was read yet, and the next file is
+    // not the last, which is always read in full. `None` in the middle of a
+    // file.
+    fn upcoming(self) -> Option<Seg> {
+        if self.next < self.lines.len() {
+            return None
+        }
+        if self.done {
+            if self.cur + 2 < self.files.len() {
+                return Some(self.files.at(self.cur + 1))
+            }
+            return None
+        }
+        if self.cur == 0 && self.at == 0 && self.starting && self.given == 0 && self.files.len() > 1 {
+            return Some(self.files.at(0))
+        }
+        None
+    }
+
+    // Go past the segment `upcoming` named without reading it: `count`
+    // records and `size` bytes are counted as given. What `line` checks when
+    // it moves on from a file it checks here for the file left.
+    fn skip(var self, count: Int, size: Int) -> Result<(), StoreError> {
+        if self.done {
+            let at = self.given + 1
+            let name = self.name
+            if self.torn {
+                return Err(chain(at, "the segment {name} is closed and ends in a cut line"))
+            }
+            if self.starting {
+                return Err(chain(at, "the segment {name} is closed and holds no record"))
+            }
+            self.cur = self.cur + 1
+        }
+        let seg = self.files.at(self.cur)
+        self.path = Path.new(seg.name)
+        self.size = seg.size
+        self.at = seg.size
+        self.lines = []
+        self.next = 0
+        self.done = true
+        self.torn = false
+        self.name = seg.name
+        self.cur_first = seg.first
+        self.starting = false
+        self.served = size
+        self.given = self.given + count
+        Ok(())
+    }
+
     // Read the next chunk's lines, or reach the end.
     fn fill(var self) -> Result<(), StoreError> {
         var want = CHUNK
@@ -1868,6 +1925,34 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
     var snapped = false
     var n = 0
     while true {
+        // A closed segment with a good hint file is not read (ticket #1098).
+        // Only after the snapshot's own record, so a segment that the
+        // snapshot covers, wholly or in part, is read as always.
+        match lines.upcoming() {
+            Some(seg) => {
+                if found.snap.is_none() || (snapped && n > at) {
+                    if lazy {
+                        match read_hint(lines.read, prk, seg, state.seq + 1, state.head) {
+                            Some(h) => {
+                                lines.skip(h.count, h.size)?
+                                if n == 0 {
+                                    first = h.first
+                                }
+                                state.apply_hint(h, floor)
+                                n = n + h.count
+                                continue
+                            }
+                            None => {
+                                state.wanted.push(seg)
+                            }
+                        }
+                    } else if !hint_exists(lines.read, state.seq + 1) {
+                        state.wanted.push(seg)
+                    }
+                }
+            }
+            None => {}
+        }
         let line = match lines.line()? {
             Some(l) => l
             None => {
@@ -2013,6 +2098,9 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
         i = i + 1
     }
     state.closed = closed
+    // The writer knows the active segment's records only when it is empty:
+    // a segment that was read at open is not noted record by record.
+    state.net = new_net(lines.served == 0)
     Ok(state)
 }
 
@@ -2608,6 +2696,7 @@ fn open_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Secret<Bytes>,
             if state.torn {
                 rewrite_prefix(read, locked, state.active, state.kept)?
             }
+            refresh_hints(read, locked, prk, state)
         }
         Ok(body(Store(cp: Some(cp), dir: locked, prk: prk, codec: codec, state: state)))
     })
@@ -2644,6 +2733,7 @@ fn open_unprotected_with<T, R>(lazy: Bool, read: DirRead, dir: DirWrite, key: Se
         if state.torn {
             rewrite_prefix(read, locked, state.active, state.kept)?
         }
+        refresh_hints(read, locked, prk, state)
         Ok(body(Store(cp: None, dir: locked, prk: prk, codec: codec, state: state)))
     })
     match locked {
@@ -3361,7 +3451,9 @@ impl<T> Store<T> {
         // The record it replaces, for the indexes, is read before anything is
         // written, so a record that does not read refuses the write.
         let old = self.old_value(key)?
+        let prev = self.state.head
         let loc = self.commit(body)?
+        self.state.net.note(key, true, label, loc, prev)
         self.state.indexes = idx_change(self.state.indexes, key, old, Some(value))
         self.state.change_ordered(key, old, Some(value))
         if self.state.fetcher.is_some() {
@@ -3381,7 +3473,9 @@ impl<T> Store<T> {
         let label = self.new_label()
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None)?
         let old = self.old_value(key)?
-        let _ = self.commit(body)?
+        let prev = self.state.head
+        let loc = self.commit(body)?
+        self.state.net.note(key, false, label, loc, prev)
         self.state.indexes = idx_change(self.state.indexes, key, old, None)
         self.state.change_ordered(key, old, None)
         let _ = self.state.index.remove(key)
@@ -3449,6 +3543,10 @@ impl<T> Store<T> {
         sync_io(self.dir.write(next, line))?
         sync_io(self.dir.restrict_to_file(next).sync())?
         sync_io(self.dir.sync())?
+        // The closed segment is durable: keep its hint file, which is only a
+        // speed-up, so a failure to write it is not a failure to commit.
+        let _ = self.keep_hint()
+        self.state.net = new_net(true)
         self.state.closed.push(self.state.active)
         self.state.active = name
         self.state.active_first = first
@@ -3527,6 +3625,9 @@ impl<T> Store<T> {
             // whole: a segment's name is its first record, so it is not
             // rewritten.
             while self.state.closed.len() > 0 {
+                // The hint file goes first: one left without its segment is
+                // ignored and removed at the next open.
+                let _ = self.dir.remove_file(Path.new(hint_name(hint_first(self.state.closed.at(0), self.state.first))))
                 sync_io(self.dir.remove_file(Path.new(self.state.closed.at(0))))?
                 sync_io(self.dir.sync())?
                 var rest: List<String> = []
@@ -3542,6 +3643,8 @@ impl<T> Store<T> {
             rewrite(self.dir, self.state.last)?
             self.state.first = self.state.seq
             self.state.active_bytes = self.state.last.byte_len() + 1
+            // The segment is one record now, not the records noted.
+            self.state.net = new_net(false)
         }
         Ok(())
     }
@@ -3615,4 +3718,587 @@ fn snapshot_line<T>(prk: Secret<Bytes>, state: State<T>, n: Int, total: Int, lin
     let body = seal(prk, state.seq, "snapshot line key {n}", "snapshot line nonce {n}", header, plain)?
     let id = hash(body)
     Ok("{id} {body}")
+}
+
+// ---- Hint files (ADR 0054, ticket #1098) -----------------------------------
+//
+// A closed segment may have a hint file beside it, `hint.<first record, 12
+// digits>`, so that open need not read the segment. It says, for each key the
+// segment touched, what the segment left of it: the place of the record's
+// line (file, byte, length, sequence number, hash) and its label, or that
+// the key was deleted. It is a cache and never decides anything:
+//
+// - It is sealed under the store's key, line by line as a snapshot is, each
+//   line naming the one before it, so nothing in it can be read without the
+//   key and nothing in it can be changed, cut, moved or repeated without the
+//   seal failing. The keys and the labels are inside the seal; no value is
+//   in it at all. What is in the open is what the log already shows: record
+//   numbers, byte counts and line hashes.
+// - Open uses it only when it checks and agrees with the log it sits in: the
+//   segment is as long as the hint says, the segment's first record is the
+//   next one, links to the head so far and is the one the hint names, and
+//   its last record, read in full and checked as every record is, is the one
+//   the hint names. The head so far then becomes the hint's head, and the
+//   next segment's first record must link to it, so a hint cannot let a cut
+//   or an older copy pass: the last segment is always read in full, and the
+//   checkpoint is checked against it as ever.
+// - A hint that fails any of this is ignored and the segment is read in
+//   full. Each record a read finds through a hint is checked again by the
+//   read on demand (its line's hash, which the hint held, its sequence
+//   number, its seal, its key and its label), so a hint that points at the
+//   wrong place gives an error, never another record's value.
+// - What a hint does not give is the check of the records it stands for that
+//   no live key points at: a dead version in a hinted segment is not read at
+//   open, so damage in it is found by `verify`, not by open.
+// - It is written to `hint.tmp`, synced, renamed and the directory synced,
+//   after its segment is durable, by the writer: when the writer closes a
+//   segment it has watched fill, and at open for a closed segment that has
+//   none, or has one that did not check.
+
+// Entries in one line of a hint file.
+const HINT_ENTRIES_PER_LINE: Int = 256
+
+// The name of the hint file of the segment that starts at record `first`.
+fn hint_name(first: Int) -> String {
+    let digits = "{first}"
+    let pad = 12 - digits.len()
+    let zeros = if pad > 0 { "0".repeat(pad) } else { "" }
+    "hint.{zeros}{digits}"
+}
+
+// The first record of the segment `name`: from its name, or `log_first` for
+// the file `log`, which does not say.
+fn hint_first(name: String, log_first: Int) -> Int {
+    match name.strip_prefix("log.") {
+        Some(rest) => {
+            match rest.parse_int() {
+                Some(n) => n
+                None => 0
+            }
+        }
+        None => log_first
+    }
+}
+
+// What a segment left of one key: the last operation on it, where that
+// record's line is, and where the key stands in the order of first writes.
+// `ins` is the record that put the key where it stands (the first put since
+// the last delete in the segment, or the first put); `again` says the key
+// was deleted in the segment before that put, so it moves to `ins`, and a
+// key that was live before the segment and was not deleted in it keeps its
+// place. Applying the entries in the order of `ins` gives the order that
+// replaying the records gives.
+struct KeyNet {
+    put: Bool,
+    seq: Int,
+    at: Int,
+    len: Int,
+    id: Untrusted<String>,
+    label: Label,
+    ins: Int,
+    again: Bool,
+}
+
+// The records of the segment the writer is on, as far as it noted them:
+// `ok` is false for a segment that was already there when the store opened
+// (open does not note what it replays), and then no hint is made from it.
+struct SegNet {
+    ok: Bool,
+    n: Int,
+    first: Int,
+    prev: Untrusted<String>,
+    first_len: Int,
+    first_id: Untrusted<String>,
+    ops: Map<Untrusted<String>, KeyNet>,
+}
+
+fn new_net(ok: Bool) -> SegNet {
+    SegNet(ok: ok, n: 0, first: 0, prev: FIRST, first_len: 0, first_id: FIRST, ops: Map.new())
+}
+
+impl SegNet {
+    // Note the record at `loc`, a put or a delete of `key`, whose link is
+    // `prev`.
+    fn note(var self, key: Untrusted<String>, put: Bool, label: Label, loc: Loc, prev: Untrusted<String>) {
+        if self.ok {
+            if self.n == 0 {
+                self.first = loc.seq
+                self.prev = prev
+                self.first_len = loc.len
+                self.first_id = loc.id
+            }
+            self.n = self.n + 1
+            let entry = match self.ops.get(key) {
+                Some(old) => {
+                    if put && old.put {
+                        KeyNet(put: true, seq: loc.seq, at: loc.at, len: loc.len, id: loc.id, label: label, ins: old.ins, again: old.again)
+                    } else {
+                        KeyNet(put: put, seq: loc.seq, at: loc.at, len: loc.len, id: loc.id, label: label, ins: loc.seq, again: put)
+                    }
+                }
+                None => KeyNet(put: put, seq: loc.seq, at: loc.at, len: loc.len, id: loc.id, label: label, ins: loc.seq, again: false)
+            }
+            self.ops.put(key, entry)
+        }
+    }
+}
+
+struct HEntry {
+    key: Untrusted<String>,
+    net: KeyNet,
+}
+
+// A hint, as its first line holds it and the lines after it complete it.
+// `first` to `last` are the segment's records, `count` of them; `prev` is
+// the hash the first links to and `head` the hash of the last; `size` is the
+// segment's bytes. The first and the last record are where and what `first_len`,
+// `first_id`, `tail_at`, `tail_len` and `tail_prev` say. `tail` is the last
+// record's line, filled in when the hint was read and checked.
+struct Hint {
+    first: Int,
+    last: Int,
+    count: Int,
+    prev: Untrusted<String>,
+    head: Untrusted<String>,
+    size: Int,
+    format: Int,
+    first_len: Int,
+    first_id: Untrusted<String>,
+    tail_at: Int,
+    tail_len: Int,
+    tail_prev: Untrusted<String>,
+    tail: Untrusted<String>,
+    file: String,
+    entries: List<HEntry>,
+}
+
+// What the link in a record's header names, or empty when it does not read.
+fn prev_of(line: Untrusted<String>) -> Untrusted<String> {
+    let parts = match line.split_once(" ") {
+        Some(p) => p
+        None => {
+            return ""
+        }
+    }
+    let halves = match parts.at(1).split_once(" ") {
+        Some(p) => p
+        None => {
+            return ""
+        }
+    }
+    match json.parse(halves.at(0)) {
+        Ok(v) => {
+            match v.text("prev") {
+                Some(p) => p
+                None => ""
+            }
+        }
+        Err(_) => ""
+    }
+}
+
+// The entries a segment left, in the order of `ins`.
+fn hint_entries(net: SegNet) -> List<HEntry> {
+    var out: List<HEntry> = []
+    for e in net.ops.entries() {
+        out.push(HEntry(key: e.key, net: e.value))
+    }
+    out.sorted_by(|a: HEntry, b: HEntry| a.net.ins.cmp(b.net.ins))
+}
+
+fn hint_entry_json(e: HEntry) -> json.Value {
+    let n = e.net
+    json.Value.Object([
+        json.Member(key: "key", value: json.Value.Text(e.key)),
+        json.Member(key: "put", value: json.Value.Bool(n.put)),
+        number("seq", n.seq),
+        number("at", n.at),
+        number("len", n.len),
+        json.Member(key: "id", value: json.Value.Text(n.id)),
+        json.Member(key: "class", value: json.Value.Text(n.label.classification.name())),
+        json.Member(key: "trust", value: json.Value.Text(n.label.trust.name())),
+        number("ins", n.ins),
+        json.Member(key: "again", value: json.Value.Bool(n.again)),
+    ])
+}
+
+// Line `n` of `total` of the hint file of the segment that starts at record
+// `first`: the hash of the rest, a header and a seal, as a snapshot line is,
+// under keys of their own for each line. `link` is the hash of the line
+// before, `FIRST` for the first.
+fn hint_line(prk: Secret<Bytes>, first: Int, n: Int, total: Int, link: Untrusted<String>, content: json.Value) -> Result<Untrusted<String>, StoreError> {
+    let text = json.encode(content)
+    if text.byte_len() > json.MAX_LENGTH {
+        return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
+    }
+    let plain = Secret.new(copied(text.to_bytes()))
+    let header = json.encode(json.Value.Object([
+        json.Member(key: "kind", value: json.Value.Text("hint")),
+        number("first", first),
+        number("line", n),
+        number("lines", total),
+        json.Member(key: "link", value: json.Value.Text(link)),
+    ]))
+    let body = seal(prk, first, "hint line key {n}", "hint line nonce {n}", header, plain)?
+    let id = hash(body)
+    Ok("{id} {body}")
+}
+
+// Write the hint file `h`: to `hint.tmp`, synced, renamed to its name, and
+// the directory synced, as every file of the store is replaced.
+fn write_hint(dir: DirWrite, prk: Secret<Bytes>, h: Hint) -> Result<(), StoreError> {
+    let per = HINT_ENTRIES_PER_LINE
+    let groups = (h.entries.len() + per - 1) / per
+    let total = 1 + groups
+    let head = json.Value.Object([
+        number("first", h.first),
+        number("last", h.last),
+        number("count", h.count),
+        json.Member(key: "prev", value: json.Value.Text(h.prev)),
+        json.Member(key: "head", value: json.Value.Text(h.head)),
+        number("size", h.size),
+        number("format", h.format),
+        number("first_len", h.first_len),
+        json.Member(key: "first_id", value: json.Value.Text(h.first_id)),
+        number("tail_at", h.tail_at),
+        number("tail_len", h.tail_len),
+        json.Member(key: "tail_prev", value: json.Value.Text(h.tail_prev)),
+        number("entries", h.entries.len()),
+    ])
+    let first_line = hint_line(prk, h.first, 1, total, FIRST, head)?
+    let tmp = Path.new("hint.tmp")
+    sync_io(dir.write(tmp, "{first_line}\n"))?
+    let file = dir.restrict_to_file(tmp)
+    var link = hash(first_line)
+    var n = 2
+    var i = 0
+    while i < h.entries.len() {
+        var members: List<json.Value> = []
+        var j = i
+        while j < h.entries.len() && j < i + per {
+            members.push(hint_entry_json(h.entries.at(j)))
+            j = j + 1
+        }
+        let line = hint_line(prk, h.first, n, total, link, json.Value.Object([json.Member(key: "entries", value: json.Value.List(members))]))?
+        sync_io(file.append("{line}\n"))?
+        link = hash(line)
+        n = n + 1
+        i = j
+    }
+    sync_io(file.sync())?
+    sync_io(dir.rename(tmp, Path.new(hint_name(h.first))))?
+    sync_io(dir.sync())
+}
+
+impl<T> Store<T> {
+    // Keep the hint file of the active segment, which is closing, from what
+    // the writer noted of it. Nothing when it did not see the whole segment.
+    fn keep_hint(self) -> Result<(), StoreError> {
+        let net = self.state.net
+        let last = self.state.seq
+        if !net.ok || net.n < 1 || net.first + net.n - 1 != last {
+            return Ok(())
+        }
+        let line = self.state.last
+        let size = self.state.active_bytes
+        let tail_len = line.byte_len()
+        write_hint(self.dir, self.prk, Hint(first: net.first, last: last, count: net.n, prev: net.prev, head: self.state.head, size: size, format: FORMAT, first_len: net.first_len, first_id: net.first_id, tail_at: size - tail_len - 1, tail_len: tail_len, tail_prev: prev_of(line), tail: "", file: "", entries: hint_entries(net)))
+    }
+}
+
+impl<T> State<T> {
+    // Take what a hint says of the segment after the records so far, as
+    // replaying the segment's records would. Only for a state that reads on
+    // demand: the hint holds no value.
+    fn apply_hint(var self, h: Hint, floor: Label) {
+        for e in h.entries {
+            let net = e.net
+            if net.put {
+                if self.labels.contains_key(e.key) && net.again {
+                    let _ = self.locs.remove(e.key)
+                    let _ = self.labels.remove(e.key)
+                }
+                let _ = self.index.remove(e.key)
+                self.locs.put(e.key, Loc(file: h.file, at: net.at, len: net.len, seq: net.seq, line: 0, id: net.id))
+                self.labels.put(e.key, higher(net.label, floor))
+            } else {
+                let _ = self.index.remove(e.key)
+                let _ = self.locs.remove(e.key)
+                let _ = self.labels.remove(e.key)
+            }
+        }
+        self.seq = h.last
+        self.head = h.head
+        self.last = h.tail
+        self.since = self.since + h.count
+        self.since_bytes = self.since_bytes + h.size
+        self.format = h.format
+    }
+}
+
+// Whether the segment that starts at record `first` has a hint file, good
+// or not.
+fn hint_exists(read: DirRead, first: Int) -> Bool {
+    match read.exists(Path.new(hint_name(first))) {
+        Ok(present) => present
+        Err(_) => false
+    }
+}
+
+// A hint line's content, when its header is the one line `n` of `total` of
+// the hint of the segment at `first` has, after the line whose hash is
+// `link`, and its seal holds.
+fn hint_open(line: SnapLine, prk: Secret<Bytes>, first: Int, n: Int, total: Int, link: Untrusted<String>) -> Option<json.Value> {
+    let h = line.header
+    if h.text("kind") != Some("hint") || h.int("first") != Some(first) || h.int("line") != Some(n) || h.int("lines") != Some(total) || h.text("link") != Some(link) {
+        return None
+    }
+    unseal(prk, first, "hint line key {n}", line.header_text, line.seal_text)
+}
+
+fn hint_entry(v: json.Value) -> Option<HEntry> {
+    let key = v.text("key")?
+    let label = label_of(v)?
+    let net = KeyNet(put: v.bool("put")?, seq: v.int("seq")?, at: v.int("at")?, len: v.int("len")?, id: v.text("id")?, label: label, ins: v.int("ins")?, again: v.bool("again")?)
+    if net.at < 0 || net.len < 1 {
+        return None
+    }
+    Some(HEntry(key: key, net: net))
+}
+
+// The hint's first line's content, with no entries yet, and how many there
+// will be.
+fn hint_head(v: json.Value) -> Option<Hint> {
+    Some(Hint(first: v.int("first")?, last: v.int("last")?, count: v.int("count")?, prev: v.text("prev")?, head: v.text("head")?, size: v.int("size")?, format: v.int("format")?, first_len: v.int("first_len")?, first_id: v.text("first_id")?, tail_at: v.int("tail_at")?, tail_len: v.int("tail_len")?, tail_prev: v.text("tail_prev")?, tail: "", file: "", entries: []))
+}
+
+// The line of `seq` at byte `at`, `len` bytes long, in the segment `name`, if
+// it is a whole line (a line break before and after it), checks as a record
+// with the link `prev`, and is the one whose hash is `id`: its text.
+fn hint_line_at(read: DirRead, prk: Secret<Bytes>, name: String, at: Int, len: Int, seq: Int, prev: Untrusted<String>, id: Untrusted<String>) -> Option<Untrusted<String>> {
+    let start = if at > 0 { at - 1 } else { 0 }
+    let lead = at - start
+    let bytes = match read.read_bytes_at(Path.new(name), start, lead + len + 1) {
+        Ok(b) => b
+        Err(_) => {
+            return None
+        }
+    }
+    if lead == 1 && bytes.at(0).to_int() != 10 {
+        return None
+    }
+    if bytes.at(lead + len).to_int() != 10 {
+        return None
+    }
+    let text = match bytes.slice(lead, lead + len).to_text() {
+        Some(t) => t
+        None => {
+            return None
+        }
+    }
+    match check_line(text, seq, seq, Some(prev), prk) {
+        Ok(c) => {
+            if c.id == id {
+                Some(text)
+            } else {
+                None
+            }
+        }
+        Err(_) => None
+    }
+}
+
+// The hint's agreement with the segment it stands for: the segment is as
+// long as the hint says, and its first and its last record are the ones the
+// hint names, each read and checked in full. The last record's line, or
+// `None` for a hint that does not agree.
+fn hint_ends(read: DirRead, prk: Secret<Bytes>, seg: Seg, h: Hint) -> Option<Untrusted<String>> {
+    if seg.size != h.size || h.count < 1 || h.last != h.first + h.count - 1 || h.first_len < 1 || h.tail_len < 1 {
+        return None
+    }
+    let first_line = hint_line_at(read, prk, seg.name, 0, h.first_len, h.first, h.prev, h.first_id)?
+    if h.count == 1 {
+        if h.tail_at == 0 && h.tail_len == h.first_len && h.head == h.first_id && h.tail_prev == h.prev && h.size == h.first_len + 1 {
+            return Some(first_line)
+        }
+        return None
+    }
+    if h.count == 2 && h.tail_prev != h.first_id {
+        return None
+    }
+    if h.tail_at != h.size - h.tail_len - 1 || h.tail_at <= h.first_len {
+        return None
+    }
+    hint_line_at(read, prk, seg.name, h.tail_at, h.tail_len, h.last, h.tail_prev, h.head)
+}
+
+// The hint of the segment `seg`, which starts at record `first` and follows
+// the record whose hash is `prev`, if there is one and it checks: every line
+// of it opens under the key and names the one before it, it is the hint of
+// this segment as it is now, and its entries are as many as it says. `None`
+// for a missing, damaged, stale or foreign hint, which is then ignored.
+fn read_hint(read: DirRead, prk: Secret<Bytes>, seg: Seg, first: Int, prev: Untrusted<String>) -> Option<Hint> {
+    if seg.first != 0 && seg.first != first {
+        return None
+    }
+    let path = Path.new(hint_name(first))
+    let present = match read.exists(path) {
+        Ok(p) => p
+        Err(_) => {
+            return None
+        }
+    }
+    if !present {
+        return None
+    }
+    let size = match read.metadata(path) {
+        Ok(meta) => meta.size
+        Err(_) => {
+            return None
+        }
+    }
+    var lines = lines_of(read, path, size)
+    let text = match lines.line() {
+        Ok(Some(l)) => l
+        _ => {
+            return None
+        }
+    }
+    let line = match snap_line(text, 1) {
+        Ok(l) => l
+        Err(_) => {
+            return None
+        }
+    }
+    let total = match line.header.int("lines") {
+        Some(t) => t
+        None => {
+            return None
+        }
+    }
+    if total < 1 {
+        return None
+    }
+    let content = hint_open(line, prk, first, 1, total, FIRST)?
+    var h = hint_head(content)?
+    let want = content.int("entries")?
+    h.file = seg.name
+    var link = hash(text)
+    var n = 2
+    while n <= total {
+        let t = match lines.line() {
+            Ok(Some(l)) => l
+            _ => {
+                return None
+            }
+        }
+        let l = match snap_line(t, n) {
+            Ok(l) => l
+            Err(_) => {
+                return None
+            }
+        }
+        let c = hint_open(l, prk, first, n, total, link)?
+        let items = c.list("entries")?
+        for item in items {
+            h.entries.push(hint_entry(item)?)
+        }
+        link = hash(t)
+        n = n + 1
+    }
+    match lines.line() {
+        Ok(None) => {}
+        _ => {
+            return None
+        }
+    }
+    if lines.torn || h.entries.len() != want {
+        return None
+    }
+    if h.first != first || h.prev != prev {
+        return None
+    }
+    h.tail = hint_ends(read, prk, seg, h)?
+    Some(h)
+}
+
+// Make the hint file of the closed segment `seg`, by reading it: every
+// record checks as at open, and what each key was left as is noted as the
+// writer notes it, so the file is the one the writer would have made. A
+// segment that does not check gets none.
+fn build_hint(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, seg: Seg) -> Result<(), StoreError> {
+    var lines = lines_of(read, Path.new(seg.name), seg.size)
+    var net = new_net(true)
+    var first = 0
+    var prev: Untrusted<String> = FIRST
+    var link: Untrusted<String> = FIRST
+    var tail: Untrusted<String> = ""
+    var tail_prev: Untrusted<String> = FIRST
+    var format = 0
+    var at = 0
+    var n = 0
+    while true {
+        let line = match lines.line()? {
+            Some(l) => l
+            None => {
+                break
+            }
+        }
+        n = n + 1
+        var c: Option<Checked> = None
+        if n == 1 {
+            first = first_seq(line)
+            prev = prev_of(line)
+            if first < 1 || (seg.first > 0 && seg.first != first) {
+                return Err(chain(1, "the first record is not the one the segment's name says"))
+            }
+            c = Some(check_line(line, 1, first, None, prk)?)
+        } else {
+            c = Some(check_line(line, n, first + n - 1, Some(link), prk)?)
+        }
+        match c {
+            Some(k) => {
+                let len = line.byte_len()
+                net.note(k.name, k.put, k.written, Loc(file: seg.name, at: at, len: len, seq: first + n - 1, line: 0, id: k.id), prev)
+                tail_prev = link
+                link = k.id
+                tail = line
+                format = k.format
+                at = at + len + 1
+            }
+            None => {}
+        }
+    }
+    if lines.torn || n == 0 || at != seg.size {
+        return Err(chain(n + 1, "the segment is not whole lines"))
+    }
+    let len = tail.byte_len()
+    let h = Hint(first: first, last: first + n - 1, count: n, prev: prev, head: link, size: seg.size, format: format, first_len: net.first_len, first_id: net.first_id, tail_at: seg.size - len - 1, tail_len: len, tail_prev: tail_prev, tail: "", file: "", entries: hint_entries(net))
+    write_hint(dir, prk, h)
+}
+
+// After an open that holds the writer's lock: make the hint file of each
+// closed segment that has none or whose hint did not check, and remove hint
+// files that stand for no closed segment (a segment a snapshot removed, or a
+// write that was cut short). A hint is only a speed-up, so nothing here can
+// fail the open.
+fn refresh_hints<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: State<T>) {
+    for seg in state.wanted {
+        let _ = build_hint(read, dir, prk, seg)
+    }
+    var keep: List<Untrusted<String>> = []
+    for name in state.closed {
+        let kept: Untrusted<String> = hint_name(hint_first(name, state.first))
+        keep.push(kept)
+    }
+    match read.list_dir(Path.new(".")) {
+        Ok(names) => {
+            for name in names {
+                if name.starts_with("hint.") && !keep.contains(name) {
+                    let _ = dir.remove_file(Path.from(name))
+                }
+            }
+        }
+        Err(_) => {}
+    }
 }

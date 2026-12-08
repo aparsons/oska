@@ -236,7 +236,7 @@ Open reads the segments in order, `log` first, as one log through the chunked re
 
 The format version does not stop an older build from reading a segmented store as a shorter log. An older build reads only the file `log`. It refuses with `S0009` a store whose `log` already holds a record of version 4; a store that rolled into `log.<n>` while `log` held only records of version 1 to 3 looks to it like a shorter history, and only the checkpoint of a protected store catches that. Do not open a store with an older build after a newer one wrote it. A crash while a segment closes leaves the old segment, and perhaps an empty or cut new file, which open takes (the cut line is dropped, an empty last segment is the active one). A snapshot removes the closed segments, oldest first, syncing the directory after each removal so that a crash leaves the newest run and never a hole, and keeps the active one whole; a store whose log is the one `log` file still replaces it with its last record. A file in the directory that is not exactly `log` or `log.` and 12 digits (`log.tmp`, for one) is not a segment and is left alone.
 
-Not built yet from ADR 0054: the sealed segment header, hint files, and merge. The offset index is built, as an opt-in: see [stores larger than memory](#stores-larger-than-memory).
+Not built yet from ADR 0054: the sealed segment header and merge. The offset index and hint files are built, as an opt-in: see [stores larger than memory](#stores-larger-than-memory) and [hint files](#hint-files).
 
 ## Stores larger than memory
 
@@ -255,6 +255,22 @@ A read goes to the file when it needs a value, with one ranged read (`DirRead.re
 
 What it costs: a `get` is one file read and one decryption, instead of a lookup in memory, and open still reads and checks every record, so open time is unchanged; only the memory changes. The key index (key, label and place of each live record) must fit in memory. The memory limit test is `crates/oska-run/tests/store_offset_index.rs`.
 
+
+
+## Hint files
+
+A store opened on demand (`open_large`, `read_large` and their variants) learns where each live record is by reading every record of every segment, unless a closed segment has a **hint file** beside it: `hint.` and the 12-digit number of the segment's first record. The hint says, for each key the segment touched, where its record's line is (byte, length, sequence number, the line's hash) and its label, or that the key was deleted. Open applies it instead of reading the segment, so its cost for that segment is about the number of keys the segment touched, not the number of records. `store.open` and `store.read` keep every value in memory and read every record, so they ignore hints.
+
+A hint is a cache and decides nothing:
+
+- It is sealed under the store key, line by line, and holds no value. The keys and labels are inside the seal; what is in the clear is record numbers, byte counts and line hashes, which the log shows already. A hint file is therefore no more sensitive than the log, and a program that cannot read the log's keys cannot read a hint's.
+- Open uses it only if every line opens and chains to the one before, it is the hint of this segment as it is now (the segment is as many bytes as the hint says), and the segment's first record links to the head so far and its last record is the one the hint names, both read and checked in full as every record is. Otherwise it is ignored and the segment is read in full, and the next writer makes a good one.
+- The last segment is never skipped, so the tail of the log, the chain into it and the checkpoint of a protected store are checked as always: a hint cannot make a cut or an older copy of the directory pass.
+- A read through a hint is checked again on demand: the hash of the line, which the hint held, its sequence number, its seal, its key and its label. A hint that points at the wrong place gives an error from `try_get`, never another record's value.
+
+What a hint does not give: a record of a hinted segment that no live key points at (an older version, a deleted key's record) is not read at open, so damage in it is not found by open. `store.verify` reads every record, hints or not, and finds it. A person who holds the store key and can write the directory could also write a hint that names other records inside a segment than the ones it holds; they could already write a whole store, and a protected store's checkpoint still binds the chain's head.
+
+The writer keeps a hint when it closes a segment it has watched fill, and an open for writing makes one for each closed segment that has none or whose hint did not check, and removes hint files that stand for no closed segment. A snapshot removes the hints of the segments it removes. On one x86_64 Linux machine (`scripts/bench-native.sh`, phases `open_seg` and `open_seg_nohint`, 10,000 puts over 100 keys in segments of 256 KiB, no snapshot) an open on demand took 0.38 s with hint files and 2.24 s without them; most of the 0.38 s is the last segment, which is always read in full. The saving is the records a segment holds beyond the keys it touched, so a segment with as many keys as records saves little. A hint is written to `hint.tmp`, synced, renamed and the directory synced, after its segment is durable; a crash at any step leaves a store that opens. A reader never writes one.
 
 ## Limits and when to leave
 

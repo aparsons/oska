@@ -15,7 +15,6 @@
 //! Seeds: `OSKA_STORE_SEEDS=<n>` runs `n` seeds of the model and fuzz
 //! tests (the defaults keep a test run short), and
 //! `OSKA_STORE_SEED=<s>` runs only seed `s`, to replay a failure.
-#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -306,8 +305,17 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         );
         let (acked, failure) = outcome(&out.stdout);
         // The error is typed: an `S0001`, never a panic or a lost message.
-        let failure =
-            failure.unwrap_or_else(|| panic!("operation {n} failed silently:\n{}", out.stdout));
+        // One exception: the directory listing that housekeeping of hint
+        // files (#1098) makes after open is a speed-up and its failure is
+        // ignored, so the run goes on and holds every write.
+        let Some(failure) = failure else {
+            assert_eq!(acked, 4, "operation {n} failed silently:\n{}", out.stdout);
+            let mut after = FakeHost::from_world(host.fs().world());
+            let shown = printed(&mut after, &legacy(SHOW));
+            assert_eq!(history[acked].shown(), shown, "operation {n}");
+            typed += 1;
+            continue;
+        };
         assert!(failure.ends_with("S0001"), "operation {n}: {failure}");
         typed += 1;
         // No acknowledged write is lost, and nothing else appears: the

@@ -249,7 +249,7 @@ The run of bytes of one store file (the log or the snapshot) that open reads at 
 _Avoid_: segment, block, page
 
 **Offset index**:
-The in-memory map from each key of a store to where its record's line is (file, byte offset, length, sequence number, line hash) and its label, so that a value is read from disk when asked for and not held in memory, and checked against that hash and label when it is read. It is rebuilt on every open and never trusted from disk. Built as an opt-in (`store.open_large`, `read_large`) in ticket #1096, ADR 0054. Not built: hint files that let open skip reading a segment, so open still reads every record.
+The in-memory map from each key of a store to where its record's line is (file, byte offset, length, sequence number, line hash) and its label, so that a value is read from disk when asked for and not held in memory, and checked against that hash and label when it is read. It is rebuilt on every open and never trusted from disk. Built as an opt-in (`store.open_large`, `read_large`) in ticket #1096, ADR 0054. A hint file lets open skip a closed segment.
 _Avoid_: key directory, persisted index
 
 **Active segment**:
@@ -265,7 +265,7 @@ A sealed line in a merged segment that stands for a run of dropped records: the 
 _Avoid_: tombstone, gap marker
 
 **Hint file**:
-A cache beside a closed segment that lists its keys, offsets, lengths and labels so that open can skip reading the segment. It is used only if it is sealed and names the segment's head hash, and a missing or bad one costs time and never changes what the store holds. Decided in ADR 0054. Not built yet.
+A cache beside a closed segment, `hint.<first record>`, that lists for each key the segment touched where its record's line is, its hash and its label, sealed under the store key (no value, no key or label in the clear), so that open on demand can skip reading the segment. It is used only if it opens and agrees with the segment's first and last record, and a missing or bad one costs time and never changes what the store holds. Built in ticket #1098, ADR 0054.
 _Avoid_: index file, annotation
 
 **Block**:
