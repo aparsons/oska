@@ -109,13 +109,11 @@ fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>
                 // holds: a program that gains one has gained authority over
                 // a store's rollback protection, which the baseline shows as
                 // a widening.
-                DeclKind::Data if is_checkpoint_capability(name) => {
-                    Reach {
-                        capabilities: vec!["CheckpointCapability".to_string()],
-                        generics: Vec::new(),
-                        bearing: true,
-                    }
-                }
+                DeclKind::Data if is_checkpoint_capability(name) => Reach {
+                    capabilities: vec!["CheckpointCapability".to_string()],
+                    generics: Vec::new(),
+                    bearing: true,
+                },
                 DeclKind::Data => {
                     let mut total = Reach::default();
                     if !expanding.iter().any(|e| e == name) {
