@@ -162,7 +162,7 @@ fn built(ops: &str) -> FakeHost {
     let [log, marker, checkpoint] = found.unwrap_or_else(|| {
         let mut host = world();
         assert_eq!(
-            stdout(&mut host, &writing(ops)),
+            build(&mut host, &writing(ops)),
             "done
 "
         );
@@ -181,6 +181,18 @@ fn built(ops: &str) -> FakeHost {
         .with_file("data/log", &log)
         .with_file("data/protected", &marker)
         .with_file("cp/checkpoint", &checkpoint)
+}
+
+/// Run a session that writes, on the interpreter only. Signing is slow, so a
+/// store is built once and not on both backends; every read of it, and so
+/// every refusal, still runs on both (`stdout`).
+fn build(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
 }
 
 /// A batch of `n` similar writes `key1`.., written with `call`.
@@ -366,11 +378,11 @@ fn a_store_reads_the_same_with_and_without_compression() {
     assert_eq!(a, b);
     // A snapshot of the compressed log reads the same, and a writer opens it.
     assert_eq!(
-        stdout(&mut packed, &writing("        let _ = st.snapshot()\n")),
+        build(&mut packed, &writing("        let _ = st.snapshot()\n")),
         "done\n"
     );
     assert_eq!(stdout(&mut packed, all), a);
-    assert_eq!(stdout(&mut packed, &writing(&put("more", 1))), "done\n");
+    assert_eq!(build(&mut packed, &writing(&put("more", 1))), "done\n");
     assert!(stdout(&mut packed, all).starts_with("records: 149\n"));
 }
 
@@ -378,7 +390,7 @@ fn a_store_reads_the_same_with_and_without_compression() {
 fn an_empty_compressed_batch_writes_nothing() {
     let mut host = world();
     let ops = "        let _ = st.batch_compressed([])\n";
-    assert_eq!(stdout(&mut host, &writing(ops)), "done\n");
+    assert_eq!(build(&mut host, &writing(ops)), "done\n");
     assert_eq!(host.file("data/log").unwrap_or_default(), "");
 }
 
@@ -389,8 +401,8 @@ fn a_batch_has_one_label_and_batches_of_different_trust_are_never_joined() {
     let mut host = world();
     let one = "        let _ = st.batch_compressed([store.Write.put(\"k1\", Item(name: \"k1\", qty: 1)), store.Write.put(\"k3\", Item(name: \"k3\", qty: 3))])\n";
     let two = "        let _ = st.batch_compressed([store.Write.put(\"k2\", Item(name: \"k2\", qty: 2)), store.Write.put(\"k4\", Item(name: \"k4\", qty: 4))])\n";
-    assert_eq!(stdout(&mut host, &writing(one)), "done\n");
-    assert_eq!(stdout(&mut host, &writing_with("vcodec", two)), "done\n");
+    assert_eq!(build(&mut host, &writing(one)), "done\n");
+    assert_eq!(build(&mut host, &writing_with("vcodec", two)), "done\n");
     // Two writes with two labels are two records of the log, each its own
     // unit: no unit holds a trusted and an untrusted write.
     let log = host.file("data/log").expect("log").to_string();
@@ -436,12 +448,12 @@ fn a_label_written_inside_a_unit_is_not_believed() {
 #[test]
 fn a_large_batch_is_split_into_units_of_at_most_64_kib() {
     let mut host = world();
-    // 400 writes of about 200 bytes each: more than one unit.
-    let pad = "x".repeat(180);
+    // 290 writes of about 260 bytes each: more than one unit.
+    let pad = "x".repeat(200);
     assert_eq!(
-        stdout(
+        build(
             &mut host,
-            &writing(&many_with("batch_compressed", 400, &pad))
+            &writing(&many_with("batch_compressed", 290, &pad))
         ),
         "done\n"
     );
@@ -449,7 +461,7 @@ fn a_large_batch_is_split_into_units_of_at_most_64_kib() {
     let units = content.matches("\"size\":").count();
     assert!(units >= 2, "{content}");
     assert_eq!(host.file("data/log").expect("log").lines().count(), 1);
-    assert!(stdout(&mut host, COUNT_ALL).starts_with("records: 400\n"));
+    assert!(stdout(&mut host, COUNT_ALL).starts_with("records: 290\n"));
 }
 
 // ---- attacks: the size field -----------------------------------------------------------------------
