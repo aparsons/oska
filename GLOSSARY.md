@@ -257,7 +257,7 @@ The one store segment the writer appends to. It is closed, and the next one star
 _Avoid_: current file, head file
 
 **Merge**:
-The writer's replacement of a run of adjacent closed segments by one segment, which drops dead records and keeps each live record's sealed line unchanged. It runs with the store key and never moves a checkpoint down. `Store.merge()` takes all the closed segments; a merge that a crash cut short leaves merged-away segments that open does not read. Decided in ADR 0054, built in ticket #1097.
+The writer's replacement of a run of adjacent closed segments by one segment, which drops dead records and keeps each live record's sealed line unchanged. It runs with the store key and never moves a checkpoint down. `Store.merge()` takes all the closed segments (and does nothing when the active segment is empty); a merge that a crash cut short leaves merged-away segments that open does not read. Decided in ADR 0054, built in ticket #1097.
 _Avoid_: compaction, vacuum, snapshot (a snapshot is the store's own compact copy of its records)
 
 **Skip line**:

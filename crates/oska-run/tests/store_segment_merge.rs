@@ -585,6 +585,79 @@ fn a_merged_block_never_holds_two_labels() {
     assert_eq!(stdout(&mut host, VERIFY), "verify ok\n");
 }
 
+/// The steps of a merge that the crashes of a sweep fell at, by name.
+#[derive(Default)]
+struct SweepSteps {
+    tmp_written: bool,
+    tmp_synced: bool,
+    rename_not_durable: bool,
+    rename_durable_unsynced: bool,
+    dir_synced_after_rename: bool,
+    removals: HashSet<String>,
+    synced_after_removal: bool,
+    removed_last: Option<String>,
+}
+
+impl SweepSteps {
+    fn note(&mut self, crash: &oska_run::Crash) {
+        let step = crash.last_step.clone().unwrap_or_default();
+        if step.starts_with("append") && step.contains("merge.tmp") {
+            self.tmp_written = true;
+        }
+        if step.starts_with("sync file") && step.contains("merge.tmp") {
+            self.tmp_synced = true;
+        }
+        if step.starts_with("rename") && step.contains("merge.tmp") {
+            if crash.unsynced_renames > 0 && crash.renames_kept == 0 {
+                self.rename_not_durable = true;
+            }
+            if crash.unsynced_renames > 0 && crash.renames_kept == crash.unsynced_renames {
+                self.rename_durable_unsynced = true;
+            }
+            self.removed_last = None;
+        }
+        if step.starts_with("sync dir") && self.removed_last.is_none() && self.tmp_synced {
+            self.dir_synced_after_rename = true;
+        }
+        if step.starts_with("remove_file") && step.contains("log.0000") {
+            self.removals.insert(step.clone());
+            self.removed_last = Some(step);
+        } else if step.starts_with("sync dir") && self.removed_last.is_some() {
+            self.synced_after_removal = true;
+        }
+    }
+
+    /// The sweep fell at a write of `merge.tmp`, at its sync, between the
+    /// rename and the directory sync (with the rename lost and with it kept),
+    /// after the directory sync, and after each removal of an input, with the
+    /// directory sync after one.
+    fn assert_named_steps(&self, removals: usize) {
+        assert!(self.tmp_written, "no crash after writing merge.tmp");
+        assert!(self.tmp_synced, "no crash after syncing merge.tmp");
+        assert!(
+            self.rename_not_durable,
+            "no crash after the rename with it lost"
+        );
+        assert!(
+            self.rename_durable_unsynced,
+            "no crash after the rename with it kept"
+        );
+        assert!(
+            self.dir_synced_after_rename,
+            "no crash after the directory sync"
+        );
+        assert!(
+            self.removals.len() >= removals,
+            "crashes after removals: {:?}",
+            self.removals
+        );
+        assert!(
+            self.synced_after_removal,
+            "no crash after a removal's directory sync"
+        );
+    }
+}
+
 // ---- crash -----------------------------------------------------------------------------
 
 /// What the store holds after the first `n` puts of the crash program, over
@@ -685,7 +758,9 @@ fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_every_live_rec
     let mut crashes = 0;
     let mut during = 0;
     let mut stale_left = 0;
+    let mut steps = SweepSteps::default();
     recording.for_each_crash(Tears::Half, |crash| {
+        steps.note(crash);
         let n = acked(&crash.printed);
         let merged = crash.printed.iter().any(|l| l == "merged");
         let files = crash.fs.files_under("data");
@@ -726,6 +801,7 @@ fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_every_live_rec
     assert!(crashes > 25, "{crashes}");
     assert!(during > 2, "a crash with `merge.tmp` on disk: {during}");
     assert!(stale_left > 0, "a crash that left merged-away inputs");
+    steps.assert_named_steps(3);
 }
 
 #[test]
@@ -769,31 +845,55 @@ fn inputs_that_a_crash_left_beside_the_merged_segment_are_ignored_and_removed_by
 // ---- the checkpoint after a merge ------------------------------------------------------
 
 /// A protected store: four records, each in a segment of its own, the first
-/// two keys replaced, then merged. Built once (signing is slow).
-fn protected_files() -> &'static BTreeMap<String, String> {
+/// two keys replaced, not merged yet. Built once (signing is slow), and the
+/// protected tests copy it.
+fn protected_premerge_files() -> &'static BTreeMap<String, String> {
     static FILES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     FILES.get_or_init(|| {
         let mut host = world();
         let ops = format!(
-            "{TINY}{}{}{}{}{MERGE}",
+            "{TINY}{}{}{}{}",
             put("k1", 1),
             put("k2", 2),
             put("k1", 3),
             put("k3", 4)
         );
-        let out = stdout(&mut host, &writing_protected(&ops));
+        assert_eq!(stdout(&mut host, &writing_protected(&ops)), "done\n");
+        both_dirs(&host)
+    })
+}
+
+fn both_dirs(host: &FakeHost) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    for dir in ["data", "cp"] {
+        for (name, text) in host.files_under(dir) {
+            files.insert(format!("{dir}/{name}"), text);
+        }
+    }
+    files
+}
+
+fn from_files(files: &BTreeMap<String, String>) -> FakeHost {
+    let mut host = world();
+    for (path, text) in files {
+        host = host.with_file(path, text);
+    }
+    host
+}
+
+/// The same store after a merge, which signs nothing: built once from the
+/// pre-merge copy.
+fn protected_files() -> &'static BTreeMap<String, String> {
+    static FILES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let mut host = from_files(protected_premerge_files());
+        let out = stdout(&mut host, &writing_protected(MERGE));
         assert!(
             out.starts_with("merged 3 2 1\nblock 2 3 untrusted\n"),
             "{out}"
         );
         assert!(out.ends_with("done\n"), "{out}");
-        let mut files = BTreeMap::new();
-        for dir in ["data", "cp"] {
-            for (name, text) in host.files_under(dir) {
-                files.insert(format!("{dir}/{name}"), text);
-            }
-        }
-        files
+        both_dirs(&host)
     })
 }
 
@@ -924,4 +1024,206 @@ fn an_older_copy_of_an_input_put_back_beside_a_protected_merged_segment_changes_
     stale.push('\n');
     let mut host = host.with_file("data/log.000000000002", &stale);
     assert_eq!(stdout(&mut host, &read_protected()), P_STATE);
+}
+
+#[test]
+fn a_crash_at_each_step_of_a_merge_of_a_protected_store_opens_with_every_live_record() {
+    // The signed store is built once and copied; the merge signs nothing (the
+    // checkpoint is not at the run), so the sweep signs nothing. Each crash
+    // is read with the checkpoint capability, which verifies the signature.
+    let mut crashing = CrashHost::new(from_files(protected_premerge_files()));
+    let out = run(
+        &program(&writing_protected(MERGE)),
+        &mut crashing,
+        &["prog.osk".to_string()],
+    );
+    assert!(out.stdout.ends_with("done\n"), "{out:#?}");
+    let mut seen = HashSet::new();
+    let mut steps = SweepSteps::default();
+    let mut checked = 0;
+    crashing
+        .into_recording()
+        .for_each_crash(Tears::Half, |crash| {
+            steps.note(crash);
+            let files = both_dirs(&crash.fs);
+            if !seen.insert(files) {
+                return;
+            }
+            checked += 1;
+            let mut host = copy(&crash.fs);
+            let shown = run(
+                &program(&read_protected()),
+                &mut host,
+                &["prog.osk".to_string()],
+            );
+            assert_eq!(shown.stdout, P_STATE, "after {}", crash.describe());
+            let verified = run(&program(VERIFY), &mut host, &["prog.osk".to_string()]);
+            assert_eq!(verified.stdout, "verify ok\n", "after {}", crash.describe());
+        });
+    assert!(checked >= 6, "{checked}");
+    // Of the premerge store's closed segments `log`, `log.2` and `log.3`,
+    // two are removed after the rename.
+    steps.assert_named_steps(2);
+}
+
+// ---- the snapshot and the merge --------------------------------------------------------
+
+/// The old store (`k1=3`, `k3=4`, five records) with a snapshot at record 8
+/// that is in the middle of a segment: `k4` is put at record 6 in a segment
+/// of its own (`log.6`), then at 7 and 8 in the same segment, and a snapshot
+/// takes the segment `log` away and keeps `log.6` whole. Then (a separate
+/// open, so the segment is closed by the next record) `k4=4` at 9, `k5=1` at
+/// 10 and `k5=2` at 11, each in a segment of its own. Built once. At the end
+/// the closed segments are `log.6` (records 6 to 8, with the snapshot's end,
+/// record 8, the last), `log.9` and `log.10`.
+fn snapshot_world() -> FakeHost {
+    static FILES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let mut host = old_world();
+        assert_eq!(
+            stdout(&mut host, &writing(&format!("{TINY}{}", put("k4", 1)))),
+            "done\n"
+        );
+        let ops = format!("{}{}{SNAPSHOT}", put("k4", 2), put("k4", 3));
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        let ops = format!("{TINY}{}{}{}", put("k4", 4), put("k5", 1), put("k5", 2));
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        host.files_under("data")
+    });
+    let mut host = world();
+    for (name, text) in files {
+        host = host.with_file(&format!("data/{name}"), text);
+    }
+    host
+}
+
+const SNAPSHOT_STATE: &str = "k1=3\nk2=-\nk3=4\nk4=4\nk5=2\nk6=-\nlen 4\n";
+const SEG_11: &str = "log.000000000011";
+
+fn prev_hash(line: &str) -> String {
+    let rest = line.split("\"prev\":\"").nth(1).expect("prev");
+    rest.split('"').next().expect("hash").to_string()
+}
+
+#[test]
+fn a_merge_keeps_the_record_the_snapshot_ends_at_and_the_store_opens() {
+    // Records 6 and 7 are dead, and so is 8, where the snapshot ends: a skip
+    // line for all three would put the snapshot's end inside a dropped run
+    // and the store would not open.
+    let mut host = snapshot_world();
+    assert_eq!(segments(&host), [SEG_6, SEG_9, SEG_10, SEG_11]);
+    assert_eq!(stdout(&mut host, &read_old()), SNAPSHOT_STATE);
+    let before = lines(&host, SEG_6);
+    assert_eq!(before.len(), 3);
+    let out = stdout(&mut host, &writing(MERGE));
+    assert!(out.starts_with("merged 3 "), "{out}");
+    assert_eq!(segments(&host), [SEG_6, SEG_11]);
+    let merged = lines(&host, SEG_6);
+    // A skip line for 6 and 7, the record at 8, the live record at 9, and a
+    // skip line for 10.
+    assert_eq!(merged.len(), 4, "{merged:?}");
+    assert!(is_skip(&merged[0]) && is_skip(&merged[3]));
+    assert_eq!(
+        merged[1], before[2],
+        "the snapshot's record is kept as it was"
+    );
+    // The first skip line starts after record 5, so its link is the original
+    // record 6's, not 64 zeros.
+    assert_eq!(prev_hash(&merged[0]), prev_hash(&before[0]));
+    assert!(merged[0].contains("\"format\":5,"), "{}", merged[0]);
+    assert_eq!(stdout(&mut host, &read_old()), SNAPSHOT_STATE);
+    assert_eq!(stdout(&mut host, VERIFY), "verify ok\n");
+    // The next open of the writer, which reads the snapshot and the merged
+    // segment, takes a write and describes the store.
+    assert_eq!(stdout(&mut host, &writing(&put("k5", 7))), "done\n");
+    let described = stdout(&mut host, DESCRIBE);
+    assert!(described.starts_with("{\"format\":5,"), "{described}");
+    assert!(described.contains("\"snapshot\":8"), "{described}");
+    assert_eq!(stdout(&mut host, VERIFY), "verify ok\n");
+}
+
+const DESCRIBE: &str = r#"    match store.describe(read, key, codec) {
+        Ok(d) => io.println(json.encode(d.to_json()))?
+        Err(e) => {
+            let code = e.code()
+            io.println("{code}")?
+        }
+    }"#;
+
+#[test]
+fn a_merge_in_the_session_that_took_the_snapshot_keeps_its_end_too() {
+    let mut host = old_world();
+    let ops = format!(
+        "{TINY}{}        st.segment_after(4194304)
+{}{}{SNAPSHOT}{TINY}{}{}{}{MERGE}",
+        put("k4", 1),
+        put("k4", 2),
+        put("k4", 3),
+        put("k4", 4),
+        put("k5", 1),
+        put("k5", 2)
+    );
+    let out = stdout(&mut host, &writing(&ops));
+    assert!(out.starts_with("merged 3 "), "{out}");
+    assert_eq!(stdout(&mut host, &read_old()), SNAPSHOT_STATE);
+    assert_eq!(stdout(&mut host, VERIFY), "verify ok\n");
+}
+
+// ---- a stale segment is checked before it is removed -----------------------------------
+
+#[test]
+fn a_forged_skip_header_on_a_segment_that_is_not_stale_is_refused_and_nothing_is_removed() {
+    let host = merged();
+    let active = lines(&host, SEG_10).remove(0);
+    let forged = active.replacen("\"seq\":10,", "\"seq\":10,\"skip\":10,", 1);
+    assert_ne!(forged, active);
+    let mut host = copy(&host).with_file(&format!("data/{SEG_10}"), &format!("{forged}\n"));
+    let out = stdout(&mut host, &read_old());
+    assert!(out.starts_with("S0002 "), "{out}");
+    let before = without_lock(&host);
+    let out = stdout(&mut host, &writing(&put("k6", 1)));
+    assert!(out.starts_with("S0002 "), "{out}");
+    assert_eq!(
+        without_lock(&host),
+        before,
+        "a writer removed or wrote something"
+    );
+}
+
+#[test]
+fn a_forged_segment_that_looks_stale_is_refused_and_not_removed() {
+    // A segment named like a merged-away input, with a header that says it
+    // skips and a hash and seal that were not made with the key: it lies
+    // inside the merged segment, and is neither read nor removed.
+    let before = segmented();
+    let input = lines(&before, SEG_7).remove(0);
+    let forged = input.replacen("\"seq\":7,", "\"seq\":7,\"skip\":7,", 1);
+    assert_ne!(forged, input);
+    let mut host = copy(&merged()).with_file(&format!("data/{SEG_7}"), &format!("{forged}\n"));
+    let out = stdout(&mut host, &read_old());
+    assert!(out.starts_with("S0002 "), "{out}");
+    let files = without_lock(&host);
+    let out = stdout(&mut host, &writing(&put("k6", 1)));
+    assert!(out.starts_with("S0002 "), "{out}");
+    assert_eq!(without_lock(&host), files);
+    assert!(host.file(&format!("data/{SEG_7}")).is_some());
+    // The same input unchanged is genuine, and is removed.
+    let mut host = copy(&merged()).with_file(
+        &format!("data/{SEG_7}"),
+        before.file(&format!("data/{SEG_7}")).expect("input"),
+    );
+    assert_eq!(stdout(&mut host, &writing(&put("k6", 1))), "done\n");
+    assert!(host.file(&format!("data/{SEG_7}")).is_none());
+}
+
+#[test]
+fn an_empty_file_where_a_merged_away_segment_was_is_refused_like_an_empty_closed_segment() {
+    let mut host = copy(&merged()).with_file(&format!("data/{SEG_7}"), "");
+    let out = stdout(&mut host, &read_old());
+    assert!(out.starts_with("S0002 "), "{out}");
+    assert!(out.contains("holds no record"), "{out}");
+    let before = without_lock(&host);
+    let out = stdout(&mut host, &writing(&put("k6", 1)));
+    assert!(out.starts_with("S0002 "), "{out}");
+    assert_eq!(without_lock(&host), before);
 }
