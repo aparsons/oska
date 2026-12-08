@@ -241,15 +241,15 @@ The capability that holds the signing key and the place of a store's checkpoint,
 _Avoid_: signing key, anchor
 
 **Store segment**:
-One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built yet, and neither is the merge.
+One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built yet, and neither is the merge or the hint file. A segment is read on demand by the offset index.
 _Avoid_: shard, chunk, log file (alone)
 
 **Read chunk**:
-The run of bytes of one store file (the log or the snapshot) that open reads at one time, 32 KiB, cut at its last line break so that it holds whole lines. Open replays a chunk's lines and drops the chunk before it reads the next, so its memory is a few chunks and the live records, not the file; a line longer than a chunk is read whole. It is a way of reading, not a part of the store on disk, and it is not a store segment. Built in ticket #1089 (ADR 0054's streaming replay).
+The run of bytes of one store file (the log or the snapshot) that open reads at one time, 32 KiB, cut at its last line break so that it holds whole lines. Open replays a chunk's lines and drops the chunk before it reads the next, so its memory is a few chunks and the live records, not the file; a line longer than a chunk is read whole. It is a way of reading, not a part of the store on disk, and it is not a store segment. Built in ticket #1089 (ADR 0054's streaming replay). A read on demand of one record is a ranged read of one line, not a chunk.
 _Avoid_: segment, block, page
 
 **Offset index**:
-The in-memory map from each key of a store to its segment, offset, length and label, so that a value is read from disk when asked for and not held in memory. It is rebuilt on every open and never trusted from disk. Decided in ADR 0054. Not built yet.
+The in-memory map from each key of a store to where its record's line is (file, byte offset, length, sequence number, line hash) and its label, so that a value is read from disk when asked for and not held in memory, and checked against that hash and label when it is read. It is rebuilt on every open and never trusted from disk. Built as an opt-in (`store.open_large`, `read_large`) in ticket #1096, ADR 0054. Not built: hint files that let open skip reading a segment, so open still reads every record.
 _Avoid_: key directory, persisted index
 
 **Active segment**:

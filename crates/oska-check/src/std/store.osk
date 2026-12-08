@@ -554,6 +554,11 @@ struct Loc {
     len: Int,
     seq: Int,
     line: Int,
+    // The hash of the line, which the read compares with the hash it finds, so
+    // a line that is valid but is not the one the open checked (an older copy,
+    // a fork of the history) is refused. It is the memory a key costs beyond
+    // its place: 64 characters.
+    id: Untrusted<String>,
 }
 
 // What a read on demand needs: the directory to read, the key schedule that
@@ -610,10 +615,18 @@ fn value_of<T>(state: State<T>, key: Untrusted<String>) -> Result<Option<T>, Sto
                     let v = read_loc(f, state, key, loc)?
                     Ok(Some(v))
                 }
-                None => Ok(None)
+                None => Err(StoreError.Seal("a record has a place on disk and the store cannot read it"))
             }
         }
         None => Ok(None)
+    }
+}
+
+// The hash a line starts with.
+fn hash_of(line: Untrusted<String>) -> Untrusted<String> {
+    match line.split_once(" ") {
+        Some(p) => p.at(0)
+        None => ""
     }
 }
 
@@ -621,8 +634,11 @@ fn value_of<T>(state: State<T>, key: Untrusted<String>) -> Result<Option<T>, Sto
 // did: its hash, its sequence number, its seal and content, that it is a
 // `put` of `key`, that its label is the one the open indexed, and that its
 // value is of the store's type. The link to the record before it is not
-// checked again: the chain was checked whole at open, and the hash and the
-// sequence number that are checked now tie the line to its place in it. A
+// checked again: the chain was checked whole at open, and the line's hash,
+// which the open kept in `loc.id` and which names its whole body and so its
+// link, is compared with the one found, so only the line the open checked
+// passes (not an older copy or a fork with the same key, label and
+// sequence number). A
 // record of a snapshot is checked as `open_snapshot_line` checks it.
 fn read_loc<T>(f: Fetcher<T>, state: State<T>, key: Untrusted<String>, loc: Loc) -> Result<T, StoreError> {
     let bytes = match f.read.read_bytes_at(Path.new(loc.file), loc.at, loc.len) {
@@ -645,6 +661,9 @@ fn read_loc<T>(f: Fetcher<T>, state: State<T>, key: Untrusted<String>, loc: Loc)
         return read_snapshot_loc(f, state, key, loc, line, want)
     }
     let c = check_line(line, loc.seq, loc.seq, None, f.prk)?
+    if c.id != loc.id {
+        return Err(chain(loc.seq, "the record is not the one the open checked: its hash is not the one it had"))
+    }
     if !c.put || c.name != key {
         return Err(chain(loc.seq, "the record is not the one the index names"))
     }
@@ -664,6 +683,9 @@ fn read_snapshot_loc<T>(f: Fetcher<T>, state: State<T>, key: Untrusted<String>, 
         Err(bad) => {
             return Err(StoreError.SnapshotLine(n, bad.why))
         }
+    }
+    if sl.id != loc.id {
+        return Err(StoreError.SnapshotLine(n, "the line is not the one the open checked: its hash is not the one it had"))
     }
     let first: Untrusted<String> = FIRST
     let link = match sl.header.text("link") {
@@ -1939,7 +1961,7 @@ fn replay<T>(log: Lines, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, foun
                         // The value was decoded to check it and is not kept:
                         // only where its line is, which `lines` knows.
                         let _ = state.index.remove(c.name)
-                        state.locs.put(c.name, Loc(file: lines.name, at: lines.served - line.byte_len() - 1, len: line.byte_len(), seq: state.seq + 1, line: 0))
+                        state.locs.put(c.name, Loc(file: lines.name, at: lines.served - line.byte_len() - 1, len: line.byte_len(), seq: state.seq + 1, line: 0, id: c.id))
                     } else {
                         state.index.put(c.name, t)
                     }
@@ -2423,7 +2445,7 @@ fn stream_snapshot<T>(read: DirRead, prk: Secret<Bytes>, codec: Codec<T>, lazy: 
                 Ok(d) => {
                     if lazy {
                         // Decoded to check it, not kept: where its line is.
-                        snap.locs.put(d.name, Loc(file: "snapshot", at: lines.served - text.byte_len() - 1, len: text.byte_len(), seq: seq, line: n))
+                        snap.locs.put(d.name, Loc(file: "snapshot", at: lines.served - text.byte_len() - 1, len: text.byte_len(), seq: seq, line: n, id: line.id))
                     } else {
                         snap.index.put(d.name, d.value)
                     }
@@ -3448,7 +3470,7 @@ impl<T> Store<T> {
             sync_io(file.sync())?
             self.state.active_bytes = self.state.active_bytes + line.byte_len()
         }
-        let loc = Loc(file: self.state.active, at: at, len: line.byte_len() - 1, seq: self.state.seq + 1, line: 0)
+        let loc = Loc(file: self.state.active, at: at, len: line.byte_len() - 1, seq: self.state.seq + 1, line: 0, id: id)
         match self.cp {
             Some(cp) => write_checkpoint(cp, self.state.seq + 1, id)?
             None => {}
@@ -3562,7 +3584,7 @@ fn write_snapshot<T>(dir: DirWrite, tmp: Path, prk: Secret<Bytes>, codec: Codec<
         let line = snapshot_line(prk, state, n, total, link, record)?
         sync_io(file.append("{line}\n"))?
         if state.fetcher.is_some() {
-            placed.put(entry.key, Loc(file: "snapshot", at: at, len: line.byte_len(), seq: state.seq, line: n))
+            placed.put(entry.key, Loc(file: "snapshot", at: at, len: line.byte_len(), seq: state.seq, line: n, id: hash_of(line)))
         }
         at = at + line.byte_len() + 1
         link = hash(line)

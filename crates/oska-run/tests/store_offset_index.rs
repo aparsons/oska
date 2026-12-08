@@ -32,6 +32,7 @@
 mod common;
 
 use common::{run_differential, PROGRAM_PATH};
+use common::assert_refused;
 use oska_run::{run_with_limits, FakeHost, Limits, RunOutcome};
 
 const KEY: &str = "Secret.new(\"offset key\".to_bytes())";
@@ -98,6 +99,11 @@ fn tamper(read: DirRead, dir: DirWrite, name: String, at: Int, mode: String, fro
                 let first = if sealed.slice(0, 1) == "0" {{ "1" }} else {{ "0" }}
                 let header = halves.at(0)
                 let changed = "{{header}} {{first}}{{rest}}"
+                let h = sha2.sha256(changed.to_bytes()).to_hex()
+                line = "{{h}} {{changed}}"
+            }} else if mode == "label" {{
+                // The class in the header, changed to a name of the same length.
+                let changed = body.replace("\"class\":\"public\"", "\"class\":\"Public\"")
                 let h = sha2.sha256(changed.to_bytes()).to_hex()
                 line = "{{h}} {{changed}}"
             }} else if mode == "move" {{
@@ -792,4 +798,107 @@ fn the_labels_of_records_read_on_demand_are_the_labels_they_were_written_with() 
     // The in-memory reader says the same.
     let eager = show.replace("read_large", "read");
     assert_eq!(stdout(&mut host, &eager), said);
+}
+
+#[test]
+fn a_label_changed_in_the_log_after_open_is_refused_by_the_seal_not_believed() {
+    // The label is in the authenticated header: a person without the key who
+    // edits it (and makes the hash match) breaks the seal, so the read is
+    // refused (`S0003`). The read also compares the label with the one
+    // indexed at open, so a label the seal accepted but the index did not
+    // know would be refused too.
+    let mut host = three();
+    let out = tampered(&mut host, READER, "log", 1, "label", 0);
+    assert!(out.contains("k0: 1\n"), "{out}");
+    assert!(out.contains("k1: S0003 "), "{out}");
+    assert!(out.contains("k2: 3\n"), "{out}");
+}
+
+/// A text as the body of an Oska string literal.
+fn literal(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('{', "\\{")
+        .replace('}', "\\}")
+        .replace('\n', "\\n")
+}
+
+fn put_one(host: &mut FakeHost, key: &str, qty: i64) {
+    let body = format!(
+        r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
+        var st = s
+        st.snapshot_after(0, 0)
+        let _ = st.put("{key}", Item(name: "same", qty: {qty}))
+        st.len()
+    }})
+    match r {{
+        Ok(n) => io.println("done {{n}}")?
+        Err(e) => io.println(e.message())?
+    }}"#
+    );
+    assert!(stdout(host, &body).starts_with("done "));
+}
+
+#[test]
+fn a_valid_sealed_line_from_a_fork_of_the_history_is_refused_by_its_hash() {
+    // Two histories share records 1 and 2 and then differ in record 3: the
+    // same key, the same label and the same sequence number, a different
+    // value, each validly sealed and chained. A reader opened on one must
+    // not accept the other's line, which only the line's hash tells apart.
+    let mut base = world().with_file("data/log", "");
+    put_one(&mut base, "k0", 1);
+    put_one(&mut base, "k1", 2);
+    let mut x = FakeHost::from_world(base.world());
+    let mut y = FakeHost::from_world(base.world());
+    put_one(&mut x, "k2", 7);
+    put_one(&mut y, "k2", 9);
+    let log_x = x.file("data/log").expect("a log");
+    let log_y = y.file("data/log").expect("a log");
+    let lines_x: Vec<&str> = log_x.lines().collect();
+    let lines_y: Vec<&str> = log_y.lines().collect();
+    assert_eq!(lines_x[..2], lines_y[..2]);
+    assert_ne!(lines_x[2], lines_y[2]);
+    assert_eq!(lines_x[2].len(), lines_y[2].len());
+    let forged = format!("{}\n{}\n{}\n", lines_x[0], lines_x[1], lines_y[2]);
+    let body = format!(
+        r#"    match store.read_large(read, key, codec) {{
+        Ok(rd) => {{
+            dir.write(Path.new("log"), "{}")?
+            for name in ["k0", "k1", "k2"] {{
+                match rd.try_get(name) {{
+                    Ok(Some(item)) => {{
+                        let q = item.qty
+                        io.println("{{name}}: {{q}}")?
+                    }}
+                    Ok(None) => io.println("{{name}}: -")?
+                    Err(e) => {{
+                        let c = e.code()
+                        let m = e.message()
+                        io.println("{{name}}: {{c}} {{m}}")?
+                    }}
+                }}
+            }}
+        }}
+        Err(e) => io.println(e.message())?
+    }}"#,
+        literal(&forged)
+    );
+    let out = stdout(&mut x, &body);
+    assert!(out.contains("k0: 1\n"), "{out}");
+    assert!(out.contains("k1: 2\n"), "{out}");
+    assert!(out.contains("k2: S0002 "), "{out}");
+    assert!(out.contains("not the one the open checked"), "{out}");
+    // The forged log is a valid store of the other history: opened afresh
+    // it reads, so the refusal above is the index's and not the line's.
+    let said = stdout(&mut x, &show(READ_LARGE));
+    assert!(said.starts_with("opened: log, 3 records\n"), "{said}");
+}
+
+#[test]
+fn a_reader_must_be_declared_cap_to_be_held_in_a_plain_struct() {
+    // `Reader` is a `cap struct` now: it may hold the directory capability.
+    let src = "use std.json\nuse std.store\n\nstruct Item { qty: Int }\n\n\
+               struct Holder { r: store.Reader<Item> }\n\n\
+               fn main(io: Stdout) -> Result<(), IoError> {\n    Ok(())\n}\n";
+    assert_refused(src, "E0210");
 }
