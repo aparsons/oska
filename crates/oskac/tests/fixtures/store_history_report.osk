@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// A program that holds a history capability, narrowed to the keys under
-// `notes/`. The authority report shows it as its own line, `History (past)`.
+// `audit` takes a history capability, so its line is `History (past)`;
+// `past_of` builds one, narrowed to the keys under
+// `notes/`, and shows only the directory it was built from.
 use std.store
 
 fn past_of(fs: Fs) -> store.History {
