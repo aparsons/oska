@@ -1,12 +1,12 @@
 == the redaction errors and reason codes
-S0017
+S0018
 The version's body was redacted
 store: redacted: the body of the version at sequence 5 was redacted
-{"type":"urn:oska:store:S0017","title":"The version's body was redacted","detail":"store: redacted: the body of the version at sequence 5 was redacted","code":"S0017","seq":5}
-S0023
+{"type":"urn:oska:store:S0018","title":"The version's body was redacted","detail":"store: redacted: the body of the version at sequence 5 was redacted","code":"S0018","seq":5}
+S0024
 The version cannot be redacted
 store: not redactable: the version at sequence 7: a tombstone has no body
-{"type":"urn:oska:store:S0023","title":"The version cannot be redacted","detail":"store: not redactable: the version at sequence 7: a tombstone has no body","code":"S0023","seq":7}
+{"type":"urn:oska:store:S0024","title":"The version cannot be redacted","detail":"store: not redactable: the version at sequence 7: a tombstone has no body","code":"S0024","seq":7}
 subject_request
 legal
 mistake

@@ -1,0 +1,10 @@
+fn to_value: pure
+fn from_value: pure
+fn capability: Fs (fs)
+  crates/oskac/tests/fixtures/store_key_replace.osk:24:16: Fs -> FsRead: read_only (bytes 887..901)
+  crates/oskac/tests/fixtures/store_key_replace.osk:24:16: FsRead -> DirRead: restrict_to computed at runtime (bytes 887..919)
+  crates/oskac/tests/fixtures/store_key_replace.osk:25:15: Fs -> FsWrite: write_only (bytes 934..949)
+  crates/oskac/tests/fixtures/store_key_replace.osk:25:15: FsWrite -> DirWrite: restrict_to computed at runtime (bytes 934..967)
+fn replace: DirRead (read), DirWrite (dir), CheckpointCapability (old), CheckpointCapability (new)
+fn recover: DirRead (read), DirWrite (dir), KeyRecovery (lost), CheckpointCapability (new)
+fn main: Stdout (io), Fs (fs)

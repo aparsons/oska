@@ -1,10 +1,10 @@
 == every conflict
-S0011
+S0012
 store: conflict: expected revision 3, the key is at revision 7
-{"type":"urn:oska:store:S0011","title":"The key changed since it was read","detail":"store: conflict: expected revision 3, the key is at revision 7","code":"S0011","expected":3,"actual":7}
-S0011
+{"type":"urn:oska:store:S0012","title":"The key changed since it was read","detail":"store: conflict: expected revision 3, the key is at revision 7","code":"S0012","expected":3,"actual":7}
+S0012
 store: conflict: expected revision 1, the key is at revision 0
-{"type":"urn:oska:store:S0011","title":"The key changed since it was read","detail":"store: conflict: expected revision 1, the key is at revision 0","code":"S0011","expected":1,"actual":0}
+{"type":"urn:oska:store:S0012","title":"The key changed since it was read","detail":"store: conflict: expected revision 1, the key is at revision 0","code":"S0012","expected":1,"actual":0}
 == a stale put_if and delete_if
-{"type":"urn:oska:store:S0011","title":"The key changed since it was read","detail":"store: conflict: expected revision 1, the key is at revision 2","code":"S0011","expected":1,"actual":2}
-{"type":"urn:oska:store:S0011","title":"The key changed since it was read","detail":"store: conflict: expected revision 1, the key is at revision 2","code":"S0011","expected":1,"actual":2}
+{"type":"urn:oska:store:S0012","title":"The key changed since it was read","detail":"store: conflict: expected revision 1, the key is at revision 2","code":"S0012","expected":1,"actual":2}
+{"type":"urn:oska:store:S0012","title":"The key changed since it was read","detail":"store: conflict: expected revision 1, the key is at revision 2","code":"S0012","expected":1,"actual":2}

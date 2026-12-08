@@ -2,9 +2,9 @@
 //! `std.store`'s schema versions (spec #1073, ticket #1124, ADR 0056). A
 //! versioned codec writes the schema version and the fingerprint of its
 //! schema in every record's header; an older record is read through
-//! upcasters; a version that cannot be read is `Schema` (`S0015`); a codec
+//! upcasters; a version that cannot be read is `Schema` (`S0016`); a codec
 //! whose versions break the compatibility rules (`Schema.resolves`, Avro's
-//! rules) is `Incompatible` (`S0016`) when the store opens. Each program
+//! rules) is `Incompatible` (`S0017`) when the store opens. Each program
 //! runs on the interpreter and natively (`common/mod.rs`) and must print
 //! the same. The printed errors are the golden file
 //! `tests/golden/store_schema.txt`; regenerate it with
@@ -425,7 +425,7 @@ fn a_record_with_no_version_is_version_zero() {
     let out = dump(&mut host, "v1", r#"["a"]"#);
     assert_eq!(
         out,
-        "S0015 store: unreadable schema: line 1: schema version 0: no upcaster from version 0\n"
+        "S0016 store: unreadable schema: line 1: schema version 0: no upcaster from version 0\n"
     );
 }
 
@@ -434,18 +434,18 @@ fn an_unknown_tag_is_a_typed_error() {
     let mut host = written("v3", "a", 3);
     assert_eq!(
         dump(&mut host, "v2_direct", r#"["a"]"#),
-        "S0015 store: unreadable schema: line 1: schema version 3: newer than the codec's version 2\n"
+        "S0016 store: unreadable schema: line 1: schema version 3: newer than the codec's version 2\n"
     );
     // A tag that the codec has no upcaster for.
     let mut host = written("v1", "a", 3);
     assert_eq!(
         dump(&mut host, "v2_without_upcaster", r#"["a"]"#),
-        "S0015 store: unreadable schema: line 1: schema version 1: no upcaster from version 1\n"
+        "S0016 store: unreadable schema: line 1: schema version 1: no upcaster from version 1\n"
     );
     // A tagged record and a codec that declares no version.
     assert_eq!(
         dump(&mut host, "plain", r#"["a"]"#),
-        "S0015 store: unreadable schema: line 1: schema version 1: the record has a schema version and the codec declares none\n"
+        "S0016 store: unreadable schema: line 1: schema version 1: the record has a schema version and the codec declares none\n"
     );
     // An error is not a repair: open fails too, and the log is as it was.
     let before = host.file("data/log").expect("the log").to_string();
@@ -453,7 +453,7 @@ fn an_unknown_tag_is_a_typed_error() {
         &mut host,
         "    io.println(write(cp, read, dir, key, v2_without_upcaster(), \"b\", 1))?",
     );
-    assert!(out.starts_with("S0015 "), "{out}");
+    assert!(out.starts_with("S0016 "), "{out}");
     assert_eq!(host.file("data/log").expect("the log"), before);
 }
 
@@ -462,13 +462,13 @@ fn a_schema_that_changed_without_a_new_version_is_refused_by_its_fingerprint() {
     let mut host = written("v1", "a", 3);
     assert_eq!(
         dump(&mut host, "v1_other_schema", r#"["a"]"#),
-        "S0015 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
+        "S0016 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
     );
     // The upcaster's declared schema must be the one the record was written with.
     let mut host = written("v1_other_schema", "a", 3);
     assert_eq!(
         dump(&mut host, "v2_direct", r#"["a"]"#),
-        "S0015 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
+        "S0016 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
     );
 }
 
@@ -487,7 +487,7 @@ fn a_compatible_change_is_accepted_and_an_incompatible_one_is_refused_on_open() 
     let mut host = written("v1", "a", 3);
     assert_eq!(dump(&mut host, "v2_direct", r#"["a"]"#), "a 3 none\n");
     // Incompatible: a required field was added, and nothing converts old data.
-    let expected = "S0016 store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have\n";
+    let expected = "S0017 store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have\n";
     assert_eq!(dump(&mut host, "v2_strict_direct", r#"["a"]"#), expected);
     let before = host.file("data/log").expect("the log").to_string();
     let out = run_on(
@@ -613,7 +613,7 @@ fn a_description_only_change_still_reads_and_a_structural_one_does_not() {
     assert_eq!(dump(&mut host, "v1", r#"["a"]"#), "a 3 none\n");
     assert_eq!(
         dump(&mut host, "v1_other_schema", r#"["a"]"#),
-        "S0015 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
+        "S0016 store: unreadable schema: line 1: schema version 1: the schema of this version is not the one the record was written with\n"
     );
 }
 
@@ -642,7 +642,7 @@ fn a_codec_that_breaks_the_rules_is_incompatible_before_any_record_is_read() {
         let mut host = world();
         assert_eq!(
             dump(&mut host, codec, r#"["a"]"#),
-            format!("S0016 store: incompatible schema: {why}\n"),
+            format!("S0017 store: incompatible schema: {why}\n"),
             "{codec}"
         );
         let out = run_on(
@@ -651,7 +651,7 @@ fn a_codec_that_breaks_the_rules_is_incompatible_before_any_record_is_read() {
         );
         assert_eq!(
             out,
-            format!("S0016 store: incompatible schema: {why}\n"),
+            format!("S0017 store: incompatible schema: {why}\n"),
             "{codec}"
         );
         // The store has no checkpoint, so its log starts as an empty file.
@@ -673,15 +673,15 @@ fn a_snapshot_is_tagged_and_read_by_its_version_and_fingerprint() {
     assert_eq!(dump(&mut host, "v1", r#"["a"]"#), "a 3 none\n");
     assert_eq!(
         dump(&mut host, "v1_other_schema", r#"["a"]"#),
-        "S0015 store: unreadable schema: schema version 1: the schema of this version is not the one the record was written with\n"
+        "S0016 store: unreadable schema: schema version 1: the schema of this version is not the one the record was written with\n"
     );
     assert_eq!(
         dump(&mut host, "plain", r#"["a"]"#),
-        "S0015 store: unreadable schema: schema version 1: the record has a schema version and the codec declares none\n"
+        "S0016 store: unreadable schema: schema version 1: the record has a schema version and the codec declares none\n"
     );
     assert_eq!(
         dump(&mut host, "v2_without_upcaster", r#"["a"]"#),
-        "S0015 store: unreadable schema: schema version 1: no upcaster from version 1\n"
+        "S0016 store: unreadable schema: schema version 1: no upcaster from version 1\n"
     );
 }
 
@@ -740,7 +740,7 @@ fn the_format_version_stays_2_and_an_untagged_reader_refuses_a_tagged_store() {
     assert!(log.contains(r#""format":2,"#), "{log}");
     assert_eq!(
         dump(&mut host, "plain", r#"["a"]"#),
-        "S0015 store: unreadable schema: line 1: schema version 1: the record has a schema version and the codec declares none\n"
+        "S0016 store: unreadable schema: line 1: schema version 1: the record has a schema version and the codec declares none\n"
     );
 }
 
@@ -804,7 +804,7 @@ fn a_store_written_before_schema_versions_opens_and_reads_through_version_zero()
         assert_eq!(read(&mut host, "v1_from_legacy"), want, "{name}");
         let refused = read(&mut host, "v1");
         assert!(
-            refused.starts_with("S0015 store: unreadable schema: ")
+            refused.starts_with("S0016 store: unreadable schema: ")
                 && refused.ends_with("schema version 0: no upcaster from version 0\n"),
             "{name}: {refused}"
         );
@@ -821,7 +821,7 @@ fn a_store_written_before_schema_versions_opens_and_reads_through_version_zero()
         assert_eq!(out, "k1 3 none\nk3 4 none\nb 5 new\n", "{name}");
         // The old code's reader (no version) now refuses the tagged record.
         let out = read(&mut host, "plain");
-        assert!(out.starts_with("S0015 "), "{name}: {out}");
+        assert!(out.starts_with("S0016 "), "{name}: {out}");
     }
 }
 

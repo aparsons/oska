@@ -3,8 +3,8 @@
 //! a diff puts two versions of a key side by side with the label of each as
 //! read, and `restore` writes an old version as a new write with the joined
 //! label, never lowering it. `restore_if` is `restore` conditional on the
-//! key's revision. A redacted or erased version is a typed error (`S0017`,
-//! `S0018`). Each program runs on the interpreter and natively
+//! key's revision. A redacted or erased version is a typed error (`S0018`,
+//! `S0019`). Each program runs on the interpreter and natively
 //! (`common/mod.rs`) and must print the same. The printed errors are the
 //! golden file `tests/golden/store_restore.txt`; regenerate it with
 //! `UPDATE_GOLDEN=1 cargo test -p oska-run --test store_restore`.
@@ -362,12 +362,12 @@ fn restore_if_writes_only_when_the_key_is_still_at_the_revision() {
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
         "\
-S0011 store: conflict: expected revision 3, the key is at revision 4
+S0012 store: conflict: expected revision 3, the key is at revision 4
 revision 4
 ok
 revision 6
-S0014 store: no such version: no retained version was written at sequence 1
-S0014 store: no such version: no retained version was written at sequence 99
+S0015 store: no such version: no retained version was written at sequence 1
+S0015 store: no such version: no retained version was written at sequence 99
 revision 6
 "
     );
@@ -389,8 +389,8 @@ fn restore_needs_a_history_capability_that_covers_the_key_and_writes_nothing_oth
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
-S0013 store: history denied: the capability does not cover this key in this store
-S0013 store: history denied: the capability does not cover this key in this store
+S0014 store: history denied: the capability does not cover this key in this store
+S0014 store: history denied: the capability does not cover this key in this store
 ok
 revision a 1
 revision b 3
@@ -440,9 +440,9 @@ fn a_diff_has_both_sides_with_the_label_each_is_read_with() {
 1 put - public untrusted 1 -> 2 put - public untrusted 2
 2 put - public untrusted 2 -> 2 put - public untrusted 2
 2 put - public untrusted 2 -> 1 put - public untrusted 1
-S0014 store: no such version: no retained version was written at sequence 7
-S0014 store: no such version: no retained version was written at sequence 7
-S0013 store: history denied: the capability does not cover this key in this store
+S0015 store: no such version: no retained version was written at sequence 7
+S0015 store: no such version: no retained version was written at sequence 7
+S0014 store: history denied: the capability does not cover this key in this store
 "
     );
 }

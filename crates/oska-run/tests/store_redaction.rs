@@ -4,7 +4,7 @@
 //! in the log (the operation `redact`, the key, the target, a reason code and
 //! the actor), so the chain shows it, and it needs the erasure capability. The
 //! version keeps its sequence number, key and label and reads as `Redacted`
-//! (`S0017`) from `get_at`, `diff` and `restore`. `verify` counts redactions
+//! (`S0018`) from `get_at`, `diff` and `restore`. `verify` counts redactions
 //! and does not call them damage. The version's own line is not rewritten (its
 //! hash is linked to by the next record); `redact` takes the snapshot itself,
 //! which drops the log's front, so the sealed body is gone from the live files
@@ -259,11 +259,11 @@ fn a_redacted_version_is_unreadable_and_the_chain_verifies() {
         run_on(&mut host, &writer(&steps)),
         "\
 ok
-S0017 store: redacted: the body of the version at sequence 1 was redacted
-S0017 store: redacted: the body of the version at sequence 1 was redacted
-S0017 store: redacted: the body of the version at sequence 1 was redacted
-S0017 store: redacted: the body of the version at sequence 1 was redacted
-S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
 revision 3
 [3 put carol 3 | 1 put alice redacted]
 "
@@ -281,8 +281,8 @@ revision 3
     assert_eq!(
         out,
         "\
-S0017 store: redacted: the body of the version at sequence 1 was redacted
-S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
 [3 put carol 3 | 1 put alice redacted]
 [5 a 1 subject_request erin]
 {\"ok\":true,\"lines\":1,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":1}
@@ -373,14 +373,14 @@ fn what_cannot_be_redacted_is_refused_and_writes_nothing() {
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
         "\
-S0023 store: not redactable: the version at sequence 3: the key's current version cannot be redacted; delete or overwrite the key first
-S0014 store: no such version: no retained version was written at sequence 99
-S0014 store: no such version: no retained version was written at sequence 4
-S0014 store: no such version: no retained version was written at sequence 1
-S0023 store: not redactable: the version at sequence 5: a tombstone has no body
+S0024 store: not redactable: the version at sequence 3: the key's current version cannot be redacted; delete or overwrite the key first
+S0015 store: no such version: no retained version was written at sequence 99
+S0015 store: no such version: no retained version was written at sequence 4
+S0015 store: no such version: no retained version was written at sequence 1
+S0024 store: not redactable: the version at sequence 5: a tombstone has no body
 ok
-S0023 store: not redactable: the version at sequence 1: the version is already redacted
-S0014 store: no such version: no retained version was written at sequence 4
+S0024 store: not redactable: the version at sequence 1: the version is already redacted
+S0015 store: no such version: no retained version was written at sequence 4
 []
 sequence 6
 "
@@ -400,7 +400,7 @@ fn a_redaction_names_its_actor() {
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
-S0023 store: not redactable: the version at sequence 1: a redaction names its actor: call set_actor first
+S0024 store: not redactable: the version at sequence 1: a redaction names its actor: call set_actor first
 sequence 2
 [2 put - 2 | 1 put - 1]
 ok
@@ -500,7 +500,7 @@ fn a_redaction_on_a_protected_store_is_unreadable_and_the_chain_verifies() {
     assert_eq!(
         run_protected(&mut host, &reader(steps)),
         "\
-S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
 [5 a 1 subject_request erin]
 {\"ok\":true,\"lines\":1,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":1}
 "
@@ -532,7 +532,7 @@ fn a_redacted_version_of_a_deleted_key_stays_as_a_mark() {
         "\
 ok
 [1 put alice redacted]
-S0017 store: redacted: the body of the version at sequence 1 was redacted
+S0018 store: redacted: the body of the version at sequence 1 was redacted
 "
     );
 }
@@ -643,7 +643,7 @@ fn a_log_that_redacts_what_redact_would_refuse_is_content_not_a_redaction() {
         let out = run_on(&mut host, &reader(steps));
         if what == "a redaction that is allowed" {
             // The same forged record, when `redact` would accept it, reads as a redaction.
-            assert!(out.starts_with("S0017"), "{what}: {out}");
+            assert!(out.starts_with("S0018"), "{what}: {out}");
         } else {
             assert!(
                 out.starts_with("store: ") && out.contains("line 4"),
@@ -777,9 +777,9 @@ fn a_crash_at_every_step_of_a_redaction_leaves_a_store_that_opens() {
         let again = &shown[0];
         assert!(
             again == "ok"
-                || again.starts_with("S0023")
-                || again.starts_with("S0014")
-                || again.starts_with("S0023"),
+                || again.starts_with("S0024")
+                || again.starts_with("S0015")
+                || again.starts_with("S0024"),
             "after {at}: {again}"
         );
         if acked_puts {
@@ -792,13 +792,13 @@ fn a_crash_at_every_step_of_a_redaction_leaves_a_store_that_opens() {
         let version = &shown[shown.len() - 2];
         if acked_redaction {
             assert!(
-                version.starts_with("S0017") || version.starts_with("S0014"),
+                version.starts_with("S0018") || version.starts_with("S0015"),
                 "after {at}: an acknowledged redaction came back: {version}"
             );
         }
-        if version.starts_with("S0017") {
+        if version.starts_with("S0018") {
             redacted_seen += 1;
-        } else if version.starts_with("S0014") {
+        } else if version.starts_with("S0015") {
             dropped_seen += 1;
         } else if version.starts_with("1 put") {
             plain_seen += 1;

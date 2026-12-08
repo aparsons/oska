@@ -93,6 +93,12 @@ fn store_line(name: &str) -> Option<&'static str> {
         .map(|(_, _, line)| *line)
 }
 
+/// Whether `name` is `std.store`'s `KeyRecovery`, the authority to replace a
+/// store's checkpoint key when the signing key is lost.
+fn is_key_recovery(name: &str) -> bool {
+    matches!(name, "pkg.std.store.KeyRecovery" | "store.KeyRecovery")
+}
+
 /// What `ty` reaches. Type arguments are expanded, and so are the fields
 /// of structs and enums, with their generics bound to the arguments. A
 /// type parameter named in `bounded` reaches itself; any other reaches
@@ -124,6 +130,13 @@ fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>
                 // widening.
                 DeclKind::Data if store_line(name).is_some() => Reach {
                     capabilities: store_line(name).map(str::to_string).into_iter().collect(),
+                    generics: Vec::new(),
+                    bearing: true,
+                },
+                // So is the recovery capability that replaces a lost key: a
+                // program that gains it can move a store to a key of its own.
+                DeclKind::Data if is_key_recovery(name) => Reach {
+                    capabilities: vec!["KeyRecovery".to_string()],
                     generics: Vec::new(),
                     bearing: true,
                 },

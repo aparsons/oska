@@ -1,9 +1,9 @@
 == every too old
-S0012
+S0013
 The sequence is older than the retained history
 store: history too old: asked after 2, the store keeps changes after 6
-{"type":"urn:oska:store:S0012","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 2, the store keeps changes after 6","code":"S0012","requested":2,"retained":6}
-S0012
+{"type":"urn:oska:store:S0013","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 2, the store keeps changes after 6","code":"S0013","requested":2,"retained":6}
+S0013
 The sequence is older than the retained history
 store: history too old: asked after 0, the store keeps changes after 1
-{"type":"urn:oska:store:S0012","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 0, the store keeps changes after 1","code":"S0012","requested":0,"retained":1}
+{"type":"urn:oska:store:S0013","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 0, the store keeps changes after 1","code":"S0013","requested":0,"retained":1}

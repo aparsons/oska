@@ -1,9 +1,9 @@
 == every history error
-S0013
+S0014
 The history capability does not cover the key
 store: history denied: the capability does not cover this key in this store
-{"type":"urn:oska:store:S0013","title":"The history capability does not cover the key","detail":"store: history denied: the capability does not cover this key in this store","code":"S0013"}
-S0014
+{"type":"urn:oska:store:S0014","title":"The history capability does not cover the key","detail":"store: history denied: the capability does not cover this key in this store","code":"S0014"}
+S0015
 The store holds no version at the sequence
 store: no such version: no retained version was written at sequence 7
-{"type":"urn:oska:store:S0014","title":"The store holds no version at the sequence","detail":"store: no such version: no retained version was written at sequence 7","code":"S0014","seq":7}
+{"type":"urn:oska:store:S0015","title":"The store holds no version at the sequence","detail":"store: no such version: no retained version was written at sequence 7","code":"S0015","seq":7}
