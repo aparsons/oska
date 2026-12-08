@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `std.store`'s typed errors, `describe` and `verify` (spec #1043, tickets
-//! #1046 to #1048). The programs are Oska programs run on a `FakeHost`, and
-//! each also runs natively on Linux and must print the same
-//! (`common/mod.rs`). What they print is the golden file
+//! #1046 to #1048). The programs are Oska programs run on a `FakeHost`; the
+//! report of the store of three writes and a delete also runs natively on
+//! Linux and must print the same (`common/mod.rs`): a native build of each
+//! program would cost too much. What they print is the golden file
 //! `tests/golden/store_report.txt`.
 //!
 //! To regenerate it after an intended change, run
@@ -18,14 +19,37 @@ mod common;
 use common::run_differential;
 use oska_run::{run, FakeHost};
 use std::path::Path;
+use std::sync::OnceLock;
+
+/// The checkpoint capability `cp`, for a body that uses it.
+const CAPABILITY: &str = r#"fn capability(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}
+
+"#;
+
+const CP: &str = r#"    let cp = match capability(fs) {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
+"#;
 
 /// The record type, its codec, and `main` with `io`, `read` and `dir` on
-/// `/data`; `body` runs inside it.
+/// `/data`; `body` runs inside it. The checkpoint capability `cp` costs an
+/// Ed25519 key derivation in the interpreter, so it is made only for a body
+/// that uses it.
 fn program(body: &str) -> String {
+    let uses_cp = body.contains(", cp");
+    let ed25519 = if uses_cp { "use std.ed25519\n" } else { "" };
+    let capability = if uses_cp { CAPABILITY } else { "" };
+    let cp = if uses_cp { CP } else { "" };
     format!(
         r#"use std.json
-use std.ed25519
-use std.store
+{ed25519}use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
 
@@ -46,24 +70,12 @@ fn refuses(v: json.Value) -> Option<Item> {{
     None
 }}
 
-fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
-    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
-    let signer = ed25519.SigningKey.from_seed(seed)?
-    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
-}}
-
-fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
+{capability}fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("store key".to_bytes())
     let wrong = Secret.new("another key".to_bytes())
-    let cp = match capability(fs) {{
-        Some(c) => c
-        None => {{
-            return Ok(())
-        }}
-    }}
-    let codec = store.Codec.new(to_value, from_value)
+{cp}    let codec = store.Codec.new(to_value, from_value)
     let strict = store.Codec.new(to_value, refuses)
 {body}
     Ok(())
@@ -110,13 +122,67 @@ fn world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
+/// The program on the interpreter alone: Ed25519 is slow there, and a native
+/// build of each distinct program is slower still.
 fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree: used
+/// once, for the report of the store of three writes and a delete.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
     );
     out.stdout
+}
+
+/// The files of a signed store, made once for the whole test file: each test
+/// copies them into a world of its own.
+type Files = Vec<(String, String)>;
+
+fn files_of(host: &FakeHost) -> Files {
+    ["data", "cp"]
+        .into_iter()
+        .flat_map(|dir| {
+            host.files_under(dir)
+                .into_iter()
+                .map(move |(name, text)| (format!("{dir}/{name}"), text))
+        })
+        .collect()
+}
+
+fn world_of(files: &Files) -> FakeHost {
+    files
+        .iter()
+        .fold(world(), |host, (name, text)| host.with_file(name, text))
+}
+
+/// Three writes and a delete, with a checkpoint.
+fn healthy() -> FakeHost {
+    static FILES: OnceLock<Files> = OnceLock::new();
+    world_of(FILES.get_or_init(|| {
+        let mut host = world();
+        assert_eq!(stdout(&mut host, &writing(false)), "done\n");
+        files_of(&host)
+    }))
+}
+
+/// The same, then a snapshot.
+fn snapshotted() -> FakeHost {
+    static FILES: OnceLock<Files> = OnceLock::new();
+    world_of(FILES.get_or_init(|| {
+        let mut host = world();
+        assert_eq!(stdout(&mut host, &writing(true)), "done\n");
+        files_of(&host)
+    }))
 }
 
 fn lines(host: &FakeHost) -> Vec<String> {
@@ -208,23 +274,18 @@ fn describe_verify_and_every_error_print_as_the_golden_file_says() {
     let mut host = world();
     section(&mut out, "empty store", &stdout(&mut host, REPORT));
 
-    let mut host = world();
-    assert_eq!(stdout(&mut host, &writing(false)), "done\n");
+    // The one report that also runs natively.
+    let mut host = healthy();
     section(
         &mut out,
         "three writes and a delete",
-        &stdout(&mut host, REPORT),
+        &stdout_differential(&mut host, REPORT),
     );
 
-    let mut host = world();
-    assert_eq!(stdout(&mut host, &writing(true)), "done\n");
+    let mut host = snapshotted();
     section(&mut out, "after a snapshot", &stdout(&mut host, REPORT));
 
-    let healthy = {
-        let mut host = world();
-        assert_eq!(stdout(&mut host, &writing(false)), "done\n");
-        host
-    };
+    let healthy = healthy();
     let log = lines(&healthy);
 
     let torn = format!("{}\n{}\n{}", log[0], log[1], &log[2][..40]);
@@ -309,8 +370,7 @@ fn describe_verify_and_every_error_print_as_the_golden_file_says() {
         ),
     );
 
-    let mut snapshotted = world();
-    assert_eq!(stdout(&mut snapshotted, &writing(true)), "done\n");
+    let snapshotted = snapshotted();
     let snapshot = snapshotted
         .file("data/snapshot")
         .expect("the snapshot")

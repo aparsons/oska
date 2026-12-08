@@ -107,7 +107,7 @@ const PUT_NEW: &str = r#"    match capability(fs) {
     }"#;
 
 fn source_stdout(host: &mut FakeHost, source: &str) -> String {
-    let out = run_differential(host, source, &[]);
+    let out = run(source, host, &["prog.osk".to_string()]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{out:#?}"
@@ -115,7 +115,19 @@ fn source_stdout(host: &mut FakeHost, source: &str) -> String {
     out.stdout
 }
 
+/// The program on the interpreter alone: a native build of each distinct
+/// program is slow, so only the first test below also builds natively.
 fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -171,7 +183,7 @@ fn a_new_store_writes_its_format_version_and_describe_shows_it() {
     );
     assert!(lines(&host)[0].contains("\"format\":2,"));
     assert_eq!(
-        stdout(&mut host, DESCRIBE),
+        stdout_differential(&mut host, DESCRIBE),
         "{\"format\":2,\"sequence\":1,\"records\":1,\"snapshot\":0,\"mode\":\"sealed\",\"rollback_protection\":true,\"retention\":\"current\",\"held\":0}\n"
     );
 }

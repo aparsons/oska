@@ -164,7 +164,20 @@ fn old_world() -> FakeHost {
     world().with_file("data/log", &log)
 }
 
+/// The program on the interpreter alone: Ed25519 is slow there, and a native
+/// build of each distinct program is slower still, so only the first test
+/// below also builds natively.
 fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -303,7 +316,7 @@ fn a_snapshot_drops_the_logs_front_and_open_reads_the_snapshot_and_the_tail() {
         host.file("data/snapshot.tmp").is_none(),
         "the temporary file is renamed away"
     );
-    assert_eq!(stdout(&mut host, SHOW_ALL), ALL_FOUR);
+    assert_eq!(stdout_differential(&mut host, SHOW_ALL), ALL_FOUR);
     // The writer opens from it too, and goes on from the chain.
     assert_eq!(stdout(&mut host, &writing(&put("k5", 5))), "done\n");
     assert_eq!(log(&host).len(), 3);
@@ -635,19 +648,16 @@ fn acked(printed: &[String]) -> usize {
 /// without the `opened` line, and that line.
 fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
-    let open = run(
-        &program(&legacy(&writing(""))),
+    // The open and the read are one program: it is checked once.
+    let both = run(
+        &program(&legacy(&format!("{}\n{SHOW_ALL}", writing("")))),
         &mut host,
         &["prog.osk".to_string()],
     );
-    assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(
-        &program(&legacy(SHOW_ALL)),
-        &mut host,
-        &["prog.osk".to_string()],
-    );
-    assert_eq!(shown.exit_code, 0, "{shown:#?}");
-    let (opened, rest) = shown.stdout.split_once('\n').expect("opened line");
+    assert_eq!(both.exit_code, 0, "{both:#?}");
+    let (open, shown_text) = both.stdout.split_once('\n').expect("the open's line");
+    assert_eq!(open, "done", "recovery open: {both:#?}");
+    let (opened, rest) = shown_text.split_once('\n').expect("opened line");
     // The text before the colon, and a store never shows its labels here.
     let rest = rest
         .lines()
@@ -668,10 +678,16 @@ fn a_crash_at_every_write_boundary_of_a_snapshot_recovers_to_a_prefix_of_the_ack
     let mut from_snapshot = 0;
     let mut from_log = 0;
     let mut trimmed = 0;
+    // Recovery depends only on the files: crash points that leave the same
+    // ones are recovered once.
+    let mut recoveries = std::collections::HashMap::new();
     recording.for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let n = acked(&crash.printed);
-        let (state, opened) = recovered(copy(&crash.fs));
+        let (state, opened) = recoveries
+            .entry((crash.fs.files_under("data"), crash.fs.files_under("cp")))
+            .or_insert_with(|| recovered(copy(&crash.fs)))
+            .clone();
         let allowed: Vec<String> = (n..=4).map(state_after).collect();
         assert!(
             allowed.contains(&state),
@@ -722,6 +738,7 @@ fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
     // once, which keeps the walk short.
     let mut seen_first = std::collections::HashSet::new();
     let mut seen_second = std::collections::HashSet::new();
+    let mut recoveries = std::collections::HashMap::new();
     recording.for_each_crash(Tears::None, |crash| {
         // The crashes after the first snapshot's first step are the ones
         // whose recovery has a snapshot to read or to replace.
@@ -749,7 +766,12 @@ fn a_crash_while_recovering_after_a_snapshot_still_recovers_to_the_prefix() {
                     return;
                 }
                 second_crashes += 1;
-                let (state, opened) = recovered(copy(&second.fs));
+                // Recovery depends only on the files, whatever was
+                // acknowledged: each distinct set is recovered once.
+                let (state, opened) = recoveries
+                    .entry(files_of(&second.fs))
+                    .or_insert_with(|| recovered(copy(&second.fs)))
+                    .clone();
                 let allowed: Vec<String> = (n..=4).map(state_after).collect();
                 assert!(
                     allowed.contains(&state) && !opened.contains("damaged"),

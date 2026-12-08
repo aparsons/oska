@@ -14,14 +14,30 @@
 mod common;
 
 use common::run_differential;
-use oska_run::FakeHost;
+use oska_run::{run, FakeHost};
+use std::sync::OnceLock;
 
 const SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
 const OTHER_SEED: &str = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
 
 /// `main` with `io`, `read` and `dir` on `/data`, the checkpoint capability
 /// `cp` on `/cp`, signed with the key of `seed`; `body` runs inside it.
+///
+/// The capability costs an Ed25519 key derivation in the interpreter each
+/// time a program runs, so a body that does not use `cp` runs without it.
 fn program(seed: &str, body: &str) -> String {
+    let main_body = if body.contains(", cp") {
+        format!(
+            r#"    match capability(fs, "{seed}") {{
+        Some(cp) => {{
+{body}
+        }}
+        None => io.println("no key")?
+    }}"#
+        )
+    } else {
+        body.to_string()
+    };
     format!(
         r#"use std.ed25519
 use std.json
@@ -64,12 +80,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("store key".to_bytes())
     let codec = store.Codec.new(to_value, from_value)
-    match capability(fs, "{seed}") {{
-        Some(cp) => {{
-{body}
-        }}
-        None => io.println("no key")?
-    }}
+{main_body}
     Ok(())
 }}
 "#
@@ -118,8 +129,11 @@ fn world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
+/// The program on the interpreter alone: Ed25519 is slow there, and a native
+/// build of each distinct program is slower still, so only
+/// `a_store_made_with_the_capability_reopens_and_reads` also builds natively.
 fn stdout_with(seed: &str, host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(seed, body), &[]);
+    let out = run(&program(seed, body), host, &["prog.osk".to_string()]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -129,6 +143,16 @@ fn stdout_with(seed: &str, host: &mut FakeHost, body: &str) -> String {
 
 fn stdout(host: &mut FakeHost, body: &str) -> String {
     stdout_with(SEED, host, body)
+}
+
+/// The same on the interpreter and the native build, which must agree.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
+    let out = run_differential(host, &program(SEED, body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
 }
 
 /// A copy of `host` without the files in `skip`.
@@ -150,9 +174,40 @@ fn rebuilt(host: &FakeHost, skip: &[&str]) -> FakeHost {
     out
 }
 
-fn three_records(host: &mut FakeHost) {
-    let ops = format!("{}{}{}", put("a", 1), put("b", 2), put("c", 3));
-    assert_eq!(stdout(host, &writing(&ops)), "done\n");
+/// A world holding these files.
+fn world_of(files: &[(&'static str, String)]) -> FakeHost {
+    files
+        .iter()
+        .fold(world(), |host, (name, text)| host.with_file(name, text))
+}
+
+fn files_of(host: &FakeHost) -> Vec<(&'static str, String)> {
+    ["data/log", "data/protected", "cp/checkpoint"]
+        .map(|name| (name, host.file(name).expect(name).to_string()))
+        .to_vec()
+}
+
+/// The store of three records, `a` to `c`, signed once for the whole test
+/// file: each test copies its files into a world of its own.
+fn three_records() -> FakeHost {
+    static FILES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    world_of(FILES.get_or_init(|| {
+        let mut host = world();
+        let ops = format!("{}{}{}", put("a", 1), put("b", 2), put("c", 3));
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        files_of(&host)
+    }))
+}
+
+/// The store of one record, `a`: its log, marker and checkpoint (at 1), the
+/// earlier state of `three_records`.
+fn one_record() -> FakeHost {
+    static FILES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    world_of(FILES.get_or_init(|| {
+        let mut host = world();
+        assert_eq!(stdout(&mut host, &writing(&put("a", 1))), "done\n");
+        files_of(&host)
+    }))
 }
 
 fn log_lines(host: &FakeHost) -> Vec<String> {
@@ -165,9 +220,11 @@ fn log_lines(host: &FakeHost) -> Vec<String> {
 
 #[test]
 fn a_store_made_with_the_capability_reopens_and_reads() {
-    let mut host = world();
-    three_records(&mut host);
-    assert_eq!(stdout(&mut host, READ_PROTECTED), "a=1\nb=2\nc=3\n");
+    let mut host = three_records();
+    assert_eq!(
+        stdout_differential(&mut host, READ_PROTECTED),
+        "a=1\nb=2\nc=3\n"
+    );
     assert_eq!(stdout(&mut host, &writing(&put("d", 4))), "done\n");
     assert!(host.file("cp/checkpoint").is_some());
     assert!(host.file("data/protected").is_some());
@@ -180,8 +237,7 @@ fn a_store_made_with_the_capability_reopens_and_reads() {
 
 #[test]
 fn a_log_cut_at_a_record_boundary_is_refused() {
-    let mut host = world();
-    three_records(&mut host);
+    let host = three_records();
     let log = log_lines(&host);
     let mut cut = host.with_file("data/log", &format!("{}\n", log[..1].join("\n")));
     let expected = "S0010 store: checkpoint: the store has 1 records and the checkpoint is at 3: the log was cut short, or an older copy of the directory was put back\n";
@@ -193,18 +249,10 @@ fn a_log_cut_at_a_record_boundary_is_refused() {
 
 #[test]
 fn a_restored_older_copy_of_the_directory_is_refused() {
-    let mut host = world();
-    assert_eq!(stdout(&mut host, &writing(&put("a", 1))), "done\n");
-    let old_log = host.file("data/log").expect("log").to_string();
-    let old_marker = host.file("data/protected").expect("marker").to_string();
-    assert_eq!(
-        stdout(
-            &mut host,
-            &writing(&format!("{}{}", put("b", 2), put("c", 3)))
-        ),
-        "done\n"
-    );
-    let mut restored = host
+    let old = one_record();
+    let old_log = old.file("data/log").expect("log").to_string();
+    let old_marker = old.file("data/protected").expect("marker").to_string();
+    let mut restored = three_records()
         .with_file("data/log", &old_log)
         .with_file("data/protected", &old_marker);
     assert_eq!(
@@ -215,8 +263,7 @@ fn a_restored_older_copy_of_the_directory_is_refused() {
 
 #[test]
 fn a_store_that_differs_at_the_checkpoints_sequence_is_refused() {
-    let mut host = world();
-    three_records(&mut host);
+    let host = three_records();
     // A second store, written under the same key and capability, has other
     // records at sequence 3.
     let mut other = world();
@@ -232,8 +279,7 @@ fn a_store_that_differs_at_the_checkpoints_sequence_is_refused() {
 
 #[test]
 fn a_deleted_checkpoint_is_refused() {
-    let mut host = world();
-    three_records(&mut host);
+    let host = three_records();
     let mut host = rebuilt(&host, &["cp/checkpoint"]);
     assert_eq!(
         stdout(&mut host, READ_PROTECTED),
@@ -247,17 +293,9 @@ fn a_deleted_checkpoint_is_refused() {
 
 #[test]
 fn a_checkpoint_replaced_by_an_older_valid_one_is_refused() {
-    let mut host = world();
-    assert_eq!(stdout(&mut host, &writing(&put("a", 1))), "done\n");
-    let old = host.file("cp/checkpoint").expect("checkpoint").to_string();
-    assert_eq!(
-        stdout(
-            &mut host,
-            &writing(&format!("{}{}", put("b", 2), put("c", 3)))
-        ),
-        "done\n"
-    );
-    let mut replaced = host.with_file("cp/checkpoint", &old);
+    let old = one_record();
+    let old = old.file("cp/checkpoint").expect("checkpoint");
+    let mut replaced = three_records().with_file("cp/checkpoint", old);
     assert_eq!(
         stdout(&mut replaced, READ_PROTECTED),
         "S0010 store: checkpoint: the checkpoint is at 1 but the store has 3 records: a commit leaves it at most one record behind, so this checkpoint is older than the store allows\n"
@@ -266,8 +304,7 @@ fn a_checkpoint_replaced_by_an_older_valid_one_is_refused() {
 
 #[test]
 fn a_bit_flip_in_the_checkpoint_is_refused() {
-    let mut host = world();
-    three_records(&mut host);
+    let host = three_records();
     let text = host.file("cp/checkpoint").expect("checkpoint").to_string();
     let at = text.find("\"sig\":\"").expect("sig") + 7;
     let flipped = format!(
@@ -291,8 +328,7 @@ fn a_bit_flip_in_the_checkpoint_is_refused() {
 
 #[test]
 fn another_key_cannot_open_or_replace_the_checkpoint() {
-    let mut host = world();
-    three_records(&mut host);
+    let mut host = three_records();
     assert_eq!(
         stdout_with(OTHER_SEED, &mut host, READ_PROTECTED),
         "S0010 store: checkpoint: the store belongs to another checkpoint key\n"
@@ -301,8 +337,7 @@ fn another_key_cannot_open_or_replace_the_checkpoint() {
 
 #[test]
 fn a_protected_store_opened_without_the_capability_is_refused() {
-    let mut host = world();
-    three_records(&mut host);
+    let mut host = three_records();
     let without = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| 1)
     match r {
         Ok(_) => io.println("opened")?
@@ -348,8 +383,7 @@ fn a_new_store_cannot_be_made_without_the_capability() {
 
 #[test]
 fn a_store_deleted_whole_cannot_clear_its_checkpoint() {
-    let mut host = world();
-    three_records(&mut host);
+    let host = three_records();
     let mut gone = rebuilt(&host, &["data/log", "data/protected"]);
     assert_eq!(
         stdout(&mut gone, &writing(&put("x", 1))),
@@ -359,8 +393,7 @@ fn a_store_deleted_whole_cannot_clear_its_checkpoint() {
 
 #[test]
 fn describe_says_rollback_protection_is_on() {
-    let mut host = world();
-    three_records(&mut host);
+    let mut host = three_records();
     let body = r#"    match store.describe(read, key, codec) {
         Ok(d) => io.println(json.encode(d.to_json()))?
         Err(e) => io.println(e.message())?
@@ -380,7 +413,7 @@ fn a_narrowed_checkpoint_capability_cannot_widen() {
     let mut host = world().with_dir("cp/inner");
     let narrowed = program(SEED, &writing(&put("a", 1)))
         .replace("restrict_to(\"/cp\")", "restrict_to(\"/cp/inner\")");
-    let out = common::run_differential(&mut host, &narrowed, &[]);
+    let out = run(&narrowed, &mut host, &["prog.osk".to_string()]);
     assert_eq!(out.stdout, "done\n", "{out:#?}");
     assert!(host.file("cp/inner/checkpoint").is_some());
     assert!(host.file("cp/checkpoint").is_none(), "nothing beside it");
