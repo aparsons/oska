@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `std.store`'s mode (#1102, spec #1072, ADR 0055): every record's header
 //! names the store's mode, a new store is Sealed unless the program asks,
-//! a mode this version does not build or know is refused with `S0011`, and
+//! a mode this version does not build or know is refused with `S0024`, and
 //! `describe` shows the mode. The programs are Oska programs; each also runs
 //! natively on Linux and must print the same (`common/mod.rs`). What they
 //! print is the golden file `tests/golden/store_mode.txt`.
@@ -156,7 +156,7 @@ fn a_new_store_is_sealed_and_its_header_names_the_mode() {
 fn asking_for_plain_is_refused_and_writes_nothing() {
     let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     let out = stdout(&mut host, &put_in("Plain"));
-    assert!(out.contains("\"code\":\"S0011\""), "{out}");
+    assert!(out.contains("\"code\":\"S0024\""), "{out}");
     assert_eq!(log(&host), None, "nothing is written");
 }
 
@@ -172,10 +172,10 @@ fn a_mode_this_version_does_not_know_is_refused_with_a_typed_error() {
     let mut host = world_with_mode("\"mode\":\"glass\"");
     let before = log(&host);
     let out = stdout(&mut host, DESCRIBE);
-    assert!(out.contains("\"code\":\"S0011\""), "{out}");
+    assert!(out.contains("\"code\":\"S0024\""), "{out}");
     assert!(out.contains("not one this version knows"), "{out}");
     assert!(out.contains("\"line\":1"), "{out}");
-    assert!(stdout(&mut host, PUT).contains("\"code\":\"S0011\""));
+    assert!(stdout(&mut host, PUT).contains("\"code\":\"S0024\""));
     assert_eq!(log(&host), before, "nothing is written");
 }
 
@@ -184,7 +184,7 @@ fn plain_in_a_header_is_refused_and_a_mode_that_is_not_a_name_too() {
     for to in ["\"mode\":\"plain\"", "\"mode\":7"] {
         let mut host = world_with_mode(to);
         let out = stdout(&mut host, DESCRIBE);
-        assert!(out.contains("\"code\":\"S0011\""), "{to}: {out}");
+        assert!(out.contains("\"code\":\"S0024\""), "{to}: {out}");
     }
 }
 
