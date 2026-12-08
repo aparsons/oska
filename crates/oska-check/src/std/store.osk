@@ -5,10 +5,11 @@
 // A store is a directory with one file, `log`: an append-only log of
 // records, one per line. Each line is the SHA-256 of the rest of the line
 // in hex, a space, the record's header, a space, and its seal. The header is
-// canonical JSON (`std.json`) in the clear: the format version (`2`; a record
-// with none is version 1, as before ADR 0053), the sequence number, the hash of
-// the previous line (64 zeros for the first), the record's label (its
-// classification, `public` until ADR 0029 is built, and its trust flag).
+// canonical JSON (`std.json`) in the clear: the format version (`2`, or `3`
+// for a batch; a record with none is version 1, as before ADR 0053), the
+// sequence number, the hash of the previous line (64 zeros for the first),
+// the record's label (its classification, `public` until ADR 0029 is built,
+// and its trust flag).
 // The seal is hex: a 12-byte nonce and the ChaCha20-Poly1305 sealing of the
 // record's content, canonical JSON with the operation (`put` or `delete`),
 // the key and, for a `put`, the value. A record that carries the hash of the
@@ -95,10 +96,23 @@ use std.hkdf
 use std.json
 use std.sha2
 
-// The newest format version, the one a record is written in. A record whose
-// header has no `format` is version 1, as every record was before ADR 0053;
-// a header that names a version above this one is `Format` (`S0009`).
+// The format a `put` or a `delete` is written in. A record whose header has
+// no `format` is version 1, as every record was before ADR 0053; a header
+// that names a version above `NEWEST` is `Format` (`S0009`).
 const FORMAT: Int = 2
+
+// The format version of a batch record: one record that holds several
+// writes, one append and one sync (the store model, `formal/tla/store-log.md`,
+// `NoHalfBatch`). Only a batch is written in it, so a store that
+// never batches stays readable by a version that reads 1 and 2, and a version
+// that does not know batches refuses a store that has one (`S0009`) instead
+// of misreading it. `NEWEST` is the newest version this one reads.
+const BATCH_FORMAT: Int = 3
+const NEWEST: Int = 3
+
+// The most writes one batch holds: a batch is one record, read whole, so its
+// size is bounded as a record's is (`json.MAX_LENGTH`), and by this count too.
+const MAX_BATCH: Int = 10000
 
 // The file in a store's directory that marks it as protected by a checkpoint,
 // and the file in the checkpoint directory that holds the checkpoint.
@@ -150,59 +164,59 @@ pub enum StoreError {
     // not read: the line and the version (`0` when the header's value is
     // not a whole number). Nothing is read or repaired.
     Format(Int, Int),
-    // `S0011`: a conditional write named a revision that the key no longer
+    // `S0012`: a conditional write named a revision that the key no longer
     // has: the revision the caller expected and the revision the key has
     // (`0` for a key with no record). Nothing was written.
     Conflict(Int, Int),
-    // `S0012`: `changes_since` was asked for changes after a sequence number
+    // `S0013`: `changes_since` was asked for changes after a sequence number
     // that the store no longer holds the changes of: the number asked and
     // the oldest one the store keeps changes after (the sequence number its
     // snapshot ends at, `0` with no snapshot). Nothing was read.
     TooOld(Int, Int),
-    // `S0013`: the history capability does not cover the key in this store (ADR
+    // `S0014`: the history capability does not cover the key in this store (ADR
     // 0056): its prefix is not a prefix of the key, or its directory is not
     // this store's. Nothing was read. It holds no key.
     Denied,
-    // `S0014`: `get_at` asked for a version that the store does not hold:
+    // `S0015`: `get_at` asked for a version that the store does not hold:
     // the sequence number asked. The key never had a write at that sequence
     // number, or retention dropped it at a snapshot.
     NoVersion(Int),
-    // `S0015`: a record's schema version cannot be read: the line, the
+    // `S0016`: a record's schema version cannot be read: the line, the
     // version in its header (`0` for a record with none) and the reason:
     // the codec has no upcaster from that version, the version is newer
     // than the codec's, the codec declares none, or the schema of the
     // version is not the one the record was written with (its fingerprint
     // differs). Nothing is read or repaired.
     Schema(Int, Int, String),
-    // `S0016`: the codec's schema versions break the compatibility rules
+    // `S0017`: the codec's schema versions break the compatibility rules
     // (`Schema.resolves`): the version an upcaster is from and the reason.
     // Raised when the store opens, before any record is read.
     Incompatible(Int, String),
-    // `S0019`: a subject key was asked of a store that is not sealed (ADR
+    // `S0020`: a subject key was asked of a store that is not sealed (ADR
     // 0056, ADR 0057): only a sealed store encrypts a record's body, so no key
     // can erase it in another mode. Nothing was written.
     NotSealed,
-    // `S0020`: a subject's records cannot be opened: the store has no erasure
+    // `S0021`: a subject's records cannot be opened: the store has no erasure
     // capability, or the capability does not hold the key that wrapped the
     // subject's key (it is lost, or it is another store's), or the keyring
     // has no entry for the subject. Nothing was read or written. It holds no
     // key.
     Locked,
-    // `S0021`: the subject was erased: its key is destroyed, so its records
+    // `S0022`: the subject was erased: its key is destroyed, so its records
     // cannot be read, and none can be written for it. It is not undone.
     SubjectErased,
-    // `S0022`: the keyring, or the erasure capability's state, cannot be
+    // `S0023`: the keyring, or the erasure capability's state, cannot be
     // used: the reason (damaged, not this store's, no such subject, a
     // subject on hold). Nothing was read or changed. It holds no key.
     Keyring(String),
-    // `S0017`: a version was asked for whose body was redacted (ADR 0056): the
+    // `S0018`: a version was asked for whose body was redacted (ADR 0056): the
     // sequence number. The version keeps its sequence number, key and label,
     // and has no body to read, restore or diff. Nothing was written.
     Redacted(Int),
-    // `S0018`: a version was asked for whose subject was erased (ADR 0057): the
+    // `S0019`: a version was asked for whose subject was erased (ADR 0057): the
     // sequence number. As `Redacted`, and not undone. Nothing was written.
     Erased(Int),
-    // `S0023`: a redaction was refused: the sequence number and the reason (ADR
+    // `S0024`: a redaction was refused: the sequence number and the reason (ADR
     // 0056). The version is the key's current one (delete or overwrite the key
     // first), a tombstone, which has no body, or already redacted. A version
     // the store does not hold is `NoVersion`. Nothing was written.
@@ -214,17 +228,21 @@ pub enum StoreError {
     // signed by another key, or the store is opened without the capability
     // that it needs. Nothing is read or repaired.
     Checkpoint(Int, String),
-    // `S0024`: the retention policy cannot be used (ADR 0056): the reason. A
+    // `S0025`: the retention policy cannot be used (ADR 0056): the reason. A
     // number below 1 (or above the most versions a key keeps in memory), two
     // rules for one classification, a policy file that does not read, or a
     // policy that differs from the one the store was created with. A store's
     // policy is chosen when it is created and never changed. Nothing was
     // written.
     Retention(String),
+    // `S0011`: a batch was refused before anything was written: the number
+    // of its writes and the reason (a batch holds at most `MAX_BATCH`
+    // writes). The store is unchanged.
+    Batch(Int, String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0024`, one for each variant.
+    // The error's stable code: `S0001` to `S0025`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -236,21 +254,22 @@ impl StoreError {
             StoreError.Seal(_) => "S0007"
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
-            StoreError.Conflict(_, _) => "S0011"
-            StoreError.TooOld(_, _) => "S0012"
-            StoreError.Denied => "S0013"
-            StoreError.NoVersion(_) => "S0014"
-            StoreError.Schema(_, _, _) => "S0015"
-            StoreError.Incompatible(_, _) => "S0016"
-            StoreError.NotSealed => "S0019"
-            StoreError.Locked => "S0020"
-            StoreError.SubjectErased => "S0021"
-            StoreError.Keyring(_) => "S0022"
-            StoreError.Redacted(_) => "S0017"
-            StoreError.Erased(_) => "S0018"
-            StoreError.NotRedactable(_, _) => "S0023"
+            StoreError.Conflict(_, _) => "S0012"
+            StoreError.TooOld(_, _) => "S0013"
+            StoreError.Denied => "S0014"
+            StoreError.NoVersion(_) => "S0015"
+            StoreError.Schema(_, _, _) => "S0016"
+            StoreError.Incompatible(_, _) => "S0017"
+            StoreError.NotSealed => "S0020"
+            StoreError.Locked => "S0021"
+            StoreError.SubjectErased => "S0022"
+            StoreError.Keyring(_) => "S0023"
+            StoreError.Redacted(_) => "S0018"
+            StoreError.Erased(_) => "S0019"
+            StoreError.NotRedactable(_, _) => "S0024"
             StoreError.Checkpoint(_, _) => "S0010"
-            StoreError.Retention(_) => "S0024"
+            StoreError.Retention(_) => "S0025"
+            StoreError.Batch(_, _) => "S0011"
         }
     }
 
@@ -282,6 +301,7 @@ impl StoreError {
             StoreError.NotRedactable(_, _) => "The version cannot be redacted"
             StoreError.Checkpoint(_, _) => "The store does not match its checkpoint"
             StoreError.Retention(_) => "The retention policy cannot be used"
+            StoreError.Batch(_, _) => "A batch was refused"
         }
     }
 
@@ -296,6 +316,7 @@ impl StoreError {
             StoreError.Schema(line, _, _) => line
             StoreError.Incompatible(_, _) => 0
             StoreError.Checkpoint(_, _) => 0
+            StoreError.Batch(_, _) => 0
             StoreError.Io(_) => 0
             StoreError.Budget(_, _) => 0
             StoreError.Seal(_) => 0
@@ -328,7 +349,7 @@ impl StoreError {
             StoreError.Budget(live, budget) => "{live} live records, budget {budget}"
             StoreError.Seal(why) => why
             StoreError.Limit(size, limit) => "{size} bytes, limit {limit}"
-            StoreError.Format(_, version) => "format version {version}, this version reads 1 to {FORMAT}"
+            StoreError.Format(_, version) => "format version {version}, this version reads 1 to {NEWEST}"
             StoreError.Conflict(expected, actual) => "expected revision {expected}, the key is at revision {actual}"
             StoreError.TooOld(requested, retained) => "asked after {requested}, the store keeps changes after {retained}"
             StoreError.Denied => "the capability does not cover this key in this store"
@@ -347,6 +368,7 @@ impl StoreError {
             StoreError.NotRedactable(seq, why) => "the version at sequence {seq}: {why}"
             StoreError.Checkpoint(_, why) => why
             StoreError.Retention(why) => why
+            StoreError.Batch(count, why) => "{count} writes: {why}"
         }
     }
 
@@ -431,6 +453,10 @@ impl StoreError {
                 let why = self.reason()
                 "store: retention: {why}"
             }
+            StoreError.Batch(_, _) => {
+                let why = self.reason()
+                "store: batch refused: {why}"
+            }
             _ => damaged(self.line(), self.reason())
         }
     }
@@ -442,9 +468,10 @@ impl StoreError {
     // and `actual` (for `Conflict`), `requested` and `retained` (for
     // `TooOld`), `seq` (for `NoVersion`, `Redacted`, `Erased` and
     // `NotRedactable`), `schema` (for `Schema`: the version in the header),
-    // `from` (for `Incompatible`: the version of the upcaster) and `sequence`
-    // (for `Checkpoint`, when it names one). The detail of an `Io` error holds
-    // the operating system's text, so it is untrusted.
+    // `from` (for `Incompatible`: the version of the upcaster), `sequence`
+    // (for `Checkpoint`, when it names one) and `writes` (for `Batch`). The
+    // detail of an `Io` error holds the operating system's text, so it is
+    // untrusted.
     pub fn to_json(self) -> json.Value {
         let code = self.code()
         var members = [
@@ -498,6 +525,9 @@ impl StoreError {
                 if sequence > 0 {
                     members.push(number("sequence", sequence))
                 }
+            }
+            StoreError.Batch(count, _) => {
+                members.push(number("writes", count))
             }
             _ => {}
         }
@@ -886,7 +916,7 @@ impl Upcaster {
     // An upcaster that changes nothing: the old JSON is read as the next
     // version. It is allowed only when the next schema reads everything the
     // old one wrote (`Schema.resolves`), which the store checks when it
-    // opens (`Incompatible`, `S0016`).
+    // opens (`Incompatible`, `S0017`).
     pub fn direct(from: Int, schema: json.Schema) -> Upcaster {
         Upcaster(from: from, schema: schema, step: unchanged, direct: true)
     }
@@ -1029,7 +1059,7 @@ fn check_codec<T>(codec: Codec<T>) -> Result<(), StoreError> {
 // A record's value as the codec's type. `tag` is the schema version in the
 // record's header (`0` for none) and `print` its fingerprint. A record of
 // the codec's own version is read as it is; an older one goes through the
-// upcasters, from its own version up; anything else is `Schema` (`S0015`).
+// upcasters, from its own version up; anything else is `Schema` (`S0016`).
 fn read_value<T>(codec: Codec<T>, tag: Int, print: Untrusted<String>, stored: json.Value, line: Int) -> Result<T, StoreError> {
     if !codec.tagged {
         if tag != 0 {
@@ -1068,6 +1098,25 @@ fn read_value<T>(codec: Codec<T>, tag: Int, print: Untrusted<String>, stored: js
     match codec.decode(value) {
         Some(t) => Ok(t)
         None => Err(content(line, "the value is not of the store's type"))
+    }
+}
+
+// One write of a batch (`Store.batch`): a `put` of a value under a key, or a
+// `delete` of the key.
+pub struct Write<T> {
+    key: Untrusted<String>,
+    value: Option<T>,
+}
+
+impl<T> Write<T> {
+    // A write that puts `value` under `key`.
+    pub fn put(key: Untrusted<String>, value: T) -> Write<T> {
+        Write(key: key, value: Some(value))
+    }
+
+    // A write that removes the record under `key`.
+    pub fn delete(key: Untrusted<String>) -> Write<T> {
+        Write(key: key, value: None)
     }
 }
 
@@ -1126,6 +1175,9 @@ struct Snap<T> {
     redactions: List<Redaction>,
     marks: List<Version<T>>,
     older: List<Version<T>>,
+    // The highest format of any record the snapshot covers, when it names
+    // one (a snapshot of a store with a batch does), else `0`.
+    format: Int,
 }
 
 // A key that was deleted after the snapshot (or since the log began): the
@@ -1366,7 +1418,7 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
 // the version is read, so a later write at a higher label raises it. A
 // redacted version (ADR 0056) is listed with `redacted` true and no value; it
 // keeps its sequence number, key, operation, actor and label, and `get_at`,
-// `diff` and `restore` of it are `Redacted` (`S0017`).
+// `diff` and `restore` of it are `Redacted` (`S0018`).
 pub struct Version<T> {
     pub key: Untrusted<String>,
     pub seq: Int,
@@ -1446,7 +1498,7 @@ fn line_id(line: Untrusted<String>) -> Untrusted<String> {
 }
 
 // `Ok` when `grant` covers `key` and reaches the directory of the store
-// whose state this is, else `Denied` (`S0013`), reading nothing of the past.
+// whose state this is, else `Denied` (`S0014`), reading nothing of the past.
 // The directory's log must start with the record that the store's log starts
 // with, so a capability over another or an empty directory is refused.
 fn allowed<T>(state: State<T>, grant: History, key: Untrusted<String>) -> Result<(), StoreError> {
@@ -1472,7 +1524,13 @@ const MAX_VERSIONS: Int = 1000
 // kept. The caller takes the list out of the map first, so it is not shared
 // and the push is in place.
 fn appended<T>(list: List<Version<T>>, v: Version<T>, keep: Int) -> List<Version<T>> {
-    var out = list
+    var out: List<Version<T>> = []
+    for old in list {
+        // A batch that writes one key twice leaves one version at its sequence number: the later write.
+        if old.seq != v.seq {
+            out.push(old)
+        }
+    }
     out.push(v)
     if out.len() <= keep {
         return out
@@ -1718,7 +1776,7 @@ const KEY_VERSION: Int = 1
 
 // Whether a store of `mode` may hold subject keys (ADR 0057): only a `sealed`
 // store may, because only a sealed store encrypts a record's body, so no key
-// can erase it in another mode. Any other mode is `NotSealed` (`S0019`).
+// can erase it in another mode. Any other mode is `NotSealed` (`S0020`).
 // `describe` gives the mode of a store.
 pub fn subjects_allowed(mode: String) -> Result<(), StoreError> {
     if mode == "sealed" {
@@ -2354,7 +2412,7 @@ fn diff_state<T>(state: State<T>, grant: History, key: Untrusted<String>, from: 
     Ok(Diff(key: key, from: a, to: b))
 }
 
-// The checkpoint capability (ADR 0053): the signing key of a store's
+// The checkpoint capability (ADR 0053): the checkpoint key of a store's
 // checkpoint and the directory where the signed checkpoint is kept, apart from
 // the store's own directory, so that a copy of the store directory alone
 // cannot be rolled back unseen. `read` and `dir` reach the same directory,
@@ -2433,11 +2491,11 @@ fn derive(prk: Secret<Bytes>, seq: Int, purpose: String) -> Option<Secret<Bytes>
 // The header of a record: its format version, sequence number, link,
 // label, and, when the codec is versioned, the schema version and the
 // fingerprint of that version's schema. The seal authenticates all of it.
-fn header_of<T>(seq: Int, prev: Untrusted<String>, label: Label, codec: Codec<T>) -> Untrusted<String> {
+fn header_of<T>(format: Int, seq: Int, prev: Untrusted<String>, label: Label, codec: Codec<T>) -> Untrusted<String> {
     let class = label.classification.name()
     let trust = label.trust.name()
     var members = [
-        json.Member(key: "format", value: json.Value.Number(json.Number.from_int(FORMAT))),
+        json.Member(key: "format", value: json.Value.Number(json.Number.from_int(format))),
         json.Member(key: "seq", value: json.Value.Number(json.Number.from_int(seq))),
         json.Member(key: "prev", value: json.Value.Text(prev)),
         json.Member(key: "class", value: json.Value.Text(class)),
@@ -2479,8 +2537,9 @@ fn seal(prk: Secret<Bytes>, seq: Int, key_purpose: String, nonce_purpose: String
     Ok("{header} {nonce_hex}{sealed_hex}")
 }
 
-// The line's text after its hash: the header, a space, and the seal.
-fn body_of<T>(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>, actor: Untrusted<String>, codec: Codec<T>) -> Result<Untrusted<String>, StoreError> {
+// One write as JSON members: its operation, its key and, for a `put`, its
+// value.
+fn write_members(op: String, name: Untrusted<String>, value: Option<json.Value>) -> List<json.Member> {
     var members = [
         json.Member(key: "op", value: json.Value.Text(op)),
         json.Member(key: "key", value: json.Value.Text(name)),
@@ -2491,16 +2550,33 @@ fn body_of<T>(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Labe
         }
         None => {}
     }
+    members
+}
+
+// One write as JSON: its operation, its key and, for a `put`, its value.
+// It is a record's whole content, or one entry of a batch's content.
+fn write_value(op: String, name: Untrusted<String>, value: Option<json.Value>) -> json.Value {
+    json.Value.Object(write_members(op, name, value))
+}
+
+// The line's text after its hash: the header, a space, and the seal.
+fn body_of<T>(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, op: String, name: Untrusted<String>, value: Option<json.Value>, actor: Untrusted<String>, codec: Codec<T>) -> Result<Untrusted<String>, StoreError> {
+    var members = write_members(op, name, value)
     // The actor is written only when there is one, so a store that names none writes what it always did.
     if actor.len() > 0 {
         members.push(json.Member(key: "actor", value: json.Value.Text(actor)))
     }
-    let text = json.encode(json.Value.Object(members))
+    sealed_content(prk, seq, prev, label, FORMAT, json.Value.Object(members), codec)
+}
+
+// The text after the hash of the record that holds `content`, in `format`.
+fn sealed_content<T>(prk: Secret<Bytes>, seq: Int, prev: Untrusted<String>, label: Label, format: Int, content: json.Value, codec: Codec<T>) -> Result<Untrusted<String>, StoreError> {
+    let text = json.encode(content)
     if text.byte_len() > json.MAX_LENGTH {
         return Err(StoreError.Limit(text.byte_len(), json.MAX_LENGTH))
     }
     let plain = Secret.new(copied(text.to_bytes()))
-    seal(prk, seq, "key", "nonce", header_of(seq, prev, label, codec), plain)
+    seal(prk, seq, "key", "nonce", header_of(format, seq, prev, label, codec), plain)
 }
 
 // The label in an authenticated header, or `None` if it is missing or names
@@ -2520,7 +2596,7 @@ fn format_of(head: json.Value, line: Int) -> Result<Int, StoreError> {
         Some(_) => {
             match head.int("format") {
                 Some(v) => {
-                    if v >= 1 && v <= FORMAT {
+                    if v >= 1 && v <= NEWEST {
                         Ok(v)
                     } else {
                         Err(StoreError.Format(line, v))
@@ -2620,6 +2696,9 @@ struct Checked {
     sealed: Untrusted<String>,
     target: Int,
     reason: String,
+    batch: Bool,
+    // For a batch: its writes, in order. Empty for a `put` or a `delete`.
+    entries: List<json.Value>,
 }
 
 fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untrusted<String>>, prk: Secret<Bytes>) -> Result<Checked, StoreError> {
@@ -2677,17 +2756,29 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
             return Err(content(number, "the label is not one this version knows"))
         }
     }
+    let actor = match value.text("actor") {
+        Some(a) => a
+        None => ""
+    }
+    let op = value.text("op")
+    if op == Some("batch") {
+        if format < BATCH_FORMAT {
+            return Err(content(number, "a batch in a format that has none"))
+        }
+        let entries = match value.list("entries") {
+            Some(l) => l
+            None => {
+                return Err(content(number, "a batch without entries"))
+            }
+        }
+        return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", batch: true, entries: entries))
+    }
     let name = match value.text("key") {
         Some(k) => k
         None => {
             return Err(content(number, "no key"))
         }
     }
-    let actor = match value.text("actor") {
-        Some(a) => a
-        None => ""
-    }
-    let op = value.text("op")
     if op == Some("put") {
         let stored = match value.get("value") {
             Some(v) => v
@@ -2711,12 +2802,12 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
                         return Err(content(number, "a subject's record without a sealed value"))
                     }
                 }
-                return Ok(Checked(id: parts.at(0), name: name, put: true, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: subject, kver: kver, sealed: sealed, target: 0, reason: ""))
+                return Ok(Checked(id: parts.at(0), name: name, put: true, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: subject, kver: kver, sealed: sealed, target: 0, reason: "", batch: false, entries: []))
             }
         }
-        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: ""))
+        Ok(Checked(id: parts.at(0), name: name, put: true, stored: stored, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", batch: false, entries: []))
     } else if op == Some("delete") {
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: ""))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: 0, reason: "", batch: false, entries: []))
     } else if op == Some("redact") {
         // A redaction (ADR 0056): the version it names is before this record, and its reason is a code this version knows. It has no body.
         let target = match value.int("target") {
@@ -2741,10 +2832,52 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         if actor.len() == 0 {
             return Err(content(number, "a redaction with no actor"))
         }
-        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: target, reason: why))
+        Ok(Checked(id: parts.at(0), name: name, put: false, stored: value, written: written, format: format, actor: actor, schema: tag.version, print: tag.print, subject: "", kver: 0, sealed: "", target: target, reason: why, batch: false, entries: []))
     } else {
         Err(content(number, "an unknown operation"))
     }
+}
+
+// One write that a record holds: a put with its stored value, or a delete.
+struct Op {
+    name: Untrusted<String>,
+    put: Bool,
+    stored: json.Value,
+}
+
+// The writes of a checked record, in order: one for a `put` or a `delete`,
+// the entries for a batch.
+fn ops_of(c: Checked, number: Int) -> Result<List<Op>, StoreError> {
+    if !c.batch {
+        return Ok([Op(name: c.name, put: c.put, stored: c.stored)])
+    }
+    if c.entries.len() > MAX_BATCH {
+        return Err(content(number, "a batch of more writes than the store takes"))
+    }
+    var ops = []
+    for entry in c.entries {
+        let op = entry.text("op")
+        let name = match entry.text("key") {
+            Some(k) => k
+            None => {
+                return Err(content(number, "a batch write without a key"))
+            }
+        }
+        if op == Some("put") {
+            let stored = match entry.get("value") {
+                Some(v) => v
+                None => {
+                    return Err(content(number, "a put without a value"))
+                }
+            }
+            ops.push(Op(name: name, put: true, stored: stored))
+        } else if op == Some("delete") {
+            ops.push(Op(name: name, put: false, stored: entry))
+        } else {
+            return Err(content(number, "an unknown operation"))
+        }
+    }
+    Ok(ops)
 }
 
 // Read the log text into a state. `lenient` is not a mode: the torn last
@@ -2756,6 +2889,9 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
 fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor: Label, found: Found<T>, subjects: Subjects) -> Result<State<T>, StoreError> {
     var state: State<T> = empty_state(floor)
     state.fresh = false
+    // The highest format of any record: it starts below every format, and a
+    // log with no record is in `FORMAT`.
+    state.format = 0
     let lines = text.split("\n")
     let count = lines.len()
     var n = 0
@@ -2824,6 +2960,9 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
                 state.versions.put(mark.key, with_mark(before, mark))
             }
             state.format = line_format(parts.at(1), at + 1)?
+            if snap.format > state.format {
+                state.format = snap.format
+            }
             state.seq = ends
             state.head = snap.head
             state.first = first
@@ -2854,23 +2993,7 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             break
         }
         let c = check_line(line, number, state.seq + 1, Some(state.head), prk)?
-        if c.put && c.subject.len() > 0 {
-            let rec = resolve(subjects, codec, c.schema, c.print, c.name, c.subject, c.kver, state.seq + 1, c.sealed, number)?
-            let _ = state.index.remove(c.name)
-            state.subjects.put(c.name, rec)
-            state.labels.put(c.name, higher(c.written, floor))
-            state.revs.put(c.name, state.seq + 1)
-            let _ = state.gone.remove(c.name)
-        } else if c.put {
-            let t = read_value(codec, c.schema, c.print, c.stored, number)?
-            let _ = state.subjects.remove(c.name)
-            state.index.put(c.name, t)
-            state.labels.put(c.name, higher(c.written, floor))
-            state.revs.put(c.name, state.seq + 1)
-            let _ = state.gone.remove(c.name)
-            let before = state.versions.remove(c.name).unwrap_or([])
-            state.versions.put(c.name, appended(before, Version(key: c.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t), redacted: false), state.keep))
-        } else if c.target > 0 {
+        if c.target > 0 {
             // A redaction changes no key's value or revision: it marks one older version (ADR 0056). It must name a retained version of the same key that `redact` would accept, else the log is not one this store wrote.
             let before = state.versions.remove(c.name).unwrap_or([])
             match redactable(before, c.target) {
@@ -2882,19 +3005,45 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             state.versions.put(c.name, redacted_in(before, c.target))
             state.redactions.push(Redaction(seq: state.seq + 1, key: c.name, target: c.target, reason: c.reason, actor: c.actor))
         } else {
-            let _ = state.index.remove(c.name)
-            let _ = state.subjects.remove(c.name)
-            let label = tomb_label(state, c.name, higher(c.written, floor))
-            let _ = state.labels.remove(c.name)
-            let _ = state.revs.remove(c.name)
-            state.gone.put(c.name, Tomb(seq: state.seq + 1, label: label))
-            let before = state.versions.remove(c.name).unwrap_or([])
-            state.versions.put(c.name, appended(before, Version(key: c.name, seq: state.seq + 1, op: "delete", actor: c.actor, label: higher(c.written, floor), value: None, redacted: false), state.keep))
+            // Each write of a record, a batch's too, gets the revision and the version that a single write at this sequence number gets.
+            for op in ops_of(c, number)? {
+                if op.put && c.subject.len() > 0 {
+                    let rec = resolve(subjects, codec, c.schema, c.print, op.name, c.subject, c.kver, state.seq + 1, c.sealed, number)?
+                    let _ = state.index.remove(op.name)
+                    state.subjects.put(op.name, rec)
+                    state.labels.put(op.name, higher(c.written, floor))
+                    state.revs.put(op.name, state.seq + 1)
+                    let _ = state.gone.remove(op.name)
+                } else if op.put {
+                    let t = read_value(codec, c.schema, c.print, op.stored, number)?
+                    let _ = state.subjects.remove(op.name)
+                    state.index.put(op.name, t)
+                    state.labels.put(op.name, higher(c.written, floor))
+                    state.revs.put(op.name, state.seq + 1)
+                    let _ = state.gone.remove(op.name)
+                    let before = state.versions.remove(op.name).unwrap_or([])
+                    state.versions.put(op.name, appended(before, Version(key: op.name, seq: state.seq + 1, op: "put", actor: c.actor, label: higher(c.written, floor), value: Some(t), redacted: false), state.keep))
+                } else {
+                    let _ = state.index.remove(op.name)
+                    let _ = state.subjects.remove(op.name)
+                    let label = tomb_label(state, op.name, higher(c.written, floor))
+                    let _ = state.labels.remove(op.name)
+                    let _ = state.revs.remove(op.name)
+                    state.gone.put(op.name, Tomb(seq: state.seq + 1, label: label))
+                    let before = state.versions.remove(op.name).unwrap_or([])
+                    state.versions.put(op.name, appended(before, Version(key: op.name, seq: state.seq + 1, op: "delete", actor: c.actor, label: higher(c.written, floor), value: None, redacted: false), state.keep))
+                }
+            }
         }
         state.seq = state.seq + 1
         state.head = c.id
-        state.format = c.format
+        if c.format > state.format {
+            state.format = c.format
+        }
         kept.push(line)
+    }
+    if state.format == 0 {
+        state.format = FORMAT
     }
     state.kept = "\n".join(kept)
     if kept.len() > 0 {
@@ -3028,7 +3177,14 @@ fn parse_snapshot<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T
             return Ok(Found(snap: None, why: why))
         }
     }
-    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new(), redactions: [], marks: [], older: [])
+    var covered = 0
+    match content.int("format") {
+        Some(f) => {
+            covered = f
+        }
+        None => {}
+    }
+    var snap: Snap<T> = Snap(seq: seq, head: prev, index: Map.new(), labels: Map.new(), revs: Map.new(), actors: Map.new(), subjects: Map.new(), redactions: [], marks: [], older: [], format: covered)
     for record in records {
         let name = match record.text("key") {
             Some(k) => k
@@ -3365,7 +3521,7 @@ pub fn open<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
 // `Retention.per_class(rules, otherwise)` a rule for each classification. The
 // policy is kept in the store's directory, shown by `describe` and applied by
 // each `snapshot`. It is chosen once: for a store that is already there it
-// must be the policy the store has, else the open is `Retention` (`S0024`),
+// must be the policy the store has, else the open is `Retention` (`S0025`),
 // and so is a policy that is not valid (a number below 1, two rules for one
 // classification). `open` opens a store of any policy.
 pub fn open_retaining<T, R>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, cp: CheckpointCapability, retention: Retention, body: cap fn(Store<T>) -> R) -> Result<R, StoreError> {
@@ -3530,11 +3686,102 @@ pub fn upgrade<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
     }
 }
 
+// The authority to replace a store's checkpoint key when its checkpoint key is
+// lost (ADR 0053): the directory that still holds the store's signed
+// checkpoint, and the public half of the lost key, which the store's `protected`
+// marker names. It holds no secret. It is a separate capability from the
+// checkpoint capability, so the authority report shows a program that holds it
+// as a widening of its own, and it is given to the person who runs a recovery,
+// never to a program that only keeps a store.
+pub cap struct KeyRecovery {
+    read: DirRead,
+    public: ed25519.PublicKey,
+}
+
+impl KeyRecovery {
+    // The recovery capability for the checkpoint directory that `read`
+    // reaches, whose checkpoint the key `public` signed.
+    pub fn new(read: DirRead, public: ed25519.PublicKey) -> KeyRecovery {
+        KeyRecovery(read: read, public: public)
+    }
+}
+
+// Move a protected store to a new checkpoint key on purpose (ADR 0053). It
+// needs the old key: `old` must be the capability the store is protected by, so
+// the store's marker must name its key and its checkpoint must verify and match
+// the log, exactly as an open checks them. It then signs a checkpoint at the
+// store's last record with the key of `new`, kept in the directory that `new`
+// reaches, and names the new key in the marker. A store that `old` does not
+// protect, an older store and a directory with no store are refused with
+// `Checkpoint` (`S0010`) and nothing is written. After it the old key's
+// checkpoint is refused: `open` and `read_protected` with `old` say the store
+// belongs to another checkpoint key. A crash part way leaves a store that
+// this call, run again with the same two capabilities, finishes.
+pub fn replace_key<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, old: CheckpointCapability, new: CheckpointCapability) -> Result<(), StoreError> {
+    replace_with(read, dir, key, codec, old.read, old.key.public_key(), new)
+}
+
+// Move a protected store to a new checkpoint key when the old checkpoint key is
+// lost, with the recovery capability `lost` in place of the old key. It checks
+// what `replace_key` checks, with the public half of the lost key: the marker
+// names it and the checkpoint `lost` reaches verifies against it and matches
+// the log, so a store that was rolled back is still refused. The new key is
+// then installed as `replace_key` does it.
+pub fn recover_key<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, lost: KeyRecovery, new: CheckpointCapability) -> Result<(), StoreError> {
+    replace_with(read, dir, key, codec, lost.read, lost.public, new)
+}
+
+fn replace_with<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, old_read: DirRead, old_public: ed25519.PublicKey, new: CheckpointCapability) -> Result<(), StoreError> {
+    let floor = capability_label()
+    let prk = schedule(key)
+    let locked = dir.with_lock(|locked: DirWrite| {
+        let subjects = subjects_of(read, None)?
+        let state = recover(read, prk, codec, floor, subjects)?
+        if state.fresh {
+            return Err(bad_checkpoint("there is no store to replace the key of"))
+        }
+        if !state.protected {
+            return Err(bad_checkpoint("the store has no checkpoint key to replace: it is an older store"))
+        }
+        let marker = match read.read_to_string(Path.new(MARKER)) {
+            Ok(t) => t
+            Err(e) => {
+                return Err(StoreError.Io(e))
+            }
+        }
+        let old_marker = marker_for(old_public)
+        // A marker that already names the new key is a replacement that a
+        // crash cut short: its checkpoint is still the old key's.
+        if marker != old_marker && marker != marker_text(new) {
+            return Err(bad_checkpoint("the store belongs to another checkpoint key"))
+        }
+        let signed = read_checkpoint_of(old_read, old_public)?
+        check_signed(signed, state)?
+        if state.torn {
+            rewrite(locked, state.kept)?
+        }
+        if marker == old_marker {
+            let tmp = Path.new("protected.tmp")
+            sync_io(locked.write(tmp, marker_text(new)))?
+            sync_io(locked.restrict_to_file(tmp).sync())?
+            sync_io(locked.rename(tmp, Path.new(MARKER)))?
+            sync_io(locked.sync())?
+        }
+        write_checkpoint(new, state.seq, state.head)?
+        Ok(())
+    })
+    match locked {
+        Ok(inner) => inner
+        Err(e) => Err(StoreError.Io(e))
+    }
+}
+
 // What a store is: the answer of `describe`. No record's content, key or
 // label is in it.
 pub struct Description {
-    // The format version of the newest record: `1` for a record written
-    // before ADR 0053, `2` for one with a version in its header.
+    // The highest format version of any record the store holds: `1` for
+    // records written before ADR 0053, `2` for a `put` or a `delete`, `3`
+    // when the store holds a batch.
     pub format: Int,
     // The sequence number of the last record, `0` for a store with none.
     pub sequence: Int,
@@ -3780,7 +4027,11 @@ fn checkpoint_message(seq: Int, head: Untrusted<String>) -> Bytes {
 
 // The marker's text: the checkpoint key's public half, as hex.
 fn marker_text(cp: CheckpointCapability) -> String {
-    let public = cp.key.public_key().to_bytes().to_hex()
+    marker_for(cp.key.public_key())
+}
+
+fn marker_for(key: ed25519.PublicKey) -> String {
+    let public = key.to_bytes().to_hex()
     "oska.store.protected.v1 {public}\n"
 }
 
@@ -3810,11 +4061,17 @@ fn bad_checkpoint(why: String) -> StoreError {
 }
 
 fn read_checkpoint(cp: CheckpointCapability) -> Result<Signed, StoreError> {
-    let present = sync_exists(cp.read.exists(Path.new(CHECKPOINT_FILE)))?
+    read_checkpoint_of(cp.read, cp.key.public_key())
+}
+
+// The checkpoint in the directory `read` reaches, verified against the public
+// key `public`: the half of a key that checks a signature and cannot make one.
+fn read_checkpoint_of(read: DirRead, public: ed25519.PublicKey) -> Result<Signed, StoreError> {
+    let present = sync_exists(read.exists(Path.new(CHECKPOINT_FILE)))?
     if !present {
         return Err(bad_checkpoint("the checkpoint is missing"))
     }
-    let text = match cp.read.read_to_string(Path.new(CHECKPOINT_FILE)) {
+    let text = match read.read_to_string(Path.new(CHECKPOINT_FILE)) {
         Ok(t) => t
         Err(e) => {
             return Err(StoreError.Io(e))
@@ -3850,7 +4107,7 @@ fn read_checkpoint(cp: CheckpointCapability) -> Result<Signed, StoreError> {
             return Err(bad_checkpoint("the checkpoint is not readable"))
         }
     }
-    if !ed25519.verify(cp.key.public_key(), checkpoint_message(seq, head), raw) {
+    if !ed25519.verify(public, checkpoint_message(seq, head), raw) {
         return Err(StoreError.Checkpoint(0, "the checkpoint's signature does not verify: it was changed, or another key signed it"))
     }
     Ok(Signed(seq: seq, head: head))
@@ -3883,6 +4140,11 @@ fn head_at<T>(state: State<T>, seq: Int) -> Option<Untrusted<String>> {
 // at most the store's, and the hash at that sequence is the signed one.
 fn check_checkpoint<T>(cp: CheckpointCapability, state: State<T>) -> Result<(), StoreError> {
     let signed = read_checkpoint(cp)?
+    check_signed(signed, state)
+}
+
+// Check the store `state` against a checkpoint that was read and verified.
+fn check_signed<T>(signed: Signed, state: State<T>) -> Result<(), StoreError> {
     let at = signed.seq
     let have = state.seq
     if have - at > 1 {
@@ -3974,8 +4236,8 @@ fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
 impl<T> Reader<T> {
     // The value of the subject's record under `key`, as `Store.get_subject`
     // gives it: `Ok(None)` for a key with no subject record, `Locked`
-    // (`S0020`) when the reader was not given the erasure capability that holds
-    // the subject's key (`read_with`), `SubjectErased` (`S0021`) for an erased subject.
+    // (`S0021`) when the reader was not given the erasure capability that holds
+    // the subject's key (`read_with`), `SubjectErased` (`S0022`) for an erased subject.
     pub fn get_subject(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
         subject_read(self.state, key)
     }
@@ -4098,7 +4360,7 @@ impl<T> Store<T> {
     // page's last item while `more` (`seq` for an empty page), else the
     // store's last sequence number. A `seq` after the last one gives an empty
     // page. A `seq` below the sequence number the snapshot ends at is
-    // `TooOld` (`S0012`), because the deletes before the snapshot are not
+    // `TooOld` (`S0013`), because the deletes before the snapshot are not
     // kept, so the answer would miss them.
     pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
         changes_state(self.state, seq, limit)
@@ -4116,7 +4378,7 @@ impl<T> Store<T> {
     // sequence number `before` (every one when `before` is below 1), at most
     // `limit` of them and never more than 1000 (a `limit` below 1 gives an
     // empty page). `grant` is the history capability, and a key it does not
-    // cover, or a directory that is not this store's, is `Denied` (`S0013`), reading nothing. Each version has its
+    // cover, or a directory that is not this store's, is `Denied` (`S0014`), reading nothing. Each version has its
     // revision (`seq`), its operation (`put`, or `delete` for a tombstone),
     // its actor and its label as read: the join of its own label with those of
     // every later version of the key, a tombstone included, and the store's
@@ -4133,7 +4395,7 @@ impl<T> Store<T> {
     }
 
     // The version of `key` that was written at sequence number `seq`, with
-    // the same label as `history` gives, or `NoVersion` (`S0014`) when there
+    // the same label as `history` gives, or `NoVersion` (`S0015`) when there
     // is none (the key had no write at that number, or a snapshot dropped
     // it), or `Denied`.
     pub fn get_at(self, grant: History, key: Untrusted<String>, seq: Int) -> Result<Version<T>, StoreError> {
@@ -4158,7 +4420,7 @@ impl<T> Store<T> {
     // label: an old public value written before a secret one comes back as
     // secret. `grant` is the history capability, and this store's own
     // capability writes. Errors: `Denied` and `NoVersion` as `get_at`, and
-    // `Redacted` (`S0017`) or `Erased` (`S0018`) for a version that has no
+    // `Redacted` (`S0018`) or `Erased` (`S0019`) for a version that has no
     // body. Nothing is written for an error.
     pub fn restore(var self, grant: History, key: Untrusted<String>, seq: Int) -> Result<(), StoreError> {
         let v = get_at_state(self.state, grant, key, seq)?
@@ -4226,10 +4488,10 @@ impl<T> Store<T> {
     // there (ADR 0057). The value is sealed under the subject's own key, which
     // is made, wrapped and kept in the keyring when the subject has none, so
     // `get` does not return it: `get_subject` does, and only for a program that
-    // holds the erasure capability (`open_with`). It is `NotSealed` (`S0019`)
-    // in a store that is not sealed, `Locked` (`S0020`) with no erasure
+    // holds the erasure capability (`open_with`). It is `NotSealed` (`S0020`)
+    // in a store that is not sealed, `Locked` (`S0021`) with no erasure
     // capability or without the key that wraps the subject's key, `SubjectErased`
-    // (`S0021`) for an erased subject and `Keyring` (`S0022`) for a keyring
+    // (`S0022`) for an erased subject and `Keyring` (`S0023`) for a keyring
     // that cannot be used. Nothing is written for an error. A subject's records
     // have no history yet (`history`, `get_at`), and `put_if` and the label
     // work as for any key.
@@ -4265,7 +4527,7 @@ impl<T> Store<T> {
         if content_text.byte_len() > json.MAX_LENGTH {
             return Err(StoreError.Limit(content_text.byte_len(), json.MAX_LENGTH))
         }
-        let body = seal(self.prk, seq, "key", "nonce", header_of(seq, self.state.head, label, self.codec), Secret.new(copied(content_text.to_bytes())))?
+        let body = seal(self.prk, seq, "key", "nonce", header_of(FORMAT, seq, self.state.head, label, self.codec), Secret.new(copied(content_text.to_bytes())))?
         self.commit(body)?
         let _ = self.state.index.remove(key)
         self.state.subjects.put(key, SubRec(subject: subject, kver: KEY_VERSION, sealed: sealed, value: Some(value), why: 0))
@@ -4276,8 +4538,8 @@ impl<T> Store<T> {
     }
 
     // The value of the subject's record under `key`: `Ok(None)` for a key with
-    // no subject record, `Locked` (`S0020`) when the store has no erasure
-    // capability that holds the subject's key, `SubjectErased` (`S0021`) for an
+    // no subject record, `Locked` (`S0021`) when the store has no erasure
+    // capability that holds the subject's key, `SubjectErased` (`S0022`) for an
     // erased subject.
     pub fn get_subject(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
         subject_read(self.state, key)
@@ -4289,10 +4551,10 @@ impl<T> Store<T> {
     // the wrapped key, writes the keyring (sync, rename), and only then drops
     // the erasure capability's salt for the subject and writes its state. The
     // wrapping key stays: it wraps other subjects. From then on the subject's
-    // records read as `SubjectErased` (`S0021`) in this store and in a copy of it, and
+    // records read as `SubjectErased` (`S0022`) in this store and in a copy of it, and
     // a copy of the old keyring does not unwrap the key, because the salt it
     // needs is gone. A second call is `SubjectErased` too (and drops a salt that a
-    // crash left). `Locked` with no erasure capability, `Keyring` (`S0022`)
+    // crash left). `Locked` with no erasure capability, `Keyring` (`S0023`)
     // for a subject with no entry or on hold.
     pub fn destroy_subject(var self, grant: Erasure, subject: Untrusted<String>) -> Result<(), StoreError> {
         let ring = match self.ring {
@@ -4348,6 +4610,9 @@ impl<T> Store<T> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         self.commit(body)?
         let _ = self.state.subjects.remove(key)
+        if self.state.format < FORMAT {
+            self.state.format = FORMAT
+        }
         self.state.index.put(key, value)
         self.state.labels.put(key, label)
         self.state.revs.put(key, self.state.seq)
@@ -4368,6 +4633,9 @@ impl<T> Store<T> {
     fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<(), StoreError> {
         let body = body_of(self.prk, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor, self.codec)?
         self.commit(body)?
+        if self.state.format < FORMAT {
+            self.state.format = FORMAT
+        }
         let _ = self.state.index.remove(key)
         let _ = self.state.subjects.remove(key)
         let tomb = tomb_label(self.state, key, label)
@@ -4411,15 +4679,15 @@ impl<T> Store<T> {
     // redacted ones, which stay as marks. The version keeps its sequence
     // number, key, operation, actor and label, `history` lists it with
     // `redacted` true, and `get_at`, `diff` and `restore` of it are `Redacted`
-    // (`S0017`). It needs the erasure capability, which is separate from the
+    // (`S0018`). It needs the erasure capability, which is separate from the
     // history capability (ADR 0057), and no other.
     //
     // An earlier backup and a block that the file system freed keep the old
-    // bytes. Errors: `NoVersion` (`S0014`) for a sequence number the key has no
-    // retained version at, `NotRedactable` (`S0023`) for the key's current
+    // bytes. Errors: `NoVersion` (`S0015`) for a sequence number the key has no
+    // retained version at, `NotRedactable` (`S0024`) for the key's current
     // version (delete or overwrite the key first, then redact the older
     // version), a tombstone, a version that is already redacted, or a store
-    // with no actor, and `Keyring` (`S0022`) for an erasure capability whose
+    // with no actor, and `Keyring` (`S0023`) for an erasure capability whose
     // state cannot be used. Nothing is written for these. If the snapshot
     // fails (`Io`, `Limit`), the redaction is written and marked but the body
     // may still be in the files: call `snapshot` again.
@@ -4438,13 +4706,85 @@ impl<T> Store<T> {
             json.Member(key: "actor", value: json.Value.Text(self.actor)),
         ]
         let text = json.encode(json.Value.Object(members))
-        let body = seal(self.prk, at, "key", "nonce", header_of(at, self.state.head, self.new_label(), self.codec), Secret.new(copied(text.to_bytes())))?
+        let body = seal(self.prk, at, "key", "nonce", header_of(FORMAT, at, self.state.head, self.new_label(), self.codec), Secret.new(copied(text.to_bytes())))?
         self.commit(body)?
         let before = self.state.versions.remove(key).unwrap_or([])
         self.state.versions.put(key, redacted_in(before, seq))
         self.state.redactions.push(Redaction(seq: self.state.seq, key: key, target: seq, reason: reason.code(), actor: self.actor))
         // The sealed body is still in the log until a snapshot drops the log's front, so the redaction takes the snapshot itself: `Ok` means the body has left the live files.
         self.snapshot()
+    }
+
+    // Write several records as one: every `put` and `delete` of `writes`,
+    // in order, becomes one record of the log, appended with one write and
+    // made durable with one sync (the store model, `NoHalfBatch`), and only
+    // then does the call return `Ok`. The batch is atomic: a crash leaves
+    // all of it or none of it, because the record is one line with one hash,
+    // and a torn last line is dropped on open. A later write of the same key wins. A batch with
+    // no writes writes nothing. A batch that fails (`S0001` for the file,
+    // `S0008` for a record over 8 MiB, `S0011` for more than 10,000 writes)
+    // writes nothing and leaves the store as it was. A store that has a
+    // batch is written in format 3, which an older version refuses (`S0009`).
+    // Each write gets the revision (the record's sequence number) and the
+    // version that a `put` or `delete` at that number gets; of two writes of
+    // one key in a batch, the later is the key's version at that number.
+    pub fn batch(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+        let count = writes.len()
+        if count == 0 {
+            return Ok(())
+        }
+        if count > MAX_BATCH {
+            return Err(StoreError.Batch(count, "a batch holds at most {MAX_BATCH} writes"))
+        }
+        let label = self.new_label()
+        var entries = []
+        for w in writes {
+            match w.value {
+                Some(v) => {
+                    entries.push(write_value("put", w.key, Some(self.codec.encode(v))))
+                }
+                None => {
+                    entries.push(write_value("delete", w.key, None))
+                }
+            }
+        }
+        var members = [
+            json.Member(key: "op", value: json.Value.Text("batch")),
+            json.Member(key: "entries", value: json.Value.List(entries)),
+        ]
+        if self.actor.len() > 0 {
+            members.push(json.Member(key: "actor", value: json.Value.Text(self.actor)))
+        }
+        let body = sealed_content(self.prk, self.state.seq + 1, self.state.head, label, BATCH_FORMAT, json.Value.Object(members), self.codec)?
+        self.commit(body)?
+        if self.state.format < BATCH_FORMAT {
+            self.state.format = BATCH_FORMAT
+        }
+        let at = self.state.seq
+        for w in writes {
+            match w.value {
+                Some(v) => {
+                    let _ = self.state.subjects.remove(w.key)
+                    self.state.index.put(w.key, v)
+                    self.state.labels.put(w.key, label)
+                    self.state.revs.put(w.key, at)
+                    let _ = self.state.gone.remove(w.key)
+                    let before = self.state.versions.remove(w.key).unwrap_or([])
+                    self.state.versions.put(w.key, appended(before, Version(key: w.key, seq: at, op: "put", actor: self.actor, label: label, value: Some(v), redacted: false), self.state.keep))
+                }
+                None => {
+                    let _ = self.state.index.remove(w.key)
+                    let _ = self.state.subjects.remove(w.key)
+                    let tomb = tomb_label(self.state, w.key, label)
+                    let _ = self.state.labels.remove(w.key)
+                    let _ = self.state.revs.remove(w.key)
+                    self.state.gone.put(w.key, Tomb(seq: at, label: tomb))
+                    let before = self.state.versions.remove(w.key).unwrap_or([])
+                    self.state.versions.put(w.key, appended(before, Version(key: w.key, seq: at, op: "delete", actor: self.actor, label: label, value: None, redacted: false), self.state.keep))
+                }
+            }
+        }
+        Ok(())
     }
 
     fn commit(var self, body: Untrusted<String>) -> Result<(), StoreError> {
@@ -4634,6 +4974,9 @@ fn snapshot_text<T>(prk: Secret<Bytes>, codec: Codec<T>, state: State<T>, kept: 
     if codec.tagged {
         members.push(json.Member(key: "schema", value: json.Value.Number(json.Number.from_int(codec.version))))
         members.push(json.Member(key: "fingerprint", value: json.Value.Text(fingerprint(codec.schema))))
+    }
+    if state.format > FORMAT {
+        members.push(json.Member(key: "format", value: json.Value.Number(json.Number.from_int(state.format))))
     }
     let content = json.Value.Object(members)
     let text = json.encode(content)

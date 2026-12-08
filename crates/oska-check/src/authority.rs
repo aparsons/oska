@@ -72,20 +72,39 @@ fn capability_entry(ty: &Ty) -> String {
     }
 }
 
-/// Whether `name` is `std.store`'s `CheckpointCapability`, as the checker
-/// names it in a package or in a single file.
-fn is_checkpoint_capability(name: &str) -> bool {
-    matches!(
-        name,
-        "pkg.std.store.CheckpointCapability" | "store.CheckpointCapability"
-    )
+/// The `std.store` types that are a line of their own in the report, by the
+/// name the checker gives them in a package or in a single file, and the line
+/// each shows. A type has its line because of what it is, not because of how
+/// a program got it: a `History` made with `narrow` is the same line.
+const STORE_LINES: [(&str, &str, &str); 2] = [
+    (
+        "pkg.std.store.CheckpointCapability",
+        "store.CheckpointCapability",
+        "CheckpointCapability",
+    ),
+    ("pkg.std.store.History", "store.History", "History"),
+];
+
+/// The report line of a `std.store` type that has one of its own.
+fn store_line(name: &str) -> Option<&'static str> {
+    STORE_LINES
+        .iter()
+        .find(|(package, single, _)| name == *package || name == *single)
+        .map(|(_, _, line)| *line)
+}
+
+/// Whether `name` is `std.store`'s `KeyRecovery`, the authority to replace a
+/// store's checkpoint key when the signing key is lost.
+fn is_key_recovery(name: &str) -> bool {
+    matches!(name, "pkg.std.store.KeyRecovery" | "store.KeyRecovery")
 }
 
 /// What `ty` reaches. Type arguments are expanded, and so are the fields
 /// of structs and enums, with their generics bound to the arguments. A
 /// type parameter named in `bounded` reaches itself; any other reaches
 /// nothing. `expanding` holds the types being expanded, so recursive types
-/// end.
+/// end. The line of a `std.store` capability comes from its type alone (see
+/// `STORE_LINES`), whatever made the value.
 fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>) -> Reach {
     match ty {
         Ty::Fn { cap, .. } => Reach {
@@ -104,13 +123,20 @@ fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>
                     bearing: true,
                 },
                 DeclKind::Primitive | DeclKind::Trait => Reach::default(),
-                // The store's checkpoint capability (ADR 0053) is its own line
-                // in the report, not the directories and the signing key it
-                // holds: a program that gains one has gained authority over
-                // a store's rollback protection, which the baseline shows as
-                // a widening.
-                DeclKind::Data if is_checkpoint_capability(name) => Reach {
-                    capabilities: vec!["CheckpointCapability".to_string()],
+                // A store capability is its own line in the report, not the
+                // directories and the key it holds (ADR 0053 for the
+                // checkpoint, ADR 0056 for history): a program that gains one
+                // has gained that authority, which the baseline shows as a
+                // widening.
+                DeclKind::Data if store_line(name).is_some() => Reach {
+                    capabilities: store_line(name).map(str::to_string).into_iter().collect(),
+                    generics: Vec::new(),
+                    bearing: true,
+                },
+                // So is the recovery capability that replaces a lost key: a
+                // program that gains it can move a store to a key of its own.
+                DeclKind::Data if is_key_recovery(name) => Reach {
+                    capabilities: vec!["KeyRecovery".to_string()],
                     generics: Vec::new(),
                     bearing: true,
                 },

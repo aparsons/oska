@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+// A recovery tool for `std.store`: it moves the store in the directory `notes`
+// from the checkpoint key whose seed it is given to a new one. Holding both
+// checkpoint capabilities is the authority the report shows; the lost-key path
+// holds a `KeyRecovery` instead of the old one.
+use std.ed25519
+use std.json
+use std.store
+
+struct Note { text: Untrusted<String> }
+
+fn to_value(note: Note) -> json.Value {
+    json.Value.Object([json.Member(key: "text", value: json.Value.Text(note.text))])
+}
+
+fn from_value(value: json.Value) -> Option<Note> {
+    let text = value.text("text")?
+    Some(Note(text: text))
+}
+
+fn capability(fs: Fs, seed: String, name: String) -> Option<store.CheckpointCapability> {
+    let secret = Secret.new(Bytes.from_hex(seed).unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(secret)?
+    let read = fs.read_only().restrict_to(name)
+    let dir = fs.write_only().restrict_to(name)
+    Some(store.CheckpointCapability.new(read, dir, signer))
+}
+
+fn replace(
+    read: DirRead,
+    dir: DirWrite,
+    old: store.CheckpointCapability,
+    new: store.CheckpointCapability,
+) -> Result<(), store.StoreError> {
+    let codec = store.Codec.new(to_value, from_value)
+    store.replace_key(read, dir, Secret.new("store key".to_bytes()), codec, old, new)
+}
+
+fn recover(
+    read: DirRead,
+    dir: DirWrite,
+    lost: store.KeyRecovery,
+    new: store.CheckpointCapability,
+) -> Result<(), store.StoreError> {
+    let codec = store.Codec.new(to_value, from_value)
+    store.recover_key(read, dir, Secret.new("store key".to_bytes()), codec, lost, new)
+}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    io.println("replace the checkpoint key of the store in notes")
+}

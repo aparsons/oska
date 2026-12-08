@@ -7,7 +7,7 @@
 //! signed checkpoint at its sequence before it renames the snapshot into place
 //! and drops the front of the log. `history`, `get_at`, `diff` and `restore`
 //! read only what the snapshot kept: a dropped version is `NoVersion`
-//! (`S0014`). Each program runs on the interpreter and natively
+//! (`S0015`). Each program runs on the interpreter and natively
 //! (`common/mod.rs`) and must print the same, except the crash sweeps, which
 //! run on the interpreter over `oska_run::CrashHost`.
 //!
@@ -319,9 +319,9 @@ ok
 [4 put - 4]
 [6 put - 2]
 []
-S0014 store: no such version: no retained version was written at sequence 3
+S0015 store: no such version: no retained version was written at sequence 3
 4 put - 4
-S0014 store: no such version: no retained version was written at sequence 2
+S0015 store: no such version: no retained version was written at sequence 2
 a 4
 current
 "
@@ -357,11 +357,11 @@ ok
 [4 put - 4 | 3 put - 3]
 [6 put - 2 | 5 put - 1]
 [8 delete - - | 7 put - 1]
-S0014 store: no such version: no retained version was written at sequence 2
+S0015 store: no such version: no retained version was written at sequence 2
 3 put - 3
 3 put - 3 -> 4 put - 4
-S0014 store: no such version: no retained version was written at sequence 2
-S0014 store: no such version: no retained version was written at sequence 2
+S0015 store: no such version: no retained version was written at sequence 2
+S0015 store: no such version: no retained version was written at sequence 2
 ok
 a 3
 [9 put - 3 | 4 put - 4 | 3 put - 3]
@@ -495,7 +495,7 @@ fn an_unusable_policy_is_refused_before_the_store_is_made_and_a_made_store_keeps
         lines.push(json.encode(store.StoreError.Retention("why").to_json()))"#;
     let out = run_on(&mut host, &protected_writer("", steps));
     assert!(
-        out.starts_with("S0024 store: retention: why\n{\"type\":\"urn:oska:store:S0024\",\"title\":\"The retention policy cannot be used\""),
+        out.starts_with("S0025 store: retention: why\n{\"type\":\"urn:oska:store:S0025\",\"title\":\"The retention policy cannot be used\""),
         "{out}"
     );
     // A made store is opened by `open` and by its own policy; another policy is refused.
@@ -641,7 +641,7 @@ fn a_changed_policy_file_is_not_read() {
         reads(&text[..text.len() / 2]),
         "store: retention: the retention policy file is not one line\n"
     );
-    // A file the store key made, whose policy is out of range, is refused with S0024 and not read as a policy.
+    // A file the store key made, whose policy is out of range, is refused with S0025 and not read as a policy.
     let forged = forged_policy_file(r#"{"keep":{"kind":"versions","n":5000},"classes":[]}"#);
     assert_eq!(
         reads(&forged),
@@ -783,6 +783,29 @@ fn a_kept_version_reads_at_the_label_it_had_before_retention_dropped_what_follow
 }
 
 #[test]
+fn the_writes_of_a_batch_are_versions_that_the_policy_keeps_or_drops() {
+    let mut host = retaining(KEEP_2);
+    let steps = format!(
+        "{}{SNAPSHOT}{}{}",
+        r#"        let _ = st.batch([store.Write.put("a", item(1)), store.Write.put("b", item(1))])
+        let _ = st.batch([store.Write.put("a", item(2)), store.Write.delete("b")])
+        let _ = st.batch([store.Write.put("a", item(3)), store.Write.put("a", item(4))])
+        let _ = st.batch([store.Write.put("a", item(5))])
+"#,
+        history("a"),
+        history("b")
+    );
+    // A batch that writes a key twice leaves one version, the later; the snapshot keeps two of each key.
+    let expected = "ok\n[4 put - 5 | 3 put - 4]\n[2 delete - - | 1 put - 1]\n";
+    assert_eq!(run_on(&mut host, &writer(&steps)), expected);
+    let steps = format!("{}{}", history_after("a"), history_after("b"));
+    assert_eq!(
+        run_on(&mut host, &reader(&steps)),
+        "[4 put - 5 | 3 put - 4]\n[2 delete - - | 1 put - 1]\n"
+    );
+}
+
+#[test]
 fn a_redacted_version_keeps_its_mark_and_the_snapshot_applies_the_policy() {
     let mut host = retaining(KEEP_2);
     let steps = format!(
@@ -808,8 +831,8 @@ fn a_redacted_version_keeps_its_mark_and_the_snapshot_applies_the_policy() {
         "\
 ok
 [4 put alice 4 | 3 put alice 3 | 2 put alice redacted]
-S0017 store: redacted: the body of the version at sequence 2 was redacted
-S0014 store: no such version: no retained version was written at sequence 1
+S0018 store: redacted: the body of the version at sequence 2 was redacted
+S0015 store: no such version: no retained version was written at sequence 1
 ok
 [4 put alice 4 | 3 put alice redacted | 2 put alice redacted]
 "
@@ -982,15 +1005,9 @@ fn a_crash_at_each_step_of_a_snapshot_with_retention_leaves_a_store_that_opens()
 #[test]
 fn a_crash_at_each_step_of_a_second_snapshot_under_a_checkpoint_leaves_a_store_that_opens_and_snapshots_again(
 ) {
-    // Three writes under a checkpoint, a snapshot that keeps two, a fourth write: the snapshot under crash is the second, over a snapshot and the record after it, so the checkpoint is written before the snapshot is renamed over another. A short history, because every commit signs and every open verifies.
+    // Two writes under a checkpoint, a snapshot (which keeps both), a third write: the snapshot under crash is the second, over a snapshot and the record after it, so the checkpoint is written before the snapshot is renamed over another. A short history, because every commit signs and every open verifies.
     let mut start = world();
-    let steps = format!(
-        "{}{}{}{SNAPSHOT}{}",
-        put("a", 1),
-        put("a", 2),
-        put("a", 3),
-        put("a", 4)
-    );
+    let steps = format!("{}{}{SNAPSHOT}{}", put("a", 1), put("a", 2), put("a", 3));
     assert_eq!(
         run_on(&mut start, &protected_writer(KEEP_2, &steps)),
         "ok\n"
@@ -1006,14 +1023,14 @@ fn a_crash_at_each_step_of_a_second_snapshot_under_a_checkpoint_leaves_a_store_t
     host.into_recording().for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
-        // A writer opens the crashed store under its checkpoint, and a reader reads it under the checkpoint: the old files give versions 4, 3 and 2, the new 4 and 3.
+        // A writer opens the crashed store under its checkpoint, and a reader reads it under the checkpoint: the old files give versions 3, 2 and 1, the new 3 and 2.
         let opened = interpreted(&mut fs, &protected_writer("", ""));
         assert_eq!(opened, "\n", "after {}: {opened}", crash.describe());
         let read = interpreted(&mut fs, &protected_reader(&history_after("a")));
         assert!(
             [
-                "[4 put - 4 | 3 put - 3 | 2 put - 2]\n",
-                "[4 put - 4 | 3 put - 3]\n"
+                "[3 put - 3 | 2 put - 2 | 1 put - 1]\n",
+                "[3 put - 3 | 2 put - 2]\n"
             ]
             .contains(&read.as_str()),
             "after {}: {read}",
@@ -1026,7 +1043,7 @@ fn a_crash_at_each_step_of_a_second_snapshot_under_a_checkpoint_leaves_a_store_t
         );
         assert_eq!(
             again,
-            "ok\n[4 put - 4 | 3 put - 3]\n",
+            "ok\n[3 put - 3 | 2 put - 2]\n",
             "after {}: {again}",
             crash.describe()
         );

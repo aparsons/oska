@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// The helper gains the authority to replace a lost checkpoint key: it can
+// move a store to a key of its own, a widening.
+use std.store
+
+fn keep(dir: DirWrite, lost: store.KeyRecovery) -> Result<(), IoError> {
+    dir.sync()
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}

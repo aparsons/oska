@@ -237,8 +237,20 @@ A signed pair of a sequence number and the head hash of a store's log at that se
 _Avoid_: save point, backup, anchor
 
 **Checkpoint capability**:
-The capability that holds the signing key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
+The capability that holds the checkpoint key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
 _Avoid_: signing key, anchor
+
+**Checkpoint key**:
+The Ed25519 key that signs a store's checkpoint. It is held by the checkpoint capability and its public half is named in the store's marker. It is replaced on purpose with `store.replace_key`, or with a key recovery when it is lost.
+_Avoid_: signing key, store key (that is the key that seals records)
+
+**Key recovery**:
+The `KeyRecovery` capability: it names a lost checkpoint key by its public half and lets `store.recover_key` move the store to a new checkpoint key after checking the checkpoint and the log. It shows in the authority report as its own line, and a function that gains one is a widening. Give it only to the person who runs a recovery.
+_Avoid_: recovery key, signing key, admin key
+
+**Batch**:
+Several writes of a store as one record: one append and one sync, so a crash keeps all of them or none. Written with `Store.batch`.
+_Avoid_: transaction, group commit
 
 **Store mode**:
 How a store protects its records on disk, fixed when the store is created and shown by `describe` and in the authority report. Sealed (the default) encrypts and authenticates each record with the store key. Authenticated writes records in the clear and makes the log tamper-evident with the hash chain and a keyed tag. Plain writes records in the clear and relies on the hash chain and the checkpoint. Authenticated and Plain stores accept only `Public` records. Not built yet.
@@ -253,15 +265,15 @@ The keys of a store that changed after a sequence number, read a page at a time 
 _Avoid_: event stream, watch, subscription
 
 **Retained history**:
-What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0012`), never a partial answer. With the default retention policy it is the only history there is. `history` and `get_at` read the versions a snapshot keeps (the current version of each live key by default), through the history capability.
+What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0013`), never a partial answer. With the default retention policy it is the only history there is. `history` and `get_at` read the versions a snapshot keeps (the current version of each live key by default), through the history capability.
 _Avoid_: backlog, audit log
 
 **Schema version**:
-The number a versioned store codec writes in every record's header (`schema`), 1 or more; a record with none is version 0. A record of an older version is read through upcasters, one for each version up to the codec's; one that cannot be read is the typed error `Schema` (`S0015`). It is not the store's format version, which belongs to the files and not to the record type.
+The number a versioned store codec writes in every record's header (`schema`), 1 or more; a record with none is version 0. A record of an older version is read through upcasters, one for each version up to the codec's; one that cannot be read is the typed error `Schema` (`S0016`). It is not the store's format version, which belongs to the files and not to the record type.
 _Avoid_: migration number, revision (a revision is a sequence number)
 
 **Upcaster**:
-A declared step from one schema version to the next, given as the schema the old version was written with and either a function from the old JSON to the new, or no function (`Upcaster.direct`) when the change is compatible by Avro's rules, which the store checks when it opens (`Incompatible`, `S0016`). A read applies them in order, and nothing is rewritten on disk.
+A declared step from one schema version to the next, given as the schema the old version was written with and either a function from the old JSON to the new, or no function (`Upcaster.direct`) when the change is compatible by Avro's rules, which the store checks when it opens (`Incompatible`, `S0017`). A read applies them in order, and nothing is rewritten on disk.
 _Avoid_: migration, converter, adapter
 
 **Schema fingerprint**:
@@ -269,7 +281,7 @@ The SHA-256 of a schema's structure (kinds, field names and order, which fields 
 _Avoid_: schema hash, checksum
 
 **History capability**:
-The authority to read the past of a store's keys with `history` and `get_at`, apart from the capability that opened the store: `store.History`, made from a directory capability and a key prefix. It narrows by prefix and works only in the store whose directory it reaches; anything else is the typed error `Denied` (`S0013`). It has no label of its own.
+The authority to read the past of a store's keys with `history` and `get_at`, apart from the capability that opened the store: `store.History`, made from a directory capability and a key prefix. It narrows by prefix and works only in the store whose directory it reaches; anything else is the typed error `Denied` (`S0014`). It has no label of its own.
 _Avoid_: audit capability, read-history flag
 
 **Erasure capability**:

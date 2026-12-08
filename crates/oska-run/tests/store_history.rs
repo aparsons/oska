@@ -18,7 +18,7 @@
 
 mod common;
 
-use common::{assert_refused, run_differential};
+use common::{assert_refused, run_differential, without_checkpoint};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -166,8 +166,24 @@ fn reader(steps: &str) -> String {
     )
 }
 
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    run_program(host, body, false)
+}
+
+/// Runs `body` as written, on a store under a checkpoint.
+fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
+    let source = program(body);
+    let source = if protected {
+        source
+    } else {
+        without_checkpoint(&source)
+    };
+    let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -175,7 +191,19 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
+/// An empty store with no checkpoint. Every open and every commit of a
+/// protected store signs, which the interpreter does in some 0.3 s each, and
+/// what most of these tests check does not depend on the checkpoint; an
+/// empty log is what `open_unprotected` takes for an existing store. The
+/// `protected_*` tests run the same on a store under a checkpoint.
 fn world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", "")
+}
+
+fn protected_world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
@@ -213,6 +241,23 @@ revision 4
     );
 }
 
+/// The same listing on a store under a checkpoint, written and then read
+/// back by a reader that holds the checkpoint capability.
+#[test]
+fn versions_of_a_protected_store_come_newest_first_through_a_reopen() {
+    let mut host = protected_world();
+    run_protected(&mut host, &writer(LIFE));
+    let steps = r#"            lines.push(page(st.history(hist, "a", 0, 10)))
+            lines.push(one(st.get_at(hist, "a", 2)))"#;
+    assert_eq!(
+        run_protected(&mut host, &reader(steps)),
+        "\
+[4 put dave public untrusted 3 | 3 delete carol public untrusted - | 2 put bob public untrusted 2 | 1 put alice public untrusted 1] more=false next=0
+2 put bob public untrusted 2
+"
+    );
+}
+
 #[test]
 fn a_version_at_a_sequence_is_the_one_written_there_or_a_typed_error() {
     let mut host = world();
@@ -229,9 +274,9 @@ fn a_version_at_a_sequence_is_the_one_written_there_or_a_typed_error() {
         "\
 2 put bob public untrusted 2
 3 delete carol public untrusted -
-S0014 store: no such version: no retained version was written at sequence 5
-S0014 store: no such version: no retained version was written at sequence 99
-S0014 store: no such version: no retained version was written at sequence 1
+S0015 store: no such version: no retained version was written at sequence 5
+S0015 store: no such version: no retained version was written at sequence 99
+S0015 store: no such version: no retained version was written at sequence 1
 "
     );
 }
@@ -325,7 +370,7 @@ fn a_huge_limit_is_capped_and_a_key_written_over_and_over_keeps_its_newest_thous
         lines.push(one(st.get_at(hist, "a", 4)))"#;
     assert_eq!(
         run_on(&mut host, &writer(steps)),
-        "items 1000\nnewest 1003\noldest 4\ndone\nS0014 store: no such version: no retained version was written at sequence 3\n4 put - public untrusted 3\n"
+        "items 1000\nnewest 1003\noldest 4\ndone\nS0015 store: no such version: no retained version was written at sequence 3\n4 put - public untrusted 3\n"
     );
 }
 
@@ -361,6 +406,8 @@ fn the_versions_kept_per_key_can_be_lowered_and_the_oldest_go_first() {
 
 #[test]
 fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
+    // This test stays on a store under a checkpoint: it opens the other store
+    // through the same `read`, which a store with no checkpoint would refuse.
     // Another store lives in /other, an empty directory is /empty: a capability
     // over either is `Denied` for this store.
     let mut host = FakeHost::new()
@@ -385,7 +432,7 @@ fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
         Ok(_) => io.println("written")?
         Err(e) => io.println(e.message())?
     }"#;
-    assert_eq!(run_on(&mut host, write_other), "written\n");
+    assert_eq!(run_protected(&mut host, write_other), "written\n");
     let steps = r#"        let _ = st.put("a", item(1))
         let other = store.History.new(fs.read_only().restrict_to("/other"), "")
         let empty = store.History.new(fs.read_only().restrict_to("/empty"), "")
@@ -396,9 +443,9 @@ fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
         lines.push(one(st.get_at(empty, "a", 1)))"#;
     let body = writer(steps);
     let denied =
-        "S0013 store: history denied: the capability does not cover this key in this store";
+        "S0014 store: history denied: the capability does not cover this key in this store";
     assert_eq!(
-        run_on(&mut host, &body),
+        run_protected(&mut host, &body),
         format!(
             "[1 put - public untrusted 1] more=false next=0\n{denied}\n{denied}\n{denied}\n{denied}\n"
         )
@@ -408,7 +455,7 @@ fn a_capability_over_another_or_an_empty_directory_reads_nothing() {
             lines.push(page(st.history(hist, "a", 0, 10)))
             lines.push(page(st.history(other, "a", 0, 10)))"#;
     assert_eq!(
-        run_on(&mut host, &reader(steps)),
+        run_protected(&mut host, &reader(steps)),
         format!("[1 put - public untrusted 1] more=false next=0\n{denied}\n")
     );
 }
@@ -453,13 +500,13 @@ fn a_capability_that_does_not_cover_the_key_is_a_typed_error_and_reads_nothing()
         run_on(&mut host, &writer(steps)),
         "\
 [2 put - public untrusted 2 | 1 put - public untrusted 1] more=false next=0
-S0013 store: history denied: the capability does not cover this key in this store
-S0013 store: history denied: the capability does not cover this key in this store
-S0013 store: history denied: the capability does not cover this key in this store
+S0014 store: history denied: the capability does not cover this key in this store
+S0014 store: history denied: the capability does not cover this key in this store
+S0014 store: history denied: the capability does not cover this key in this store
 [2 put - public untrusted 2 | 1 put - public untrusted 1] more=false next=0
-S0013 store: history denied: the capability does not cover this key in this store
-S0013 store: history denied: the capability does not cover this key in this store
-{\"type\":\"urn:oska:store:S0013\",\"title\":\"The history capability does not cover the key\",\"detail\":\"store: history denied: the capability does not cover this key in this store\",\"code\":\"S0013\"}
+S0014 store: history denied: the capability does not cover this key in this store
+S0014 store: history denied: the capability does not cover this key in this store
+{\"type\":\"urn:oska:store:S0014\",\"title\":\"The history capability does not cover the key\",\"detail\":\"store: history denied: the capability does not cover this key in this store\",\"code\":\"S0014\"}
 "
     );
 }
@@ -586,7 +633,7 @@ fn the_default_retention_keeps_only_the_current_version_after_a_snapshot() {
 [4 put dave public untrusted 3] more=false next=0
 [5 put - public untrusted 9] more=false next=0
 [] more=false next=0
-S0014 store: no such version: no retained version was written at sequence 2
+S0015 store: no such version: no retained version was written at sequence 2
 4 put dave public untrusted 3
 [9 put erin public untrusted 7 | 4 put dave public untrusted 3] more=false next=0
 "
@@ -615,7 +662,7 @@ snapshot
 [4 put dave public untrusted 3] more=false next=0
 [6 put erin public untrusted 1 | 5 put - public untrusted 9] more=false next=0
 4 put dave public untrusted 3
-S0014 store: no such version: no retained version was written at sequence 1
+S0015 store: no such version: no retained version was written at sequence 1
 "
     );
     // Without a snapshot, a reopen replays every version from the log.

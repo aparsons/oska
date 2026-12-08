@@ -4,7 +4,7 @@
 //! the order of their last change, with the cursor to ask for the next page.
 //! A sequence number older than what the store retains (the sequence number
 //! its snapshot ends at: the deletes before it are gone) is the typed
-//! `TooOld` (`S0012`). Every result carries the label a read gives. Each
+//! `TooOld` (`S0013`). Every result carries the label a read gives. Each
 //! program runs on the interpreter and natively (`common/mod.rs`) and must
 //! print the same. The printed error is the golden file
 //! `tests/golden/store_changes.txt`; regenerate it with
@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::run_differential;
+use common::{run_differential, without_checkpoint};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -137,8 +137,24 @@ fn reader(steps: &str) -> String {
     )
 }
 
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    run_program(host, body, false)
+}
+
+/// Runs `body` as written, on a store under a checkpoint.
+fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
+    let source = program(body);
+    let source = if protected {
+        source
+    } else {
+        without_checkpoint(&source)
+    };
+    let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -146,7 +162,19 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
+/// An empty store with no checkpoint. Every open and every commit of a
+/// protected store signs, which the interpreter does in some 0.3 s each, and
+/// what most of these tests check does not depend on the checkpoint; an
+/// empty log is what `open_unprotected` takes for an existing store. The
+/// `protected_*` tests run the same on a store under a checkpoint.
 fn world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", "")
+}
+
+fn protected_world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
@@ -242,6 +270,23 @@ fn a_key_is_listed_once_at_its_last_change_and_a_delete_is_a_change() {
     );
 }
 
+/// The same listing on a store under a checkpoint, through a reopen.
+#[test]
+fn a_protected_store_lists_its_changes_the_same() {
+    let mut host = protected_world();
+    run_protected(&mut host, &writer(FIVE));
+    let steps = r#"        let _ = st.delete("b")
+        lines.push(page(st.changes_since(0, 10)))
+        lines.push(page(st.changes_since(3, 1)))"#;
+    let expected = "[a@1 public untrusted, c@3 public untrusted, d@4 public untrusted, e@5 public untrusted, b@6 deleted public untrusted] more=false next=6\n[d@4 public untrusted] more=true next=4\n";
+    assert_eq!(run_protected(&mut host, &writer(steps)), expected);
+    let reader_steps = r#"            lines.push(page(st.changes_since(3, 1)))"#;
+    assert_eq!(
+        run_protected(&mut host, &reader(reader_steps)),
+        "[d@4 public untrusted] more=true next=4\n"
+    );
+}
+
 #[test]
 fn a_limit_of_zero_or_less_is_an_empty_page_never_more_than_was_asked_for() {
     let mut host = world();
@@ -287,10 +332,10 @@ fn a_huge_limit_is_capped_and_a_page_holds_at_most_a_thousand() {
             Err(e) => lines.push(e.message())
         }"#;
     let body = writer(steps);
-    let source = program(&body).replace(
+    let source = without_checkpoint(&program(&body).replace(
         "fn show(",
         "fn page_more(more: Bool) -> Untrusted<String> {\n    if more { \"more\" } else { \"done\" }\n}\n\nfn show(",
-    );
+    ));
     let out = run_differential(&mut host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -315,9 +360,9 @@ fn a_negative_sequence_is_older_than_any_history_and_a_typed_error() {
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
         "\
-S0012 store: history too old: asked after -1, the store keeps changes after 0
-S0012 store: history too old: asked after -9223372036854775807, the store keeps changes after 0
-S0012 store: history too old: asked after -1, the store keeps changes after 5
+S0013 store: history too old: asked after -1, the store keeps changes after 0
+S0013 store: history too old: asked after -9223372036854775807, the store keeps changes after 0
+S0013 store: history too old: asked after -1, the store keeps changes after 5
 "
     );
 }
@@ -355,10 +400,10 @@ fn a_sequence_older_than_the_snapshot_is_a_typed_error_and_the_snapshots_own_is_
         run_on(&mut host, &writer(&steps)),
         "\
 [a@1 public untrusted, b@2 public untrusted, c@3 public untrusted, d@4 public untrusted, e@5 public untrusted] more=false next=5
-S0012 store: history too old: asked after 0, the store keeps changes after 6
-S0012 store: history too old: asked after 5, the store keeps changes after 6
+S0013 store: history too old: asked after 0, the store keeps changes after 6
+S0013 store: history too old: asked after 5, the store keeps changes after 6
 [f@7 public untrusted] more=false next=7
-{\"type\":\"urn:oska:store:S0012\",\"title\":\"The sequence is older than the retained history\",\"detail\":\"store: history too old: asked after 2, the store keeps changes after 6\",\"code\":\"S0012\",\"requested\":2,\"retained\":6}
+{\"type\":\"urn:oska:store:S0013\",\"title\":\"The sequence is older than the retained history\",\"detail\":\"store: history too old: asked after 2, the store keeps changes after 6\",\"code\":\"S0013\",\"requested\":2,\"retained\":6}
 "
     );
 }
@@ -385,7 +430,7 @@ fn what_a_store_retains_is_the_same_after_a_reopen_through_its_snapshot() {
         run_on(&mut host, &reader(steps)),
         "\
 snapshot
-S0012 store: history too old: asked after 0, the store keeps changes after 6
+S0013 store: history too old: asked after 0, the store keeps changes after 6
 [f@7 public untrusted, a@8 deleted public untrusted] more=false next=8
 [a@8 deleted public untrusted] more=false next=8
 "
@@ -399,8 +444,8 @@ S0012 store: history too old: asked after 0, the store keeps changes after 6
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
-S0012 store: history too old: asked after 5, the store keeps changes after 6
-S0012 store: history too old: asked after 6, the store keeps changes after 8
+S0013 store: history too old: asked after 5, the store keeps changes after 6
+S0013 store: history too old: asked after 6, the store keeps changes after 8
 [] more=false next=8
 "
     );

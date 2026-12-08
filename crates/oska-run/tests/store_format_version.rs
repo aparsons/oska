@@ -197,13 +197,13 @@ fn an_unknown_version_is_refused_with_a_typed_error_that_names_it() {
     let mut host = host.with_file("data/log", &format!("{changed}\n"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "S0009 store: corrupt log: line 1: format version 9, this version reads 1 to 2\n"
+        "S0009 store: corrupt log: line 1: format version 9, this version reads 1 to 3\n"
     );
     // Open for writing is refused the same way, and nothing is written.
     let before = host.file("data/log").map(str::to_string);
     assert_eq!(
         stdout(&mut host, PUT),
-        "S0009 store: corrupt log: line 1: format version 9, this version reads 1 to 2\n"
+        "S0009 store: corrupt log: line 1: format version 9, this version reads 1 to 3\n"
     );
     assert_eq!(host.file("data/log").map(str::to_string), before);
 }
@@ -219,6 +219,6 @@ fn a_version_that_is_not_a_whole_number_is_refused_too() {
     let mut host = host.with_file("data/log", &format!("{changed}\n"));
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "S0009 store: corrupt log: line 1: format version 0, this version reads 1 to 2\n"
+        "S0009 store: corrupt log: line 1: format version 0, this version reads 1 to 3\n"
     );
 }

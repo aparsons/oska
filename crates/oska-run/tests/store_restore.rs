@@ -3,8 +3,8 @@
 //! a diff puts two versions of a key side by side with the label of each as
 //! read, and `restore` writes an old version as a new write with the joined
 //! label, never lowering it. `restore_if` is `restore` conditional on the
-//! key's revision. A redacted or erased version is a typed error (`S0017`,
-//! `S0018`). Each program runs on the interpreter and natively
+//! key's revision. A redacted or erased version is a typed error (`S0018`,
+//! `S0019`). Each program runs on the interpreter and natively
 //! (`common/mod.rs`) and must print the same. The printed errors are the
 //! golden file `tests/golden/store_restore.txt`; regenerate it with
 //! `UPDATE_GOLDEN=1 cargo test -p oska-run --test store_restore`.
@@ -15,7 +15,7 @@
 
 mod common;
 
-use common::{assert_refused, run_differential};
+use common::{assert_refused, run_differential, without_checkpoint};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -185,8 +185,24 @@ fn reader(steps: &str) -> String {
     )
 }
 
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    run_program(host, body, false)
+}
+
+/// Runs `body` as written, on a store under a checkpoint.
+fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
+    let source = program(body);
+    let source = if protected {
+        source
+    } else {
+        without_checkpoint(&source)
+    };
+    let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -194,7 +210,19 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
+/// An empty store with no checkpoint. Every open and every commit of a
+/// protected store signs, which the interpreter does in some 0.3 s each, and
+/// what most of these tests check does not depend on the checkpoint; an
+/// empty log is what `open_unprotected` takes for an existing store. The
+/// `protected_*` tests run the same on a store under a checkpoint.
 fn world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", "")
+}
+
+fn protected_world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
@@ -298,6 +326,26 @@ fn restore_names_the_actor_of_the_restoring_store() {
     );
 }
 
+/// A restore on a store under a checkpoint, and a reader of it after.
+#[test]
+fn restore_on_a_protected_store_is_a_new_write_the_checkpoint_covers() {
+    let mut host = protected_world();
+    let steps = format!(
+        "{LIFE}\n{}",
+        r#"        lines.push(unit(st.restore(hist, "a", 2)))
+        lines.push(show("revision", st.get_rev("a")))"#
+    );
+    assert_eq!(
+        run_protected(&mut host, &writer(&steps)),
+        "ok\nrevision 6\n"
+    );
+    let steps = r#"            lines.push(page(st.history(hist, "a", 0, 2)))"#;
+    assert_eq!(
+        run_protected(&mut host, &reader(steps)),
+        "[6 put - public untrusted 2 | 4 put dave public untrusted 3] more=true next=4\n"
+    );
+}
+
 #[test]
 fn restore_if_writes_only_when_the_key_is_still_at_the_revision() {
     let mut host = world();
@@ -314,12 +362,12 @@ fn restore_if_writes_only_when_the_key_is_still_at_the_revision() {
     assert_eq!(
         run_on(&mut host, &writer(&steps)),
         "\
-S0011 store: conflict: expected revision 3, the key is at revision 4
+S0012 store: conflict: expected revision 3, the key is at revision 4
 revision 4
 ok
 revision 6
-S0014 store: no such version: no retained version was written at sequence 1
-S0014 store: no such version: no retained version was written at sequence 99
+S0015 store: no such version: no retained version was written at sequence 1
+S0015 store: no such version: no retained version was written at sequence 99
 revision 6
 "
     );
@@ -341,8 +389,8 @@ fn restore_needs_a_history_capability_that_covers_the_key_and_writes_nothing_oth
     assert_eq!(
         run_on(&mut host, &writer(steps)),
         "\
-S0013 store: history denied: the capability does not cover this key in this store
-S0013 store: history denied: the capability does not cover this key in this store
+S0014 store: history denied: the capability does not cover this key in this store
+S0014 store: history denied: the capability does not cover this key in this store
 ok
 revision a 1
 revision b 3
@@ -392,9 +440,9 @@ fn a_diff_has_both_sides_with_the_label_each_is_read_with() {
 1 put - public untrusted 1 -> 2 put - public untrusted 2
 2 put - public untrusted 2 -> 2 put - public untrusted 2
 2 put - public untrusted 2 -> 1 put - public untrusted 1
-S0014 store: no such version: no retained version was written at sequence 7
-S0014 store: no such version: no retained version was written at sequence 7
-S0013 store: history denied: the capability does not cover this key in this store
+S0015 store: no such version: no retained version was written at sequence 7
+S0015 store: no such version: no retained version was written at sequence 7
+S0014 store: history denied: the capability does not cover this key in this store
 "
     );
 }

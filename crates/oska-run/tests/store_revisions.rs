@@ -2,7 +2,7 @@
 //! `std.store`'s revisions (spec #1073, ticket #1111, ADR 0056). A key's
 //! revision is the sequence number of the write that last changed it;
 //! `put_if` and `delete_if` name the revision they expect and fail with
-//! `Conflict` (`S0011`) when the key has moved on. `get_rev` is `0` for a key
+//! `Conflict` (`S0012`) when the key has moved on. `get_rev` is `0` for a key
 //! with no record, never written or deleted. A revision survives a snapshot
 //! and a reopen, with no change to the files' format. Each program runs on
 //! the interpreter and natively (`common/mod.rs`) and must print the same.
@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::run_differential;
+use common::{run_differential, without_checkpoint};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -117,8 +117,24 @@ fn reader(steps: &str) -> String {
     )
 }
 
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    run_program(host, body, false)
+}
+
+/// Runs `body` as written, on a store under a checkpoint.
+fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
+    let source = program(body);
+    let source = if protected {
+        source
+    } else {
+        without_checkpoint(&source)
+    };
+    let out = run_differential(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -126,7 +142,19 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
+/// An empty store with no checkpoint. Every open and every commit of a
+/// protected store signs, which the interpreter does in some 0.3 s each, and
+/// what most of these tests check does not depend on the checkpoint; an
+/// empty log is what `open_unprotected` takes for an existing store. The
+/// `protected_*` tests run the same on a store under a checkpoint.
 fn world() -> FakeHost {
+    FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", "")
+}
+
+fn protected_world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
@@ -192,8 +220,8 @@ fn a_stale_put_if_and_delete_if_are_a_conflict_that_writes_nothing() {
     assert_eq!(
         out,
         "\
-S0011 store: conflict: expected revision 1, the key is at revision 2
-S0011 store: conflict: expected revision 1, the key is at revision 2
+S0012 store: conflict: expected revision 1, the key is at revision 2
+S0012 store: conflict: expected revision 1, the key is at revision 2
 a is 2 at 2
 sequence 2
 ok
@@ -217,11 +245,11 @@ fn a_conditional_write_with_revision_zero_creates_and_never_replaces() {
         run_on(&mut host, &writer(steps)),
         "\
 ok
-S0011 store: conflict: expected revision 0, the key is at revision 1
+S0012 store: conflict: expected revision 0, the key is at revision 1
 ok
 ok
 k is at 3
-S0011 store: conflict: expected revision 5, the key is at revision 0
+S0012 store: conflict: expected revision 5, the key is at revision 0
 "
     );
 }
@@ -232,6 +260,21 @@ fn a_revision_survives_a_reopen_of_the_log() {
     run_on(&mut host, &writer(HISTORY));
     let expected = "a 3\nb 0\nc 5\nz 0\n";
     assert_eq!(run_on(&mut host, &reader(REVS)), expected);
+    reopen_with_stale_write(&mut host, run_on);
+}
+
+/// The same, on a store under a checkpoint: the revisions are in the signed
+/// chain too.
+#[test]
+fn a_revision_survives_a_reopen_of_a_protected_log() {
+    let mut host = protected_world();
+    run_protected(&mut host, &writer(HISTORY));
+    let expected = "a 3\nb 0\nc 5\nz 0\n";
+    assert_eq!(run_protected(&mut host, &reader(REVS)), expected);
+    reopen_with_stale_write(&mut host, run_protected);
+}
+
+fn reopen_with_stale_write(host: &mut FakeHost, run: fn(&mut FakeHost, &str) -> String) {
     // A writer that opens it again sees the same, and a stale write still
     // conflicts with the revision from before the reopen.
     let steps = format!(
@@ -242,8 +285,8 @@ fn a_revision_survives_a_reopen_of_the_log() {
         lines.push(show("a is at", st.get_rev("a")))"#
     );
     assert_eq!(
-        run_on(&mut host, &writer(&steps)),
-        "a 3\nb 0\nc 5\nz 0\nS0011 store: conflict: expected revision 1, the key is at revision 3\nok\na is at 6\n"
+        run(host, &writer(&steps)),
+        "a 3\nb 0\nc 5\nz 0\nS0012 store: conflict: expected revision 1, the key is at revision 3\nok\na is at 6\n"
     );
 }
 
@@ -296,7 +339,7 @@ fn delete_if_zero_on_a_missing_key_writes_nothing_and_takes_no_sequence_number()
         "\
 ok
 sequence 1
-S0011 store: conflict: expected revision 4, the key is at revision 0
+S0012 store: conflict: expected revision 4, the key is at revision 0
 sequence 1
 ok
 sequence 2
@@ -401,7 +444,7 @@ fn a_snapshot_without_rev_reads_each_record_at_the_snapshots_sequence_number() {
         lines.push(show("c", st.get_rev("c")))"#;
     assert_eq!(
         run_on(&mut host, &writer(steps)),
-        "S0011 store: conflict: expected revision 3, the key is at revision 5\nok\na 6\nc 5\n"
+        "S0012 store: conflict: expected revision 3, the key is at revision 5\nok\na 6\nc 5\n"
     );
 }
 

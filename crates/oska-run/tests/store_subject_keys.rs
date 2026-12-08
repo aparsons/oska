@@ -259,7 +259,7 @@ fn a_subjects_records_open_with_the_capability_and_fail_without_it() {
     // A reader that holds it too.
     assert_eq!(run_on(&mut host, &reader(READ)), "qty 7\nqty 8\nnone\n");
     // Without it, a reader and a writer are refused, and the plain record still reads.
-    let locked = "S0020 store: subject locked: the erasure capability does not hold the key for this subject";
+    let locked = "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
     let plain = r#"            lines.push(shown(st.get_subject("a1")))
             lines.push(shown(st.get_subject("b1")))
             let p = match st.get("p") {
@@ -311,9 +311,9 @@ fn a_plaintext_store_refuses_subject_keys_with_a_typed_error() {
     assert_eq!(
         out,
         "sealed: allowed\n\
-         authenticated: S0019 store: subject keys refused: only a sealed store holds subject keys\n\
-         plain: S0019 store: subject keys refused: only a sealed store holds subject keys\n\
-         other: S0019 store: subject keys refused: only a sealed store holds subject keys\n"
+         authenticated: S0020 store: subject keys refused: only a sealed store holds subject keys\n\
+         plain: S0020 store: subject keys refused: only a sealed store holds subject keys\n\
+         other: S0020 store: subject keys refused: only a sealed store holds subject keys\n"
     );
 }
 
@@ -333,11 +333,11 @@ fn an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyrin
         lines.push(done(st.destroy_subject(erasure, "alice")))
         lines.push(done(st.destroy_subject(erasure, "nobody")))
         lines.push(done(st.put_subject(erasure, random, "alice", "a3", item(1))))"#;
-    let erased = "S0021 store: subject erased: the subject's key was destroyed";
+    let erased = "S0022 store: subject erased: the subject's key was destroyed";
     assert_eq!(
         run_on(&mut host, &writer(erase)),
         format!(
-            "ok\n{erased}\nqty 8\n{erased}\nS0022 store: keyring: the keyring has no such subject\n{erased}\n"
+            "ok\n{erased}\nqty 8\n{erased}\nS0023 store: keyring: the keyring has no such subject\n{erased}\n"
         )
     );
     // The keyring no longer holds the wrapped key.
@@ -363,7 +363,7 @@ fn an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyrin
     // the old keyring, and the live capability (wrapping key) is the one it
     // would need if only the keyring entry had been destroyed.
     let mut attacked = world_from(&host).with_file("data/keyring.osk", &old_ring);
-    let locked = "S0020 store: subject locked: the erasure capability does not hold the key for this subject";
+    let locked = "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
     // 1. With the live capability: the salt that the entry needed is gone.
     assert_eq!(
         run_on(&mut attacked, &reader(READ)),
@@ -521,13 +521,13 @@ fn a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone() {
     assert_eq!(run_on(&mut host, &reader(steps)), "qty 7\nqty 5\nqty 8\n");
     // A snapshot written by a writer that cannot open the subjects is refused
     // as locked would be; a reader without the capability sees them locked.
-    let locked = "S0020 store: subject locked: the erasure capability does not hold the key for this subject";
+    let locked = "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
     assert_eq!(
         run_on(&mut host, &reader_without(steps)),
         format!("{locked}\n{locked}\n{locked}\n")
     );
     // Erase alice after the snapshot: her record in the snapshot and in the log are gone.
-    let erased = "S0021 store: subject erased: the subject's key was destroyed";
+    let erased = "S0022 store: subject erased: the subject's key was destroyed";
     assert_eq!(
         run_on(
             &mut host,
@@ -556,7 +556,7 @@ fn a_lost_wrapping_key_loses_the_subjects_and_leaves_the_rest_of_the_store_open(
     assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
     // The capability's directory is gone: another one is given.
     let mut lost = world_from(&host).with_dir("elsewhere");
-    let locked = "S0020 store: subject locked: the erasure capability does not hold the key for this subject";
+    let locked = "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
     let steps = r#"            lines.push(shown(st.get_subject("a1")))
             lines.push(shown(st.get_subject("b1")))
             let p = match st.get("p") {
@@ -610,7 +610,7 @@ fn a_keyring_that_does_not_read_is_a_typed_error_and_nothing_is_opened() {
     // A keyring from another store: its wrapped keys do not unwrap under this one's identifier.
     let other_id = ring.replacen("\"store\":\"", "\"store\":\"00", 1);
     let mut host = world_from(&host).with_file("data/keyring.osk", &other_id);
-    let locked = "S0020 store: subject locked: the erasure capability does not hold the key for this subject";
+    let locked = "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
     assert_eq!(
         run_on(&mut host, &reader(READ)),
         format!("{locked}\n{locked}\nnone\n")
@@ -641,7 +641,7 @@ fn a_subjects_record_has_a_revision_a_label_and_can_be_deleted_like_any_key() {
         lines.push("records {n}")"#;
     assert_eq!(
         run_fixed(&mut host, &writer(steps)),
-        "ok\nrev 1\nS0011 store: conflict: expected revision 99, the key is at revision 1\nok\nnone\nrev 0\nok\nqty 3\nok\nnone\nplain 4\nrecords 1\n"
+        "ok\nrev 1\nS0012 store: conflict: expected revision 99, the key is at revision 1\nok\nnone\nrev 0\nok\nqty 3\nok\nnone\nplain 4\nrecords 1\n"
     );
 }
 
@@ -775,7 +775,7 @@ fn a_subject_record_is_refused_over_a_key_with_plain_versions_and_history_shows_
         lines.push(done(st.put_subject(erasure, random, "alice", "s1", item(6))))"#;
     assert_eq!(
         run_fixed(&mut host, &writer(steps)),
-        "ok\nS0011 store: conflict: expected revision 0, the key is at revision 1\nok\nok\nS0011 store: conflict: expected revision 0, the key is at revision 2\nok\nok\n"
+        "ok\nS0012 store: conflict: expected revision 0, the key is at revision 1\nok\nok\nS0012 store: conflict: expected revision 0, the key is at revision 2\nok\nok\n"
     );
     let read = r#"        let hist = store.History.new(read, "")
         match st.history(hist, "s1", 0, 10) {
@@ -862,7 +862,7 @@ fn an_entry_moved_to_another_subject_or_store_does_not_unwrap() {
         .replace(&bob, &alice)
         .replace("@@", &bob);
     assert_ne!(swapped, ring);
-    let locked = "S0020 store: subject locked: the erasure capability does not hold the key for this subject";
+    let locked = "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
     let mut moved = world_from(&host).with_file("data/keyring.osk", &swapped);
     assert_eq!(
         run_on(&mut moved, &reader(READ)),
