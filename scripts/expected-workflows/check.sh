@@ -15,7 +15,9 @@
 #             the latest run of a check counts, so a re-run can clear it;
 #   SKIPPED   a check was skipped and nothing excuses it. Two skips are
 #             excused: macos and cross-build jobs, which ci.yml runs only on
-#             main, spec/** and dispatch, never for a pull request (#711);
+#             main, spec/** and dispatch, never for a pull request (#711),
+#             and the release jobs attest, sign, publish and tag-image, which
+#             release.yml runs only for a pushed tag;
 #             and musl, wasm and gate jobs when the PR changes only files no
 #             test reads (scripts/ci-changes/docs-only.sh). A ticket's `test`
 #             skip is covered by the push run of the same commit, whose
@@ -123,7 +125,7 @@ import json, re, sys
 
 checks = json.load(open(sys.argv[1]))
 docs_only = sys.argv[2] == "true"
-by_design = re.compile(r"^(macos|cross-build)\b")  # never run for a pull request
+by_design = re.compile(r"^(macos|cross-build|attest|sign|publish|tag-image)\b")  # never run for a pull request
 gated = re.compile(r"^(musl|wasm|gate)\b")  # skipped for a docs-only change
 latest = {}
 for c in sorted(checks, key=lambda c: c["id"]):
