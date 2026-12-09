@@ -23,8 +23,8 @@
 # no other shard names, so a new test file lands in `rest` with no change
 # here. native_tests/K is slice K of the CORPUS_SPLIT slices of the corpus
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
-# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows, `rest-4` on musl and Windows)
-# instead (rest_split_of of them: 4 on musl and Windows, 3 on Linux): each takes every N-th of
+# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows, `rest-4` on musl and Windows, `rest-5` on musl)
+# instead (rest_split_of of them: 5 on musl, 4 on Windows, 3 on Linux): each takes every N-th of
 # those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
@@ -35,9 +35,9 @@ cd "$(dirname "$0")/.."
 
 SITE_SPLIT=3
 # The leftover targets of a set are split into this many `rest-K` shards:
-# 4 on musl and Windows, 3 on Linux, 2 elsewhere (rest_split_of).
+# 5 on musl, 4 on Windows, 3 on Linux, 2 elsewhere (rest_split_of).
 rest_split_of() { # SET
-  case $1 in musl|windows) echo 4 ;; linux) echo 3 ;; *) echo 2 ;; esac
+  case $1 in musl) echo 5 ;; windows) echo 4 ;; linux) echo 3 ;; *) echo 2 ;; esac
 }
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
@@ -45,7 +45,7 @@ CORPUS_SPLIT=3
 # The shards of each set, then each shard's heavy targets, "PACKAGE:NAME".
 shards_of() {
   case $1 in
-    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 all" ;;
+    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5 all" ;;
     linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 all" ;;
     macos) echo "native-1 native-2 rest all" ;;
     windows) echo "native heavy rest-1 rest-2 rest-3 rest-4 all" ;;
@@ -77,16 +77,17 @@ heavy_of() { # SET SHARD
     # three shards hold some 22 minutes of binaries each. A slow runner takes
     # 1.4 times that, which is why the musl job has 45 minutes (ci.yml).
     # Rebalanced 2026-12-09 for the spec #1045 store tests (segments, offset
-    # index, merge, hint files: about 20 more binaries of 30 to 310 s each) and
-    # a fourth shard: with three, `musl rest-2` and `rest-3` ran into the
-    # 45-minute limit. Binary seconds are from one local run of that spec's
-    # branch; pinned largest first to the lightest of the four shards, some
-    # 15 minutes of binaries each. Every other leftover target alternates by
-    # position.
-    "musl rest-1") echo "oska-run:store_snapshot_crash_recover oska-run:store_index_ordered oska-run:store_offset_index oska-run:store_snapshot_policy_crash oska-run:regex_limits oska-run:scopes oska-run:store_upgrade oska-run:store_attacks oska-run:store_hardening oska-run:http_post oska-run:core oska-run:store_format_version oska-run:set_core oska-run:data" ;;
-    "musl rest-2") echo "oska-run:store_hardening_sweeps oska-run:store_batch oska-run:store_hint_crash oska-run:store_segment_merge oska-run:x509_csr oska-run:float_text oska-run:store_key_replace oska-sys:wording oska-run:std_math_int oska-run:file_ops oska-sys:mem_symbols" ;;
-    "musl rest-3") echo "oska-run:store_hint_writer oska-run:store_snapshot_checkpoint oska-run:store_hint_attacks oska-run:acme_eab oska-run:store_labels oska-run:bytes_ops oska-run:postconditions oska-sys:wording_by_code oska-run:std_math_float oska-run:oska_core_closures oska-run:errors" ;;
-    "musl rest-4") echo "oska-run:store_checkpoint oska-run:store_hint_merge_crash oska-run:store_queries oska-run:store_report oska-run:text_toolkit oska-run:std_math_exact" ;;
+    # index, merge, hint files: about 25 more binaries of 40 to 630 s each)
+    # and a fifth shard: with three, `musl rest-2` and `rest-3` ran into the
+    # 45-minute limit, and with four `rest-1` did. Binary seconds are from the
+    # CI logs of that spec's PR (run 48315759662, musl rest-1 to rest-4); about
+    # 7100 s of binaries, pinned largest first to the lightest of five shards,
+    # some 24 minutes each. The other leftover targets alternate by position.
+    "musl rest-1") echo "oska-run:store_offset_index oska-run:store_segments oska-run:store_segment_merge_checkpoint oska-run:acme_eab oska-run:store_hint_sweeps oska-run:store_snapshot_checkpoint oska-run:http_post oska-run:core oska-run:store_format_version oska-run:set_core oska-run:data oska-run:store_upgrade oska-run:store_attacks" ;;
+    "musl rest-2") echo "oska-run:store_segment_merge oska-run:store_query_paging oska-run:store_hint_merge oska-run:store_segment_merge_crash oska-run:text_toolkit oska-run:store_queries oska-run:store_key_replace oska-sys:wording oska-run:std_math_int oska-run:file_ops oska-sys:mem_symbols oska-run:store_hardening_sweeps oska-run:store_batch" ;;
+    "musl rest-3") echo "oska-run:store_index_ordered oska-run:store_hint_attacks oska-run:store_merge_review oska-run:store_hint_files oska-run:store_snapshot_policy oska-run:std_math_exact oska-run:bytes_ops oska-run:postconditions oska-run:store_report" ;;
+    "musl rest-4") echo "oska-run:store_streaming_replay oska-run:store_batch_segments oska-run:store_segments_crash oska-run:store_hint_crash oska-run:regex_limits oska-run:store_labels oska-sys:wording_by_code oska-run:std_math_float oska-run:oska_core_closures oska-run:errors oska-run:store_checkpoint" ;;
+    "musl rest-5") echo "oska-run:store_hint_writer oska-run:store_index_hash oska-run:store_hint_merge_crash oska-run:store_snapshot_crash_recover oska-run:x509_csr oska-run:scopes oska-run:float_text oska-run:store_hardening oska-run:store_snapshot_policy_crash" ;;
     # The ACME tests (spec #824) are some 10 minutes of test binaries, more
     # than the two `rest` shards could take on with their own 14 minutes.
     "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;

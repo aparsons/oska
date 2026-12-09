@@ -217,13 +217,13 @@ jobs:
     # each shard builds `oskac` and its own test binaries, which trades
     # runner minutes for wall time. A new shard must be added to this matrix
     # and to the script (`scripts/test-shard.sh --sets` names them).
-    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4
+    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     strategy:
       fail-fast: false
       matrix:
-        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3, rest-4]
+        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3, rest-4, rest-5]
     name: musl (${{ matrix.shard }})
     runs-on: ubuntu-latest
     # One shard: the build, then some 22 minutes of tests at most (the rest
