@@ -63,18 +63,26 @@ heavy_of() { # SET SHARD
     # doc tests 79 s. `rest` and `sites-1` alone took 27 and 21 minutes of the
     # 30-minute job limit, so the pinned shards hold some 14 minutes of
     # binaries each, and `rest` runs as three shards of some 10 minutes.
-    "musl sites-1") echo "oska-run:acme_issue oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:store_log" ;;
-    "musl sites-2") echo "oska-run:store_snapshot oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:acme_storage oska-run:store_sealed" ;;
-    "musl acme") echo "oska-run:acme_core oska-run:ecdsa_sign oska-run:jws oska-run:acme_renewal" ;;
+    # Spec #1072 added five heavy store test files (each signs checkpoints),
+    # and `musl (rest-1)` hit the 30-minute limit (PR #1167, head 9522ea71,
+    # run 48193673632; rest-1 held store_authenticated 241 s, store_plain
+    # 173 s, store_compress_batch 130 s and store_hardening 115 s, some 27
+    # minutes of binaries). Seconds a binary on that run: store_mode 197,
+    # store_compress_snapshot 171. They are pinned below, so the shards hold
+    # about sites-1 1010 s, sites-2 994 s, acme 1025 s, rest-1 1020 s,
+    # rest-2 720 s and rest-3 890 s of binaries.
+    "musl sites-1") echo "oska-run:acme_issue oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:store_log oska-run:store_compress_snapshot" ;;
+    "musl sites-2") echo "oska-run:store_snapshot oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:acme_storage oska-run:store_sealed oska-run:store_plain oska-run:store_compress_batch" ;;
+    "musl acme") echo "oska-run:acme_core oska-run:ecdsa_sign oska-run:jws oska-run:acme_renewal oska-run:store_authenticated oska-run:store_hardening" ;;
     # Pinned to rest shards to even them out (their times above): the other
     # leftover targets alternate by position, as on Windows.
     "musl rest-1") echo "oska-run:x509_csr oska-run:regex_limits oska-run:acme_eab oska-run:crash_fs" ;;
-    "musl rest-2") echo "oska-run:text_toolkit oska-run:scopes oska-run:store_queries" ;;
+    "musl rest-2") echo "oska-run:text_toolkit oska-run:scopes oska-run:store_queries oska-run:store_mode" ;;
     "musl rest-3") echo "oska-run:std_math_exact oska-run:float_text oska-run:store_labels" ;;
     # The ACME tests (spec #824) are some 10 minutes of test binaries, more
     # than the two `rest` shards could take on with their own 14 minutes.
-    "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
-    "linux site") echo "oska-run:site oska-run:site_api oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:site_home oska-run:site_meta" ;;
+    "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws oska-run:store_compress_snapshot oska-run:store_mode" ;;
+    "linux site") echo "oska-run:site oska-run:site_api oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:site_home oska-run:site_meta oska-run:store_authenticated oska-run:store_compress_batch oska-run:store_hardening oska-run:store_plain oska-run:store_snapshot oskac:native_sockets" ;;
     # Linux `rest` is some 42 minutes of test binaries, one after another
     # (CI, PR #1161: rest-1 19 and rest-2 22 minutes of tests, 23 and 27
     # minutes a job with the build; both hit the 30-minute limit on other
@@ -83,14 +91,23 @@ heavy_of() { # SET SHARD
     # x509_csr 81 s, front_door 61 s, native_tls 56 s and regex_limits 54 s.
     # The slowest ones that are pinned (listed here) keep the shards level;
     # the other targets alternate by position, as on Windows.
-    "linux rest-1") echo "oskac:native_sockets oska-run:text_toolkit oskac:native_x509 oskac:native_http oska-run:postconditions oskac:native_ecdsa" ;;
+    # Spec #1072's store tests (PR #1167, run 48193673632, seconds a binary:
+    # store_authenticated 96, store_compress_snapshot 74, store_mode 67,
+    # store_plain 64, store_hardening 57, store_snapshot 56,
+    # store_compress_batch 54) pushed rest-1 to 30 minutes of its 30-minute
+    # limit (some 1550 s of binaries). They are pinned to `site` (about 630 s
+    # of binaries now) and `acme` (about 710 s), with native_sockets, x509_csr,
+    # regex_limits, front_door and self_check moved to `site` and `native-*`,
+    # so the rest shards hold some 1000, 1190 and 1030 s of binaries
+    # (was 1550, 1180 and 1100). Windows is unchanged: its store tests are 13 to 60 s each.
+    "linux rest-1") echo "oska-run:text_toolkit oskac:native_x509 oskac:native_http oska-run:postconditions oskac:native_ecdsa" ;;
     "linux rest-2") echo "oskac:native_tls oska-run:lean_reference oska-run:oska_core oska-run:oska_core_closures oska-run:core oskac:native_kex_primitives" ;;
     "linux rest-3") echo "oska-run:scopes oskac:native_p256" ;;
     # Linux `native`: some 490 s of tests in 7 binaries (CI run 45908735193),
     # in two shards of about 250 s each; the native_tests corpus cases run in
     # the same CORPUS_SPLIT slices as on macOS.
-    "linux native-1") echo "oskac:native_tests/0 oskac:native_prelude" ;;
-    "linux native-2") echo "oskac:native_tests/1 oskac:native_tests/2 oskac:native_corpus oskac:run_limits oskac:run_limits_steps_native oskac:build_cache oskac:native_sshsig" ;;
+    "linux native-1") echo "oskac:native_tests/0 oskac:native_prelude oska-run:x509_csr oska-run:regex_limits" ;;
+    "linux native-2") echo "oskac:native_tests/1 oskac:native_tests/2 oskac:native_corpus oskac:run_limits oskac:run_limits_steps_native oskac:build_cache oskac:native_sshsig oskac:front_door oskac:self_check" ;;
     "windows native") echo "oskac:native_tests" ;;
     "windows heavy") echo "oskac:native_prelude oskac:native_corpus oskac:native_tls oskac:native_ints" ;;
     "macos native-1") echo "oskac:native_prelude oskac:native_data oskac:native_system_calls oskac:native_tests/0" ;;
