@@ -1,0 +1,7 @@
+== every schema error
+S0016
+store: unreadable schema: line 4: schema version 3: newer than the codec's version 2
+{"type":"urn:oska:store:S0016","title":"A record's schema version cannot be read","detail":"store: unreadable schema: line 4: schema version 3: newer than the codec's version 2","code":"S0016","line":4,"schema":3}
+S0017
+store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have
+{"type":"urn:oska:store:S0017","title":"The codec's schema versions are not compatible","detail":"store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have","code":"S0017","from":1}
