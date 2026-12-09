@@ -1056,7 +1056,7 @@ fn try_alloc(size: Int) -> Int {
 }
 
 // A new chunk for this thread's arena, aligned to its size so that the chunk
-// of any block is its address with the low bits cleared (`chunk_of`): its
+// of any block is its address with the low bits cleared (`free`): its
 // first word is its arena's address, whose thread frees its blocks
 // directly and takes the others back from the arena's remote-free stack.
 // It maps twice the size and uses the aligned half; the rest is never
@@ -1096,7 +1096,8 @@ fn drain_remote() -> Int {
 // whose thread takes it back (`drain_remote`): its second word links it
 // onto that arena's remote-free stack.
 fn free_remote(owner: Int, at: Int) {
-    let word = rt_mem_add(owner, 432)
+    // Word 54 of the owner's arena (see "The runtime's writable words").
+    let word = rt_mem_add(owner, rt_mem_shl(54, 3))
     while true {
         let head = rt_mem_load64(word)
         rt_mem_store64(rt_mem_add(at, 8), head)
