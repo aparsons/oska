@@ -199,7 +199,20 @@ fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     let dir = std::env::temp_dir().join(format!("oska-atomics-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     let path = dir.join("main");
-    std::fs::write(&path, bytes).expect("the executable is written");
+    // Test threads run in parallel and start processes. A fork between this
+    // thread's open for writing and the exec leaves a copy of the descriptor
+    // in the child, and the kernel refuses to run the file meanwhile
+    // (`ETXTBSY`, "Text file busy"). So the bytes go to a scratch file, never
+    // run, and `cp`, a process of its own, writes the executable (as in
+    // crates/oska-run/tests/common/native.rs).
+    let scratch = dir.join("bytes");
+    std::fs::write(&scratch, bytes).expect("the executable's bytes are written");
+    let copied = std::process::Command::new("cp")
+        .arg(&scratch)
+        .arg(&path)
+        .status()
+        .expect("cp runs");
+    assert!(copied.success(), "cp copies the executable");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
     let status = retry_busy(|| std::process::Command::new(&path).status());
