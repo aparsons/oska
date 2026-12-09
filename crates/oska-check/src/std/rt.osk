@@ -330,6 +330,12 @@ pub fn rt_mem_arena() -> Int
 // Make the block at `block` this thread's: its first word is set to its
 // own address, and `rt_mem_arena` reads the arena from its second.
 pub fn rt_mem_set_thread_pointer(block: Int) -> Int
+// The word at `address` (8-byte aligned), which becomes `new` if it was
+// `expected`, as one step no other thread can split: the word it held, so
+// `expected` says the swap happened.
+pub fn rt_mem_cas(address: Int, expected: Int, new: Int) -> Int
+// 1 in a program built for threads, else 0: a constant.
+pub fn rt_mem_threads() -> Int
 // The address of the embedded-asset manifest the build's file format
 // appends right after the read-only data, as `embedded_read` scans it
 // (ADR 0060, ticket #1178): its first byte is the little-endian asset
@@ -891,9 +897,13 @@ fn broken_pipe(result: Int) -> Bool {
 //   51      the root budget's counters, made on first use ("Budgets");
 //   52      in a test, `t.approver`'s answers still to give, 53 the
 //           questions it was asked ("Approvals");
-//   54      under `--max-steps` only, the steps left (`oska-native`'s
+//   54      the arena's remote-free stack: blocks of its chunks that
+//           another thread freed, pushed with a compare-and-swap and
+//           taken by the arena's own thread when its free list is empty
+//           (program built for threads only; see `free`);
+//   55      under `--max-steps` only, the steps left (`oska-native`'s
 //           `STEPS_WORD`);
-//   55      under `--max-memory` only, the report of its panic
+//   56      under `--max-memory` only, the report of its panic
 //           ("Memory limit").
 //
 // Every object the allocator gives out is preceded by a header word: its
@@ -1008,6 +1018,9 @@ pub fn alloc(size: Int) -> Int {
         }
         let list = free_list(class)
         at = rt_mem_load64(list)
+        if at == 0 && rt_mem_threads() != 0 && drain_remote() != 0 {
+            at = rt_mem_load64(list)
+        }
         if at != 0 {
             rt_mem_store64(list, rt_mem_load64(at))
         } else {
@@ -1042,12 +1055,71 @@ fn try_alloc(size: Int) -> Int {
     object
 }
 
+// A new chunk for this thread's arena, aligned to its size so that the chunk
+// of any block is its address with the low bits cleared (`chunk_of`): its
+// first word is its arena's address, whose thread frees its blocks
+// directly and takes the others back from the arena's remote-free stack.
+// It maps twice the size and uses the aligned half; the rest is never
+// touched.
+fn owned_chunk() -> Int {
+    let raw = map(0, rt_mem_shl(chunk_size(), 1), 3, private_anonymous())
+    let chunk = rt_mem_and(rt_mem_add(raw, rt_mem_sub(chunk_size(), 1)), rt_mem_sub(0, chunk_size()))
+    rt_mem_store64(chunk, rt_mem_arena())
+    chunk
+}
+
+// Take every block another thread freed into this arena (`free`) onto the
+// free lists of their classes: whether there was any.
+fn drain_remote() -> Int {
+    let word = arena(54)
+    var head = rt_mem_load64(word)
+    while head != 0 {
+        let seen = rt_mem_cas(word, head, 0)
+        if seen == head {
+            break
+        }
+        head = seen
+    }
+    var moved = 0
+    while head != 0 {
+        let next = rt_mem_load64(rt_mem_add(head, 8))
+        let list = free_list(rt_mem_load64(head))
+        rt_mem_store64(head, rt_mem_load64(list))
+        rt_mem_store64(list, head)
+        head = next
+        moved = 1
+    }
+    moved
+}
+
+// Give the block at `at` (still holding its class) to the arena at `owner`,
+// whose thread takes it back (`drain_remote`): its second word links it
+// onto that arena's remote-free stack.
+fn free_remote(owner: Int, at: Int) {
+    let word = rt_mem_add(owner, 432)
+    while true {
+        let head = rt_mem_load64(word)
+        rt_mem_store64(rt_mem_add(at, 8), head)
+        if rt_mem_cas(word, head, at) == head {
+            return
+        }
+    }
+}
+
 // A new block of `bytes`, carved from the current chunk or a new one.
 fn carve(bytes: Int) -> Int {
     var next = rt_mem_load64(arena(8))
     if next == 0 || rt_mem_add(next, bytes) > rt_mem_load64(arena(9)) {
-        next = map(0, chunk_size(), 3, private_anonymous())
-        rt_mem_store64(arena(9), rt_mem_add(next, chunk_size()))
+        if rt_mem_threads() != 0 {
+            // Blocks start after the chunk's header word, which names its
+            // arena (`owned_chunk`).
+            let chunk = owned_chunk()
+            next = rt_mem_add(chunk, 64)
+            rt_mem_store64(arena(9), rt_mem_add(chunk, chunk_size()))
+        } else {
+            next = map(0, chunk_size(), 3, private_anonymous())
+            rt_mem_store64(arena(9), rt_mem_add(next, chunk_size()))
+        }
     }
     rt_mem_store64(arena(8), rt_mem_add(next, bytes))
     next
@@ -1074,9 +1146,53 @@ pub fn free(object: Int) {
         rt_mem_store64(arena(23), rt_mem_sub(0, class))
         return
     }
+    if rt_mem_threads() != 0 {
+        let owner = rt_mem_load64(rt_mem_and(at, rt_mem_sub(0, chunk_size())))
+        if owner != rt_mem_arena() {
+            free_remote(owner, at)
+            return
+        }
+    }
     let list = free_list(class)
     rt_mem_store64(at, rt_mem_load64(list))
     rt_mem_store64(list, at)
+}
+
+// A block for a thread of its own, as `thread_start` makes the first
+// thread's, with an arena of its own: a page of zeroed words.
+fn new_thread_block() -> Int {
+    let block = map(0, 4096, 3, private_anonymous())
+    let words = map(0, 4096, 3, private_anonymous())
+    rt_mem_store64(rt_mem_add(block, 8), words)
+    block
+}
+
+// What a build for threads checks before `main` (tests only, until the
+// worker pool): blocks allocated in one arena and freed in another come
+// back to the first, and the second's own go to its own list.
+fn arena_selftest() {
+    let first = new_thread_block()
+    let second = new_thread_block()
+    let _ = rt_mem_set_thread_pointer(first)
+    let a = alloc(24)
+    let b = alloc(24)
+    let _ = rt_mem_set_thread_pointer(second)
+    let c = alloc(24)
+    free(a)
+    free(b)
+    free(c)
+    if alloc(24) != c {
+        exit(70)
+    }
+    let _ = rt_mem_set_thread_pointer(first)
+    if alloc(24) != a {
+        exit(71)
+    }
+    if alloc(24) != b {
+        exit(72)
+    }
+    free(a)
+    free(b)
 }
 
 // Copy the `count` bytes at `from` to `to`, which do not overlap, a word
@@ -11405,7 +11521,7 @@ fn limit_reached() -> Int {
 // (`P0040`). Before this, nothing is checked.
 pub fn memory_limit_start(limit: Int, report: String) {
     rt_mem_store64(global(39), limit)
-    rt_mem_store64(global(55), rt_mem_text(report))
+    rt_mem_store64(global(56), rt_mem_text(report))
 }
 
 // The bytes of the block `alloc` gives an object of `size` bytes, header
@@ -11439,7 +11555,7 @@ fn spend_memory(bytes: Int) {
     let left = rt_mem_sub(rt_mem_load64(global(39)), bytes)
     if left < 0 {
         rt_mem_store64(global(39), limit_reached())
-        let _ = write_text(report_fd(), rt_mem_as_text(rt_mem_load64(global(55))))
+        let _ = write_text(report_fd(), rt_mem_as_text(rt_mem_load64(global(56))))
         panic_end_alone()
     }
     rt_mem_store64(global(39), left)
@@ -11454,7 +11570,7 @@ fn mark_counted(object: Int) {
 // Whether counting has started (`memory_limit_start`): until then a
 // block is neither counted nor marked.
 fn counting() -> Bool {
-    rt_mem_load64(global(55)) != 0
+    rt_mem_load64(global(56)) != 0
 }
 
 pub fn counted_alloc(size: Int) -> Int {
@@ -12556,7 +12672,7 @@ fn parse_float_text(text: String, lenient: Bool) -> Option<Float> {
 pub fn coverage_begin() {
     let at = env_lookup("OSKA_COVERAGE_NONCE")
     if at != 0 {
-        let room = global(57)
+        let room = global(58)
         var i = 0
         while i < 32 && rt_mem_load8(rt_mem_add(at, i)) != 0 {
             rt_mem_store8(rt_mem_add(room, i), rt_mem_load8(rt_mem_add(at, i)))
@@ -12588,8 +12704,8 @@ pub fn exit_covered(status: Int) {
 // The trailer: the mark, the 32 bytes of the nonce and the counters.
 fn coverage_trailer() {
     let _ = write_text(1, "oska-coverage-counts ")
-    let _ = write_all(1, global(57), 32)
-    let _ = write_all(1, global(61), rt_mem_shl(rt_mem_load64(global(56)), 3))
+    let _ = write_all(1, global(58), 32)
+    let _ = write_all(1, global(62), rt_mem_shl(rt_mem_load64(global(57)), 3))
 }
 
 // `on_exception` for a covered test executable on Windows: a fault ends
