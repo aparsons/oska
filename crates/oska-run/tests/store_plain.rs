@@ -265,6 +265,34 @@ fn a_store_reads_back_and_a_second_session_writes_on() {
 }
 
 #[test]
+fn a_snapshot_round_trips_and_is_sealed_under_the_store_key() {
+    let mut host = world();
+    let snapshot = program(
+        KEY,
+        "    let r = store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.Plain, |s: store.Store<Item>| {\n        var st = s\n        let _ = st.snapshot()\n        \"done\"\n    })\n    match r {\n        Ok(text) => io.println(text)?\n        Err(e) => io.println(json.encode(e.to_json()))?\n    }",
+    );
+    assert_eq!(stdout(&mut host, &snapshot), "done\n");
+    // A snapshot is sealed under the store key in every mode: its records
+    // are not in the clear and it names no mode.
+    let text = host
+        .file("data/snapshot")
+        .expect("the snapshot")
+        .to_string();
+    assert!(
+        !text.contains("\"k2\"") && !text.contains("\"mode\""),
+        "{text}"
+    );
+    assert_eq!(
+        stdout(&mut host, &reads(KEY, "Plain")),
+        "2\n",
+        "the store reads back through its snapshot"
+    );
+    let out = stdout(&mut host, &describe(KEY));
+    assert!(out.contains("\"records\":2"), "{out}");
+    assert!(out.contains("\"mode\":\"plain\""), "{out}");
+}
+
+#[test]
 fn a_plain_store_has_no_key_and_the_key_never_reaches_the_directory() {
     let mut host = world();
     let log = log(&host);

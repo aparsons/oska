@@ -1187,7 +1187,7 @@ fn check_line(line: Untrusted<String>, number: Int, seq: Int, prev: Option<Untru
         }
         return Ok(Checked(id: parts.at(0), name: "", put: false, stored: value, written: written, format: format, mode: mode, tag: true, batch: false, entries: []))
     }
-        if op == Some("batch") {
+    if op == Some("batch") {
         if format < BATCH_FORMAT {
             return Err(content(number, "a batch in a format that has none"))
         }
@@ -1355,6 +1355,15 @@ fn replay<T>(text: Untrusted<String>, prk: Secret<Bytes>, codec: Codec<T>, floor
             }
             state.format = line_format(parts.at(1), at + 1)?
             state.mode = line_mode(parts.at(1), at + 1)?
+            // A plaintext store holds only `Public` records, a snapshot's
+            // included: a label above it is an edit.
+            if state.mode.plaintext() {
+                for entry in snap.labels.entries() {
+                    if entry.value.classification.rank() > 0 {
+                        return Err(chain(1, "the snapshot has a label above public in a store that keeps records in the clear"))
+                    }
+                }
+            }
             if snap.format > state.format {
                 state.format = snap.format
             }
@@ -1532,10 +1541,13 @@ fn snapshot_head(text: Untrusted<String>, prk: Secret<Bytes>) -> Result<SnapHead
 
 // The list a compression unit holds under `member` (`records` for a
 // snapshot, `entries` for a batch). A unit has `size`, the size of its text,
-// and `block`, the text as a block of `std.block`. The size is inside the
-// seal (or the chain, in a plaintext store) and is the bound that
+// and `block`, the text as a block of `std.block`. The size is the bound that
 // decompression gets: a block that gives more, or fewer, bytes than the size
-// is refused. `Err` is the reason the unit does not check.
+// is refused. In a Sealed store the seal authenticates the size. In a
+// plaintext store someone who rebuilds the chain picks it, so the size is
+// capped too: a unit never claims more than `json.MAX_LENGTH`, the most a
+// record holds, and a larger size is refused before anything is
+// decompressed. `Err` is the reason the unit does not check.
 fn unpack_unit(unit: json.Value, member: String) -> Result<List<json.Value>, String> {
     let size = match unit.int("size") {
         Some(n) => n
@@ -1545,6 +1557,9 @@ fn unpack_unit(unit: json.Value, member: String) -> Result<List<json.Value>, Str
     }
     if size < 0 {
         return Err("a unit with a size below zero")
+    }
+    if size > json.MAX_LENGTH {
+        return Err("a unit that claims more than a unit may hold")
     }
     let packed = match unit.text("block") {
         Some(t) => t
@@ -1596,9 +1611,10 @@ struct SnapItem {
 // snapshot has a `records` list whose records carry their own labels. A
 // compressed one (ticket #1107) has `units`: each unit has one label for
 // all its records, the size of its text, and the text as a block of
-// `std.block`. The size is inside the seal, so it is authenticated, and it
-// is the bound that decompression gets: a block that gives more, or fewer,
-// bytes than the size is refused, so a damaged file is no decompression bomb.
+// `std.block`. The size is the bound that decompression gets: a block that
+// gives more, or fewer, bytes than the size is refused, and a size above
+// `json.MAX_LENGTH` is refused before decompression (see `unpack_unit`), so a
+// damaged file is no decompression bomb, whatever the mode.
 // `Err` is the reason the snapshot does not check.
 fn snapshot_items(content: json.Value) -> Result<List<SnapItem>, String> {
     var items: List<SnapItem> = []
@@ -2626,9 +2642,10 @@ impl<T> Store<T> {
     // is one record with one label and one writer (the store's, under its
     // lock), so a unit never mixes trust, classification or writers. The
     // writes go in units of at most 64 KiB of text, each carrying the size of
-    // its text inside the record's seal (in a plaintext store, inside the
-    // hash chain), and opening refuses a unit that gives any other size, so a
-    // forged size is no decompression bomb (`S0004`). A store reads the same
+    // its text. Opening refuses a unit that gives any other size, and a size
+    // above `json.MAX_LENGTH` before it decompresses anything, so a forged
+    // size is no decompression bomb (`S0004`); in a plaintext store the cap
+    // is the whole bound, as the size is not sealed. A store reads the same
     // with and without compression, and the log may hold both kinds.
     pub fn batch_compressed(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
         self.write_batch(writes, true)

@@ -196,7 +196,7 @@ A store has a mode, chosen when it is created and written in every record's head
 | Classes it holds | Any the store knows | `Public` only | `Public` only |
 | Finds an edit with the chain rebuilt | Yes (`S0003`), the seal does not open | Yes, at the next tag (`S0003`), up to 64 records late | No |
 | Finds a cut or an older copy | With a checkpoint (`S0010`) | With a checkpoint (`S0010`) | With a checkpoint (`S0010`) |
-| Uses the store key | For every record | For the tags | No |
+| Uses the store key | For every record and the snapshot | For the tags and the snapshot | For the snapshot only |
 
 A program asks for a mode with `store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.Authenticated, body)`. Every mode takes the key argument and the checkpoint capability, so a program changes its mode by changing one argument. `store.open` is `open_with_mode` with `Sealed`, so no program gets a plaintext store by accident. A new store takes the mode it is opened with, and the first record fixes it.
 
@@ -208,11 +208,11 @@ Sealed is the store of the rest of this page. Each record is sealed, and its key
 
 An Authenticated store keeps its records in the clear, so other tools can read the file, and it has no confidentiality. It holds only `Public` records.
 
-The hash chain needs no key, so someone who edits the file can rebuild it. A keyed tag stops that: every 64 records, and when a session that wrote ends, the store appends a tag record, the HMAC-SHA-256 under the store key of the hash of the record before it. A tag that does not match is `S0003`: the key is wrong, or the file was edited and its chain rebuilt. An edit with a rebuilt chain is found when the next tag is checked, so the records after the last tag are the window in which an edit goes unseen. The window is at most 64 records (N = 64), and more only after a crash that skipped the closing tag. A cut at a line break is not found by the tags; that needs a signed checkpoint. The store key is never written to the directory, and a snapshot of an Authenticated store is still sealed under it.
+The hash chain needs no key, so someone who edits the file can rebuild it. A keyed tag stops that: every 64 records, and when a session that wrote ends, the store appends a tag record, the HMAC-SHA-256 under the store key of the hash of the record before it. A tag that does not match is `S0003`: the key is wrong, or the file was edited and its chain rebuilt. An edit with a rebuilt chain is found when the next tag is checked, so the records after the last tag are the window in which an edit goes unseen. The window is at most 64 records (N = 64), and more only after a crash that skipped the closing tag. A cut at a line break is not found by the tags; that needs a signed checkpoint. The store key is never written to the directory.
 
 ### Plain
 
-A Plain store keeps its records in the clear, like Authenticated, and has no key use and no tags. It holds only `Public` records. Only the hash chain and the signed checkpoint protect it. Plain protects against accidents, and against rollback only up to the last checkpoint. It does not find an edit made by someone who rebuilds the chain after the last checkpoint, and the checkpoint, kept outside the directory, is what finds a cut or an older copy (`S0010`).
+A Plain store keeps its records in the clear, like Authenticated, and its log uses no key and has no tags. A snapshot is the exception in every mode: it is sealed under the store key and writes no `mode`, so a Plain store needs the key to write a snapshot (`snapshot()` or `snapshot_compressed()`) and to read one, while its log records stay in the clear. It holds only `Public` records. Only the hash chain and the signed checkpoint protect it. Plain protects against accidents, and against rollback only up to the last checkpoint. It does not find an edit made by someone who rebuilds the chain after the last checkpoint, and the checkpoint, kept outside the directory, is what finds a cut or an older copy (`S0010`).
 
 ### What the plaintext modes do not protect
 
@@ -315,7 +315,7 @@ The rules (ADR 0055):
 
 - **The unit.** The text goes in compression units of at most 64 KiB of input (its decoded size). A record over that goes in a unit of its own.
 - **One label, one writer.** A unit never mixes records of different trust or classification, or of different writers. A snapshot's units each hold one label; a batch is one record with one label, so its units do too. A store has one writer at a time. Compression of data an attacker can influence next to a secret leaks the secret through the size of the output, so a unit never holds both.
-- **The size bound.** Each unit carries the size of its text, and the size is authenticated: inside the seal in a Sealed store, by the hash chain and the checkpoint in a plaintext one. Opening decompresses with that size as the bound and refuses a unit that gives any other size, so a damaged or forged file cannot make a decompression bomb. A bad snapshot unit damages the snapshot (see [snapshots](#snapshots)); a bad batch unit is `S0004`.
+- **The size bound.** Each unit carries the size of its text. Opening decompresses with that size as the bound and refuses a unit that gives any other size. In a Sealed store the seal authenticates the size. In a plaintext store the size is only in the clear, and someone who rebuilds the hash chain can pick it, so a size above 8 MiB (`json.MAX_LENGTH`, the most a record holds) is refused before anything is decompressed. A damaged or forged file cannot make a decompression bomb in any mode. A bad snapshot unit damages the snapshot (see [snapshots](#snapshots)); a bad batch unit is `S0004`.
 - **Reads are the same.** A store opens and reads the same with and without compression. The log may hold compressed and plain batches, and a later `snapshot()` or `snapshot_compressed()` replaces either kind of snapshot.
 
 The saving is the data's, so it is measured and not assumed (ticket #1109, `scripts/bench-native.sh`, the setup of [choose a mode](#choose-a-mode), 10,000 records):
