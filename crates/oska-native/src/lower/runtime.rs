@@ -371,6 +371,34 @@ impl Body<'_, '_> {
                 });
                 dst
             }
+            Runtime::Arena => {
+                let dst = self.temp();
+                if self.lowering.threads {
+                    // The thread's block: word 0 is its own address
+                    // (`SetThreadPointer`), word 1 its arena's address.
+                    let block = self.temp();
+                    self.push(Inst::ThreadPointer { dst: block });
+                    self.push(Inst::Load {
+                        width: crate::ir::Width::W64,
+                        dst,
+                        base: block,
+                        offset: layout::WORD,
+                    });
+                } else {
+                    // The process's one set of words, as `Globals`: a
+                    // program not built for threads has the code it
+                    // always had.
+                    self.push(Inst::Addr {
+                        dst,
+                        symbol: Symbol::Data(0),
+                    });
+                }
+                dst
+            }
+            Runtime::SetThreadPointer => {
+                self.push(Inst::SetThreadPointer { src: arg(0) });
+                self.constant(0)
+            }
             Runtime::Embedded => {
                 let dst = self.temp();
                 self.push(Inst::Addr {
