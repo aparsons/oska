@@ -402,14 +402,14 @@ fn the_mode_asked_for_must_be_the_mode_the_store_has() {
     let mut sealed = sealed_world();
     let before = log(&sealed);
     let out = stdout(&mut sealed, &puts(KEY, "Plain", 1));
-    assert!(out.contains("\"code\":\"S0024\""), "{out}");
+    assert!(out.contains("\"code\":\"S0033\""), "{out}");
     assert_eq!(log(&sealed), before);
 
     let mut plain = world();
     let before = log(&plain);
     for mode in ["Sealed", "Authenticated"] {
         let out = stdout(&mut plain, &puts(KEY, mode, 1));
-        assert!(out.contains("\"code\":\"S0024\""), "{mode}: {out}");
+        assert!(out.contains("\"code\":\"S0033\""), "{mode}: {out}");
     }
     assert_eq!(log(&plain), before);
 }
@@ -423,7 +423,7 @@ fn a_record_that_changes_the_mode_inside_the_log_is_refused() {
     });
     let mut host = with_lines(FakeHost::new().with_dir("data").with_dir("cp"), &edited);
     let out = stdout(&mut host, &describe(KEY));
-    assert!(out.contains("\"code\":\"S0024\""), "{out}");
+    assert!(out.contains("\"code\":\"S0033\""), "{out}");
     assert!(out.contains("\"line\":2"), "{out}");
 }
 

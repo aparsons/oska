@@ -19,7 +19,7 @@
 // Mode (ADR 0055). Each header names the store's mode (`sealed`; a header
 // with none is sealed). This version builds Sealed, Authenticated and Plain: a
 // header that names a name it does not know is `Mode`
-// (`S0024`), refused before the record is opened. A log has one mode: a
+// (`S0033`), refused before the record is opened. A log has one mode: a
 // record that names another than the one before it is `Mode` too.
 //
 // Plain (ticket #1103) is Authenticated without the tags and without a key:
@@ -30,7 +30,7 @@
 // Authenticated (ADR 0055, ticket #1104). The record's content follows its
 // header in the clear, as JSON, in place of the seal. Nothing is secret, so
 // the store accepts only `Public` records: a `put` above `Public` is `Class`
-// (`S0025`) and writes nothing, and a header whose class is not `public` is
+// (`S0034`) and writes nothing, and a header whose class is not `public` is
 // a corrupt log (`S0002`), so an editor cannot raise a label on the file.
 // The chain is rebuilt easily by someone with no key, so every `TAG_EVERY`
 // records, and when `open` ends, the store appends a tag record: an entry of
@@ -203,12 +203,12 @@ pub enum StoreError {
     // signed by another key, or the store is opened without the capability
     // that it needs. Nothing is read or repaired.
     Checkpoint(Int, String),
-    // `S0024`: the store's mode is not one this version can use: the line
+    // `S0033`: the store's mode is not one this version can use: the line
     // (`0` when the program asked for it) and the reason. A header that
     // names a mode this version does not know, a mode that is not built
     // yet, or a mode that is not the one the program asked for.
     Mode(Int, String),
-    // `S0025`: a record above `Public` was refused by a store whose mode
+    // `S0034`: a record above `Public` was refused by a store whose mode
     // keeps records in the clear: the line (`0` for a `put` or `delete`) and
     // the reason. Nothing is written.
     Class(Int, String),
@@ -219,7 +219,7 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0011`, `S0024` and `S0025`, one for each variant.
+    // The error's stable code: `S0001` to `S0011`, `S0033` and `S0034` (S0012 to S0032 are held by other specs), one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -232,8 +232,8 @@ impl StoreError {
             StoreError.Limit(_, _) => "S0008"
             StoreError.Format(_, _) => "S0009"
             StoreError.Checkpoint(_, _) => "S0010"
-            StoreError.Mode(_, _) => "S0024"
-            StoreError.Class(_, _) => "S0025"
+            StoreError.Mode(_, _) => "S0033"
+            StoreError.Class(_, _) => "S0034"
             StoreError.Batch(_, _) => "S0011"
         }
     }
@@ -1839,7 +1839,7 @@ fn close_tag(dir: DirWrite, cp: CheckpointCapability, read: DirRead, prk: Secret
 // must have. A store with no records yet is created in `mode`, with a marker
 // and a signed checkpoint like any new store (ADR 0053, ADR 0055): a plaintext
 // store is protected too. One that has records must already be in `mode`, or
-// the open is `Mode` (`S0024`). A plaintext store is never the result of a
+// the open is `Mode` (`S0033`). A plaintext store is never the result of a
 // default. `open` is this call with `Sealed`.
 // An Authenticated store ends the session with a tag over the chain when the
 // session wrote, and a checkpoint at the tag.

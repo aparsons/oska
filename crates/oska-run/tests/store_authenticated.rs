@@ -361,18 +361,18 @@ fn the_store_key_never_reaches_the_directory() {
 #[test]
 fn the_mode_asked_for_must_be_the_mode_the_store_has() {
     // Authenticated asked of a Sealed store, and Sealed (the default of
-    // `open`) of an Authenticated one, are `S0024`, and write nothing.
+    // `open`) of an Authenticated one, are `S0033`, and write nothing.
     let mut sealed = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(stdout(&mut sealed, &puts(KEY, "Sealed", 2)), "done\n");
     let before = log(&sealed);
     let out = stdout(&mut sealed, &puts(KEY, "Authenticated", 1));
-    assert!(out.contains("\"code\":\"S0024\""), "{out}");
+    assert!(out.contains("\"code\":\"S0033\""), "{out}");
     assert_eq!(log(&sealed), before);
 
     let mut auth = world(2);
     let before = log(&auth);
     let out = stdout(&mut auth, &puts(KEY, "Sealed", 1));
-    assert!(out.contains("\"code\":\"S0024\""), "{out}");
+    assert!(out.contains("\"code\":\"S0033\""), "{out}");
     assert_eq!(log(&auth), before);
 }
 
@@ -385,7 +385,7 @@ fn a_record_that_changes_the_mode_inside_the_log_is_refused() {
     });
     let mut host = with_lines(FakeHost::new().with_dir("data").with_dir("cp"), &edited);
     let out = stdout(&mut host, &describe(KEY));
-    assert!(out.contains("\"code\":\"S0024\""), "{out}");
+    assert!(out.contains("\"code\":\"S0033\""), "{out}");
     assert!(out.contains("\"line\":2"), "{out}");
 }
 

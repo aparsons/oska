@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `std.store`'s mode (#1102, spec #1072, ADR 0055): every record's header
 //! names the store's mode, a new store is Sealed unless the program asks,
-//! a mode this version does not know is refused with `S0024`, and
+//! a mode this version does not know is refused with `S0033`, and
 //! `describe` shows the mode. The programs are Oska programs; each also runs
 //! natively on Linux and must print the same (`common/mod.rs`). What they
 //! print is the golden file `tests/golden/store_mode.txt`.
@@ -171,10 +171,10 @@ fn a_mode_this_version_does_not_know_is_refused_with_a_typed_error() {
     let mut host = world_with_mode("\"mode\":\"glass\"");
     let before = log(&host);
     let out = stdout(&mut host, DESCRIBE);
-    assert!(out.contains("\"code\":\"S0024\""), "{out}");
+    assert!(out.contains("\"code\":\"S0033\""), "{out}");
     assert!(out.contains("not one this version knows"), "{out}");
     assert!(out.contains("\"line\":1"), "{out}");
-    assert!(stdout(&mut host, PUT).contains("\"code\":\"S0024\""));
+    assert!(stdout(&mut host, PUT).contains("\"code\":\"S0033\""));
     assert_eq!(log(&host), before, "nothing is written");
 }
 
@@ -182,7 +182,7 @@ fn a_mode_this_version_does_not_know_is_refused_with_a_typed_error() {
 fn a_mode_that_is_not_a_name_is_refused() {
     let mut host = world_with_mode("\"mode\":7");
     let out = stdout(&mut host, DESCRIBE);
-    assert!(out.contains("\"code\":\"S0024\""), "{out}");
+    assert!(out.contains("\"code\":\"S0033\""), "{out}");
 }
 
 #[test]
