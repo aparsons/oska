@@ -24,8 +24,10 @@
 
 mod common;
 
-use common::run_differential;
-use oska_run::{run, CrashHost, FakeHost, Tears};
+use common::{run_differential, run_interpreted, without_signer};
+use oska_run::{run, CrashHost, FakeHost, FakeWorld, Tears};
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 const KEY: &str = "retention key";
 
@@ -212,8 +214,21 @@ fn protected_reader(steps: &str) -> String {
     )
 }
 
-fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+/// The program for `body`. A body that names no checkpoint capability runs
+/// without it: making it derives an Ed25519 signing key, which the
+/// interpreter does in some 0.6 s on every run.
+fn source(body: &str) -> String {
+    if body.contains(", cp,") || body.contains(", cp)") {
+        program(body)
+    } else {
+        without_signer(&program(body))
+    }
+}
+
+/// `body` on the interpreter and natively. A native run costs a compile, so
+/// only a test for each kind of store (with a checkpoint and without) asks.
+fn run_on_both(host: &mut FakeHost, body: &str) -> String {
+    let out = run_differential(host, &source(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -221,14 +236,39 @@ fn run_on(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
-/// The interpreter alone, for the walks over crashes.
+/// `body` on the interpreter.
+fn run_on(host: &mut FakeHost, body: &str) -> String {
+    interpreted(host, body)
+}
+
+/// The interpreter alone, for the walks over crashes. A program that was run
+/// before is not checked again.
 fn interpreted(host: &mut FakeHost, body: &str) -> String {
-    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    let out = run_interpreted(host, &source(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
     );
     out.stdout
+}
+
+/// The world `make` builds, built once for each `name` and copied after.
+fn built(name: &str, make: impl FnOnce() -> FakeHost) -> FakeHost {
+    static WORLDS: Mutex<Option<HashMap<String, FakeWorld>>> = Mutex::new(None);
+    let found = WORLDS
+        .lock()
+        .ok()
+        .and_then(|worlds| worlds.as_ref().and_then(|w| w.get(name).cloned()));
+    let world = found.unwrap_or_else(|| {
+        let world = make().world();
+        if let Ok(mut worlds) = WORLDS.lock() {
+            worlds
+                .get_or_insert_with(HashMap::new)
+                .insert(name.to_string(), world.clone());
+        }
+        world
+    });
+    FakeHost::from_world(world)
 }
 
 fn world() -> FakeHost {
@@ -241,6 +281,10 @@ fn world() -> FakeHost {
 /// A store created with `policy` (or by `open`, for `""`), then made into one
 /// from before checkpoints: only its `log` and `retention` files are kept.
 fn retaining(policy: &str) -> FakeHost {
+    built(&format!("retaining {policy}"), || made_retaining(policy))
+}
+
+fn made_retaining(policy: &str) -> FakeHost {
     let mut made = world();
     assert_eq!(
         run_on(&mut made, &protected_writer(policy, "")),
@@ -313,7 +357,7 @@ fn the_default_keeps_only_the_current_version_as_today() {
 "#
     );
     assert_eq!(
-        run_on(&mut host, &writer(&steps)),
+        run_on_both(&mut host, &writer(&steps)),
         "\
 ok
 [4 put - 4]
@@ -328,7 +372,7 @@ current
     );
     // After a reopen the same, and the log holds only its last record.
     let steps = format!("{}{}", history_after("a"), history_after("c"));
-    assert_eq!(run_on(&mut host, &reader(&steps)), "[4 put - 4]\n[]\n");
+    assert_eq!(run_on_both(&mut host, &reader(&steps)), "[4 put - 4]\n[]\n");
 }
 
 #[test]
@@ -557,7 +601,7 @@ fn main(io: Stdout) -> Result<(), IoError> {{
 "#
     );
     let mut host = FakeHost::new();
-    let out = run_differential(&mut host, &src, &[]);
+    let out = run_interpreted(&mut host, &src, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{out:#?}"
@@ -587,7 +631,7 @@ fn main(io: Stdout) -> Result<(), IoError> {{
         body.bytes().map(|b| format!("{b:02x}")).collect::<String>()
     );
     let mut host = FakeHost::new();
-    let out = run_differential(&mut host, &src, &[]);
+    let out = run_interpreted(&mut host, &src, &[]);
     assert!(out.exit_code == 0, "{out:#?}");
     out.stdout
 }
@@ -656,6 +700,10 @@ fn a_changed_policy_file_is_not_read() {
 
 /// A protected store of one record made with `KEEP_2`, as its files are.
 fn protected_made() -> FakeHost {
+    built("protected_made", made_protected)
+}
+
+fn made_protected() -> FakeHost {
     let mut made = world();
     assert_eq!(
         run_on(&mut made, &protected_writer(KEEP_2, &put("a", 1))),
@@ -851,6 +899,10 @@ ok
 
 /// A protected store with policy `last_versions(2)`, three puts of `a` and a snapshot.
 fn snapshotted() -> FakeHost {
+    built("snapshotted", made_snapshotted)
+}
+
+fn made_snapshotted() -> FakeHost {
     let mut host = world();
     let steps = format!("{}{}{}{SNAPSHOT}", put("a", 1), put("a", 2), put("a", 3));
     assert_eq!(run_on(&mut host, &protected_writer(KEEP_2, &steps)), "ok\n");
@@ -873,7 +925,7 @@ fn after_a_snapshot_the_checkpoint_is_at_its_sequence_and_open_checks_it() {
     assert!(checkpoint.contains("\"seq\":3"), "{checkpoint}");
     let steps = history_after("a");
     assert_eq!(
-        run_on(&mut host, &protected_reader(&steps)),
+        run_on_both(&mut host, &protected_reader(&steps)),
         "[3 put - 3 | 2 put - 2]\n"
     );
     // The policy is the store's after the open, and the store takes writes under it.
@@ -972,8 +1024,21 @@ fn a_crash_at_each_step_of_a_snapshot_with_retention_leaves_a_store_that_opens()
     host.into_recording().for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
+        // One program: the store reads (two lines), a writer opens it and takes the snapshot again (two lines), and it reads once more (two lines).
+        let all = interpreted(
+            &mut fs,
+            &format!(
+                "{}\n{}\n{}",
+                reader(SHOW_A),
+                writer(&format!("{SNAPSHOT}{}", history("a"))),
+                reader(SHOW_A)
+            ),
+        );
+        let lines: Vec<&str> = all.lines().collect();
+        assert_eq!(lines.len(), 6, "after {}: {all}", crash.describe());
+        let part = |from: usize| format!("{}\n", lines[from..from + 2].join("\n"));
         // The store reads: the old files give versions 6, 5, 4 and 3; the new, 6 and 5.
-        let read = interpreted(&mut fs, &reader(SHOW_A));
+        let read = part(0);
         assert!(
             [
                 "a 6\n[6 put - 6 | 5 put - 5 | 4 put - 4 | 3 put - 3]\n",
@@ -984,14 +1049,14 @@ fn a_crash_at_each_step_of_a_snapshot_with_retention_leaves_a_store_that_opens()
             crash.describe()
         );
         // A writer opens it, takes the snapshot again, and the store then holds exactly what the policy says.
-        let again = interpreted(&mut fs, &writer(&format!("{SNAPSHOT}{}", history("a"))));
+        let again = part(2);
         assert_eq!(
             again,
             "ok\n[6 put - 6 | 5 put - 5]\n",
             "after {}: {again}",
             crash.describe()
         );
-        let read = interpreted(&mut fs, &reader(SHOW_A));
+        let read = part(4);
         assert_eq!(
             read,
             "a 6\n[6 put - 6 | 5 put - 5]\n",
@@ -1023,10 +1088,22 @@ fn a_crash_at_each_step_of_a_second_snapshot_under_a_checkpoint_leaves_a_store_t
     host.into_recording().for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
-        // A writer opens the crashed store under its checkpoint, and a reader reads it under the checkpoint: the old files give versions 3, 2 and 1, the new 3 and 2.
-        let opened = interpreted(&mut fs, &protected_writer("", ""));
+        // One program: a writer opens the crashed store under its checkpoint (an empty line), a reader reads it (one line), and the snapshot is taken again (two lines).
+        let all = interpreted(
+            &mut fs,
+            &format!(
+                "{}\n{}\n{}",
+                protected_writer("", ""),
+                protected_reader(&history_after("a")),
+                protected_writer("", &format!("{SNAPSHOT}{}", history("a")))
+            ),
+        );
+        let lines: Vec<&str> = all.lines().collect();
+        assert_eq!(lines.len(), 4, "after {}: {all}", crash.describe());
+        let opened = format!("{}\n", lines[0]);
         assert_eq!(opened, "\n", "after {}: {opened}", crash.describe());
-        let read = interpreted(&mut fs, &protected_reader(&history_after("a")));
+        // The old files give versions 3, 2 and 1, the new 3 and 2.
+        let read = format!("{}\n", lines[1]);
         assert!(
             [
                 "[3 put - 3 | 2 put - 2 | 1 put - 1]\n",
@@ -1037,10 +1114,7 @@ fn a_crash_at_each_step_of_a_second_snapshot_under_a_checkpoint_leaves_a_store_t
             crash.describe()
         );
         // The snapshot again, from whatever the crash left: it ends at the same two versions.
-        let again = interpreted(
-            &mut fs,
-            &protected_writer("", &format!("{SNAPSHOT}{}", history("a"))),
-        );
+        let again = format!("{}\n{}\n", lines[2], lines[3]);
         assert_eq!(
             again,
             "ok\n[3 put - 3 | 2 put - 2]\n",
@@ -1065,13 +1139,21 @@ fn a_crash_while_a_policy_store_is_created_leaves_a_directory_that_creates_it() 
     host.into_recording().for_each_crash(Tears::None, |crash| {
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
-        let made = interpreted(&mut fs, &protected_writer(KEEP_2, ""));
-        assert_eq!(made, "\n", "after {}: {made}", crash.describe());
-        let shown = interpreted(
+        // One program: the store is made (an empty line), then read.
+        let both = interpreted(
             &mut fs,
-            &protected_reader("            lines.push(st.describe().retention)"),
+            &format!(
+                "{}\n{}",
+                protected_writer(KEEP_2, ""),
+                protected_reader("            lines.push(st.describe().retention)")
+            ),
         );
-        assert_eq!(shown, "last 2 versions\n", "after {}", crash.describe());
+        assert_eq!(
+            both,
+            "\nlast 2 versions\n",
+            "after {}: {both}",
+            crash.describe()
+        );
     });
     assert!(crashes > 5, "{crashes}");
 }

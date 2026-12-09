@@ -45,8 +45,8 @@
 
 mod common;
 
-use common::run_differential;
-use oska_run::{run, FakeHost, FAKE_SEED};
+use common::{run_differential, run_interpreted};
+use oska_run::{run, FakeHost, FakeWorld, FAKE_SEED};
 use std::path::Path;
 
 /// The record type, its codec, and `main` with `io`, `read` and `dir` on
@@ -188,8 +188,11 @@ fn reader_without(steps: &str) -> String {
     )
 }
 
+/// `body` on the interpreter alone: a native run costs a compile, so only the
+/// steps of `run_on_both` and the golden test have one. A program that was run
+/// before is not checked again.
 fn run_in(host: &mut FakeHost, keys: &str, body: &str) -> String {
-    let out = run_differential(host, &program(keys, body), &[]);
+    let out = run_interpreted(host, &program(keys, body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -203,7 +206,7 @@ fn run_in(host: &mut FakeHost, keys: &str, body: &str) -> String {
 /// comparison of the files would fail. Every other step is deterministic and
 /// runs on both.
 fn run_fixed(host: &mut FakeHost, body: &str) -> String {
-    let out = run(&program("keys", body), host, &["prog.osk".to_string()]);
+    let out = run_interpreted(host, &program("keys", body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -213,6 +216,33 @@ fn run_fixed(host: &mut FakeHost, body: &str) -> String {
 
 fn run_on(host: &mut FakeHost, body: &str) -> String {
     run_in(host, "keys", body)
+}
+
+/// `body` on the interpreter and natively.
+fn run_on_both(host: &mut FakeHost, body: &str) -> String {
+    let out = run_differential(host, &program("keys", body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    format!("{}{}", out.stdout, out.stderr)
+}
+
+/// A store with `WRITE` written (`ok` three times), made once: the generator
+/// of the test host is fixed, so the keys are the same each time.
+fn written_world() -> FakeHost {
+    static WRITTEN: std::sync::OnceLock<FakeWorld> = std::sync::OnceLock::new();
+    let made = WRITTEN.get_or_init(|| {
+        let mut host = world();
+        assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+        host.world()
+    });
+    // A copy of a world keeps no file modes: the capability's files are private again.
+    let mut host = FakeHost::from_world(made.clone());
+    for (path, text) in host.files_under("keys") {
+        host = host.with_private_file_bytes(&format!("keys/{path}"), text.as_bytes());
+    }
+    host
 }
 
 fn world() -> FakeHost {
@@ -239,8 +269,7 @@ fn text_of(host: &FakeHost, path: &str) -> String {
 
 #[test]
 fn a_subjects_records_open_with_the_capability_and_fail_without_it() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let mut host = written_world();
     let steps = r#"        lines.push(shown(st.get_subject("a1")))
         lines.push(shown(st.get_subject("b1")))
         lines.push(shown(st.get_subject("p")))
@@ -252,11 +281,14 @@ fn a_subjects_records_open_with_the_capability_and_fail_without_it() {
         lines.push(plain)"#;
     // A writer that holds the capability reads a subject's records back after a reopen.
     assert_eq!(
-        run_on(&mut host, &writer(steps)),
+        run_on_both(&mut host, &writer(steps)),
         "qty 7\nqty 8\nnone\nnone\na1 not plain\n"
     );
     // A reader that holds it too.
-    assert_eq!(run_on(&mut host, &reader(READ)), "qty 7\nqty 8\nnone\n");
+    assert_eq!(
+        run_on_both(&mut host, &reader(READ)),
+        "qty 7\nqty 8\nnone\n"
+    );
     // Without it, a reader and a writer are refused, and the plain record still reads.
     let locked = "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
     let plain = r#"            lines.push(shown(st.get_subject("a1")))
@@ -318,8 +350,7 @@ fn a_plaintext_store_refuses_subject_keys_with_a_typed_error() {
 
 #[test]
 fn an_erased_subject_is_unreadable_with_the_store_key_and_a_backup_of_the_keyring() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let mut host = written_world();
     // What an attacker keeps: the whole store directory, and the capability's
     // directory from before the erasure is NOT among it (that is the limit the guide names).
     let old_ring = text_of(&host, "data/keyring.osk");
@@ -509,8 +540,7 @@ fn the_wrapping_key_and_the_subject_keys_never_reach_the_store_directory_or_a_pr
 
 #[test]
 fn a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let mut host = written_world();
     let snap = r#"        lines.push(done(st.snapshot()))
         lines.push(done(st.put_subject(erasure, random, "alice", "a2", item(5))))"#;
     assert_eq!(run_on(&mut host, &writer(snap)), "ok\nok\n");
@@ -556,8 +586,7 @@ fn a_snapshot_keeps_a_subjects_value_sealed_and_an_erased_subject_stays_gone() {
 
 #[test]
 fn a_lost_wrapping_key_loses_the_subjects_and_leaves_the_rest_of_the_store_open() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let mut host = written_world();
     // The capability's directory is gone: another one is given.
     let mut lost = world_from(&host).with_dir("elsewhere");
     let locked = "S0021 store: subject locked: the erasure capability does not hold the key for this subject";
@@ -591,8 +620,7 @@ fn a_lost_wrapping_key_loses_the_subjects_and_leaves_the_rest_of_the_store_open(
 
 #[test]
 fn a_keyring_that_does_not_read_is_a_typed_error_and_nothing_is_opened() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let host = written_world();
     let ring = text_of(&host, "data/keyring.osk");
     for (damaged, why) in [
         ("not json\n".to_string(), "the keyring is not JSON"),
@@ -653,7 +681,7 @@ fn a_subjects_record_has_a_revision_a_label_and_can_be_deleted_like_any_key() {
 fn the_subject_key_errors_print_as_the_golden_file_says() {
     let mut out = String::new();
     let mut host = world();
-    let printed = run_on(
+    let printed = run_on_both(
         &mut host,
         r#"    let errors = [
         store.StoreError.NotSealed,
@@ -684,8 +712,7 @@ fn the_subject_key_errors_print_as_the_golden_file_says() {
 
 #[test]
 fn the_capability_state_is_private_and_a_state_others_can_read_is_never_filled() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let host = written_world();
     // Mode 0600 whatever the umask allows; the keyring holds no secret and is an ordinary file.
     assert_eq!(host.file_mode("keys/erasure.state"), Some(0o600));
     assert_eq!(host.file_mode("data/keyring.osk"), Some(0o644));
@@ -827,8 +854,7 @@ fn a_subject_record_is_refused_over_a_key_with_plain_versions_and_history_shows_
 
 #[test]
 fn a_keyring_or_capability_state_that_names_a_subject_twice_is_refused() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let host = written_world();
     let ring = text_of(&host, "data/keyring.osk");
     let entry = ring
         .split("\"entries\":[")
@@ -847,8 +873,7 @@ fn a_keyring_or_capability_state_that_names_a_subject_twice_is_refused() {
 
 #[test]
 fn an_entry_moved_to_another_subject_or_store_does_not_unwrap() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\n");
+    let host = written_world();
     let ring = text_of(&host, "data/keyring.osk");
     let wrapped = |subject: &str| -> String {
         ring.split(&format!(

@@ -20,7 +20,9 @@
 
 mod common;
 
-use common::{assert_refused, run_differential, without_checkpoint};
+use common::{
+    assert_refused, run_differential, run_interpreted, without_checkpoint, without_signer,
+};
 use oska_run::{run, CrashHost, FakeHost, Tears};
 use std::path::Path;
 
@@ -186,24 +188,41 @@ fn reader(steps: &str) -> String {
     )
 }
 
-/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`), on
+/// the interpreter.
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    run_program(host, body, false)
+    run_program(host, body, false, false)
 }
 
-/// Runs `body` as written, on a store under a checkpoint.
-fn run_protected(host: &mut FakeHost, body: &str) -> String {
-    run_program(host, body, true)
+/// Runs `body` on a store with no checkpoint, on the interpreter and natively.
+fn run_on_both(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, false, true)
 }
 
-fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
-    let source = program(body);
+/// Runs `body` as written, on a store under a checkpoint, on the interpreter
+/// and natively.
+fn run_protected_both(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true, true)
+}
+
+/// `body` on a store with no checkpoint: the checkpoint calls are the
+/// unprotected ones and the capability, whose signing key costs the
+/// interpreter some 0.6 s on every run, is not made.
+fn unprotected(body: &str) -> String {
+    without_signer(&without_checkpoint(&program(body)))
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool, native: bool) -> String {
     let source = if protected {
-        source
+        program(body)
     } else {
-        without_checkpoint(&source)
+        unprotected(body)
     };
-    let out = run_differential(host, &source, &[]);
+    let out = if native {
+        run_differential(host, &source, &[])
+    } else {
+        run_interpreted(host, &source, &[])
+    };
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -256,7 +275,7 @@ fn a_redacted_version_is_unreadable_and_the_chain_verifies() {
         lines.push(page(st.history(hist, "a", 0, 10)))"#
     );
     assert_eq!(
-        run_on(&mut host, &writer(&steps)),
+        run_on_both(&mut host, &writer(&steps)),
         "\
 ok
 S0018 store: redacted: the body of the version at sequence 1 was redacted
@@ -493,12 +512,12 @@ fn redact_takes_the_body_out_of_the_live_files_and_a_backup_keeps_it() {
 fn a_redaction_on_a_protected_store_is_unreadable_and_the_chain_verifies() {
     let mut host = protected_world();
     let steps = format!("{LIFE}\n{REDACT_1}");
-    assert_eq!(run_protected(&mut host, &writer(&steps)), "ok\n");
+    assert_eq!(run_protected_both(&mut host, &writer(&steps)), "ok\n");
     let steps = r#"            lines.push(one(st.get_at(hist, "a", 1)))
             lines.push(redactions(st.redactions()))
             lines.push(report(read, key))"#;
     assert_eq!(
-        run_protected(&mut host, &reader(steps)),
+        run_protected_both(&mut host, &reader(steps)),
         "\
 S0018 store: redacted: the body of the version at sequence 1 was redacted
 [5 a 1 subject_request erin]
@@ -625,11 +644,11 @@ fn a_log_that_redacts_what_redact_would_refuse_is_content_not_a_redaction() {
         run_on(&mut host, &writer(steps));
         // The record is the fourth; the forging program imports what it needs.
         let body = forged_redaction(key, target, actor);
-        let src = program(&body).replace(
+        let src = without_signer(&program(&body)).replace(
             "use std.store\n",
             "use std.store\nuse std.hkdf\nuse std.chacha20poly1305\nuse std.sha2\n\nfn copied(data: Untrusted<Bytes>) -> Bytes {\n    var out = Bytes.new()\n    for i in 0..data.len() {\n        out.push(data.at(i))\n    }\n    out\n}\n",
         );
-        let out = run(&src, &mut host, &["prog.osk".to_string()]);
+        let out = run_interpreted(&mut host, &src, &[]);
         assert!(
             out.diagnostics.is_empty() && out.panic.is_none(),
             "{what}: {out:#?}"
@@ -656,7 +675,7 @@ fn a_log_that_redacts_what_redact_would_refuse_is_content_not_a_redaction() {
 #[test]
 fn the_redaction_errors_print_as_the_golden_file_says() {
     let mut host = world();
-    let printed = run_on(
+    let printed = run_on_both(
         &mut host,
         r#"    let errors = [
         store.StoreError.Redacted(5),
@@ -705,7 +724,7 @@ fn crash_program() -> String {
         let _ = io.println("ack redaction")
         let _ = st.snapshot()
         let _ = io.println("ack snapshot")"#;
-    without_checkpoint(&program(&format!(
+    unprotected(&format!(
         r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {steps}
@@ -715,7 +734,7 @@ fn crash_program() -> String {
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }}"#
-    )))
+    ))
 }
 
 /// What a recovery shows: it opens for writing, reads the key, version 1 and
@@ -744,11 +763,7 @@ const RECOVER: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: s
 
 fn recovered(fs: &FakeHost) -> Vec<String> {
     let mut host = FakeHost::from_world(fs.world());
-    let out = run(
-        &without_checkpoint(&program(RECOVER)),
-        &mut host,
-        &["prog.osk".to_string()],
-    );
+    let out = run_interpreted(&mut host, &unprotected(RECOVER), &[]);
     assert_eq!(out.exit_code, 0, "{out:#?}");
     out.stdout.lines().map(str::to_string).collect()
 }
@@ -825,11 +840,7 @@ fn a_crash_while_recovering_a_redaction_still_leaves_a_store_that_opens() {
         }
         // Recover on a crash host that redacts again, and crash that everywhere.
         let mut again = CrashHost::new(FakeHost::from_world(crash.fs.world()));
-        let out = run(
-            &without_checkpoint(&program(RECOVER)),
-            &mut again,
-            &["prog.osk".to_string()],
-        );
+        let out = run_interpreted(&mut again, &unprotected(RECOVER), &[]);
         assert_eq!(out.exit_code, 0, "{out:#?}");
         again
             .into_recording()

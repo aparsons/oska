@@ -22,14 +22,16 @@
 //! (`read_with`), so the readable-or-not claims are made by the attack test on a
 //! protected store, and the other tests ask what a write of the subject gives
 //! (`SubjectErased`, or `ok`). The crash sweep runs on the interpreter over
-//! `oska_run::CrashHost`. Programs that make no key run on the interpreter and
-//! natively (`common/mod.rs`) and must print the same; a step that makes a key
-//! draws it from the generator, which differs between the two, so those run on
-//! the interpreter only. Erase, hold, release, the refusals, the events and the
-//! reconciliation run natively as well through `run_differential` (`run_on`, which
-//! starts from a store whose keys the interpreter made); only the steps that make
-//! a key (`run_fixed`, the attack test's writes) and the crash sweep are
-//! interpreter-only.
+//! `oska_run::CrashHost`. A step that makes a key draws it from the generator,
+//! which differs between the interpreter and a native run, so those run on the
+//! interpreter only. A native run costs a compile each, so the steps run
+//! natively as well through `run_differential` (`run_on_both`, which starts from
+//! a store whose keys the interpreter made) are the second-erase and the
+//! chain-event tests and the attack test's keyless reader; the rest run on the
+//! interpreter, and a program that is run again is checked once
+//! (`run_interpreted`). A store with no checkpoint does not make the
+//! capability, whose signing key costs the interpreter 0.6 s a run
+//! (`without_signer`).
 #![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 #![expect(
     clippy::expect_used,
@@ -38,7 +40,7 @@
 
 mod common;
 
-use common::{run_differential, without_checkpoint};
+use common::{run_differential, run_interpreted, without_checkpoint, without_signer};
 use oska_run::{run, CrashHost, FakeHost, Tears};
 
 /// The record type, its codec, the erasure capability `erasure` over `/keys`,
@@ -207,17 +209,25 @@ fn protected_reader_without(steps: &str) -> String {
     )
 }
 
-fn run_program(host: &mut FakeHost, body: &str, protected: bool, fixed: bool) -> String {
-    let source = program(body);
+/// `body` as a program: on a store with no checkpoint, the checkpoint calls are
+/// the unprotected ones and the capability, whose signing key costs the
+/// interpreter some 0.6 s on every run, is not made.
+fn unprotected(body: &str) -> String {
+    without_signer(&without_checkpoint(&program(body)))
+}
+
+/// Run `body` on `host`. `native` also runs it natively, which costs a compile
+/// each, so only some tests ask for it; `fixed` (a step that makes a key) never does.
+fn run_program(host: &mut FakeHost, body: &str, protected: bool, native: bool) -> String {
     let source = if protected {
-        source
+        program(body)
     } else {
-        without_checkpoint(&source)
+        unprotected(body)
     };
-    let out = if fixed {
-        run(&source, host, &["prog.osk".to_string()])
-    } else {
+    let out = if native {
         run_differential(host, &source, &[])
+    } else {
+        run_interpreted(host, &source, &[])
     };
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -227,13 +237,18 @@ fn run_program(host: &mut FakeHost, body: &str, protected: bool, fixed: bool) ->
 }
 
 /// A step on a store with no checkpoint that makes no key: interpreter and native.
+fn run_on_both(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, false, true)
+}
+
+/// A step on a store with no checkpoint that makes no key: interpreter only.
 fn run_on(host: &mut FakeHost, body: &str) -> String {
     run_program(host, body, false, false)
 }
 
 /// A step on a store with no checkpoint that makes a key: interpreter only.
 fn run_fixed(host: &mut FakeHost, body: &str) -> String {
-    run_program(host, body, false, true)
+    run_program(host, body, false, false)
 }
 
 /// A step on a store under a checkpoint that makes no key.
@@ -243,7 +258,7 @@ fn run_protected(host: &mut FakeHost, body: &str) -> String {
 
 /// A step on a store under a checkpoint that makes a key: interpreter only.
 fn run_protected_fixed(host: &mut FakeHost, body: &str) -> String {
-    run_program(host, body, true, true)
+    run_program(host, body, true, false)
 }
 
 /// A store with no checkpoint: an empty log is what `open_unprotected` takes.
@@ -256,6 +271,24 @@ fn protected_world() -> FakeHost {
         .with_dir("data")
         .with_dir("cp")
         .with_dir("keys")
+}
+
+/// A store with no checkpoint with `WRITE` written (`ok` four times), made once
+/// by the first test that asks: the keys it makes are random, and no test
+/// reads them.
+fn written_world() -> FakeHost {
+    static WRITTEN: std::sync::OnceLock<oska_run::FakeWorld> = std::sync::OnceLock::new();
+    let made = WRITTEN.get_or_init(|| {
+        let mut host = world();
+        assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\nok\n");
+        host.world()
+    });
+    // A copy of a world keeps no file modes: the capability's files are private again.
+    let mut host = FakeHost::from_world(made.clone());
+    for (path, text) in host.files_under("keys") {
+        host = host.with_private_file_bytes(&format!("keys/{path}"), text.as_bytes());
+    }
+    host
 }
 
 /// A new world with the files of `host`'s `data`, `cp` and `keys` directories.
@@ -383,8 +416,7 @@ fn after_erase_the_subjects_records_are_unreadable_in_every_copy() {
 
 #[test]
 fn a_second_erase_reports_already_erased_and_the_rest_is_refused_with_a_typed_error() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\nok\n");
+    let mut host = written_world();
     let steps = r#"        lines.push(done(st.erase(erasure, "bob", store.RedactReason.Legal)))
         st.set_actor("admin")
         lines.push(done(st.erase(erasure, "nobody", store.RedactReason.Legal)))
@@ -393,7 +425,7 @@ fn a_second_erase_reports_already_erased_and_the_rest_is_refused_with_a_typed_er
         lines.push(done(st.put_subject(erasure, random, "alice", "a3", item(1))))
         lines.push(done(st.put_subject(erasure, random, "bob", "b2", item(2))))"#;
     assert_eq!(
-        run_on(&mut host, &writer(steps)),
+        run_on_both(&mut host, &writer(steps)),
         format!("{NO_ACTOR}\n{LOCKED}\nok\n{ERASED}\n{ERASED}\nok\n")
     );
     // Nothing was written for bob's refused erasure: his entry is whole.
@@ -408,8 +440,7 @@ fn a_second_erase_reports_already_erased_and_the_rest_is_refused_with_a_typed_er
 
 #[test]
 fn erase_and_hold_are_chain_events_with_their_actor() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\nok\n");
+    let mut host = written_world();
     let steps = r#"        st.set_actor("hana")
         lines.push(done(st.hold(erasure, "alice", store.RedactReason.Legal)))
         st.set_actor("ivo")
@@ -418,7 +449,7 @@ fn erase_and_hold_are_chain_events_with_their_actor() {
         lines.push(done(st.erase(erasure, "alice", store.RedactReason.SubjectRequest)))
         lines.push(events(st.keyring_events()))
         lines.push(report(read, key))"#;
-    let out = run_on(&mut host, &writer(steps));
+    let out = run_on_both(&mut host, &writer(steps));
     // Each is a record of the chain: sequence numbers 5, 6 and 7 follow the four writes.
     let events =
         "5 hold alice legal hana; 6 release alice mistake ivo; 7 erase alice subject_request jon";
@@ -448,8 +479,7 @@ fn erase_and_hold_are_chain_events_with_their_actor() {
 
 #[test]
 fn a_held_subject_cannot_be_erased_or_redacted_and_nothing_changes() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\nok\n");
+    let mut host = written_world();
     let held = r#"        st.set_actor("hana")
         lines.push(done(st.hold(erasure, "alice", store.RedactReason.Legal)))
         lines.push(done(st.hold(erasure, "alice", store.RedactReason.Legal)))
@@ -632,8 +662,7 @@ fn a_hold_the_log_names_and_the_keyring_lacks_is_finished_on_open_and_a_snapshot
 
 #[test]
 fn an_erasure_the_log_names_and_the_keyring_lacks_is_finished_on_open_without_a_second_record() {
-    let mut host = world();
-    assert_eq!(run_fixed(&mut host, &writer(WRITE)), "ok\nok\nok\nok\n");
+    let mut host = written_world();
     let keyring_before = text_of(&host, "data/keyring.osk");
     let steps = r#"        st.set_actor("admin")
         lines.push(done(st.erase(erasure, "alice", store.RedactReason.SubjectRequest)))"#;
@@ -688,7 +717,7 @@ fn crash_program() -> String {
         let erased = done(st.erase(erasure, "alice", store.RedactReason.SubjectRequest))
         let _ = io.println("erase {erased}")
         let _ = io.println("ack erase")"#;
-    without_checkpoint(&program(&format!(
+    unprotected(&format!(
         r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {steps}
@@ -698,7 +727,7 @@ fn crash_program() -> String {
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }}"#
-    )))
+    ))
 }
 
 /// What a recovery shows: the keyring changes the log holds, whether a record
@@ -734,11 +763,7 @@ fn recovered(fs: &FakeHost) -> Vec<String> {
     for (path, text) in fs.files_under("keys") {
         host = host.with_private_file_bytes(&format!("keys/{path}"), text.as_bytes());
     }
-    let out = run(
-        &without_checkpoint(&program(RECOVER)),
-        &mut host,
-        &["prog.osk".to_string()],
-    );
+    let out = run_interpreted(&mut host, &unprotected(RECOVER), &[]);
     assert_eq!(out.exit_code, 0, "{out:#?}");
     out.stdout.lines().map(str::to_string).collect()
 }

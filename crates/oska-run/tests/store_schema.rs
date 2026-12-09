@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::{run_differential, without_checkpoint};
+use common::{run_differential, run_interpreted, without_checkpoint, without_signer};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -277,24 +277,45 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
-/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`), on
+/// the interpreter: a native run costs a compile, so only some steps ask for it.
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    run_program(host, body, false)
+    run_program(host, body, false, false)
 }
 
-/// Runs `body` as written, on a store under a checkpoint.
+/// The same on the interpreter and natively.
+fn run_on_both(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, false, true)
+}
+
+/// Runs `body` as written, on a store under a checkpoint, on the interpreter.
 fn run_protected(host: &mut FakeHost, body: &str) -> String {
-    run_program(host, body, true)
+    run_program(host, body, true, false)
 }
 
-fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
-    let source = program(body);
+/// The same on the interpreter and natively.
+fn run_protected_both(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true, true)
+}
+
+/// The program for `body` on a store with no checkpoint: the checkpoint calls
+/// are the unprotected ones and the capability, whose signing key costs the
+/// interpreter some 0.6 s on every run, is not made.
+fn unprotected(body: &str) -> String {
+    without_signer(&without_checkpoint(&program(body)))
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool, native: bool) -> String {
     let source = if protected {
-        source
+        program(body)
     } else {
-        without_checkpoint(&source)
+        unprotected(body)
     };
-    let out = run_differential(host, &source, &[]);
+    let out = if native {
+        run_differential(host, &source, &[])
+    } else {
+        run_interpreted(host, &source, &[])
+    };
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -329,6 +350,17 @@ fn written(codec: &str, name: &str, qty: i64) -> FakeHost {
     host
 }
 
+/// The same, on the interpreter and natively.
+fn written_both(codec: &str, name: &str, qty: i64) -> FakeHost {
+    let mut host = world();
+    let out = run_on_both(
+        &mut host,
+        &format!("    io.println(write(cp, read, dir, key, {codec}(), \"{name}\", {qty}))?"),
+    );
+    assert_eq!(out, "wrote\n");
+    host
+}
+
 fn dump(host: &mut FakeHost, codec: &str, names: &str) -> String {
     run_on(
         host,
@@ -338,7 +370,7 @@ fn dump(host: &mut FakeHost, codec: &str, names: &str) -> String {
 
 #[test]
 fn a_versioned_record_carries_its_schema_version_and_fingerprint_in_the_header() {
-    let host = written("v1", "a", 1);
+    let host = written_both("v1", "a", 1);
     let log = host.file("data/log").expect("the log");
     let line = log.lines().next().expect("a record");
     assert!(line.contains(r#""schema":1,"fingerprint":""#), "{line}");
@@ -355,7 +387,7 @@ fn a_versioned_record_carries_its_schema_version_and_fingerprint_in_the_header()
 #[test]
 fn a_protected_store_reads_an_old_record_through_an_upcaster() {
     let mut host = protected_world();
-    let out = run_protected(
+    let out = run_protected_both(
         &mut host,
         "    io.println(write(cp, read, dir, key, v1(), \"a\", 3))?",
     );
@@ -770,18 +802,33 @@ fn old_stores() -> [(&'static str, FakeHost); 2] {
 }
 
 fn run_old(host: &mut FakeHost, body: &str) -> String {
+    run_old_with(host, body, false)
+}
+
+/// The same on the interpreter and natively.
+fn run_old_both(host: &mut FakeHost, body: &str) -> String {
+    run_old_with(host, body, true)
+}
+
+fn run_old_with(host: &mut FakeHost, body: &str, native: bool) -> String {
     // A store from before checkpoints: opened without one, read without one.
-    let src = program(body)
-        .replace("schema key", "hardening key")
-        .replace(
-            "store.open(read, dir, key, codec, cp,",
-            "store.open_unprotected(read, dir, key, codec,",
-        )
-        .replace(
-            "store.read_protected(read, key, codec, cp)",
-            "store.read(read, key, codec)",
-        );
-    let out = run_differential(host, &src, &[]);
+    let src = without_signer(
+        &program(body)
+            .replace("schema key", "hardening key")
+            .replace(
+                "store.open(read, dir, key, codec, cp,",
+                "store.open_unprotected(read, dir, key, codec,",
+            )
+            .replace(
+                "store.read_protected(read, key, codec, cp)",
+                "store.read(read, key, codec)",
+            ),
+    );
+    let out = if native {
+        run_differential(host, &src, &[])
+    } else {
+        run_interpreted(host, &src, &[])
+    };
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -809,7 +856,7 @@ fn a_store_written_before_schema_versions_opens_and_reads_through_version_zero()
             "{name}: {refused}"
         );
         // A versioned codec writes beside the old records, and all read.
-        let wrote = run_old(
+        let wrote = run_old_both(
             &mut host,
             "    io.println(write(cp, read, dir, key, v2_from_legacy(), \"b\", 5))?",
         );

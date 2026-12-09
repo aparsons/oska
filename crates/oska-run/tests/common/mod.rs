@@ -87,6 +87,89 @@ fn drop_checkpoint(source: &str, from: &str, to: &str) -> String {
     out
 }
 
+/// `source` for a store with no checkpoint, with the checkpoint capability
+/// taken out of the program as well (after [`without_checkpoint`] nothing
+/// uses it): `main`'s `let cp = match capability(fs) { ... }`, the `cp`
+/// parameter of each helper and the `cp` argument of each helper call.
+///
+/// Making the capability derives an Ed25519 signing key, which the
+/// interpreter does in some 0.6 s on every run of the program. A call that
+/// still names `cp` (`open_with` and the like) no longer checks, so a test
+/// that needs the capability keeps its program as it is. A helper that names
+/// `cp` and that nothing calls is dropped.
+pub fn without_signer(source: &str) -> String {
+    let mut out = String::new();
+    let mut lines = source.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line
+            .trim_start()
+            .starts_with("let cp = match capability(fs) {")
+        {
+            let indent = line.len() - line.trim_start().len();
+            for next in lines.by_ref() {
+                if next.len() - next.trim_start().len() == indent && next.trim() == "}" {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    let out = out
+        .replace("cp: store.CheckpointCapability, ", "")
+        .replace("(cp, ", "(");
+    // A helper that still names `cp` and that nothing calls is dropped.
+    let chunks: Vec<&str> = out.split("\n\n").collect();
+    let kept: Vec<&str> = chunks
+        .iter()
+        .copied()
+        .filter(|chunk| {
+            let Some(name) = chunk
+                .strip_prefix("fn ")
+                .and_then(|rest| rest.split('(').next())
+            else {
+                return true;
+            };
+            let uses_cp = chunk.contains(", cp,") || chunk.contains(", cp)");
+            !(uses_cp && out.matches(&format!("{name}(")).count() == 1)
+        })
+        .collect();
+    kept.join("\n\n")
+}
+
+thread_local! {
+    /// The checked programs this thread has run, by source.
+    static CHECKED: std::cell::RefCell<
+        std::collections::HashMap<String, std::rc::Rc<oska_check::program::Program>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Run `src` on `host` on the interpreter alone, with `args` after the
+/// program path. The checked program is kept for the next run of the same
+/// source on this thread, so a sweep that runs one program on many worlds
+/// checks it once. A source that does not check runs through [`run`], for its
+/// diagnostics.
+pub fn run_interpreted(host: &mut dyn oska_run::Host, src: &str, args: &[&str]) -> RunOutcome {
+    let args: Vec<String> = std::iter::once(PROGRAM_PATH)
+        .chain(args.iter().copied())
+        .map(str::to_string)
+        .collect();
+    let program = CHECKED.with(|checked| {
+        let mut checked = checked.borrow_mut();
+        if let Some(program) = checked.get(src) {
+            return Some(program.clone());
+        }
+        let program = std::rc::Rc::new(oska_check::check_module(src).program?);
+        checked.insert(src.to_string(), program.clone());
+        Some(program)
+    });
+    match program {
+        Some(program) => oska_run::run_program(&program, host, &args),
+        None => run(src, host, &args),
+    }
+}
+
 /// The program path every helper passes as `args[0]`.
 pub const PROGRAM_PATH: &str = "prog.osk";
 

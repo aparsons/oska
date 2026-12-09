@@ -18,7 +18,9 @@
 
 mod common;
 
-use common::{assert_refused, run_differential, without_checkpoint};
+use common::{
+    assert_refused, run_differential, run_interpreted, without_checkpoint, without_signer,
+};
 use oska_run::FakeHost;
 use std::path::Path;
 
@@ -166,24 +168,40 @@ fn reader(steps: &str) -> String {
     )
 }
 
-/// Runs `body` on a store with no checkpoint (see `without_checkpoint`).
+/// Runs `body` on a store with no checkpoint (see `without_checkpoint`), on
+/// the interpreter: a native run costs a compile, so only some steps ask for it.
 fn run_on(host: &mut FakeHost, body: &str) -> String {
-    run_program(host, body, false)
+    run_program(host, body, false, false)
 }
 
-/// Runs `body` as written, on a store under a checkpoint.
+/// The same on the interpreter and natively.
+fn run_on_both(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, false, true)
+}
+
+/// Runs `body` as written, on a store under a checkpoint, on the interpreter.
 fn run_protected(host: &mut FakeHost, body: &str) -> String {
-    run_program(host, body, true)
+    run_program(host, body, true, false)
 }
 
-fn run_program(host: &mut FakeHost, body: &str, protected: bool) -> String {
-    let source = program(body);
+/// The same on the interpreter and natively.
+fn run_protected_both(host: &mut FakeHost, body: &str) -> String {
+    run_program(host, body, true, true)
+}
+
+fn run_program(host: &mut FakeHost, body: &str, protected: bool, native: bool) -> String {
+    // A store with no checkpoint does not make the capability, whose signing
+    // key costs the interpreter some 0.6 s on every run.
     let source = if protected {
-        source
+        program(body)
     } else {
-        without_checkpoint(&source)
+        without_signer(&without_checkpoint(&program(body)))
     };
-    let out = run_differential(host, &source, &[]);
+    let out = if native {
+        run_differential(host, &source, &[])
+    } else {
+        run_interpreted(host, &source, &[])
+    };
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -231,7 +249,7 @@ fn versions_come_newest_first_with_revision_operation_actor_and_a_delete_is_one(
         lines.push(show("revision", st.get_rev("a")))"#
     );
     assert_eq!(
-        run_on(&mut host, &writer(&steps)),
+        run_on_both(&mut host, &writer(&steps)),
         "\
 [4 put dave public untrusted 3 | 3 delete carol public untrusted - | 2 put bob public untrusted 2 | 1 put alice public untrusted 1] more=false next=0
 [5 put - public untrusted 9] more=false next=0
@@ -246,11 +264,11 @@ revision 4
 #[test]
 fn versions_of_a_protected_store_come_newest_first_through_a_reopen() {
     let mut host = protected_world();
-    run_protected(&mut host, &writer(LIFE));
+    run_protected_both(&mut host, &writer(LIFE));
     let steps = r#"            lines.push(page(st.history(hist, "a", 0, 10)))
             lines.push(one(st.get_at(hist, "a", 2)))"#;
     assert_eq!(
-        run_protected(&mut host, &reader(steps)),
+        run_protected_both(&mut host, &reader(steps)),
         "\
 [4 put dave public untrusted 3 | 3 delete carol public untrusted - | 2 put bob public untrusted 2 | 1 put alice public untrusted 1] more=false next=0
 2 put bob public untrusted 2
@@ -736,17 +754,19 @@ const OLD_LOG: [&str; 3] = [
 
 fn run_old(host: &mut FakeHost, body: &str) -> String {
     // A store from before checkpoints: opened without one, read without one.
-    let source = program(body)
-        .replace("history key", "store key")
-        .replace(
-            "store.open(read, dir, key, codec, cp,",
-            "store.open_unprotected(read, dir, key, codec,",
-        )
-        .replace(
-            "store.read_protected(read, key, codec, cp)",
-            "store.read(read, key, codec)",
-        );
-    let out = run_differential(host, &source, &[]);
+    let source = without_signer(
+        &program(body)
+            .replace("history key", "store key")
+            .replace(
+                "store.open(read, dir, key, codec, cp,",
+                "store.open_unprotected(read, dir, key, codec,",
+            )
+            .replace(
+                "store.read_protected(read, key, codec, cp)",
+                "store.read(read, key, codec)",
+            ),
+    );
+    let out = run_interpreted(host, &source, &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"

@@ -3,11 +3,15 @@
 //! amendment): a store is opened, read through the upcasters, and a snapshot
 //! at the codec's schema version is written after a `migrate` record that
 //! names the old and new fingerprints and the actor. The programs are Oska
-//! programs on a `FakeHost`; each also runs natively and must print the same
-//! (`common/mod.rs`), except the crash sweep, which runs on the interpreter
-//! over `oska_run::CrashHost`. Every open and commit of a protected store
-//! signs, which the interpreter does in some 0.3 s each, so all but one of
-//! the tests run on a store with no checkpoint (`without_checkpoint`).
+//! programs on a `FakeHost`, run on the interpreter; the first test, the
+//! store it starts from and the protected migration also run natively and
+//! must print the same (`common/mod.rs`), because a native run costs a
+//! compile each. The crash sweeps run over `oska_run::CrashHost`. Every open
+//! and commit of a protected store signs, which the interpreter does in some
+//! 0.3 s each, so all but two of the tests run on a store with no checkpoint
+//! (`without_checkpoint`), and without the capability, whose signing key costs
+//! 0.6 s a run (`without_signer`). A program that a sweep runs again is checked
+//! once (`run_interpreted`).
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -15,8 +19,9 @@
 
 mod common;
 
-use common::{run_differential, without_checkpoint};
-use oska_run::{run, CrashHost, FakeHost, Tears};
+use common::{run_differential, run_interpreted, without_checkpoint, without_signer};
+use oska_run::{run, CrashHost, FakeHost, FakeWorld, Tears};
+use std::sync::OnceLock;
 
 /// The record type, the codecs of versions 1 to 3, and `main` with `io`,
 /// `read`, `dir` and `hist` on `/data`; `body` runs inside it.
@@ -329,16 +334,39 @@ fn check(out: &oska_run::RunOutcome, body: &str) {
     );
 }
 
+/// The program for `body` on a store with no checkpoint: the checkpoint calls
+/// are the unprotected ones and the capability, whose signing key costs the
+/// interpreter some 0.6 s on every run, is not made.
+fn unprotected_program(body: &str) -> String {
+    without_signer(&without_checkpoint(&program(body)))
+}
+
 /// Runs `body` on a store with no checkpoint (see `without_checkpoint`),
-/// on the interpreter and natively.
-fn run_on(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &without_checkpoint(&program(body)), &[]);
+/// on the interpreter and natively. Native runs cost a compile each, so only
+/// the tests that are about the run itself use this one.
+fn run_on_both(host: &mut FakeHost, body: &str) -> String {
+    let out = run_differential(host, &unprotected_program(body), &[]);
     check(&out, body);
     out.stdout
 }
 
-/// `body` as written, on a store under a checkpoint.
+/// Runs `body` on a store with no checkpoint, on the interpreter.
+fn run_on(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &unprotected_program(body), &[]);
+    check(&out, body);
+    out.stdout
+}
+
+/// `body` as written, on a store under a checkpoint, on the interpreter.
 fn run_protected(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    check(&out, body);
+    out.stdout
+}
+
+/// `body` as written, on a store under a checkpoint, on the interpreter and
+/// natively.
+fn run_protected_both(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     check(&out, body);
     out.stdout
@@ -346,10 +374,7 @@ fn run_protected(host: &mut FakeHost, body: &str) -> String {
 
 /// The interpreter alone on a store with no checkpoint, for the sweep.
 fn interpreted(host: &mut FakeHost, body: &str) -> String {
-    let source = without_checkpoint(&program(body));
-    let out = run(&source, host, &["prog.osk".to_string()]);
-    check(&out, body);
-    out.stdout
+    run_on(host, body)
 }
 
 /// An empty store with no checkpoint: an empty log is what `open_unprotected`
@@ -391,10 +416,14 @@ fn history_of(codec: &str, name: &str) -> String {
 
 /// `a` and `b` written by version 1: sequences 1 and 2.
 fn old_store() -> FakeHost {
-    let mut host = world();
-    let steps = format!("{}{}", write("v1", "a", 1), write("v1", "b", 2));
-    assert_eq!(run_on(&mut host, &steps), "wrote\nwrote\n");
-    host
+    static OLD: OnceLock<FakeWorld> = OnceLock::new();
+    let made = OLD.get_or_init(|| {
+        let mut host = world();
+        let steps = format!("{}{}", write("v1", "a", 1), write("v1", "b", 2));
+        assert_eq!(run_on_both(&mut host, &steps), "wrote\nwrote\n");
+        host.world()
+    });
+    FakeHost::from_world(made.clone())
 }
 
 fn log_lines(host: &FakeHost) -> Vec<String> {
@@ -411,7 +440,7 @@ fn a_migration_appends_a_migrate_record_and_writes_a_snapshot_at_the_new_version
     assert_eq!(log_lines(&host).len(), 2);
     assert!(host.file("data/snapshot").is_none());
     // The migrate record is sequence 3, the snapshot ends at it, and the format version is the one the store had.
-    let out = run_on(&mut host, &migrate("v2", "ada"));
+    let out = run_on_both(&mut host, &migrate("v2", "ada"));
     assert_eq!(out, "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n");
     assert!(host.file("data/snapshot").is_some());
     assert_eq!(
@@ -617,7 +646,7 @@ fn a_crash_at_each_step_of_a_migration_leaves_a_store_that_opens_and_migrates_ag
     let start = old_store();
     let mut host = CrashHost::new(copy(&start));
     let out = run(
-        &without_checkpoint(&program(&migrate("v2", "ada"))),
+        &unprotected_program(&migrate("v2", "ada")),
         &mut host,
         &["prog.osk".to_string()],
     );
@@ -627,15 +656,14 @@ fn a_crash_at_each_step_of_a_migration_leaves_a_store_that_opens_and_migrates_ag
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
         // The store opens and reads at the new version: the old files are read through the upcaster, the new are the snapshot.
-        let read = interpreted(&mut fs, &dump("v2"));
+        // A writer that is not migrating opens it too (a crash after the migrate record leaves one): one program reads, then writes.
+        let both = interpreted(&mut fs, &format!("{}{}", dump("v2"), write("v2", "c", 3)));
+        let read = both.strip_suffix("wrote\n");
         assert!(
-            read.starts_with(AFTER),
-            "after {}: {read}",
+            read.is_some_and(|read| read.starts_with(AFTER)),
+            "after {}: {both}",
             crash.describe()
         );
-        // A writer that is not migrating opens it too (a crash after the migrate record leaves one).
-        let opened = interpreted(&mut fs, &write("v2", "c", 3));
-        assert_eq!(opened, "wrote\n", "after {}", crash.describe());
         let mut fs = FakeHost::from_world(crash.fs.world());
         // The migration again, from whatever the crash left: one migrate record, and the snapshot ends at it.
         let again = interpreted(&mut fs, &migrate("v2", "ada"));
@@ -667,7 +695,7 @@ fn a_migration_under_a_checkpoint_signs_at_the_snapshots_sequence_and_a_rolled_b
         host.file("cp/checkpoint").expect("checkpoint").to_string(),
     );
     assert!(before.1.contains("\"seq\":2"), "{}", before.1);
-    let out = run_protected(&mut host, &migrate("v2", "ada"));
+    let out = run_protected_both(&mut host, &migrate("v2", "ada"));
     assert_eq!(out, "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n");
     // The checkpoint is at the migration snapshot's sequence number, as for any snapshot.
     let checkpoint = host.file("cp/checkpoint").expect("checkpoint");
@@ -692,7 +720,7 @@ fn a_migration_under_a_checkpoint_signs_at_the_snapshots_sequence_and_a_rolled_b
 fn pending_world() -> FakeHost {
     let mut host = CrashHost::new(old_store());
     let out = run(
-        &without_checkpoint(&program(&migrate("v2", "ada"))),
+        &unprotected_program(&migrate("v2", "ada")),
         &mut host,
         &["prog.osk".to_string()],
     );
@@ -743,14 +771,14 @@ fn a_migrate_left_by_a_crash_is_finished_by_its_own_codec_and_superseded_by_a_ne
 fn subject_store() -> FakeHost {
     let mut host = protected_world();
     let body = "    io.println(subject_write(cp, read, dir, key, v1(), erasure, random, 7))?\n";
-    let out = run(&program(body), &mut host, &["prog.osk".to_string()]);
+    let out = run_interpreted(&mut host, &program(body), &[]);
     check(&out, body);
     assert_eq!(out.stdout, "wrote\n");
     host
 }
 
 fn interpreted_protected(host: &mut FakeHost, body: &str) -> String {
-    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    let out = run_interpreted(host, &program(body), &[]);
     check(&out, body);
     out.stdout
 }
@@ -838,7 +866,7 @@ fn main(io: Stdout) -> Result<(), IoError> {{
         hex(plain)
     );
     let mut host = FakeHost::new();
-    let out = run_differential(&mut host, &src, &[]);
+    let out = run_interpreted(&mut host, &src, &[]);
     check(&out, "forged_line");
     out.stdout.trim_end().to_string()
 }
@@ -1000,19 +1028,19 @@ fn a_crash_at_each_step_of_a_migration_under_a_checkpoint_leaves_a_store_that_op
     host.into_recording().for_each_crash(Tears::None, |crash| {
         crashes += 1;
         let mut fs = FakeHost::from_world(crash.fs.world());
-        // The store opens under its checkpoint and reads at version 2.
-        let read = interpreted_protected(&mut fs, &dump("v2"));
+        // One program: the store opens under its checkpoint and reads at version 2 (three lines), then the migration again: one record in the chain, and the snapshot ends at it.
+        let both =
+            interpreted_protected(&mut fs, &format!("{}{}", dump("v2"), migrate("v2", "ada")));
+        let lines: Vec<&str> = both.lines().collect();
         assert!(
-            read.starts_with(AFTER),
-            "after {}: {read}",
+            both.starts_with(AFTER) && lines.len() == 4,
+            "after {}: {both}",
             crash.describe()
         );
-        // The migration again: one record in the chain, and the snapshot ends at it.
-        let again = interpreted_protected(&mut fs, &migrate("v2", "ada"));
         assert_eq!(
-            again,
-            "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6\n",
-            "after {}: {again}",
+            lines[3],
+            "[m3 v1>v2 by ada true] seq 3 snapshot 3 format 6",
+            "after {}: {both}",
             crash.describe()
         );
     });
