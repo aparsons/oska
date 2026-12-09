@@ -270,7 +270,7 @@ impl Resolver<'_, '_> {
     /// Resolve a type written where a type is expected.
     fn ty(&mut self, ty: &Type) {
         match &ty.kind {
-            TypeKind::Unit => {}
+            TypeKind::Unit | TypeKind::Length(_) => {}
             TypeKind::Fn {
                 params,
                 return_type,
@@ -331,7 +331,7 @@ impl Resolver<'_, '_> {
                 }
             }
             // The parser only produces paths in trait position.
-            TypeKind::Unit | TypeKind::Fn { .. } => {}
+            TypeKind::Unit | TypeKind::Length(_) | TypeKind::Fn { .. } => {}
         }
     }
 

@@ -20,6 +20,10 @@ use crate::value::Value;
 
 /// Every data intrinsic, by qualified name.
 pub const INTRINSICS: Table = &[
+    ("Array.at", Plain(list_at)),
+    ("Array.get", Plain(list_get)),
+    ("Array.len", Plain(list_len)),
+    ("Array.set", Mutating(list_set)),
     ("List.at", Plain(list_at)),
     ("List.count", Plain(list_len)),
     ("List.get", Plain(list_get)),

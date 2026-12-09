@@ -2144,6 +2144,11 @@ impl<'a> Parser<'a> {
                     return_type,
                 }
             }
+            Some(TokenKind::Int(digits)) => {
+                let digits = digits.clone();
+                self.bump();
+                TypeKind::Length(digits)
+            }
             Some(TokenKind::Ident(_)) => {
                 let mut segments = vec![self.expect_ident("a type name")?];
                 while self.eat_punct(Punct::Dot) {
@@ -2373,6 +2378,7 @@ mod tests {
     fn ty_str(t: &Type) -> String {
         match &t.kind {
             TypeKind::Unit => "()".into(),
+            TypeKind::Length(digits) => digits.clone(),
             TypeKind::Path { segments, args } => {
                 let name = segments
                     .iter()

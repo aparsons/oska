@@ -530,6 +530,44 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    /// `at`, `get` and `set` on an array whose index is an integer literal
+    /// at or past the length: a compile error (`E0239`), where a run-time
+    /// index stops with `P0002` (ADR 0071).
+    fn constant_array_index(&mut self, receiver: &Ty, method: &str, args: &[Arg]) {
+        if !matches!(method, "at" | "set") {
+            return;
+        }
+        let Some([_, len]) = receiver.args_of(ty::ARRAY, 2) else {
+            return;
+        };
+        let len = self.infer.shallow(len);
+        let (Some(len), Some(index)) = (len.length_value(), args.first()) else {
+            return;
+        };
+        let ExprKind::Int(digits) = &index.value.kind else {
+            return;
+        };
+        let digits: String = digits.chars().filter(|c| *c != '_').collect();
+        if digits.parse::<u64>().is_ok_and(|at| at < len) {
+            return;
+        }
+        let shown = self.infer.settled(receiver);
+        let last = match len {
+            0 => "the array is empty, so every index is out of range".to_string(),
+            _ => format!("the last valid index is {}", len - 1),
+        };
+        self.error(
+            codes::ARRAY_INDEX,
+            format!(
+                "index {digits} is out of range for `{shown}`, which has {len} item{}: {last}; \
+                 use an index from 0 to {}, or give the array a longer length",
+                if len == 1 { "" } else { "s" },
+                len.saturating_sub(1),
+            ),
+            index.value.span,
+        );
+    }
+
     /// `base.name(args)`: a method call.
     pub(super) fn method_call(
         &mut self,
@@ -577,6 +615,7 @@ impl Body<'_, '_, '_> {
             Receiver::Self_ => {}
         }
         self.audit_call(&type_name, &name.name, span);
+        self.constant_array_index(&receiver, &name.name, args);
         self.attenuation_call(&type_name, &sig, args, span);
         self.ceiling_attenuation(&type_name, &sig, args);
         let callee = self.method_callee(&receiver, &sig, &type_name, &name.name);

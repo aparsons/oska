@@ -1,0 +1,6 @@
+--- input
+fn f(a: Array<U8,32>, b: Array<Array<Int,2>,4>) {
+}
+--- output
+fn f(a: Array<U8, 32>, b: Array<Array<Int, 2>, 4>) {}
+--- exit Some(0)

@@ -843,6 +843,7 @@ impl Printer<'_> {
     fn ty(&self, ty: &Type) -> Doc {
         match &ty.kind {
             TypeKind::Unit => text("()"),
+            TypeKind::Length(digits) => text(digits.clone()),
             TypeKind::Path { segments, args } => {
                 let path: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
                 let mut parts = vec![text(path.join("."))];

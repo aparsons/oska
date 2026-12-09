@@ -1048,6 +1048,9 @@ impl<'d, 'a> Lower<'d, 'a> {
     pub fn ty(&self, ty: &Type) -> Ty {
         match &ty.kind {
             TypeKind::Unit => Ty::Unit,
+            // A length is a numeral type: `32` in `Array<U8, 32>`, equal
+            // only to itself (ADR 0071).
+            TypeKind::Length(digits) => ty::length(digits),
             TypeKind::Fn {
                 cap,
                 params,

@@ -820,6 +820,8 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0235` | `for` over a value that is not a `List` or a range of integers. | None. | — |
 | `E0236` | A module constant whose initializer names itself, directly (`const A: Int = A`) or through other constants (`A` names `B`, and `B` names `A`). A constant lowers to a function its uses call, so the cycle would call itself until the stack overflowed. The message names the cycle from the constant (`A -> B -> A`). Each constant on a cycle is reported, at its initializer. | None. | — |
 | `E0237` | An integer where a `Float` is required: an `Int` or sized integer returned as, passed as, assigned to or combined with a `Float`, as in `x + 1` or `let y: Float = 1`. There is no implicit conversion from an integer to a `Float`, because one above 2^53 would round silently (ADR 0027). Spans the integer. A `Float` where an integer is required stays `E0220`. | None: write the literal with a decimal point, as `1.0`, or convert a value with `.to_float()` (it panics above 2^53, `P0049`) or `.to_float_rounded()`. | — |
+| `E0238` | An array of one length where another is required: `Array<U8, 4>` given for `Array<U8, 3>`, or a list literal whose item count is not the length of the array type it is checked against. The length is part of the type (ADR 0071). The message names both lengths. Spans the value. | None: give the value exactly the required number of items, or change the length where the type is written. | — |
+| `E0239` | A constant index out of range: `at` or `set` on an `Array` with an integer literal at or past its length. A run-time index out of range stops with `P0002` instead. Spans the index. | None: use an index from 0 to the length minus 1, or give the array a longer length. | — |
 | `E0240` | An expression statement whose `Result` value is dropped. Discard one deliberately with `let _ = f()`. Spans the expression. | None. | — |
 | `E0241` | `?` on a value that is neither a `Result` nor an `Option`. Spans the `?` expression. | None. | — |
 | `E0242` | `?` on a `Result` whose error type is not the enclosing function's error type, with no `impl From` to convert it. Spans the `?` expression. | None. | — |
@@ -1607,6 +1609,42 @@ fn mean(total: Float, count: Int) -> Float {
 ```oska fixed=E0237
 fn mean(total: Float, count: Float) -> Float {
     total / count
+}
+```
+
+#### `E0238`
+
+```oska error=E0238
+fn main(io: Stdout) {
+    let key: Array<U8, 4> = [1, 2, 3]
+    let n = key.len()
+    let _ = io.println("{n}")
+}
+```
+
+```oska fixed=E0238
+fn main(io: Stdout) {
+    let key: Array<U8, 3> = [1, 2, 3]
+    let n = key.len()
+    let _ = io.println("{n}")
+}
+```
+
+#### `E0239`
+
+```oska error=E0239
+fn main(io: Stdout) {
+    let a: Array<Int, 3> = [10, 20, 30]
+    let x = a.at(3)
+    let _ = io.println("{x}")
+}
+```
+
+```oska fixed=E0239
+fn main(io: Stdout) {
+    let a: Array<Int, 3> = [10, 20, 30]
+    let x = a.at(2)
+    let _ = io.println("{x}")
 }
 ```
 
