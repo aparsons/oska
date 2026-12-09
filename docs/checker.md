@@ -821,7 +821,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0236` | A module constant whose initializer names itself, directly (`const A: Int = A`) or through other constants (`A` names `B`, and `B` names `A`). A constant lowers to a function its uses call, so the cycle would call itself until the stack overflowed. The message names the cycle from the constant (`A -> B -> A`). Each constant on a cycle is reported, at its initializer. | None. | — |
 | `E0237` | An integer where a `Float` is required: an `Int` or sized integer returned as, passed as, assigned to or combined with a `Float`, as in `x + 1` or `let y: Float = 1`. There is no implicit conversion from an integer to a `Float`, because one above 2^53 would round silently (ADR 0027). Spans the integer. A `Float` where an integer is required stays `E0220`. | None: write the literal with a decimal point, as `1.0`, or convert a value with `.to_float()` (it panics above 2^53, `P0049`) or `.to_float_rounded()`. | — |
 | `E0238` | An array of one length where another is required: `Array<U8, 4>` given for `Array<U8, 3>`, or a list literal whose item count is not the length of the array type it is checked against. The length is part of the type (ADR 0071). The message names both lengths. Spans the value. | None: give the value exactly the required number of items, or change the length where the type is written. | — |
-| `E0239` | A constant index out of range: `at` or `set` on an `Array` with an integer literal at or past its length. A run-time index out of range stops with `P0002` instead. Spans the index. | None: use an index from 0 to the length minus 1, or give the array a longer length. | — |
+| `E0239` | A constant index out of range: `at` or `set` on an `Array` with an integer literal at or past its length. Only an integer literal index is checked at compile time; any other index (`a.at(i)`, `a.at(1 + 2)`, a `const`) stops at run time with `P0002` when out of range. Spans the index. | None: use an index from 0 to the length minus 1, or give the array a longer length. | — |
 | `E0240` | An expression statement whose `Result` value is dropped. Discard one deliberately with `let _ = f()`. Spans the expression. | None. | — |
 | `E0241` | `?` on a value that is neither a `Result` nor an `Option`. Spans the `?` expression. | None. | — |
 | `E0242` | `?` on a `Result` whose error type is not the enclosing function's error type, with no `impl From` to convert it. Spans the `?` expression. | None. | — |
@@ -909,6 +909,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0439` | `edition` in `[package]` is not an edition `oskac` knows (ADR 0052): it is not a four-digit year in a string, or it is a year that has no edition. Spans the value. The message names the editions this `oskac` knows and says that leaving `edition` out means the current one. An `edition` written as an array is `E0405`, and one written twice is `E0406`. A lockfile that names an unknown edition for a package is `E0426`. | None: use a known edition, or leave `edition` out. | — |
 | `E0440` | `std.embedded.asset`'s argument is not a literal string with no interpolation hole (ADR 0060). The name of an embedded asset is a build-time constant, never computed at run time, so a variable, an expression, or a string with a `{hole}` fails here, even one built from trusted text. It needs `--embed`, so it has no example. | None: write the asset's name as a plain string literal. | — |
 | `E0441` | `std.embedded.asset`'s literal argument names no asset the build embeds: no `--embed` flag and no `[[embed]]` entry in `oska.toml` gives that name (ADR 0060, ticket #1172). The message names the unknown asset. It needs `--embed`, so it has no example. | None: add a `--embed` flag or a `[[embed]]` entry with that name, or fix the typo. | — |
+| `E0443` | An `Array` type that is not `Array<T, N>`: not exactly two type arguments, a number as the item type (`Array<3, Int>`), a type as the length (`Array<Int, String>`), a length that is not a decimal integer (`0x10`) or does not fit an `Int`, or a number as a type argument of any other type (`List<3>`). The length of an `Array` is part of its type (ADR 0071). The message says which rule failed. Spans the type. | None: write `Array<T, N>` with a type `T` and a decimal integer `N` from 0 to 9223372036854775807. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -3095,4 +3096,22 @@ version = "0.1.0"
 edition = "2026"
 ==> src/main.osk <==
 fn main() {}
+```
+
+#### `E0443`
+
+```oska error=E0443
+fn main(io: Stdout) {
+    let key: Array<U8, String> = [1, 2, 3]
+    let n = key.len()
+    let _ = io.println("{n}")
+}
+```
+
+```oska fixed=E0443
+fn main(io: Stdout) {
+    let key: Array<U8, 3> = [1, 2, 3]
+    let n = key.len()
+    let _ = io.println("{n}")
+}
 ```

@@ -278,6 +278,7 @@ pub(crate) mod codes {
     pub const MANIFEST_EDITION: &str = "E0439";
     pub const EMBEDDED_ASSET_NOT_LITERAL: &str = "E0440";
     pub const EMBEDDED_ASSET_UNKNOWN: &str = "E0441";
+    pub const ARRAY_TYPE: &str = "E0443";
 }
 
 /// Options that change what is checked.

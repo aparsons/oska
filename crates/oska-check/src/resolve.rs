@@ -82,6 +82,71 @@ fn classified_misuse(ty: &Type) -> Option<Diagnostic> {
     }
 }
 
+/// `E0443` for `ty` when it is an `Array` that is not `Array<T, N>` with
+/// `T` a type and `N` an integer length that fits `Int` or a type
+/// parameter, or when a length
+/// is written as a type argument of anything else (ADR 0071).
+fn array_misuse(ty: &Type, is_parameter: &dyn Fn(&str) -> bool) -> Option<Diagnostic> {
+    let TypeKind::Path { segments, args } = &ty.kind else {
+        return None;
+    };
+    let is_length = |arg: &Type| matches!(arg.kind, TypeKind::Length(_));
+    let fail = |message: String| Some(Diagnostic::new(codes::ARRAY_TYPE, message, ty.span));
+    if !matches!(segments.as_slice(), [only] if only.name == ty::ARRAY) {
+        return args.iter().any(is_length).then(|| {
+            Diagnostic::new(
+                codes::ARRAY_TYPE,
+                "a number is a type argument only as the length of an `Array`, as in \
+                 `Array<U8, 32>`; write a type here",
+                ty.span,
+            )
+        });
+    }
+    let [element, length] = args.as_slice() else {
+        return fail(format!(
+            "`Array` takes two type arguments, a type and a length, as in \
+             `Array<U8, 32>`; this has {}",
+            args.len()
+        ));
+    };
+    if is_length(element) {
+        return fail(
+            "the first argument of `Array` is the type of its items, as in \
+             `Array<U8, 32>`; a number goes second"
+                .into(),
+        );
+    }
+    // A type parameter stands for a length, as in `impl<T, N> Array<T, N>`.
+    if matches!(&length.kind, TypeKind::Path { segments, args }
+        if args.is_empty() && matches!(segments.as_slice(), [only] if is_parameter(&only.name)))
+    {
+        return None;
+    }
+    let TypeKind::Length(digits) = &length.kind else {
+        return fail(
+            "the second argument of `Array` is its length, an integer, as in \
+             `Array<U8, 32>`; a type cannot be the length"
+                .into(),
+        );
+    };
+    let plain: String = digits.chars().filter(|c| *c != '_').collect();
+    let decimal = !plain.is_empty() && plain.chars().all(|c| c.is_ascii_digit());
+    if !decimal {
+        return fail(format!(
+            "the length of an `Array` is a decimal integer, as in `Array<U8, 32>`; \
+             `{digits}` is not one"
+        ));
+    }
+    if plain.parse::<i64>().is_err() {
+        return fail(format!(
+            "the length `{digits}` of an `Array` is too large: it must fit an `Int`, \
+             at most {}",
+            i64::MAX
+        ));
+    }
+    None
+}
+
 /// `E0322` for `ty` when it is a capability with a ceiling, as
 /// `HostConnect<L>`, and `L` is not one of the four levels. The ceiling is
 /// written as a level and nothing else (ADR 0029).
@@ -308,6 +373,11 @@ impl Resolver<'_, '_> {
                     }
                     return;
                 }
+                if !classified {
+                    if let Some(diagnostic) = array_misuse(ty, &|n| self.is_type_variable(n)) {
+                        self.diagnostics.push(diagnostic);
+                    }
+                }
                 for arg in args.iter().take(if classified { 1 } else { usize::MAX }) {
                     self.ty(arg);
                 }
@@ -326,6 +396,9 @@ impl Resolver<'_, '_> {
         match &ty.kind {
             TypeKind::Path { segments, args } => {
                 self.path(segments, Expect::Trait);
+                if let Some(diagnostic) = array_misuse(ty, &|n| self.is_type_variable(n)) {
+                    self.diagnostics.push(diagnostic);
+                }
                 for arg in args {
                     self.ty(arg);
                 }

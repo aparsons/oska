@@ -145,8 +145,34 @@ fn fmt_spaces_the_arguments_of_an_array_type() {
 
 #[test]
 fn doc_shows_the_array_type_and_its_methods() {
-    let output = oskac_in(&std::env::temp_dir(), &["doc", "Array"]);
+    let dir = Scratch::new("arrays", "doc");
+    let output = oskac_in(&dir, &["doc", "Array"]);
     let out = text(&output.stdout);
     assert!(output.status.success(), "{out}");
     assert_golden_file(&golden("doc.txt"), &out);
+}
+
+/// Each source puts a length where it is not the length of an `Array`, or
+/// writes an `Array` length that is not an integer fitting `Int`.
+const BAD_ARRAY_TYPES: [(&str, &str); 6] = [
+    ("list_length", "fn f(a: List<3>) {\n}\n"),
+    ("length_as_element", "fn f(a: Array<3, Int>) {\n}\n"),
+    ("element_as_length", "fn f(a: Array<Int, String>) {\n}\n"),
+    ("no_length", "fn f(a: Array<Int>) {\n}\n"),
+    (
+        "huge_length",
+        "fn f(a: Array<Int, 99999999999999999999>) {\n}\n",
+    ),
+    ("three_args", "fn f(a: Array<Int, 3, 4>) {\n}\n"),
+];
+
+#[test]
+fn a_misplaced_or_malformed_array_length_is_e0443() {
+    for (name, src) in BAD_ARRAY_TYPES {
+        let main = format!("{src}fn main(io: Stdout) {{\n}}\n");
+        let (out, ok) = check_transcript(name, &main);
+        assert!(!ok, "{name}: {out}");
+        assert!(out.contains("E0443"), "{name}: {out}");
+        assert_golden_file(&golden(&format!("bad_type_{name}.txt")), &out);
+    }
 }

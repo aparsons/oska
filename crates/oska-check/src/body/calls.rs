@@ -530,9 +530,10 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// `at`, `get` and `set` on an array whose index is an integer literal
-    /// at or past the length: a compile error (`E0239`), where a run-time
-    /// index stops with `P0002` (ADR 0071).
+    /// `at` and `set` on an array whose index is an integer literal at or
+    /// past the length: a compile error (`E0239`), where a run-time index
+    /// stops with `P0002` (ADR 0071). `get` returns `None` instead, so it
+    /// is not checked.
     fn constant_array_index(&mut self, receiver: &Ty, method: &str, args: &[Arg]) {
         if !matches!(method, "at" | "set") {
             return;

@@ -882,6 +882,24 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             );
             return;
         }
+        if let (Mismatch::Types, Some((found, wanted))) =
+            (&mismatch, array_length_clash(&actual, &expected))
+        {
+            self.error(
+                codes::ARRAY_LENGTH,
+                format!(
+                    "expected `{expected}`, found `{actual}`: the array has {found} \
+                     item{}, but {wanted} {} required, and the length is part of the \
+                     type; give the value exactly {wanted} item{}, or change the length \
+                     where the type is written to {found}",
+                    plural(found),
+                    if wanted == 1 { "is" } else { "are" },
+                    plural(wanted),
+                ),
+                span,
+            );
+            return;
+        }
         match mismatch {
             Mismatch::CapLost => self.error(
                 codes::CAPTURING_CLOSURE,
@@ -931,22 +949,6 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                         "expected `{expected}`, found `{actual}`: `{value}` is `{held}` and \
                          cannot be used where `{ceiling}` is required; classification flows \
                          up, never down, so use it in a slot that is `{held}` or higher"
-                    ),
-                    span,
-                )
-            }
-            Mismatch::Types if array_length_clash(&actual, &expected).is_some() => {
-                let (found, wanted) = array_length_clash(&actual, &expected).unwrap_or_default();
-                self.error(
-                    codes::ARRAY_LENGTH,
-                    format!(
-                        "expected `{expected}`, found `{actual}`: the array has {found} \
-                         item{}, but {wanted} {} required, and the length is part of the \
-                         type; give the value exactly {wanted} item{}, or change the length \
-                         where the type is written to {found}",
-                        plural(found),
-                        if wanted == 1 { "is" } else { "are" },
-                        plural(wanted),
                     ),
                     span,
                 )
