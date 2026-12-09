@@ -510,10 +510,17 @@ fn a_forged_size_that_is_not_the_real_size_is_refused() {
         "{out}"
     );
     // A size above the real one: refused, nothing is allocated for it.
-    forge(&mut host, &units_content(1_099_511_627_776, block));
+    forge(&mut host, &units_content(5000, block));
     let out = stdout(&mut host, SHOW_ALL);
     assert!(
         out.starts_with(BOMB_RESULT) && out.contains("size it says"),
+        "{out}"
+    );
+    // A size above the cap is refused before anything is decompressed.
+    forge(&mut host, &units_content(1_099_511_627_776, block));
+    let out = stdout(&mut host, SHOW_ALL);
+    assert!(
+        out.starts_with(BOMB_RESULT) && out.contains("more than a unit may"),
         "{out}"
     );
     // A size below zero.
