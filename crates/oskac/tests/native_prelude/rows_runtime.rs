@@ -369,6 +369,47 @@ fn main(io: Stdout, stdin: Stdin, stderr: Stderr) -> Result<(), IoError> {
 }"#,
     ),
     (
+        "Array.len",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    let xs: Array<Int, 3> = [1, 2, 3]
+    let n = xs.len()
+    io.println("{n}")
+}"#,
+    ),
+    (
+        "Array.get",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    let xs: Array<String, 2> = ["a", "b"]
+    io.println(xs.get(1).unwrap_or("none"))?
+    io.println(xs.get(5).unwrap_or("none"))
+}"#,
+    ),
+    (
+        "Array.at",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    let xs: Array<String, 2> = ["a", "b"]
+    var i = 0
+    io.println(xs.at(i))?
+    i = i + 2
+    io.println(xs.at(i))
+}"#,
+    ),
+    (
+        "Array.set",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    var xs: Array<Int, 3> = [1, 2, 3]
+    let before = xs
+    xs.set(1, 20)
+    let a = xs.at(1)
+    let b = before.at(1)
+    io.println("{a} {b}")
+}"#,
+    ),
+    (
         "List.pop",
         Run::Main,
         r#"fn main(io: Stdout) -> Result<(), IoError> {

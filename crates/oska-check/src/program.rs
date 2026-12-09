@@ -1005,15 +1005,34 @@ impl Callee {
 #[derive(Debug, Clone)]
 pub struct IntrinsicName {
     name: String,
+    /// The name the program wrote, when the intrinsic runs as another: an
+    /// `Array` method runs as the `List` method of the same name, because
+    /// an array is a list at run time (ADR 0071). The name is then the
+    /// `List` one, which both backends implement, and the call still
+    /// answers to the written one in comparisons.
+    written: Option<String>,
     resolved: OnceLock<u32>,
 }
 
 impl IntrinsicName {
     pub fn new(name: impl Into<String>) -> IntrinsicName {
-        IntrinsicName {
-            name: name.into(),
-            resolved: OnceLock::new(),
+        let written: String = name.into();
+        match written.strip_prefix("Array.") {
+            Some(method) => IntrinsicName {
+                name: format!("List.{method}"),
+                written: Some(written),
+                resolved: OnceLock::new(),
+            },
+            None => IntrinsicName {
+                name: written,
+                written: None,
+                resolved: OnceLock::new(),
+            },
         }
+    }
+
+    fn answers_to(&self, other: &str) -> bool {
+        self.name == other || self.written.as_deref() == Some(other)
     }
 
     pub fn as_str(&self) -> &str {
@@ -1056,19 +1075,19 @@ impl Eq for IntrinsicName {}
 
 impl PartialEq<str> for IntrinsicName {
     fn eq(&self, other: &str) -> bool {
-        self.name == other
+        self.answers_to(other)
     }
 }
 
 impl PartialEq<&str> for IntrinsicName {
     fn eq(&self, other: &&str) -> bool {
-        self.name == *other
+        self.answers_to(other)
     }
 }
 
 impl PartialEq<String> for IntrinsicName {
     fn eq(&self, other: &String) -> bool {
-        self.name == *other
+        self.answers_to(other)
     }
 }
 
