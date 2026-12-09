@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The authority report names the mode a program asks a store for (ADR 0055,
 //! #1102): `store_mode_sealed`, `store_mode_authenticated` and
-//! `store_mode_plain` for a call of `store.open_with_mode` with a literal
-//! mode, and `store_mode_computed` when the mode is not a literal. A call of
+//! `store_mode_plain` for a call of `store.open_with_mode` (or
+//! `store.open_retaining_with_mode`) with a literal mode, and `store_mode_computed` when the mode is not a literal. A call of
 //! `store.open` asks for nothing, is Sealed, and has no line.
 //!
 //! The expected output is in `tests/golden/store_mode_audit/`. To regenerate
@@ -40,6 +40,10 @@ fn authenticated(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.Che
 
 fn plain(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.CheckpointCapability) -> Result<Int, store.StoreError> {
     store.open_with_mode(read, dir, key, store.Codec.new(to_value, from_value), cp, store.StoreMode.Plain, |s: store.Store<Int>| { s.len() })
+}
+
+fn retaining(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.CheckpointCapability) -> Result<Int, store.StoreError> {
+    store.open_retaining_with_mode(read, dir, key, store.Codec.new(to_value, from_value), cp, store.Retention.current(), store.StoreMode.Plain, |s: store.Store<Int>| { s.len() })
 }
 
 fn chosen(read: DirRead, dir: DirWrite, key: Secret<Bytes>, cp: store.CheckpointCapability, mode: store.StoreMode) -> Result<Int, store.StoreError> {

@@ -1,5 +1,5 @@
 == a plain store
-{"format":2,"sequence":3,"records":3,"snapshot":0,"mode":"plain","rollback_protection":true}
+{"format":2,"sequence":3,"records":3,"snapshot":0,"mode":"plain","rollback_protection":true,"retention":"current","held":0}
 
 == a cut store
 {"type":"urn:oska:store:S0010","title":"The store does not match its checkpoint","detail":"store: checkpoint: the store has 2 records and the checkpoint is at 3: the log was cut short, or an older copy of the directory was put back","code":"S0010","sequence":3}

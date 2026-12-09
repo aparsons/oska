@@ -344,17 +344,17 @@ pub enum AuditKind {
     /// capability: that task runs in spawn order, not in parallel. A note
     /// for the author; nothing is refused.
     OrderedScope,
-    /// A call of `store.open_with_mode` with the literal mode `Sealed`:
+    /// A call of `store.open_with_mode` (or `open_retaining_with_mode`) with the literal mode `Sealed`:
     /// the records are sealed under the store key (ADR 0055).
     StoreModeSealed,
-    /// A call of `store.open_with_mode` with the literal mode
+    /// A call of `store.open_with_mode` (or `open_retaining_with_mode`) with the literal mode
     /// `Authenticated`: records in the clear, tamper-evident, no
     /// confidentiality.
     StoreModeAuthenticated,
-    /// A call of `store.open_with_mode` with the literal mode `Plain`:
+    /// A call of `store.open_with_mode` (or `open_retaining_with_mode`) with the literal mode `Plain`:
     /// records in the clear, no key, no confidentiality.
     StoreModePlain,
-    /// A call of `store.open_with_mode` whose mode is not a literal, so the
+    /// A call of `store.open_with_mode` (or `open_retaining_with_mode`) whose mode is not a literal, so the
     /// report cannot say what it is; `describe` says at run time.
     StoreModeComputed,
 }

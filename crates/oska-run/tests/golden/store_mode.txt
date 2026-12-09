@@ -1,8 +1,8 @@
 == empty store
-{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
+{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false,"retention":"current","held":0}
 
 == after a write
-{"format":2,"sequence":1,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true}
+{"format":2,"sequence":1,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true,"retention":"current","held":0}
 
 == a plain store written
 done
