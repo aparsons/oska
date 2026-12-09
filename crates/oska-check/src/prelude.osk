@@ -764,7 +764,25 @@ impl<T, N> Array<T, N> {
     // An index out of bounds panics (`P0002`) and `set` never changes the
     // length.
     pub fn set(var self, index: Int, item: T)
+    // The array of `items`, or an `ArrayLengthError` when `items` does not
+    // have exactly `N` items. `N` comes from the type the result is
+    // given, as in `let a: Result<Array<Int, 3>, ArrayLengthError> =
+    // Array.from_list(xs)`. It never panics.
+    pub fn from_list(items: List<T>) -> Result<Array<T, N>, ArrayLengthError>
 }
+
+// An array of bytes and `Bytes` convert both ways.
+impl<N> Array<U8, N> {
+    // The same bytes as `Bytes`.
+    pub fn to_bytes(self) -> Bytes
+    // The array of `bytes`, or an `ArrayLengthError` when `bytes` does not
+    // have exactly `N` bytes. It never panics.
+    pub fn from_bytes(bytes: Bytes) -> Result<Array<U8, N>, ArrayLengthError>
+}
+
+// Why `Array.from_list` or `Array.from_bytes` refused: the array type
+// wants `expected` items and the source had `found`.
+pub struct ArrayLengthError { pub expected: Int, pub found: Int }
 
 // A growable list. `[a, b, c]` makes one, and `for item in list` visits
 // its items in order.

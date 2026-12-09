@@ -39,3 +39,27 @@ The item at `index`. An index out of bounds panics (`P0002`); an integer literal
 Authority: pure.
 
 Replace the item at `index` with `item`. The array must be a `var`. An index out of bounds panics (`P0002`) and `set` never changes the length.
+
+## method Array.from_list
+
+    pub fn from_list(items: List<T>) -> Result<Array<T, N>, ArrayLengthError>
+
+Authority: pure.
+
+The array of `items`, or an `ArrayLengthError` when `items` does not have exactly `N` items. `N` comes from the type the result is given, as in `let a: Result<Array<Int, 3>, ArrayLengthError> = Array.from_list(xs)`. It never panics.
+
+## method Array.to_bytes
+
+    pub fn to_bytes(self) -> Bytes
+
+Authority: pure.
+
+The same bytes as `Bytes`.
+
+## method Array.from_bytes
+
+    pub fn from_bytes(bytes: Bytes) -> Result<Array<U8, N>, ArrayLengthError>
+
+Authority: pure.
+
+The array of `bytes`, or an `ArrayLengthError` when `bytes` does not have exactly `N` bytes. It never panics.
