@@ -882,6 +882,24 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             );
             return;
         }
+        if let (Mismatch::Types, Some((found, wanted))) =
+            (&mismatch, array_length_clash(&actual, &expected))
+        {
+            self.error(
+                codes::ARRAY_LENGTH,
+                format!(
+                    "expected `{expected}`, found `{actual}`: the array has {found} \
+                     item{}, but {wanted} {} required, and the length is part of the \
+                     type; give the value exactly {wanted} item{}, or change the length \
+                     where the type is written to {found}",
+                    plural(found),
+                    if wanted == 1 { "is" } else { "are" },
+                    plural(wanted),
+                ),
+                span,
+            );
+            return;
+        }
         match mismatch {
             Mismatch::CapLost => self.error(
                 codes::CAPTURING_CLOSURE,
@@ -988,7 +1006,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             ExprKind::Binary { op, lhs, rhs } => self.binary(expr, *op, lhs, rhs, expected),
             ExprKind::Try(operand) => self.try_expr(expr, operand),
             ExprKind::Range { start, end } => self.range_expr(expr, start, end),
-            ExprKind::List(elements) => self.list_expr(elements, expected),
+            ExprKind::List(elements) => self.list_expr(elements, expected, expr.span),
             ExprKind::Closure { params, body } => self.closure(params, body, expected, expr.span),
             ExprKind::If {
                 cond,
@@ -1059,9 +1077,33 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         Ty::range(ty)
     }
 
-    /// A list literal: its elements share one type.
-    fn list_expr(&mut self, elements: &[Expr], expected: Option<&Ty>) -> Ty {
+    /// A list literal: its elements share one type. Where an array type is
+    /// expected it is an array: its length must be the type's (`E0238`).
+    fn list_expr(&mut self, elements: &[Expr], expected: Option<&Ty>, span: Span) -> Ty {
         let expected = expected.map(|e| self.infer.shallow(e));
+        if let Some([element, len]) = expected.as_ref().and_then(|e| e.args_of(ty::ARRAY, 2)) {
+            let (element, len) = (element.clone(), self.infer.shallow(len));
+            for e in elements {
+                self.check(e, &element);
+            }
+            let found = elements.len() as u64;
+            if let Some(wanted) = len.length_value().filter(|w| *w != found) {
+                let expected = Ty::array(element.clone(), len);
+                self.error(
+                    codes::ARRAY_LENGTH,
+                    format!(
+                        "expected `{expected}`, found an array literal of {found} item{}: \
+                         the length is part of the type; write exactly {wanted} item{}, or \
+                         change the length where the type is written to {found}",
+                        plural(found),
+                        plural(wanted),
+                    ),
+                    span,
+                );
+                return Ty::Error;
+            }
+            return Ty::array(element, len);
+        }
         let element = match expected.as_ref().and_then(|e| e.args_of(ty::LIST, 1)) {
             Some([element]) => element.clone(),
             _ => self.infer.fresh(),
@@ -2514,5 +2556,38 @@ fn same_head(ty: &Ty, target: &Ty) -> bool {
     match (ty, target) {
         (Ty::Named(n1, a1, _), Ty::Named(n2, a2, _)) => n1 == n2 && a1.len() == a2.len(),
         _ => true,
+    }
+}
+
+/// The first two array lengths that differ where `actual` and `expected`
+/// are the same type otherwise: `(found, wanted)`.
+fn array_length_clash(actual: &Ty, expected: &Ty) -> Option<(u64, u64)> {
+    let (Ty::Named(a, a_args, _), Ty::Named(e, e_args, _)) = (actual, expected) else {
+        return None;
+    };
+    if a != e || a_args.len() != e_args.len() {
+        return None;
+    }
+    if a == ty::ARRAY {
+        if let [Some(found), Some(wanted)] =
+            [a_args.get(1), e_args.get(1)].map(|t| t?.length_value())
+        {
+            if found != wanted {
+                return Some((found, wanted));
+            }
+        }
+    }
+    a_args
+        .iter()
+        .zip(e_args)
+        .find_map(|(a, e)| array_length_clash(a, e))
+}
+
+/// `"s"` for a count other than 1.
+fn plural(count: u64) -> &'static str {
+    if count == 1 {
+        ""
+    } else {
+        "s"
     }
 }

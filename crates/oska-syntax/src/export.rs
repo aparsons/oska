@@ -588,6 +588,9 @@ fn ty(ty: &Type) -> Json {
             .field("args", list(args, self::ty))
             .done(),
         TypeKind::Unit => Node::new("UnitType", ty.span).done(),
+        TypeKind::Length(digits) => Node::new("LengthType", ty.span)
+            .field("digits", Json::Str(digits.clone()))
+            .done(),
         TypeKind::Fn {
             cap,
             params,

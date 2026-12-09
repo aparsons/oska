@@ -1,0 +1,7 @@
+$ oskac check main.osk
+--- stdout
+fn main: Stdout (io)
+--- stderr
+main.osk:3:18: error[E0239]: index 3 is out of range for `Array<Int, 3>`, which has 3 items: the last valid index is 2; use an index from 0 to 2, or give the array a longer length (bytes 79..80)
+--- exit Some(1)
+

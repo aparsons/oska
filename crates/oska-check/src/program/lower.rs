@@ -135,6 +135,13 @@ pub struct Signature {
 pub fn program_type(ty: &Ty) -> Option<Type> {
     Some(match ty {
         Ty::Named(name, args, _) => match (name.as_str(), IntType::named(name)) {
+            // An array is a list at run time: its length is checked when
+            // the program is checked (ADR 0071), so both backends run
+            // `Array<T, N>` as `List<T>`.
+            (ty::ARRAY, _) if args.len() == 2 => Type::Named {
+                name: ty::LIST.to_string(),
+                args: vec![program_type(&args[0])?],
+            },
             (_, Some(int)) => Type::Int(int),
             (ty::FLOAT, _) => Type::Float,
             (ty::BOOL, _) => Type::Bool,

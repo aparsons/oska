@@ -2110,6 +2110,20 @@ impl<'a> Parser<'a> {
 
     // ----- types -----
 
+    /// A type argument: a type, or an integer length (`Array<U8, 32>`).
+    fn type_argument(&mut self) -> Result<Type, Diagnostic> {
+        if let Some(TokenKind::Int(digits)) = self.peek() {
+            let digits = digits.clone();
+            let start = self.peek_span();
+            self.bump();
+            return Ok(Type {
+                kind: TypeKind::Length(digits),
+                span: self.span_from(start),
+            });
+        }
+        self.ty()
+    }
+
     fn ty(&mut self) -> Result<Type, Diagnostic> {
         let start = self.peek_span();
         let kind = match self.peek() {
@@ -2152,7 +2166,7 @@ impl<'a> Parser<'a> {
                 let mut args = Vec::new();
                 if self.eat_punct(Punct::Lt) {
                     loop {
-                        args.push(self.ty()?);
+                        args.push(self.type_argument()?);
                         if !self.eat_punct(Punct::Comma) || self.at_punct(Punct::Gt) {
                             break;
                         }
@@ -2373,6 +2387,7 @@ mod tests {
     fn ty_str(t: &Type) -> String {
         match &t.kind {
             TypeKind::Unit => "()".into(),
+            TypeKind::Length(digits) => digits.clone(),
             TypeKind::Path { segments, args } => {
                 let name = segments
                     .iter()

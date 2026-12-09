@@ -189,6 +189,8 @@ pub(crate) mod codes {
     pub const NOT_ITERABLE: &str = "E0235";
     pub const CONST_CYCLE: &str = "E0236";
     pub const IMPLICIT_INT_TO_FLOAT: &str = "E0237";
+    pub const ARRAY_LENGTH: &str = "E0238";
+    pub const ARRAY_INDEX: &str = "E0239";
     pub const IGNORED_RESULT: &str = "E0240";
     pub const TRY_OPERAND: &str = "E0241";
     pub const TRY_ERROR_TYPE: &str = "E0242";
@@ -276,6 +278,7 @@ pub(crate) mod codes {
     pub const MANIFEST_EDITION: &str = "E0439";
     pub const EMBEDDED_ASSET_NOT_LITERAL: &str = "E0440";
     pub const EMBEDDED_ASSET_UNKNOWN: &str = "E0441";
+    pub const ARRAY_TYPE: &str = "E0443";
 }
 
 /// Options that change what is checked.

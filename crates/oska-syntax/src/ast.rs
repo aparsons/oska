@@ -305,6 +305,9 @@ pub enum TypeKind {
     },
     /// `()`.
     Unit,
+    /// An integer literal in a type argument list: the length in
+    /// `Array<U8, 32>` (ADR 0071). The digits as written.
+    Length(String),
     /// `fn(T) -> U`, or `cap fn(T) -> U` when it may capture capabilities.
     /// A missing return type means `()`.
     Fn {

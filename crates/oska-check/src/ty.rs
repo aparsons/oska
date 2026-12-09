@@ -271,6 +271,8 @@ pub fn carries_ceiling(name: &str) -> bool {
 pub const OPTION: &str = "Option";
 pub const RESULT: &str = "Result";
 pub const LIST: &str = "List";
+/// `Array<T, N>`: exactly `N` items (ADR 0071).
+pub const ARRAY: &str = "Array";
 pub const RANGE: &str = "Range";
 /// The only non-capability type `main` may take.
 pub const ARGS: &str = "Args";
@@ -295,7 +297,32 @@ pub const SECRET: &str = "Secret";
 /// The name of `Self`, inside a trait or `impl`.
 pub const SELF: &str = "Self";
 
+/// The type of a written length: a numeral type such as `32`, equal only
+/// to itself, so two array types unify exactly when their lengths are the
+/// same (ADR 0071). Underscores are dropped and leading zeros are folded,
+/// so `0032` and `3_2` are `32`.
+pub fn length(digits: &str) -> Ty {
+    let plain: String = digits.chars().filter(|c| *c != '_').collect();
+    match plain.parse::<u64>() {
+        Ok(value) => Ty::named(&value.to_string()),
+        Err(_) => Ty::named(&plain),
+    }
+}
+
 impl Ty {
+    /// The value of a length type (see [`length`]), or `None`.
+    pub fn length_value(&self) -> Option<u64> {
+        match self {
+            Ty::Named(name, args, _) if args.is_empty() => name.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// `Array<element, len>`.
+    pub fn array(element: Ty, len: Ty) -> Ty {
+        Ty::generic(ARRAY, vec![element, len])
+    }
+
     /// A named type without arguments, such as `Int`.
     pub fn named(name: &str) -> Ty {
         Ty::Named(name.into(), Vec::new(), Label::default())

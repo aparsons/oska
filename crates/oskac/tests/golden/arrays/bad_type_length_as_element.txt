@@ -1,0 +1,8 @@
+$ oskac check main.osk
+--- stdout
+fn f: pure
+fn main: Stdout (io)
+--- stderr
+main.osk:1:9: error[E0443]: the first argument of `Array` is the type of its items, as in `Array<U8, 32>`; a number goes second (bytes 8..21)
+--- exit Some(1)
+

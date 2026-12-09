@@ -1,0 +1,8 @@
+$ oskac check main.osk
+--- stdout
+fn f: pure
+fn main: Stdout (io)
+--- stderr
+main.osk:1:9: error[E0443]: `Array` takes two type arguments, a type and a length, as in `Array<U8, 32>`; this has 3 (bytes 8..24)
+--- exit Some(1)
+

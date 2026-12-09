@@ -1,0 +1,8 @@
+$ oskac check main.osk
+--- stdout
+fn f: pure
+fn main: Stdout (io)
+--- stderr
+main.osk:1:9: error[E0443]: a number is a type argument only as the length of an `Array`, as in `Array<U8, 32>`; write a type here (bytes 8..15)
+--- exit Some(1)
+

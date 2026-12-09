@@ -343,6 +343,7 @@ pub fn type_text(ty: &ast::Type) -> String {
             }
         }
         TypeKind::Unit => "()".to_string(),
+        TypeKind::Length(digits) => digits.clone(),
         TypeKind::Fn {
             cap,
             params,
@@ -691,7 +692,7 @@ impl Builder<'_> {
                     self.type_ref(arg);
                 }
             }
-            TypeKind::Unit => {}
+            TypeKind::Unit | TypeKind::Length(_) => {}
             TypeKind::Fn {
                 params,
                 return_type,

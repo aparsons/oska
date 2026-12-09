@@ -1,0 +1,41 @@
+# prelude
+
+## struct Array
+
+    pub struct Array<T, N>
+
+Authority: pure.
+
+An array of exactly `N` items, where `N` is an integer written in the type: `Array<Int, 3>` and `Array<Int, 4>` are different types, and giving one where the other is expected is a compile error (`E0238`). `[a, b, c]` makes one where an array type is expected. An array is a value (ADR 0001): a copy made before a `set` does not see it.
+
+## method Array.len
+
+    pub fn len(self) -> Int
+
+Authority: pure.
+
+The number of items, which is `N`.
+
+## method Array.get
+
+    pub fn get(self, index: Int) -> Option<T>
+
+Authority: pure.
+
+The item at `index`, from 0, or `None` when the index is out of bounds.
+
+## method Array.at
+
+    pub fn at(self, index: Int) -> T
+
+Authority: pure.
+
+The item at `index`. An index out of bounds panics (`P0002`); an integer literal out of bounds is a compile error (`E0239`).
+
+## method Array.set
+
+    pub fn set(var self, index: Int, item: T)
+
+Authority: pure.
+
+Replace the item at `index` with `item`. The array must be a `var`. An index out of bounds panics (`P0002`) and `set` never changes the length.
