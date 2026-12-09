@@ -512,6 +512,7 @@ store_phase() {
   local keys=100 base="$phase"
   case "$phase" in
   open_seg*)
+    # shellcheck disable=SC2001 # the pattern keeps the digits after _k
     case "$phase" in *_k[0-9]*) keys=$(echo "$phase" | sed 's/.*_k\([0-9][0-9]*\).*/\1/') ;; esac
     base=open_seg
     case "$phase" in *_nohint) base=open_seg_nohint ;; esac
@@ -586,6 +587,7 @@ large_phase() {
     (cd "$cache" && "$(store_exe big_seed "$n" "$keys")" >/dev/null 2>&1)
     rm -f "$cache/data/protected"
     rm -f "$work/store.expected"
+    # shellcheck disable=SC2329 # `best` calls it by name
     large_build() { (cd "$cache" && "$exe"); }
     runs=1 best "$work/store.expected" "store large_put $n" large_build
     ;;
@@ -753,7 +755,8 @@ EOF
 # large stores are), time the open alone (ix_open), then run the timed program
 # once on a copy and print its own figures.
 index_phases() {
-  local n="$1" cache="$work/ix-cache-$n" data="$work/store-data" phase
+  local n="$1" phase data="$work/store-data"
+  local cache="$work/ix-cache-$n"
   rm -rf "$cache"
   mkdir -p "$cache/data" "$cache/cp"
   (cd "$cache" && "$(store_exe big_seed "$n" "$n")" >/dev/null 2>&1)
