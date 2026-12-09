@@ -371,6 +371,71 @@ impl Body<'_, '_> {
                 });
                 dst
             }
+            Runtime::Arena => {
+                let dst = self.temp();
+                if self.lowering.threads {
+                    // The thread's block: word 0 is its own address
+                    // (`SetThreadPointer`), word 1 its arena's address.
+                    let block = self.temp();
+                    self.push(Inst::ThreadPointer { dst: block });
+                    self.push(Inst::Load {
+                        width: crate::ir::Width::W64,
+                        dst,
+                        base: block,
+                        offset: layout::WORD,
+                    });
+                } else {
+                    // The process's one set of words, as `Globals`: a
+                    // program not built for threads has the code it
+                    // always had.
+                    self.push(Inst::Addr {
+                        dst,
+                        symbol: Symbol::Data(0),
+                    });
+                }
+                dst
+            }
+            Runtime::Cas if self.lowering.wasm => {
+                // A module is one thread (ADR 0047): the compare and the
+                // swap need no atomic step, which its backend has none of.
+                let dst = self.temp();
+                let done = self.label();
+                self.push(Inst::Load {
+                    width: Width::W64,
+                    dst,
+                    base: arg(0),
+                    offset: 0,
+                });
+                self.push(Inst::Branch {
+                    cond: Cond::Ne,
+                    lhs: dst,
+                    rhs: arg(1),
+                    target: done,
+                });
+                self.push(Inst::Store {
+                    width: Width::W64,
+                    base: arg(0),
+                    offset: 0,
+                    src: arg(2),
+                });
+                self.push(Inst::Label(done));
+                dst
+            }
+            Runtime::Cas => {
+                let dst = self.temp();
+                self.push(Inst::AtomicCas {
+                    dst,
+                    base: arg(0),
+                    expected: arg(1),
+                    new: arg(2),
+                });
+                dst
+            }
+            Runtime::Threads => self.constant(i64::from(self.lowering.threads)),
+            Runtime::SetThreadPointer => {
+                self.push(Inst::SetThreadPointer { src: arg(0) });
+                self.constant(0)
+            }
             Runtime::Embedded => {
                 let dst = self.temp();
                 self.push(Inst::Addr {

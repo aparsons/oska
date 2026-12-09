@@ -226,9 +226,11 @@ jobs:
         shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3]
     name: musl (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # One shard: the build, then some 14 minutes of tests at most (the
-    # slowest, measured on PR #1161: acme, sites-1, sites-2).
-    timeout-minutes: 30
+    # One shard: the build, then some 22 minutes of tests at most (the rest
+    # shards, scripts/test-shard.sh; a slow runner takes 1.4 times that).
+    # `rest-2` was cancelled at 30 minutes on main and on PR #1283 (2026-12-08),
+    # so it is 45, as the `test` job's.
+    timeout-minutes: 45
     env:
       TARGET: x86_64-unknown-linux-musl
     steps:
