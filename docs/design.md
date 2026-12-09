@@ -255,6 +255,16 @@ There are two deliberate exceptions to the rules above:
 - **Everything read is untrusted.** `Connection.receive` gives `Untrusted<String>`, `receive_bytes` gives `Untrusted<Bytes>`, and failures are worded from Oska's message table, never the operating system's.
 - **TLS and HTTP are libraries written in Oska** ([ADR 0012](adr/0012-tls-git-and-crypto-are-written-in-oska.md)). `std.tls` is a TLS 1.3 client whose core is a pure engine (bytes, randomness and time in; bytes and events out). `tls.connect` takes a `HostConnect` and uses `host.name()` for both the server name and the certificate check, so one capability fixes what is connected to and what is verified. `std.x509` holds the pinned Mozilla roots. `std.http.get` sends an HTTP/1.1 GET over it, follows no redirect and returns an `Untrusted<Bytes>` body. See the guides for [networking](guide/networking.md), [TLS](guide/tls.md) and [HTTP](guide/http.md).
 
+## Arrays and length parameters
+
+Decided in [ADR 0071](adr/0071-an-array-is-written-array-t-n-and-its-length-is-a-sum-or-product-of-constants-and-length-parameters.md); built by spec #1255.
+
+- **Type:** `Array<T, N>` is an array of exactly `N` items. The length is part of the type, so `Array<U8, 32>` and `Array<U8, 64>` differ, and mixing them is a compile error that names both lengths.
+- **Length parameter:** a generic declares one as `const N: Int` in its angle brackets, as in `fn first_half<const N: Int>(a: Array<U8, N>)`. It has no bound. A generic is checked once against its parameters and each call solves the length from its arguments.
+- **Length rule:** a length is an integer literal, a module `const` of type `Int`, a length parameter, or `+` and `*` of those. Nothing else is a length. The checker normalizes a length to a sum of products before it compares two, so `2 * K + 2 * K` equals `4 * K`.
+- **Values:** an array is a value (copy on write) and its items keep their trust flag. A constant index out of range is a compile error; a run-time one stops with `P0002`. Building one from a `List` or `Bytes` checks the length and returns a `Result`. A large array lives on the heap on every backend.
+- **Not in Oska Core:** programs with arrays are outside the core IR export, as generic programs are, so the Lean model does not change.
+
 ## Untrusted data and sinks
 
 Trust is a flag that the checker tracks on text types ([ADR 0006](adr/0006-trust-is-a-flag-on-text.md)). `Untrusted<String>` is how a signature spells "this text may be untrusted". It is not a wrapper type.
