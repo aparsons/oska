@@ -229,6 +229,16 @@ impl<'p> Lowering<'p> {
                 (zero, zero)
             }
         };
+        if body.lowering.threads {
+            // The first thread's block, before anything allocates: its
+            // arena is the process's own words.
+            let arena = body.temp();
+            body.push(Inst::Addr {
+                dst: arena,
+                symbol: Symbol::Data(0),
+            });
+            body.call_runtime("thread_start", vec![arena], NOWHERE)?;
+        }
         body.call_runtime("process_init", vec![argc, argv, handler], NOWHERE)?;
         // The call stack, and how a report's frames end.
         let human = body.lowering.human;

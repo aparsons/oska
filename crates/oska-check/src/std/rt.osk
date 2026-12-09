@@ -323,6 +323,13 @@ pub fn rt_mem_dns_test_hooks() -> Int
 // The address of the runtime's writable words, zero when the program
 // starts: see `global`.
 pub fn rt_mem_globals() -> Int
+// The address of the words of this thread's allocator arena, laid out as
+// the runtime's writable words (see `arena`). In a program not built for
+// threads it is `rt_mem_globals()`.
+pub fn rt_mem_arena() -> Int
+// Make the block at `block` this thread's: its first word is set to its
+// own address, and `rt_mem_arena` reads the arena from its second.
+pub fn rt_mem_set_thread_pointer(block: Int) -> Int
 // The address of the embedded-asset manifest the build's file format
 // appends right after the read-only data, as `embedded_read` scans it
 // (ADR 0060, ticket #1178): its first byte is the little-endian asset
@@ -900,6 +907,23 @@ fn global(index: Int) -> Int {
     rt_mem_add(rt_mem_globals(), rt_mem_shl(index, 3))
 }
 
+// The address of the word `index` of this thread's allocator arena: the
+// free lists (0 to 7 and 40 to 44), the chunk blocks are carved from (8 and
+// 9) and the large mapping kept for reuse (22 and 23). A program not built
+// for threads has one arena, the runtime's own words, so this is `global`.
+fn arena(index: Int) -> Int {
+    rt_mem_add(rt_mem_arena(), rt_mem_shl(index, 3))
+}
+
+// The first thread's block, made before anything allocates (a program built
+// for threads only): a page that holds its own address and its arena's,
+// `words`, here the runtime's own words.
+fn thread_start(words: Int) {
+    let block = map(0, 4096, 3, private_anonymous())
+    rt_mem_store64(rt_mem_add(block, 8), words)
+    let _ = rt_mem_set_thread_pointer(block)
+}
+
 // The largest block, header included, a size class holds: 64 KiB, so
 // texts and lists up to that size, which a program makes and frees by the
 // thousand as it builds text, reuse blocks instead of mapping and
@@ -911,9 +935,9 @@ fn largest_block() -> Int {
 // The address of the free list of size class `class`.
 fn free_list(class: Int) -> Int {
     if class < 8 {
-        return global(class)
+        return arena(class)
     }
-    global(rt_mem_add(class, 32))
+    arena(rt_mem_add(class, 32))
 }
 
 // How many bytes the allocator maps at once to carve blocks from.
@@ -965,10 +989,10 @@ pub fn alloc(size: Int) -> Int {
     if block > largest_block() {
         var length = rt_mem_and(rt_mem_add(block, 65535), -65536)
         // The kept mapping, if it fits without wasting more than half.
-        let kept = rt_mem_load64(global(22))
-        let kept_length = rt_mem_load64(global(23))
+        let kept = rt_mem_load64(arena(22))
+        let kept_length = rt_mem_load64(arena(23))
         if kept != 0 && kept_length >= length && rt_mem_shr(kept_length, 1) <= length {
-            rt_mem_store64(global(22), 0)
+            rt_mem_store64(arena(22), 0)
             at = kept
             length = kept_length
         } else {
@@ -1020,12 +1044,12 @@ fn try_alloc(size: Int) -> Int {
 
 // A new block of `bytes`, carved from the current chunk or a new one.
 fn carve(bytes: Int) -> Int {
-    var next = rt_mem_load64(global(8))
-    if next == 0 || rt_mem_add(next, bytes) > rt_mem_load64(global(9)) {
+    var next = rt_mem_load64(arena(8))
+    if next == 0 || rt_mem_add(next, bytes) > rt_mem_load64(arena(9)) {
         next = map(0, chunk_size(), 3, private_anonymous())
-        rt_mem_store64(global(9), rt_mem_add(next, chunk_size()))
+        rt_mem_store64(arena(9), rt_mem_add(next, chunk_size()))
     }
-    rt_mem_store64(global(8), rt_mem_add(next, bytes))
+    rt_mem_store64(arena(8), rt_mem_add(next, bytes))
     next
 }
 
@@ -1038,16 +1062,16 @@ pub fn free(object: Int) {
         // The last large object freed keeps its mapping, for the next to
         // reuse: a program that makes one large text after another maps
         // and faults in fresh memory far less often.
-        let kept = rt_mem_load64(global(22))
+        let kept = rt_mem_load64(arena(22))
         if kept != 0 {
             if on_windows() {
                 let _ = rt_sys_virtual_free(kept)
             } else {
-                let _ = rt_sys_munmap(kept, rt_mem_load64(global(23)))
+                let _ = rt_sys_munmap(kept, rt_mem_load64(arena(23)))
             }
         }
-        rt_mem_store64(global(22), at)
-        rt_mem_store64(global(23), rt_mem_sub(0, class))
+        rt_mem_store64(arena(22), at)
+        rt_mem_store64(arena(23), rt_mem_sub(0, class))
         return
     }
     let list = free_list(class)
