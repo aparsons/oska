@@ -32,11 +32,11 @@
 #   site        the site generator building the documentation site
 #               (`site/build.osk`, run from the repository root)
 #   store       `std.store` (specs #1043, #1072), native only, on a real
-#               directory, at 1k and 10k records, for each store mode
+#               directory, at 1k records (OSKA_BENCH_STORE_SIZES="1000 10000" adds 10k, about 5 more minutes), for each store mode
 #               (Sealed, Authenticated, Plain) and, where it applies, with
 #               compression off and on: put (N puts into a new store; every
-#               put signs a checkpoint, so it runs only up to
-#               OSKA_BENCH_STORE_PUT_MAX records, default 1000), batch (N
+#               put signs a checkpoint, so it runs once, on
+#               OSKA_BENCH_STORE_PUT_RECORDS records, default 200), batch (N
 #               writes in batches of 100, batch or batch_compressed), open
 #               (read a store of N records; with compression on, the store
 #               was written by compressed batches and a compressed
@@ -50,7 +50,13 @@
 #               OSKA_BENCH_STORE_SIZES="1000 10000 100000" picks the sizes
 #               (100k takes about 20 minutes, more than a CI job has) and
 #               OSKA_BENCH_STORE_RUNS=3 the runs (the stores are slow to
-#               build, so the default is 3, or `runs` when that is less).
+#               build, so the default is 2, or `runs` when that is less).
+#               The stores for open, scan and snapshot are built by
+#               batches, not puts, so a size costs seconds, not minutes.
+#               CI (.github/workflows/bench.yml) runs the script with these
+#               defaults and no override, in a job limited to 30 minutes:
+#               the store section is meant to take under 5 minutes on the
+#               slowest runner (Windows), most of it the put rows.
 
 set -euo pipefail
 
@@ -383,11 +389,12 @@ data_bytes() {
 # Time the store phase `phase` at `n` records, in `mode`, with compression
 # `comp`: print "cpu wall bytes", the best of `store_runs` runs in ms, and the
 # bytes of the store after the phase. The store for `open`, `scan` and
-# `snapshot` is built first, untimed, in `$work/store-data`: by `put`, or, when
+# `snapshot` is built first, untimed, in `$work/store-data`: by `batch` (a
+# `put` per record would sign a checkpoint per record, about 20 ms), or, when
 # compression is on, by `pack` (compressed batches, then a compressed
 # snapshot), so `open` and `scan` read what compression wrote.
 store_phase() {
-  local phase="$1" n="$2" mode="$3" comp="$4" exe prep=put bytes times dir
+  local phase="$1" n="$2" mode="$3" comp="$4" exe prep=batch bytes times dir
   exe=$(store_exe "$phase" "$n" "$mode" "$comp")
   if [ "$phase" = put ] || [ "$phase" = batch ]; then
     fresh_put "$exe" >"$work/store.expected" 2>&1
@@ -419,7 +426,7 @@ store_phase() {
   echo "$times $bytes"
 }
 
-store_runs="${OSKA_BENCH_STORE_RUNS:-3}"
+store_runs="${OSKA_BENCH_STORE_RUNS:-2}"
 [ "$store_runs" -gt "$runs" ] && store_runs="$runs"
 echo
 echo "std.store, native, best CPU time of $store_runs runs (spec #1043, store modes #1109):"
@@ -427,19 +434,26 @@ echo "batch and pack use batches of 100 writes; Compress on means batch_compress
 echo
 echo "| Mode          | Compress | Workload | Records | CPU time | Wall time | CPU per record | Bytes on disk |"
 echo "| ------------- | -------- | -------- | ------: | -------: | --------: | -------------: | ------------: |"
-for n in ${OSKA_BENCH_STORE_SIZES:-1000 10000}; do
+sizes="${OSKA_BENCH_STORE_SIZES:-1000}"
+first_size="${sizes%% *}"
+for n in $sizes; do
   for mode in ${OSKA_BENCH_STORE_MODES:-Sealed Authenticated Plain}; do
     for phase in ${OSKA_BENCH_STORE_PHASES:-put batch open scan snapshot}; do
       for comp in off on; do
         # Compression changes only a batch, a snapshot, and what `open` and
         # `scan` read after them; a `put` is one record.
         if [ "$phase" = put ] && [ "$comp" = on ]; then continue; fi
-        # Every `put` signs a checkpoint, about 20 ms natively, so a `put`
-        # run is capped (OSKA_BENCH_STORE_PUT_MAX, default 1000 records).
-        if [ "$phase" = put ] && [ "$n" -gt "${OSKA_BENCH_STORE_PUT_MAX:-1000}" ]; then continue; fi
-        result=$(store_phase "$phase" "$n" "$mode" "$comp")
+        # Every `put` signs a checkpoint, about 20 ms natively (more on a
+        # slow runner), so `put` runs once, at OSKA_BENCH_STORE_PUT_RECORDS
+        # records (default 200), not at each size.
+        count="$n"
+        if [ "$phase" = put ]; then
+          [ "$n" = "$first_size" ] || continue
+          count="${OSKA_BENCH_STORE_PUT_RECORDS:-200}"
+        fi
+        result=$(store_phase "$phase" "$count" "$mode" "$comp")
         read -r cpu wall bytes <<<"$result"
-        awk -v m="$mode" -v k="$comp" -v p="$phase" -v n="$n" -v c="$cpu" -v w="$wall" -v b="$bytes" \
+        awk -v m="$mode" -v k="$comp" -v p="$phase" -v n="$count" -v c="$cpu" -v w="$wall" -v b="$bytes" \
           'BEGIN { printf "| %-13s | %-8s | %-8s | %7d | %5d ms | %6d ms | %11.1f us | %13d |\n", m, k, p, n, c, w, c * 1000 / n, b }'
       done
     done
