@@ -169,6 +169,22 @@ fn module() -> Module {
 const CHECKS: i32 = 0xff;
 
 /// Write `text` as an executable and run it: its exit status.
+/// Run `start`, again while Linux says "text file busy": another test's
+/// `fork` may hold the file's write descriptor for a moment after this
+/// test wrote and closed it.
+fn retry_busy<T>(start: impl Fn() -> std::io::Result<T>) -> T {
+    let mut tries = 0;
+    loop {
+        match start() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.expect("the executable runs"),
+        }
+    }
+}
+
 fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     let target = Target::host().expect("a Linux host with a target");
     let bytes = target.file(
@@ -186,9 +202,7 @@ fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     std::fs::write(&path, bytes).expect("the executable is written");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
-    let status = std::process::Command::new(&path)
-        .status()
-        .expect("the executable runs");
+    let status = retry_busy(|| std::process::Command::new(&path).status());
     let _ = std::fs::remove_dir_all(&dir);
     status.code().expect("the executable exits")
 }
@@ -289,4 +303,133 @@ fn the_thread_pointer_reads_back_what_was_set() {
     let target = Target::host().expect("a Linux host with a target");
     let text = target.emit(&module).expect("the module is emitted");
     assert_eq!(run("thread-pointer", &*text, &module), 3);
+}
+
+/// A program that allocates: a list that grows, texts built and dropped,
+/// and a large text, so every size class and a large mapping are used.
+const ALLOCATING: &str = "fn main(io: Stdout) -> Result<(), IoError> {
+    var items: List<String> = []
+    var i = 0
+    while i < 2000 {
+        items.push(\"item {i}\")
+        i = i + 1
+    }
+    var big = \"\"
+    var j = 0
+    while j < 300 {
+        big = \"{big}0123456789\"
+        j = j + 1
+    }
+    let count = items.len()
+    let size = big.len()
+    io.println(\"{count} {size}\")
+}
+";
+
+fn build_run(src: &str, threads: bool) -> (i32, String) {
+    let report = oska_check::check_module(src);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let program = report.program.expect("the program checks");
+    let rt = oska_check::check_toolchain_rt()
+        .program
+        .expect("std.rt checks");
+    let target = Target::host().expect("a Linux host with a target");
+    let module = if threads {
+        crate::lower::program_threaded(
+            &program,
+            &rt,
+            &crate::Unplaced,
+            crate::lower::Entry::Main,
+            target,
+        )
+    } else {
+        crate::lower::program(
+            &program,
+            &rt,
+            &crate::Unplaced,
+            crate::lower::Entry::Main,
+            target,
+            oska_check::limits::Limits::NONE,
+            false,
+        )
+    }
+    .expect("the program lowers");
+    let text = target.emit(&module).expect("the module is emitted");
+    let bytes = target.file(
+        &*text,
+        &module.rodata,
+        module.data_size,
+        module.stack,
+        &[],
+        None,
+        None,
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "oska-threaded-{}-{}",
+        std::process::id(),
+        if threads { "on" } else { "off" }
+    ));
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let path = dir.join("main");
+    std::fs::write(&path, bytes).expect("the executable is written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("the executable is marked executable");
+    let out = retry_busy(|| std::process::Command::new(&path).output());
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        out.status.code().expect("the executable exits"),
+        String::from_utf8(out.stdout).expect("UTF-8 output"),
+    )
+}
+
+#[test]
+fn a_program_built_for_threads_allocates_from_its_thread_block_and_prints_the_same() {
+    let plain = build_run(ALLOCATING, false);
+    assert_eq!(plain, (0, "2000 3000\n".to_string()));
+    assert_eq!(build_run(ALLOCATING, true), plain);
+}
+
+/// Built for threads or not, the arena is where the allocator's words are:
+/// not built for them, the program's code reads the process's words as
+/// before (`Addr`), so it is the code it always was.
+#[test]
+fn a_program_not_built_for_threads_never_reads_the_thread_pointer() {
+    let report = oska_check::check_module(ALLOCATING);
+    let program = report.program.expect("the program checks");
+    let rt = oska_check::check_toolchain_rt()
+        .program
+        .expect("std.rt checks");
+    let target = Target::host().expect("a Linux host with a target");
+    let plain = crate::lower::program(
+        &program,
+        &rt,
+        &crate::Unplaced,
+        crate::lower::Entry::Main,
+        target,
+        oska_check::limits::Limits::NONE,
+        false,
+    )
+    .expect("the program lowers");
+    let threaded = crate::lower::program_threaded(
+        &program,
+        &rt,
+        &crate::Unplaced,
+        crate::lower::Entry::Main,
+        target,
+    )
+    .expect("the program lowers");
+    let reads = |m: &Module| {
+        m.functions
+            .iter()
+            .flat_map(|f| &f.insts)
+            .filter(|i| {
+                matches!(
+                    i,
+                    Inst::ThreadPointer { .. } | Inst::SetThreadPointer { .. }
+                )
+            })
+            .count()
+    };
+    assert_eq!(reads(&plain), 0);
+    assert!(reads(&threaded) > 0);
 }

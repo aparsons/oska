@@ -57,6 +57,17 @@ pub enum Runtime {
     Identity,
     /// The address of the runtime's writable data.
     Globals,
+    /// The address of the words of this thread's allocator arena: the
+    /// process's own words (`Globals`) unless the program is built for
+    /// threads, when it is read from the thread pointer's block.
+    Arena,
+    /// Make a block the thread pointer (`Inst::SetThreadPointer`).
+    SetThreadPointer,
+    /// Compare and swap the word at an address (`Inst::AtomicCas`): the
+    /// word it held.
+    Cas,
+    /// Whether the program is built for threads: a constant, 1 or 0.
+    Threads,
     /// The address of the embedded-asset manifest ([`crate::ir::Symbol::Embedded`],
     /// ADR 0060, ticket #1178): right after `rodata`, the file format's
     /// own writer appends it. 0 when the build embeds nothing, which
