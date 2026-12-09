@@ -25,6 +25,7 @@ Each note answers one question, with its sources and the date it was written. A 
 
 ## Running natively on every platform
 
+- [Mobile apps for iOS and Android](2026-12-mobile-apps.md) (2026-12-09): what the stores require (Xcode 26 builds for iOS, 16 KB alignment and API 36 for Android), what Oska already has, and a two-lane proposal: an Oska-only development lane and a store lane that uses a pinned vendor tool. Open: license for Apple SDKs off Apple hardware, simulator and device-farm facts, Android seccomp.
 - [Calling macOS through libSystem](2026-11-macos-libsystem-calls.md) (2026-11-17): how `std.rt` calls macOS, which has no stable system-call numbers. Accepted before the macOS backend was built; see [ADR 0015](../adr/0015-macos-intrinsics-are-libsystem-calls.md).
 - [Calling Windows through kernel32 and ntdll](2026-11-windows-kernel32-calls.md) (2026-11-19): the same question for Windows, which has no file descriptors, signals or `errno`. Accepted before the Windows backend was built; see [ADR 0020](../adr/0020-windows-intrinsics-are-kernel32-and-ntdll-calls.md).
 - [An `oskac` that does not need glibc](2026-11-oskac-without-glibc.md) (2026-11-19): how the Linux `oskac` can run on any Linux, a `FROM scratch` container included, by building it for musl. See [ADR 0022](../adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md).

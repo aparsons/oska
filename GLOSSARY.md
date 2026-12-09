@@ -423,16 +423,20 @@ A program outside Oska that runs code a model wrote, in a sandbox it controls, a
 _Avoid_: host, code-mode host, MCP host (for this concept), agent harness
 
 **Target**:
-What `oskac build --target` writes for: a supported platform, or `wasm32`, a WebAssembly module with WASI 0.1 that is not a supported platform, is never in `--target all`, and has a refused set (ADR 0047).
+What `oskac build --target` writes for: a supported platform, `wasm32`, a WebAssembly module with WASI 0.1, or `android-aarch64` or `android-x86_64` (ADR 0072). `wasm32` and the Android targets are not supported platforms, are never in `--target all`, and have a refused set (ADR 0047, ADR 0072).
 _Avoid_: triple, architecture, backend (for the thing chosen with `--target`)
 
 **Refused set**:
-The capabilities that a target cannot honour: for `wasm32`, `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched`. A program that can reach a call that needs one does not build for that target, under every flag. One table in the checker lists them, and the docs read it.
+What a target cannot honour yet. For `wasm32` it is capabilities: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched`. A program that can reach a call that needs one does not build for that target, under every flag. One table in the checker lists them, and the docs read it.
 _Avoid_: unsupported list, blocklist, denylist
 
 **Target platform**:
 The supported platform an executable is built for. Any host can build for any target platform, and the same program built by the same `oskac` gives the same bytes on every host.
 _Avoid_: triple, arch
+
+**Android binding**:
+A function that a program calls to reach one Android framework API. It is generated from a pinned description of the API, so its name and signature are checked at build time, and its JNI call lives only in the runtime. The build output lists every binding that a program can reach (ADR 0072).
+_Avoid_: JNI call (for what a program writes), native method, wrapper
 
 **Runtime**:
 What runs alongside a program to provide what the language promises it: memory, text, panics, the capabilities `main` is granted, filesystem confinement and the test host. For native executables it is `std.rt`, an Oska module owned by the toolchain and compiled into every executable, which no program can import; the interpreter provides the same itself.
