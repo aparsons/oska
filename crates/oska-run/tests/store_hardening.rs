@@ -25,13 +25,38 @@ use oska_run::{run, CrashHost, FakeHost, Tears};
 
 const KEY: &str = "Secret.new(\"hardening key\".to_bytes())";
 
+const CAPABILITY: &str = r#"fn capability(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}
+
+"#;
+
 /// `main` with `io`, `read` and `dir` on `/data`, `key` and an untrusted
 /// codec for `Item`; `body` runs inside it.
+///
+/// The checkpoint capability `cp` costs an Ed25519 key derivation in the
+/// interpreter each time a program runs, so it is made only for a body that
+/// uses it (a `legacy` body does not).
 fn program(body: &str) -> String {
+    let uses_cp = body.contains(", cp");
+    let ed25519 = if uses_cp { "use std.ed25519\n" } else { "" };
+    let capability = if uses_cp { CAPABILITY } else { "" };
+    let cp = if uses_cp {
+        "    let cp = match capability(fs) {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
+"
+    } else {
+        ""
+    };
     format!(
         r#"use std.json
-use std.ed25519
-use std.store
+{ed25519}use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
 
@@ -48,23 +73,11 @@ fn from_value(v: json.Value) -> Option<Item> {{
     Some(Item(name: name, qty: qty))
 }}
 
-fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
-    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
-    let signer = ed25519.SigningKey.from_seed(seed)?
-    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
-}}
-
-fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
+{capability}fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {KEY}
-    let cp = match capability(fs) {{
-        Some(c) => c
-        None => {{
-            return Ok(())
-        }}
-    }}
-    let codec = store.Codec.new(to_value, from_value)
+{cp}    let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
 }}
@@ -297,6 +310,7 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
     assert!(total > 15, "the run makes many file operations: {total}");
 
     let mut typed = 0;
+    let mut shown_after = std::collections::HashMap::new();
     for n in 0..total {
         let mut host = CrashHost::new(old_world()).failing_at(n);
         let out = run(&program(&body), &mut host, &args());
@@ -313,8 +327,14 @@ fn an_io_error_at_every_file_operation_ends_in_a_typed_error_and_no_lost_write()
         // No acknowledged write is lost, and nothing else appears: the
         // store holds what was acknowledged, or that and the write that
         // failed (it may or may not have reached the file).
+        // The read depends only on the files, and many failures leave the
+        // same ones: each distinct set is read once.
         let mut after = FakeHost::from_world(host.fs().world());
-        let shown = printed(&mut after, &legacy(SHOW));
+        let files = (after.files_under("data"), after.files_under("cp"));
+        let shown = shown_after
+            .entry(files)
+            .or_insert_with(|| printed(&mut after, &legacy(SHOW)))
+            .clone();
         // The failed write is the next one, unless the failure was in the
         // open, or in the snapshot (which writes no record).
         let step = failure
@@ -397,13 +417,20 @@ fn crashes_that_lose_a_write(ops: &[Op], skip_dir_sync: bool, protected: bool) -
     let recording = host.into_recording();
     let mut crashes = 0;
     let mut lost = 0;
+    let mut seen = std::collections::HashSet::new();
     recording.for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let acked = crash.printed.iter().filter(|l| l.trim() == "ack").count();
         let mut fs = FakeHost::from_world(crash.fs.world());
-        // Recover as a writer would, then read.
-        let reopened = printed(&mut fs, &shape(&writer(&[])));
-        let shown = printed(&mut fs, &shape(SHOW));
+        // Crash points that leave the same files and the same acknowledged
+        // writes recover alike: one case each.
+        if !seen.insert((acked, fs.files_under("data"), fs.files_under("cp"))) {
+            return;
+        }
+        // Recover as a writer would, then read: one program, so the
+        // program is checked and the checkpoint key derived once.
+        let both = printed(&mut fs, &shape(&format!("{}\n{SHOW}", writer(&[]))));
+        let (reopened, shown) = both.split_once('\n').expect("the reopen's line");
         let ok =
             !reopened.starts_with("open ") && history[acked..].iter().any(|m| m.shown() == shown);
         if !ok {
@@ -456,7 +483,9 @@ fn random_puts_deletes_snapshots_and_reopens_agree_with_a_model() {
         let mut history: Vec<Op> = Vec::new();
         for session in 0..4 {
             let ops: Vec<Op> = (0..rng.below(8) + 2).map(|_| random_op(&mut rng)).collect();
-            let out = printed(&mut host, &legacy(&writer(&ops)));
+            // The session and the reopen's read are one program: the files
+            // the session leaves are what the read starts from.
+            let both = printed(&mut host, &legacy(&format!("{}\n{SHOW}", writer(&ops))));
             let expected: String = ops
                 .iter()
                 .map(|op| match op {
@@ -466,12 +495,11 @@ fn random_puts_deletes_snapshots_and_reopens_agree_with_a_model() {
                 .collect::<String>()
                 + "done\n";
             history.extend(ops.iter().cloned());
+            let (out, shown) = both.split_at(expected.len().min(both.len()));
             assert_eq!(out, expected, "seed {seed}, session {session}: {history:?}");
             for op in &ops {
                 model.apply(op);
             }
-            // A reopen: a new run reads the files the last one left.
-            let shown = printed(&mut host, &legacy(SHOW));
             assert_eq!(
                 shown,
                 model.shown(),
