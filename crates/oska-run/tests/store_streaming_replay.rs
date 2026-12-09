@@ -85,7 +85,7 @@ fn writer(puts: usize, keys: usize, size: usize, snapshot: bool, after: usize) -
 
 /// How the store opened, its live records, and the quantity and the size of
 /// the text of a few keys.
-const SHOW: &str = r#"    match store.read(read, key, codec) {
+const SHOW: &str = r#"    match store.read_large(read, key, codec) {
         Ok(rd) => {
             let how = rd.opened()
             let n = rd.len()

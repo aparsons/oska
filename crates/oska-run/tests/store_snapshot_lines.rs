@@ -228,11 +228,11 @@ fn a_store_made_before_the_change_opens_and_gives_the_same_records() {
     // The old store's format is 2, as it was written; it is not refused.
     assert_eq!(
         stdout(&mut old, DESCRIBE),
-        "{\"format\":2,\"sequence\":5,\"records\":3,\"snapshot\":4,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
+        "{\"format\":2,\"sequence\":5,\"records\":3,\"snapshot\":4,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"current\",\"held\":0}\n"
     );
     assert_eq!(
         stdout(&mut old, VERIFY),
-        "{\"ok\":true,\"lines\":2,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\"}\n"
+        "{\"ok\":true,\"lines\":2,\"torn\":false,\"snapshot\":\"good\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":0}\n"
     );
 }
 
@@ -304,7 +304,7 @@ fn the_format_version_marks_the_new_shape() {
     // 2, and `describe` shows the highest version of a record, not of a line.
     assert_eq!(
         stdout(&mut host, DESCRIBE),
-        "{\"format\":2,\"sequence\":5,\"records\":3,\"snapshot\":4,\"mode\":\"sealed\",\"rollback_protection\":false}\n"
+        "{\"format\":2,\"sequence\":5,\"records\":3,\"snapshot\":4,\"mode\":\"sealed\",\"rollback_protection\":false,\"retention\":\"current\",\"held\":0}\n"
     );
     let log = host.file("data/log").expect("log").to_string();
     assert!(log

@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+// `audit` takes an erasure capability, so its line is `Erasure (erasure)`;
+// `erasure_of` builds one from two directories and shows only those, as for
+// the history capability. `narrowed_erasure` builds one over a sub-directory
+// of its own: it shows no `Erasure` line, since it was not given one.
+use std.store
+
+fn erasure_of(fs: Fs) -> store.Erasure {
+    let look = fs.read_only().restrict_to("keys")
+    let home = fs.write_only().restrict_to("keys")
+    store.Erasure.new(look, home)
+}
+
+fn narrowed_erasure(read: DirRead, write: DirWrite) -> store.Erasure {
+    store.Erasure.new(read.restrict_to(Path.new("subjects")), write.restrict_to(Path.new("subjects")))
+}
+
+fn audit(io: Stdout, erasure: store.Erasure) -> Result<(), IoError> {
+    io.println("erasure held")
+}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    audit(io, erasure_of(fs))
+}

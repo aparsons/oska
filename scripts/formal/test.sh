@@ -224,7 +224,11 @@ StoreLogSyncEarly StoreLog SyncAfterLines TruncateOnlyAfterWholeSnapshot
 StoreLogNoCheckpointCheck StoreLog CheckCheckpoint NoSilentRollback
 StoreLogCheckpointEarly StoreLog CheckpointAfterSync CrashMeetsCheckpoint
 StoreLogTornBatch StoreLog BatchAtomic NoHalfBatch
-StoreLogNoVersionCheck StoreLog CheckVersion KnownVersionOnly'
+StoreLogNoVersionCheck StoreLog CheckVersion KnownVersionOnly
+StoreLogNoSnapshotCheckpoint StoreLog SnapCheckpoint RetentionBelowCheckpoint
+StoreLogSnapshotRollback StoreLog SnapCheckpoint NoSilentRollback
+StoreLogEraseKeepsKey StoreLog EraseDropsKey ErasedKeyGone
+StoreLogSilentDrop StoreLog DropOnlyExplicit AckedSurvive'
 tla=$repo_root/formal/tla
 # constants CFG [FLAG]: the CONSTANTS assignments of CFG, trimmed and sorted,
 # without FLAG's.

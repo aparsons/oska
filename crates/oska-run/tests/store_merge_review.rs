@@ -89,7 +89,7 @@ fn verify_reads_a_store_of_many_segments_a_line_at_a_time_and_names_the_bad_reco
     assert_eq!(segments(&host).len(), 41);
     assert_eq!(
         stdout(&mut host, REPORT),
-        "{\"ok\":true,\"lines\":45,\"torn\":false,\"snapshot\":\"none\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\"}\n"
+        "{\"ok\":true,\"lines\":45,\"torn\":false,\"snapshot\":\"none\",\"bad_seq\":0,\"code\":\"\",\"why\":\"\",\"redacted\":0}\n"
     );
     // A byte changed in the record of segment 30 (record 30).
     let name = "log.000000000030";

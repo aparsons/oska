@@ -256,8 +256,10 @@ const READ_LARGE: &str = "store.read_large(read, key, codec)";
 /// the index. Measured to 10,000 bytes, the first test needs more than 280,000
 /// and at most 300,000 on the spec branch, and more than 300,000 and at most
 /// 310,000 with hint files: the store's code is larger, and the program's
-/// values are what the meter counts.
-const LIMIT: u64 = 310_000;
+/// values are what the meter counts. The history merged from #1073 (versions,
+/// revisions, subjects, keyring events) raised it again, to 420,000: still
+/// below the 480,000 of the live records.
+const LIMIT: u64 = 420_000;
 
 #[test]
 fn a_store_larger_than_the_memory_limit_opens_and_serves_reads() {

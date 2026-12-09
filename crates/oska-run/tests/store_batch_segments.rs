@@ -522,7 +522,7 @@ fn a_batch_in_a_segmented_snapshotted_merged_store_upgrades_and_changes_its_key(
         ),
         state
     );
-    assert!(stdout(&mut host, DESCRIBE).ends_with("\"rollback_protection\":true}\n"));
+    assert!(stdout(&mut host, DESCRIBE).contains("\"rollback_protection\":true,"));
 
     // Replace the key: the new one reads the store, the old one is refused.
     let replace = with_caps(&refusing(

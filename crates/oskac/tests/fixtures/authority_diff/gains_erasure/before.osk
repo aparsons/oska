@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// A helper that keeps a store directory, with no erasure capability.
+use std.store
+
+fn keep(dir: DirWrite) -> Result<(), IoError> {
+    dir.sync()
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}
