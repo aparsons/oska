@@ -72,3 +72,7 @@ Not byte-for-byte the code it was, so the plan's "programs without parallel task
 
 Still to do: per-thread words 24 to 27 and 50 and the worker's own block (the pool), word 28 before a worker starts, and the arena pool for threads that end.
 
+### What step 3 did first: atomic reference counts (2026-12-09)
+
+Plan item 1's use of the atomic instructions. `retain` and `release` (`lower/refs.rs`) are the one place the generated code changes an object's count. In a program built for threads, `retain` is one `AtomicAdd` of 1 and `release` is one `AtomicAdd` of -1: the thread that sees the old count 1 owns the object alone and frees it; any other thread is done. A static object (count below zero) is still skipped by a plain load first, since it never changes. A program not built for threads keeps its plain loads and stores, byte for byte (no golden changes). Left for the pool: the scope's own task count (`scope_new`, `task_new` in `std.rt`) and the claim of a task, which need the lock and compare-and-swap of plan item 5, and the per-thread depth and panic slot.
+
