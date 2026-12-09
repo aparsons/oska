@@ -162,6 +162,13 @@ mkfix "$work/f6b" 0 "$code" "$all" "1 macos_(a) completed skipped
 gate "$work/f6b"
 verdict "skipped macos and cross-build checks pass: no pull request runs them" 0 ""
 
+mkfix "$work/f6c" 0 "$code" "$all" "1 attest completed skipped
+2 sign completed skipped
+3 publish completed skipped
+4 tag-image completed skipped"
+gate "$work/f6c"
+verdict "skipped release jobs pass: only a pushed tag runs them" 0 ""
+
 mkfix "$work/f7" 0 "$docs" "$docsall" "1 macos_(a) completed skipped
 2 musl_(a) completed skipped"
 gate "$work/f7"
