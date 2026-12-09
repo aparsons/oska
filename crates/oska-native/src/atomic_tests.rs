@@ -169,6 +169,22 @@ fn module() -> Module {
 const CHECKS: i32 = 0xff;
 
 /// Write `text` as an executable and run it: its exit status.
+/// Run `start`, again while Linux says "text file busy": another test's
+/// `fork` may hold the file's write descriptor for a moment after this
+/// test wrote and closed it.
+fn retry_busy<T>(start: impl Fn() -> std::io::Result<T>) -> T {
+    let mut tries = 0;
+    loop {
+        match start() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.expect("the executable runs"),
+        }
+    }
+}
+
 fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     let target = Target::host().expect("a Linux host with a target");
     let bytes = target.file(
@@ -183,12 +199,23 @@ fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     let dir = std::env::temp_dir().join(format!("oska-atomics-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     let path = dir.join("main");
-    std::fs::write(&path, bytes).expect("the executable is written");
+    // Test threads run in parallel and start processes. A fork between this
+    // thread's open for writing and the exec leaves a copy of the descriptor
+    // in the child, and the kernel refuses to run the file meanwhile
+    // (`ETXTBSY`, "Text file busy"). So the bytes go to a scratch file, never
+    // run, and `cp`, a process of its own, writes the executable (as in
+    // crates/oska-run/tests/common/native.rs).
+    let scratch = dir.join("bytes");
+    std::fs::write(&scratch, bytes).expect("the executable's bytes are written");
+    let copied = std::process::Command::new("cp")
+        .arg(&scratch)
+        .arg(&path)
+        .status()
+        .expect("cp runs");
+    assert!(copied.success(), "cp copies the executable");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
-    let status = std::process::Command::new(&path)
-        .status()
-        .expect("the executable runs");
+    let status = retry_busy(|| std::process::Command::new(&path).status());
     let _ = std::fs::remove_dir_all(&dir);
     status.code().expect("the executable exits")
 }
@@ -360,9 +387,7 @@ fn build_run(src: &str, threads: bool) -> (i32, String) {
     std::fs::write(&path, bytes).expect("the executable is written");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
-    let out = std::process::Command::new(&path)
-        .output()
-        .expect("the executable runs");
+    let out = retry_busy(|| std::process::Command::new(&path).output());
     let _ = std::fs::remove_dir_all(&dir);
     (
         out.status.code().expect("the executable exits"),

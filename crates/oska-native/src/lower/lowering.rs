@@ -240,6 +240,9 @@ impl<'p> Lowering<'p> {
             body.call_runtime("thread_start", vec![arena], NOWHERE)?;
         }
         body.call_runtime("process_init", vec![argc, argv, handler], NOWHERE)?;
+        if body.lowering.arena_selftest {
+            body.call_runtime("arena_selftest", Vec::new(), NOWHERE)?;
+        }
         // The call stack, and how a report's frames end.
         let human = body.lowering.human;
         let depth = body.constant(i64::from(MAX_CALL_DEPTH));

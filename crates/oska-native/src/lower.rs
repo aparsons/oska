@@ -140,7 +140,7 @@ const COUNTED_MEMORY: [(&str, &str); 3] = [
 ];
 
 /// The words of the runtime's writable data, at `rt_mem_globals()`.
-pub const GLOBALS: u32 = 54;
+pub const GLOBALS: u32 = 55;
 
 /// The runtime's writable word that holds the address of the call stack
 /// (`std.rt`'s "The call stack"), where each counted call stores the
@@ -424,6 +424,7 @@ fn program_for(
         limits,
         dns_test_hooks,
         threads,
+        arena_selftest: cfg!(test) && threads,
         uncounted: false,
         human: locate.places(),
         frame: "main".to_string(),
@@ -558,6 +559,10 @@ struct Lowering<'p> {
     /// (`rt_mem_arena`), and `_start` sets the first thread's pointer.
     /// Off for every program until native threads run tasks (ADR 0046).
     threads: bool,
+    /// Whether `_start` runs `std.rt`'s `arena_selftest` (two arenas, a free
+    /// across them) before `main`: in the tests' threaded builds only,
+    /// until a worker pool does the same for real.
+    arena_selftest: bool,
     /// Whether the function being lowered is one of `std.rt`'s counting
     /// allocator functions ([`COUNTED_MEMORY`]), whose own calls of the
     /// allocator are not redirected.
