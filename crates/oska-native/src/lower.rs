@@ -338,6 +338,30 @@ pub fn program(
         limits,
         dns_test_hooks,
         false,
+        false,
+    )
+}
+
+/// [`program`], built for threads (`Lowering::threads`): for tests, until
+/// a program with parallel tasks is built this way.
+#[cfg(test)]
+pub(crate) fn program_threaded(
+    user: &Program,
+    rt: &Program,
+    locate: &dyn Locate,
+    kind: Entry,
+    target: Target,
+) -> Result<ir::Module, Diagnostic> {
+    program_for(
+        user,
+        rt,
+        locate,
+        kind,
+        target,
+        Limits::NONE,
+        false,
+        false,
+        true,
     )
 }
 
@@ -362,6 +386,7 @@ pub fn wasm_program(
         limits,
         false,
         true,
+        false,
     )
 }
 
@@ -378,6 +403,7 @@ fn program_for(
     limits: Limits,
     dns_test_hooks: bool,
     wasm: bool,
+    threads: bool,
 ) -> Result<ir::Module, Diagnostic> {
     let counters = if kind == Entry::CoveredTests {
         crate::coverage_offsets(user)
@@ -397,6 +423,7 @@ fn program_for(
         target,
         limits,
         dns_test_hooks,
+        threads,
         uncounted: false,
         human: locate.places(),
         frame: "main".to_string(),
@@ -526,6 +553,11 @@ struct Lowering<'p> {
     /// Whether `std.dns` in the executable honors the `OSKA_DNS_*` test
     /// variables (`rt_mem_dns_test_hooks`).
     dns_test_hooks: bool,
+    /// Whether the program is built for threads: the allocator's words
+    /// are the thread's own, found from the thread pointer
+    /// (`rt_mem_arena`), and `_start` sets the first thread's pointer.
+    /// Off for every program until native threads run tasks (ADR 0046).
+    threads: bool,
     /// Whether the function being lowered is one of `std.rt`'s counting
     /// allocator functions ([`COUNTED_MEMORY`]), whose own calls of the
     /// allocator are not redirected.
