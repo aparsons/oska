@@ -106,11 +106,11 @@ const STEPS_ONLY: Limits = Limits {
 };
 
 /// Under `--max-memory` the writable data holds the memory limit's
-/// report in word 55, past the step counter's word, whether or not the
+/// report in word 56, past the step counter's word, whether or not the
 /// step counter is there; the call area is unchanged.
 #[test]
 fn max_memory_adds_its_report_word_after_the_step_counter() {
-    assert_eq!(super::MEMORY_REPORT_WORD, 55, "std.rt names word 55");
+    assert_eq!(super::MEMORY_REPORT_WORD, 56, "std.rt names word 56");
     for target in Target::ALL {
         let plain = lower(target, Limits::NONE);
         for max_steps in [None, Some(1000)] {
