@@ -827,9 +827,69 @@ impl Lowering<'_> {
         }
     }
 
+    /// A call of one of `Array`'s conversions, whose bodies are `std.core`
+    /// functions that work on lists: `to_bytes` takes the list, and
+    /// `from_list` and `from_bytes` take the length the result's type holds
+    /// as a last argument, because an array's length exists only in its
+    /// type (ADR 0071). `None` for any other call.
+    fn array_conversion(
+        &self,
+        span: Span,
+        callee: &ast::Expr,
+        args: &[ast::Arg],
+    ) -> Option<ExprKind> {
+        let (Some(Resolution::Call(function) | Resolution::Method(function)), receiver) = (
+            self.resolutions.get(&span),
+            match &callee.kind {
+                ast::ExprKind::Field { base, .. } => Some(base),
+                _ => None,
+            },
+        ) else {
+            return None;
+        };
+        let Callee::Function(name) = function else {
+            return None;
+        };
+        let name = name.strip_prefix("pkg.std.core.array_")?;
+        let mut lowered: Vec<Expr> = match (name, receiver) {
+            ("to_bytes", Some(base)) => vec![self.expr(base)],
+            ("from_list" | "from_bytes", _) => args.iter().map(|a| self.expr(&a.value)).collect(),
+            _ => return None,
+        };
+        let mut type_args = Vec::new();
+        if name != "to_bytes" {
+            let array = self
+                .typing
+                .types
+                .get(&span)
+                .and_then(|result| result.args_of(ty::RESULT, 2))
+                .and_then(|a| a.first()?.args_of(ty::ARRAY, 2));
+            let length = array.and_then(|a| a.get(1)?.length_value());
+            let (Some(array), Some(length)) = (array, length) else {
+                return Some(self.unsupported(span, "an array whose length is not known"));
+            };
+            if name == "from_list" {
+                type_args.push(self.convert(array.first(), span));
+            }
+            lowered.push(Expr {
+                kind: ExprKind::Int(i128::from(length), IntType::Int),
+                ty: Type::Int(IntType::Int),
+                span,
+            });
+        }
+        Some(ExprKind::Call {
+            callee: function.clone(),
+            type_args,
+            args: lowered,
+        })
+    }
+
     /// A call, as the checker resolved it: a function, a method (a mutating
     /// one writes its receiver back), a closure value, or a constructor.
     fn call(&self, span: Span, callee: &ast::Expr, args: &[ast::Arg]) -> ExprKind {
+        if let Some(call) = self.array_conversion(span, callee, args) {
+            return call;
+        }
         let args = args.iter().map(|a| self.expr(&a.value));
         match (&callee.kind, self.resolutions.get(&span)) {
             (ast::ExprKind::Field { base, .. }, Some(Resolution::Method(callee))) => {
