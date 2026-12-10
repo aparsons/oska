@@ -910,6 +910,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0440` | `std.embedded.asset`'s argument is not a literal string with no interpolation hole (ADR 0060). The name of an embedded asset is a build-time constant, never computed at run time, so a variable, an expression, or a string with a `{hole}` fails here, even one built from trusted text. It needs `--embed`, so it has no example. | None: write the asset's name as a plain string literal. | — |
 | `E0441` | `std.embedded.asset`'s literal argument names no asset the build embeds: no `--embed` flag and no `[[embed]]` entry in `oska.toml` gives that name (ADR 0060, ticket #1172). The message names the unknown asset. It needs `--embed`, so it has no example. | None: add a `--embed` flag or a `[[embed]]` entry with that name, or fix the typo. | — |
 | `E0443` | An `Array` type that is not `Array<T, N>`: not exactly two type arguments, a number as the item type (`Array<3, Int>`), a type as the length (`Array<Int, String>`), a length that is not a decimal integer (`0x10`) or does not fit an `Int`, or a number as a type argument of any other type (`List<3>`). The length of an `Array` is part of its type (ADR 0071). The message says which rule failed. Spans the type. | None: write `Array<T, N>` with a type `T` and a decimal integer `N` from 0 to 9223372036854775807. | — |
+| `E0446` | A length that is not an integer, a length parameter (`const N: Int`), or a sum or product of those: `Array<U8, N - 1>`, `N / 2`, `N % 2`, a name that is not a length parameter. A length is written with `+` and `*` only (ADR 0071). The message names the operator or name that is refused. Spans the length. | None: write the length with integers, length parameters, `+` and `*`, or name a length parameter. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -3113,5 +3114,27 @@ fn main(io: Stdout) {
     let key: Array<U8, 3> = [1, 2, 3]
     let n = key.len()
     let _ = io.println("{n}")
+}
+```
+
+#### `E0446`
+
+```oska error=E0446
+fn first<const N: Int>(a: Array<U8, N - 1>) -> U8 {
+    a.at(0)
+}
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+```oska fixed=E0446
+fn first<const N: Int>(a: Array<U8, N + 1>) -> U8 {
+    a.at(0)
+}
+
+fn main(io: Stdout) {
+    let _ = io
 }
 ```

@@ -225,9 +225,8 @@ fn main() {
 #[test]
 fn a_length_outside_constants_parameters_sum_and_product_is_refused() {
     for op in ["-", "/", "%"] {
-        let src = format!(
-            "fn f<const N: Int>(a: Array<U8, N {op} 1>) {{\n}}\n\nfn main() {{\n}}\n"
-        );
+        let src =
+            format!("fn f<const N: Int>(a: Array<U8, N {op} 1>) {{\n}}\n\nfn main() {{\n}}\n");
         assert_error(&src, "E0446", &[op, "length"]);
     }
 }

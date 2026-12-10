@@ -191,7 +191,10 @@ fn length_misuse(ty: &Type, kinds: &Kinds, out: &mut Vec<Diagnostic>) {
     match &ty.kind {
         TypeKind::Length(digits) => out.extend(literal_misuse(digits, ty.span)),
         TypeKind::LengthExpr { op, lhs, rhs } => {
-            if !matches!(op, oska_syntax::ast::BinaryOp::Add | oska_syntax::ast::BinaryOp::Mul) {
+            if !matches!(
+                op,
+                oska_syntax::ast::BinaryOp::Add | oska_syntax::ast::BinaryOp::Mul
+            ) {
                 out.push(Diagnostic::new(
                     codes::LENGTH_EXPRESSION,
                     format!(
@@ -221,8 +224,7 @@ fn length_misuse(ty: &Type, kinds: &Kinds, out: &mut Vec<Diagnostic>) {
         }
         TypeKind::Unit | TypeKind::Fn { .. } => out.push(Diagnostic::new(
             codes::LENGTH_EXPRESSION,
-            "a length is an integer, a length parameter, or a sum or product of those"
-                .to_string(),
+            "a length is an integer, a length parameter, or a sum or product of those".to_string(),
             ty.span,
         )),
     }
@@ -484,10 +486,10 @@ impl Resolver<'_, '_> {
                 if !classified {
                     self.length_arguments(ty);
                 }
-                for (i, arg) in args
-                    .iter()
-                    .enumerate()
-                    .take(if classified { 1 } else { usize::MAX })
+                for (i, arg) in
+                    args.iter()
+                        .enumerate()
+                        .take(if classified { 1 } else { usize::MAX })
                 {
                     if self.const_position(segments, i) {
                         self.length_argument(arg);
@@ -520,7 +522,10 @@ impl Resolver<'_, '_> {
                 }
             }
             // The parser only produces paths in trait position.
-            TypeKind::Unit | TypeKind::Length(_) | TypeKind::LengthExpr { .. } | TypeKind::Fn { .. } => {}
+            TypeKind::Unit
+            | TypeKind::Length(_)
+            | TypeKind::LengthExpr { .. }
+            | TypeKind::Fn { .. } => {}
         }
     }
 

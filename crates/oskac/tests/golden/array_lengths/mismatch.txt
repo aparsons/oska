@@ -1,0 +1,8 @@
+$ oskac check main.osk
+--- stdout
+fn join: pure
+fn main: Stdout (io)
+--- stderr
+main.osk:8:21: error[E0238]: expected `Array<U8, 2>`, found `Array<U8, 3>`: the array has 3 items, but 2 are required, and the length is part of the type; give the value exactly 2 items, or change the length where the type is written to 3 (bytes 200..201)
+--- exit Some(1)
+

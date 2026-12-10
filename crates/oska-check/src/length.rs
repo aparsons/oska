@@ -70,10 +70,7 @@ impl Poly {
 
     /// `None` when a coefficient leaves the range of an `Int`.
     fn checked(self) -> Option<Poly> {
-        self.0
-            .values()
-            .all(|c| c.abs() <= MAX)
-            .then_some(self)
+        self.0.values().all(|c| c.abs() <= MAX).then_some(self)
     }
 
     fn plus(&self, other: &Poly, sign: i128) -> Option<Poly> {
@@ -119,9 +116,9 @@ fn poly(ty: &Ty) -> Option<Poly> {
         Ty::Named(name, args, _) if args.is_empty() => {
             name.parse::<i128>().ok().map(Poly::constant)
         }
-        Ty::Named(name, args, _) if name == SUM => args.iter().try_fold(Poly::default(), |sum, a| {
-            sum.plus(&poly(a)?, 1)
-        }),
+        Ty::Named(name, args, _) if name == SUM => args
+            .iter()
+            .try_fold(Poly::default(), |sum, a| sum.plus(&poly(a)?, 1)),
         Ty::Named(name, args, _) if name == PRODUCT => args
             .iter()
             .try_fold(Poly::constant(1), |product, a| product.times(&poly(a)?)),
@@ -164,7 +161,10 @@ fn to_ty(poly: &Poly) -> Option<Ty> {
 
 /// `ty` in normal form; a type that is not a length is returned as it is.
 pub fn normalize(ty: &Ty) -> Ty {
-    poly(ty).as_ref().and_then(to_ty).unwrap_or_else(|| ty.clone())
+    poly(ty)
+        .as_ref()
+        .and_then(to_ty)
+        .unwrap_or_else(|| ty.clone())
 }
 
 /// `ty` in normal form when it is a sum or product; any other type as it is.
@@ -217,11 +217,7 @@ pub fn solve(a: &Ty, b: &Ty) -> Solved {
         let [Atom::Var(v)] = monomial.as_slice() else {
             continue;
         };
-        let occurrences = diff
-            .0
-            .keys()
-            .filter(|m| m.contains(&Atom::Var(*v)))
-            .count();
+        let occurrences = diff.0.keys().filter(|m| m.contains(&Atom::Var(*v))).count();
         if occurrences != 1 {
             continue;
         }
@@ -249,12 +245,7 @@ pub fn display(ty: &Ty) -> Option<String> {
         return None;
     }
     let sep = if name == SUM { " + " } else { " * " };
-    Some(
-        args.iter()
-            .map(Ty::to_string)
-            .collect::<Vec<_>>()
-            .join(sep),
-    )
+    Some(args.iter().map(Ty::to_string).collect::<Vec<_>>().join(sep))
 }
 
 #[cfg(test)]
@@ -305,7 +296,10 @@ mod tests {
 
     #[test]
     fn a_length_cannot_go_negative_or_exceed_an_int() {
-        assert_eq!(solve(&combine(SUM, Ty::Var(0), n(5)), &n(2)), Solved::Unequal);
+        assert_eq!(
+            solve(&combine(SUM, Ty::Var(0), n(5)), &n(2)),
+            Solved::Unequal
+        );
         let big = combine(PRODUCT, n(i64::MAX as u64), n(2));
         assert_eq!(value(&big), None);
     }

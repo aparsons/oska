@@ -2190,7 +2190,8 @@ impl<'a> Parser<'a> {
                 span: self.span_from(start),
             });
         }
-        if self.at_punct(Punct::LParen) && self.peek_at(1) != Some(&TokenKind::Punct(Punct::RParen)) {
+        if self.at_punct(Punct::LParen) && self.peek_at(1) != Some(&TokenKind::Punct(Punct::RParen))
+        {
             self.bump();
             let inner = self.type_argument()?;
             self.expect_punct(Punct::RParen)?;
