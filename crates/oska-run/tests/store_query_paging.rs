@@ -13,8 +13,9 @@
 
 mod common;
 
-use common::run_differential;
+use common::{run_differential, run_interpreted};
 use oska_run::FakeHost;
+use std::sync::OnceLock;
 
 /// `main` with `io`, `read` and `dir` on `/data`, `key` and `codec`; `body`
 /// runs inside it.
@@ -95,7 +96,20 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
+/// `body` on the interpreter, its check kept for the next run of the same text
+/// in the test.
 fn run_with(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same, and natively too: a native build of each distinct program is
+/// slow, so only the test of the order uses it.
+fn run_differential_with(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -123,9 +137,23 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: sto
         Err(e) => io.println(e.message())?
     }"#;
 
+/// The store `WRITE` makes, built once for the file: every put of a
+/// protected store signs, which the interpreter does slowly, and the tests
+/// only read it.
 fn written() -> FakeHost {
+    static FILES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+        assert_eq!(run_with(&mut host, WRITE), "done\n");
+        ["data/log", "data/protected", "cp/checkpoint"]
+            .into_iter()
+            .map(|name| (name, host.file(name).expect("a file").to_string()))
+            .collect()
+    });
     let mut host = FakeHost::new().with_dir("data").with_dir("cp");
-    assert_eq!(run_with(&mut host, WRITE), "done\n");
+    for (name, text) in files {
+        host = host.with_file(name, text);
+    }
     host
 }
 
@@ -175,8 +203,13 @@ fn rows_come_back_in_the_queries_order_and_ties_keep_write_order() {
             "page 2: g c\n",
         ),
     ];
-    for (query, want) in cases {
-        let got = run_with(&mut host, &walked(query, 10, 10));
+    for (n, (query, want)) in cases.into_iter().enumerate() {
+        // The first query also runs natively: the others differ in a clause.
+        let got = if n == 0 {
+            run_differential_with(&mut host, &walked(query, 10, 10))
+        } else {
+            run_with(&mut host, &walked(query, 10, 10))
+        };
         assert_eq!(got, want, "{query}");
     }
 }

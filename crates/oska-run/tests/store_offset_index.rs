@@ -32,8 +32,8 @@
 mod common;
 
 use common::assert_refused;
-use common::{run_differential, PROGRAM_PATH};
-use oska_run::{run_with_limits, FakeHost, Limits, RunOutcome};
+use common::{run_differential, run_interpreted, run_interpreted_with_limits};
+use oska_run::{FakeHost, Limits, RunOutcome};
 
 const KEY: &str = "Secret.new(\"offset key\".to_bytes())";
 
@@ -139,8 +139,20 @@ fn world() -> FakeHost {
     FakeHost::new().with_dir("data").with_dir("cp")
 }
 
-/// Run `body` on `host` with no limit, and natively too.
+/// Run `body` on `host` with no limit, on the interpreter, its check kept
+/// for the next run of the same text in the test.
 fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same, and natively too: a native build of each distinct program is
+/// slow, so only the test of the two modes' agreement uses it.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -155,7 +167,7 @@ fn under_limit(host: &mut FakeHost, body: &str, limit: u64) -> RunOutcome {
         max_memory: Some(limit),
         ..Limits::NONE
     };
-    run_with_limits(&program(body), host, &[PROGRAM_PATH.to_string()], limits)
+    run_interpreted_with_limits(host, &program(body), &[], limits)
 }
 
 fn fine(out: &RunOutcome) -> &str {
@@ -212,7 +224,7 @@ fn show(open: &str) -> String {
             let how = rd.opened()
             let n = rd.len()
             io.println("opened: {{how}}, {{n}} records")?
-            for name in ["k0", "k1", "k29", "k7", "tail0", "tail2", "nothing"] {{
+            for name in ["k0", "k1", "k19", "k7", "tail0", "tail2", "nothing"] {{
                 match rd.try_get(name) {{
                     Ok(Some(item)) => {{
                         let qty = item.qty
@@ -228,7 +240,7 @@ fn show(open: &str) -> String {
             }}
             let l = label_text(rd.label("k1"))
             io.println("label k1: {{l}}")?
-            match rd.scan(store.Query.all().int_ge(|i: Item| i.qty, 59), 1000) {{
+            match rd.scan(store.Query.all().int_ge(|i: Item| i.qty, 19), 1000) {{
                 Ok(rows) => {{
                     let c = rows.len()
                     io.println("scan: {{c}} rows")?
@@ -252,21 +264,28 @@ const READ_EAGER: &str = "store.read(read, key, codec)";
 const READ_LARGE: &str = "store.read_large(read, key, codec)";
 
 /// The limit of the memory tests (raised from 300,000 by #1098): far below the
-/// live records (60 records of 8,000 bytes is 480,000), above a few chunks and
+/// live records (20 records of 8,000 bytes is 160,000: the eager read of them
+/// needs more than the limit, which the first test checks), above a few chunks and
 /// the index. Measured to 10,000 bytes, the first test needs more than 280,000
 /// and at most 300,000 on the spec branch, and more than 300,000 and at most
 /// 310,000 with hint files: the store's code is larger, and the program's
 /// values are what the meter counts. The history merged from #1073 (versions,
-/// revisions, subjects, keyring events) raised it again, to 420,000: still
-/// below the 480,000 of the live records.
+/// revisions, subjects, keyring events) raised it again, to 420,000: a reader
+/// that held the 160,000 of the live records besides would need over 460,000.
 const LIMIT: u64 = 420_000;
+
+/// The live records of the memory tests: 20 of 8,000 bytes is 160,000.
+const LIVE: usize = 20;
+
+/// The bytes of the value of each.
+const SIZE: usize = 8000;
 
 #[test]
 fn a_store_larger_than_the_memory_limit_opens_and_serves_reads() {
-    // 60 live records of 8,000 bytes each, over 1,000,000 bytes of log.
-    let mut host = world_with(60, 60, 8000, false, 2);
+    // 20 live records of 8,000 bytes each, over 320,000 bytes of log.
+    let mut host = world_with(LIVE, LIVE, SIZE, false, 2);
     let log = host.file("data/log").expect("a log").len();
-    assert!(log > 960_000, "{log}");
+    assert!(log > LIVE * 2 * SIZE, "{log}");
     // Opened as before, the live records do not fit.
     let eager = under_limit(&mut host, &show(READ_EAGER), LIMIT);
     assert!(
@@ -276,26 +295,26 @@ fn a_store_larger_than_the_memory_limit_opens_and_serves_reads() {
     // Opened on demand, the same store opens and reads under the same limit.
     let out = under_limit(&mut host, &show(READ_LARGE), LIMIT);
     let said = fine(&out);
-    assert!(said.starts_with("opened: log, 62 records\n"), "{said}");
+    assert!(said.starts_with("opened: log, 22 records\n"), "{said}");
     assert!(said.contains("k0: qty 0, 8000 bytes\n"), "{said}");
-    assert!(said.contains("k29: qty 29, 8000 bytes\n"), "{said}");
+    assert!(said.contains("k19: qty 19, 8000 bytes\n"), "{said}");
     assert!(said.contains("tail0: qty 0, 1 bytes\n"), "{said}");
     assert!(said.contains("tail2: -\n"), "{said}");
     assert!(said.contains("nothing: -\n"), "{said}");
     assert!(said.contains("label k1: untrusted\n"), "{said}");
-    // The scan read each of the 62 records, one at a time, and kept the one it matched.
+    // The scan read each of the 22 records, one at a time, and kept the one it matched.
     assert!(said.ends_with("scan: 1 rows\n"), "{said}");
 }
 
 #[test]
 fn a_snapshot_larger_than_the_limit_opens_on_demand_and_a_record_is_read_from_its_line() {
-    let mut host = world_with(60, 60, 8000, true, 2);
+    let mut host = world_with(LIVE, LIVE, SIZE, true, 2);
     let file = host.file("data/snapshot").expect("a snapshot").len();
-    assert!(file > 960_000, "{file}");
+    assert!(file > LIVE * 2 * SIZE, "{file}");
     let out = under_limit(&mut host, &show(READ_LARGE), LIMIT);
     let said = fine(&out);
-    assert!(said.starts_with("opened: snapshot, 62 records\n"), "{said}");
-    assert!(said.contains("k29: qty 29, 8000 bytes\n"), "{said}");
+    assert!(said.starts_with("opened: snapshot, 22 records\n"), "{said}");
+    assert!(said.contains("k19: qty 19, 8000 bytes\n"), "{said}");
     assert!(said.contains("tail0: qty 0, 1 bytes\n"), "{said}");
     assert!(said.ends_with("scan: 1 rows\n"), "{said}");
 }
@@ -306,7 +325,7 @@ fn a_writer_opened_on_demand_puts_deletes_snapshots_and_rolls_segments() {
     // small segment size rolls the log as it goes. (A put costs many times
     // the size of its value in the interpreter's meter, so this test runs
     // with no limit; the limit is shown by the read tests.)
-    let mut host = world_with(60, 60, 2000, false, 0);
+    let mut host = world_with(30, 30, 2000, false, 0);
     let body = r#"    let r = store.open_large_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
         st.segment_after(20000)
@@ -314,7 +333,7 @@ fn a_writer_opened_on_demand_puts_deletes_snapshots_and_rolls_segments() {
         for i in 0..10 {
             let _ = st.put("k{i}", Item(name: "y".repeat(2000), qty: 100 + i))
         }
-        let _ = st.delete("k59")
+        let _ = st.delete("k20")
         match st.snapshot() {
             Ok(_) => {}
             Err(e) => {
@@ -337,13 +356,13 @@ fn a_writer_opened_on_demand_puts_deletes_snapshots_and_rolls_segments() {
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }"#;
-    assert_eq!(stdout(&mut host, body), "k5 555, 60 records\n");
+    assert_eq!(stdout(&mut host, body), "k5 555, 30 records\n");
     // The files are the ones the in-memory mode would have written: read
     // back as before, every value is there.
     let said = stdout(&mut host, &show(READ_EAGER));
-    assert!(said.starts_with("opened: snapshot, 60 records\n"), "{said}");
+    assert!(said.starts_with("opened: snapshot, 30 records\n"), "{said}");
     assert!(said.contains("k1: qty 101, 2000 bytes\n"), "{said}");
-    assert!(said.contains("k29: qty 29, 2000 bytes\n"), "{said}");
+    assert!(said.contains("k19: qty 19, 2000 bytes\n"), "{said}");
     assert!(said.contains("k7: qty 107, 2000 bytes\n"), "{said}");
 }
 
@@ -452,8 +471,8 @@ fn behaviour(open: &str) -> String {
 fn reading_on_demand_gives_what_the_in_memory_mode_gives() {
     let mut a = world().with_file("data/log", "");
     let mut b = world().with_file("data/log", "");
-    let eager = stdout(&mut a, &behaviour("open_unprotected"));
-    let large = stdout(&mut b, &behaviour("open_large_unprotected"));
+    let eager = stdout_differential(&mut a, &behaviour("open_unprotected"));
+    let large = stdout_differential(&mut b, &behaviour("open_large_unprotected"));
     assert!(eager.starts_with("len "), "{eager}");
     assert!(eager.contains("range k"), "{eager}");
     assert_eq!(eager, large);

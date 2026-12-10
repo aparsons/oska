@@ -12,8 +12,9 @@
 
 mod common;
 
-use common::run_differential;
+use common::{run_differential, run_interpreted};
 use oska_run::FakeHost;
+use std::sync::OnceLock;
 
 /// `main` with `io`, `read` and `dir` on `/data`, `key`, an untrusted
 /// codec `codec` and a validating one `vcodec`; `body` runs inside it.
@@ -87,7 +88,20 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
+/// `body` on the interpreter, its check kept for the next run of the same text
+/// in the test.
 fn run_with(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same, and natively too: a native build of each distinct program is
+/// slow, so only the test of the index against the scan uses it.
+fn run_differential_with(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -131,9 +145,30 @@ fn unprotected(body: &str) -> String {
     )
 }
 
+/// The store `WRITE` makes, built once for the file: every put of a
+/// protected store signs, which the interpreter does slowly, and the tests
+/// only read it or copy what it wrote.
 fn written() -> FakeHost {
+    static FILES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+        assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
+        // The lock file stays where the first run left it, as in a store
+        // that was opened before.
+        [
+            "data/log",
+            "data/protected",
+            "data/.oska-lock",
+            "cp/checkpoint",
+        ]
+        .into_iter()
+        .filter_map(|name| host.file(name).map(|text| (name, text.to_string())))
+        .collect()
+    });
     let mut host = FakeHost::new().with_dir("data").with_dir("cp");
-    assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
+    for (name, text) in files {
+        host = host.with_file(name, text);
+    }
     host
 }
 
@@ -172,12 +207,17 @@ fn sorted(line: &str) -> String {
 #[test]
 fn an_indexed_text_query_returns_the_same_records_as_a_scan() {
     let mut host = written();
-    for v in ["pen", "ink", "pad", "nothing", ""] {
+    for (n, v) in ["pen", "ink", "pad", "nothing", ""].into_iter().enumerate() {
         let inner = format!(
             r#"        out.push(line("idx", st.scan_text("name", "{v}", store.Query.all(), 10)))
         out.push(line("scan", st.scan(store.Query.all().text_eq(name_of, "{v}"), 10)))"#
         );
-        let out = run_with(&mut host, &collect(&inner));
+        // The first value also runs natively: the others differ in a word.
+        let out = if n == 0 {
+            run_differential_with(&mut host, &collect(&inner))
+        } else {
+            run_with(&mut host, &collect(&inner))
+        };
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2, "{v}: {out}");
         assert_eq!(

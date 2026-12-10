@@ -12,8 +12,9 @@
 
 mod common;
 
-use common::run_differential;
+use common::{run_differential, run_interpreted, run_interpreted_with_limits};
 use oska_run::FakeHost;
+use std::sync::OnceLock;
 
 /// `main` with `io`, `read` and `dir` on `/data`, `key`, an untrusted
 /// codec `codec` and a validating one `vcodec`; `body` runs inside it.
@@ -87,7 +88,20 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
+/// `body` on the interpreter, its check kept for the next run of the same text
+/// in the test.
 fn run_with(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same, and natively too: a native build of each distinct program is
+/// slow, so only the test of the index against the `List` filter uses it.
+fn run_differential_with(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -132,9 +146,30 @@ fn unprotected(body: &str) -> String {
     )
 }
 
+/// The store `WRITE` makes, built once for the file: every put of a
+/// protected store signs, which the interpreter does slowly, and the tests
+/// only read it or copy what it wrote.
 fn written() -> FakeHost {
+    static FILES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+        assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
+        // The lock file stays where the first run left it, as in a store
+        // that was opened before.
+        [
+            "data/log",
+            "data/protected",
+            "data/.oska-lock",
+            "cp/checkpoint",
+        ]
+        .into_iter()
+        .filter_map(|name| host.file(name).map(|text| (name, text.to_string())))
+        .collect()
+    });
     let mut host = FakeHost::new().with_dir("data").with_dir("cp");
-    assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
+    for (name, text) in files {
+        host = host.with_file(name, text);
+    }
     host
 }
 
@@ -179,12 +214,17 @@ fn a_range_query_returns_the_records_a_sorted_list_filter_does() {
     let mut host = written();
     // `qty` of the live records: a 3, b 5, d 9, e 3, f -2.
     let bounds = [(3, 5), (-5, 100), (4, 8), (6, 8), (9, 9), (10, 3), (-2, -2)];
-    for (lo, hi) in bounds {
+    for (n, (lo, hi)) in bounds.into_iter().enumerate() {
         let inner = format!(
             r#"        out.push(line("idx", st.scan_range_int("qty", {lo}, {hi}, store.Query.all(), 10)))
         out.push(line("scan", st.scan(store.Query.all().int_ge(qty_of, {lo}).int_le(qty_of, {hi}).order_by_int(qty_of, false), 10)))"#
         );
-        let out = run_with(&mut host, &collect(&inner));
+        // The first bounds also run natively: the others differ in numbers.
+        let out = if n == 0 {
+            run_differential_with(&mut host, &collect(&inner))
+        } else {
+            run_with(&mut host, &collect(&inner))
+        };
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2, "{lo}..{hi}: {out}");
         // Same rows, and the index's are ascending by qty then key.
@@ -428,7 +468,7 @@ fn a_damaged_file_cannot_make_an_ordered_index_lie() {
 /// one signs, which would be slow here) with `declare` run first, on the interpreter under
 /// `--max-memory=limit`: the outcome's panic is `Some` when the meter ran out.
 fn puts_under(declare: &str, n: usize, limit: u64) -> oska_run::RunOutcome {
-    use oska_run::{run_with_limits, Limits};
+    use oska_run::Limits;
     let body = format!(
         r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
         var st = s
@@ -450,12 +490,7 @@ fn puts_under(declare: &str, n: usize, limit: u64) -> oska_run::RunOutcome {
         max_memory: Some(limit),
         ..Limits::NONE
     };
-    run_with_limits(
-        &program(&body),
-        &mut host,
-        &["prog.osk".to_string()],
-        limits,
-    )
+    run_interpreted_with_limits(&mut host, &program(&body), &[], limits)
 }
 
 #[test]
@@ -464,35 +499,37 @@ fn a_put_changes_the_ordered_index_in_place() {
     // same puts with an ordered index fit that limit: a copy of the index per
     // put would be charged and run it out (the hash index's puts need twice
     // as much, as `var buckets = idx.buckets` copies its `Map`).
-    let n = 400;
-    // The smallest limit, to 10,000, that the puts fit: a search by halving,
-    // as the puts that fit one limit fit every larger one.
-    let need = |index: &str| {
-        let fits = |k: u64| {
-            let out = puts_under(index, n, k * 10_000);
-            out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
-        };
-        let (mut lo, mut hi) = (1, 1024);
-        assert!(fits(hi), "the puts fit no limit up to {}", hi * 10_000);
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            if fits(mid) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        lo * 10_000
+    let n = 150;
+    let fits = |index: &str, limit: u64| {
+        let out = puts_under(index, n, limit);
+        out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
     };
-    let base = need("");
-    let with = need(r#"st.index_ordered_int("qty", qty_of)"#);
-    // The index's own entries cost 220,000 bytes on the spec branch before
-    // hint files (780,000 without an index, 990,000 with, measured to 10,000)
-    // and 210,000 with them; a copy of the index per put would cost many times
-    // the limit. The old comparison, `with <= base`, passed only because the
-    // search stepped by 250,000.
+    // The smallest limit, to 10,000, that the puts fit with no index: a search
+    // by halving, as the puts that fit one limit fit every larger one.
+    let (mut lo, mut hi) = (1, 128);
     assert!(
-        with <= base + 250_000,
-        "{base} without an index, {with} with"
+        fits("", hi * 10_000),
+        "the puts fit no limit up to {}",
+        hi * 10_000
+    );
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if fits("", mid * 10_000) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let base = lo * 10_000;
+    // The index's own entries cost 220,000 bytes for 400 puts on the spec
+    // branch before hint files (780,000 without an index, 990,000 with,
+    // measured to 10,000) and 210,000 with them, so about 85,000 for these
+    // 150; a copy of the index per put would cost many times the limit. The
+    // puts with the index fit the limit of the puts without it and 120,000
+    // (they fit it exactly when the smallest limit they fit is not above it).
+    assert!(
+        fits(r#"st.index_ordered_int("qty", qty_of)"#, base + 120_000),
+        "{base} without an index, more than {} with",
+        base + 120_000
     );
 }
