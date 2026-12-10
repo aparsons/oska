@@ -94,3 +94,23 @@ fn main(io: Stdout) -> Result<(), IoError> {
         "ok 0\nwanted 0 found 5000\nok 0\nwanted 0 found 2\nwanted 2 found 0\n",
     );
 }
+
+#[test]
+fn a_converted_array_does_not_alias_its_source_list() {
+    let src = r#"fn main(io: Stdout) -> Result<(), IoError> {
+    var xs = [1, 2, 3]
+    let made: Result<Array<Int, 3>, ArrayLengthError> = Array.from_list(xs)
+    xs.push(4)
+    xs.set(0, 9)
+    match made {
+        Ok(a) => {
+            let first = a.at(0)
+            let n = a.len()
+            io.println("{first} {n}")
+        }
+        Err(_) => io.println("error")
+    }
+}
+"#;
+    assert_runs(src, &[], "1 3\n");
+}
