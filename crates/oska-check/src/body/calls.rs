@@ -265,7 +265,15 @@ impl Body<'_, '_, '_> {
             }
             let mut callable = self.instantiate(&sig, None, name.span);
             if sig.trait_name.is_none() {
-                callable.target = Some(target(&sig, format!("{type_name}.{}", name.name)));
+                // `Array.from_list` and `Array.from_bytes` have their bodies
+                // in `std.core` (ADR 0034); the lowering adds the length.
+                let core = (type_name == ty::ARRAY)
+                    .then(|| crate::prelude::core_function(type_name, &name.name))
+                    .flatten();
+                callable.target = Some(match core {
+                    Some(function) => Callee::Function(function),
+                    None => target(&sig, format!("{type_name}.{}", name.name)),
+                });
             }
             if sig.receiver.is_method() {
                 let self_ty = sig.self_ty.clone().unwrap_or(Ty::Error);
