@@ -10,8 +10,8 @@
     reason = "test code: a panic or a failed expect is a failed assertion"
 )]
 
-use crate::common::run_differential;
-use oska_run::{run, FakeHost};
+use crate::common::{run_differential, run_interpreted};
+use oska_run::FakeHost;
 
 /// `main` with `io`, `read` and `dir` on `/data` and a codec; `body` runs
 /// inside it.
@@ -100,7 +100,21 @@ pub fn puts(count: i64) -> String {
     (1..=count).map(|i| put(&format!("k{i}"), i)).collect()
 }
 
+/// The program on the interpreter alone, its check kept for the next run of
+/// the same text in this test: a native build of each distinct program is
+/// slow, so only the test that proves the backends agree uses
+/// [`stdout_differential`].
 pub fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+pub fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -158,14 +172,15 @@ pub fn crash_program() -> String {
 /// without the `opened` line, and that line.
 pub fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
-    let open = run(
-        &program(&writing(Some((2, 0)), "")),
+    // The open and the read are one program: it is checked once.
+    let both = run_interpreted(
         &mut host,
-        &["prog.osk".to_string()],
+        &program(&format!("{}\n{SHOW_ALL}", writing(Some((2, 0)), ""))),
+        &[],
     );
-    assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(&program(SHOW_ALL), &mut host, &["prog.osk".to_string()]);
-    assert_eq!(shown.exit_code, 0, "{shown:#?}");
-    let (opened, rest) = shown.stdout.split_once('\n').expect("opened line");
+    assert_eq!(both.exit_code, 0, "{both:#?}");
+    let (open, shown_text) = both.stdout.split_once('\n').expect("the open's line");
+    assert_eq!(open, "done", "recovery open: {both:#?}");
+    let (opened, rest) = shown_text.split_once('\n').expect("opened line");
     (rest.to_string(), opened.to_string())
 }

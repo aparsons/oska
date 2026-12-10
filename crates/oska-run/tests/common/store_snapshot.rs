@@ -10,7 +10,7 @@
     reason = "test code: a panic or a failed expect is a failed assertion"
 )]
 
-use crate::common::run_differential;
+use crate::common::{run_differential, run_interpreted};
 use oska_run::{run, FakeHost};
 
 pub const KEY: &str = "Secret.new(\"snapshot key\".to_bytes())";
@@ -352,10 +352,10 @@ pub fn acked(printed: &[String]) -> usize {
 pub fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
     // The open and the read are one program: it is checked once.
-    let both = run(
-        &program(&legacy(&format!("{}\n{SHOW_ALL}", writing("")))),
+    let both = run_interpreted(
         &mut host,
-        &["prog.osk".to_string()],
+        &program(&legacy(&format!("{}\n{SHOW_ALL}", writing("")))),
+        &[],
     );
     assert_eq!(both.exit_code, 0, "{both:#?}");
     let (open, shown_text) = both.stdout.split_once('\n').expect("the open's line");

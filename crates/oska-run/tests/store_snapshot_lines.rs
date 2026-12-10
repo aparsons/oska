@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::run_differential;
+use common::{run_differential, run_interpreted};
 use oska_run::{run, FakeHost};
 
 /// A store made before the snapshot was many lines (format 2), under the key
@@ -123,7 +123,20 @@ const SNAPSHOT: &str = r#"    let r = store.open_unprotected(read, dir, key, cod
 
 const FOUR_RECORDS: &str = "k1=1\nk2=-\nk3=3\nk4=4\n";
 
+/// The program on the interpreter alone, its check kept for the next run of
+/// the same text in the test.
 fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same, and natively too, where the two must agree: a native build of
+/// each distinct program is slow, so one test uses it.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -145,6 +158,23 @@ fn old_world() -> FakeHost {
 /// operations as the old one, so the snapshot is many lines. The log keeps
 /// the record the snapshot ends at and the one after it.
 fn new_world() -> FakeHost {
+    static FILES: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (log, snapshot) = FILES.get_or_init(|| {
+        let host = built_new_world();
+        (
+            host.file("data/log").expect("log").to_string(),
+            snapshot_of(&host),
+        )
+    });
+    FakeHost::new()
+        .with_dir("data")
+        .with_file("data/log", log)
+        .with_file("data/snapshot", snapshot)
+}
+
+/// `new_world`, built by running the operations (once for the file, and again
+/// by the test that shows the same records make the same bytes).
+fn built_new_world() -> FakeHost {
     let mut host = FakeHost::new().with_dir("data").with_file("data/log", "");
     let ops = r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {
         var st = s
@@ -220,7 +250,7 @@ fn a_store_made_before_the_change_opens_and_gives_the_same_records() {
         1,
         "the fixture is one line"
     );
-    let from_old = stdout(&mut old, SHOW);
+    let from_old = stdout_differential(&mut old, SHOW);
     assert_eq!(from_old, format!("opened: snapshot\n{FOUR_RECORDS}"));
     // The same operations by this version give the same records.
     let mut new = new_world();
@@ -293,7 +323,7 @@ fn a_snapshot_is_many_lines_each_sealed_on_its_own() {
         previous = sha256_hex(line);
     }
     // The same records again make the same bytes.
-    let again = new_world();
+    let again = built_new_world();
     assert_eq!(snapshot_of(&again), text);
 }
 
@@ -535,7 +565,7 @@ fn a_snapshot_written_under_another_key_does_not_open() {
         Err(e) => io.println(e.message())?
     }"#;
     let src = program(ops).replace("\"store key\"", "\"another key\"");
-    let out = run_differential(&mut other, &src, &[]);
+    let out = run_interpreted(&mut other, &src, &[]);
     assert_eq!(out.stdout, "done\n", "{out:#?}");
     let foreign = snapshot_of(&other);
     assert_eq!(foreign.lines().count(), 3);

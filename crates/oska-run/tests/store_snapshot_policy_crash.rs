@@ -13,6 +13,7 @@ mod common;
 #[path = "common/store_snapshot_policy.rs"]
 mod policy_common;
 
+use common::run_interpreted;
 use oska_run::{run, CrashHost, FakeHost, Tears};
 use policy_common::*;
 
@@ -98,6 +99,7 @@ fn a_crash_while_recovering_a_store_that_the_policy_snapshotted_still_recovers()
     // acknowledged) is not walked again, and nor is one the walk left twice.
     let mut seen = std::collections::HashSet::new();
     let mut seen_second = std::collections::HashSet::new();
+    let mut recoveries = std::collections::HashMap::new();
     recording.for_each_crash(Tears::None, |crash| {
         let n = acked(&crash.printed);
         if !seen.insert((n, files_of(&crash.fs))) {
@@ -106,20 +108,27 @@ fn a_crash_while_recovering_a_store_that_the_policy_snapshotted_still_recovers()
         // Recover on a crash host that puts one more record, which may
         // be the one that makes the policy snapshot, and crash that too.
         let mut again = CrashHost::new(copy(&crash.fs));
-        let out = run(
-            &program(&writing(Some((2, 0)), &put("k5", 5))),
+        let out = run_interpreted(
             &mut again,
-            &["prog.osk".to_string()],
+            &program(&writing(Some((2, 0)), &put("k5", 5))),
+            &[],
         );
         assert_eq!(out.stdout, "done\n", "{out:#?}");
         again
             .into_recording()
             .for_each_crash(Tears::None, |second| {
                 second_crashes += 1;
-                if !seen_second.insert((n, files_of(&second.fs))) {
+                let files = files_of(&second.fs);
+                if !seen_second.insert((n, files.clone())) {
                     return;
                 }
-                let (state, opened) = recovered(copy(&second.fs));
+                // What recovery gives depends on the files and not on how
+                // many writes were acknowledged, so each distinct set of
+                // files recovers once.
+                let (state, opened) = recoveries
+                    .entry(files)
+                    .or_insert_with(|| recovered(copy(&second.fs)))
+                    .clone();
                 let allowed: Vec<String> = (n..=5).map(state_after).collect();
                 // The extra put is `k5`, whether or not the first run got that far.
                 let with_k5 = |s: &String| s.replace("k5=-\n", "k5=5\n");
