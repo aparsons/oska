@@ -147,7 +147,8 @@ Inside `body`, a `Store<T>` has these methods:
 - `history(grant, key, before, limit)` and `get_at(grant, key, seq)` read the retained versions of a key, with a `store.History` capability. `set_actor(name)` names who writes. See [history](#history).
 - `diff(grant, key, from, to)` puts two versions side by side, and `restore(grant, key, seq)` and `restore_if(grant, key, seq, expected)` write an old version as a new write. See [diff and restore](#diff-and-restore).
 - `label(key)` gives the label of a record. See [labels](#labels-and-trust).
-- `snapshot()` writes a snapshot. See [snapshots](#snapshots).
+- `snapshot()` writes a snapshot, and `snapshot_compressed()` writes one with its records compressed. See [snapshots](#snapshots).
+- `batch_compressed(writes)` writes a batch as `batch` does, with its writes compressed. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
@@ -205,7 +206,7 @@ A store with a signed checkpoint (see [Open a store](#open-a-store)) detects bot
 {"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true,"retention":"current","held":0}
 ```
 
-`format` is the highest format version of any record or snapshot the store holds: `6` when a snapshot holds history (see [Older builds](#older-builds)), `3` when it holds a batch, `2` for a `put` or `delete` with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2; only a batch is written in version 3, so a store that never batches stays readable by a build that reads versions 1 and 2, and a build that does not know batches refuses a store that has one with `S0009`. A header that names a version above the one this build reads, below 1, or that is not a whole number is `S0009`, and so is a snapshot that names a version this build does not read (1 to 3 and 6); the error reports `0` as the version when the header's value is not a whole number. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is `sealed`, the only mode so far. `rollback_protection` is `true` when the store has a signed checkpoint and `false` for a store made before checkpoints, so a program that must not run on a store that can be cut back can refuse on it. `retention` is the store's retention policy as text (see [Retention policy](#retention-policy)).
+`format` is the highest format version of any record or snapshot the store holds: `6` when a snapshot holds history (see [Older builds](#older-builds)), `3` when it holds a batch, `2` for a `put` or `delete` with its version in its header, `1` for one written before (it has none). A store of version 1 opens and keeps its records, and new records are written in version 2; only a batch is written in version 3, so a store that never batches stays readable by a build that reads versions 1 and 2, and a build that does not know batches refuses a store that has one with `S0009`. A header that names a version above the one this build reads, below 1, or that is not a whole number is `S0009`, and so is a snapshot that names a version this build does not read (1 to 3 and 6); the error reports `0` as the version when the header's value is not a whole number. `sequence` is the number of the last record, `records` the live records, and `snapshot` the record the snapshot ends at (`0` when the store opened without one). `mode` is the store's mode, written in every record's header: `sealed`, `authenticated` or `plain`. A header with no `mode` is sealed. See [store modes](#store-modes). A snapshot that holds history is format 6 in every mode, and a plain or authenticated store's format 6 snapshot goes through the same label and size checks as any other. `rollback_protection` is `true` when the store has a signed checkpoint and `false` for a store made before checkpoints, so a program that must not run on a store that can be cut back can refuse on it. `retention` is the store's retention policy as text (see [Retention policy](#retention-policy)).
 
 `store.verify(read, key)` checks every file of the store and writes nothing. It checks each line's hash, its link to the line before, its sequence number and its seal, and the snapshot's hash, seal and link to the log. It needs the store key, because a seal is checked with the key, and it shows no record's content. Run it on a copy of a backup. Damage is not an `Err`: it is the report, a `store.Report`, with `to_json()`:
 
@@ -214,6 +215,65 @@ A store with a signed checkpoint (see [Open a store](#open-a-store)) detects bot
 ```
 
 `ok` is `false` when any file does not check. `lines` counts the log lines that checked before the first bad one, and `bad_seq` is the sequence number of that bad record, with its `code` and `why`. `torn` is `true` for a last line that is cut short, which is not damage: opening for writing cuts it off. `snapshot` is `none`, `good`, or `damaged:` and the reason. `redacted` is the number of redaction records in the log (see [Redaction](#redaction)): a redaction is a record of the chain that checks like any other, so it is counted, never reported as damage. `verify` repairs nothing and does not look at a value's type, because it takes no codec; `store.read` finds that. A file that cannot be read at all is an `Err` (`S0001`).
+
+## Store modes
+
+A store has a mode, chosen when it is created and written in every record's header (ADR 0055, [ADR 0040](../adr/0040-the-store-is-a-native-typed-log-with-labels-on-disk.md)). `store.describe` shows it, and so does the authority report. There are three.
+
+| | Sealed | Authenticated | Plain |
+| --- | --- | --- | --- |
+| Ask for it with | `store.open` (the default), or `store.StoreMode.Sealed` | `store.StoreMode.Authenticated` | `store.StoreMode.Plain` |
+| Records on disk | Sealed one by one with ChaCha20-Poly1305 | In the clear | In the clear |
+| Confidentiality | Yes, for keys and values | None | None |
+| Classes it holds | Any the store knows | `Public` only | `Public` only |
+| Finds an edit with the chain rebuilt | Yes (`S0003`), the seal does not open | Yes, at the next tag (`S0003`), up to 64 records late | No |
+| Finds a cut or an older copy | With a checkpoint (`S0010`) | With a checkpoint (`S0010`) | With a checkpoint (`S0010`) |
+| Uses the store key | For every record and the snapshot | For the tags and the snapshot | For the snapshot only |
+
+A program asks for a mode with `store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.Authenticated, body)`. Every mode takes the key argument and the checkpoint capability, so a program changes its mode by changing one argument. `store.open` is `open_with_mode` with `Sealed`, so no program gets a plaintext store by accident. A new store takes the mode it is opened with, and the first record fixes it.
+
+### Sealed
+
+Sealed is the store of the rest of this page. Each record is sealed, and its key, value and label are protected as described in [what a store is](#what-a-store-is). Use it unless you have a reason not to.
+
+### Authenticated
+
+An Authenticated store keeps its records in the clear, so other tools can read the file, and it has no confidentiality. It holds only `Public` records.
+
+The hash chain needs no key, so someone who edits the file can rebuild it. A keyed tag stops that: every 64 records, and when a session that wrote ends, the store appends a tag record, the HMAC-SHA-256 under the store key of the hash of the record before it. A tag that does not match is `S0003`: the key is wrong, or the file was edited and its chain rebuilt. An edit with a rebuilt chain is found when the next tag is checked, so the records after the last tag are the window in which an edit goes unseen. The window is at most 64 records (N = 64), and more only after a crash that skipped the closing tag. A cut at a line break is not found by the tags; that needs a signed checkpoint. The store key is never written to the directory.
+
+### Plain
+
+A Plain store keeps its records in the clear, like Authenticated, and its log uses no key and has no tags. A snapshot is the exception in every mode: it is sealed under the store key and writes no `mode`, so a Plain store needs the key to write a snapshot (`snapshot()` or `snapshot_compressed()`) and to read one, while its log records stay in the clear. It holds only `Public` records. Only the hash chain and the signed checkpoint protect it. Plain protects against accidents, and against rollback only up to the last checkpoint. It does not find an edit made by someone who rebuilds the chain after the last checkpoint, and the checkpoint, kept outside the directory, is what finds a cut or an older copy (`S0010`).
+
+### Modes with history, retention and erasure
+
+The modes work with the history of a store ([History](#history), [Retention policy](#retention-policy), [Redaction](#redaction)). `store.open_retaining_with_mode(read, dir, key, codec, cp, retention, mode, body)` creates a store of any mode with a retention policy; `store.open_with_mode` takes the default, and a store keeps the policy and the mode it was made with. Revisions, `put_if`, `history`, `get_at`, `redact`, `snapshot` and `snapshot_compressed` work in every mode. A snapshot that holds history is in format 6 in every mode, and a plaintext store holds it under the rules above: each label in it, those of the kept older versions and of the redaction marks too, is checked, and a label above `Public` is a corrupt log (`S0002`). The tag records of an Authenticated store take sequence numbers, so a `last_sequences(n)` window counts them.
+
+Subjects and legal hold need a Sealed store: only a Sealed record has a body that a key can destroy. `put_subject` of a plaintext store is `NotSealed` (`S0020`), and a plaintext store has no subject, so `erase`, `hold` and `release` find none in it. Use a Sealed store for data that must be erasable.
+
+### What the plaintext modes do not protect
+
+- **No confidentiality.** Anyone who can read the directory reads every key and value. The store key of an Authenticated store protects the tags, not the records.
+- **Public records only.** A `put` of a record above `Public` is `S0034` and writes nothing. A header in the file whose class is not `public` is a corrupt log (`S0002`), so an editor cannot raise a label on the file.
+- **No signed head.** The tag of an Authenticated store is an HMAC under the store key, so anyone who has the key can forge one. A signed head (Ed25519) is out of scope until `std.ed25519` can sign (ADR 0053).
+
+### Choose a mode
+
+- The records are secret, or you are not sure: **Sealed**.
+- The records are all `Public`, other tools must read the file, and you want tampering found: **Authenticated**. Keep the store key and the checkpoint where the file's editor cannot reach them.
+- The records are all `Public`, and you need only protection from accidents and from a cut or an older copy (with the checkpoint): **Plain**. It is the one with no key to manage.
+
+A plaintext store opens about 8 times faster than a Sealed one, because it decrypts nothing. Measured by `scripts/bench-native.sh` (`OSKA_BENCH_ONLY=store`; ticket #1109, ADR 0055; a dist build on x86_64 Linux, the best CPU time of 3 runs, 10,000 records): an open takes 28.8 us a record for Authenticated, 27.8 us for Plain and 220.5 us for Sealed. The keyed tag costs nothing that can be measured at one every 64 records (batch writes took 214 us a record in Authenticated against 209 us in Plain), which is why N stays 64. A `put` costs about 20 ms in every mode, because each one signs a checkpoint, so a plaintext mode does not speed up single `put`s: write in a [batch](#a-batch) instead. A figure is a guide for one machine, not a promise.
+
+### Out of scope
+
+- **Changing the mode of an existing store.** A store keeps the mode it was made with. Opening it in another mode is `S0033` and writes nothing. To change the mode, create a new store and copy the records.
+- **A signed head for Authenticated**, as above.
+
+### Audit lines
+
+The authority report (`oskac check`) names the mode a program asks for. Each call of `store.open_with_mode` or `store.open_retaining_with_mode` with a literal mode has an `audit` line: `store_mode_sealed`, `store_mode_authenticated` or `store_mode_plain`. When the mode is not a literal, the line is `store_mode_computed`, so a reviewer finds every store that might have no confidentiality. A call of `store.open` asks for nothing, is Sealed, and has no line. A saved authority baseline of a program that calls `open_with_mode` shows these lines as new.
 
 ## Error codes
 
@@ -251,6 +311,8 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0028` | `AlreadyHeld` | `hold` of a subject that is already on hold. Nothing was changed. | Nothing to do. |
 | `S0029` | `NoActor` | `erase`, `hold` or `release` of a store that names no actor. Nothing was changed. | Call `set_actor` first: a keyring change is a record of the chain and names who made it. |
 | `S0030` | `Migration` | `open_migrating`, or a `snapshot`, was refused before it wrote anything: the actor is empty, the codec declares no schema version, or a subject's record was written at an older schema version, which a snapshot cannot upcast. `to_json` has no extra member. | Name the actor, use `Codec.versioned`, or write the subject's record again with `put_subject`. |
+| `S0033` | `Mode` | A header names a store mode this version does not know, or the program asked for a mode other than the one the store has. Nothing is written. | Update `oskac`, or open the store in the mode it has (see [store modes](#store-modes)). |
+| `S0034` | `Class` | A `put` or `delete` of a record above `Public` into an Authenticated or Plain store. A header in the file with a class above `Public` is `S0002` instead. Nothing is written. | Keep the record in a Sealed store. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
@@ -481,13 +543,34 @@ A scan reads every live record. There are no indexes. Scan time grows with the s
 
 ## Snapshots
 
-A snapshot is explicit. The store never takes one by itself. Call `snapshot()` inside `store.open` when you want a faster open.
+A snapshot is explicit. The store never takes one by itself. Call `snapshot()` inside `store.open` when you want a faster open. `snapshot_compressed()` writes a smaller one; see [compression](#compression).
 
 `snapshot()` writes the live records, with their own labels, and the older versions that the store's [retention policy](#retention-policy) keeps, to a sealed file `snapshot`. The order is: write `snapshot.tmp` and sync it; write the signed checkpoint at the snapshot's sequence number (a store with a checkpoint); rename the snapshot over `snapshot` and sync the directory; and only then replace the log with its last record. A crash before the checkpoint leaves the old files, and a crash after it leaves a checkpoint that the old log satisfies too. The next open reads the snapshot and only the records after it. `Reader.opened()` says how a store opened: `snapshot`, `log`, or `log (the snapshot is damaged: ...)`.
 
 A snapshot that does not check falls back to the whole log, if the log still starts at record 1. In that case `opened()` says so. If the front of the log was dropped, or the snapshot and the log do not agree, the open fails with `StoreError.Snapshot` (`S0005`) and shows nothing. A store whose log is empty (nothing was ever written) writes no snapshot.
 
 After a snapshot, the log holds only its last record. Without a snapshot the log only grows: a `put` or a `delete` adds a line. What an older version is worth to a program is the retention policy's to say: the default keeps none, and `history`, `get_at`, `diff` and `restore` read what a policy keeps.
+
+## Compression
+
+Compression is off. A program asks for it in two places, and nowhere else is anything compressed: `st.snapshot_compressed()` writes a snapshot with its records compressed, and `st.batch_compressed(writes)` writes a batch with its writes compressed. `snapshot()` and `batch(writes)` do not compress. The log's own records, the ones `put` and `delete` write, are never compressed. The codec is `std.block`, an LZ4-style block codec written in Oska.
+
+The rules (ADR 0055):
+
+- **The unit.** The text goes in compression units of at most 64 KiB of input (its decoded size). A record over that goes in a unit of its own.
+- **One label, one writer.** A unit never mixes records of different trust or classification, or of different writers. A snapshot's units each hold one label; a batch is one record with one label, so its units do too. A store has one writer at a time. Compression of data an attacker can influence next to a secret leaks the secret through the size of the output, so a unit never holds both.
+- **The size bound.** Each unit carries the size of its text. Opening decompresses with that size as the bound and refuses a unit that gives any other size. In a Sealed store the seal authenticates the size. In a plaintext store the size is only in the clear, and someone who rebuilds the hash chain can pick it, so a size above 8 MiB (`json.MAX_LENGTH`, the most a record holds) is refused before anything is decompressed. A damaged or forged file cannot make a decompression bomb in any mode. A bad snapshot unit damages the snapshot (see [snapshots](#snapshots)); a bad batch unit is `S0004`.
+- **Reads are the same.** A store opens and reads the same with and without compression. The log may hold compressed and plain batches, and a later `snapshot()` or `snapshot_compressed()` replaces either kind of snapshot.
+
+The saving is the data's, so it is measured and not assumed (ticket #1109, `scripts/bench-native.sh`, the setup of [choose a mode](#choose-a-mode), 10,000 records):
+
+| What | Plain text | Compressed | Saved |
+| --- | ---: | ---: | ---: |
+| A batch in a plaintext store | 722,163 bytes | 322,723 bytes | 55% |
+| A batch in a Sealed store | 1,425,721 bytes | 626,841 bytes | 54% |
+| A snapshot in a Sealed store | 1,914,239 bytes | 550,587 bytes | 71% |
+
+A compressed Sealed store opens in 33.5 us a record against 220.5 us for an uncompressed one, because it reads and decrypts about a quarter of the bytes. A batch of 100 writes is about 20 KiB, one unit, and the codec's window is at most 64 KiB, so a larger unit would not compress better. Dissimilar or very small writes save less. When not to compress: when the records are tiny or random, or when you want the log's lines to stay readable in a plaintext store. The tests are `crates/oska-run/tests/store_compress_snapshot.rs` and `store_compress_batch.rs`, both with a forged size field.
 
 ## Limits and when to leave
 
@@ -506,7 +589,7 @@ Before spec #1043 a `put` cost about 0.65 ms and an open about 0.33 ms a record,
 
 What the figures say:
 
-- **A `put` costs about half a millisecond**, most of it the sync that makes the write durable. A program that writes in bursts gets 2,000 writes a second at most with `put`; `batch` writes several records with one sync (see [A batch](#a-batch)).
+- **A `put` costs about half a millisecond** without a checkpoint, most of it the sync that makes the write durable. With a checkpoint, as `store.open` needs, each `put` also signs it and takes about 20 ms in every mode (ticket #1109). A program that writes in bursts gets 2,000 writes a second at most with `put`; `batch` writes several records with one sync (see [A batch](#a-batch)).
 - **An open costs about a quarter of a millisecond for each record in the log.** A snapshot makes it read only the records after the snapshot, but the snapshot itself is read whole and every live record goes into memory. An open of 100,000 records takes about half a minute. A program that opens often should snapshot, and a store of this size is near the end of what the store is for.
 - **A scan reads every live record**, and there is no index. Its own cost is small next to the open.
 - **Memory** is the live records, as Oska values, plus the log text of the last open. Plan for a few times the size of the data.
@@ -527,7 +610,9 @@ Leave the store, and use an external database such as SQLite or a server, when:
 - **No validation claim for encryption at rest.** The seal uses ChaCha20-Poly1305 and HKDF, written in Oska. The code is hand-written and has not been audited by anyone outside the project ([ADR 0012](../adr/0012-tls-git-and-crypto-are-written-in-oska.md)). The compliance reports list encryption at rest as a self-assessment item ([ADR 0017](../adr/0017-compliance-reports-are-self-assessments.md)). Nothing says that the store is validated or conforming.
 - **No timing promise on the interpreter.** Constant time holds for native code only.
 - **No hidden structure.** The file shows how many records there are, how big each one is, and each header. The seal hides keys and values.
-- **No tamper evidence for the end of the log without a signed checkpoint**, as above. A store with one detects a cut of two or more records.
+- **No tamper evidence for the end of the log without a signed checkpoint**, as above. A store with one detects a cut of two or more records. A Plain store finds an edit with a rebuilt chain not at all, and an Authenticated store only at the next tag. See [store modes](#store-modes).
+- **No confidentiality in a plaintext mode**, and no record above `Public` there.
+- **No change of mode of an existing store**, and no signed head for an Authenticated store.
 - **One writer.** A second writer is out of scope.
 - **No indexes, no search, no replication, no key rotation.**
 - **No classification above `public`** until data classification is built.
@@ -560,7 +645,7 @@ store.open_with(read, dir, key, codec, cp, erasure, |s: store.Store<Item>| {
 
 **What needs the capability.** `put_subject`, `erase`, `hold` and `release` take the erasure capability as an argument, and a subject's records open only for a store or reader that was given it when it opened (`open_with`, `read_with`; both also take the checkpoint capability, after the codec, as `open` and `read_protected` do, so a store with subject keys is protected). A program that only reads or writes ordinary records, or holds the history capability, can do none of it: `get_subject` is `Locked` (`S0021`) for it, and a capability that does not hold the subject's key (a lost or another one) makes `put_subject` `Locked` the same way. A program that holds the erasure capability cannot read the past: it is not the history capability. `get` of a subject's key returns nothing. A subject's records have no `history` or `get_at` yet; `get_rev`, `put_if`, `delete` and labels work as for any key.
 
-**Sealed stores only.** Only a sealed store encrypts a body, so only it can hold subject keys. `subjects_allowed(mode)` gives `NotSealed` (`S0020`) for every other mode, and `put_subject` asks it of the store's mode. The sealed mode is the only one that exists so far; the plain and authenticated modes of spec #1072 will make that refusal reachable from `open`.
+**Sealed stores only.** Only a sealed store encrypts a body, so only it can hold subject keys. `subjects_allowed(mode)` gives `NotSealed` (`S0020`) for every other mode, and `put_subject` asks it of the store's mode. A store made with `open_with_mode` in the Authenticated or Plain mode gets that refusal.
 
 **Known limits.** Read [What erasure can and cannot do](#what-erasure-can-and-cannot-do) before you rely on this. Two more:
 
