@@ -41,9 +41,9 @@ mod common;
 #[path = "common/store_hint_files.rs"]
 mod hint_common;
 
-use crate::common::PROGRAM_PATH;
+use crate::common::run_interpreted_with_limits;
 use hint_common::*;
-use oska_run::{run_with_limits, FakeHost, Limits, RunOutcome};
+use oska_run::{FakeHost, Limits, RunOutcome};
 use std::collections::BTreeMap;
 
 // ---- attacks on the hint ----------------------------------------------------------------------
@@ -55,21 +55,29 @@ fn a_missing_or_damaged_hint_is_rebuilt_by_the_next_writer_as_the_writer_made_it
         .into_iter()
         .map(|name| (name.clone(), text(&host, &name)))
         .collect();
-    for name in originals.keys() {
-        // Missing.
-        let mut gone = without(&host, |file| file == name);
-        assert_eq!(hints(&gone).len(), originals.len() - 1);
-        assert_eq!(stdout(&mut gone, &writing(NOTHING)), "done\n");
-        assert_eq!(text(&gone, name), originals[name], "{name} rebuilt");
-        // Damaged.
-        let mut damaged = flipped(&host, name, 80);
-        assert_eq!(stdout(&mut damaged, &writing(NOTHING)), "done\n");
-        assert_eq!(text(&damaged, name), originals[name], "{name} rebuilt");
-        // Cut short.
-        let mut cut = truncated(&host, name, 100);
-        assert_eq!(stdout(&mut cut, &writing(NOTHING)), "done\n");
-        assert_eq!(text(&cut, name), originals[name], "{name} rebuilt");
-        assert_eq!(stdout(&mut cut, &read_large()), reference());
+    // Each hint is missing, damaged and cut short, one attack to a hint: three
+    // worlds in which the attacks rotate over the hints, so that every hint
+    // meets every attack and a writer rebuilds them in one open.
+    let names: Vec<&String> = originals.keys().collect();
+    for round in 0..3 {
+        let mut attacked = copy(&host);
+        for (i, name) in names.iter().enumerate() {
+            attacked = match (i + round) % 3 {
+                0 => without(&attacked, |file| file == name.as_str()),
+                1 => flipped(&attacked, name, 80),
+                _ => truncated(&attacked, name, 100),
+            };
+        }
+        assert!(hints(&attacked).len() < originals.len(), "round {round}");
+        assert_eq!(stdout(&mut attacked, &writing(NOTHING)), "done\n");
+        for name in &names {
+            assert_eq!(
+                text(&attacked, name),
+                originals[*name],
+                "{name} rebuilt, round {round}"
+            );
+        }
+        assert_eq!(stdout(&mut attacked, &read_large()), reference());
     }
     // All of them missing: every one comes back.
     let mut bare = without(&host, |name| name.starts_with("hint."));
@@ -132,18 +140,20 @@ fn a_writer_removes_only_the_hint_files_it_makes_and_no_other_file_of_the_direct
 
 #[test]
 fn a_hint_of_a_segment_of_keys_too_long_for_one_line_is_written_in_lines_that_fit() {
-    // 14 keys of 40,000 bytes, segments of about five of them. A line of a hint may not pass
+    // 4 keys of 22,000 bytes, a segment of three of them. A line of a hint may not pass
     // json.MAX_LENGTH (8 MiB), and the writer groups entries by what their
-    // keys can take (a line holds up to 256 KiB of that), so a segment of 256
-    // such keys, whose entries are over 10 MiB, is written in lines that fit.
-    // Building that segment takes the interpreter, in a debug build, over
-    // twenty minutes (about six seconds a key); 14 keys show the grouping
-    // (one line for all of a segment's keys before the cap) in a minute.
+    // keys can take (a line holds up to 256 KiB of that, and a key takes six
+    // bytes for each of its own and 512 over, so two of these do not fit one
+    // line), so a segment of 256 such keys, whose entries are over 10 MiB, is
+    // written in lines that fit. Building that segment takes the interpreter,
+    // in a debug build, over twenty minutes (about six seconds a key of
+    // 40,000 bytes); 4 keys show the grouping (one line for all of a
+    // segment's keys before the cap) in under a minute.
     let ops = format!(
         "{NO_POLICY}{}{}",
-        limit(500_000),
-        r#"        let pad = "k".repeat(40000)
-        for i in 0..14 {
+        limit(100_000),
+        r#"        let pad = "k".repeat(22000)
+        for i in 0..4 {
             let _ = st.put("{pad}{i}", Item(name: "v", qty: i))
         }
         let _ = st.put("after", Item(name: "v", qty: 1))
@@ -154,7 +164,7 @@ fn a_hint_of_a_segment_of_keys_too_long_for_one_line_is_written_in_lines_that_fi
     let names = hints(&host);
     assert!(!names.is_empty(), "{:?}", segments(&host));
     let hint = lines(&host, &names[0]);
-    // The first line and a line for each key (a key counts for 240,000 bytes
+    // The first line and a line for each key (a key counts for 132,512 bytes
     // against the 262,144 of a line, so no two share one).
     assert!(hint.len() > 3, "{} lines", hint.len());
     let longest = hint.iter().map(String::len).max().expect("lines");
@@ -163,8 +173,8 @@ fn a_hint_of_a_segment_of_keys_too_long_for_one_line_is_written_in_lines_that_fi
         Ok(rd) => {
             let n = rd.len()
             io.println("len {n}")?
-            let pad = "k".repeat(40000)
-            for i in [0, 7, 13] {
+            let pad = "k".repeat(22000)
+            for i in [0, 2, 3] {
                 match rd.try_get("{pad}{i}") {
                     Ok(Some(item)) => {
                         let q = item.qty
@@ -179,7 +189,7 @@ fn a_hint_of_a_segment_of_keys_too_long_for_one_line_is_written_in_lines_that_fi
             io.println("ERR {code}")?
         }
     }"#;
-    let want = "len 15\n0=0\n7=7\n13=13\n";
+    let want = "len 5\n0=0\n2=2\n3=3\n";
     assert_eq!(quick(&mut copy(&host), show), want);
     // It is used: with its first line made unreadable the store still opens
     // the same, by reading the log in full.
@@ -194,18 +204,18 @@ fn under_limit(host: &mut FakeHost, body: &str, limit: u64) -> RunOutcome {
         max_memory: Some(limit),
         ..Limits::NONE
     };
-    run_with_limits(&program(body), host, &[PROGRAM_PATH.to_string()], limits)
+    run_interpreted_with_limits(host, &program(body), &[], limits)
 }
 
 #[test]
 fn what_a_writer_notes_for_the_hint_costs_about_a_kilobyte_for_each_key_of_the_segment() {
-    // 200 keys in one segment on demand: the writer holds an entry for each
+    // 60 keys in one segment on demand: the writer holds an entry for each
     // until the segment closes. Compared with the same puts in segments of a
     // few records, which hold a few entries at a time, the difference is what
     // the notes take. Measured by the interpreter's meter at 400 keys when
     // this was written: 1,450,000 bytes in one segment, 1,050,000 in small
     // ones, so about 1,000 bytes a key; a store read in memory notes nothing.
-    let n = 200;
+    let n = 60;
     let puts = format!(
         r#"        for i in 0..{n} {{
             let _ = st.put("key-{{i}}", Item(name: "v", qty: i))
@@ -213,7 +223,7 @@ fn what_a_writer_notes_for_the_hint_costs_about_a_kilobyte_for_each_key_of_the_s
         st.len()
 "#
     );
-    let need = |segment: &str| {
+    let fits = |segment: &str, limit: u64| {
         let body = format!(
             r#"    let r = store.open_large_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
         var st = s
@@ -226,31 +236,35 @@ fn what_a_writer_notes_for_the_hint_costs_about_a_kilobyte_for_each_key_of_the_s
         Err(e) => io.println(e.message())?
     }}"#
         );
-        // The smallest limit, to 25,000, that the puts fit (a search by
-        // halving: the puts that fit one limit fit every larger one).
-        let fits = |k: u64| {
-            let mut host = world().with_file("data/log", "");
-            let out = under_limit(&mut host, &body, k * 25_000);
-            out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
-        };
-        let (mut lo, mut hi) = (1, 128);
-        assert!(fits(hi), "the puts fit no limit up to {}", hi * 25_000);
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            if fits(mid) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        lo * 25_000
+        let mut host = world().with_file("data/log", "");
+        let out = under_limit(&mut host, &body, limit);
+        out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
     };
-    let one_segment = need("");
-    let many_segments = need("        st.segment_after(2000)");
-    // 200 keys at about 1,000 bytes: 200,000, and a step of the search.
+    // The smallest limit, to 25,000, that the puts in small segments fit (a
+    // search by halving: the puts that fit one limit fit every larger one).
+    let many = "        st.segment_after(2000)";
+    let (mut lo, mut hi) = (1, 32);
     assert!(
-        one_segment <= many_segments + 300_000,
-        "one segment {one_segment}, many {many_segments}"
+        fits(many, hi * 25_000),
+        "the puts fit no limit up to {}",
+        hi * 25_000
+    );
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if fits(many, mid * 25_000) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let many_segments = lo * 25_000;
+    // The puts in one segment fit the limit of the small ones and the notes
+    // of 60 keys at about 1,000 bytes: 60,000, and a step of the search.
+    // (They fit it exactly when the smallest limit they fit is not above it.)
+    assert!(
+        fits("", many_segments + 90_000),
+        "one segment needs more than {} (many segments fit {many_segments})",
+        many_segments + 90_000
     );
 }
 

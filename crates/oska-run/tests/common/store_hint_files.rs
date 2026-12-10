@@ -10,8 +10,8 @@
     reason = "test code: a panic or a failed expect is a failed assertion"
 )]
 
-use crate::common::run_differential;
-use oska_run::{run, FakeHost};
+use crate::common::{run_differential, run_interpreted};
+use oska_run::FakeHost;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -219,7 +219,21 @@ pub fn old_world() -> FakeHost {
     world().with_file("data/log", include_str!("../fixtures/store_v0_log/log"))
 }
 
+/// The program on the interpreter alone, its check kept for the next run of
+/// the same text in this test: a native build of each distinct program is
+/// slow, so only the test that proves the backends agree uses
+/// [`stdout_differential`].
 pub fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+pub fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -228,14 +242,9 @@ pub fn stdout(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
-/// As `stdout`, on the interpreter only: for the sweeps.
+/// As `stdout`: the sweeps' name for it.
 pub fn quick(host: &mut FakeHost, body: &str) -> String {
-    let out = run(&program(body), host, &["prog.osk".to_string()]);
-    assert!(
-        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
-        "{body}: {out:#?}"
-    );
-    out.stdout
+    stdout(host, body)
 }
 
 pub fn copy(host: &FakeHost) -> FakeHost {

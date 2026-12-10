@@ -255,7 +255,9 @@ fn a_hint_file_is_a_fixed_header_and_a_seal_and_the_seal_hides_every_record_cont
 #[test]
 fn a_store_opened_on_demand_with_hints_reads_what_a_full_replay_reads() {
     let mut host = multi();
-    assert_eq!(stdout(&mut host, &read_large()), reference());
+    // The one test that also builds natively: the read through the hints, and
+    // the full replay it is compared with.
+    assert_eq!(stdout_differential(&mut host, &read_large()), reference());
     // Without the hints, the same.
     let mut bare = without(&host, |name| name.starts_with("hint."));
     assert_eq!(stdout(&mut bare, &read_large()), reference());
@@ -264,7 +266,7 @@ fn a_store_opened_on_demand_with_hints_reads_what_a_full_replay_reads() {
     let ops = format!("{}{}", put("k1", 31), delete("k6"));
     assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
     let after = stdout(&mut host, &read_large());
-    let full = stdout(&mut host, &read_full());
+    let full = stdout_differential(&mut host, &read_full());
     assert_eq!(after, full);
     assert!(after.contains("k1=31 "), "{after}");
     assert!(after.contains("k6=-"), "{after}");

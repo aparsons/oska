@@ -53,6 +53,10 @@ fn a_byte_flipped_anywhere_in_a_hint_never_changes_what_a_read_returns() {
     let host = multi();
     let want = reference();
     let mut runs = 0;
+    // The positions of each hint, ten or fewer. A read goes through all the
+    // hints, so a world has one position flipped in each hint at once (the
+    // hint's own, by round), and ten worlds are all the positions of all.
+    let mut positions: Vec<(String, Vec<usize>)> = Vec::new();
     for name in hints(&host) {
         let len = text(&host, &name).len();
         let mut at: Vec<usize> = vec![
@@ -69,11 +73,17 @@ fn a_byte_flipped_anywhere_in_a_hint_never_changes_what_a_read_returns() {
         ];
         at.sort_unstable();
         at.dedup();
-        for pos in at {
-            let attacked = flipped(&host, &name, pos);
-            assert_eq!(through(&attacked), want, "{name} byte {pos}");
-            runs += 1;
+        positions.push((name, at));
+    }
+    for round in 0..10 {
+        let mut attacked = copy(&host);
+        for (name, at) in &positions {
+            if let Some(pos) = at.get(round) {
+                attacked = flipped(&attacked, name, *pos);
+                runs += 1;
+            }
         }
+        assert_eq!(through(&attacked), want, "round {round}");
     }
     assert!(runs >= 40, "{runs}");
 }
@@ -82,34 +92,36 @@ fn a_byte_flipped_anywhere_in_a_hint_never_changes_what_a_read_returns() {
 fn a_hint_that_is_cut_short_or_added_to_is_ignored() {
     let host = multi();
     let want = reference();
-    for name in hints(&host) {
-        let whole = text(&host, &name);
-        let len = whole.len();
-        for keep in [0, 1, 64, len / 2, len - 1] {
-            assert_eq!(
-                through(&truncated(&host, &name, keep)),
-                want,
-                "{name} {keep}"
-            );
+    // Ten kinds of damage to a hint; a read goes through all the hints, so a
+    // world has the same kind of damage in each hint at once.
+    for kind in 0..10 {
+        let mut attacked = copy(&host);
+        for name in hints(&host) {
+            let whole = text(&host, &name);
+            let len = whole.len();
+            let mut lines: Vec<&str> = whole.lines().collect();
+            let damaged = match kind {
+                0 => Some(whole[..0].to_string()),
+                1 => Some(whole[..1].to_string()),
+                2 => Some(whole[..64].to_string()),
+                3 => Some(whole[..len / 2].to_string()),
+                4 => Some(whole[..len - 1].to_string()),
+                // The last line dropped whole, a line repeated, garbage after it.
+                5 if lines.len() > 1 => Some(format!("{}\n", lines[..lines.len() - 1].join("\n"))),
+                6 if lines.len() > 1 => {
+                    lines.push(lines[lines.len() - 1]);
+                    Some(format!("{}\n", lines.join("\n")))
+                }
+                7 => Some(format!("{whole}garbage\n")),
+                8 => Some(String::new()),
+                9 => Some("not a hint\n".to_string()),
+                _ => None,
+            };
+            if let Some(damaged) = damaged {
+                attacked = replaced(&attacked, &name, &damaged);
+            }
         }
-        // The last line dropped whole, a line repeated, garbage after it.
-        let mut lines: Vec<&str> = whole.lines().collect();
-        if lines.len() > 1 {
-            let dropped = format!("{}\n", lines[..lines.len() - 1].join("\n"));
-            assert_eq!(through(&replaced(&host, &name, &dropped)), want, "{name}");
-            let last = lines[lines.len() - 1];
-            lines.push(last);
-            let repeated = format!("{}\n", lines.join("\n"));
-            assert_eq!(through(&replaced(&host, &name, &repeated)), want, "{name}");
-        }
-        let long = format!("{whole}garbage\n");
-        assert_eq!(through(&replaced(&host, &name, &long)), want, "{name}");
-        assert_eq!(through(&replaced(&host, &name, "")), want, "{name}");
-        assert_eq!(
-            through(&replaced(&host, &name, "not a hint\n")),
-            want,
-            "{name}"
-        );
+        assert_eq!(through(&attacked), want, "kind {kind}");
     }
 }
 
@@ -118,14 +130,15 @@ fn a_hint_of_another_segment_is_ignored() {
     let host = multi();
     let want = reference();
     let names = hints(&host);
-    for from in &names {
-        for to in &names {
-            if from == to {
-                continue;
-            }
-            let attacked = replaced(&host, to, &text(&host, from));
-            assert_eq!(through(&attacked), want, "{from} over {to}");
+    // Every hint under the name of every other: in world `shift`, the hint
+    // `shift` places after each one lies under its name.
+    for shift in 1..names.len() {
+        let mut attacked = copy(&host);
+        for (i, to) in names.iter().enumerate() {
+            let from = &names[(i + shift) % names.len()];
+            attacked = replaced(&attacked, to, &text(&host, from));
         }
+        assert_eq!(through(&attacked), want, "shift {shift}");
     }
     // A hint for the active segment, and for a segment that is not there.
     let active = segments(&host).pop().expect("a segment");
@@ -184,18 +197,28 @@ fn the_hints_of_an_older_or_another_store_are_ignored() {
         attacked = replaced(&attacked, &name, &text(&other, &name));
     }
     assert_eq!(through(&attacked), want);
-    // One at a time, too.
-    for name in hints(&other) {
-        let attacked = replaced(&host, &name, &text(&other, &name));
-        assert_eq!(through(&attacked), want, "{name}");
+    // Every other hint, so that each foreign hint has the right ones beside it.
+    for odd in [0, 1] {
+        let mut attacked = copy(&host);
+        for (i, name) in hints(&other).iter().enumerate() {
+            if i % 2 == odd {
+                attacked = replaced(&attacked, name, &text(&other, name));
+            }
+        }
+        assert_eq!(through(&attacked), want, "foreign hints {odd}");
     }
     // And the other way round: the other store's hints name its records.
     let mut other = other;
     let theirs = stdout(&mut copy(&other), &read_full());
     assert_eq!(through(&other), theirs);
-    for name in hints(&host) {
-        let attacked = replaced(&other, &name, &text(&host, &name));
-        assert_eq!(through(&attacked), theirs, "{name}");
+    for odd in [0, 1] {
+        let mut attacked = copy(&other);
+        for (i, name) in hints(&host).iter().enumerate() {
+            if i % 2 == odd {
+                attacked = replaced(&attacked, name, &text(&host, name));
+            }
+        }
+        assert_eq!(through(&attacked), theirs, "hints of the other {odd}");
     }
     assert_ne!(theirs, want);
     let _ = &mut other;

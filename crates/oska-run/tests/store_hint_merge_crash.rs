@@ -37,6 +37,7 @@ mod common;
 #[path = "common/store_hint_files.rs"]
 mod hint_common;
 
+use common::{for_each_parallel, run_interpreted};
 use hint_common::*;
 use oska_run::{run, CrashHost, FakeHost, Tears};
 use std::collections::{BTreeMap, HashSet};
@@ -50,32 +51,64 @@ fn is_skip(line: &str) -> bool {
     line.contains("\"skip\":")
 }
 
-/// `multi()` after a writer merged its closed segments.
-fn merged_multi() -> FakeHost {
+/// The old store, then a session that closes a segment every few records,
+/// puts and deletes, as `multi()` does with fewer records: the sweep opens the
+/// store eight times for each state of the files, and what it checks does not
+/// need more segments than these. The first open after it makes the hint of
+/// the file `log`. Built once.
+fn small() -> FakeHost {
     static FILES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     let files = FILES.get_or_init(|| {
-        let mut host = multi();
-        assert!(hints(&host).len() >= 4);
+        let mut host = old_world();
+        let ops = format!(
+            "{NO_POLICY}{}{}{}{}{}{}{}{}{}",
+            limit(700),
+            put("k4", 10),
+            put("k5", 11),
+            put("k4", 12),
+            put("customer-ledger-7", 13),
+            delete("k5"),
+            put("k6", 14),
+            put("k5", 15),
+            put("k4", 16),
+        );
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        assert_eq!(stdout(&mut host, &writing(NOTHING)), "done\n");
+        host.files_under("data")
+    });
+    from_files(files)
+}
+
+/// What a full replay gives for `small()`.
+fn small_reference() -> String {
+    static OUT: OnceLock<String> = OnceLock::new();
+    OUT.get_or_init(|| stdout(&mut small(), &read_full()))
+        .clone()
+}
+
+/// `small()` after a writer merged its closed segments.
+fn merged_small() -> FakeHost {
+    static FILES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let mut host = small();
+        assert!(hints(&host).len() >= 3, "{:?}", hints(&host));
         assert_eq!(stdout(&mut host, &writing(MERGE)), "done\n");
         host.files_under("data")
     });
     from_files(files)
 }
 
-/// What a full replay gives for `merged_multi()`: the same values, and the
+/// What a full replay gives for `merged_small()`: the same values, and the
 /// scan in the order of the records the merge kept.
 fn merged_reference() -> String {
     static OUT: OnceLock<String> = OnceLock::new();
-    OUT.get_or_init(|| {
-        let mut host = merged_multi();
-        stdout(&mut host, &read_full())
-    })
-    .clone()
+    OUT.get_or_init(|| stdout(&mut merged_small(), &read_full()))
+        .clone()
 }
 
 #[test]
 fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_hints_or_without() {
-    let mut host = CrashHost::new(multi());
+    let mut host = CrashHost::new(small());
     let out = run(
         &program(&writing(MERGE)),
         &mut host,
@@ -88,7 +121,9 @@ fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_hints_or_witho
     let mut half = 0;
     // A crash before the rename leaves the store as it was; after it, the
     // merged one, whose scan is in the order of the records it kept.
-    let allowed = [reference(), merged_reference()];
+    let allowed = [small_reference(), merged_reference()];
+    // The distinct states, each recovered on its own world and its own thread.
+    let mut states: Vec<(String, FakeHost)> = Vec::new();
     recording.for_each_crash(Tears::Half, |crash| {
         let files = crash.fs.files_under("data");
         if !seen.insert(files.clone()) {
@@ -101,36 +136,23 @@ fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_hints_or_witho
         if has_merge_tmp || stale {
             half += 1;
         }
+        states.push((crash.describe(), copy(&crash.fs)));
+    });
+    for_each_parallel(states, |(describe, crashed)| {
         // The store as the crash left it, and with its hints taken away.
         for bare in [false, true] {
-            let mut fs = copy(&crash.fs);
+            let mut fs = copy(&crashed);
             if bare {
                 fs = without(&fs, |name| name.starts_with("hint."));
             }
-            let read = run(&program(&read_large()), &mut fs, &["prog.osk".to_string()]);
-            assert!(
-                allowed.contains(&read.stdout),
-                "{} bare={bare}",
-                crash.describe()
-            );
-            let open = run(
-                &program(&writing(NOTHING)),
-                &mut fs,
-                &["prog.osk".to_string()],
-            );
-            assert_eq!(open.stdout, "done\n", "{} bare={bare}", crash.describe());
-            let read = run(&program(&read_large()), &mut fs, &["prog.osk".to_string()]);
-            assert!(
-                allowed.contains(&read.stdout),
-                "{} bare={bare}",
-                crash.describe()
-            );
-            let full = run(&program(&read_full()), &mut fs, &["prog.osk".to_string()]);
-            assert!(
-                allowed.contains(&full.stdout),
-                "{} bare={bare}",
-                crash.describe()
-            );
+            let read = run_interpreted(&mut fs, &program(&read_large()), &[]);
+            assert!(allowed.contains(&read.stdout), "{describe} bare={bare}");
+            let open = run_interpreted(&mut fs, &program(&writing(NOTHING)), &[]);
+            assert_eq!(open.stdout, "done\n", "{describe} bare={bare}");
+            let read = run_interpreted(&mut fs, &program(&read_large()), &[]);
+            assert!(allowed.contains(&read.stdout), "{describe} bare={bare}");
+            let full = run_interpreted(&mut fs, &program(&read_full()), &[]);
+            assert!(allowed.contains(&full.stdout), "{describe} bare={bare}");
             // No hint is left for a segment that is not there, or for a
             // merged one.
             for name in hints(&fs) {
@@ -142,7 +164,7 @@ fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_hints_or_witho
                 };
                 let kept = segments(&fs).contains(&seg);
                 let skipping = kept && lines(&fs, &seg).iter().any(|l| is_skip(l));
-                assert!(kept && !skipping, "{} left {name}", crash.describe());
+                assert!(kept && !skipping, "{describe} left {name}");
             }
         }
     });

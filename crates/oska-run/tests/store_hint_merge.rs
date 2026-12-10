@@ -119,11 +119,15 @@ fn a_hint_never_stands_for_a_segment_with_a_skip_line_whatever_its_name_or_conte
     let before = multi();
     let merged = merged_multi();
     let any: Vec<String> = hints(&before);
-    for from in &any {
-        for to in &any {
-            let attacked = replaced(&merged, to, &text(&before, from));
-            assert_eq!(through(&attacked), merged_reference(), "{from} over {to}");
+    // A read goes through all the hints: in world `shift` each name holds
+    // the hint `shift` places after it, so the worlds are all the pairs.
+    for shift in 0..any.len() {
+        let mut attacked = copy(&merged);
+        for (i, to) in any.iter().enumerate() {
+            let from = &any[(i + shift) % any.len()];
+            attacked = replaced(&attacked, to, &text(&before, from));
         }
+        assert_eq!(through(&attacked), merged_reference(), "shift {shift}");
     }
     // A merged store whose merged segment is cut or extended is refused
     // as it is without hints.

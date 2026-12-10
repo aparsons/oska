@@ -32,13 +32,29 @@
 //! must print the same (`common/mod.rs`).
 //!
 //! This file: the crash sweep of writing a hint.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 mod common;
 #[path = "common/store_hint_files.rs"]
 mod hint_common;
+use crate::common::{for_each_parallel, run_interpreted};
 use hint_common::*;
-use oska_run::{run, CrashHost, Tears};
-use std::collections::{BTreeMap, HashSet};
+use oska_run::{run, CrashHost, FakeHost, Tears};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Mutex;
+
+/// What recovering from one set of files gave.
+struct Recovery {
+    open: String,
+    opened: String,
+    large: String,
+    full: String,
+    again: String,
+    unchanged: bool,
+}
 
 // ---- a crash ----------------------------------------------------------------------------------
 
@@ -116,6 +132,11 @@ fn a_crash_at_each_step_of_writing_a_hint_leaves_a_store_that_opens() {
     let mut seen = HashSet::new();
     let mut crashes = 0;
     let mut with_hint_tmp = 0;
+    // The distinct states, and the distinct sets of files among them: what
+    // recovery gives depends on the files and not on how many writes were
+    // acknowledged, so each set recovers once, on its own thread.
+    let mut states: Vec<(usize, String, BTreeMap<String, String>)> = Vec::new();
+    let mut to_recover: BTreeMap<BTreeMap<String, String>, FakeHost> = BTreeMap::new();
     recording.for_each_crash(Tears::Half, |crash| {
         let n = acked(&crash.printed);
         let files = crash.fs.files_under("data");
@@ -126,37 +147,51 @@ fn a_crash_at_each_step_of_writing_a_hint_leaves_a_store_that_opens() {
         if files.contains_key("hint.tmp") {
             with_hint_tmp += 1;
         }
+        to_recover
+            .entry(files.clone())
+            .or_insert_with(|| copy(&crash.fs));
+        states.push((n, crash.describe(), files));
+    });
+    let recoveries: Mutex<HashMap<BTreeMap<String, String>, Recovery>> = Mutex::new(HashMap::new());
+    for_each_parallel(to_recover.into_iter().collect(), |(files, crashed)| {
         // Recover: a writer on demand opens (making the hints that are
         // missing), then the store is read on demand and the old way.
-        let mut fs = copy(&crash.fs);
-        let open = run(
-            &program(&writing(NOTHING)),
-            &mut fs,
-            &["prog.osk".to_string()],
-        );
-        assert_eq!(open.stdout, "done\n", "{}: {open:#?}", crash.describe());
-        let large = run(&program(&read_large()), &mut fs, &["prog.osk".to_string()]);
-        let full = run(&program(&read_full()), &mut fs, &["prog.osk".to_string()]);
-        assert_eq!(large.stdout, full.stdout, "{}", crash.describe());
-        let allowed: Vec<String> = (n..=4).map(state_after_scan).collect();
-        assert!(
-            allowed.contains(&large.stdout),
-            "after {}: acknowledged {n}, recovered\n{}\nfiles: {:?}",
-            crash.describe(),
-            large.stdout,
-            files.keys().collect::<Vec<_>>()
-        );
+        let mut fs = crashed;
+        let open = run_interpreted(&mut fs, &program(&writing(NOTHING)), &[]);
+        let large = run_interpreted(&mut fs, &program(&read_large()), &[]);
+        let full = run_interpreted(&mut fs, &program(&read_full()), &[]);
         // And what it left is a store whose hints check: a second open
         // rebuilds nothing and leaves every file as it was.
         let before = fs.files_under("data");
-        let again = run(
-            &program(&writing(NOTHING)),
-            &mut fs,
-            &["prog.osk".to_string()],
-        );
-        assert_eq!(again.stdout, "done\n");
-        assert_eq!(fs.files_under("data"), before, "{}", crash.describe());
+        let again = run_interpreted(&mut fs, &program(&writing(NOTHING)), &[]);
+        let recovery = Recovery {
+            open: format!("{open:#?}"),
+            opened: open.stdout,
+            large: large.stdout,
+            full: full.stdout,
+            again: again.stdout,
+            unchanged: fs.files_under("data") == before,
+        };
+        recoveries
+            .lock()
+            .expect("the results")
+            .insert(files, recovery);
     });
+    let recoveries = recoveries.into_inner().expect("the results");
+    for (n, describe, files) in states {
+        let recovery = &recoveries[&files];
+        assert_eq!(recovery.opened, "done\n", "{describe}: {}", recovery.open);
+        assert_eq!(recovery.large, recovery.full, "{describe}");
+        let large = &recovery.large;
+        let allowed: Vec<String> = (n..=4).map(state_after_scan).collect();
+        assert!(
+            allowed.contains(large),
+            "after {describe}: acknowledged {n}, recovered\n{large}\nfiles: {:?}",
+            files.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(recovery.again, "done\n");
+        assert!(recovery.unchanged, "{describe}");
+    }
     assert!(crashes > 20, "{crashes}");
     assert!(with_hint_tmp >= 1, "no crash fell inside a hint's writing");
 }
