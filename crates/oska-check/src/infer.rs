@@ -69,6 +69,7 @@ mod flags;
 
 use std::collections::{HashMap, HashSet};
 
+use crate::length;
 use crate::ty::{self, Cap, Class, Label, Trust, Ty};
 use flags::{Flag, Flags};
 
@@ -450,14 +451,14 @@ impl Infer {
     /// Replace every solved variable in `ty`, all the way down.
     pub fn resolve(&self, ty: &Ty) -> Ty {
         match self.shallow(ty) {
-            Ty::Named(name, args, label) => Ty::Named(
+            Ty::Named(name, args, label) => length::normalize_compound(Ty::Named(
                 name,
                 args.iter().map(|a| self.resolve(a)).collect(),
                 Label {
                     trust: self.trust_of(label.trust),
                     class: self.class_of(label.class),
                 },
-            ),
+            )),
             Ty::Fn {
                 cap,
                 scoped,
@@ -610,6 +611,18 @@ impl Infer {
                 let solution = self.generalize(other);
                 self.solve(*v, solution.clone());
                 self.unify_inner(other, &solution, polarity, rules)
+            }
+            // A sum or product of lengths: equal in normal form, or made
+            // equal by solving one variable (ADR 0071).
+            _ if length::is_compound_ty(&a) || length::is_compound_ty(&b) => {
+                match length::solve(&self.resolve(&a), &self.resolve(&b)) {
+                    length::Solved::Equal => true,
+                    length::Solved::Bind(v, ty) => {
+                        self.solve(v, ty);
+                        true
+                    }
+                    length::Solved::Unequal => false,
+                }
             }
             (Ty::Named(n1, a1, l1), Ty::Named(n2, a2, l2)) => {
                 if n1 != n2 || a1.len() != a2.len() {

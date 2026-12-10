@@ -308,6 +308,15 @@ pub enum TypeKind {
     /// An integer literal in a type argument list: the length in
     /// `Array<U8, 32>` (ADR 0071). The digits as written.
     Length(String),
+    /// A length written as arithmetic in a type argument list: the `2 * K`
+    /// in `Array<U8, 2 * K + 2>` (ADR 0071). The parser accepts the five
+    /// arithmetic operators so the checker can refuse `-`, `/` and `%`
+    /// with a clear error; only `+` and `*` make a length.
+    LengthExpr {
+        op: BinaryOp,
+        lhs: Box<Type>,
+        rhs: Box<Type>,
+    },
     /// `fn(T) -> U`, or `cap fn(T) -> U` when it may capture capabilities.
     /// A missing return type means `()`.
     Fn {
@@ -458,6 +467,8 @@ pub struct SelfParam {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericParam {
     pub name: Ident,
+    /// A length parameter, `const N: Int` (ADR 0071), which has no bounds.
+    pub is_const: bool,
     /// Empty when the parameter is unbounded.
     pub bounds: Vec<Type>,
     pub span: Span,

@@ -1069,17 +1069,37 @@ impl<'a> Parser<'a> {
             return Ok(generics);
         }
         while !self.at_punct(Punct::Gt) {
+            let start = self.peek_span();
+            let is_const = self.at_kw(Keyword::Const);
+            if is_const {
+                self.bump();
+            }
             let name = self.expect_ident("a generic parameter name")?;
             let mut bounds = Vec::new();
-            if self.eat_punct(Punct::Colon) {
+            if is_const {
+                // A length parameter: `const N: Int`, the kind and nothing
+                // else (ADR 0071).
+                self.expect_punct(Punct::Colon)?;
+                let kind = self.ty()?;
+                let is_int = matches!(&kind.kind, TypeKind::Path { segments, args }
+                    if args.is_empty() && matches!(segments.as_slice(), [only] if only.name == "Int"));
+                if !is_int {
+                    return Err(error(
+                        "E0100",
+                        "a length parameter has the type `Int`, as in `const N: Int`",
+                        kind.span,
+                    ));
+                }
+            } else if self.eat_punct(Punct::Colon) {
                 bounds.push(self.ty()?);
                 while self.eat_punct(Punct::Plus) {
                     bounds.push(self.ty()?);
                 }
             }
             generics.push(GenericParam {
-                span: self.span_from(name.span),
+                span: self.span_from(start),
                 name,
+                is_const,
                 bounds,
             });
             if !self.eat_punct(Punct::Comma) {
@@ -2110,16 +2130,72 @@ impl<'a> Parser<'a> {
 
     // ----- types -----
 
-    /// A type argument: a type, or an integer length (`Array<U8, 32>`).
+    /// A type argument: a type, or a length (`Array<U8, 32>`,
+    /// `Array<U8, 2 * K + 2>`): integers, names and the operators `+ - * / %`
+    /// with parentheses. The checker decides which are lengths.
     fn type_argument(&mut self) -> Result<Type, Diagnostic> {
+        self.length_binary(
+            &[(Punct::Plus, BinaryOp::Add), (Punct::Minus, BinaryOp::Sub)],
+            Self::length_product,
+        )
+    }
+
+    /// `* / %`, which bind tighter than `+ -`.
+    fn length_product(&mut self) -> Result<Type, Diagnostic> {
+        self.length_binary(
+            &[
+                (Punct::Star, BinaryOp::Mul),
+                (Punct::Slash, BinaryOp::Div),
+                (Punct::Percent, BinaryOp::Rem),
+            ],
+            Self::length_atom,
+        )
+    }
+
+    /// Operands joined by `ops`, left to right.
+    fn length_binary(
+        &mut self,
+        ops: &[(Punct, BinaryOp)],
+        operand: fn(&mut Self) -> Result<Type, Diagnostic>,
+    ) -> Result<Type, Diagnostic> {
+        let start = self.peek_span();
+        let mut lhs = operand(self)?;
+        while let Some(op) = ops
+            .iter()
+            .find(|(punct, _)| self.at_punct(*punct))
+            .map(|(_, op)| *op)
+        {
+            self.bump();
+            let rhs = operand(self)?;
+            lhs = Type {
+                kind: TypeKind::LengthExpr {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                span: self.span_from(start),
+            };
+        }
+        Ok(lhs)
+    }
+
+    /// An integer, a parenthesised length, or a type.
+    fn length_atom(&mut self) -> Result<Type, Diagnostic> {
+        let start = self.peek_span();
         if let Some(TokenKind::Int(digits)) = self.peek() {
             let digits = digits.clone();
-            let start = self.peek_span();
             self.bump();
             return Ok(Type {
                 kind: TypeKind::Length(digits),
                 span: self.span_from(start),
             });
+        }
+        if self.at_punct(Punct::LParen) && self.peek_at(1) != Some(&TokenKind::Punct(Punct::RParen))
+        {
+            self.bump();
+            let inner = self.type_argument()?;
+            self.expect_punct(Punct::RParen)?;
+            return Ok(inner);
         }
         self.ty()
     }
@@ -2388,6 +2464,9 @@ mod tests {
         match &t.kind {
             TypeKind::Unit => "()".into(),
             TypeKind::Length(digits) => digits.clone(),
+            TypeKind::LengthExpr { op, lhs, rhs } => {
+                format!("({} {op:?} {})", ty_str(lhs), ty_str(rhs))
+            }
             TypeKind::Path { segments, args } => {
                 let name = segments
                     .iter()

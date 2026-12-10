@@ -312,10 +312,7 @@ pub fn length(digits: &str) -> Ty {
 impl Ty {
     /// The value of a length type (see [`length`]), or `None`.
     pub fn length_value(&self) -> Option<u64> {
-        match self {
-            Ty::Named(name, args, _) if args.is_empty() => name.parse().ok(),
-            _ => None,
-        }
+        crate::length::value(self)
     }
 
     /// `Array<element, len>`.
@@ -668,11 +665,16 @@ impl Ty {
                 .iter()
                 .find(|(n, _)| n == name)
                 .map_or_else(|| self.clone(), |(_, ty)| ty.clone()),
-            Ty::Named(name, args, label) => Ty::Named(
-                name.clone(),
-                args.iter().map(|a| a.substitute(subst)).collect(),
-                *label,
-            ),
+            Ty::Named(name, args, label) => {
+                let ty = Ty::Named(
+                    name.clone(),
+                    args.iter().map(|a| a.substitute(subst)).collect(),
+                    *label,
+                );
+                // A length with a parameter replaced is normalized again:
+                // `2 * N` with `N` as 3 is 6.
+                crate::length::normalize_compound(ty)
+            }
             Ty::Fn {
                 cap,
                 scoped,
@@ -703,6 +705,9 @@ pub fn args_text(args: &[Ty]) -> String {
 /// inference variable is shown as `_`.
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(text) = crate::length::display(self) {
+            return f.write_str(&text);
+        }
         match self {
             Ty::Named(name, args, label) => {
                 let untrusted = label.trust == Trust::Untrusted;

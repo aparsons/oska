@@ -344,6 +344,33 @@ pub fn type_text(ty: &ast::Type) -> String {
         }
         TypeKind::Unit => "()".to_string(),
         TypeKind::Length(digits) => digits.clone(),
+        TypeKind::LengthExpr { op, lhs, rhs } => {
+            let precedence = |ty: &ast::Type| match &ty.kind {
+                TypeKind::LengthExpr {
+                    op: ast::BinaryOp::Mul | ast::BinaryOp::Div | ast::BinaryOp::Rem,
+                    ..
+                } => 2,
+                TypeKind::LengthExpr { .. } => 1,
+                _ => 3,
+            };
+            let own = if matches!(
+                op,
+                ast::BinaryOp::Mul | ast::BinaryOp::Div | ast::BinaryOp::Rem
+            ) {
+                2
+            } else {
+                1
+            };
+            let side = |ty: &ast::Type, strict: bool| {
+                let text = type_text(ty);
+                if precedence(ty) < own || (strict && precedence(ty) == own) {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            };
+            format!("{} {} {}", side(lhs, false), op.text(), side(rhs, true))
+        }
         TypeKind::Fn {
             cap,
             params,
@@ -693,6 +720,10 @@ impl Builder<'_> {
                 }
             }
             TypeKind::Unit | TypeKind::Length(_) => {}
+            TypeKind::LengthExpr { lhs, rhs, .. } => {
+                self.type_ref(lhs);
+                self.type_ref(rhs);
+            }
             TypeKind::Fn {
                 params,
                 return_type,

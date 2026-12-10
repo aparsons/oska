@@ -1,0 +1,8 @@
+$ oskac check main.osk
+--- stdout
+fn f: pure
+fn main: Stdout (io)
+--- stderr
+main.osk:1:33: error[E0446]: `/` is not allowed in a length: a length is an integer, a length parameter, or a sum or product of those, written with `+` and `*` (ADR 0071) (bytes 32..37)
+--- exit Some(1)
+
