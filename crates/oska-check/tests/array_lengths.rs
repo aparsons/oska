@@ -2,11 +2,6 @@
 //! Length parameters and length arithmetic (spec #1255, ticket #1292, ADR
 //! 0071): `const N: Int`, a length that is a sum or product, a generic
 //! checked once and solved at each call.
-#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
-#![expect(
-    clippy::expect_used,
-    reason = "test code: a failed expect fails the test"
-)]
 
 mod common;
 
