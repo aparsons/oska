@@ -257,7 +257,14 @@ fn a_length_parameter_is_not_a_type() {
 fn a_length_parameter_has_no_bounds_and_is_an_int() {
     // The parser refuses any other kind.
     let report = check("fn f<const N: String>(a: Array<U8, N>) {\n}\n\nfn main() {\n}\n");
-    assert!(!report.diagnostics.is_empty());
+    let found: Vec<(String, String)> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.to_string(), d.message.clone()))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "E0100", "{found:?}");
+    assert!(found[0].1.contains("const N: Int"), "{found:?}");
 }
 
 #[test]

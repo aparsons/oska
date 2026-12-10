@@ -867,6 +867,9 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// `E0341` for text where a sink literal is required, `E0237`
     /// for an integer where a `Float` is required, `E0220` otherwise.
     pub(super) fn mismatch(&mut self, mismatch: Mismatch, actual: &Ty, expected: &Ty, span: Span) {
+        // An expected type that held an unsolved length variable before it
+        // was settled was fixed by an earlier argument of the same call.
+        let length_was_solved = expected.has_vars();
         let expected = self.infer.settled(expected);
         let actual = self.infer.settled(actual);
         let literal = expected.head().and_then(prelude::sink_literal_typed);
@@ -897,6 +900,17 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                     ),
                     span,
                 );
+                return;
+            }
+            if length_was_solved {
+                let message = format!(
+                    "expected `{expected}`, found `{actual}`: the length parameter was \
+                     fixed to `{wanted}` by an earlier argument or by the annotation of \
+                     this call, but this array has length `{found}`; the length is part \
+                     of the type, so pass arrays of the same length, or write a separate \
+                     length parameter for each argument"
+                );
+                self.error(codes::ARRAY_LENGTH, message, span);
                 return;
             }
             let message = match (found.length_value(), wanted.length_value()) {

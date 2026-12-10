@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use common::golden::assert_golden_file;
 use common::portable::{output_with_input, Scratch};
 use common::run_limits::{oskac_in, program, transcript};
+use oska_check::api::module_items;
 
 fn golden(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -59,6 +60,16 @@ fn main(io: Stdout) {
 fn one_generic_function_serves_three_lengths() {
     let (out, ok) = check_transcript("three", THREE_LENGTHS);
     assert!(ok, "{out}");
+}
+
+#[test]
+fn a_name_that_is_not_a_length_in_a_length_is_e0446_with_a_golden() {
+    let src = "fn f<const N: Int>(a: Array<U8, N + String>) {\n}\n";
+    let main = format!("{src}fn main(io: Stdout) {{\n}}\n");
+    let (out, ok) = check_transcript("plus_string", &main);
+    assert!(!ok, "{out}");
+    assert!(out.contains("E0446"), "{out}");
+    assert_golden_file(&golden("bad_length_plus_string.txt"), &out);
 }
 
 #[test]
@@ -104,4 +115,19 @@ fn fmt_spaces_a_length_expression_and_a_length_parameter() {
         output.status.code()
     );
     assert_golden_file(&golden("fmt.txt"), &out);
+}
+
+/// The reference entries (`oskac doc` reads them with `oska_check::api`) of
+/// a user type and functions that take a length parameter.
+#[test]
+fn doc_shows_a_length_parameter_and_a_length_expression() {
+    let src = "pub struct Key<const N: Int> {\n    pub bytes: Array<U8, N>,\n}\n\n\
+               pub fn first<const N: Int>(a: Array<U8, N>) -> U8\n\
+               pub fn widen<const K: Int>(a: Array<U8, K>) -> Array<U8, 2 * K + 1>\n";
+    let items = module_items("std.fixture", src).expect("the fixture should parse");
+    let mut out = String::new();
+    for item in &items {
+        out.push_str(&format!("{}\n  {}\n", item.name, item.signature));
+    }
+    assert_golden_file(&golden("doc.txt"), &out);
 }

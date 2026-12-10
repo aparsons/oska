@@ -772,7 +772,7 @@ impl<T, const N: Int> Array<T, N> {
 }
 
 // An array of bytes and `Bytes` convert both ways.
-impl<N> Array<U8, N> {
+impl<const N: Int> Array<U8, N> {
     // The same bytes as `Bytes`.
     pub fn to_bytes(self) -> Bytes
     // The array of `bytes`, or an `ArrayLengthError` when `bytes` does not
