@@ -26,9 +26,14 @@ mod common;
 #[path = "common/store_segment_merge.rs"]
 mod merge_common;
 
+use common::{for_each_parallel, run_interpreted};
 use merge_common::*;
 use oska_run::{run, CrashHost, FakeHost, Tears};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Mutex;
+
+/// The files of the store's directory, by name.
+type Files = BTreeMap<String, String>;
 
 // ---- crash -----------------------------------------------------------------------------
 
@@ -78,18 +83,14 @@ fn crash_program() -> String {
 /// then what `verify` says.
 fn recovered(fs: FakeHost) -> (String, String, String) {
     let mut host = fs;
-    let seen = run(&program(&read_old()), &mut host, &["prog.osk".to_string()]);
+    let seen = run_interpreted(&mut host, &program(&read_old()), &[]);
     assert_eq!(seen.exit_code, 0, "{seen:#?}");
     let ops = format!("{TINY}{}", put("k5", 99));
-    let open = run(
-        &program(&writing(&ops)),
-        &mut host,
-        &["prog.osk".to_string()],
-    );
+    let open = run_interpreted(&mut host, &program(&writing(&ops)), &[]);
     assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(&program(&read_old()), &mut host, &["prog.osk".to_string()]);
+    let shown = run_interpreted(&mut host, &program(&read_old()), &[]);
     assert_eq!(shown.exit_code, 0, "{shown:#?}");
-    let verified = run(&program(VERIFY), &mut host, &["prog.osk".to_string()]);
+    let verified = run_interpreted(&mut host, &program(VERIFY), &[]);
     (seen.stdout, shown.stdout, verified.stdout)
 }
 
@@ -131,6 +132,11 @@ fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_every_live_rec
     let mut during = 0;
     let mut stale_left = 0;
     let mut steps = SweepSteps::default();
+    // The distinct states, and the distinct sets of files among them: what
+    // recovery gives depends on the files and not on how many writes were
+    // acknowledged, so each set recovers once, on its own thread.
+    let mut states: Vec<(usize, String, Files)> = Vec::new();
+    let mut to_recover: BTreeMap<Files, FakeHost> = BTreeMap::new();
     recording.for_each_crash(Tears::Half, |crash| {
         steps.note(crash);
         let n = acked(&crash.printed);
@@ -153,23 +159,36 @@ fn a_crash_at_each_step_of_a_merge_leaves_a_store_that_opens_with_every_live_rec
         if output && names.len() > 2 {
             stale_left += 1;
         }
-        let (seen_state, state, verified) = recovered(copy(&crash.fs));
+        to_recover
+            .entry(files.clone())
+            .or_insert_with(|| copy(&crash.fs));
+        states.push((n, crash.describe(), files));
+    });
+    let recoveries: Mutex<HashMap<Files, (String, String, String)>> = Mutex::new(HashMap::new());
+    for_each_parallel(to_recover.into_iter().collect(), |(files, crashed)| {
+        let recovery = recovered(crashed);
+        recoveries
+            .lock()
+            .expect("the results")
+            .insert(files, recovery);
+    });
+    let recoveries = recoveries.into_inner().expect("the results");
+    for (n, describe, files) in states {
+        let (seen_state, state, verified) = &recoveries[&files];
         let allowed: Vec<String> = (n..=5).map(state_after).collect();
         assert!(
-            allowed.contains(&seen_state),
-            "after {}: acknowledged {n}, a reader read\n{seen_state}\nfiles: {:?}",
-            crash.describe(),
+            allowed.contains(seen_state),
+            "after {describe}: acknowledged {n}, a reader read\n{seen_state}\nfiles: {:?}",
             files.keys().collect::<Vec<_>>()
         );
         let allowed: Vec<String> = (n..=5).map(|j| with_k5(&state_after(j))).collect();
         assert!(
-            allowed.contains(&state),
-            "after {}: acknowledged {n}, recovered\n{state}\nfiles: {:?}",
-            crash.describe(),
+            allowed.contains(state),
+            "after {describe}: acknowledged {n}, recovered\n{state}\nfiles: {:?}",
             files.keys().collect::<Vec<_>>()
         );
-        assert_eq!(verified, "verify ok\n", "after {}", crash.describe());
-    });
+        assert_eq!(verified, "verify ok\n", "after {describe}");
+    }
     assert!(crashes > 25, "{crashes}");
     assert!(during > 2, "a crash with `merge.tmp` on disk: {during}");
     assert!(stale_left > 0, "a crash that left merged-away inputs");

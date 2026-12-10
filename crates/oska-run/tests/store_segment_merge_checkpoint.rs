@@ -26,6 +26,7 @@ mod common;
 #[path = "common/store_segment_merge.rs"]
 mod merge_common;
 
+use common::run_interpreted;
 use merge_common::*;
 use oska_run::{run, CrashHost, FakeHost, Tears};
 use std::collections::{BTreeMap, HashSet};
@@ -240,13 +241,9 @@ fn a_crash_at_each_step_of_a_merge_of_a_protected_store_opens_with_every_live_re
             }
             checked += 1;
             let mut host = copy(&crash.fs);
-            let shown = run(
-                &program(&read_protected()),
-                &mut host,
-                &["prog.osk".to_string()],
-            );
+            let shown = run_interpreted(&mut host, &program(&read_protected()), &[]);
             assert_eq!(shown.stdout, P_STATE, "after {}", crash.describe());
-            let verified = run(&program(VERIFY), &mut host, &["prog.osk".to_string()]);
+            let verified = run_interpreted(&mut host, &program(VERIFY), &[]);
             assert_eq!(verified.stdout, "verify ok\n", "after {}", crash.describe());
         });
     assert!(checked >= 6, "{checked}");

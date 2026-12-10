@@ -27,9 +27,10 @@ mod common;
 #[path = "common/store_segments.rs"]
 mod segments_common;
 
+use common::run_interpreted;
 use oska_run::{run, CrashHost, FakeHost, Tears};
 use segments_common::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 // ---- the checkpoint across segments ----------------------------------------------------
@@ -157,19 +158,22 @@ fn acked(printed: &[String]) -> usize {
 
 /// Recover from `fs`: open for writing with a limit of one byte, so that
 /// the first write closes a segment, put `k5`, then read. What the read
-/// printed.
+/// printed. The open and the read are one program, which is checked once for
+/// the sweep.
 fn recovered(fs: FakeHost) -> String {
     let mut host = fs;
     let ops = format!("{TINY}{}", put("k5", 99));
-    let open = run(
-        &program(&writing(&ops)),
+    let both = run_interpreted(
         &mut host,
-        &["prog.osk".to_string()],
+        &program(&format!("{}\n{}", writing(&ops), read_old())),
+        &[],
     );
-    assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(&program(&read_old()), &mut host, &["prog.osk".to_string()]);
-    assert_eq!(shown.exit_code, 0, "{shown:#?}");
-    shown.stdout
+    assert_eq!(both.exit_code, 0, "{both:#?}");
+    assert!(
+        both.stdout.starts_with("done\n"),
+        "recovery open: {both:#?}"
+    );
+    both.stdout["done\n".len()..].to_string()
 }
 
 /// The state with `k5` put to 99 on top.
@@ -209,6 +213,9 @@ fn a_crash_at_each_step_of_closing_a_segment_leaves_a_store_that_opens() {
     );
     let recording = host.into_recording();
     let mut seen = HashSet::new();
+    // What a store recovers to depends on its files and not on how many
+    // writes were acknowledged, so each distinct set of files recovers once.
+    let mut recoveries: HashMap<BTreeMap<String, String>, String> = HashMap::new();
     let mut crashes = 0;
     let mut closing = 0;
     recording.for_each_crash(Tears::Half, |crash| {
@@ -223,7 +230,10 @@ fn a_crash_at_each_step_of_closing_a_segment_leaves_a_store_that_opens() {
         if segments(&crash.fs).len() > 1 {
             closing += 1;
         }
-        let state = recovered(copy(&crash.fs));
+        let state = recoveries
+            .entry(files.clone())
+            .or_insert_with(|| recovered(copy(&crash.fs)))
+            .clone();
         let allowed: Vec<String> = (n..=4).map(|j| with_k5(&state_after(j))).collect();
         assert!(
             allowed.contains(&state),
@@ -336,6 +346,9 @@ fn a_crash_around_the_checkpoint_write_after_a_roll_leaves_a_protected_store_tha
     );
     assert_eq!(out.stdout, "ack 1\ndone\n", "{out:#?}");
     let mut seen = HashSet::new();
+    // What a store reads and writes depends on its files and not on how many
+    // writes were acknowledged, so each distinct set of files runs once.
+    let mut outcomes: HashMap<BTreeMap<String, String>, (String, String)> = HashMap::new();
     let mut checked = 0;
     crashing
         .into_recording()
@@ -349,17 +362,19 @@ fn a_crash_around_the_checkpoint_write_after_a_roll_leaves_a_protected_store_tha
                     .into_iter()
                     .map(|(k, v)| (format!("cp/{k}"), v)),
             );
-            if !seen.insert((n, files)) {
+            if !seen.insert((n, files.clone())) {
                 return;
             }
             checked += 1;
-            let mut host = copy(&crash.fs);
-            let read = run(
-                &program(&read_protected()),
-                &mut host,
-                &["prog.osk".to_string()],
-            );
-            let state = read.stdout;
+            let (state, wrote) = outcomes.entry(files).or_insert_with(|| {
+                let mut host = copy(&crash.fs);
+                let read = run_interpreted(&mut host, &program(&read_protected()), &[]);
+                // The writer opens it too, and takes the next write.
+                let wrote =
+                    run_interpreted(&mut host, &program(&writing_protected(&put("k5", 5))), &[]);
+                (read.stdout, wrote.stdout)
+            });
+            let state = state.clone();
             let before = P_STATE.to_string();
             let after = "k1=1\nk2=2\nk3=3\nk4=4\nk5=-\nlen 4\n".to_string();
             let allowed = if n == 1 {
@@ -372,18 +387,7 @@ fn a_crash_around_the_checkpoint_write_after_a_roll_leaves_a_protected_store_tha
                 "after {}: acknowledged {n}, read\n{state}",
                 crash.describe()
             );
-            // The writer opens it too, and takes the next write.
-            let wrote = run(
-                &program(&writing_protected(&put("k5", 5))),
-                &mut host,
-                &["prog.osk".to_string()],
-            );
-            assert_eq!(
-                wrote.stdout,
-                "done\n",
-                "after {}: {wrote:#?}",
-                crash.describe()
-            );
+            assert_eq!(wrote, "done\n", "after {}", crash.describe());
         });
     assert!(checked >= 5, "{checked}");
 }

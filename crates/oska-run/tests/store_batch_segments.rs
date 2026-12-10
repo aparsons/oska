@@ -16,8 +16,10 @@
 
 mod common;
 
-use common::run_differential;
-use oska_run::{run, FakeHost};
+use common::{run_differential, run_interpreted};
+use oska_run::FakeHost;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 const KEY: &str = "Secret.new(\"hardening key\".to_bytes())";
 
@@ -205,8 +207,10 @@ fn old_world() -> FakeHost {
     world().with_file("data/log", include_str!("fixtures/store_v0_log/log"))
 }
 
+/// The program on the interpreter alone, its check kept for the next run of
+/// the same text in the test.
 fn stdout(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
+    let out = run_interpreted(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -214,9 +218,10 @@ fn stdout(host: &mut FakeHost, body: &str) -> String {
     out.stdout
 }
 
-/// The same program on the interpreter alone, for the tests that sign.
-fn interpreted(host: &mut FakeHost, body: &str) -> String {
-    let out = run(&program(body), host, &["prog.osk".to_string()]);
+/// The same on the interpreter and the native build, which must agree: a
+/// native build of each distinct program is slow, so one test uses it.
+fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
+    let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{body}: {out:#?}"
@@ -277,15 +282,23 @@ const DESCRIBE: &str = r#"    match store.describe(read, key, codec) {
 /// `k1`), then `k6=1` and `k2=7`, each record after the fifth in a segment of
 /// its own.
 fn batched() -> FakeHost {
-    let mut host = old_world();
-    let ops = format!(
-        "{TINY}{}{}{}{}",
-        put("k4", 10),
-        batch(&[bput("k5", 11), bput("k4", 12), bdel("k1")]),
-        put("k6", 1),
-        put("k2", 7)
-    );
-    assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+    static FILES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let mut host = old_world();
+        let ops = format!(
+            "{TINY}{}{}{}{}",
+            put("k4", 10),
+            batch(&[bput("k5", 11), bput("k4", 12), bdel("k1")]),
+            put("k6", 1),
+            put("k2", 7)
+        );
+        assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
+        host.files_under("data")
+    });
+    let mut host = world();
+    for (name, text) in files {
+        host = host.with_file(&format!("data/{name}"), text);
+    }
     host
 }
 
@@ -299,8 +312,8 @@ fn a_batch_in_segments_reads_the_same_in_memory_and_on_demand() {
         ["log", SEG_6, SEG_7, SEG_8, SEG_9],
         "the batch is one record, so one segment"
     );
-    assert_eq!(stdout(&mut host, &read_old()), BATCHED_STATE);
-    assert_eq!(stdout(&mut host, &read_large()), BATCHED_STATE);
+    assert_eq!(stdout_differential(&mut host, &read_old()), BATCHED_STATE);
+    assert_eq!(stdout_differential(&mut host, &read_large()), BATCHED_STATE);
     assert_eq!(stdout(&mut host, VERIFY), "verify ok\n");
     // The batch is format 3 and only it is; `describe` shows the highest.
     assert!(lines(&host, SEG_7)[0].contains("\"format\":3,"));
@@ -502,21 +515,21 @@ fn a_batch_in_a_segmented_snapshotted_merged_store_upgrades_and_changes_its_key(
         "store.upgrade(read, dir, key, codec, cp)",
         "upgraded",
     ));
-    assert_eq!(interpreted(&mut host, &upgrade), "upgraded\n");
+    assert_eq!(stdout(&mut host, &upgrade), "upgraded\n");
     let mut after = host.files_under("data");
     let marker = after.remove("protected");
     assert!(marker.is_some());
     assert_eq!(after, files, "an upgrade writes only the marker");
     let both = |open: &str| with_caps(&show_all(open));
     assert_eq!(
-        interpreted(
+        stdout(
             &mut host,
             &both("store.read_protected(read, key, codec, cp)")
         ),
         state
     );
     assert_eq!(
-        interpreted(
+        stdout(
             &mut host,
             &both("store.read_large_protected(read, key, codec, cp)")
         ),
@@ -529,15 +542,15 @@ fn a_batch_in_a_segmented_snapshotted_merged_store_upgrades_and_changes_its_key(
         "store.replace_key(read, dir, key, codec, cp, cp2)",
         "replaced",
     ));
-    assert_eq!(interpreted(&mut host, &replace), "replaced\n");
+    assert_eq!(stdout(&mut host, &replace), "replaced\n");
     assert_eq!(
-        interpreted(
+        stdout(
             &mut host,
             &both("store.read_large_protected(read, key, codec, cp2)")
         ),
         state
     );
-    let refused = interpreted(
+    let refused = stdout(
         &mut host,
         &both("store.read_protected(read, key, codec, cp)"),
     );

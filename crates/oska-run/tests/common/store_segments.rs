@@ -10,7 +10,7 @@
     reason = "test code: a panic or a failed expect is a failed assertion"
 )]
 
-use crate::common::run_differential;
+use crate::common::{run_differential, run_interpreted};
 use oska_run::FakeHost;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -185,7 +185,21 @@ pub fn old_world() -> FakeHost {
 
 pub const OLD_STATE: &str = "k1=3\nk2=-\nk3=4\nk4=-\nk5=-\nlen 2\n";
 
+/// The program on the interpreter alone, its check kept for the next run of
+/// the same text in this test: a native build of each distinct program is
+/// slow, so only the test that proves the backends agree uses
+/// [`stdout_differential`].
 pub fn stdout(host: &mut FakeHost, body: &str) -> String {
+    let out = run_interpreted(host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+pub fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,

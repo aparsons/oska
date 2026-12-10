@@ -45,7 +45,8 @@ fn a_merge_keeps_the_live_records_and_leaves_skip_lines_for_the_rest() {
         [FIRST_SEGMENT, SEG_6, SEG_7, SEG_8, SEG_9, SEG_10],
         "the writer closed a segment before each record after the fifth"
     );
-    let out = stdout(&mut host, &writing(MERGE));
+    // The one test that also builds natively: the merge and the read after it.
+    let out = stdout_differential(&mut host, &writing(MERGE));
     // The run held the five closed segments.
     assert!(out.starts_with("merged 5 "), "{out}");
     assert!(out.ends_with("done\n"), "{out}");
@@ -59,7 +60,7 @@ fn a_merge_keeps_the_live_records_and_leaves_skip_lines_for_the_rest() {
         merged.len()
     );
     // The store reads the same, verifies, and goes on.
-    assert_eq!(stdout(&mut host, &read_old()), SEGMENTED_STATE);
+    assert_eq!(stdout_differential(&mut host, &read_old()), SEGMENTED_STATE);
     assert_eq!(stdout(&mut host, VERIFY), "verify ok\n");
     let ops = format!("{}{}", put("k1", 20), put("k6", 21));
     assert_eq!(stdout(&mut host, &writing(&ops)), "done\n");
