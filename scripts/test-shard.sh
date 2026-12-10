@@ -37,7 +37,7 @@ SITE_SPLIT=3
 # The leftover targets of a set are split into this many `rest-K` shards:
 # 5 on musl, 4 on Windows, 3 on Linux, 2 elsewhere (rest_split_of).
 rest_split_of() { # SET
-  case $1 in musl) echo 5 ;; windows) echo 4 ;; linux) echo 3 ;; *) echo 2 ;; esac
+  case $1 in musl) echo 5 ;; windows) echo 4 ;; linux | confinement) echo 3 ;; *) echo 2 ;; esac
 }
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
@@ -47,8 +47,9 @@ shards_of() {
   case $1 in
     musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5 all" ;;
     linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 all" ;;
-    macos) echo "native-1 native-2 rest all" ;;
+    macos) echo "native-1 native-2 rest-1 rest-2 all" ;;
     windows) echo "native heavy rest-1 rest-2 rest-3 rest-4 all" ;;
+    confinement) echo "acme rest-1 rest-2 rest-3 all" ;;
     *) return 1 ;;
   esac
 }
@@ -111,6 +112,11 @@ heavy_of() { # SET SHARD
     # the same CORPUS_SPLIT slices as on macOS.
     "linux native-1") echo "oskac:native_tests/0 oskac:native_prelude" ;;
     "linux native-2") echo "oskac:native_tests/1 oskac:native_tests/2 oskac:native_corpus oskac:run_limits oskac:run_limits_steps_native oskac:build_cache oskac:native_sshsig" ;;
+    # The Confinement workflow (oska-sys and oska-run on the host, on five
+    # machines, 60 minutes a job): the whole of it passed 47 to 58 minutes on
+    # an Arm or Intel runner and ran out of time on the store tests of spec
+    # #1045. The ACME tests are one shard, the rest are three.
+    "confinement acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
     "windows native") echo "oskac:native_tests" ;;
     "windows heavy") echo "oskac:native_prelude oskac:native_corpus oskac:native_tls oskac:native_ints" ;;
     "macos native-1") echo "oskac:native_prelude oskac:native_data oskac:native_system_calls oskac:native_tests/0" ;;
@@ -127,6 +133,7 @@ universe() { # SET
   case $1 in
     musl) set -- oska-sys oska-run ;;
     macos) set -- oskac ;;
+    confinement) set -- oska-sys oska-run ;;
     windows) set -- oska-run oskac ;;
     *) mapfile -t pkgs < <(ls crates); set -- "${pkgs[@]}" ;;
   esac
@@ -188,7 +195,7 @@ plan() { # SET SHARD
 usage() { echo "usage: scripts/test-shard.sh SET SHARD [--plan] | --sets" >&2; exit 2; }
 
 if [ "${1:-}" = --sets ]; then
-  for set in musl linux macos windows; do
+  for set in musl linux macos windows confinement; do
     for shard in $(shards_of "$set"); do echo "$set $shard"; done
   done
   exit 0
