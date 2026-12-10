@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// A helper that holds an erasure capability and passes it on whole.
+use std.store
+
+fn audit(gone: store.Erasure) -> store.Erasure {
+    gone
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}
