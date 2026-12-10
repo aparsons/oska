@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// The helper gains an erasure capability: authority to destroy a subject's
+// records, a widening. `gone` exists only to be held; the body does not use it.
+use std.store
+
+fn keep(dir: DirWrite, gone: store.Erasure) -> Result<(), IoError> {
+    dir.sync()
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}

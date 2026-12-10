@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+fn audit: History (past)
+fn main: Stdout (io)
+baseline: <baseline>
+  no change in authority
+--- stderr
