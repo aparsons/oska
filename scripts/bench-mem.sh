@@ -44,7 +44,7 @@ trap 'rm -rf "$work"' EXIT
 printf '#!/bin/sh\nexec "%s" run --interpret site/build.osk >/dev/null\n' "$oskac" >"$work/run.sh"
 chmod +x "$work/run.sh"
 
-echo "oskac $("$oskac" --version | cut -d' ' -f2), $(uname -m), interpreted site build"
+echo "oskac $("$oskac" --version | head -1 | cut -d' ' -f2), $(uname -m), interpreted site build"
 echo
 
 echo "### Share of CPU time (perf, 1 run)"
@@ -74,7 +74,10 @@ echo
 
 echo "### Calls and instructions (callgrind, 1 run)"
 echo
-if valgrind --tool=callgrind --callgrind-out-file="$work/cg.out" "$work/run.sh" >/dev/null 2>"$work/cg.err"; then
+# valgrind runs the program itself: it does not follow the `exec` of run.sh.
+if valgrind --tool=callgrind --callgrind-out-file="$work/cg.out" "$oskac" run --interpret site/build.osk >/dev/null 2>"$work/cg.err"; then
+  echo "| Function | Calls |"
+  echo "| --- | ---: |"
   awk '
     /^c?fn=\(/ {
       id = $0; sub(/^c?fn=\(/, "", id); sub(/\).*/, "", id)
@@ -87,15 +90,14 @@ if valgrind --tool=callgrind --callgrind-out-file="$work/cg.out" "$work/run.sh" 
       calls[names[cur]] += a[2]
     }
     END {
-      print "| Function | Calls |"
-      print "| --- | ---: |"
       for (f in calls) if (f ~ /mem(cpy|move|set|cmp|chr)|bcmp/) printf "| `%s` | %d |\n", f, calls[f]
     }' "$work/cg.out" | sort
   echo
   echo "Instructions, self cost (callgrind_annotate):"
   echo
   echo '```'
-  callgrind_annotate --inclusive=no "$work/cg.out" 2>/dev/null |
+  # A failed annotate must not hide the sections after it.
+  { callgrind_annotate --inclusive=no "$work/cg.out" 2>&1 || true; } |
     awk '/Ir/ && /file:function/ { print; next } /mem(cpy|move|set|cmp|chr)|bcmp/ { print } /PROGRAM TOTALS/ { print }' | head -20
   echo '```'
 else
@@ -110,6 +112,9 @@ for fn in memcpy memmove; do
   probes="$probes uprobe:$oskac:$fn { @${fn}_calls = count(); @${fn}_size = hist(arg2); }"
   probes="$probes uprobe:$oskac:$fn /arg2 == 1/ { @${fn}_one = count(); }"
 done
+# The redirects name files in $work, which the unprivileged user owns: that is
+# the point, so the warning does not apply.
+# shellcheck disable=SC2024
 if sudo bpftrace -e "$probes" -c "$work/run.sh" >"$work/bt.out" 2>"$work/bt.err"; then
   echo '```'
   grep -v '^Attaching' "$work/bt.out"
