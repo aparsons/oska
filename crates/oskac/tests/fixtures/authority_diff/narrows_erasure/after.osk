@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// The helper no longer takes the erasure capability: it lost authority, which
+// the report shows as a narrowing, never a widening. (The capability has no
+// `narrow` of its own yet, ADR 0057; a narrowed one will be the same line.)
+use std.store
+
+fn audit() -> Int {
+    0
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}

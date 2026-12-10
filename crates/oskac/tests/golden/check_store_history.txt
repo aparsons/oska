@@ -1,0 +1,5 @@
+fn past_of: Fs (fs)
+  crates/oskac/tests/fixtures/store_history_report.osk:8:15: Fs -> FsRead: read_only (bytes 291..305)
+  crates/oskac/tests/fixtures/store_history_report.osk:8:15: FsRead -> DirRead: restrict_to "notes" (bytes 291..326)
+fn audit: Stdout (io), History (past)
+fn main: Stdout (io), Fs (fs)

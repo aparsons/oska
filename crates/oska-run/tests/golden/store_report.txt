@@ -1,38 +1,38 @@
 == empty store
-{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false}
-{"ok":true,"lines":0,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
+{"format":2,"sequence":0,"records":0,"snapshot":0,"mode":"sealed","rollback_protection":false,"retention":"current","held":0}
+{"ok":true,"lines":0,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":"","redacted":0}
 
 == three writes and a delete
-{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true}
-{"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
+{"format":2,"sequence":4,"records":1,"snapshot":0,"mode":"sealed","rollback_protection":true,"retention":"current","held":0}
+{"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":"","redacted":0}
 
 == after a snapshot
-{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true}
-{"ok":true,"lines":1,"torn":false,"snapshot":"good","bad_seq":0,"code":"","why":""}
+{"format":2,"sequence":4,"records":1,"snapshot":4,"mode":"sealed","rollback_protection":true,"retention":"current","held":0}
+{"ok":true,"lines":1,"torn":false,"snapshot":"good","bad_seq":0,"code":"","why":"","redacted":0}
 
 == a torn last line
-{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":true}
-{"ok":true,"lines":2,"torn":true,"snapshot":"none","bad_seq":0,"code":"","why":""}
+{"format":2,"sequence":2,"records":2,"snapshot":0,"mode":"sealed","rollback_protection":true,"retention":"current","held":0}
+{"ok":true,"lines":2,"torn":true,"snapshot":"none","bad_seq":0,"code":"","why":"","redacted":0}
 
 == a changed record
 {"type":"urn:oska:store:S0002","title":"The log's chain is broken","detail":"store: corrupt log: line 2: the hash does not match the record","code":"S0002","line":2}
-{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the hash does not match the record"}
+{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the hash does not match the record","redacted":0}
 
 == a forged seal
 {"type":"urn:oska:store:S0003","title":"A record does not open","detail":"store: corrupt log: line 3: the record does not open: the key is wrong or the seal was changed","code":"S0003","line":3}
-{"ok":false,"lines":2,"torn":false,"snapshot":"none","bad_seq":3,"code":"S0003","why":"the record does not open: the key is wrong or the seal was changed"}
+{"ok":false,"lines":2,"torn":false,"snapshot":"none","bad_seq":3,"code":"S0003","why":"the record does not open: the key is wrong or the seal was changed","redacted":0}
 
 == a removed record
 {"type":"urn:oska:store:S0002","title":"The log's chain is broken","detail":"store: corrupt log: line 2: the sequence number is not the next one","code":"S0002","line":2}
-{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the sequence number is not the next one"}
+{"ok":false,"lines":1,"torn":false,"snapshot":"none","bad_seq":2,"code":"S0002","why":"the sequence number is not the next one","redacted":0}
 
 == the wrong key
 {"type":"urn:oska:store:S0003","title":"A record does not open","detail":"store: corrupt log: line 1: the record does not open: the key is wrong or the seal was changed","code":"S0003","line":1}
-{"ok":false,"lines":0,"torn":false,"snapshot":"none","bad_seq":1,"code":"S0003","why":"the record does not open: the key is wrong or the seal was changed"}
+{"ok":false,"lines":0,"torn":false,"snapshot":"none","bad_seq":1,"code":"S0003","why":"the record does not open: the key is wrong or the seal was changed","redacted":0}
 
 == a codec that refuses
 {"type":"urn:oska:store:S0004","title":"A record's content is not readable","detail":"store: corrupt log: line 1: the value is not of the store's type","code":"S0004","line":1}
-{"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":""}
+{"ok":true,"lines":4,"torn":false,"snapshot":"none","bad_seq":0,"code":"","why":"","redacted":0}
 
 == a scan over its budget
 {"type":"urn:oska:store:S0006","title":"A scan is over its budget","detail":"store: scan over budget: 1 live records, budget 0","code":"S0006","live":1,"budget":0}
@@ -42,11 +42,11 @@ S0001
 
 == a snapshot and no log
 {"type":"urn:oska:store:S0005","title":"The log and the snapshot disagree","detail":"store: corrupt log: the log is missing, and a snapshot is there","code":"S0005"}
-{"ok":false,"lines":0,"torn":false,"snapshot":"good","bad_seq":0,"code":"S0005","why":"the log is missing, and a snapshot is there"}
+{"ok":false,"lines":0,"torn":false,"snapshot":"good","bad_seq":0,"code":"S0005","why":"the log is missing, and a snapshot is there","redacted":0}
 
 == a damaged snapshot
 {"type":"urn:oska:store:S0005","title":"The log and the snapshot disagree","detail":"store: corrupt log: line 1: the log starts at record 4 and the snapshot is damaged: the hash does not match the snapshot","code":"S0005","line":1}
-{"ok":false,"lines":1,"torn":false,"snapshot":"damaged: the hash does not match the snapshot","bad_seq":0,"code":"S0005","why":"the snapshot is damaged: the hash does not match the snapshot"}
+{"ok":false,"lines":1,"torn":false,"snapshot":"damaged: the hash does not match the snapshot","bad_seq":0,"code":"S0005","why":"the snapshot is damaged: the hash does not match the snapshot","redacted":0}
 
 == every error
 S0002
@@ -73,4 +73,67 @@ store: too large to read back: 9000000 bytes, limit 8388608
 S0009
 store: corrupt log: line 1: format version 9, this version reads 1 to 3
 {"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 3","code":"S0009","line":1,"format":9}
+S0010
+store: checkpoint: the checkpoint is not signed by this key
+{"type":"urn:oska:store:S0010","title":"The store does not match its checkpoint","detail":"store: checkpoint: the checkpoint is not signed by this key","code":"S0010","sequence":5}
+S0011
+store: batch refused: 3 writes: a batch holds at most 1000 writes
+{"type":"urn:oska:store:S0011","title":"A batch was refused","detail":"store: batch refused: 3 writes: a batch holds at most 1000 writes","code":"S0011","writes":3}
+S0012
+store: conflict: expected revision 3, the key is at revision 7
+{"type":"urn:oska:store:S0012","title":"The key changed since it was read","detail":"store: conflict: expected revision 3, the key is at revision 7","code":"S0012","expected":3,"actual":7}
+S0013
+store: history too old: asked after 2, the store keeps changes after 6
+{"type":"urn:oska:store:S0013","title":"The sequence is older than the retained history","detail":"store: history too old: asked after 2, the store keeps changes after 6","code":"S0013","requested":2,"retained":6}
+S0014
+store: history denied: the capability does not cover this key in this store
+{"type":"urn:oska:store:S0014","title":"The history capability does not cover the key","detail":"store: history denied: the capability does not cover this key in this store","code":"S0014"}
+S0015
+store: no such version: no retained version was written at sequence 7
+{"type":"urn:oska:store:S0015","title":"The store holds no version at the sequence","detail":"store: no such version: no retained version was written at sequence 7","code":"S0015","seq":7}
+S0016
+store: unreadable schema: line 4: schema version 3: newer than the codec's version 2
+{"type":"urn:oska:store:S0016","title":"A record's schema version cannot be read","detail":"store: unreadable schema: line 4: schema version 3: newer than the codec's version 2","code":"S0016","line":4,"schema":3}
+S0017
+store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have
+{"type":"urn:oska:store:S0017","title":"The codec's schema versions are not compatible","detail":"store: incompatible schema: version 1 to 2: $.note: a required field that the old schema does not have","code":"S0017","from":1}
+S0018
+store: redacted: the body of the version at sequence 5 was redacted
+{"type":"urn:oska:store:S0018","title":"The version's body was redacted","detail":"store: redacted: the body of the version at sequence 5 was redacted","code":"S0018","seq":5}
+S0019
+store: erased: the subject of the version at sequence 6 was erased
+{"type":"urn:oska:store:S0019","title":"The version's subject was erased","detail":"store: erased: the subject of the version at sequence 6 was erased","code":"S0019","seq":6}
+S0020
+store: subject keys refused: only a sealed store holds subject keys
+{"type":"urn:oska:store:S0020","title":"Subject keys need a sealed store","detail":"store: subject keys refused: only a sealed store holds subject keys","code":"S0020"}
+S0021
+store: subject locked: the erasure capability does not hold the key for this subject
+{"type":"urn:oska:store:S0021","title":"The subject's records cannot be opened","detail":"store: subject locked: the erasure capability does not hold the key for this subject","code":"S0021"}
+S0022
+store: subject erased: the subject's key was destroyed
+{"type":"urn:oska:store:S0022","title":"The subject was erased","detail":"store: subject erased: the subject's key was destroyed","code":"S0022"}
+S0023
+store: keyring: the keyring is not JSON
+{"type":"urn:oska:store:S0023","title":"The keyring cannot be used","detail":"store: keyring: the keyring is not JSON","code":"S0023"}
+S0024
+store: not redactable: the version at sequence 7: a tombstone has no body
+{"type":"urn:oska:store:S0024","title":"The version cannot be redacted","detail":"store: not redactable: the version at sequence 7: a tombstone has no body","code":"S0024","seq":7}
+S0025
+store: retention: keep 0 versions: the number is from 1 to 1000
+{"type":"urn:oska:store:S0025","title":"The retention policy cannot be used","detail":"store: retention: keep 0 versions: the number is from 1 to 1000","code":"S0025"}
+S0026
+store: held: the subject is on hold: release it first
+{"type":"urn:oska:store:S0026","title":"The subject is on legal hold","detail":"store: held: the subject is on hold: release it first","code":"S0026"}
+S0027
+store: not held: the subject is not on hold
+{"type":"urn:oska:store:S0027","title":"The subject is not on legal hold","detail":"store: not held: the subject is not on hold","code":"S0027"}
+S0028
+store: already held: the subject is already on hold
+{"type":"urn:oska:store:S0028","title":"The subject is already on legal hold","detail":"store: already held: the subject is already on hold","code":"S0028"}
+S0029
+store: no actor: a keyring change names its actor: call set_actor first
+{"type":"urn:oska:store:S0029","title":"A keyring change names no actor","detail":"store: no actor: a keyring change names its actor: call set_actor first","code":"S0029"}
+S0030
+store: migration refused: a migration names its actor
+{"type":"urn:oska:store:S0030","title":"The migration was refused","detail":"store: migration refused: a migration names its actor","code":"S0030"}
 

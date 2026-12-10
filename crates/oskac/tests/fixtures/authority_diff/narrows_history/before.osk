@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// A helper that holds a history capability and passes it on whole.
+use std.store
+
+fn audit(past: store.History) -> store.History {
+    past
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}
