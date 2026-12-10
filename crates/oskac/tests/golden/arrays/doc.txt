@@ -2,7 +2,7 @@
 
 ## struct Array
 
-    pub struct Array<T, N>
+    pub struct Array<T, const N: Int>
 
 Authority: pure.
 
