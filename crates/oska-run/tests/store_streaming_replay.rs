@@ -2,12 +2,12 @@
 //! `std.store` reads its log and snapshot in chunks (#1089, spec #1045, ADR
 //! 0054): open replays them as they come, so the memory it holds is about
 //! one chunk plus the live records, never the log. These tests show that
-//! under `--max-memory` (a log several times the limit opens, and a log
-//! twice as long opens under the same limit), and that what open finds is
-//! what it found when it read the whole text: records, a torn tail cut back,
+//! what open finds is what it found when it read the whole text: records, a torn tail cut back,
 //! a line longer than a chunk, a snapshot of many lines or of one, and the
 //! typed errors of a damaged line. Each program that has no limit also runs
-//! natively on Linux and must print the same (`common/mod.rs`).
+//! natively on Linux and must print the same (`common/mod.rs`). What it holds
+//! under `--max-memory` (a log over the limit opens, and a log twice as long
+//! opens under the same limit) is in `store_streaming_memory.rs`.
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -15,222 +15,11 @@
 
 mod common;
 
-use common::{run_differential, run_interpreted, run_interpreted_with_limits};
-use oska_run::{FakeHost, Limits, RunOutcome};
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+#[path = "common/store_streaming_replay.rs"]
+mod streaming_common;
 
-/// The bytes of a chunk, `CHUNK` in `store.osk`.
-const CHUNK: usize = 32768;
-
-fn program(body: &str) -> String {
-    format!(
-        r#"use std.json
-use std.store
-
-struct Item {{ name: Untrusted<String>, qty: Int }}
-
-fn to_value(item: Item) -> json.Value {{
-    json.Value.Object([
-        json.Member(key: "name", value: json.Value.Text(item.name)),
-        json.Member(key: "qty", value: json.Value.Number(json.Number.from_int(item.qty))),
-    ])
-}}
-
-fn from_value(v: json.Value) -> Option<Item> {{
-    let name = v.text("name")?
-    let qty = v.int("qty")?
-    Some(Item(name: name, qty: qty))
-}}
-
-fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
-    let read = fs.read_only().restrict_to("/data")
-    let dir = fs.write_only().restrict_to("/data")
-    let key = Secret.new("store key".to_bytes())
-    let codec = store.Codec.new(to_value, from_value)
-{body}
-    Ok(())
-}}
-"#
-    )
-}
-
-/// Write `puts` records of `size` bytes each over `keys` keys, with no
-/// automatic snapshot, then take a snapshot when `snapshot` says so, then
-/// write `after` more.
-fn writer(puts: usize, keys: usize, size: usize, snapshot: bool, after: usize) -> String {
-    let snap = if snapshot {
-        "let _ = st.snapshot()"
-    } else {
-        ""
-    };
-    format!(
-        r#"    let r = store.open_unprotected(read, dir, key, codec, |s: store.Store<Item>| {{
-        var st = s
-        st.snapshot_after(0, 0)
-        for i in 0..{puts} {{
-            let k = i % {keys}
-            let _ = st.put("k{{k}}", Item(name: "x".repeat({size}), qty: i))
-        }}
-        {snap}
-        for i in 0..{after} {{
-            let _ = st.put("tail{{i}}", Item(name: "t", qty: i))
-        }}
-        st.len()
-    }})
-    match r {{
-        Ok(n) => io.println("done {{n}}")?
-        Err(e) => io.println(e.message())?
-    }}"#
-    )
-}
-
-/// How the store opened, its live records, and the quantity and the size of
-/// the text of a few keys.
-const SHOW: &str = r#"    match store.read_large(read, key, codec) {
-        Ok(rd) => {
-            let how = rd.opened()
-            let n = rd.len()
-            io.println("opened: {how}, {n} records")?
-            for name in ["k0", "k1", "k7", "tail0", "tail2", "nothing"] {
-                match rd.get(name) {
-                    Some(item) => {
-                        let qty = item.qty
-                        let size = item.name.byte_len()
-                        io.println("{name}: qty {qty}, {size} bytes")?
-                    }
-                    None => io.println("{name}: -")?
-                }
-            }
-        }
-        Err(e) => {
-            let code = e.code()
-            let line = e.line()
-            let message = e.message()
-            io.println("{code} {line} {message}")?
-        }
-    }"#;
-
-/// Run `body` on `host` with no limit, on the interpreter, its check kept for
-/// the next run of the same text in the test.
-fn stdout(host: &mut FakeHost, body: &str) -> String {
-    let out = run_interpreted(host, &program(body), &[]);
-    assert!(
-        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
-        "{body}: {out:#?}"
-    );
-    out.stdout
-}
-
-/// The same, and natively too: a native build of each distinct program is
-/// slow, so only the test of the chunks uses it.
-fn stdout_differential(host: &mut FakeHost, body: &str) -> String {
-    let out = run_differential(host, &program(body), &[]);
-    assert!(
-        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
-        "{body}: {out:#?}"
-    );
-    out.stdout
-}
-
-/// Run `body` on `host` under `--max-memory=limit`, on the interpreter, the
-/// one with the meter.
-fn under_limit(host: &mut FakeHost, body: &str, limit: u64) -> RunOutcome {
-    let limits = Limits {
-        max_memory: Some(limit),
-        ..Limits::NONE
-    };
-    run_interpreted_with_limits(host, &program(body), &[], limits)
-}
-
-/// The store `writer` makes, built once for each set of arguments in the
-/// file: the tests read it or copy what it wrote.
-fn world(puts: usize, keys: usize, size: usize, snapshot: bool, after: usize) -> FakeHost {
-    type Files = Vec<(&'static str, String)>;
-    type Args = (usize, usize, usize, bool, usize);
-    static BUILT: Mutex<BTreeMap<Args, Files>> = Mutex::new(BTreeMap::new());
-    let at = (puts, keys, size, snapshot, after);
-    let cached = BUILT.lock().expect("the cache").get(&at).cloned();
-    let files = cached.unwrap_or_else(|| {
-        let mut host = FakeHost::new().with_dir("data").with_file("data/log", "");
-        let said = stdout(&mut host, &writer(puts, keys, size, snapshot, after));
-        assert!(said.starts_with("done "), "{said}");
-        let files: Files = ["data/log", "data/snapshot"]
-            .into_iter()
-            .filter_map(|name| host.file(name).map(|text| (name, text.to_string())))
-            .collect();
-        BUILT.lock().expect("the cache").insert(at, files.clone());
-        files
-    });
-    let mut host = FakeHost::new().with_dir("data");
-    for (name, text) in &files {
-        host = host.with_file(name, text);
-    }
-    host
-}
-
-fn log_len(host: &FakeHost) -> usize {
-    host.file("data/log").expect("a log").len()
-}
-
-/// The limit of the memory tests: the live records and a few chunks, about
-/// half the smaller log.
-const LIMIT: u64 = 350_000;
-
-/// The snapshot test's: below the snapshot file's size, which the old open
-/// held as text and again as lines.
-const SNAPSHOT_LIMIT: u64 = 440_000;
-
-fn opened_fine(out: &RunOutcome) -> &str {
-    assert!(
-        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
-        "{out:#?}"
-    );
-    &out.stdout
-}
-
-#[test]
-fn a_log_far_over_the_memory_limit_opens_and_a_longer_one_opens_under_the_same() {
-    // 16 records of 8,000 bytes (sealed, in hex: twice that) over 4 keys:
-    // 4 live records, a log of about 260,000 bytes, which read whole as
-    // text and lines takes over one and a half times the limit.
-    // The log of the first 16 records is the first 16 lines of the log of 32.
-    let mut longer = world(32, 4, 8000, false, 0);
-    let log = longer.file("data/log").expect("a log").to_string();
-    let first_16: String = log.lines().take(16).map(|l| format!("{l}\n")).collect();
-    let mut host = FakeHost::new()
-        .with_dir("data")
-        .with_file("data/log", &first_16);
-    assert!(log_len(&host) > 250_000, "{}", log_len(&host));
-    let out = under_limit(&mut host, SHOW, LIMIT);
-    let said = opened_fine(&out);
-    assert!(said.starts_with("opened: log, 4 records\n"), "{said}");
-    assert!(said.contains("k0: qty 12, 8000 bytes\n"), "{said}");
-    assert!(said.contains("k1: qty 13, 8000 bytes\n"), "{said}");
-    assert!(said.contains("k7: -\n"), "{said}");
-    // Twice the log, the same live records, the same limit: the peak does
-    // not follow the log.
-    assert!(log_len(&longer) > 2 * 250_000 - 40_000);
-    let out = under_limit(&mut longer, SHOW, LIMIT);
-    let said = opened_fine(&out);
-    assert!(said.starts_with("opened: log, 4 records\n"), "{said}");
-    assert!(said.contains("k0: qty 28, 8000 bytes\n"), "{said}");
-}
-
-#[test]
-fn a_snapshot_over_the_limit_opens_with_the_live_records_and_a_chunk() {
-    // 30 live records of 8,000 bytes, a snapshot of about 490,000 bytes, and
-    // two records after it.
-    let mut host = world(30, 30, 8000, true, 2);
-    let file = host.file("data/snapshot").expect("a snapshot").len();
-    assert!(file > 450_000, "{file}");
-    let out = under_limit(&mut host, SHOW, SNAPSHOT_LIMIT);
-    let said = opened_fine(&out);
-    assert!(said.starts_with("opened: snapshot, 32 records\n"), "{said}");
-    assert!(said.contains("k7: qty 7, 8000 bytes\n"), "{said}");
-    assert!(said.contains("tail0: qty 0, 1 bytes\n"), "{said}");
-    assert!(said.contains("tail2: -\n"), "{said}");
-}
+use oska_run::FakeHost;
+use streaming_common::*;
 
 #[test]
 fn a_log_of_many_chunks_and_a_record_longer_than_one_open_as_a_whole_text_did() {

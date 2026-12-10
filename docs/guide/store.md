@@ -552,7 +552,7 @@ A read goes to the file when it needs a value, with one ranged read (`DirRead.re
 - `Store.read_only()` copies the index of places. A reader made that way, or kept after the writer goes on, reads from the files as they are when it reads, so a later `put` of the writer that takes a snapshot (by the policy or by `snapshot()`) removes the closed segments under it, and its reads then fail with `S0001` (a file that is gone). Use such a reader only while the writer does not snapshot, or open a new one after each snapshot.
 - `store.describe` reads on demand, so it no longer holds the values.
 
-What it costs: a `get` is one file read and one decryption, instead of a lookup in memory, and open reads and checks every record of a segment that has no valid hint file, so open time for such a store is unchanged; with hint files it follows the keys the closed segments touched, and the last segment (see Hint files). The key index (key, label and place of each live record) must fit in memory. The memory limit test is `crates/oska-run/tests/store_offset_index.rs`.
+What it costs: a `get` is one file read and one decryption, instead of a lookup in memory, and open reads and checks every record of a segment that has no valid hint file, so open time for such a store is unchanged; with hint files it follows the keys the closed segments touched, and the last segment (see Hint files). The key index (key, label and place of each live record) must fit in memory. The memory limit test is `crates/oska-run/tests/store_offset_memory.rs`.
 
 ## Hint files
 

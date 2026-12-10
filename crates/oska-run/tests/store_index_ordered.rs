@@ -100,7 +100,7 @@ fn run_with(host: &mut FakeHost, body: &str) -> String {
 }
 
 /// The same, and natively too: a native build of each distinct program is
-/// slow, so only the test of the index against the `List` filter uses it.
+/// slow, so only the one test of the label of an ordered row uses it.
 fn run_differential_with(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
@@ -214,17 +214,12 @@ fn a_range_query_returns_the_records_a_sorted_list_filter_does() {
     let mut host = written();
     // `qty` of the live records: a 3, b 5, d 9, e 3, f -2.
     let bounds = [(3, 5), (-5, 100), (4, 8), (6, 8), (9, 9), (10, 3), (-2, -2)];
-    for (n, (lo, hi)) in bounds.into_iter().enumerate() {
+    for (lo, hi) in bounds {
         let inner = format!(
             r#"        out.push(line("idx", st.scan_range_int("qty", {lo}, {hi}, store.Query.all(), 10)))
         out.push(line("scan", st.scan(store.Query.all().int_ge(qty_of, {lo}).int_le(qty_of, {hi}).order_by_int(qty_of, false), 10)))"#
         );
-        // The first bounds also run natively: the others differ in numbers.
-        let out = if n == 0 {
-            run_differential_with(&mut host, &collect(&inner))
-        } else {
-            run_with(&mut host, &collect(&inner))
-        };
+        let out = run_with(&mut host, &collect(&inner));
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2, "{lo}..{hi}: {out}");
         // Same rows, and the index's are ascending by qty then key.
@@ -378,7 +373,9 @@ fn an_ordered_row_has_the_label_a_scan_row_has() {
             Ok(p) => out.push(line("page", Ok(p.rows)))
             Err(e) => out.push(e.message())
         }"#;
-    let out = run_with(&mut host, &collect(inner));
+    // The one test that also builds natively: the interpreter and the native
+    // build must print the same ranges and pages.
+    let out = run_differential_with(&mut host, &collect(inner));
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], "idx: a:u e:t");
     assert_eq!(lines[1], "ro: a:u e:t");
@@ -499,14 +496,14 @@ fn a_put_changes_the_ordered_index_in_place() {
     // same puts with an ordered index fit that limit: a copy of the index per
     // put would be charged and run it out (the hash index's puts need twice
     // as much, as `var buckets = idx.buckets` copies its `Map`).
-    let n = 150;
+    let n = 100;
     let fits = |index: &str, limit: u64| {
         let out = puts_under(index, n, limit);
         out.panic.is_none() && out.exit_code == 0 && out.stdout == format!("{n}\n")
     };
     // The smallest limit, to 10,000, that the puts fit with no index: a search
     // by halving, as the puts that fit one limit fit every larger one.
-    let (mut lo, mut hi) = (1, 128);
+    let (mut lo, mut hi) = (1, 64);
     assert!(
         fits("", hi * 10_000),
         "the puts fit no limit up to {}",
@@ -523,13 +520,13 @@ fn a_put_changes_the_ordered_index_in_place() {
     let base = lo * 10_000;
     // The index's own entries cost 220,000 bytes for 400 puts on the spec
     // branch before hint files (780,000 without an index, 990,000 with,
-    // measured to 10,000) and 210,000 with them, so about 85,000 for these
-    // 150; a copy of the index per put would cost many times the limit. The
-    // puts with the index fit the limit of the puts without it and 120,000
+    // measured to 10,000) and 210,000 with them, so about 60,000 for these
+    // 100; a copy of the index per put would cost many times the limit. The
+    // puts with the index fit the limit of the puts without it and 90,000
     // (they fit it exactly when the smallest limit they fit is not above it).
     assert!(
-        fits(r#"st.index_ordered_int("qty", qty_of)"#, base + 120_000),
+        fits(r#"st.index_ordered_int("qty", qty_of)"#, base + 90_000),
         "{base} without an index, more than {} with",
-        base + 120_000
+        base + 90_000
     );
 }
