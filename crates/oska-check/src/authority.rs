@@ -374,6 +374,7 @@ pub(crate) fn type_name(ty: &Type) -> String {
         }
         TypeKind::Unit => "()".to_string(),
         TypeKind::Length(digits) => digits.clone(),
+        TypeKind::LengthExpr { .. } => crate::position::type_text(ty),
         TypeKind::Fn { .. } => "fn".to_string(),
     }
 }

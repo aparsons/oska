@@ -749,9 +749,9 @@ impl<T, E> Result<T, E> {
 // where the other is expected is a compile error (`E0238`). `[a, b, c]`
 // makes one where an array type is expected. An array is a value (ADR 0001):
 // a copy made before a `set` does not see it.
-pub struct Array<T, N> { handle: Int }
+pub struct Array<T, const N: Int> { handle: Int }
 
-impl<T, N> Array<T, N> {
+impl<T, const N: Int> Array<T, N> {
     // The number of items, which is `N`.
     pub fn len(self) -> Int
     // The item at `index`, from 0, or `None` when the index is out of

@@ -508,6 +508,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             written,
             self.lower.decls(),
             &self.lower.generics,
+            &self.lower.const_generics,
             self.lower.self_ty.is_some() || self.lower.generics.iter().any(|g| g == ty::SELF),
             &mut self.out.diagnostics,
         );
@@ -885,9 +886,21 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         if let (Mismatch::Types, Some((found, wanted))) =
             (&mismatch, array_length_clash(&actual, &expected))
         {
-            self.error(
-                codes::ARRAY_LENGTH,
-                format!(
+            if found.has_vars() || wanted.has_vars() {
+                self.error(
+                    codes::ARRAY_LENGTH,
+                    format!(
+                        "expected `{expected}`, found `{actual}`: the length `{wanted}` \
+                         cannot be solved from `{found}`; a length is solved from a sum or \
+                         product only when it has one unknown, so write the type where the \
+                         value is bound, as in `let x: Array<U8, 4> = ...`, to fix it"
+                    ),
+                    span,
+                );
+                return;
+            }
+            let message = match (found.length_value(), wanted.length_value()) {
+                (Some(found), Some(wanted)) => format!(
                     "expected `{expected}`, found `{actual}`: the array has {found} \
                      item{}, but {wanted} {} required, and the length is part of the \
                      type; give the value exactly {wanted} item{}, or change the length \
@@ -896,8 +909,14 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                     if wanted == 1 { "is" } else { "are" },
                     plural(wanted),
                 ),
-                span,
-            );
+                _ => format!(
+                    "expected `{expected}`, found `{actual}`: the array has length \
+                     `{found}`, but length `{wanted}` is required, and the length is part \
+                     of the type; change the length where either type is written so that \
+                     both are the same"
+                ),
+            };
+            self.error(codes::ARRAY_LENGTH, message, span);
             return;
         }
         match mismatch {
@@ -2561,7 +2580,7 @@ fn same_head(ty: &Ty, target: &Ty) -> bool {
 
 /// The first two array lengths that differ where `actual` and `expected`
 /// are the same type otherwise: `(found, wanted)`.
-fn array_length_clash(actual: &Ty, expected: &Ty) -> Option<(u64, u64)> {
+fn array_length_clash(actual: &Ty, expected: &Ty) -> Option<(Ty, Ty)> {
     let (Ty::Named(a, a_args, _), Ty::Named(e, e_args, _)) = (actual, expected) else {
         return None;
     };
@@ -2569,11 +2588,9 @@ fn array_length_clash(actual: &Ty, expected: &Ty) -> Option<(u64, u64)> {
         return None;
     }
     if a == ty::ARRAY {
-        if let [Some(found), Some(wanted)] =
-            [a_args.get(1), e_args.get(1)].map(|t| t?.length_value())
-        {
+        if let (Some(found), Some(wanted)) = (a_args.get(1), e_args.get(1)) {
             if found != wanted {
-                return Some((found, wanted));
+                return Some((found.clone(), wanted.clone()));
             }
         }
     }

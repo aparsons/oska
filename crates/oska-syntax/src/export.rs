@@ -369,10 +369,13 @@ fn self_param(param: &SelfParam) -> Json {
 }
 
 fn generic_param(param: &GenericParam) -> Json {
-    Node::new("GenericParam", param.span)
-        .field("name", ident(&param.name))
-        .field("bounds", list(&param.bounds, ty))
-        .done()
+    let node = Node::new("GenericParam", param.span).field("name", ident(&param.name));
+    let node = if param.is_const {
+        node.field("const", Json::Bool(true))
+    } else {
+        node
+    };
+    node.field("bounds", list(&param.bounds, ty)).done()
 }
 
 fn requires(clause: &Requires) -> Json {
@@ -588,6 +591,11 @@ fn ty(ty: &Type) -> Json {
             .field("args", list(args, self::ty))
             .done(),
         TypeKind::Unit => Node::new("UnitType", ty.span).done(),
+        TypeKind::LengthExpr { op, lhs, rhs } => Node::new("LengthExprType", ty.span)
+            .field("op", str_json(op.text()))
+            .field("lhs", self::ty(lhs))
+            .field("rhs", self::ty(rhs))
+            .done(),
         TypeKind::Length(digits) => Node::new("LengthType", ty.span)
             .field("digits", Json::Str(digits.clone()))
             .done(),

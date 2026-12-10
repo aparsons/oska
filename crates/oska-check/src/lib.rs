@@ -64,6 +64,7 @@ mod hoist;
 mod infer;
 mod instantiation;
 mod items;
+mod length;
 pub mod limits;
 mod link;
 mod lockfile;
@@ -279,6 +280,7 @@ pub(crate) mod codes {
     pub const EMBEDDED_ASSET_NOT_LITERAL: &str = "E0440";
     pub const EMBEDDED_ASSET_UNKNOWN: &str = "E0441";
     pub const ARRAY_TYPE: &str = "E0443";
+    pub const LENGTH_EXPRESSION: &str = "E0446";
 }
 
 /// Options that change what is checked.
