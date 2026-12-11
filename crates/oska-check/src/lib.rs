@@ -119,6 +119,8 @@ pub use toolchain::{
     debug_escapes, declared_intrinsics as std_rt_intrinsics, is_intrinsic,
     RT_SOURCE as STD_RT_SOURCE,
 };
+/// The name of the prelude's fixed-size array type, `Array` (ADR 0071).
+pub use ty::ARRAY as ARRAY_TYPE_NAME;
 
 /// The IANA time zone database release that `std.time`'s zone data was
 /// generated from, such as `2026e`. It is what `time.zone_data_version()`

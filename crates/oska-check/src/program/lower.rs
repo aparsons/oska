@@ -324,8 +324,16 @@ pub fn module(
 /// [`Program::arrays`]. The checked program types an array as a list, so
 /// the source is where the core IR export finds that one is used.
 fn array_words(src: &str) -> Vec<Span> {
-    oska_syntax::lex(src)
-        .unwrap_or_default()
+    let Ok(tokens) = oska_syntax::lex(src) else {
+        // The checker lexed this source already, so this does not happen;
+        // if it did, the export must refuse the program, not accept it as
+        // array-free. The whole module is the span.
+        return vec![Span {
+            start: 0,
+            end: src.len(),
+        }];
+    };
+    tokens
         .into_iter()
         .filter(|t| matches!(&t.kind, oska_syntax::TokenKind::Ident(word) if word == ty::ARRAY))
         .map(|t| t.span)
@@ -1287,5 +1295,26 @@ fn path_name(ty: &ast::Type) -> Option<&str> {
     match &ty.kind {
         TypeKind::Path { segments, .. } => segments.last().map(|s| s.name.as_str()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::array_words;
+
+    #[test]
+    fn a_source_that_does_not_lex_still_counts_as_using_arrays() {
+        // A string that never ends does not lex: the export must refuse
+        // it, not read it as an array-free program.
+        let src = "let a = \"unterminated Array";
+        let words = array_words(src);
+        assert_eq!(words.len(), 1, "fails closed: {words:?}");
+        assert_eq!((words[0].start, words[0].end), (0, src.len()));
+    }
+
+    #[test]
+    fn each_word_array_is_a_use() {
+        let words = array_words("fn f(a: Array<Int, 2>, b: Array<Int, 3>) {}");
+        assert_eq!(words.len(), 2);
     }
 }

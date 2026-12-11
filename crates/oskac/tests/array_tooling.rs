@@ -44,6 +44,13 @@ fn main(io: Stdout) {
 /// An array program with no generics: it is refused at the word `Array`.
 const PLAIN: &str = "fn main() {\n    let a: Array<Int, 2> = [1, 2]\n    let _ = a.len()\n}\n";
 
+/// Refused for `Array` alone: no generic struct, no length parameter.
+const ARRAY_ONLY: &str = "fn main() {\n    let a: Array<Int, 2> = [1, 2]\n    let _ = a.len()\n}\n";
+
+/// A user struct that is itself called `Array`.
+const USER_ARRAY: &str =
+    "struct Array {\n    n: Int,\n}\n\nfn main() {\n    let a = Array(n: 1)\n    let _ = a.n\n}\n";
+
 fn golden(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden/array_tooling")
@@ -82,6 +89,40 @@ fn the_core_ir_export_refuses_an_array_program_with_a_clear_error() {
     assert_golden_file(
         &golden("core_ir_refusal.txt"),
         &format!("{answer}\n---\n{plain}"),
+    );
+}
+
+#[test]
+fn the_core_ir_export_refusal_for_array_itself_has_a_golden() {
+    let answer = export_answer(ARRAY_ONLY);
+    assert!(answer.starts_with("refused: "), "{answer}");
+    assert!(
+        answer.contains("text: Array\n"),
+        "caused by the word: {answer}"
+    );
+    assert_golden_file(&golden("core_ir_refusal_array.txt"), &answer);
+}
+
+/// The export finds an array by the word `Array`, so a user item named
+/// `Array` would be a false positive. It cannot reach the export: the
+/// name is the prelude's (`E0202`), and variables and fields start with a
+/// lowercase letter (`E0214`).
+#[test]
+fn a_user_type_named_array_never_reaches_the_export() {
+    let report = oska_check::check_module(USER_ARRAY);
+    assert!(report.program.is_none(), "{:#?}", report.diagnostics);
+    assert!(
+        report.diagnostics.iter().any(|d| d.code == "E0202"),
+        "{:#?}",
+        report.diagnostics
+    );
+    let variable =
+        oska_check::check_module("fn main() {\n    let Array = 1\n    let _ = Array\n}\n");
+    assert!(variable.program.is_none());
+    assert!(
+        variable.diagnostics.iter().any(|d| d.code == "E0214"),
+        "{:#?}",
+        variable.diagnostics
     );
 }
 
@@ -225,6 +266,25 @@ fn hover_shows_an_array_type_and_a_length_parameter() {
 }
 
 #[test]
+fn hover_on_the_word_array_is_empty_like_other_prelude_types() {
+    // `Array` has no entry in the package's index, as `List` has none: the
+    // server answers no hover, not an error, and not the wrong item.
+    let (_dir, mut editor, file, _) = open();
+    let (line, character) = find(ARRAYS, "Array", 0);
+    let reply = editor.at("textDocument/hover", &file, line, character);
+    assert!(
+        matches!(field(&reply, "result"), JsonValue::Null),
+        "{reply:?}"
+    );
+    let (line, character) = find(ARRAYS, "Int", 0);
+    let reply = editor.at("textDocument/hover", &file, line, character);
+    assert!(
+        matches!(field(&reply, "result"), JsonValue::Null),
+        "{reply:?}"
+    );
+}
+
+#[test]
 fn semantic_tokens_class_the_array_type_and_the_length_parameter() {
     let (_dir, mut editor, file, types) = open();
     let tokens = semantic_tokens(&mut editor, &file, &types);
@@ -258,7 +318,27 @@ fn every_array_error_code_is_in_the_catalog() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/checker.md"),
     )
     .expect("docs/checker.md");
-    for code in ["E0238", "E0239", "E0443", "E0446"] {
+    // The array codes are every code whose catalog row mentions `Array`
+    // or an array length, so a code added later is covered too. The
+    // four codes of #1292 to #1296 must be among them.
+    let rows: Vec<&str> = catalog
+        .lines()
+        .filter(|l| {
+            l.starts_with("| `E")
+                && (l.contains("`Array`") || l.contains("Array<") || l.contains("length parameter"))
+        })
+        .collect();
+    let codes: Vec<String> = rows
+        .iter()
+        .filter_map(|l| l.strip_prefix("| `")?.split('`').next().map(str::to_string))
+        .collect();
+    for known in ["E0238", "E0239", "E0443", "E0446"] {
+        assert!(
+            codes.iter().any(|c| c == known),
+            "{known} not found: {codes:?}"
+        );
+    }
+    for code in codes.iter().map(String::as_str) {
         assert!(
             catalog.contains(&format!("| `{code}` |")),
             "{code} has no row"
