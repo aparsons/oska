@@ -336,6 +336,9 @@ pub fn rt_mem_set_thread_pointer(block: Int) -> Int
 pub fn rt_mem_cas(address: Int, expected: Int, new: Int) -> Int
 // 1 in a program built for threads, else 0: a constant.
 pub fn rt_mem_threads() -> Int
+// Add `delta` to the reference count at `address` and give the old count:
+// one atomic add in a program built for threads, else a load and a store.
+pub fn rt_mem_count_add(address: Int, delta: Int) -> Int
 // The address of the embedded-asset manifest the build's file format
 // appends right after the read-only data, as `embedded_read` scans it
 // (ADR 0060, ticket #1178): its first byte is the little-endian asset
@@ -1277,7 +1280,7 @@ fn bytes_equal(a: Int, b: Int, count: Int) -> Bool {
 fn retain(object: Int) {
     let count = rt_mem_load64(object)
     if count >= 0 {
-        rt_mem_store64(object, rt_mem_add(count, 1))
+        let _ = rt_mem_count_add(object, 1)
     }
 }
 
@@ -2236,7 +2239,7 @@ pub fn list_reserve(list: Int, counted: Bool) -> Int {
         }
     }
     if count > 0 {
-        rt_mem_store64(list, rt_mem_sub(count, 1))
+        let _ = rt_mem_count_add(list, -1)
     }
     copy
 }
@@ -2262,7 +2265,7 @@ pub fn list_unshare(list: Int, counted: Bool) -> Int {
         }
     }
     if count > 0 {
-        rt_mem_store64(list, rt_mem_sub(count, 1))
+        let _ = rt_mem_count_add(list, -1)
     }
     copy
 }
@@ -2959,7 +2962,7 @@ fn bytes_reserve(object: Int, extra: Int) -> Int {
     if count == 1 {
         free(object)
     } else if count > 0 {
-        rt_mem_store64(object, rt_mem_sub(count, 1))
+        let _ = rt_mem_count_add(object, -1)
     }
     copy
 }

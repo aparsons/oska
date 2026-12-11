@@ -68,6 +68,9 @@ pub enum Runtime {
     Cas,
     /// Whether the program is built for threads: a constant, 1 or 0.
     Threads,
+    /// Add to a reference count in place and give the old count: one
+    /// atomic add in a program built for threads, else a load and a store.
+    CountAdd,
     /// The address of the embedded-asset manifest ([`crate::ir::Symbol::Embedded`],
     /// ADR 0060, ticket #1178): right after `rodata`, the file format's
     /// own writer appends it. 0 when the build embeds nothing, which

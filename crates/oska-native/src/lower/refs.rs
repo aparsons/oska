@@ -45,6 +45,31 @@ impl Body<'_, '_> {
         self.push(Inst::Label(done));
     }
 
+    /// Add `delta` to the count of the object at `address` and give the
+    /// old count: one atomic add in a program built for threads (another
+    /// thread may change it at the same time), else a load and a store.
+    pub(super) fn count_add(&mut self, address: Temp, delta: Temp) -> Temp {
+        if self.lowering.threads {
+            let old = self.temp();
+            self.push(Inst::AtomicAdd {
+                dst: old,
+                base: address,
+                src: delta,
+            });
+            old
+        } else {
+            let old = self.load(address, 0);
+            let new = self.binary_op(BinOp::Add, old, delta);
+            self.push(Inst::Store {
+                width: Width::W64,
+                base: address,
+                offset: 0,
+                src: new,
+            });
+            old
+        }
+    }
+
     /// Drop one reference to the object `value`, of the concrete type
     /// `ty`, unless it is static. When that was the last, release what
     /// its fields hold and free it.
