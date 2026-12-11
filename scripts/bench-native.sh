@@ -29,6 +29,9 @@
 #               interpreter does these in Rust, so expect about 1x
 #   lists       1M pushes, a pass with `for` and 1M indexed reads
 #   recursion   fib(30), about 2.7M calls
+#   array       an 8 x 7 x 256 matrix of polynomials (the shape of the
+#               largest ML-DSA matrix, 14,336 Ints), built, read in full
+#               50 times, and written 2,000 times after a copy (ADR 0071)
 #   site        the site generator building the documentation site
 #               (`site/build.osk`, run from the repository root)
 #   store       `std.store` (specs #1043, #1072), native only, on a real
@@ -157,6 +160,60 @@ fn main(io: Stdout) -> Result<(), IoError> {
 }
 EOF
 
+cat >"$work/array.osk" <<'EOF'
+fn poly(seed: Int) -> Result<Array<Int, 256>, ArrayLengthError> {
+    var xs: List<Int> = []
+    for i in 0..256 {
+        xs.push(seed * 1000 + i)
+    }
+    Array.from_list(xs)
+}
+
+fn row(r: Int) -> Result<Array<Array<Int, 256>, 7>, ArrayLengthError> {
+    var ps: List<Array<Int, 256>> = []
+    for c in 0..7 {
+        ps.push(poly(r * 10 + c)?)
+    }
+    Array.from_list(ps)
+}
+
+fn matrix() -> Result<Array<Array<Array<Int, 256>, 7>, 8>, ArrayLengthError> {
+    var rows: List<Array<Array<Int, 256>, 7>> = []
+    for r in 0..8 {
+        rows.push(row(r)?)
+    }
+    Array.from_list(rows)
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    match matrix() {
+        Ok(m) => {
+            var total = 0
+            for pass in 0..50 {
+                for r in 0..8 {
+                    for c in 0..7 {
+                        for i in 0..256 {
+                            total = total + m.at(r).at(c).at(i) + pass
+                        }
+                    }
+                }
+            }
+            var a = m
+            for k in 0..2000 {
+                var inner = a.at(k % 8)
+                var p = inner.at(k % 7)
+                p.set(k % 256, k)
+                inner.set(k % 7, p)
+                a.set(k % 8, inner)
+            }
+            total = total + a.at(7).at(6).at(255) + m.at(7).at(6).at(255)
+            io.println("{total}")
+        }
+        Err(_) => io.println("error")
+    }
+}
+EOF
+
 cat >"$work/recursion.osk" <<'EOF'
 fn fib(n: Int) -> Int {
     if n < 2 {
@@ -237,7 +294,7 @@ echo
 if [ "${OSKA_BENCH_ONLY:-}" != store ]; then
   echo "| Workload   | Interpreter | Native |  Speedup | Interp. wall | Native wall |"
   echo "| ---------- | ----------: | -----: | -------: | -----------: | ----------: |"
-  (cd "$work" && for name in loop text bulk-text lists recursion; do bench "$name" "$name.osk"; done)
+  (cd "$work" && for name in loop text bulk-text lists recursion array; do bench "$name" "$name.osk"; done)
   "$oskac" check site/build.osk >site/authority.txt || true
   "$oskac" doc --format=json >site/api.json
   bench site site/build.osk
