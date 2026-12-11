@@ -4,12 +4,15 @@
 //! differential test: the program runs on the interpreter and, on aarch64
 //! and x86_64 Linux, is compiled by `oska-native` and run as a process;
 //! stdout, stderr (a panic's report), and the exit code must be equal. The
-//! step count on both backends is `crates/oskac/tests/array_steps.rs`.
+//! step count on both backends (plain, nested, secret, generic-length and
+//! conversion programs) is `crates/oskac/tests/array_steps.rs`, because
+//! only `oskac run` takes `--max-steps` natively. `--max-memory` is the
+//! interpreter's meter alone (`array_limits.rs`).
 //!
 //! An array is a `List` at run time on both backends, so native code gives
 //! it the heap, copy-on-write and bounds-checked access of `List`: an
 //! index out of range is `P0002` and never a read past the end. A packed
-//! layout for primitive items is not built (see the ticket report).
+//! layout for primitive items is not built (ADR 0071, ticket #1296).
 
 mod common;
 
@@ -39,8 +42,9 @@ fn primitive_arrays_read_write_and_copy_as_values() {
 
 #[test]
 fn a_large_array_lives_on_the_heap_and_copies_on_write() {
-    // 8,192 items (64 KB of `Int`, past the 57 KB of the largest ML-DSA
-    // matrix): the stack is never asked for it.
+    // 8,192 items are 64 KB of `Int`, past the 57 KB of the largest ML-DSA
+    // matrix (ADR 0071, "Large arrays on the heap"): the stack is never
+    // asked for it.
     let zeros = vec!["0"; 8192].join(", ");
     let body = format!(
         "    var a: Array<Int, 8192> = [{zeros}]
@@ -127,28 +131,30 @@ fn a_run_time_index_out_of_range_stops_with_p0002_natively() {
     // time). Native code must stop, not read past the array, for a read
     // and a write, below zero and at or past the length, in a nested
     // array and in a primitive one.
-    for index in ["3", "-1", "100", "9223372036854775807"] {
-        let read = program(
+    // Each case: its items, its setup, the call that takes `{i}`, and the
+    // code it must panic at.
+    let cases = [
+        (
             "fn at(a: Array<Int, 3>, i: Int) -> Int {\n    a.at(i)\n}",
-            &format!(
-                "    let a: Array<Int, 3> = [1, 2, 3]\n    let x = at(a, {index})\n    io.println(\"{{x}}\")"
-            ),
-        );
-        assert_panics(&read, "P0002", "a.at(i)");
-        let write = program(
+            "let a: Array<Int, 3> = [1, 2, 3]\n    let x = at(a, {i})\n    io.println(\"{x}\")",
+            "a.at(i)",
+        ),
+        (
             "fn put(a: Array<U8, 3>, i: Int) -> Array<U8, 3> {\n    var b = a\n    b.set(i, 7)\n    b\n}",
-            &format!(
-                "    let a: Array<U8, 3> = [1, 2, 3]\n    let b = put(a, {index})\n    let n = b.len()\n    io.println(\"{{n}}\")"
-            ),
-        );
-        assert_panics(&write, "P0002", "b.set(i, 7)");
-        let nested = program(
+            "let a: Array<U8, 3> = [1, 2, 3]\n    let b = put(a, {i})\n    let n = b.len()\n    io.println(\"{n}\")",
+            "b.set(i, 7)",
+        ),
+        (
             "fn inner(m: Array<Array<U8, 2>, 2>, i: Int) -> U8 {\n    m.at(1).at(i)\n}",
-            &format!(
-                "    let m: Array<Array<U8, 2>, 2> = [[1, 2], [3, 4]]\n    let x = inner(m, {index})\n    let n = x.to_int()\n    io.println(\"{{n}}\")"
-            ),
-        );
-        assert_panics(&nested, "P0002", "m.at(1).at(i)");
+            "let m: Array<Array<U8, 2>, 2> = [[1, 2], [3, 4]]\n    let x = inner(m, {i})\n    let n = x.to_int()\n    io.println(\"{n}\")",
+            "m.at(1).at(i)",
+        ),
+    ];
+    for index in ["3", "-1", "100", "9223372036854775807"] {
+        for (items, body, spanned) in cases {
+            let body = format!("    {}", body.replace("{i}", index));
+            assert_panics(&program(items, &body), "P0002", spanned);
+        }
     }
 }
 
@@ -160,4 +166,83 @@ fn an_in_range_index_at_each_end_is_not_a_panic() {
     let hi = pick(a, 2)
     io.println("{lo} {hi}")"#;
     assert_runs(&program(items, body), &[], "1 3\n");
+}
+
+#[test]
+fn a_function_that_writes_its_array_argument_leaves_the_caller_unchanged() {
+    let items = "fn scribble_bytes(a: Array<U8, 3>) -> Int {
+    var b = a
+    b.set(0, 99)
+    b.at(0).to_int()
+}
+
+fn scribble_flags(a: Array<Bool, 2>) -> Bool {
+    var b = a
+    b.set(0, false)
+    b.set(1, false)
+    b.at(0) || b.at(1)
+}";
+    let body = r#"    let u: Array<U8, 3> = [1, 2, 3]
+    let f: Array<Bool, 2> = [true, true]
+    let wrote = scribble_bytes(u)
+    let any = if scribble_flags(f) { "some" } else { "none" }
+    let kept = u.at(0).to_int()
+    let both = if f.at(0) && f.at(1) { "kept" } else { "lost" }
+    io.println("{wrote} {any} {kept} {both}")"#;
+    assert_runs(&program(items, body), &[], "99 none 1 kept\n");
+}
+
+#[test]
+fn an_inner_array_copies_on_write_when_the_nested_array_is_shared() {
+    let body = r#"    var m: Array<Array<U8, 2>, 2> = [[1, 2], [3, 4]]
+    let before = m
+    var row = m.at(0)
+    row.set(0, 9)
+    let still = m.at(0).at(0).to_int()
+    m.set(0, row)
+    let now = m.at(0).at(0).to_int()
+    let old = before.at(0).at(0).to_int()
+    io.println("{still} {now} {old}")"#;
+    assert_runs(&program("", body), &[], "1 9 1\n");
+}
+
+#[test]
+fn from_bytes_of_the_wrong_length_is_an_error_natively() {
+    let body = r#"    let long: Result<Array<U8, 4>, ArrayLengthError> = Array.from_bytes(Bytes.zeroed(5))
+    match long {
+        Ok(_) => io.println("ok")?
+        Err(e) => io.println("wanted {e.expected} found {e.found}")?
+    }
+    let empty: Result<Array<U8, 2>, ArrayLengthError> = Array.from_bytes(Bytes.new())
+    match empty {
+        Ok(_) => io.println("ok")
+        Err(e) => io.println("wanted {e.expected} found {e.found}")
+    }"#;
+    assert_runs(
+        &program("", body),
+        &[],
+        "wanted 4 found 5\nwanted 2 found 0\n",
+    );
+}
+
+#[test]
+fn arrays_of_untrusted_text_run_natively() {
+    // The program's arguments are untrusted text.
+    let items = "fn main(io: Stdout, args: Args) -> Result<(), IoError> {
+    match args.get(1) {
+        Some(x) => match args.get(2) {
+            Some(y) => {
+                let a: Array<Untrusted<String>, 2> = [x, y]
+                let b = a
+                let first: String = b.at(0).assume_trusted()
+                let second: String = a.at(1).assume_trusted()
+                let n = a.len()
+                io.println(\"{first} {second} {n}\")
+            }
+            None => io.println(\"none\")
+        }
+        None => io.println(\"none\")
+    }
+}";
+    assert_runs(items, &["left", "right"], "left right 2\n");
 }
