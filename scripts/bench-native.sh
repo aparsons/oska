@@ -31,17 +31,32 @@
 #   recursion   fib(30), about 2.7M calls
 #   site        the site generator building the documentation site
 #               (`site/build.osk`, run from the repository root)
-#   store       `std.store` (spec #1043), native only, on a real directory,
-#               at 1k and 10k records: put (N puts into a new store),
-#               open (read a store of N records), scan (one query over N
-#               live records) and snapshot (one put and one snapshot of N
-#               records). The table has the per-record cost.
+#   store       `std.store` (specs #1043, #1072), native only, on a real
+#               directory, at 1k records (OSKA_BENCH_STORE_SIZES="1000 10000" adds 10k, about 5 more minutes), for each store mode
+#               (Sealed, Authenticated, Plain) and, where it applies, with
+#               compression off and on: put (N puts into a new store; every
+#               put signs a checkpoint, so it runs once, on
+#               OSKA_BENCH_STORE_PUT_RECORDS records, default 200), batch (N
+#               writes in batches of 100, batch or batch_compressed), open
+#               (read a store of N records; with compression on, the store
+#               was written by compressed batches and a compressed
+#               snapshot), scan (one query over N live records) and snapshot
+#               (one put and one snapshot or snapshot_compressed of N
+#               records). The table has the per-record cost and the bytes
+#               of the store's files. OSKA_BENCH_STORE_MODES="Plain" picks
+#               modes.
 #               OSKA_BENCH_ONLY=store runs only these, and
 #               OSKA_BENCH_STORE_PHASES="put open" only those phases.
 #               OSKA_BENCH_STORE_SIZES="1000 10000 100000" picks the sizes
 #               (100k takes about 20 minutes, more than a CI job has) and
 #               OSKA_BENCH_STORE_RUNS=3 the runs (the stores are slow to
-#               build, so the default is 3, or `runs` when that is less).
+#               build, so the default is 2, or `runs` when that is less).
+#               The stores for open, scan and snapshot are built by
+#               batches, not puts, so a size costs seconds, not minutes.
+#               CI (.github/workflows/bench.yml) runs the script with these
+#               defaults and no override, in a job limited to 30 minutes:
+#               the store section is meant to take under 5 minutes on the
+#               slowest runner (Windows), most of it the put rows.
 
 set -euo pipefail
 
@@ -228,15 +243,18 @@ if [ "${OSKA_BENCH_ONLY:-}" != store ]; then
   bench site site/build.osk
 fi
 
-# The store workloads (spec #1043). Native only: the interpreter would take
-# minutes at 100k records, and the figure that matters is what a program
-# built with `oskac build` costs. One program, one phase per build.
+# The store workloads (spec #1043, store modes #1109). Native only: the
+# interpreter would take minutes at 100k records, and the figure that matters
+# is what a program built with `oskac build` costs. One program, one phase,
+# mode and compression setting per build.
 cat >"$work/store.osk" <<'EOF'
+use std.ed25519
 use std.json
 use std.store
 
 const PHASE: String = "@PHASE@"
 const N: Int = @N@
+const BATCH: Int = 100
 
 struct Rec { id: Int, tag: Untrusted<String> }
 
@@ -253,33 +271,65 @@ fn from_value(v: json.Value) -> Option<Rec> {
     Some(Rec(id: id, tag: tag))
 }
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("cp"), fs.write_only().restrict_to("cp"), signer))
+}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
     let read = fs.read_only().restrict_to("data")
     let dir = fs.write_only().restrict_to("data")
     let key = Secret.new("bench key".to_bytes())
     let codec = store.Codec.new(to_value, from_value)
-    if PHASE == "put" {
-        let r = store.open(read, dir, key, codec, |s: store.Store<Rec>| {
+    let cp = match capability(fs) {
+        Some(c) => c
+        None => {
+            io.println("no signing key")?
+            return Ok(())
+        }
+    }
+    if PHASE == "put" || PHASE == "batch" || PHASE == "pack" || PHASE == "snapshot" {
+        let r = store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.@MODE@, |s: store.Store<Rec>| {
             var st = s
-            for i in 0..N {
-                let _ = st.put("key {i}", Rec(id: i, tag: "record {i}"))
+            if PHASE == "put" {
+                for i in 0..N {
+                    let _ = st.put("key {i}", Rec(id: i, tag: "record {i}"))
+                }
+            } else if PHASE == "snapshot" {
+                let _ = st.put("bench", Rec(id: 0, tag: "bench"))
+                let _ = st.@SNAPSHOT@()
+            } else {
+                var i = 0
+                while i < N {
+                    var writes = []
+                    for j in 0..BATCH {
+                        let id = i + j
+                        writes.push(store.Write.put("key {id}", Rec(id: id, tag: "record {id}")))
+                    }
+                    let _ = st.@BATCH@(writes)
+                    i = i + BATCH
+                }
+                if PHASE == "pack" {
+                    let _ = st.snapshot_compressed()
+                }
             }
             st.len()
         })
         match r {
-            Ok(n) => io.println("put {n}")?
+            Ok(n) => io.println("{PHASE} {n}")?
             Err(e) => io.println(e.message())?
         }
     } else if PHASE == "open" {
-        match store.read(read, key, codec) {
+        match store.read_protected(read, key, codec, cp) {
             Ok(rd) => {
                 let n = rd.len()
                 io.println("open {n}")?
             }
             Err(e) => io.println(e.message())?
         }
-    } else if PHASE == "scan" {
-        match store.read(read, key, codec) {
+    } else {
+        match store.read_protected(read, key, codec, cp) {
             Ok(rd) => {
                 match rd.scan(store.Query.all().int_ge(|r: Rec| r.id, 0), N + 1) {
                     Ok(rows) => {
@@ -291,71 +341,121 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             }
             Err(e) => io.println(e.message())?
         }
-    } else {
-        let r = store.open(read, dir, key, codec, |s: store.Store<Rec>| {
-            var st = s
-            let _ = st.put("bench", Rec(id: 0, tag: "bench"))
-            st.snapshot()
-        })
-        match r {
-            Ok(_) => io.println("snapshot")?
-            Err(e) => io.println(e.message())?
-        }
     }
     Ok(())
 }
 EOF
 
-# Build the store program for one phase and size, and print its path.
+# Build the store program for one phase, size, mode and compression setting
+# (`on` or `off`), and print its path.
 store_exe() {
-  local phase="$1" n="$2"
-  sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" "$work/store.osk" >"$work/store-$phase-$n.osk"
-  "$oskac" build "$work/store-$phase-$n.osk" -o "$work/store-$phase-$n.exe" >&2
-  echo "$work/store-$phase-$n.exe"
+  local phase="$1" n="$2" mode="$3" comp="$4" snap=snapshot batch=batch tag
+  if [ "$comp" = on ]; then
+    snap=snapshot_compressed
+    batch=batch_compressed
+  fi
+  tag="$phase-$n-$mode-$comp"
+  sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" -e "s/@MODE@/$mode/" \
+    -e "s/@SNAPSHOT@/$snap/" -e "s/@BATCH@/$batch/" "$work/store.osk" >"$work/store-$tag.osk"
+  "$oskac" build "$work/store-$tag.osk" -o "$work/store-$tag.exe" >&2
+  echo "$work/store-$tag.exe"
 }
 
-# One timed `put` run: the program in a directory of its own, with an empty
-# `data` inside it, so every run starts from no store.
+# One timed run from no store: the program in a directory of its own, with an
+# empty `data` and `cp` inside it, so every run starts fresh.
 fresh_put() {
   local dir
   dir=$(mktemp -d "$work/put.XXXXXX")
-  mkdir "$dir/data"
+  mkdir "$dir/data" "$dir/cp"
   (cd "$dir" && "$1")
   rm -r "$dir"
 }
 
-# Time the store phase `phase` at `n` records: print "cpu wall" in ms of the
-# best of `store_runs` runs. The store for `open`, `scan` and `snapshot` is
-# built first, untimed, in `$work/store-data/data`.
+# One timed snapshot run: the program on a copy of the store in `$2`, because
+# every run adds a record.
+snapshot_copy() {
+  local dir
+  dir=$(mktemp -d "$work/snap.XXXXXX")
+  cp -r "$2/data" "$2/cp" "$dir"
+  (cd "$dir" && "$1")
+  rm -r "$dir"
+}
+
+# The bytes of the store's files in the current directory's `data`.
+data_bytes() {
+  cat data/* 2>/dev/null | wc -c
+}
+
+# Time the store phase `phase` at `n` records, in `mode`, with compression
+# `comp`: print "cpu wall bytes", the best of `store_runs` runs in ms, and the
+# bytes of the store after the phase. The store for `open`, `scan` and
+# `snapshot` is built first, untimed, in `$work/store-data`: by `batch` (a
+# `put` per record would sign a checkpoint per record, about 20 ms), or, when
+# compression is on, by `pack` (compressed batches, then a compressed
+# snapshot), so `open` and `scan` read what compression wrote.
 store_phase() {
-  local phase="$1" n="$2" exe
-  exe=$(store_exe "$phase" "$n")
-  if [ "$phase" = put ]; then
+  local phase="$1" n="$2" mode="$3" comp="$4" exe prep=batch bytes times dir
+  exe=$(store_exe "$phase" "$n" "$mode" "$comp")
+  if [ "$phase" = put ] || [ "$phase" = batch ]; then
     fresh_put "$exe" >"$work/store.expected" 2>&1
-    runs="$store_runs" best "$work/store.expected" "store put $n" fresh_put "$exe"
+    dir=$(mktemp -d "$work/size.XXXXXX")
+    mkdir "$dir/data" "$dir/cp"
+    (cd "$dir" && "$exe" >/dev/null 2>&1)
+    bytes=$(cd "$dir" && data_bytes)
+    rm -r "$dir"
+    times=$(runs="$store_runs" best "$work/store.expected" "store $phase $n $mode $comp" fresh_put "$exe")
   else
     local data="$work/store-data"
-    mkdir -p "$data/data"
-    (cd "$data" && "$(store_exe put "$n")" >/dev/null 2>&1)
+    mkdir -p "$data/data" "$data/cp"
+    if [ "$comp" = on ]; then prep=pack; fi
+    (cd "$data" && "$(store_exe "$prep" "$n" "$mode" "$comp")" >/dev/null 2>&1)
     cd "$data"
-    "$exe" >"$work/store.expected" 2>&1
-    runs="$store_runs" best "$work/store.expected" "store $phase $n" "$exe"
+    if [ "$phase" = snapshot ]; then
+      # Each run adds a record and a snapshot: run it on a copy.
+      snapshot_copy "$exe" "$data" >"$work/store.expected" 2>&1
+      times=$(runs="$store_runs" best "$work/store.expected" "store $phase $n $mode $comp" snapshot_copy "$exe" "$data")
+      (cd "$data" && "$exe" >/dev/null 2>&1)
+    else
+      "$exe" >"$work/store.expected" 2>&1
+      times=$(runs="$store_runs" best "$work/store.expected" "store $phase $n $mode $comp" "$exe")
+    fi
+    bytes=$(data_bytes)
     cd "$work"
     rm -r "$data"
   fi
+  echo "$times $bytes"
 }
 
-store_runs="${OSKA_BENCH_STORE_RUNS:-3}"
+store_runs="${OSKA_BENCH_STORE_RUNS:-2}"
 [ "$store_runs" -gt "$runs" ] && store_runs="$runs"
 echo
-echo "std.store, native, best CPU time of $store_runs runs (spec #1043):"
+echo "std.store, native, best CPU time of $store_runs runs (spec #1043, store modes #1109):"
+echo "batch and pack use batches of 100 writes; Compress on means batch_compressed and snapshot_compressed."
 echo
-echo "| Workload | Records | CPU time | Wall time | CPU per record |"
-echo "| -------- | ------: | -------: | --------: | -------------: |"
-for n in ${OSKA_BENCH_STORE_SIZES:-1000 10000}; do
-  for phase in ${OSKA_BENCH_STORE_PHASES:-put open scan snapshot}; do
-    result=$(store_phase "$phase" "$n")
-    awk -v p="$phase" -v n="$n" -v c="${result% *}" -v w="${result#* }" \
-      'BEGIN { printf "| %-8s | %7d | %5d ms | %6d ms | %11.1f us |\n", p, n, c, w, c * 1000 / n }'
+echo "| Mode          | Compress | Workload | Records | CPU time | Wall time | CPU per record | Bytes on disk |"
+echo "| ------------- | -------- | -------- | ------: | -------: | --------: | -------------: | ------------: |"
+sizes="${OSKA_BENCH_STORE_SIZES:-1000}"
+first_size="${sizes%% *}"
+for n in $sizes; do
+  for mode in ${OSKA_BENCH_STORE_MODES:-Sealed Authenticated Plain}; do
+    for phase in ${OSKA_BENCH_STORE_PHASES:-put batch open scan snapshot}; do
+      for comp in off on; do
+        # Compression changes only a batch, a snapshot, and what `open` and
+        # `scan` read after them; a `put` is one record.
+        if [ "$phase" = put ] && [ "$comp" = on ]; then continue; fi
+        # Every `put` signs a checkpoint, about 20 ms natively (more on a
+        # slow runner), so `put` runs once, at OSKA_BENCH_STORE_PUT_RECORDS
+        # records (default 200), not at each size.
+        count="$n"
+        if [ "$phase" = put ]; then
+          [ "$n" = "$first_size" ] || continue
+          count="${OSKA_BENCH_STORE_PUT_RECORDS:-200}"
+        fi
+        result=$(store_phase "$phase" "$count" "$mode" "$comp")
+        read -r cpu wall bytes <<<"$result"
+        awk -v m="$mode" -v k="$comp" -v p="$phase" -v n="$count" -v c="$cpu" -v w="$wall" -v b="$bytes" \
+          'BEGIN { printf "| %-13s | %-8s | %-8s | %7d | %5d ms | %6d ms | %11.1f us | %13d |\n", m, k, p, n, c, w, c * 1000 / n, b }'
+      done
+    done
   done
 done
