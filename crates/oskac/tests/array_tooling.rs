@@ -119,6 +119,10 @@ fn number(value: &JsonValue) -> u64 {
 
 /// The line and character of the `nth` word `needle` of `text`.
 fn find(text: &str, needle: &str, nth: usize) -> (usize, usize) {
+    occurrence(text, needle, nth).expect("the word occurs that often")
+}
+
+fn occurrence(text: &str, needle: &str, nth: usize) -> Option<(usize, usize)> {
     let mut seen = 0;
     for (line, content) in text.lines().enumerate() {
         for (at, _) in content.match_indices(needle) {
@@ -129,12 +133,12 @@ fn find(text: &str, needle: &str, nth: usize) -> (usize, usize) {
                 continue;
             }
             if seen == nth {
-                return (line, content[..at].encode_utf16().count());
+                return Some((line, content[..at].encode_utf16().count()));
             }
             seen += 1;
         }
     }
-    unreachable!("the word {needle} occurs {nth} times")
+    None
 }
 
 fn hover_at(editor: &mut Editor, file: &std::path::Path, needle: &str, nth: usize) -> String {
