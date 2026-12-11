@@ -183,6 +183,7 @@ pub const RUNTIME: &[(&str, Runtime)] = &[
     ("rt_mem_set_thread_pointer", Runtime::SetThreadPointer),
     ("rt_mem_cas", Runtime::Cas),
     ("rt_mem_threads", Runtime::Threads),
+    ("rt_mem_count_add", Runtime::CountAdd),
     ("rt_mem_embedded", Runtime::Embedded),
     ("rt_mem_embedded_end", Runtime::EmbeddedEnd),
     ("rt_mem_depth", Runtime::Depth),

@@ -432,6 +432,7 @@ impl Body<'_, '_> {
                 dst
             }
             Runtime::Threads => self.constant(i64::from(self.lowering.threads)),
+            Runtime::CountAdd => self.count_add(arg(0), arg(1)),
             Runtime::SetThreadPointer => {
                 self.push(Inst::SetThreadPointer { src: arg(0) });
                 self.constant(0)
