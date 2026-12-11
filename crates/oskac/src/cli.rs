@@ -115,6 +115,18 @@ USAGE:
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac policy sign [file] --key <ssh-key> [--format=json]
+                                           Sign the canonical form of an
+                                           authority policy (default
+                                           oska-policy.json) with the SSH
+                                           Ed25519 key; writes <file>.sig
+    oskac policy verify [file] [--policy-key <public-key>] [--format=json]
+                                           Verify the policy's signature with
+                                           the public key (default policy.pub
+                                           in the Oska home), and refuse a
+                                           version lower than the last accepted
+    oskac policy canonical [file]          Print the canonical form that is
+                                           signed
     oskac audit [path] [--format=json]     List each dependency of a package
                                            with its version, its authority and
                                            the approval that covers it
@@ -291,6 +303,9 @@ pub(crate) struct CommandLine {
     pub(crate) version: Option<String>,
     /// `--key <file>`: the SSH signing key, for `oskac release`.
     pub(crate) key: Option<String>,
+    /// `--policy-key <file>`: the public key `oskac policy verify` checks
+    /// the signature with.
+    pub(crate) policy_key: Option<String>,
     /// `--filter <substring>`: `oskac test` runs only the tests whose
     /// names contain it.
     pub(crate) filter: Option<String>,
@@ -363,6 +378,13 @@ impl CommandLine {
                     Some(key) => line.key = Some(key),
                     None => line.positional.push(arg),
                 },
+                "--policy-key" => match args.next() {
+                    Some(key) => line.policy_key = Some(key),
+                    None => line.positional.push(arg),
+                },
+                key if key.starts_with("--policy-key=") => {
+                    line.policy_key = Some(key["--policy-key=".len()..].to_string());
+                }
                 key if key.starts_with("--key=") => {
                     line.key = Some(key["--key=".len()..].to_string());
                 }

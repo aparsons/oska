@@ -98,9 +98,10 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     }
     crate::dependencies::configure(line.package_cache.as_deref(), flags.locked);
     let updating = positional.as_slice() == ["self", "update"];
-    // Only `release` has a version and a key.
-    if (line.key.is_some() || (line.version.is_some() && !updating))
-        && positional.first() != Some(&"release")
+    // Only `release` has a version; only `release` and `policy` have a key.
+    if (line.key.is_some() && !matches!(positional.first(), Some(&("release" | "policy"))))
+        || (line.version.is_some() && !updating && positional.first() != Some(&"release"))
+        || (line.policy_key.is_some() && positional.first() != Some(&"policy"))
     {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -371,6 +372,14 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 Err((refusal, code)) => return release::refuse(&[refusal], flags.json, code),
             };
             on_target(Command::Release(options), rest.first(), flags, &[])
+        }
+        ["policy", rest @ ..] if line.program_args.is_empty() => {
+            crate::policy::command(&crate::policy::Request {
+                args: rest,
+                key: line.key.as_deref(),
+                policy_key: line.policy_key.as_deref(),
+                json: flags.json,
+            })
         }
         ["audit", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             crate::audit::command(rest.first().copied(), flags.json)
