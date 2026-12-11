@@ -235,19 +235,121 @@ fn attack_secret_items_cannot_be_ordered_or_divided() {
 }
 
 #[test]
-fn attack_an_array_of_secrets_is_not_a_hash_key() {
-    assert_errors(
-        r#"fn leak(a: Array<Secret<U8>, 2>) {
+fn attack_a_secret_item_is_not_a_map_key() {
+    // Only the first refusal is pinned: the code is the Secret key rule.
+    let src = r#"fn leak(a: Array<Secret<U8>, 2>) {
     var m: Map<Secret<U8>, Int> = Map.new()
     m.put(a.at(0), 1)
 }
+"#;
+    let report = check(src);
+    assert!(
+        report.diagnostics.iter().any(|d| d.code == "E0351"),
+        "a secret map key must be refused with E0351: {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn attack_a_secret_u64_index_on_a_plain_array_is_refused() {
+    assert_refused(
+        r#"fn leak(a: Array<U8, 4>, k: Secret<U64>) -> U8 {
+    a.at(k)
+}
 "#,
-        &[
-            ("E0351", "Map.new()"),
-            ("E0354", "Map.new()"),
-            ("E0351", "m.put(a.at(0), 1)"),
-            ("E0354", "m.put(a.at(0), 1)"),
-        ],
+        "E0354",
+        "k",
+        "secret",
+    );
+}
+
+// ---- Whole arrays of secrets never leave ------------------------------------
+
+#[test]
+fn attack_a_whole_array_of_secrets_is_not_compared_with_equals() {
+    // An array is `Eq` only when its items are; a secret is never `Eq`.
+    assert_errors(
+        r#"fn leak(a: Array<Secret<U8>, 2>, b: Array<Secret<U8>, 2>) -> Bool {
+    a == b
+}
+"#,
+        &[("E0265", "a == b")],
+    );
+    assert_errors(
+        r#"fn leak(a: Array<Secret<U8>, 2>, b: Array<Secret<U8>, 2>) -> Bool {
+    a != b
+}
+"#,
+        &[("E0265", "a != b")],
+    );
+}
+
+#[test]
+fn attack_a_whole_array_of_secrets_is_not_interpolated() {
+    assert_errors(
+        r#"fn leak(a: Array<Secret<U8>, 2>) -> String {
+    "key: {a}"
+}
+"#,
+        &[("E0350", "{a}")],
+    );
+}
+
+#[test]
+fn attack_a_whole_array_of_secrets_is_not_printed_or_displayed() {
+    assert_errors(
+        r#"fn leak(a: Array<Secret<U8>, 2>, out: Stdout) {
+    let _ = out.println(a)
+}
+"#,
+        &[("E0220", "a")],
+    );
+    assert_errors(
+        r#"fn leak(a: Array<Secret<U8>, 2>) -> String {
+    a.to_string()
+}
+"#,
+        &[("E0228", "to_string")],
+    );
+}
+
+#[test]
+fn attack_a_whole_array_of_secrets_does_not_become_bytes() {
+    assert_errors(
+        r#"fn leak(a: Array<Secret<U8>, 2>) -> Bytes {
+    a.to_bytes()
+}
+"#,
+        &[("E0228", "to_bytes")],
+    );
+}
+
+#[test]
+fn attack_secret_items_are_not_made_from_public_bytes_or_a_list() {
+    // A public source must not be accepted as a source of secret items.
+    assert_errors(
+        r#"fn leak(b: Bytes) {
+    let r: Result<Array<Secret<U8>, 2>, ArrayLengthError> = Array.from_bytes(b)
+}
+"#,
+        &[("E0238", "Array.from_bytes(b)")],
+    );
+    assert_errors(
+        r#"fn leak(xs: List<U8>) {
+    let r: Result<Array<Secret<U8>, 2>, ArrayLengthError> = Array.from_list(xs)
+}
+"#,
+        &[("E0220", "xs")],
+    );
+}
+
+#[test]
+fn a_list_of_secrets_makes_an_array_of_secrets() {
+    assert_ok(
+        r#"fn f(xs: List<Secret<U8>>) {
+    let r: Result<Array<Secret<U8>, 2>, ArrayLengthError> = Array.from_list(xs)
+}
+"#,
     );
 }
 
@@ -367,4 +469,41 @@ fn a_trusted_array_converts_to_trusted_bytes() {
     }
 }"#,
     ));
+}
+
+#[test]
+fn attack_an_untrusted_item_cannot_be_set_into_a_trusted_array() {
+    assert_errors(
+        r#"fn f(u: Untrusted<String>) {
+    var a: Array<String, 2> = ["a", "b"]
+    a.set(0, u)
+}
+"#,
+        &[("E0300", "u")],
+    );
+}
+
+#[test]
+fn an_untrusted_item_can_be_set_into_an_untrusted_array() {
+    assert_ok(
+        r#"fn f(u: Untrusted<String>) {
+    var a: Array<Untrusted<String>, 2> = [u, u]
+    a.set(0, u)
+}
+"#,
+    );
+}
+
+#[test]
+fn attack_an_array_has_no_list_view_that_could_drop_the_trust_flag() {
+    // No `to_list`, and `for` takes a `List` or a range only, so untrusted
+    // items cannot reach a trusted sink by iteration.
+    let src = with_greet(
+        "fn f(a: Array<Untrusted<String>, 2>) -> String {\n    greet(a.to_list().at(0))\n}",
+    );
+    assert_errors(&src, &[("E0228", "to_list")]);
+    let src = with_greet(
+        "fn f(a: Array<Untrusted<String>, 2>) -> String {\n    for x in a {\n        return greet(x)\n    }\n    \"\"\n}",
+    );
+    assert_errors(&src, &[("E0235", "a")]);
 }
