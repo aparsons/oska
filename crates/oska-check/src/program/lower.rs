@@ -316,7 +316,20 @@ pub fn module(
         }
     }
     program.unsolved = lowering.unsolved.take();
+    program.arrays = array_words(src);
     program
+}
+
+/// The span of each word `Array` the module writes, in source order, for
+/// [`Program::arrays`]. The checked program types an array as a list, so
+/// the source is where the core IR export finds that one is used.
+fn array_words(src: &str) -> Vec<Span> {
+    oska_syntax::lex(src)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| matches!(&t.kind, oska_syntax::TokenKind::Ident(word) if word == ty::ARRAY))
+        .map(|t| t.span)
+        .collect()
 }
 
 /// Lower the methods of one impl: its own, and the trait's default methods

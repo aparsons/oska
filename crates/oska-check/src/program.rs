@@ -94,6 +94,11 @@ pub struct Program {
     /// Empty for every program in the repository's corpus (examples,
     /// guide samples, CLI fixtures).
     pub unsolved: Vec<Span>,
+    /// The span of each word `Array` the module writes, in source order.
+    /// An array is a list in the checked program (ADR 0071), so a type or
+    /// a call does not say that the program uses one; the core IR export
+    /// reads this to refuse it, because arrays are outside Oska Core.
+    pub arrays: Vec<Span>,
     /// Every struct, enum, trait, `impl` and `const` the module
     /// declares, in source order. A backend needs nothing from this
     /// list: what they declare reaches it as [`Program::types`] and
