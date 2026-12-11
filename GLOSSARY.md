@@ -71,6 +71,26 @@ _Avoid_: dead capability, over-privilege (for this concept)
 A saved record of a program's authority report that later reports are compared with. It is committed with the program, and updating it is how a widening is approved.
 _Avoid_: authority snapshot, authority lockfile
 
+**Authority policy**:
+A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings and protected paths. A person signs it with a key that the agent's tools cannot reach, and `check`, `run` and `build` verify it. A project with no policy key is advisory. Decided in ADR 0078.
+_Avoid_: permission file, manifest (a manifest is the security manifest)
+
+**Weakening guard**:
+`oskac check --guard <base>`: a syntactic report of changes that make a program less checked without widening its authority, such as removed tests, removed or weakened contracts, or a larger `[approved]` list. It exits 3 unless the authority policy permits the change. Decided in ADR 0078.
+_Avoid_: test protection, anti-cheat
+
+**Agent profile**:
+`oskac run --profile=agent`: a fail-closed bundle of a signed authority policy, the grant, default run limits, no subprocesses and a trusted approver. It never falls back to a weaker mode. Decided in ADR 0080.
+_Avoid_: sandbox (it adds no OS isolation)
+
+**Security manifest**:
+A signed, machine-readable statement bound to a compiled artifact. It says which properties the checker established, which the runtime enforces and which are only assumed. The `proven` tier stays empty. Decided in ADR 0080.
+_Avoid_: SBOM, proof
+
+**Trace**:
+A record of every capability result of one run, made with `--record` and fed back by `oskac replay`. Values above Public are encrypted, and each task has its own log. Decided in ADR 0080.
+_Avoid_: log, recording
+
 **Authority grant**:
 The most authority an embedder allows one piece of code to have for one run. Unlike an authority baseline, it is set by the embedder, is not committed with the code, and cannot be updated by the code's author: code whose authority goes past it is refused, never approved.
 _Avoid_: grant file, sandbox policy, allowlist (for this concept)
@@ -345,7 +365,7 @@ A person's yes to one consequential action, such as a tool deleting a file, reco
 _Avoid_: consent, confirmation token
 
 **Approver**:
-Who an approval comes from: the person at a terminal, asked over standard error with the answer read from standard input, or a test's scripted stand-in. An approver over standard input is only as strong as whoever controls that stream.
+Who an approval comes from: the person at a terminal, asked over standard error with the answer read from standard input, or a test's scripted stand-in. An approver over standard input is only as strong as whoever controls that stream, so under the agent profile an approver must be a channel the agent cannot write, such as the terminal device or a host interface (ADR 0079).
 
 **Approval summary**:
 The trusted text that says what an approval is for, shown above its untrusted details. Both are shown with control and bidirectional characters made visible, so neither can disguise the action.
