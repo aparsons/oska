@@ -5,12 +5,14 @@
 //! - `policy sign [file] --key <ssh-key>` signs the policy's canonical
 //!   form with the person's SSH Ed25519 key, by running their `ssh-keygen`
 //!   as `oskac release` does, and writes `<file>.sig`. It is the only
-//!   command that names a private key, and it never reads one itself.
+//!   command that reads a private key, and only to check that the file is
+//!   one before it hands the path to `ssh-keygen`; `verify` never does.
 //! - `policy verify [file] [--policy-key <pub>]` checks `<file>.sig` with
 //!   `std.sshsig` (an Oska program, `policy_verify.osk`, run on a fake
-//!   host) against a public key that is not in the workspace: the flag, or
-//!   `policy.pub` in the Oska home. It then refuses a version lower than
-//!   the last one accepted for this file, which the Oska home remembers.
+//!   host) against a public key from `--policy-key` (any path given) or,
+//!   by default, `policy.pub` in the Oska home, outside the workspace. It
+//!   then refuses a version lower than the last one accepted for that key,
+//!   which the Oska home remembers by the key's fingerprint.
 //! - `policy canonical [file]` prints the bytes that are signed.
 //!
 //! The canonical form is compact JSON in UTF-8 with object keys in byte
@@ -228,8 +230,13 @@ fn sign(file: &str, key: &str, json: bool) -> Result<(), Refusal> {
             format!("`ssh-keygen` could not sign with {key}: {}", said.trim()),
         ));
     }
-    std::fs::write(&sig_file, &output.stdout)
-        .map_err(|err| refuse("unwritable", format!("cannot write {sig_file}: {err}")))?;
+    let temporary = format!("{sig_file}.{}.tmp", unique_suffix());
+    std::fs::write(&temporary, &output.stdout)
+        .and_then(|()| std::fs::rename(&temporary, &sig_file))
+        .map_err(|err| {
+            let _ = std::fs::remove_file(&temporary);
+            refuse("unwritable", format!("cannot write {sig_file}: {err}"))
+        })?;
     if json {
         outln!(
             "{{\"ok\":true,\"policy\":{},\"signature\":{},\"version\":{version}}}",
@@ -339,10 +346,12 @@ fn check_signature(key: &str, signature: &str, canonical: &str) -> Result<String
     }
 }
 
-/// Where the last accepted version of the policy at `file` is kept: in the
-/// Oska home, which the workspace's tools do not write, named by a hash of
-/// the policy file's absolute path.
-fn state_file(file: &str) -> Result<PathBuf, Refusal> {
+/// Where the last accepted version of the policies signed with the key
+/// `fingerprint` is kept: in the Oska home, which the workspace's tools do
+/// not write, named by a hash of the fingerprint of the public key that
+/// verified the policy. The path of the policy file plays no part, so a
+/// copy of an old signed policy at another path meets the same state.
+fn state_file(fingerprint: &str) -> Result<PathBuf, Refusal> {
     let home = self_cmd::oska_home().ok_or_else(|| {
         refuse(
             "no_home",
@@ -350,9 +359,7 @@ fn state_file(file: &str) -> Result<PathBuf, Refusal> {
              directory is set; set OSKA_HOME",
         )
     })?;
-    let absolute = std::fs::canonicalize(file)
-        .map_err(|err| refuse("unreadable", format!("cannot read {file}: {err}")))?;
-    let digest = sha256::digest(absolute.to_string_lossy().as_bytes());
+    let digest = sha256::digest(fingerprint.as_bytes());
     Ok(home
         .join("policy")
         .join(format!("{}.version", hex(&digest))))
@@ -378,15 +385,39 @@ fn last_accepted(state: &Path) -> Result<Option<u64>, Refusal> {
     }
 }
 
-fn record(state: &Path, version: u64) -> Result<(), Refusal> {
-    let write = || -> std::io::Result<()> {
-        let dir = state.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let temporary = state.with_extension("version.tmp");
-        std::fs::write(&temporary, format!("{version}\n"))?;
-        std::fs::rename(&temporary, state)
-    };
-    write().map_err(|err| {
+/// Write `version` to `state` through a temporary file with a name of its
+/// own, then rename it into place.
+fn record(state: &Path, version: u64) -> std::io::Result<()> {
+    let dir = state.parent().unwrap_or(Path::new("."));
+    let temporary = dir.join(format!(".version.{}.tmp", unique_suffix()));
+    let written = std::fs::write(&temporary, format!("{version}\n"))
+        .and_then(|()| std::fs::rename(&temporary, state));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+/// A name part no other process or call shares: the process id, a counter
+/// and the clock.
+fn unique_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{}-{}-{nanos}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Accept `version` against the stored last accepted version: refuse a
+/// lower one, and never lower the stored one. The read and the write are
+/// under a lock file, so two verifies cannot interleave.
+fn accept(state: &Path, version: u64) -> Result<(), Refusal> {
+    let fail = |err: std::io::Error| {
         refuse(
             "state",
             format!(
@@ -394,7 +425,51 @@ fn record(state: &Path, version: u64) -> Result<(), Refusal> {
                 state.display()
             ),
         )
-    })
+    };
+    let dir = state.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let lock = state.with_extension("version.lock");
+    let mut tries = 0u32;
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(_) => break,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && tries < 500 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => {
+                return Err(refuse(
+                    "state",
+                    format!(
+                        "cannot lock {}: {err}; remove it if no `oskac policy verify` is running",
+                        lock.display()
+                    ),
+                ))
+            }
+        }
+    }
+    let result = (|| {
+        let previous = last_accepted(state)?;
+        if let Some(last) = previous.filter(|last| version < *last) {
+            return Err(refuse(
+                "rollback",
+                format!(
+                    "the policy is refused: it is signed, but its version {version} is lower \
+                     than the last accepted version {last}"
+                ),
+            ));
+        }
+        if previous != Some(version) {
+            record(state, version).map_err(fail)?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&lock);
+    result
 }
 
 fn verify(file: &str, policy_key: Option<&str>, json: bool) -> Result<(), Refusal> {
@@ -408,20 +483,7 @@ fn verify(file: &str, policy_key: Option<&str>, json: bool) -> Result<(), Refusa
         )
     })?;
     let fingerprint = check_signature(&key, &signature, &bytes)?;
-    let state = state_file(file)?;
-    let previous = last_accepted(&state)?;
-    if let Some(last) = previous.filter(|last| version < *last) {
-        return Err(refuse(
-            "rollback",
-            format!(
-                "the policy is refused: it is signed, but its version {version} is lower \
-                 than the last accepted version {last}"
-            ),
-        ));
-    }
-    if previous != Some(version) {
-        record(&state, version)?;
-    }
+    accept(&state_file(&fingerprint)?, version)?;
     if json {
         outln!(
             "{{\"ok\":true,\"policy\":{},\"version\":{version},\"key\":{},\"key_file\":{}}}",
