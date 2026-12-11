@@ -140,3 +140,38 @@ fn bump(k: Key) -> Key {
     let source = format!("{items}\n{}", program(body));
     assert_runs(&source, &[], "0 7\n");
 }
+
+#[test]
+fn one_contiguous_57_kb_array_builds_reads_and_copies() {
+    // One flat `Array<U8, 57344>`: 57,344 bytes in a single array, the size of
+    // the largest ML-DSA matrix at 4 bytes a coefficient. This proves the
+    // program works at that size on the native path (and the interpreter).
+    // It does not prove the array is off the stack: every array is a heap
+    // `List` today (ADR 0071), and the test cannot see where an array lives.
+    let body = r#"    var xs: List<U8> = []
+    var i = 0
+    while i < 57344 {
+        xs.push((i % 251).to_u8())
+        i = i + 1
+    }
+    match Array.from_list(xs) {
+        Ok(a) => {
+            let a: Array<U8, 57344> = a
+            var b = a
+            b.set(57343, 7)
+            var total = 0
+            var j = 0
+            while j < 57344 {
+                total = total + a.at(j).to_int()
+                j = j + 1
+            }
+            let n = a.len()
+            let x = a.at(57343).to_int()
+            let y = b.at(57343).to_int()
+            io.println("{n} {total} {x} {y}")
+        }
+        Err(e) => io.println("wanted {e.expected} found {e.found}")
+    }"#;
+    let source = format!("fn main(io: Stdout) -> Result<(), IoError> {{\n{body}\n}}\n");
+    assert_runs(&source, &[], "57344 7160170 115 7\n");
+}
