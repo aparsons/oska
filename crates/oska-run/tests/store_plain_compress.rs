@@ -200,9 +200,10 @@ fn forge_unit(text: &str, size: usize, block: &str) -> String {
     format!("{}{}{}", &text[..at], block, &text[end..])
 }
 
-/// The snapshot's content replaced by `content` (JSON text), sealed under
-/// the store key with the snapshot's own header and a good hash: the file of
-/// someone who holds the key.
+/// The snapshot's unit line (its second line: the snapshot is many lines, a
+/// line for each unit) with its content replaced by `content` (JSON text),
+/// sealed under the store key with the line's own header and a good hash: the
+/// file of someone who holds the key. The first line is kept as it was.
 fn forge_snapshot(host: &FakeHost, content: &str) -> FakeHost {
     let mut host = FakeHost::from_world(host.world()).with_file("data/content.json", content);
     let src = r#"use std.chacha20poly1305
@@ -212,7 +213,7 @@ use std.sha2
 
 fn record_key(seq: Int) -> Secret<Bytes> {
     let prk = hkdf.extract(Secret.new("oska.store.v1".to_bytes()), Secret.new("snapshot key".to_bytes()))
-    match hkdf.expand(prk, "snapshot key {seq}".to_bytes(), 32) {
+    match hkdf.expand(prk, "snapshot line key 2 {seq}".to_bytes(), 32) {
         Some(k) => k
         None => Secret.new(Bytes.new())
     }
@@ -229,7 +230,8 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let old = read.read_to_string(Path.new("snapshot"))?.assume_trusted()
-    let line = split(old.split("\n").at(0))
+    let lines = old.split("\n")
+    let line = split(lines.at(1))
     let halves = split(line.at(1))
     let header = halves.at(0)
     let seq = match json.parse(header) {
@@ -250,7 +252,8 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             let sealed_hex = s.expose().to_hex()
             let body = "{header} {nonce_hex}{sealed_hex}"
             let id = sha2.sha256(body.to_bytes()).to_hex()
-            dir.write(Path.new("snapshot"), "{id} {body}\n")?
+            let first = lines.at(0)
+            dir.write(Path.new("snapshot"), "{first}\n{id} {body}\n")?
         }
         None => io.println("no seal")?
     }
@@ -265,7 +268,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
 
 fn units_content(label: &str, size: usize, block: &str) -> String {
     format!(
-        "{{\"units\":[{{\"block\":\"{block}\",\"class\":\"{label}\",\"size\":{size},\"trust\":\"untrusted\"}}]}}"
+        "{{\"block\":\"{block}\",\"class\":\"{label}\",\"size\":{size},\"trust\":\"untrusted\"}}"
     )
 }
 

@@ -179,9 +179,9 @@ use std.hkdf
 use std.json
 use std.sha2
 
-fn record_key(seq: Int) -> Secret<Bytes> {
+fn line_key(seq: Int, n: Int) -> Secret<Bytes> {
     let prk = hkdf.extract(Secret.new("oska.store.v1".to_bytes()), Secret.new("snapshot key".to_bytes()))
-    match hkdf.expand(prk, "snapshot key {seq}".to_bytes(), 32) {
+    match hkdf.expand(prk, "snapshot line key {n} {seq}".to_bytes(), 32) {
         Some(k) => k
         None => Secret.new(Bytes.new())
     }
@@ -195,37 +195,43 @@ fn split(text: String) -> List<String> {
 }
 "#;
 
-/// Print the opened content of the snapshot, as an attacker with the key
-/// sees it.
+/// Print the opened content of the unit lines of the snapshot (it is many
+/// lines: the first counts them, and a compressed one has a line for each
+/// unit), as an attacker with the key sees them, one to a line.
 fn inspect(host: &mut FakeHost) -> String {
     let src = format!(
         r#"{TOOL_HEAD}
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let old = read.read_to_string(Path.new("snapshot"))?.assume_trusted()
-    let line = split(old.split("\n").at(0))
-    let halves = split(line.at(1))
-    let header = halves.at(0)
-    let seq = match json.parse(header) {{
-        Ok(v) => match v.int("seq") {{
-            Some(n) => n
-            None => 0
-        }}
-        Err(_) => 0
-    }}
-    let raw = match Bytes.from_hex(halves.at(1)) {{
-        Some(b) => b
-        None => Bytes.new()
-    }}
-    match chacha20poly1305.open(record_key(seq), raw.slice(0, 12), header.to_bytes(), raw.slice(12, raw.len())) {{
-        Some(p) => {{
-            let text = p.expose().to_text()
-            match text {{
-                Some(t) => io.println(t)?
-                None => io.println("not text")?
+    let lines = old.split("\n")
+    var n = 2
+    while n <= lines.len() - 1 {{
+        let line = split(lines.at(n - 1))
+        let halves = split(line.at(1))
+        let header = halves.at(0)
+        let seq = match json.parse(header) {{
+            Ok(v) => match v.int("seq") {{
+                Some(k) => k
+                None => 0
             }}
+            Err(_) => 0
         }}
-        None => io.println("does not open")?
+        let raw = match Bytes.from_hex(halves.at(1)) {{
+            Some(b) => b
+            None => Bytes.new()
+        }}
+        match chacha20poly1305.open(line_key(seq, n), raw.slice(0, 12), header.to_bytes(), raw.slice(12, raw.len())) {{
+            Some(p) => {{
+                let text = p.expose().to_text()
+                match text {{
+                    Some(t) => io.println(t)?
+                    None => io.println("not text")?
+                }}
+            }}
+            None => io.println("does not open")?
+        }}
+        n = n + 1
     }}
     Ok(())
 }}
@@ -236,9 +242,10 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     out.stdout
 }
 
-/// Replace the snapshot's content with `content` (JSON text), sealed under
-/// the right key with the snapshot's own header and a good hash: the file
-/// of an attacker who holds the store key.
+/// Replace the content of the snapshot's unit line (its second line) with
+/// `content` (JSON text), sealed under the right key with the line's own
+/// header and a good hash: the file of an attacker who holds the store key.
+/// The first line is kept as it was.
 fn forge(host: &mut FakeHost, content: &str) {
     *host = FakeHost::from_world(host.world()).with_file("data/content.json", content);
     let src = format!(
@@ -247,7 +254,8 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let old = read.read_to_string(Path.new("snapshot"))?.assume_trusted()
-    let line = split(old.split("\n").at(0))
+    let lines = old.split("\n")
+    let line = split(lines.at(1))
     let halves = split(line.at(1))
     let header = halves.at(0)
     let seq = match json.parse(header) {{
@@ -262,13 +270,14 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     for i in 0..12 {{
         nonce.push(0)
     }}
-    match chacha20poly1305.seal(record_key(seq), nonce, header.to_bytes(), Secret.new(content.to_bytes())) {{
+    match chacha20poly1305.seal(line_key(seq, 2), nonce, header.to_bytes(), Secret.new(content.to_bytes())) {{
         Some(s) => {{
             let nonce_hex = nonce.to_hex()
             let sealed_hex = s.expose().to_hex()
             let body = "{{header}} {{nonce_hex}}{{sealed_hex}}"
             let id = sha2.sha256(body.to_bytes()).to_hex()
-            dir.write(Path.new("snapshot"), "{{id}} {{body}}\n")?
+            let first = lines.at(0)
+            dir.write(Path.new("snapshot"), "{{first}}\n{{id}} {{body}}\n")?
         }}
         None => io.println("no seal")?
     }}
@@ -315,11 +324,11 @@ fn compression_is_off_unless_the_program_asks_for_it() {
         packed_size * 2 < plain_size,
         "similar records compress: {packed_size} against {plain_size}"
     );
-    // The plain snapshot has records, never units.
+    // The plain snapshot has a line for each record, never a unit.
     let content = inspect(&mut plain);
-    assert!(content.contains("\"records\"") && !content.contains("\"units\""));
+    assert!(content.contains("\"key\":") && !content.contains("\"block\""));
     let content = inspect(&mut packed);
-    assert!(content.contains("\"units\"") && !content.contains("\"records\""));
+    assert!(content.contains("\"block\"") && !content.contains("\"key\":"));
 }
 
 #[test]
@@ -419,12 +428,11 @@ fn bomb_block(runs: usize) -> String {
 
 fn units_content(size: i64, block: &str) -> String {
     format!(
-        "{{\"units\":[{{\"block\":\"{block}\",\"class\":\"public\",\"size\":{size},\"trust\":\"untrusted\"}}]}}"
+        "{{\"block\":\"{block}\",\"class\":\"public\",\"size\":{size},\"trust\":\"untrusted\"}}"
     )
 }
 
-const BOMB_RESULT: &str =
-    "store: corrupt log: line 1: the log starts at record 3 and the snapshot is damaged";
+const BOMB_RESULT: &str = "store: corrupt snapshot: line 2: ";
 
 fn a_good_store() -> FakeHost {
     let mut host = built(&format!("{}{}{}", put("k1", 1), put("k2", 2), put("k3", 3)));
@@ -484,9 +492,10 @@ fn a_forged_size_that_is_not_the_real_size_is_refused() {
 fn a_size_edited_in_the_file_without_the_key_does_not_open() {
     let host = a_good_store();
     let text = host.file("data/snapshot").expect("snapshot").to_string();
-    // Flip one hex digit of the seal and fix the hash: what an attacker
-    // without the key can do. The seal refuses it.
-    let (_, body) = text.trim_end().split_once(' ').expect("hash and body");
+    // Flip one hex digit of the unit line's seal and fix the hash: what an
+    // attacker without the key can do. The seal refuses it.
+    let (first, unit) = text.trim_end().split_once('\n').expect("two lines");
+    let (_, body) = unit.split_once(' ').expect("hash and body");
     let mut chars: Vec<char> = body.chars().collect();
     let last = chars.len() - 40;
     chars[last] = if chars[last] == '0' { '1' } else { '0' };
@@ -505,8 +514,8 @@ fn a_size_edited_in_the_file_without_the_key_does_not_open() {
             .trim()
             .to_string()
     };
-    let mut host =
-        FakeHost::from_world(host.world()).with_file("data/snapshot", &format!("{hash} {body}\n"));
+    let mut host = FakeHost::from_world(host.world())
+        .with_file("data/snapshot", &format!("{first}\n{hash} {body}\n"));
     let out = stdout(&mut host, SHOW_ALL);
     assert!(
         out.starts_with(BOMB_RESULT) && out.contains("does not open"),

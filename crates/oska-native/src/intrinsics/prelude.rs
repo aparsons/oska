@@ -222,6 +222,10 @@ pub const PRELUDE: &[(&str, Prelude)] = &[
         Prelude::Runtime("dir_read_to_string"),
     ),
     ("DirRead.read_bytes", Prelude::Runtime("dir_read_bytes")),
+    (
+        "DirRead.read_bytes_at",
+        Prelude::Runtime("dir_read_bytes_at"),
+    ),
     ("DirRead.list_dir", Prelude::Runtime("dir_list_dir")),
     ("DirRead.exists", Prelude::Runtime("dir_exists")),
     ("DirRead.metadata", Prelude::Runtime("dir_metadata")),

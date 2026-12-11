@@ -272,6 +272,38 @@ _Avoid_: save point, backup, anchor
 The capability that holds the checkpoint key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
 _Avoid_: signing key, anchor
 
+**Store segment**:
+One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built, and neither is the hint file; the merge is built (ticket #1097). A segment is read on demand by the offset index.
+_Avoid_: shard, chunk, log file (alone)
+
+**Read chunk**:
+The run of bytes of one store file (the log or the snapshot) that open reads at one time, 32 KiB, cut at its last line break so that it holds whole lines. Open replays a chunk's lines and drops the chunk before it reads the next, so its memory is a few chunks and the live records, not the file; a line longer than a chunk is read whole. It is a way of reading, not a part of the store on disk, and it is not a store segment. Built in ticket #1089 (ADR 0054's streaming replay). A read on demand of one record is a ranged read of one line, not a chunk.
+_Avoid_: segment, block, page
+
+**Offset index**:
+The in-memory map from each key of a store to where its record's line is (file, byte offset, length, sequence number, line hash) and its label, so that a value is read from disk when asked for and not held in memory, and checked against that hash and label when it is read. It is rebuilt on every open: from the records, or, for a closed segment that has a hint file that opens under the key and agrees with the segment's size and its first and last record, from the hint, which is checked and never decides what a read returns. Built as an opt-in (`store.open_large`, `read_large`) in ticket #1096, ADR 0054. A hint file lets open skip a closed segment.
+_Avoid_: key directory, persisted index
+
+**Active segment**:
+The one store segment the writer appends to. It is closed, and the next one started, when it passes the segment size limit (4 MiB by default, set per open by the writer). A merge never takes it. Decided in ADR 0054.
+_Avoid_: current file, head file
+
+**Merge**:
+The writer's replacement of a run of adjacent closed segments by one segment, which drops dead records and keeps each live record's sealed line unchanged. It runs with the store key and never moves a checkpoint down. `Store.merge()` takes all the closed segments (and does nothing when the active segment is empty); a merge that a crash cut short leaves merged-away segments that open does not read. Decided in ADR 0054, built in ticket #1097.
+_Avoid_: compaction, vacuum, snapshot (a snapshot is the store's own compact copy of its records)
+
+**Skip line**:
+A sealed line in a merged segment that stands for a run of dropped records: the first and last sequence number of the run and the record hash at its end, and nothing about what the records held. It keeps the hash chain checkable across the gap. Decided in ADR 0054, built in ticket #1097.
+_Avoid_: tombstone, gap marker
+
+**Hint file**:
+A cache beside a closed segment, `hint.<first record>`, that lists for each key the segment touched where its record's line is, its hash and its label, sealed under the store key (no value, no key or label in the clear), so that open on demand can skip reading the segment. It is used only if it opens and agrees with the segment's first and last record, and a missing or bad one costs time and never changes what the store holds. Built in ticket #1098, ADR 0054.
+_Avoid_: index file, annotation
+
+**Block**:
+A run of consecutive live records in a merged segment that share one label and one writer, ended whenever either changes and at a skip line. It is the only unit that compression or export may take. A record carries no writer in this build, so a block is a run of one label; `Merged.blocks` lists them. Decided in ADR 0054, built in ticket #1097.
+_Avoid_: chunk, page
+
 **Checkpoint key**:
 The Ed25519 key that signs a store's checkpoint. It is held by the checkpoint capability and its public half is named in the store's marker. It is replaced on purpose with `store.replace_key`, or with a key recovery when it is lost.
 _Avoid_: signing key, store key (that is the key that seals records)
@@ -281,7 +313,7 @@ The `KeyRecovery` capability: it names a lost checkpoint key by its public half 
 _Avoid_: recovery key, signing key, admin key
 
 **Batch**:
-Several writes of a store as one record: one append and one sync, so a crash keeps all of them or none. Written with `Store.batch`.
+Several writes of a store as one record: one append and one sync, so a crash keeps all of them or none. Written with `Store.batch`, in format version 3. A merge keeps a batch's line whole, and an offset index gives all its keys the one place.
 _Avoid_: transaction, group commit
 
 **Store mode**:

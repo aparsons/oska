@@ -71,14 +71,14 @@ S0008
 store: too large to read back: 9000000 bytes, limit 8388608
 {"type":"urn:oska:store:S0008","title":"A record or snapshot is too large","detail":"store: too large to read back: 9000000 bytes, limit 8388608","code":"S0008","size":9000000,"limit":8388608}
 S0009
-store: corrupt log: line 1: format version 9, this version reads 1 to 3
-{"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 3","code":"S0009","line":1,"format":9}
+store: corrupt log: line 1: format version 9, this version reads 1 to 6
+{"type":"urn:oska:store:S0009","title":"The store's format version is not known","detail":"store: corrupt log: line 1: format version 9, this version reads 1 to 6","code":"S0009","line":1,"format":9}
 S0010
 store: checkpoint: the checkpoint is not signed by this key
 {"type":"urn:oska:store:S0010","title":"The store does not match its checkpoint","detail":"store: checkpoint: the checkpoint is not signed by this key","code":"S0010","sequence":5}
 S0011
-store: batch refused: 3 writes: a batch holds at most 1000 writes
-{"type":"urn:oska:store:S0011","title":"A batch was refused","detail":"store: batch refused: 3 writes: a batch holds at most 1000 writes","code":"S0011","writes":3}
+store: batch refused: 10001 writes: a batch holds at most 10000 writes
+{"type":"urn:oska:store:S0011","title":"A batch was refused","detail":"store: batch refused: 10001 writes: a batch holds at most 10000 writes","code":"S0011","writes":10001}
 S0012
 store: conflict: expected revision 3, the key is at revision 7
 {"type":"urn:oska:store:S0012","title":"The key changed since it was read","detail":"store: conflict: expected revision 3, the key is at revision 7","code":"S0012","expected":3,"actual":7}
@@ -136,4 +136,10 @@ store: no actor: a keyring change names its actor: call set_actor first
 S0030
 store: migration refused: a migration names its actor
 {"type":"urn:oska:store:S0030","title":"The migration was refused","detail":"store: migration refused: a migration names its actor","code":"S0030"}
+S0031
+store: no index named by_name
+{"type":"urn:oska:store:S0031","title":"An index was not declared","detail":"store: no index named by_name","code":"S0031"}
+S0032
+store: corrupt snapshot: line 3: the hash does not match the snapshot
+{"type":"urn:oska:store:S0032","title":"A snapshot line is damaged","detail":"store: corrupt snapshot: line 3: the hash does not match the snapshot","code":"S0032","line":3}
 
