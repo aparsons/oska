@@ -10,7 +10,6 @@
 //! it the heap, copy-on-write and bounds-checked access of `List`: an
 //! index out of range is `P0002` and never a read past the end. A packed
 //! layout for primitive items is not built (see the ticket report).
-#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 
