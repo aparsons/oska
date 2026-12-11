@@ -25,6 +25,13 @@
 // a loop back-edge, so it is a step of `--max-steps` on both backends
 // (ADR 0021).
 //
+// Keys an attacker picks can end in `P0045`: the hash has no seed, so a
+// person who knows it can send keys that collide under all three hashes
+// (for example the keys of an untrusted `std.json` object). A program that
+// takes keys from outside catches no panic; it bounds the input, or uses
+// a structure that does not hash. `P0044` stops a map that grows past its
+// entry limit.
+//
 // A `Secret` key is refused by the checker (`E0351`, `E0354`); a `Float`
 // key will be refused once `Float` exists.
 

@@ -23,6 +23,7 @@ const KEY: &str = "Secret.new(\"label key\".to_bytes())";
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -56,10 +57,22 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {KEY}
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
 {body}
@@ -69,7 +82,19 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
+/// The program on the interpreter alone: a native build of each distinct
+/// program is slow, so only the first test below also builds natively.
 fn run_with(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+fn run_with_differential(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -79,7 +104,7 @@ fn run_with(host: &mut FakeHost, body: &str) -> String {
 }
 
 /// Put `alpha` through `codec` (untrusted) and `beta` through `vcodec`.
-const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("alpha", Item(name: "Zebediah", qty: 7))
         "done"
@@ -88,7 +113,7 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }
-    let r2 = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let r2 = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("beta", Item(name: "Zebediah", qty: 8))
         "done"
@@ -98,7 +123,7 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
         Err(e) => io.println(e.message())?
     }"#;
 
-const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+const SHOW_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             show(io, rd, "alpha")?
             show(io, rd, "beta")?
@@ -108,7 +133,7 @@ const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
     }"#;
 
 fn written() -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
     host
 }
@@ -148,6 +173,7 @@ fn rehash(body: &str) -> String {
 fn opens_with(lines: &[String]) -> String {
     let mut host = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", &format!("{}\n", lines.join("\n")));
     run_with(&mut host, SHOW_ALL)
 }
@@ -167,7 +193,7 @@ fn a_record_written_from_untrusted_text_is_untrusted_on_disk_and_after_a_restart
         "{lines:?}"
     );
     assert_eq!(
-        run_with(&mut host, SHOW_ALL),
+        run_with_differential(&mut host, SHOW_ALL),
         "alpha: public untrusted\nbeta: public trusted\ngamma: none\n"
     );
 }
@@ -186,7 +212,7 @@ fn a_record_written_through_a_validating_codec_is_trusted_on_disk() {
 fn the_text_a_store_gives_back_stays_untrusted() {
     // Stored text decoded from the file never fills a trusted slot.
     let src = program(
-        "    match store.read(read, key, codec) {\n        Ok(rd) => {\n            \
+        "    match store.read_protected(read, key, codec, cp) {\n        Ok(rd) => {\n            \
          match rd.get(\"alpha\") {\n                Some(item) => {\n                    \
          let n: String = item.name\n                    io.println(n)?\n                }\n                \
          None => {}\n            }\n        }\n        Err(_) => {}\n    }",
@@ -197,7 +223,7 @@ fn the_text_a_store_gives_back_stays_untrusted() {
 #[test]
 fn a_writer_sees_the_label_of_each_record_and_a_delete_drops_it() {
     let mut host = written();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let before = label_text(st.label("beta"))
         let _ = st.put("beta", Item(name: "again", qty: 9))
@@ -231,7 +257,7 @@ fn the_higher_of_two_labels_is_untrusted_when_either_is() {
     let c = label_text(Some(store.higher(t, t)))
     let d = label_text(Some(store.higher(u, u)))
     io.println("{a}, {b}, {c}, {d}")?"#;
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(
         run_with(&mut host, body),
         "public untrusted, public untrusted, public trusted, public untrusted\n"
@@ -310,9 +336,10 @@ fn the_label_of_a_record_a_wrong_key_cannot_open_is_not_shown() {
     let lines = log(&host);
     let mut other = FakeHost::new()
         .with_dir("data")
+        .with_dir("cp")
         .with_file("data/log", &format!("{}\n", lines.join("\n")));
     let src = program(SHOW_ALL).replace(KEY, "Secret.new(\"other key\".to_bytes())");
-    let out = run_differential(&mut other, &src, &[]);
+    let out = run(&src, &mut other, &["prog.osk".to_string()]);
     assert!(
         out.stdout.starts_with("store: corrupt log: line 1:"),
         "{out:#?}"

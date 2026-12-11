@@ -1,0 +1,7 @@
+$ oskac check . --release
+exit: 1
+--- stdout
+fn pkg.main.main: Stdout (out), Declassify (declass)
+--- stderr
+src/main.osk:1:22: error[E0296]: unused authority: `main` never uses its parameter `declass`, so it declares authority it does not exercise; remove the parameter (bytes 21..40)
+    fix: remove the parameter `declass`

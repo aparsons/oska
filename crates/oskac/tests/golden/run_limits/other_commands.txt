@@ -5,6 +5,8 @@ oskac - the Oska compiler
 
 USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
+    oskac lex --tables                     Print the lexer's keyword, operator
+                                           and literal tables as JSON
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
@@ -40,6 +42,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -48,7 +51,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -76,6 +84,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -88,7 +98,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -133,6 +151,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,
@@ -170,6 +192,8 @@ oskac - the Oska compiler
 
 USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
+    oskac lex --tables                     Print the lexer's keyword, operator
+                                           and literal tables as JSON
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
@@ -205,6 +229,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -213,7 +238,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -241,6 +271,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -253,7 +285,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -298,6 +338,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,
@@ -335,6 +379,8 @@ oskac - the Oska compiler
 
 USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
+    oskac lex --tables                     Print the lexer's keyword, operator
+                                           and literal tables as JSON
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
@@ -370,6 +416,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -378,7 +425,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -406,6 +458,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -418,7 +472,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -463,6 +525,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,
@@ -500,6 +566,8 @@ oskac - the Oska compiler
 
 USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
+    oskac lex --tables                     Print the lexer's keyword, operator
+                                           and literal tables as JSON
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
@@ -535,6 +603,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -543,7 +612,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -571,6 +645,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -583,7 +659,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -628,6 +712,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,

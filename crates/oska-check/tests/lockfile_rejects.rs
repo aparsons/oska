@@ -3,6 +3,10 @@
 //! strict JSON reader says no (#1147): the diagnostics that name
 //! `oska.lock`, the escapes the writer and the reader agree on, and the
 //! malformed text the reader turns away with `E0426`.
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use oska_check::{
     lock_unwritable, lock_would_change, lockfile_unreadable, LockEntry, Lockfile, LOCKFILE_PATH,
@@ -15,6 +19,7 @@ fn entry(url: &str, authority: &[&str]) -> LockEntry {
     LockEntry {
         url: url.to_string(),
         version: "1.0.0".to_string(),
+        edition: "2026".to_string(),
         commit: COMMIT.to_string(),
         sha256: SHA.to_string(),
         authority: authority.iter().map(|s| s.to_string()).collect(),
@@ -25,8 +30,8 @@ fn entry(url: &str, authority: &[&str]) -> LockEntry {
 /// JSON value, and whose `authority` is the JSON `authority`.
 fn text_with(url_json: &str, authority: &str) -> String {
     format!(
-        "{{\"format\": 1, \"packages\": [{{\"url\": {url_json}, \"version\": \"1\", \
-         \"commit\": \"{COMMIT}\", \"sha256\": \"{SHA}\", \"authority\": {authority}}}]}}"
+        "{{\"format\": 2, \"packages\": [{{\"url\": {url_json}, \"version\": \"1\", \
+         \"edition\": \"2026\", \"commit\": \"{COMMIT}\", \"sha256\": \"{SHA}\", \"authority\": {authority}}}]}}"
     )
 }
 
@@ -175,9 +180,9 @@ fn nesting_deeper_than_sixteen_levels_is_refused() {
 fn a_missing_colon_comma_or_bracket_is_refused() {
     assert!(malformed("{\"format\" 1}").contains("expected `:`"));
     assert!(malformed("{\"format\": 1 \"packages\": []}").contains("expected `,` or `}`"));
-    assert!(malformed("{\"format\": 1, \"packages\": [}").contains("unexpected text"));
-    assert!(malformed("{\"format\": 1, \"packages\": [{} {}]}").contains("expected `,` or `]`"));
-    assert!(malformed("{\"format\": 1, \"packages\":").contains("unexpected text"));
+    assert!(malformed("{\"format\": 2, \"packages\": [}").contains("unexpected text"));
+    assert!(malformed("{\"format\": 2, \"packages\": [{} {}]}").contains("expected `,` or `]`"));
+    assert!(malformed("{\"format\": 2, \"packages\":").contains("unexpected text"));
     assert!(malformed("{1: 2}").contains("expected `\"`"));
     assert!(malformed("{").contains("expected `\"`"));
 }
@@ -194,14 +199,14 @@ fn a_format_that_is_not_a_number_is_refused() {
 
 #[test]
 fn packages_that_are_not_a_list_of_objects_are_refused() {
-    assert!(malformed("{\"format\": 1, \"packages\": {}}").contains("`packages` is not a list"));
-    assert!(malformed("{\"format\": 1, \"packages\": [1]}").contains("not an object"));
+    assert!(malformed("{\"format\": 2, \"packages\": {}}").contains("`packages` is not a list"));
+    assert!(malformed("{\"format\": 2, \"packages\": [1]}").contains("not an object"));
 }
 
 #[test]
 fn a_key_twice_or_unknown_or_missing_is_refused_naming_it() {
-    assert!(malformed("{\"format\": 1, \"format\": 1, \"packages\": []}").contains("given twice"));
-    assert!(malformed("{\"format\": 1, \"packages\": [], \"x\": 1}")
+    assert!(malformed("{\"format\": 2, \"format\": 2, \"packages\": []}").contains("given twice"));
+    assert!(malformed("{\"format\": 2, \"packages\": [], \"x\": 1}")
         .contains("`x` is not a key of a lockfile"));
     let no_url = text_with("\"u\"", "[]").replace("\"url\": \"u\", ", "");
     assert!(malformed(&no_url).contains("`url` is missing"));
@@ -239,9 +244,9 @@ fn an_authority_with_a_repeat_or_out_of_order_is_refused() {
 
 #[test]
 fn white_space_between_tokens_is_allowed_and_text_after_the_document_is_not() {
-    let spaced = "\t{ \"format\" :\r\n1 , \"packages\" : [ ] }\n";
+    let spaced = "\t{ \"format\" :\r\n2 , \"packages\" : [ ] }\n";
     assert!(Lockfile::parse(spaced).expect("spaced").packages.is_empty());
-    assert!(malformed("{\"format\": 1, \"packages\": []} {}").contains("text after the JSON"));
+    assert!(malformed("{\"format\": 2, \"packages\": []} {}").contains("text after the JSON"));
 }
 
 #[test]

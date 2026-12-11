@@ -53,12 +53,36 @@ use std::sync::OnceLock;
 const KEY: &str = "Secret.new(\"attack key\".to_bytes())";
 const WRONG_KEY: &str = "Secret.new(\"another key\".to_bytes())";
 
+const CAPABILITY: &str = r#"fn capability(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}
+
+"#;
+
+const CP: &str = r#"    let cp = match capability(fs) {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
+"#;
+
 /// `main` with `io`, `read` and `dir` on `/data`, `key` (the expression
 /// given) and an untrusted codec; `body` runs inside it.
+///
+/// The checkpoint capability `cp` costs an Ed25519 key derivation in the
+/// interpreter each time a program runs, so it is made only for a body that
+/// uses it (a `legacy` body does not).
 fn program(key: &str, body: &str) -> String {
+    let uses_cp = body.contains(", cp");
+    let ed25519 = if uses_cp { "use std.ed25519\n" } else { "" };
+    let capability = if uses_cp { CAPABILITY } else { "" };
+    let cp = if uses_cp { CP } else { "" };
     format!(
         r#"use std.json
-use std.store
+{ed25519}use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
 
@@ -96,11 +120,11 @@ fn show(io: Stdout, rd: store.Reader<Item>, key: String) -> Result<(), IoError> 
     Ok(())
 }}
 
-fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
+{capability}fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = {key}
-    let codec = store.Codec.new(to_value, from_value)
+{cp}    let codec = store.Codec.new(to_value, from_value)
 {body}
     Ok(())
 }}
@@ -109,7 +133,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 }
 
 /// Print how the store opened, then every key `k1` to `k4`, or the error.
-const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
+const SHOW_ALL: &str = r#"    match store.read_protected(read, key, codec, cp) {
         Ok(rd) => {
             let how = rd.opened()
             io.println("opened: {how}")?
@@ -124,7 +148,7 @@ const SHOW_ALL: &str = r#"    match store.read(read, key, codec) {
 /// Open for writing and run `ops`, then print "done" or the error.
 fn writing(ops: &str) -> String {
     format!(
-        r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {{
+        r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
 {ops}
         "done"
@@ -143,7 +167,37 @@ fn put(key: &str, qty: i64) -> String {
 const SNAPSHOT: &str = "        let _ = st.snapshot()\n";
 
 fn world() -> FakeHost {
-    FakeHost::new().with_dir("data")
+    FakeHost::new().with_dir("data").with_dir("cp")
+}
+
+/// `body` for a store with no checkpoint: the calls that need no checkpoint
+/// capability.
+fn legacy(body: &str) -> String {
+    body.replace(
+        "store.read_protected(read, key, codec, cp)",
+        "store.read(read, key, codec)",
+    )
+    .replace(
+        "store.open(read, dir, key, codec, cp, ",
+        "store.open_unprotected(read, dir, key, codec, ",
+    )
+}
+
+/// A store with one record, `k0`, and no checkpoint, as one made before
+/// checkpoints is. The crash sweep runs on it: every commit of a protected
+/// store signs and every open verifies, some 0.3 s each in the interpreter,
+/// and the sweep opens the store after every crash. What it checks does not
+/// depend on the checkpoint, which has its own tests in `store_checkpoint.rs`.
+/// `k0` is not one of the keys that `SHOW_ALL` prints.
+fn old_world() -> FakeHost {
+    let mut built = world();
+    assert_eq!(
+        printed(&mut built, KEY, &writing(&put("k0", 0))),
+        "done\n",
+        "building the old store"
+    );
+    let log = built.file("data/log").expect("log").to_string();
+    world().with_file("data/log", &log)
 }
 
 /// Run `body` under `key` on `host`, and what it printed.
@@ -213,6 +267,9 @@ struct Files {
     other_snapshot: String,
     /// The same, then a second snapshot (at 4): the log holds record 4.
     newer_log: String,
+    /// The marker and the checkpoint (at 4) that `log`'s writer left.
+    marker: String,
+    checkpoint: String,
 }
 
 fn three(base: i64) -> String {
@@ -252,13 +309,18 @@ fn files() -> &'static Files {
                 .expect("snapshot")
                 .to_string(),
             newer_log: snapped.file("data/log").expect("log").to_string(),
+            marker: plain.file("data/protected").expect("marker").to_string(),
+            checkpoint: plain.file("cp/checkpoint").expect("checkpoint").to_string(),
         }
     })
 }
 
 /// What opening a store whose files are `with` prints, under `key`.
 fn open_with(key: &str, with: &[(&str, &str)]) -> String {
-    let mut host = world();
+    let f = files();
+    let mut host = world()
+        .with_file("data/protected", &f.marker)
+        .with_file("cp/checkpoint", &f.checkpoint);
     for (path, text) in with {
         host = host.with_file(&format!("data/{path}"), text);
     }
@@ -430,7 +492,7 @@ fn crash_program() -> String {
         let _ = io.println("snapshot")
         let _ = st.put("k3", Item(name: "c", qty: 3))
         let _ = io.println("ack 4")"#;
-    program(KEY, &writing(ops))
+    program(KEY, &legacy(&writing(ops)))
 }
 
 fn acked(printed: &[String]) -> usize {
@@ -441,19 +503,16 @@ fn acked(printed: &[String]) -> usize {
 /// without the `opened` line and the labels, and that line.
 fn recovered(fs: FakeHost) -> (String, String) {
     let mut host = fs;
-    let open = run(
-        &program(KEY, &writing("")),
+    // The open and the read are one program: it is checked once.
+    let both = run(
+        &program(KEY, &legacy(&format!("{}\n{SHOW_ALL}", writing("")))),
         &mut host,
         &["prog.osk".to_string()],
     );
-    assert_eq!(open.stdout, "done\n", "recovery open: {open:#?}");
-    let shown = run(
-        &program(KEY, SHOW_ALL),
-        &mut host,
-        &["prog.osk".to_string()],
-    );
-    assert_eq!(shown.exit_code, 0, "{shown:#?}");
-    let (opened, rest) = shown.stdout.split_once('\n').expect("opened line");
+    assert_eq!(both.exit_code, 0, "{both:#?}");
+    let (open, shown) = both.stdout.split_once('\n').expect("the open's line");
+    assert_eq!(open, "done", "recovery open: {both:#?}");
+    let (opened, rest) = shown.split_once('\n').expect("opened line");
     let rest = rest
         .lines()
         .map(|l| l.trim_end_matches(" untrusted"))
@@ -464,17 +523,25 @@ fn recovered(fs: FakeHost) -> (String, String) {
 
 #[test]
 fn a_crash_sweep_over_put_delete_and_snapshot_recovers_to_a_prefix() {
-    let mut host = CrashHost::new(world());
+    let mut host = CrashHost::new(old_world());
     let out = run(&crash_program(), &mut host, &["prog.osk".to_string()]);
     assert_eq!(out.stdout.lines().count(), 6, "{out:#?}");
     let recording = host.into_recording();
     let mut crashes = 0;
     let mut from_snapshot = 0;
     let mut trimmed = 0;
+    // Recovery depends only on the files: crash points that leave the same
+    // ones are recovered once.
+    let mut recoveries = std::collections::HashMap::new();
     recording.for_each_crash(Tears::Half, |crash| {
         crashes += 1;
         let n = acked(&crash.printed);
-        let (state, opened) = recovered(FakeHost::from_world(crash.fs.world()));
+        let fs = FakeHost::from_world(crash.fs.world());
+        let files = (fs.files_under("data"), fs.files_under("cp"));
+        let (state, opened) = recoveries
+            .entry(files)
+            .or_insert_with(|| recovered(fs))
+            .clone();
         let allowed: Vec<String> = (n..=4).map(state_after).collect();
         assert!(
             allowed.contains(&state),

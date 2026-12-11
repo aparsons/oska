@@ -34,6 +34,58 @@ pub struct Output {
     pub stderr: String,
 }
 
+/// Where an encrypted embedded asset's key comes from (ADR 0060,
+/// `--embed-encrypt`, ticket #1181): read once at run time, through a
+/// capability confined to exactly this one name or path, never a
+/// general-purpose one a program could widen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeySource {
+    /// `env:<VAR>`: the one named environment variable.
+    Env(String),
+    /// `file:<path>`: the one named file.
+    File(String),
+}
+
+/// An embedded asset's encryption (ADR 0060, ticket #1181): present only
+/// for a build that gave `--embed-encrypt`, in which case
+/// [`Host::embedded_asset`] gives the ciphertext and its 16-byte
+/// AES-128-GCM tag, rather than the plaintext, and `std.embedded.read`
+/// opens it with this nonce and the key [`KeySource`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedEncryption {
+    pub nonce: [u8; 12],
+    pub key_source: KeySource,
+}
+
+/// An embedded asset's obscuring (ADR 0060, `--embed-obscure`, ticket
+/// #1182): present only for a build that gave the flag, in which case
+/// `std.embedded.read` opens this layer with this nonce and `key`
+/// directly, the key compiled into the binary rather than read from
+/// anywhere outside it. When a build gave both `--embed-obscure` and
+/// `--embed-encrypt`, [`Host::embedded_asset`]'s bytes are sealed under
+/// the obscure key first and the encrypt key second, so `read` undoes
+/// the encrypt layer ([`EmbeddedEncryption`]) before this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedObscure {
+    pub nonce: [u8; 12],
+    pub key: [u8; 16],
+}
+
+/// An embedded asset's compression (ADR 0060, `--embed-compress`, ticket
+/// #1180): present only for an asset the build actually compressed (a
+/// build can give `--embed-compress` and still store some assets raw,
+/// when `std.block.compress` found nothing to shrink), in which case
+/// [`Host::embedded_asset`] gives the compressed block, and
+/// `std.embedded.read` decompresses it, bounded by `original_len`, the
+/// one length `std.block.decompress` needs that nothing else in the
+/// manifest already carries. Compression is the innermost layer (cheapest
+/// on raw data): applied first at build time, before obscuring or
+/// encrypting, and undone last at read time, after both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddedCompress {
+    pub original_len: u64,
+}
+
 /// The operating system, as the interpreter sees it.
 ///
 /// A host is `Send` because the interpreter runs on a thread of its own,
@@ -59,6 +111,78 @@ pub trait Host: Send {
 
     /// The environment variable `name`, if it is set to valid UTF-8.
     fn env_var(&mut self, name: &str) -> Option<String>;
+
+    /// The raw bytes of the embedded asset named `name`
+    /// (`std.embedded.read`, ADR 0060, ticket #1178): the build's own
+    /// `--embed`/`[[embed]]` asset of that name, read from where the
+    /// build put it (a file, for [`RealHost`]; an in-memory map, for
+    /// [`FakeHost`]). `None` when the build embedded no asset of that
+    /// name, which the checker (`CheckOptions::embedded_assets`) never
+    /// lets a checked program ask for; a host still answers `None`
+    /// rather than panic, so a mismatch between the checked names and
+    /// the host's is a clean refusal, not a crash. A host that embeds
+    /// nothing, such as most test hosts, answers `None` for every name.
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        let _ = name;
+        None
+    }
+
+    /// `name`'s encryption (ADR 0060, `--embed-encrypt`, ticket #1181):
+    /// `None` for a plain asset or a name the build does not embed,
+    /// in which case [`Host::embedded_asset`]'s bytes are the plaintext
+    /// itself; `Some` says [`Host::embedded_asset`] instead gives the
+    /// ciphertext and its tag, sealed under the nonce and key this
+    /// names. A host that embeds nothing encrypted, such as [`RealHost`]
+    /// today (`--embed-encrypt` is `oskac build`'s alone, which compiles
+    /// natively, never `oskac run`'s interpreter), answers `None` for
+    /// every name.
+    fn embedded_asset_encryption(&mut self, name: &str) -> Option<EmbeddedEncryption> {
+        let _ = name;
+        None
+    }
+
+    /// `name`'s obscuring (ADR 0060, `--embed-obscure`, ticket #1182):
+    /// `None` for a name the build did not obscure, in which case
+    /// [`Host::embedded_asset`]'s bytes (after undoing
+    /// [`Host::embedded_asset_encryption`], when that also applies) are
+    /// the plaintext itself; `Some` names the nonce and key, compiled
+    /// into the binary, this layer was sealed under. A host that
+    /// embeds nothing obscured, such as [`RealHost`] today
+    /// (`--embed-obscure` is `oskac build`'s alone, which compiles
+    /// natively, never `oskac run`'s interpreter), answers `None` for
+    /// every name.
+    fn embedded_asset_obscure(&mut self, name: &str) -> Option<EmbeddedObscure> {
+        let _ = name;
+        None
+    }
+
+    /// `name`'s compression (ADR 0060, `--embed-compress`, ticket #1180):
+    /// `None` for an asset the build stored raw (no `--embed-compress`,
+    /// or the asset did not shrink), in which case
+    /// [`Host::embedded_asset`]'s bytes (after undoing
+    /// [`Host::embedded_asset_encryption`] and
+    /// [`Host::embedded_asset_obscure`], when those also apply) are the
+    /// original bytes themselves; `Some` names the original length
+    /// `std.embedded.read` decompresses to. A host that embeds nothing
+    /// compressed, such as [`RealHost`] today (`--embed-compress` is
+    /// `oskac build`'s alone, which compiles natively, never `oskac
+    /// run`'s interpreter), answers `None` for every name.
+    fn embedded_asset_compress(&mut self, name: &str) -> Option<EmbeddedCompress> {
+        let _ = name;
+        None
+    }
+
+    /// The bytes of the single file at `path` (ADR 0060, ticket #1181):
+    /// `--embed-encrypt=file:<path>`'s key, read through a capability
+    /// confined to exactly this one path, the same way
+    /// [`Host::open_file_root`] and [`Host::read_file_beneath`] confine
+    /// an ordinary `FileRead` restricted with `restrict_to_file` — this
+    /// is that same confinement, called directly by `std.embedded.read`
+    /// alone, with no general-purpose capability a program could widen.
+    fn embedded_key_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        let root = self.open_file_root(Path::new(path))?;
+        self.read_file_beneath(&root, &[])
+    }
 
     /// The current time, in milliseconds since the Unix epoch.
     fn now_millis(&mut self) -> i128;
@@ -496,6 +620,10 @@ pub struct RealHost {
     /// Whether `std.dns` honors the `OSKA_DNS_*` test variables
     /// ([`RealHost::with_dns_test_hooks`]); off unless the embedder says.
     dns_test_hooks: bool,
+    /// The build's embedded assets (ADR 0060's `--embed`/`[[embed]]`), by
+    /// name, to the file each one's bytes come from
+    /// ([`RealHost::with_embedded_assets`]). Empty for a build with none.
+    embedded_assets: BTreeMap<String, PathBuf>,
 }
 
 impl Default for RealHost {
@@ -517,7 +645,17 @@ impl RealHost {
             lines: None,
             name_files: None,
             dns_test_hooks: false,
+            embedded_assets: BTreeMap::new(),
         }
+    }
+
+    /// A real host whose `std.embedded.read` reads `assets`' files: the
+    /// build's embedded-asset names, to the file each one's bytes come
+    /// from (ADR 0060's `--embed`/`[[embed]]`, resolved by `oskac`, which
+    /// threads them through to `oskac run` and `oskac test`).
+    pub fn with_embedded_assets(mut self, assets: BTreeMap<String, PathBuf>) -> Self {
+        self.embedded_assets = assets;
+        self
     }
 
     /// Whether name resolution honors the environment variables
@@ -618,6 +756,10 @@ impl Host for RealHost {
 
     fn env_var(&mut self, name: &str) -> Option<String> {
         std::env::var(name).ok()
+    }
+
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.embedded_assets.get(name)?).ok()
     }
 
     fn now_millis(&mut self) -> i128 {
@@ -1024,6 +1166,20 @@ pub struct FakeHost {
     printed: Vec<String>,
     stdin: VecDeque<String>,
     env: BTreeMap<String, String>,
+    /// The build's embedded assets (ADR 0060), by name, to their raw
+    /// bytes ([`FakeHost::with_embedded_asset`]): plaintext for a plain
+    /// asset, or the ciphertext and its tag for one
+    /// [`FakeHost::with_encrypted_embedded_asset`] made encrypted.
+    embedded_assets: BTreeMap<String, Vec<u8>>,
+    /// Every embedded asset's encryption (ADR 0060, ticket #1181), by
+    /// name, for one [`FakeHost::with_encrypted_embedded_asset`] made.
+    embedded_encryption: BTreeMap<String, EmbeddedEncryption>,
+    /// Every embedded asset's obscuring (ADR 0060, ticket #1182), by
+    /// name, for one [`FakeHost::with_obscured_embedded_asset`] made.
+    embedded_obscure: BTreeMap<String, EmbeddedObscure>,
+    /// Every embedded asset's compression (ADR 0060, ticket #1180), by
+    /// name, for one [`FakeHost::with_compressed_embedded_asset`] made.
+    embedded_compress: BTreeMap<String, EmbeddedCompress>,
     files: BTreeMap<PathBuf, Vec<u8>>,
     /// The files only their owner may use (mode `0o600`); every other
     /// file has mode `0o644`.
@@ -1067,6 +1223,10 @@ impl Default for FakeHost {
             printed: Vec::new(),
             stdin: VecDeque::new(),
             env: BTreeMap::new(),
+            embedded_assets: BTreeMap::new(),
+            embedded_encryption: BTreeMap::new(),
+            embedded_obscure: BTreeMap::new(),
+            embedded_compress: BTreeMap::new(),
             files: BTreeMap::new(),
             private: BTreeSet::new(),
             dirs: BTreeSet::new(),
@@ -1099,6 +1259,115 @@ impl FakeHost {
     /// The host with environment variable `name` set to `value`.
     pub fn with_env(mut self, name: &str, value: &str) -> Self {
         self.env.insert(name.to_string(), value.to_string());
+        self
+    }
+
+    /// The host with embedded asset `name` set to `bytes`
+    /// (`std.embedded.read`, ADR 0060, ticket #1178), as if the build had
+    /// embedded a file of those bytes under that name.
+    pub fn with_embedded_asset(mut self, name: &str, bytes: impl Into<Vec<u8>>) -> Self {
+        self.embedded_assets.insert(name.to_string(), bytes.into());
+        self
+    }
+
+    /// The host with embedded asset `name` set to `sealed` (the
+    /// ciphertext and its 16-byte AES-128-GCM tag), as if a build with
+    /// `--embed-encrypt` had sealed it under `nonce` and the key
+    /// `key_source` names (ADR 0060, ticket #1181): `std.embedded.read`
+    /// opens it with the key it reads back through `key_source`.
+    pub fn with_encrypted_embedded_asset(
+        mut self,
+        name: &str,
+        sealed: impl Into<Vec<u8>>,
+        nonce: [u8; 12],
+        key_source: KeySource,
+    ) -> Self {
+        self.embedded_assets.insert(name.to_string(), sealed.into());
+        self.embedded_encryption
+            .insert(name.to_string(), EmbeddedEncryption { nonce, key_source });
+        self
+    }
+
+    /// The host with embedded asset `name` set to `sealed` (the
+    /// ciphertext and its 16-byte AES-128-GCM tag), as if a build with
+    /// `--embed-obscure` had sealed it under `nonce` and `key`, the key
+    /// compiled into the binary (ADR 0060, ticket #1182):
+    /// `std.embedded.read` opens it with `key` directly, never reading
+    /// it from anywhere outside the binary.
+    pub fn with_obscured_embedded_asset(
+        mut self,
+        name: &str,
+        sealed: impl Into<Vec<u8>>,
+        nonce: [u8; 12],
+        key: [u8; 16],
+    ) -> Self {
+        self.embedded_assets.insert(name.to_string(), sealed.into());
+        self.embedded_obscure
+            .insert(name.to_string(), EmbeddedObscure { nonce, key });
+        self
+    }
+
+    /// The host with embedded asset `name`'s stored bytes set to
+    /// `bytes`, without touching whichever of its encryption or
+    /// obscuring are already set: how a test composes both layers
+    /// (ADR 0060, ticket #1182), by setting the final, doubly-sealed
+    /// bytes once and then [`FakeHost::with_embedded_encryption`] and
+    /// [`FakeHost::with_embedded_obscuring`] to describe each layer.
+    pub fn with_embedded_asset_bytes(mut self, name: &str, bytes: impl Into<Vec<u8>>) -> Self {
+        self.embedded_assets.insert(name.to_string(), bytes.into());
+        self
+    }
+
+    /// The host with `name`'s encryption set to `nonce` and
+    /// `key_source`, without touching its stored bytes: the other half
+    /// of [`FakeHost::with_embedded_asset_bytes`], for composing
+    /// `--embed-encrypt` with `--embed-obscure` in one test.
+    pub fn with_embedded_encryption(
+        mut self,
+        name: &str,
+        nonce: [u8; 12],
+        key_source: KeySource,
+    ) -> Self {
+        self.embedded_encryption
+            .insert(name.to_string(), EmbeddedEncryption { nonce, key_source });
+        self
+    }
+
+    /// The host with `name`'s obscuring set to `nonce` and `key`,
+    /// without touching its stored bytes: the other half of
+    /// [`FakeHost::with_embedded_asset_bytes`], for composing
+    /// `--embed-obscure` with `--embed-encrypt` in one test.
+    pub fn with_embedded_obscuring(mut self, name: &str, nonce: [u8; 12], key: [u8; 16]) -> Self {
+        self.embedded_obscure
+            .insert(name.to_string(), EmbeddedObscure { nonce, key });
+        self
+    }
+
+    /// The host with embedded asset `name` set to `compressed` (a
+    /// `std.block` block), as if a build with `--embed-compress` had
+    /// compressed it (ADR 0060, ticket #1180): `std.embedded.read`
+    /// decompresses it, bounded by `original_len`.
+    pub fn with_compressed_embedded_asset(
+        mut self,
+        name: &str,
+        compressed: impl Into<Vec<u8>>,
+        original_len: u64,
+    ) -> Self {
+        self.embedded_assets
+            .insert(name.to_string(), compressed.into());
+        self.embedded_compress
+            .insert(name.to_string(), EmbeddedCompress { original_len });
+        self
+    }
+
+    /// The host with `name`'s compression set to `original_len`, without
+    /// touching its stored bytes: the other half of
+    /// [`FakeHost::with_embedded_asset_bytes`], for composing
+    /// `--embed-compress` with `--embed-encrypt` and/or `--embed-obscure`
+    /// in one test.
+    pub fn with_embedded_compression(mut self, name: &str, original_len: u64) -> Self {
+        self.embedded_compress
+            .insert(name.to_string(), EmbeddedCompress { original_len });
         self
     }
 
@@ -1548,6 +1817,22 @@ impl Host for FakeHost {
         self.env.get(name).cloned()
     }
 
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        self.embedded_assets.get(name).cloned()
+    }
+
+    fn embedded_asset_encryption(&mut self, name: &str) -> Option<EmbeddedEncryption> {
+        self.embedded_encryption.get(name).cloned()
+    }
+
+    fn embedded_asset_obscure(&mut self, name: &str) -> Option<EmbeddedObscure> {
+        self.embedded_obscure.get(name).cloned()
+    }
+
+    fn embedded_asset_compress(&mut self, name: &str) -> Option<EmbeddedCompress> {
+        self.embedded_compress.get(name).copied()
+    }
+
     fn now_millis(&mut self) -> i128 {
         0
     }
@@ -1822,8 +2107,17 @@ impl Host for FakeHost {
         if from_path == to_path {
             return Ok(());
         }
+        // A rename moves the file as it is, its permissions with it: a private
+        // file stays private under its new name, and one it replaced is gone.
+        let private = self.private.remove(&from_path);
         let bytes = self.take_file(&from_path, root, from)?;
-        self.put_file(to_path, &bytes)
+        self.put_file(to_path.clone(), &bytes)?;
+        if private {
+            self.private.insert(to_path);
+        } else {
+            self.private.remove(&to_path);
+        }
+        Ok(())
     }
 
     fn net_connect(&mut self, host: &str, port: i128) -> io::Result<oska_sys::NetStream> {
@@ -1856,5 +2150,91 @@ impl Host for FakeHost {
 
     fn take_output(&mut self) -> Output {
         std::mem::take(&mut self.output)
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+mod tests {
+    use super::*;
+
+    /// The refusal of `name` by [`windows_file_name`], or `None` when it is accepted.
+    fn refusal(name: &str) -> Option<io::Error> {
+        windows_file_name(name).err()
+    }
+
+    #[test]
+    fn a_colon_in_a_name_is_refused_as_an_alternate_data_stream() {
+        for name in ["a:b", "file.txt:stream", ":x", "C:"] {
+            let error = refusal(name).expect("a name with a colon is refused");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{name}");
+            let message = error.to_string();
+            assert!(message.contains(name), "{message}");
+            assert!(message.contains("alternate data stream"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_device_name_is_refused_with_or_without_an_extension_in_any_case() {
+        for name in [
+            "CON",
+            "con",
+            "Prn",
+            "AUX",
+            "NUL",
+            "nul.txt",
+            "COM1",
+            "com9",
+            "LPT1",
+            "lpt9.log",
+            "CONIN$",
+            "conout$",
+            "con.tar.gz",
+            "NUL  ",
+            "aux .txt",
+            "COM\u{b9}",
+            "LPT\u{b2}",
+            "LPT\u{b3}.x",
+        ] {
+            let error = refusal(name).expect("a device name is refused");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{name}");
+            let message = error.to_string();
+            assert!(message.contains(name), "{message}");
+            assert!(message.contains("Windows device name"), "{message}");
+        }
+    }
+
+    #[test]
+    fn names_that_only_resemble_a_device_are_accepted() {
+        for name in [
+            "COM0",
+            "COM10",
+            "LPT0",
+            "LPT10",
+            "COMA",
+            "CONSOLE",
+            "NULL",
+            "CON1",
+            "AUXX",
+            "xcon",
+            "a.con",
+            "report.txt",
+            "COM",
+            "LPT",
+            "",
+            "..data",
+        ] {
+            assert!(refusal(name).is_none(), "{name} is a plain file name");
+        }
+    }
+
+    #[test]
+    fn windows_names_checks_every_name_on_windows_and_none_elsewhere() {
+        let names = ["ok".to_string(), "CON".to_string()];
+        assert_eq!(windows_names(&names).is_err(), cfg!(windows));
+        assert!(windows_names(&["ok".to_string()]).is_ok());
     }
 }

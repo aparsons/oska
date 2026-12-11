@@ -654,7 +654,7 @@ impl Linker {
         for name in names.iter().filter(|_| !plain) {
             self.not_a_prelude_name(ast, name);
         }
-        self.prelude_std_names(index, ast, &mut scope);
+        self.prelude_std_names(index, &mut scope);
         for (name, declared) in &self.declared[index] {
             scope.names.insert(name.clone(), declared.key.clone());
         }
@@ -672,9 +672,9 @@ impl Linker {
     /// The names of the `std` modules written in Oska that the prelude
     /// brings into every module (`prelude::PRELUDE_STD`, `Map` and
     /// `Entry`), when the program has the module: they are in `scope`
-    /// with no `use`. A module that declares one of them is reported, as
-    /// for any prelude name, in a single file too.
-    fn prelude_std_names(&mut self, index: usize, ast: &Module, scope: &mut Scope) {
+    /// with no `use`. A module that declares one of them wins: its own
+    /// items are put in `scope` after these (ADR 0052).
+    fn prelude_std_names(&mut self, index: usize, scope: &mut Scope) {
         for (target, path) in self.paths.clone().iter().enumerate() {
             if target == index {
                 continue;
@@ -686,18 +686,6 @@ impl Linker {
                 scope
                     .names
                     .insert((*name).to_string(), declared.key.clone());
-                if let Some(ident) = ast
-                    .items
-                    .iter()
-                    .filter_map(item_name)
-                    .find(|i| i.name == *name)
-                {
-                    self.diagnostics.push(Diagnostic::new(
-                        codes::DUPLICATE_NAME,
-                        format!("`{name}` is already declared in the prelude"),
-                        ident.span,
-                    ));
-                }
             }
         }
     }
@@ -707,6 +695,7 @@ impl Linker {
     fn not_a_prelude_name(&mut self, ast: &Module, name: &str) {
         let in_prelude = prelude::PRIMITIVES.contains(&name)
             || name == ty::UNTRUSTED
+            || name == ty::CLASSIFIED
             || prelude::module()
                 .items
                 .iter()
@@ -1263,7 +1252,13 @@ impl Rewriter<'_> {
                 }
             }
             TypeKind::Path { segments, args } => {
-                for arg in args {
+                // The level in `Classified<String, Confidential>` is a
+                // name of the flag, not of a type.
+                let classified = matches!(segments.as_slice(), [i] if i.name == ty::CLASSIFIED);
+                for arg in args
+                    .iter_mut()
+                    .take(if classified { 1 } else { usize::MAX })
+                {
                     self.ty(arg);
                 }
                 match segments.as_mut_slice() {

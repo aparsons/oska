@@ -291,6 +291,14 @@ impl TestReport {
     /// `--update`, `"snapshots":[{"path":...,"status":...}]` after those
     /// lists the snapshots it wrote, each `new` or `changed`.
     pub fn to_json(&self) -> String {
+        self.to_json_with_coverage(None)
+    }
+
+    /// [`TestReport::to_json`] with `"coverage":<coverage>` after the
+    /// snapshots, when `coverage` is the JSON of a coverage report
+    /// (`oskac test --coverage`).
+    pub fn to_json_with_coverage(&self, coverage: Option<&str>) -> String {
+        let coverage = coverage.map_or_else(String::new, |c| format!(",\"coverage\":{c}"));
         let tests: Vec<String> = self
             .tests
             .iter()
@@ -331,7 +339,7 @@ impl TestReport {
             format!(",\"snapshots\":[{}]", written.join(","))
         });
         format!(
-            "{{\"tests\":[{}],\"passed\":{},\"failed\":{},\"skipped\":{}{filtered}{snapshots},\"diagnostics\":[{}]}}",
+            "{{\"tests\":[{}],\"passed\":{},\"failed\":{},\"skipped\":{}{filtered}{snapshots}{coverage},\"diagnostics\":[{}]}}",
             tests.join(","),
             self.count(TestStatus::Passed),
             self.count(TestStatus::Failed),
@@ -383,6 +391,35 @@ pub fn test_refusal(program: &Program) -> Option<Diagnostic> {
 /// does after it has checked its source: `oskac test` on a package passes
 /// the program of `oska_check::check_package` here.
 pub fn test_program(program: &Program, host: &mut dyn Host, options: TestOptions) -> TestReport {
+    run_tests(program, host, options, None)
+}
+
+/// How many times each coverable unit ran, by the byte offset where it
+/// starts in the program's text (ADR 0030): what a run counted under
+/// `oskac test --coverage`. `oska_check::Locator::line_hits` turns it into
+/// lines.
+pub type Hits = std::collections::BTreeMap<usize, u64>;
+
+/// [`test_program`], counting the coverable units the tests run (`oskac
+/// test --coverage`). The counts of a test that panics are kept, and the
+/// tests that are filtered out or skipped add none. Counting changes
+/// nothing the tests do or report.
+pub fn test_program_covered(
+    program: &Program,
+    host: &mut dyn Host,
+    options: TestOptions,
+) -> (TestReport, Hits) {
+    let mut hits = Hits::new();
+    let report = run_tests(program, host, options, Some(&mut hits));
+    (report, hits)
+}
+
+fn run_tests(
+    program: &Program,
+    host: &mut dyn Host,
+    options: TestOptions,
+    mut hits: Option<&mut Hits>,
+) -> TestReport {
     if let Some(refusal) = test_refusal(program) {
         return TestReport {
             tests: Vec::new(),
@@ -391,6 +428,7 @@ pub fn test_program(program: &Program, host: &mut dyn Host, options: TestOptions
             snapshots: None,
         };
     }
+    let covered = hits.is_some();
     let tests = program
         .tests
         .iter()
@@ -402,23 +440,40 @@ pub fn test_program(program: &Program, host: &mut dyn Host, options: TestOptions
                 (false, _) => Some(on_interpreter_stack(|| {
                     let world = Some(FakeHost::new());
                     let mut host = TestHost::new(world, &mut *host, test);
-                    let outcome = run_one(program, test, &mut host, seed);
-                    (outcome, host.snapshots, crate::tasks::take_seeded())
+                    let (outcome, counted) = run_one(program, test, &mut host, covered, seed);
+                    (
+                        outcome,
+                        host.snapshots,
+                        counted,
+                        crate::tasks::take_seeded(),
+                    )
                 })),
                 (true, true) => Some(on_interpreter_stack(|| {
                     let mut host = TestHost::new(None, &mut *host, test);
-                    let outcome = run_one(program, test, &mut host, seed);
-                    (outcome, host.snapshots, crate::tasks::take_seeded())
+                    let (outcome, counted) = run_one(program, test, &mut host, covered, seed);
+                    (
+                        outcome,
+                        host.snapshots,
+                        counted,
+                        crate::tasks::take_seeded(),
+                    )
                 })),
                 (true, false) => None,
             };
             let (outcome, recorded, seeded) = match outcome {
                 None => (None, Vec::new(), false),
-                Some((outcome, recorded, seeded)) => (
-                    Some(outcome.map_err(Panic::into_diagnostic)),
-                    recorded,
-                    seeded,
-                ),
+                Some((outcome, recorded, counted, seeded)) => {
+                    if let Some(hits) = hits.as_deref_mut() {
+                        for (at, count) in counted {
+                            *hits.entry(at).or_default() += count;
+                        }
+                    }
+                    (
+                        Some(outcome.map_err(Panic::into_diagnostic)),
+                        recorded,
+                        seeded,
+                    )
+                }
             };
             let mut result = test_result(test, outcome, recorded, started);
             result.seed = seeded.then_some(seed);
@@ -478,11 +533,22 @@ fn whole_millis(took: Duration) -> u64 {
     u64::try_from(took.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Run one test on `host`, in an interpreter of its own.
-fn run_one(program: &Program, test: &Test, host: &mut dyn Host, seed: u64) -> Result<(), Panic> {
-    Interpreter::new(program, host)
-        .with_root(&oska_syntax::Frame::test(&test.name))
-        .run_test(&test.body, test_context(seed))
+/// Run one test on `host`, in an interpreter of its own, with the
+/// coverable units it ran when `covered`.
+fn run_one(
+    program: &Program,
+    test: &Test,
+    host: &mut dyn Host,
+    covered: bool,
+    seed: u64,
+) -> (Result<(), Panic>, Hits) {
+    let mut interpreter =
+        Interpreter::new(program, host).with_root(&oska_syntax::Frame::test(&test.name));
+    if covered {
+        interpreter = interpreter.with_coverage();
+    }
+    let outcome = interpreter.run_test(&test.body, test_context(seed));
+    (outcome, interpreter.take_coverage())
 }
 
 /// The seed of the test named `label` in `tests`, if it used its `t.sched`.
@@ -596,6 +662,10 @@ impl Host for TestHost<'_> {
 
     fn env_var(&mut self, name: &str) -> Option<String> {
         self.world().env_var(name)
+    }
+
+    fn embedded_asset(&mut self, name: &str) -> Option<Vec<u8>> {
+        self.world().embedded_asset(name)
     }
 
     fn now_millis(&mut self) -> i128 {

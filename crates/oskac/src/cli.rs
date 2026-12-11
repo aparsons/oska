@@ -6,6 +6,8 @@ oskac - the Oska compiler
 
 USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
+    oskac lex --tables                     Print the lexer's keyword, operator
+                                           and literal tables as JSON
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
@@ -41,6 +43,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -49,7 +52,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -77,6 +85,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -89,7 +99,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -134,6 +152,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,
@@ -183,6 +205,11 @@ pub(crate) struct Flags {
     /// `--interpret`: `oskac run` and `oskac test` use the interpreter
     /// on a host with a native backend too (`native.rs`).
     pub(crate) interpret: bool,
+    /// `--coverage`: `oskac test` counts the lines the tests run and ends
+    /// its report with a per-function summary (`coverage.rs`).
+    pub(crate) coverage: bool,
+    /// `--coverage-lcov=<path>`: also write an LCOV tracefile there.
+    pub(crate) coverage_lcov: Option<&'static str>,
     /// `--dry-run`: `oskac fix` prints the diff it would write, and
     /// writes nothing.
     pub(crate) dry_run: bool,
@@ -209,6 +236,9 @@ pub(crate) struct Flags {
     /// `--no-identify`: `oskac self check` does not compare this binary with
     /// the release's signed checksums.
     pub(crate) no_identify: bool,
+    /// `--tables`: `oskac lex` prints the lexer's keyword, operator and
+    /// literal tables as JSON instead of a file's tokens.
+    pub(crate) tables: bool,
     /// `--allow-downgrade`: `oskac self update --version X` may install an
     /// older release.
     pub(crate) allow_downgrade: bool,
@@ -225,6 +255,14 @@ pub(crate) struct Flags {
     /// `--allow-variable-time`: `oskac build --target wasm32` builds a
     /// program that computes on a secret integer, and notes it (ADR 0047).
     pub(crate) allow_variable_time: bool,
+    /// `--embed-compress`: `oskac build` compresses every embedded asset
+    /// (ADR 0060, ticket #1172).
+    pub(crate) embed_compress: bool,
+    /// `--embed-obscure`: `oskac build` obscures every embedded asset
+    /// with a key compiled into the binary, raising the cost of a
+    /// casual scan; it composes with `--embed-encrypt` (ADR 0060,
+    /// ticket #1182).
+    pub(crate) embed_obscure: bool,
 }
 
 /// A command line, parsed: the command and its operands, the flags, the
@@ -256,15 +294,22 @@ pub(crate) struct CommandLine {
     /// `--filter <substring>`: `oskac test` runs only the tests whose
     /// names contain it.
     pub(crate) filter: Option<String>,
-    /// Why `--filter` is missing its substring, empty or repeated: a
+    /// Why `--filter` is missing its substring, empty or repeated, or
+    /// `--coverage-lcov=` has no path: a
     /// usage error.
-    pub(crate) filter_error: Option<&'static str>,
+    pub(crate) usage_error: Option<&'static str>,
     /// The run limits (`--max-steps=<n>`, `--timeout=<ms>`,
     /// `--max-output=<bytes>`, `--max-memory=<bytes>`), which only `oskac
     /// run` takes.
     pub(crate) limits: oska_check::limits::Limits,
     /// Why a limit flag is malformed or repeated: a usage error.
     pub(crate) limit_error: Option<String>,
+    /// Every `--embed <path>[=<name>]`, as written, in order (ADR 0060,
+    /// ticket #1172).
+    pub(crate) embed: Vec<String>,
+    /// `--embed-encrypt`'s value: absent when the flag was not given,
+    /// empty when it was given with no `=<key-source>`.
+    pub(crate) embed_encrypt: Option<String>,
     pub(crate) program_args: Vec<String>,
 }
 
@@ -324,7 +369,7 @@ impl CommandLine {
                 // A flag after `--filter` is not its substring.
                 "--filter" => match args.next_if(|next| !next.starts_with("--")) {
                     Some(filter) => line.take_filter(filter),
-                    None => line.refuse_filter("--filter needs a substring after it"),
+                    None => line.refuse_usage("--filter needs a substring after it"),
                 },
                 filter if filter.starts_with("--filter=") => {
                     line.take_filter(filter["--filter=".len()..].to_string());
@@ -335,9 +380,9 @@ impl CommandLine {
                 seed if seed.starts_with("--seed=") => {
                     match seed["--seed=".len()..].parse::<u64>() {
                         Ok(seed) if line.flags.seed.is_none() => line.flags.seed = Some(seed),
-                        Ok(_) => line.refuse_filter("--seed is given more than once"),
+                        Ok(_) => line.refuse_usage("--seed is given more than once"),
                         Err(_) => {
-                            line.refuse_filter("--seed takes a whole number, such as --seed=7")
+                            line.refuse_usage("--seed takes a whole number, such as --seed=7")
                         }
                     }
                 }
@@ -347,16 +392,28 @@ impl CommandLine {
                             line.flags.workers = Some(count);
                         }
                         Ok(0) | Err(_) => {
-                            line.refuse_filter(
+                            line.refuse_usage(
                                 "--workers takes a positive whole number, such as --workers=4",
                             );
                         }
-                        Ok(_) => line.refuse_filter("--workers is given more than once"),
+                        Ok(_) => line.refuse_usage("--workers is given more than once"),
                     }
                 }
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
+                "--coverage" => line.flags.coverage = true,
+                lcov if lcov.starts_with("--coverage-lcov=") => {
+                    line.flags.coverage = true;
+                    if let Some(path) = lcov.strip_prefix("--coverage-lcov=") {
+                        if path.is_empty() {
+                            line.refuse_usage("--coverage-lcov needs a path after the `=`");
+                        }
+                        // `Flags` is `Copy`: the path lives as long as the
+                        // process, and the last flag wins.
+                        line.flags.coverage_lcov = Some(Box::leak(path.into()));
+                    }
+                }
                 "--dry-run" => line.flags.dry_run = true,
                 "--placeholders" => line.flags.placeholders = true,
                 "--check" => line.flags.check = true,
@@ -366,12 +423,28 @@ impl CommandLine {
                 "--no-agent-files" => line.flags.no_agent_files = true,
                 "--update" => line.flags.update = true,
                 "--no-identify" => line.flags.no_identify = true,
+                "--tables" => line.flags.tables = true,
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
                 "--main" => line.flags.main = true,
                 "--compare" => line.flags.compare = true,
                 "--allow-variable-time" => line.flags.allow_variable_time = true,
+                "--embed" => match args.next() {
+                    Some(value) => line.embed.push(value),
+                    None => line.positional.push(arg),
+                },
+                embed if embed.starts_with("--embed=") => {
+                    line.embed.push(embed["--embed=".len()..].to_string());
+                }
+                "--embed-compress" => line.flags.embed_compress = true,
+                "--embed-obscure" => line.flags.embed_obscure = true,
+                "--embed-encrypt" => {
+                    line.embed_encrypt.get_or_insert(String::new());
+                }
+                encrypt if encrypt.starts_with("--embed-encrypt=") => {
+                    line.embed_encrypt = Some(encrypt["--embed-encrypt=".len()..].to_string());
+                }
                 event if event.starts_with("--event=") => {
                     line.event = Some(event["--event=".len()..].to_string());
                 }
@@ -411,17 +484,17 @@ impl CommandLine {
     /// empty or a filter was given before.
     fn take_filter(&mut self, filter: String) {
         if self.filter.is_some() {
-            self.refuse_filter("--filter is given more than once");
+            self.refuse_usage("--filter is given more than once");
         } else if filter.is_empty() {
-            self.refuse_filter("--filter takes a substring that is not empty");
+            self.refuse_usage("--filter takes a substring that is not empty");
         } else {
             self.filter = Some(filter);
         }
     }
 
-    /// Record why `--filter` is a usage error, if it is not one already.
-    fn refuse_filter(&mut self, error: &'static str) {
-        self.filter_error.get_or_insert(error);
+    /// Record why a flag is a usage error, if it is not one already.
+    fn refuse_usage(&mut self, error: &'static str) {
+        self.usage_error.get_or_insert(error);
     }
 }
 
@@ -461,6 +534,8 @@ mod tests {
                 seed: None,
                 workers: None,
                 interpret: false,
+                coverage: false,
+                coverage_lcov: None,
                 dry_run: false,
                 placeholders: false,
                 check: false,
@@ -470,12 +545,15 @@ mod tests {
                 no_agent_files: false,
                 update: false,
                 no_identify: false,
+                tables: false,
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,
                 main: false,
                 compare: false,
                 allow_variable_time: false,
+                embed_compress: false,
+                embed_obscure: false,
             }
         );
         assert!(line.program_args.is_empty());
@@ -511,6 +589,32 @@ mod tests {
         let line = parse(&["build", "f.osk", "--target"]);
         assert_eq!(line.positional, ["build", "f.osk", "--target"]);
         assert_eq!(line.target, None);
+    }
+
+    #[test]
+    fn embed_is_repeatable_and_takes_a_value_or_an_equals_sign() {
+        let line = parse(&["build", "--embed", "a.txt", "--embed=b.txt=name", "f.osk"]);
+        assert_eq!(line.positional, ["build", "f.osk"]);
+        assert_eq!(line.embed, ["a.txt", "b.txt=name"]);
+        // With nothing after it, `--embed` is left positional: a usage error.
+        let line = parse(&["build", "f.osk", "--embed"]);
+        assert_eq!(line.positional, ["build", "f.osk", "--embed"]);
+        assert!(line.embed.is_empty());
+    }
+
+    #[test]
+    fn embed_compress_and_embed_obscure_are_plain_flags() {
+        let line = parse(&["build", "--embed-compress", "--embed-obscure", "f.osk"]);
+        assert!(line.flags.embed_compress);
+        assert!(line.flags.embed_obscure);
+    }
+
+    #[test]
+    fn embed_encrypt_may_be_bare_or_take_a_key_source() {
+        let line = parse(&["build", "--embed-encrypt", "f.osk"]);
+        assert_eq!(line.embed_encrypt.as_deref(), Some(""));
+        let line = parse(&["build", "--embed-encrypt=env:MY_KEY", "f.osk"]);
+        assert_eq!(line.embed_encrypt.as_deref(), Some("env:MY_KEY"));
     }
 
     #[test]

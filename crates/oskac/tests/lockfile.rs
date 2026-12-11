@@ -43,8 +43,15 @@ fn a_cached_package_is_locked_and_a_change_on_disk_is_refused() {
             ("oska.toml", b"[package]\n"),
         ],
     );
-    let entry =
-        LockEntry::of(URL, "1.2.0", &read(&cache), &["Fs".to_string()], sha).expect("entry");
+    let entry = LockEntry::of(
+        URL,
+        "1.2.0",
+        "2026",
+        &read(&cache),
+        &["Fs".to_string()],
+        sha,
+    )
+    .expect("entry");
     // The same hash as the pure test's CRLF fixture: contents hash as stored.
     assert_eq!(
         entry.sha256,

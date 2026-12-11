@@ -87,6 +87,22 @@ pub enum Symbol {
     /// ([`crate::intrinsics::Platform::imports`]), once the dynamic
     /// loader has bound it.
     Import(u16),
+    /// The embedded-asset manifest the file format appends right after
+    /// [`Module::rodata`] (ADR 0060, ticket #1178): its first byte, the
+    /// little-endian asset count that starts the manifest `elf.rs`,
+    /// `macho.rs` and `pe.rs` document. Empty (no assets embedded) when
+    /// the build embeds nothing; `std.rt`'s `embedded_read` never
+    /// reaches it then, since the checker never lets a program whose
+    /// build embeds nothing name an asset.
+    Embedded,
+    /// Right after the embedded-asset manifest's last byte: one past the
+    /// end of the whole manifest and payload. `std.rt`'s `embedded_read`
+    /// never reads at or past this address, however a stored length or
+    /// offset inside the manifest is corrupted (ticket #1178): it is the
+    /// one bound the generated code trusts, since the file format gives
+    /// it the same way it gives [`Symbol::Embedded`], not from a byte
+    /// the manifest itself carries.
+    EmbeddedEnd,
 }
 
 /// An integer type, as checked arithmetic sees it: its width in bits and
@@ -316,6 +332,42 @@ pub enum Inst {
         offset: u32,
         src: Temp,
     },
+    /// `dst =` the 64-bit word at address `base`, and the word becomes
+    /// that value plus `src`, wrapping, as one step no other thread can
+    /// split. Every thread sees the writes before it as done and the
+    /// writes after it as not (sequentially consistent). `base` is 8-byte
+    /// aligned. Atomic reference counts and the claim of a task use it
+    /// (ADR 0046).
+    AtomicAdd {
+        dst: Temp,
+        base: Temp,
+        src: Temp,
+    },
+    /// `dst =` the 64-bit word at address `base`, and if that is `expected`
+    /// the word becomes `new`, as one step no other thread can split, with
+    /// the ordering of [`Inst::AtomicAdd`]. So `dst == expected` says the
+    /// swap happened. `base` is 8-byte aligned.
+    AtomicCas {
+        dst: Temp,
+        base: Temp,
+        expected: Temp,
+        new: Temp,
+    },
+    /// `dst =` this thread's pointer: the address last given to
+    /// [`Inst::SetThreadPointer`] on this thread, which the allocator's
+    /// per-thread state hangs from. Only valid after one was set on this
+    /// thread: reading before it is undefined.
+    ThreadPointer {
+        dst: Temp,
+    },
+    /// Make `src`, the address of a block of memory the program owns, this
+    /// thread's pointer. The block's first word is written with `src`
+    /// itself first, so every target reads the pointer the same way. It is a
+    /// system call on x86_64 (`arch_prctl`), so `src`'s register is not
+    /// kept across it, as for [`Inst::Syscall`].
+    SetThreadPointer {
+        src: Temp,
+    },
     /// `dst = callee(args...)`. At most [`MAX_ARGS`] arguments.
     Call {
         dst: Temp,
@@ -460,6 +512,9 @@ impl Inst {
             | Inst::ArithImm { dst, .. }
             | Inst::Compare { dst, .. }
             | Inst::Load { dst, .. }
+            | Inst::AtomicAdd { dst, .. }
+            | Inst::AtomicCas { dst, .. }
+            | Inst::ThreadPointer { dst }
             | Inst::Call { dst, .. }
             | Inst::CallIndirect { dst, .. }
             | Inst::Syscall { dst, .. }
@@ -480,6 +535,7 @@ impl Inst {
             | Inst::Addr { dst, .. }
             | Inst::Second { dst }
             | Inst::Depth { dst }
+            | Inst::ThreadPointer { dst }
             | Inst::EntrySp { dst } => each(dst),
             Inst::Copy { dst, src } | Inst::Secret { dst, src } | Inst::Expose { dst, src } => {
                 each(dst);
@@ -513,6 +569,22 @@ impl Inst {
                 each(base);
                 each(src);
             }
+            Inst::AtomicAdd { dst, base, src } => {
+                each(dst);
+                each(base);
+                each(src);
+            }
+            Inst::AtomicCas {
+                dst,
+                base,
+                expected,
+                new,
+            } => {
+                each(dst);
+                each(base);
+                each(expected);
+                each(new);
+            }
             Inst::Call { dst, args, .. }
             | Inst::Syscall { dst, args, .. }
             | Inst::LibCall { dst, args, .. } => {
@@ -525,6 +597,7 @@ impl Inst {
                 args.iter_mut().for_each(each);
             }
             Inst::JumpIfZero { cond, .. } => each(cond),
+            Inst::SetThreadPointer { src } => each(src),
             Inst::CallOnStack { stack, .. } => each(stack),
             Inst::Return(value) => each(value),
             Inst::ReturnPair { value, second } => {
@@ -552,7 +625,15 @@ impl Inst {
             | Inst::CompareImm { lhs, .. }
             | Inst::ArithImm { lhs, .. } => vec![*lhs],
             Inst::Load { base, .. } => vec![*base],
-            Inst::Store { base, src, .. } => vec![*base, *src],
+            Inst::Store { base, src, .. } | Inst::AtomicAdd { base, src, .. } => {
+                vec![*base, *src]
+            }
+            Inst::AtomicCas {
+                base,
+                expected,
+                new,
+                ..
+            } => vec![*base, *expected, *new],
             Inst::Call { args, .. } | Inst::Syscall { args, .. } | Inst::LibCall { args, .. } => {
                 args.clone()
             }
@@ -560,6 +641,7 @@ impl Inst {
                 .chain(args.iter().copied())
                 .collect(),
             Inst::JumpIfZero { cond, .. } => vec![*cond],
+            Inst::SetThreadPointer { src } => vec![*src],
             Inst::CallOnStack { stack, .. } => vec![*stack],
             Inst::Return(value) => vec![*value],
             Inst::ReturnPair { value, second } => vec![*value, *second],
@@ -567,6 +649,7 @@ impl Inst {
             | Inst::Second { .. }
             | Inst::EntrySp { .. }
             | Inst::Depth { .. }
+            | Inst::ThreadPointer { .. }
             | Inst::Addr { .. }
             | Inst::Label(_)
             | Inst::Jump(_)

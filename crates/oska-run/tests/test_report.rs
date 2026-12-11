@@ -31,6 +31,7 @@ fn result(name: &str, status: TestStatus) -> TestResult {
         duration_ms: 7,
         failure: None,
         snapshots: Vec::new(),
+        seed: None,
     }
 }
 

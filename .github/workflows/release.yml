@@ -85,6 +85,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - scripts/release/**
+      - editors/vscode/**
       - .github/workflows/release.yml
 
 permissions:
@@ -210,6 +211,19 @@ jobs:
             tag="v${built#oskac }"
           fi
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      # The VS Code extension (ADR 0067): its production npm packages are
+      # installed exactly as package-lock.json pins them (hashes checked, no
+      # install script), and the .vsix is packed byte for byte the same way
+      # each time (scripts/release/build-vsix.sh). No marketplace is touched
+      # and no token is read: the file is signed and attested with the
+      # release's other files.
+      - name: Build the VS Code extension
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
+          export SOURCE_DATE_EPOCH
+          scripts/release/build-vsix.sh "$TAG" builds/oska-vscode.vsix
       - name: Assemble, with the image built from the musl builds
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -266,6 +280,7 @@ jobs:
           key="$RUNNER_TEMP/dry-run-key"
           ssh-keygen -q -t ed25519 -N '' -C oska-release-dry-run -f "$key"
           scripts/release/sign.sh "$dry/$TAG" "$key" "$key.pub"
+          scripts/release/check-vsix.sh "$dry/$TAG" "$key.pub"
           printf 'oska-release namespaces="oska-release" %s\n' "$(cat "$key.pub")" \
             >"$RUNNER_TEMP/allowed_signers"
           ssh-keygen -Y verify -f "$RUNNER_TEMP/allowed_signers" -I oska-release \
@@ -369,7 +384,9 @@ jobs:
         id: binaries
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release/${{ needs.assemble.outputs.tag }}/oskac-*
+          subject-path: |
+            release/${{ needs.assemble.outputs.tag }}/oskac-*
+            release/${{ needs.assemble.outputs.tag }}/oska-vscode.vsix
       - name: List the bundle in SHA256SUMS
         env:
           BUNDLE: ${{ steps.binaries.outputs.bundle-path }}
@@ -401,7 +418,7 @@ jobs:
               --source-ref "refs/tags/$TAG" --deny-self-hosted-runners
           }
           n=0
-          for f in "release/$TAG"/oskac-*; do
+          for f in "release/$TAG"/oskac-* "release/$TAG/oska-vscode.vsix"; do
             verify "$f" "$BINARIES_BUNDLE"
             n=$((n + 1))
           done
@@ -449,6 +466,7 @@ jobs:
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" >"$key")
           scripts/release/sign.sh "release/$TAG" "$key" site/oska-release.pub
+          scripts/release/check-vsix.sh "release/$TAG" site/oska-release.pub
           # After sign.sh, whose check allows no file SHA256SUMS does not
           # list. stage-site.sh takes the index out of the release again.
           scripts/release/sign-index.sh --tag "$TAG" "$key" site/oska-release.pub \

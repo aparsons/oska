@@ -102,13 +102,29 @@ pub(crate) fn on_package(
             return ExitCode::FAILURE;
         }
     };
+    let embedded_assets: Vec<String> = match command {
+        Command::Build(build_options) => build_options
+            .embedding
+            .assets
+            .iter()
+            .map(|asset| asset.name.clone())
+            .collect(),
+        Command::Run(run_options) => run_options
+            .embedding
+            .assets
+            .iter()
+            .map(|asset| asset.name.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
     let options = oska_check::CheckOptions {
         release: matches!(command, Command::Check(_)) && flags.release,
+        embedded_assets,
     };
     let cached = cache::Cached::new(store, cache::package_sources(dir, &package, &refused));
     if let Command::Check(gate) = command {
         let check = || {
-            let mut report = package::check(&package, &refused, options);
+            let mut report = package::check(&package, &refused, options.clone());
             // A graph's lockfile is settled on every check, so its result
             // is never reused from the build cache.
             if let Err(d) = lock::settle(dir, &package, &locking, &report) {
@@ -177,7 +193,13 @@ pub(crate) fn on_package(
         _ => {}
     }
     let mut host = oska_run::RealHost::new().with_dns_test_hooks(DNS_TEST_HOOKS);
-    if let Command::Run(RunOptions { limits, grant }) = command {
+    if let Command::Run(RunOptions {
+        limits,
+        grant,
+        embedding,
+    }) = command
+    {
+        host = host.with_embedded_assets(crate::embed::asset_paths(embedding, places.base_dir()));
         // The package's one check decides both the grant and what runs.
         if let Some(code) = grant.and_then(|file| authority_gate::refuse_run(&report, json, file)) {
             return code;
@@ -220,6 +242,17 @@ pub(crate) fn on_package(
             filter,
             seed: flags.seed,
         };
+        if flags.coverage {
+            return crate::test::covered(
+                program,
+                &oska_check::Locator::new(&package),
+                dir,
+                flags,
+                options,
+                &places,
+                &cached,
+            );
+        }
         if let Some(target) = native::native_target(flags) {
             match native_test::test_program(program, target, options, json, &cached) {
                 native_test::Tested::Report(mut tests) => {

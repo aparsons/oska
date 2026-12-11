@@ -13,6 +13,9 @@ crates/oskac/tests/fixtures/aes128gcm_sp800_38d.osk E0390
 crates/oskac/tests/fixtures/aes128gcm_wycheproof.osk E0390
 crates/oskac/tests/fixtures/chacha20poly1305_rfc8439.osk E0390
 crates/oskac/tests/fixtures/chacha20poly1305_wycheproof.osk E0390
+crates/oskac/tests/fixtures/coverage.osk E0390
+crates/oskac/tests/fixtures/coverage_counts.osk E0390
+crates/oskac/tests/fixtures/coverage_modes.osk E0390
 crates/oskac/tests/fixtures/dns_messages.osk E0390
 crates/oskac/tests/fixtures/ecdsa_vectors.osk E0390
 crates/oskac/tests/fixtures/ed25519_rfc8032.osk E0390

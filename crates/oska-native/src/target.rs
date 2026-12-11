@@ -22,6 +22,133 @@ use crate::intrinsics::{self, Platform};
 use crate::ir::{Module, Symbol};
 use crate::{aarch64, codes, elf, macho, pe, x86_64, NOWHERE};
 
+/// One asset the build embeds (ADR 0060, ticket #1178): the name
+/// `std.embedded.asset` names it by, and its bytes: the plaintext, or,
+/// when the build is compressed (`--embed-compress`, ticket #1180),
+/// obscured (`--embed-obscure`, ticket #1182), encrypted
+/// (`--embed-encrypt`, ticket #1181), or any combination, the result of
+/// applying whichever of those apply, in that order (compress first,
+/// the innermost layer, cheapest to run on raw data; obscure next, so
+/// its key, compiled into the binary, is the inner layer of the two
+/// AES-128-GCM ones; encrypt last, so its externally supplied key is
+/// the outer one `std.embedded.read` must undo first). `obscure_nonce`
+/// and `encrypt_nonce` are each `None` when their flag was not given,
+/// and `Some` with the nonce `seal` used for this asset otherwise, every
+/// asset's own (ADR 0060: a key and a nonce must never repeat).
+/// `compressed` is `true` only for an asset `std.block.compress` could
+/// actually shrink; `original_len` is this asset's length before
+/// compression, which `std.embedded.read` gives `std.block.decompress`
+/// as its bound (meaningless, and always written as `bytes.len()` by
+/// convention, when `compressed` is `false`). Shared by every target's
+/// file format ([`elf::write`], [`macho::write`] and [`pe::write`] each
+/// take this same shape).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asset<'a> {
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+    /// The 12-byte nonce `seal` used to obscure this asset with the
+    /// key compiled into the binary (`--embed-obscure`), when the build
+    /// gave that flag.
+    pub obscure_nonce: Option<[u8; 12]>,
+    /// The 12-byte nonce `seal` used to encrypt this asset with
+    /// `key_source`'s key (`--embed-encrypt`), when the build gave that
+    /// flag.
+    pub encrypt_nonce: Option<[u8; 12]>,
+    /// Whether `bytes` (before any obscuring or encrypting) is this
+    /// asset's `std.block` block, rather than its plaintext
+    /// (`--embed-compress`, ticket #1180): `false` when the build did
+    /// not give the flag, or when `std.block.compress` could not shrink
+    /// this particular asset, in which case `bytes` carries the
+    /// original bytes unchanged, still a valid, readable asset.
+    pub compressed: bool,
+    /// This asset's length before compression: `std.embedded.read`'s
+    /// bound for `std.block.decompress`, meaningful only when
+    /// `compressed` is `true`.
+    pub original_len: u64,
+}
+
+/// Where an encrypted build's key comes from at run time (ADR 0060,
+/// ticket #1181): recorded in the manifest so `std.embedded.read` can
+/// read the same key again, through a capability confined to exactly
+/// this one name or path. The key's own bytes are never recorded: only
+/// which environment variable or file names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource<'a> {
+    /// `env:<VAR>`: the one named environment variable.
+    Env(&'a str),
+    /// `file:<path>`: the one named file.
+    File(&'a str),
+}
+
+/// The embedded-asset manifest and payload appended to the read-only
+/// region, right after the ordinary read-only data: empty when `assets`
+/// is empty, so a build with none appends nothing and the file is
+/// unchanged (tickets #1174-#1176's acceptance criterion).
+///
+/// The layout every platform's writer and `std.rt`'s `embedded_read`
+/// share: a 4-byte little-endian asset count, then, for each asset in
+/// order, its name's length (4 bytes), the name's UTF-8 bytes (no NUL),
+/// its offset into the payload (8 bytes), its length (8 bytes), its
+/// 12-byte encrypt nonce and its 12-byte obscure nonce (all zero for a
+/// build that gave the matching flag's opposite), a compressed-flag byte
+/// (`--embed-compress`, ticket #1180: 0 when this asset's stored bytes
+/// are not a `std.block` block, 1 when they are), and its 8-byte
+/// original length (meaningless, but still written, when the flag is
+/// 0); then one key-source record, for the whole build, never per
+/// asset: a kind byte (0 for a plain build, 1 for `env:<VAR>`, 2 for
+/// `file:<path>`), the name's or path's length (4 bytes) and its UTF-8
+/// bytes; then one obscure-key record, also for the whole build: a
+/// presence byte (0 when the build did not give `--embed-obscure`, 1
+/// otherwise), and, only when it is 1, the 16-byte key `--embed-obscure`
+/// compiled into the binary (ADR 0060, ticket #1182: there is no
+/// external source to record, unlike `--embed-encrypt`'s key source, so
+/// the key itself is what the manifest carries); then the payload,
+/// every asset's bytes concatenated in the same order, each at the
+/// offset its record names. Every integer is fixed-width little-endian;
+/// there is no padding between fields or records.
+pub(crate) fn encode_manifest(
+    assets: &[Asset],
+    key_source: Option<KeySource>,
+    obscure_key: Option<&[u8; 16]>,
+) -> Vec<u8> {
+    if assets.is_empty() {
+        return Vec::new();
+    }
+    let mut manifest = Vec::new();
+    manifest.extend_from_slice(&(assets.len() as u32).to_le_bytes());
+    let mut offset = 0u64;
+    for asset in assets {
+        manifest.extend_from_slice(&(asset.name.len() as u32).to_le_bytes());
+        manifest.extend_from_slice(asset.name.as_bytes());
+        manifest.extend_from_slice(&offset.to_le_bytes());
+        manifest.extend_from_slice(&(asset.bytes.len() as u64).to_le_bytes());
+        manifest.extend_from_slice(&asset.encrypt_nonce.unwrap_or([0; 12]));
+        manifest.extend_from_slice(&asset.obscure_nonce.unwrap_or([0; 12]));
+        manifest.push(u8::from(asset.compressed));
+        manifest.extend_from_slice(&asset.original_len.to_le_bytes());
+        offset += asset.bytes.len() as u64;
+    }
+    let (kind, name): (u8, &str) = match key_source {
+        None => (0, ""),
+        Some(KeySource::Env(name)) => (1, name),
+        Some(KeySource::File(name)) => (2, name),
+    };
+    manifest.push(kind);
+    manifest.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    manifest.extend_from_slice(name.as_bytes());
+    match obscure_key {
+        None => manifest.push(0),
+        Some(key) => {
+            manifest.push(1);
+            manifest.extend_from_slice(key);
+        }
+    }
+    for asset in assets {
+        manifest.extend_from_slice(asset.bytes);
+    }
+    manifest
+}
+
 /// A target platform the backend compiles for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target {
@@ -178,16 +305,34 @@ impl Target {
 
     /// The executable file for this target, holding `text`, `rodata`
     /// and `data_size` bytes of zeroed writable data, for a program whose
-    /// stack needs `stack` bytes.
+    /// stack needs `stack` bytes, embedding `assets` (ADR 0060, ticket
+    /// #1178; empty from every caller before this ticket, byte for byte
+    /// as before).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument names a distinct, independent input (ADR 0060's `key_source` \
+                  and `obscure_key` are the last two); a struct would only rename this list"
+    )]
     pub(crate) fn file(
         self,
         text: &dyn Code,
         rodata: &[u8],
         data_size: u32,
         stack: u64,
+        assets: &[Asset<'_>],
+        key_source: Option<KeySource<'_>>,
+        obscure_key: Option<&[u8; 16]>,
     ) -> Vec<u8> {
         let elf = |e_machine, page| {
-            elf::write(&elf::Machine { e_machine, page }, text, rodata, data_size)
+            elf::write(
+                &elf::Machine { e_machine, page },
+                text,
+                rodata,
+                data_size,
+                assets,
+                key_source,
+                obscure_key,
+            )
         };
         match self {
             // 64 KiB: the largest page an aarch64 Linux kernel uses.
@@ -207,6 +352,9 @@ impl Target {
                 text,
                 rodata,
                 data_size,
+                assets,
+                key_source,
+                obscure_key,
             ),
             Target::MacosX86_64 => self.macho(
                 &macho::Machine {
@@ -221,6 +369,9 @@ impl Target {
                 text,
                 rodata,
                 data_size,
+                assets,
+                key_source,
+                obscure_key,
             ),
             Target::WindowsX86_64 => {
                 let imports: Vec<pe::Import> = self
@@ -235,21 +386,47 @@ impl Target {
                 // The program's stack, and 1 MiB for Windows' own use
                 // below it, in the 64 KiB the loader reserves by.
                 let reserve = (stack + (1 << 20)).next_multiple_of(1 << 16);
-                pe::write(text, rodata, data_size, &imports, reserve)
+                pe::write(
+                    text,
+                    rodata,
+                    data_size,
+                    &imports,
+                    reserve,
+                    assets,
+                    key_source,
+                    obscure_key,
+                )
             }
         }
     }
 
     /// A Mach-O for `machine`, importing this target's functions.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "every argument names a distinct, independent input (ADR 0060's `key_source` \
+                  and `obscure_key` are the last two); a struct would only rename this list"
+    )]
     fn macho(
         self,
         machine: &macho::Machine,
         text: &dyn Code,
         rodata: &[u8],
         data_size: u32,
+        assets: &[Asset<'_>],
+        key_source: Option<KeySource<'_>>,
+        obscure_key: Option<&[u8; 16]>,
     ) -> Vec<u8> {
         let imports: Vec<&str> = self.platform().imports.iter().map(|i| i.symbol).collect();
-        macho::write(machine, text, rodata, data_size, &imports)
+        macho::write(
+            machine,
+            text,
+            rodata,
+            data_size,
+            &imports,
+            assets,
+            key_source,
+            obscure_key,
+        )
     }
 }
 
@@ -272,6 +449,15 @@ pub struct Layout {
     /// The import table: one 8-byte slot per library function, which the
     /// dynamic loader fills ([`Symbol::Import`]). Nothing on Linux.
     pub got: u64,
+    /// The embedded-asset manifest's address ([`Symbol::Embedded`]),
+    /// right after `rodata`'s own bytes: 0 when the build embeds
+    /// nothing, which the checker never lets generated code read from
+    /// (ADR 0060, ticket #1178).
+    pub embedded: u64,
+    /// One past the manifest and payload's last byte
+    /// ([`Symbol::EmbeddedEnd`]): equal to `embedded` when the build
+    /// embeds nothing.
+    pub embedded_end: u64,
 }
 
 impl Layout {
@@ -285,6 +471,8 @@ impl Layout {
             Symbol::Data(at) => self.data + u64::from(at),
             Symbol::Function(start) => self.code + start as u64,
             Symbol::Import(slot) => self.got + 8 * u64::from(slot),
+            Symbol::Embedded => self.embedded,
+            Symbol::EmbeddedEnd => self.embedded_end,
         }
     }
 }

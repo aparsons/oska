@@ -7,6 +7,8 @@ oskac - the Oska compiler
 
 USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
+    oskac lex --tables                     Print the lexer's keyword, operator
+                                           and literal tables as JSON
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
@@ -42,6 +44,7 @@ USAGE:
     oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
                [--locked] [--package-cache=<dir>]
                [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
                                            Run the test blocks in a source file
                                            or package, natively or interpreted
                                            as `run` does; with --filter, only
@@ -50,7 +53,12 @@ USAGE:
                                            of `t.sched`, which orders the
                                            tasks of a `scope(t.sched)`; with
                                            --update, write new and changed
-                                           snapshots
+                                           snapshots; with --coverage, end the
+                                           text report with each function's
+                                           share of lines run and the lines
+                                           that never ran; --coverage-lcov=<path>
+                                           also writes an LCOV tracefile
+                                           there (it implies --coverage)
     oskac profile [path] [--format=json] [--filter <substring>]
                   [--main [--grant=<file>]] [--max-steps=<n>] [--timeout=<ms>]
                   [--max-output=<bytes>] [--max-memory=<bytes>]
@@ -78,6 +86,8 @@ USAGE:
     oskac build [path] [-o out] [--target <platform>|all|wasm32] [--format=json]
                 [--no-cache] [--locked] [--package-cache=<dir>]
                 [--allow-variable-time]
+                [--embed <path>[=<name>] ...] [--embed-compress]
+                [--embed-encrypt=<key-source>] [--embed-obscure]
                                            Check a source file or package and,
                                            if it has no diagnostics, compile it
                                            to an executable for the platform
@@ -90,7 +100,15 @@ USAGE:
                                            a secret integer unless
                                            --allow-variable-time says the
                                            constant-time guarantee is not
-                                           promised
+                                           promised. --embed (repeatable) and
+                                           oska.toml's [[embed]] table each add
+                                           a named embedded asset, merged into
+                                           one list (a shared name is a build
+                                           error); --embed-compress,
+                                           --embed-encrypt (env:<VAR> or
+                                           file:<path>, required) and
+                                           --embed-obscure apply to every
+                                           embedded asset in the build
     oskac release [path] --version <X.Y.Z> --key <ssh-key>
                   [-o dir] [--format=json] [--no-cache]
                   [--locked] [--package-cache=<dir>]
@@ -135,6 +153,10 @@ USAGE:
                                            Run the release check and the tests
                                            before Claude Code may finish; exit
                                            2 blocks it with what failed
+    oskac lsp                              Run the language server: LSP 3.17 over
+                                           standard input and output, until the
+                                           editor shuts it down or closes its
+                                           input; reads files and writes none
     oskac cache info [--format=json]       Report the build cache, which check,
                                            run, test and build reuse unchanged
                                            results from: its folder, entries,
@@ -196,7 +218,13 @@ USAGE:
 | `--no-identify` | `self check` | Skip the comparison of the running `oskac`'s SHA-256 with the release's signed `SHA256SUMS`, and the two extra downloads it needs; `identity.state` is `skipped`. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--event=post-edit`, `--event=stop` | `hook` | The event the hook handles. It is required. |
 | `--interpret` | `run`, `test` | Run on the interpreter, on Linux and macOS too, where the program is otherwise compiled and run natively. See [platform support](#platform-support). The other commands accept the flag and ignore it. |
+| `--coverage-lcov=<path>` | `test` | Count lines as `--coverage` does (it implies `--coverage`) and write an LCOV tracefile to `<path>`, for tools such as `genhtml` and coverage services. For each file a section of `TN:`, `SF:`, an `FN:<line>,<name>` and `FNDA:<count>,<name>` per function, `FNF:`, `FNH:`, a `DA:<line>,<count>` per line, `LH:`, `LF:` and `end_of_record`, as the `geninfo` man page lays them out. `SF:` is the file as the report names it: relative to the working directory for a file, to the package for a package. An empty path is a usage error (exit code 2) before any test runs. The file is written through a temporary `<path>.<pid>.tmp` beside it and renamed, and a package with no modules is an error (exit code 2) that writes nothing. A `--filter` that matches no test is an error (exit code 1) that writes nothing. A function starts at its first coverable line and its count is that line's hits. Control characters in names and paths are escaped, so no name can start a line or a record. `oskac` writes the file; if it cannot, the exit code is 2. `std` functions are left out. |
+| `--coverage` | `test` | Count the lines the tests run and end the text report with a `coverage:` summary: for each function, `ran/total lines run (percent%)` and the lines that never ran, then, for each file, the same share summed over its functions, then a total. A function no test calls shows 0 lines run, a test that panics keeps the lines it ran before it stopped, and `std` functions are left out. With `--format=json` the report gains a `"coverage"` object after `"snapshots"`: `{"functions":[{"name","file","lines_run","lines_total","never_ran":[line,...],"lines":[{"line","hits"}]}],"files":[{"file","lines_run","lines_total"}],"total":{"lines_run","lines_total"}}`. `--filter` counts only the tests that ran (the text report's last line and the JSON `filtered` say how many it left out), and `#[integration]` tests count only with `--integration`. It counts natively on every host that runs tests natively (Linux, macOS and Windows), with the same report as `--interpret`. A program the checker refuses gives its diagnostics and no summary. Without the flag the output is unchanged and no counter is added. |
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
+| `--embed=<path>[=<name>]` | `build` | Add `<path>`'s bytes as an embedded asset named `<name>` (its file name with no `<name>`). Repeatable. Also written `--embed <path>[=<name>]`. Combines with `oska.toml`'s `[[embed]]` table into one list; two assets sharing a name, from the flags, the manifest, or a mix, is a build error. Any other command given it is a usage error (exit code 2). See [embedding an asset](#oskac-build). |
+| `--embed-compress` | `build` | Compress every embedded asset in the build. Any other command given it is a usage error (exit code 2). |
+| `--embed-encrypt=<key-source>` | `build` | Encrypt every embedded asset in the build, with a key read once from `<key-source>`: `env:<VAR>` (that one environment variable) or `file:<path>` (that one file). Required when the flag is given; a missing or malformed key source is a build error. Any other command given it is a usage error (exit code 2). |
+| `--embed-obscure` | `build` | Obscure every embedded asset in the build with a key compiled into the binary; raises the cost of a casual scan, never a substitute for `--embed-encrypt`'s externally supplied key. The two flags compose. Any other command given it is a usage error (exit code 2). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release` | The SSH private key that signs the release's `SHA256SUMS`. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
 | `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |
@@ -208,6 +236,7 @@ USAGE:
 | `--max-memory=<bytes>` | `run`, `profile` | Stop the program with `P0040` (exit code 101) before its values (texts, lists, structs, enum values, closures) take more than `<bytes>` bytes, net of those it let go of. The backends may stop at different points. The value is a whole number above 0; anything else, a repeated flag, or the flag on any other command is a usage error (exit code 2). See [run limits](../runtime.md#run-limits). |
 | `--main` | `profile` | Profile `main` with its real capabilities, within the `--grant` and run limits, instead of the tests. Not with `--filter`. Any other command given it is a usage error (exit code 2). See [`oskac profile`](#oskac-profile). |
 | `--compare` | `profile` | `oskac profile --compare <before> <after>` lists what changed between two saved profiles. See [`oskac profile`](#oskac-profile). |
+| `--tables` | `lex` | `oskac lex --tables` prints the lexer's keyword, operator and literal tables as JSON and takes no file. See [`oskac lex`](#oskac-lex). |
 | `--lib` | `new` | Lay out a library: `src/lib.osk` and no `main`. Any other command given it is a usage error (exit code 2). |
 | `--no-agent-files` | `new` | Leave out `AGENTS.md` and `CLAUDE.md`. Any other command given it is a usage error (exit code 2). |
 | `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. Any other command refuses the flag as a usage error (exit code 2). |
@@ -217,6 +246,8 @@ USAGE:
 ## `oskac lex`
 
 `oskac lex <file.osk>` prints the tokens of a source file, one per line, as `start..end` byte offsets and the token. It is a debugging aid, and the exact text of a token line is not a stable interface. With `--format=json`, a lexical error is printed as a diagnostic object on standard output. Exit code 0 on success, 1 on a lexical error.
+
+`oskac lex --tables` prints the lexer's own tables as JSON: `keywords`, `constants` (`true` and `false`), `operators`, `delimiters`, `separators` and `literals` (the comment prefix, the string quote and the escape characters). It takes no file, reads none and writes none. The editor grammars in `editors/` are generated from it, and CI fails when the committed copy in `editors/tables/` is stale: run `editors/generate-tables.py` to refresh it.
 
 ## `oskac parse`
 
@@ -346,7 +377,8 @@ A task that captures no capability may run on another thread (ADR 0046). A run s
 
 ## `oskac test`
 
-`oskac test <file.osk> [--format=json] [--integration] [--interpret] [--filter <substring>] [--seed=<n>] [--update]` checks the file and runs its `test` blocks in source order: natively on Linux and macOS, one process per test, or on the interpreter, as `run` chooses. The report is the same either way. The report goes to standard output: one line per test, the failures, and a summary, or one JSON object with `--format=json`. A refused file's diagnostics go to standard error, or into the JSON report's `diagnostics`. See [testing](testing.md).
+               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+               [--coverage] [--coverage-lcov=<path>]
 
 `--filter <substring>` (or `--filter=<substring>`) runs only the tests whose names contain the substring, case-sensitive, on either backend. Only the name is matched, not a package test's module. The tests it leaves out are not run and not listed; the summary ends with `, N filtered out`, and the JSON report has `"filtered":N` after `skipped`. A filter that matches no test runs nothing and exits with 1, so a typo is never a passing run: it prints ``error: no test name contains `<substring>`; N tests filtered out`` to standard error, or with `--format=json` one object on standard output, in the shape of the other commands' JSON errors: `{"ok":false,"error":"no_test_matches","message":"no test name contains `<substring>`; N tests filtered out","filter":"<substring>","filtered":N}`. A program with no tests at all says so instead: ``error: the program has no tests, so the filter `<substring>` matches none``, or `{"ok":false,"error":"no_tests","message":"the program has no tests, so the filter `<substring>` matches none","filter":"<substring>","filtered":0}`. A missing or empty substring or a repeated `--filter` is a usage error, exit code 2: `error: --filter ...` on standard error, or with `--format=json` `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output.
 
@@ -450,7 +482,7 @@ The first line puts the name and the version under the signature, so a signed re
 
 ## `oskac audit`
 
-`oskac audit [path] [--format=json]` lists every package the package in `path` (the current directory with none) depends on, directly or not, with its version, its own authority (counted over its `pub` items, as the lockfile records it) and each approval that reaches it: the `[approved]` array of every direct dependency whose subgraph holds the package, and whether that array covers its authority. It checks the package first, as `oskac check` does, and refuses with the diagnostics, such as a widening below an approved dependency (`E0430`), when there are any. The cached packages are verified against `oska.lock` (`E0428`), and `audit` never writes the lockfile or the cache. A package with no dependencies prints `no dependencies`.
+`oskac audit [path] [--format=json]` lists every package the package in `path` (the current directory with none) depends on, directly or not, with its version, its own authority (counted over its `pub` items, as the lockfile records it) and each approval that reaches it: the `[approved]` array of every direct dependency whose subgraph holds the package, and whether that array covers its authority. It checks the package first, as `oskac check` does, and refuses with the diagnostics, such as a widening below an approved dependency (`E0430`), when there are any. The cached packages are verified against `oska.lock` (`E0428`), and `audit` never writes the lockfile or the cache. A package with no dependencies prints `no dependencies`. It then lists each `Declassify.lower` call of the package (ADR 0029), as `path:line:column in `function`: lower`, under `declassification sites:`; the JSON has them in a `declassifications` array. Each lowers a classification, so review each one.
 
 ```text
 github.com/acme/netio@1.0.0
@@ -570,6 +602,20 @@ On success it prints the files it wrote and exits with 0. With `--format=json` i
 - On Windows the running `oskac.exe` cannot be deleted, so it is moved into the temporary directory and listed under `pending`, with the path it was moved to: delete that file once `oskac` has exited.
 
 Then it removes `bin` and the Oska home if they are left empty, and it never touches `~/.config/oska`. With `--format=json` it prints `{"ok":true,"action":"uninstalled","removed":[...],"kept":[...],"pending":[...],"path_hint":null}`, where each `pending` entry is `{"path":"...","moved_to":"...","note":"..."}`. A refusal removes nothing and exits with 1, printing `{"ok":false,"error":"<code>","message":"..."}` with `--format=json`: `not_installed` (no receipt, or no Oska home) or `unsafe_path` (an entry outside the places the installer writes its kind, of a kind this platform's installer does not write, in a `.config/oska` directory, with `..`, or through a symlink, or a receipt it cannot read).
+
+## `oskac lsp`
+
+`oskac lsp` runs the language server: the Language Server Protocol, version 3.17, over standard input and output, for an editor or a coding agent. It takes no argument and no flag, and it answers until the client sends `shutdown` and `exit`, or closes its input. See the [language server guide](language-server.md) for what it answers and how to set up an editor, including the signed VS Code extension (`oska-vscode.vsix`) and the tree-sitter grammar for Helix and Neovim.
+
+- It reads the files of the packages the client opened, and the client's unsaved text, and writes no file. It opens no network connection, starts no program and never runs the code it reads.
+- Standard output holds protocol messages and nothing else. Standard error may hold a short note.
+- `initializationOptions` of `{"diagnostics": false}` turns off the diagnostics the server publishes; every other answer stays.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The client sent `shutdown` and then `exit`, or closed the input. |
+| `1` | The client sent `exit` with no `shutdown` before it. |
+| `2` | A usage error: `oskac lsp` takes no argument. |
 
 ## `oskac cache`
 

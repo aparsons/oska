@@ -1,0 +1,5 @@
+$ oskac audit . --format=json
+exit: 0
+--- stdout
+{"dependencies":[],"declassifications":[{"function":"pkg.main.release","kind":"lower","path":"src/main.osk","span":{"start":89,"end":117}}]}
+--- stderr

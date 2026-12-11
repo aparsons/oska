@@ -14,9 +14,11 @@ A program that keeps typed records on disk, in `examples/store_inventory.osk`. I
 // source.
 //
 // The store gets a read capability and a write capability for the one
-// directory `inventory`. `main` also holds a write capability for the
-// working directory, only to create `inventory` on the first run.
+// directory `inventory`, and the signed checkpoint gets its own directory,
+// `inventory-checkpoint`. `main` also holds a write capability for the
+// working directory, only to create both on the first run.
 // `oskac check` shows that authority.
+use std.ed25519
 use std.json
 use std.store
 
@@ -52,15 +54,30 @@ fn show(
     Ok(())
 }
 
-fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
-    let root = fs.write_only().restrict_to(".")
-    root.create_dir(Path.new("inventory"))?
-    let read = fs.read_only().restrict_to("inventory")
-    let dir = fs.write_only().restrict_to("inventory")
-    let key = Secret.new("demo store key, not for real use".to_bytes())
-    let codec = store.Codec.new(to_value, from_value)
+// The checkpoint is signed and kept in a second directory, so a copy of the
+// store directory alone cannot be rolled back unseen. The demo seed is in
+// the source for the same reason as the key.
+fn checkpoint(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(
+        Bytes.from_hex(
+            "0707070707070707070707070707070707070707070707070707070707070707",
+        ).unwrap_or(Bytes.new()),
+    )
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    let read = fs.read_only().restrict_to("inventory-checkpoint")
+    let dir = fs.write_only().restrict_to("inventory-checkpoint")
+    Some(store.CheckpointCapability.new(read, dir, signer))
+}
 
-    match store.read(read, key, codec) {
+fn work(
+    io: Stdout,
+    read: DirRead,
+    dir: DirWrite,
+    key: Secret<Bytes>,
+    codec: store.Codec<Item>,
+    cp: store.CheckpointCapability,
+) -> Result<(), IoError> {
+    match store.read_protected(read, key, codec, cp) {
         Ok(items) => {
             let n = items.len()
             io.println("before: {n} items")?
@@ -68,7 +85,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
         Err(e) => io.println(e.message())?
     }
 
-    let opened = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let opened = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var items = s
         let _ = items.put("pen", Item(name: "blue pen", qty: 12))
         let _ = items.put("pad", Item(name: "lined pad", qty: 3))
@@ -83,7 +100,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
         Err(e) => io.println(e.message())?
     }
 
-    match store.read(read, key, codec) {
+    match store.read_protected(read, key, codec, cp) {
         Ok(items) => {
             let how = items.opened()
             io.println("opened from: {how}")?
@@ -98,23 +115,44 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
     }
     Ok(())
 }
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    let root = fs.write_only().restrict_to(".")
+    root.create_dir(Path.new("inventory"))?
+    root.create_dir(Path.new("inventory-checkpoint"))?
+    let read = fs.read_only().restrict_to("inventory")
+    let dir = fs.write_only().restrict_to("inventory")
+    let key = Secret.new("demo store key, not for real use".to_bytes())
+    let codec = store.Codec.new(to_value, from_value)
+    match checkpoint(fs) {
+        Some(cp) => work(io, read, dir, key, codec, cp)?
+        None => io.println("no signing key")?
+    }
+    Ok(())
+}
 ```
 
 ## What it can do
 
-The store reaches one directory, `inventory`, through a read capability and a write capability. `main` also holds a write capability for the working directory. It uses that to create `inventory` on the first run. `oskac check` shows all of it:
+The store reaches one directory, `inventory`, through a read capability and a write capability. The signed checkpoint gets its own directory, `inventory-checkpoint`, in the same way (`checkpoint`). `main` also holds a write capability for the working directory. It uses that to create both directories on the first run. `oskac check` shows all of it:
 
 ```console cmd=check
 fn to_value: pure
 fn from_value: pure
 fn show: Stdout (io)
+fn checkpoint: Fs (fs)
+  store_inventory.osk:62:16: Fs -> FsRead: read_only (bytes 2128..2142)
+  store_inventory.osk:62:16: FsRead -> DirRead: restrict_to "inventory-checkpoint" (bytes 2128..2178)
+  store_inventory.osk:63:15: Fs -> FsWrite: write_only (bytes 2193..2208)
+  store_inventory.osk:63:15: FsWrite -> DirWrite: restrict_to "inventory-checkpoint" (bytes 2193..2244)
+fn work: Stdout (io), DirRead (read), DirWrite (dir), CheckpointCapability (cp)
 fn main: Stdout (io), Fs (fs)
-  store_inventory.osk:51:16: Fs -> FsWrite: write_only (bytes 1611..1626)
-  store_inventory.osk:51:16: FsWrite -> DirWrite: restrict_to "." (bytes 1611..1643)
-  store_inventory.osk:53:16: Fs -> FsRead: read_only (bytes 1703..1717)
-  store_inventory.osk:53:16: FsRead -> DirRead: restrict_to "inventory" (bytes 1703..1742)
-  store_inventory.osk:54:15: Fs -> FsWrite: write_only (bytes 1757..1772)
-  store_inventory.osk:54:15: FsWrite -> DirWrite: restrict_to "inventory" (bytes 1757..1797)
+  store_inventory.osk:115:16: Fs -> FsWrite: write_only (bytes 3921..3936)
+  store_inventory.osk:115:16: FsWrite -> DirWrite: restrict_to "." (bytes 3921..3953)
+  store_inventory.osk:118:16: Fs -> FsRead: read_only (bytes 4068..4082)
+  store_inventory.osk:118:16: FsRead -> DirRead: restrict_to "inventory" (bytes 4068..4107)
+  store_inventory.osk:119:15: Fs -> FsWrite: write_only (bytes 4122..4137)
+  store_inventory.osk:119:15: FsWrite -> DirWrite: restrict_to "inventory" (bytes 4122..4162)
 ```
 
 The store key is written in the source so that the demo runs anywhere. Do not do that in a real program. See [the store key](../store.md#the-store-key).

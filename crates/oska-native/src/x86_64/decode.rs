@@ -46,6 +46,10 @@ fn instruction(code: &[u8]) -> (usize, Kind) {
             .unwrap_or_else(|| panic!("an instruction cut short: {code:02x?}"))
     };
     let mut at = 0;
+    // `lock`, which the atomic instructions (`cmpxchg`, `xadd`) carry.
+    if byte(at) == 0xf0 {
+        at += 1;
+    }
     if byte(at) == 0x66 {
         at += 1;
     }
@@ -99,7 +103,7 @@ fn instruction(code: &[u8]) -> (usize, Kind) {
             match second {
                 0x80..=0x8f => (at + 4, Kind::ConditionalJump),
                 0x05 => (at, Kind::Other),
-                0x90..=0x9f | 0xaf | 0xb6 | 0xb7 | 0xbe | 0xbf => modrm(at, 0, true),
+                0x90..=0x9f | 0xaf | 0xb1 | 0xb6 | 0xb7 | 0xbe | 0xbf | 0xc1 => modrm(at, 0, true),
                 _ => panic!("an opcode the encoder does not write: 0f {second:02x}"),
             }
         }

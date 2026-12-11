@@ -319,6 +319,79 @@ fn a_load_zero_extends_into_the_word() {
 }
 
 #[test]
+fn lock_xadd_is_a_lock_prefix_then_rex_w_0f_c1_r() {
+    // LOCK XADD r/m64, r64: F0, REX.W + 0F C1 /r, the register in
+    // ModRM.reg, the memory operand in ModRM.rm.
+    check(
+        "lock xadd [rbx], rcx",
+        |a| a.lock_xadd(at(RBX, 0), RCX),
+        &[0xf0, 0x48, 0x0f, 0xc1, 0x0b],
+    );
+    check(
+        "lock xadd [r10], rcx",
+        |a| a.lock_xadd(at(R10, 0), RCX),
+        &[0xf0, 0x49, 0x0f, 0xc1, 0x0a],
+    );
+    check(
+        "lock xadd [rbx + 8], rcx",
+        |a| a.lock_xadd(at(RBX, 8), RCX),
+        &[0xf0, 0x48, 0x0f, 0xc1, 0x4b, 0x08],
+    );
+    check(
+        "lock xadd [rdi], r9",
+        |a| a.lock_xadd(at(RDI, 0), R9),
+        &[0xf0, 0x4c, 0x0f, 0xc1, 0x0f],
+    );
+}
+
+#[test]
+fn lock_cmpxchg_is_a_lock_prefix_then_rex_w_0f_b1_r() {
+    // LOCK CMPXCHG r/m64, r64: F0, REX.W + 0F B1 /r. It compares with
+    // `rax`, which the encoding does not name.
+    check(
+        "lock cmpxchg [rbx], rcx",
+        |a| a.lock_cmpxchg(at(RBX, 0), RCX),
+        &[0xf0, 0x48, 0x0f, 0xb1, 0x0b],
+    );
+    check(
+        "lock cmpxchg [r10], rdx",
+        |a| a.lock_cmpxchg(at(R10, 0), RDX),
+        &[0xf0, 0x49, 0x0f, 0xb1, 0x12],
+    );
+    check(
+        "lock cmpxchg [rbx + 8], rsi",
+        |a| a.lock_cmpxchg(at(RBX, 8), RSI),
+        &[0xf0, 0x48, 0x0f, 0xb1, 0x73, 0x08],
+    );
+    check(
+        "lock cmpxchg [rdi], r9",
+        |a| a.lock_cmpxchg(at(RDI, 0), R9),
+        &[0xf0, 0x4c, 0x0f, 0xb1, 0x0f],
+    );
+}
+
+#[test]
+fn loading_the_thread_pointer_is_a_mov_from_fs_0() {
+    // MOV r64, r/m64 (REX.W + 8B /r) with the FS segment override (64) and
+    // ModRM mod 00 rm 100 with SIB 0x25 (no base, no index) and a zero disp32.
+    check(
+        "mov rax, fs:[0]",
+        |a| a.load_fs0(RAX),
+        &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0],
+    );
+    check(
+        "mov rbx, fs:[0]",
+        |a| a.load_fs0(RBX),
+        &[0x64, 0x48, 0x8b, 0x1c, 0x25, 0, 0, 0, 0],
+    );
+    check(
+        "mov r12, fs:[0]",
+        |a| a.load_fs0(R12),
+        &[0x64, 0x4c, 0x8b, 0x24, 0x25, 0, 0, 0, 0],
+    );
+}
+
+#[test]
 fn a_store_writes_the_low_bits() {
     // MOV r/m8, r8 (88 /r, with REX for sil and dil); MOV r/m16, r16
     // (66 89 /r); MOV r/m32, r32 (89 /r); MOV r/m64, r64 (REX.W + 89 /r).

@@ -1,0 +1,13 @@
+$ oskac test crates/oskac/tests/fixtures/coverage.osk --interpret
+exit: 1
+--- stdout
+test calls covered ... ok
+test stops early ... FAILED
+
+failures:
+test stops early: crates/oskac/tests/fixtures/coverage.osk:18:13: error[P0004]: division by zero: `10 / 0` (bytes 269..275)
+    at divides (crates/oskac/tests/fixtures/coverage.osk:18:13)
+    at test "stops early" (crates/oskac/tests/fixtures/coverage.osk:28:17)
+
+2 tests: 1 passed, 1 failed, 0 skipped
+--- stderr

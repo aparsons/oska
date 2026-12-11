@@ -77,8 +77,10 @@ mod bytes;
 mod calls;
 mod closures;
 mod contracts;
+mod coverage;
 mod data;
 mod debug;
+mod embedded;
 mod expr;
 mod float;
 mod html;
@@ -138,7 +140,7 @@ const COUNTED_MEMORY: [(&str, &str); 3] = [
 ];
 
 /// The words of the runtime's writable data, at `rt_mem_globals()`.
-pub const GLOBALS: u32 = 54;
+pub const GLOBALS: u32 = 55;
 
 /// The runtime's writable word that holds the address of the call stack
 /// (`std.rt`'s "The call stack"), where each counted call stores the
@@ -161,6 +163,22 @@ const STEPS_WORD: u32 = GLOBALS;
 /// is there too.
 const MEMORY_REPORT_WORD: u32 = GLOBALS + 1;
 
+/// In a covered test executable (`Entry::CoveredTests`, `coverage.rs`),
+/// the word after the memory limit's holds how many coverage counters
+/// the executable has. `std.rt`'s `exit_covered` reads it, and
+/// `coverage_begin` and it name the words below as numbers: a test in
+/// `coverage.rs` holds them to these.
+pub(crate) const COVERAGE_COUNT_WORD: u32 = GLOBALS + 2;
+
+/// The four words that hold the run's nonce, 32 bytes: named in `std.rt`'s
+/// `coverage_begin`, which the test in `coverage.rs` checks.
+#[cfg(test)]
+pub(crate) const COVERAGE_NONCE_WORD: u32 = GLOBALS + 3;
+
+/// The first of the coverage counters, one word each, in the order of
+/// [`crate::coverage_offsets`].
+pub(crate) const COVERAGE_COUNTERS: u32 = GLOBALS + 7;
+
 /// What an executable runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
@@ -169,6 +187,9 @@ pub enum Entry {
     /// One of the program's `test` blocks, chosen by its argument
     /// (`tests.rs`).
     Tests,
+    /// [`Entry::Tests`], counting how often each coverable unit runs
+    /// (`oskac test --coverage`, `coverage.rs`).
+    CoveredTests,
 }
 
 /// The `P`-codes the native code panics with, as the interpreter's
@@ -317,6 +338,30 @@ pub fn program(
         limits,
         dns_test_hooks,
         false,
+        false,
+    )
+}
+
+/// [`program`], built for threads (`Lowering::threads`): for tests, until
+/// a program with parallel tasks is built this way.
+#[cfg(test)]
+pub(crate) fn program_threaded(
+    user: &Program,
+    rt: &Program,
+    locate: &dyn Locate,
+    kind: Entry,
+    target: Target,
+) -> Result<ir::Module, Diagnostic> {
+    program_for(
+        user,
+        rt,
+        locate,
+        kind,
+        target,
+        Limits::NONE,
+        false,
+        false,
+        true,
     )
 }
 
@@ -341,6 +386,7 @@ pub fn wasm_program(
         limits,
         false,
         true,
+        false,
     )
 }
 
@@ -357,8 +403,18 @@ fn program_for(
     limits: Limits,
     dns_test_hooks: bool,
     wasm: bool,
+    threads: bool,
 ) -> Result<ir::Module, Diagnostic> {
+    let counters = if kind == Entry::CoveredTests {
+        crate::coverage_offsets(user)
+            .into_iter()
+            .zip(0u32..)
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let mut lowering = Lowering {
+        counters,
         wasm,
         user,
         rt,
@@ -367,6 +423,8 @@ fn program_for(
         target,
         limits,
         dns_test_hooks,
+        threads,
+        arena_selftest: cfg!(test) && threads,
         uncounted: false,
         human: locate.places(),
         frame: "main".to_string(),
@@ -391,7 +449,9 @@ fn program_for(
     // The globals, then the step counter under `--max-steps`, then the
     // memory limit's report under `--max-memory` (which keeps the counter's
     // word, unused without `--max-steps`, so that its own word is fixed).
-    let globals = if limits.max_memory.is_some() {
+    let globals = if kind == Entry::CoveredTests {
+        COVERAGE_COUNTERS + lowering.counters.len() as u32
+    } else if limits.max_memory.is_some() {
         MEMORY_REPORT_WORD + 1
     } else {
         GLOBALS + u32::from(limits.max_steps.is_some())
@@ -419,7 +479,9 @@ impl Lowering<'_> {
             self.uncounted = matches!(
                 &instance,
                 Instance::Function { source: Source::Runtime, name, .. }
-                    if COUNTED_MEMORY.iter().any(|(_, counted)| counted == name)
+                    if name == "exit_covered"
+                        || name == "on_exception_covered"
+                        || COUNTED_MEMORY.iter().any(|(_, counted)| counted == name)
             );
             self.functions[id] = self.function(&instance, origin)?;
             if matches!(
@@ -469,6 +531,10 @@ impl Lowering<'_> {
 }
 
 struct Lowering<'p> {
+    /// Under `oskac test --coverage`, the counter of each coverable unit
+    /// of the program, by the byte offset where the unit starts; empty
+    /// otherwise, and then no code counts.
+    counters: BTreeMap<usize, u32>,
     /// Whether the module is for `wasm32` ([`wasm_program`]).
     wasm: bool,
     /// [`ir::Module::callback`].
@@ -488,6 +554,15 @@ struct Lowering<'p> {
     /// Whether `std.dns` in the executable honors the `OSKA_DNS_*` test
     /// variables (`rt_mem_dns_test_hooks`).
     dns_test_hooks: bool,
+    /// Whether the program is built for threads: the allocator's words
+    /// are the thread's own, found from the thread pointer
+    /// (`rt_mem_arena`), and `_start` sets the first thread's pointer.
+    /// Off for every program until native threads run tasks (ADR 0046).
+    threads: bool,
+    /// Whether `_start` runs `std.rt`'s `arena_selftest` (two arenas, a free
+    /// across them) before `main`: in the tests' threaded builds only,
+    /// until a worker pool does the same for real.
+    arena_selftest: bool,
     /// Whether the function being lowered is one of `std.rt`'s counting
     /// allocator functions ([`COUNTED_MEMORY`]), whose own calls of the
     /// allocator are not redirected.
@@ -878,7 +953,7 @@ fn borrows_arguments(name: &str) -> bool {
 fn is_stateless_input(ty: &Type) -> bool {
     matches!(ty, Type::Named { name, args } if args.is_empty() && matches!(
         name.as_str(),
-        "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Random" | "Budget" | "Args"
+        "Stdout" | "Stderr" | "Stdin" | "Env" | "Clock" | "Random" | "Declassify" | "Budget" | "Args"
             | "Fs" | "FsRead" | "FsWrite" | "Net" | "NetConnect" | "NetListen" | "Acme"
     ))
 }

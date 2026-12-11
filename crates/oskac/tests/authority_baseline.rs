@@ -167,6 +167,31 @@ fn a_function_that_gains_a_capability_fails_the_gate() {
 }
 
 #[test]
+fn a_function_that_gains_a_checkpoint_capability_fails_the_gate() {
+    assert_eq!(golden_case("gains_checkpoint"), "exit: 3");
+}
+
+#[test]
+fn a_function_that_gains_a_history_capability_fails_the_gate() {
+    assert_eq!(golden_case("gains_history"), "exit: 3");
+}
+
+#[test]
+fn narrowing_a_history_capability_to_a_key_prefix_is_not_a_widening() {
+    assert_eq!(golden_case("narrows_history"), "exit: 0");
+}
+
+#[test]
+fn a_function_that_gains_an_erasure_capability_fails_the_gate() {
+    assert_eq!(golden_case("gains_erasure"), "exit: 3");
+}
+
+#[test]
+fn dropping_an_erasure_capability_is_a_narrowing_not_a_widening() {
+    assert_eq!(golden_case("narrows_erasure"), "exit: 0");
+}
+
+#[test]
 fn narrowing_fs_to_dir_read_is_reported_and_passes() {
     assert_eq!(golden_case("narrows"), "exit: 0");
 }

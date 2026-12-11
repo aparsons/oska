@@ -4,7 +4,7 @@
 //! applied to its arguments, with labels, bounds, and contract purity
 //! checked.
 
-use oska_syntax::ast::{Arg, Expr, ExprKind, Ident};
+use oska_syntax::ast::{Arg, Expr, ExprKind, Ident, StrPart};
 use oska_syntax::{Applicability, Diagnostic, Edit, Span};
 
 use super::secrets::Position;
@@ -15,13 +15,19 @@ use crate::items::{Bound, FieldsInfo, FnSig, Receiver, Shape};
 use crate::program::lower::Resolution;
 use crate::program::{Callee, Construct};
 
-use crate::ty::{self, Cap, Ty};
+use crate::ty::{self, Cap, Class, Ty};
 
 /// `Map`, as the checker names it once the program has `std.map`.
 const MAP: &str = "pkg.std.map.Map";
 
 /// `Set`, as the checker names it once the program has `std.set`.
 const SET: &str = "pkg.std.set.Set";
+
+/// `std.embedded.asset`'s unqualified name, as `std.embedded` (a prelude
+/// module, ADR 0060's "written in prelude mode") declares it: a call by
+/// this bare name, once the program imports `std.embedded`, is the same
+/// special case as `embedded.asset(...)`.
+const EMBEDDED_ASSET_FN: &str = "asset";
 
 impl Body<'_, '_, '_> {
     pub(super) fn call(
@@ -31,9 +37,23 @@ impl Body<'_, '_, '_> {
         args: &[Arg],
         expected: Option<&Ty>,
     ) -> Ty {
+        if let ExprKind::Name(ident) = &callee.kind {
+            if ident.name == EMBEDDED_ASSET_FN && self.imports_embedded() {
+                self.embedded_asset_arg(args);
+            }
+        }
         let callable = match &callee.kind {
             ExprKind::Field { base, name } => match self.qualified_path(base, name) {
-                Some(QualifiedPath::Export(key)) => self.item_callee(&key, name),
+                Some(QualifiedPath::Export(key)) => {
+                    if name.name == EMBEDDED_ASSET_FN
+                        && self
+                            .module_name(base)
+                            .is_some_and(|m| m.path == "std.embedded")
+                    {
+                        self.embedded_asset_arg(args);
+                    }
+                    self.item_callee(&key, name)
+                }
                 Some(QualifiedPath::Member(type_name)) => {
                     let used = MemberUse::Call {
                         args,
@@ -103,6 +123,44 @@ impl Body<'_, '_, '_> {
                 self.infer_args(args);
                 Ty::Error
             }
+        }
+    }
+
+    /// `std.embedded.asset`'s one argument: a literal string, named in
+    /// the build's embedded-asset manifest (`CheckOptions::embedded_assets`,
+    /// ADR 0060). An argument that is not a literal string (`E0440`), or
+    /// a name the build never embeds (`E0441`), is a check-time error;
+    /// `apply` still type-checks the argument against `String` as usual.
+    fn embedded_asset_arg(&mut self, args: &[Arg]) {
+        let Some(arg) = args.first() else {
+            return;
+        };
+        let Some(name) = literal_text(&arg.value) else {
+            self.error(
+                codes::EMBEDDED_ASSET_NOT_LITERAL,
+                "std.embedded.asset's argument must be a literal string, checked against \
+                 the build's embedded assets"
+                    .to_string(),
+                arg.value.span,
+            );
+            return;
+        };
+        if !self.out.embedded_assets.contains(&name) {
+            self.error(
+                codes::EMBEDDED_ASSET_UNKNOWN,
+                format!("`{name}` is not an embedded asset: the build has no --embed flag or [[embed]] entry naming it"),
+                arg.value.span,
+            );
+        }
+    }
+
+    /// Whether the module being checked imports `std.embedded`, so a bare
+    /// `asset(...)` (after `use std.embedded.{asset}`) is the same special
+    /// case as the qualified `embedded.asset(...)`.
+    fn imports_embedded(&self) -> bool {
+        match crate::prelude::std_module("std.embedded") {
+            Some(std) => self.decls().imports(std),
+            None => false,
         }
     }
 
@@ -417,12 +475,12 @@ impl Body<'_, '_, '_> {
                 self.instance(*key, ty, at);
             }
         }
-        let follows_type_args = !subst.is_empty() && sig.ret.has_trusted_text();
-        let joined = (sig.follows_trust || follows_type_args).then(|| self.infer.fresh_trust());
+        let follows_type_args = !subst.is_empty() && sig.ret.has_low_text();
+        let joined = (sig.follows_trust || follows_type_args).then(|| self.infer.fresh_label());
         let lower_with = |t: &Ty, whole: bool| {
             let t = t.substitute(&subst);
             match joined {
-                Some(trust) if whole || sig.follows_trust => t.trusted_as(trust),
+                Some(label) if whole || sig.follows_trust => t.follows(label),
                 _ => t,
             }
         };
@@ -520,6 +578,7 @@ impl Body<'_, '_, '_> {
         }
         self.audit_call(&type_name, &name.name, span);
         self.attenuation_call(&type_name, &sig, args, span);
+        self.ceiling_attenuation(&type_name, &sig, args);
         let callee = self.method_callee(&receiver, &sig, &type_name, &name.name);
         let resolution = match (callee, &sig.trait_name) {
             (Some(callee), _) if sig.receiver == Receiver::VarSelf => {
@@ -535,6 +594,13 @@ impl Body<'_, '_, '_> {
         self.record(span, resolution);
         let mut callable = self.instantiate(&sig, None, name.span);
         self.typed_args(span, callable.instance.clone());
+        if sig.intrinsic && sig.trait_name.is_none() {
+            // A sink is known by its qualified name (`sink_argument`).
+            let qualified = format!("{type_name}.{}", name.name);
+            if is_sink(&qualified) {
+                callable.intrinsic = Some(qualified);
+            }
+        }
         if let Some(declared) = &callable.receiver {
             // The receiver flows into `self` like an argument, so untrusted
             // text is no receiver of a method that wants trusted text.
@@ -545,6 +611,16 @@ impl Body<'_, '_, '_> {
                 // a `cap fn` to a `List<fn()>`, or untrusted text to a
                 // `List<String>`.
                 self.expect(declared, &receiver, base.span);
+            }
+        }
+        if sig.trait_name.is_none() && sig.intrinsic {
+            if type_name == crate::builtins::DECLASSIFY {
+                return self.declassify_call(&callable, args, span);
+            }
+            if let Some(ty) =
+                self.ceiling_call(&receiver, &type_name, &name.name, &callable, args, span)
+            {
+                return ty;
             }
         }
         self.follow_held_trust(&mut callable, &type_name, &receiver);
@@ -560,6 +636,13 @@ impl Body<'_, '_, '_> {
             }
             _ => {
                 let ret = self.apply(callable, args, expected, span);
+                // What a capability with a ceiling gives back, such as a
+                // `Connection`, has the same ceiling.
+                let ret = match self.ceiling_of(&receiver) {
+                    Class::Public => ret,
+                    ceiling if type_name == "HostConnect" => ret.with_ceiling(ceiling),
+                    _ => ret,
+                };
                 let prelude = sig.trait_name.is_none() && sig.intrinsic;
                 if prelude && type_name == ty::SECRET && name.name == "ct_select" {
                     self.ct_select_type(&ret, span);
@@ -567,6 +650,60 @@ impl Body<'_, '_, '_> {
                 ret
             }
         }
+    }
+
+    /// `declass.lower(value, level)` (ADR 0029): `value` with every
+    /// classification in its type replaced by the level written as the
+    /// second argument. It is the one call that lowers a classification,
+    /// so it is checked here, not as a generic call whose result would
+    /// follow its argument.
+    fn declassify_call(&mut self, callable: &Callable, args: &[Arg], span: Span) -> Ty {
+        if args.len() != 2 {
+            self.error(
+                codes::ARGUMENT_COUNT,
+                format!(
+                    "{} takes 2 arguments, but {} {} given",
+                    callable.description,
+                    args.len(),
+                    if args.len() == 1 { "was" } else { "were" },
+                ),
+                span,
+            );
+            self.infer_args(args);
+            return Ty::Error;
+        }
+        let value = self.infer(&args[0].value);
+        let value = self.infer.resolve(&value);
+        let level_ty = Ty::named(crate::builtins::CLASS_LEVEL);
+        let written = self.expr(&args[1].value, Some(&level_ty));
+        self.expect(&written, &level_ty, args[1].value.span);
+        let level = level_written(&args[1].value);
+        if level.is_none() && written != Ty::Error {
+            self.error(
+                codes::LOWER_LEVEL_NOT_WRITTEN,
+                "`lower` needs the level written out, as in `declass.lower(value, Public)`: \
+                 the checker lowers the type by it",
+                args[1].value.span,
+            );
+        }
+        if value.classes().is_empty() && value != Ty::Error && !value.has_vars() {
+            self.error(
+                codes::LOWER_NOTHING,
+                format!(
+                    "`lower` takes text, bytes or a type that holds them, but this is `{value}`"
+                ),
+                args[0].value.span,
+            );
+            return Ty::Error;
+        }
+        let Some(level) = level else {
+            return Ty::Error;
+        };
+        let lowered = value.map_class(&mut |_| level);
+        if let Some(generic) = callable.instance.first() {
+            self.infer.unify(generic, &lowered);
+        }
+        lowered
     }
 
     /// The method `name` of the receiver's type, or of the bound that its
@@ -638,9 +775,9 @@ impl Body<'_, '_, '_> {
     /// Let `callable`'s result follow the trust of `type_arg` as well, as
     /// a generic's instantiation does (see [`Body::instantiate`]).
     fn follow_type_arg(&mut self, callable: &mut Callable, type_arg: Ty) {
-        if callable.joined.is_none() && callable.ret.has_trusted_text() {
-            let joined = self.infer.fresh_trust();
-            callable.ret = callable.ret.trusted_as(joined);
+        if callable.joined.is_none() && callable.ret.has_low_text() {
+            let joined = self.infer.fresh_label();
+            callable.ret = callable.ret.follows(joined);
             callable.joined = Some(joined);
         }
         callable.type_args.push(type_arg);
@@ -837,7 +974,10 @@ impl Body<'_, '_, '_> {
                         (0, Some(first)) => self.expect(first, ty, arg.value.span),
                         _ => {
                             let position = Position::of(callable.intrinsic.as_deref(), param);
-                            self.argument(&arg.value, ty, position)
+                            match callable.intrinsic.as_deref().filter(|n| is_sink(n)) {
+                                Some(sink) => self.sink_argument(&arg.value, ty, sink),
+                                None => self.argument(&arg.value, ty, position),
+                            }
                         }
                     }
                 }
@@ -850,8 +990,8 @@ impl Body<'_, '_, '_> {
         }
         if let Some(joined) = callable.joined {
             for ty in &callable.type_args {
-                self.infer
-                    .join_into(ty, joined, &self.items.untrusted_holders);
+                let holders = self.items.holders();
+                self.infer.join_into(ty, joined, &holders);
             }
         }
         if !callable.obligations.is_empty() {
@@ -960,6 +1100,82 @@ pub(super) fn target(sig: &FnSig, name: String) -> Callee {
     }
 }
 
+/// The intrinsics that write text where a person or a log can read it, and
+/// so have a classification ceiling (ADR 0029): `Public` by default.
+fn is_sink(intrinsic: &str) -> bool {
+    matches!(
+        intrinsic,
+        "Stdout.println" | "Stderr.println" | "dbg" | "Model.ask"
+    )
+}
+
+impl Body<'_, '_, '_> {
+    /// An argument of the sink `sink`: it is refused, with `E0323`, when
+    /// it holds text or bytes above the sink's ceiling, `Public`.
+    fn sink_argument(&mut self, value: &Expr, param: &Ty, sink: &str) -> Ty {
+        let ty = self.expr(value, Some(param));
+        let settled = self.infer.settled(&ty);
+        let highest = settled
+            .classes()
+            .into_iter()
+            .max_by_key(|class| class.level().unwrap_or(0));
+        if let Some(held) = highest.filter(|class| class.level().unwrap_or(0) > 0) {
+            let name = held.name();
+            let text = self
+                .src
+                .get(value.span.start..value.span.end)
+                .unwrap_or("this value");
+            self.error(
+                codes::SINK_CEILING,
+                format!(
+                    "`{text}` is `{name}`, above `Public`, the ceiling of `{sink}`: `{sink}` \
+                     accepts only `Public` text and bytes, and code cannot raise its own \
+                     ceiling; print a `Public` value, such as a count or a fixed message, or \
+                     leave this value out"
+                ),
+                value.span,
+            );
+            // The trust rule still applies to what is left of the type.
+            let lowered = ty.map_class(&mut |_| crate::ty::Class::Public);
+            self.expect(&lowered, param, value.span);
+            return Ty::Error;
+        }
+        self.expect(&ty, param, value.span)
+    }
+
+    /// `model.restrict_classification(level)` (ADR 0029): the client's
+    /// ceiling is `Public`, since code cannot raise it, so a `level` above
+    /// `Public` would raise it and is `E0330`.
+    fn ceiling_attenuation(&mut self, type_name: &str, sig: &FnSig, args: &[Arg]) {
+        if type_name != "Model" || sig.name != "restrict_classification" {
+            return;
+        }
+        let Some(arg) = args.first() else { return };
+        let level = match &arg.value.kind {
+            ExprKind::Name(name) => crate::ty::Class::named(&name.name),
+            ExprKind::Field { base, name } => match &base.kind {
+                ExprKind::Name(ty) if ty.name == crate::builtins::CLASS_LEVEL => {
+                    crate::ty::Class::named(&name.name)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(level) = level.filter(|level| level.level().unwrap_or(0) > 0) {
+            self.error(
+                codes::CEILING_RAISED,
+                format!(
+                    "`restrict_classification({})` would raise the ceiling of `Model` above \
+                     `Public`: attenuation only lowers a ceiling, and code cannot raise its \
+                     own; keep `Public`, or ask for a wider ceiling in the authority baseline",
+                    level.name()
+                ),
+                arg.value.span,
+            );
+        }
+    }
+}
+
 impl Callable {
     /// The function type of a callable used as a value.
     pub(super) fn into_fn_type(self) -> Ty {
@@ -990,6 +1206,21 @@ fn choose_impl<'s>(inherent: &[&'s FnSig], receiver: &Ty) -> Option<&'s FnSig> {
     }
 }
 
+/// The text of `expr`, a string literal with no interpolation hole.
+fn literal_text(expr: &Expr) -> Option<String> {
+    let ExprKind::Str(parts) = &expr.kind else {
+        return None;
+    };
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            StrPart::Text { value, .. } => text.push_str(value),
+            StrPart::Hole { .. } => return None,
+        }
+    }
+    Some(text)
+}
+
 /// Whether `receiver` can be the `Self` of an `impl` for `self_ty`: their
 /// type arguments have the same heads, where `self_ty`'s is not a generic
 /// parameter. Unless `strict`, a type argument of `receiver` that is not
@@ -1008,5 +1239,21 @@ fn same_heads(self_ty: &Ty, receiver: &Ty, strict: bool) -> bool {
         // Not a type with arguments, as `Unit` or a function type: one
         // `impl` at most.
         _ => !strict,
+    }
+}
+
+/// The classification an expression writes out: `Public`, or
+/// `ClassLevel.Public`, and likewise for the other three levels.
+fn level_written(expr: &Expr) -> Option<crate::ty::Class> {
+    use crate::ty::Class;
+    match &expr.kind {
+        ExprKind::Name(name) => Class::named(&name.name),
+        ExprKind::Field { base, name } => match &base.kind {
+            ExprKind::Name(ty) if ty.name == crate::builtins::CLASS_LEVEL => {
+                Class::named(&name.name)
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }

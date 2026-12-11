@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// The helper gains a history capability: authority to read the past of a
+// store, a widening. `past` exists only to be held; the body does not use it.
+use std.store
+
+fn keep(dir: DirWrite, past: store.History) -> Result<(), IoError> {
+    dir.sync()
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}

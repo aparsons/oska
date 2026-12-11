@@ -3478,6 +3478,8 @@ fn link_patches_each_adrp_and_add_with_the_page_and_the_low_twelve_bits_of_its_s
         code: 0x1000,
         data: 0x2_0000,
         got: 0x3_0000,
+        embedded: 0,
+        embedded_end: 0,
     };
     let words: Vec<u32> = text
         .link(&layout)
@@ -3485,4 +3487,137 @@ fn link_patches_each_adrp_and_add_with_the_page_and_the_low_twelve_bits_of_its_s
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .collect();
     assert_words(&words, &[0xf000_00e2, 0x9104_8c42, 0xf0ff_ffe3, 0x9114_4063, 0xf000_0164, 0x9100_6084, 0x9000_0005, 0x9100_a0a5, 0xd65f_03c0], "adrp x2, #0x1f000; add x2, x2, #0x123; adrp x3, #-0x1000; add x3, x3, #0x510; adrp x4, #0x2f000; add x4, x4, #0x18; adrp x5, #0; add x5, x5, #0x28; ret");
+}
+
+/// The words of `inst`, with the atomic instructions as the ARMv8.1 single
+/// instructions when `lse`.
+fn atomic_words(lse: bool, locs: &[Loc], inst: &Inst) -> Vec<u32> {
+    let mut emitter = Emitter {
+        locs: locs.to_vec(),
+        extra_args: 0x40,
+        lse,
+        ..Emitter::default()
+    };
+    emitter.inst(inst);
+    emitter.words
+}
+
+#[test]
+fn an_atomic_add_is_an_exclusive_load_store_loop_on_every_core() {
+    // LDAXR Xt, [Xn] (0xc85ffc00, Rn at 5, Rt at 0); ADD Xd, Xn, Xm; STLXR Ws, Xt, [Xn]
+    // (0xc800fc00, Rs at 16); CBNZ Wt, label (0x35000000, imm19 at 5): back 3 words, to the load.
+    let add = Inst::AtomicAdd {
+        dst: 2,
+        base: 0,
+        src: 1,
+    };
+    assert_words(
+        &atomic_words(false, &[Reg(2), Reg(3), Reg(4)], &add),
+        &[
+            0xc85f_fc4b,
+            0x8b03_0170,
+            0xc811_fc50,
+            0x35ff_ffb1,
+            0xaa0b_03e4,
+        ],
+        "ldaxr x11, [x2]; add x16, x11, x3; stlxr w17, x16, [x2]; cbnz w17, #-12; mov x4, x11",
+    );
+    // A slot's address is loaded into x9 first and the result stored from x11.
+    assert_words(
+        &atomic_words(false, &[Slot(0), Reg(3), Slot(1)], &add),
+        &[
+            0xf940_03e9,
+            0xc85f_fd2b,
+            0x8b03_0170,
+            0xc811_fd30,
+            0x35ff_ffb1,
+            0xf900_07eb,
+        ],
+        "ldr x9, [sp]; ldaxr x11, [x9]; add x16, x11, x3; stlxr w17, x16, [x9]; cbnz w17, #-12; str x11, [sp, #8]",
+    );
+}
+
+#[test]
+fn an_atomic_add_is_one_ldaddal_where_armv8_1_is_chosen() {
+    // LDADDAL Xs, Xt, [Xn]: 0xf8e00000, Rs at 16, Rn at 5, Rt at 0. The old value comes back in Xt.
+    assert_words(
+        &atomic_words(
+            true,
+            &[Reg(2), Reg(3), Reg(4)],
+            &Inst::AtomicAdd {
+                dst: 2,
+                base: 0,
+                src: 1,
+            },
+        ),
+        &[0xf8e3_004b, 0xaa0b_03e4],
+        "ldaddal x3, x11, [x2]; mov x4, x11",
+    );
+}
+
+#[test]
+fn an_atomic_compare_and_swap_is_an_exclusive_loop_that_stops_on_a_mismatch() {
+    // LDAXR; CMP Xold, Xexpected (SUBS XZR); B.NE past the store (3 words on, imm19 3, cond NE);
+    // STLXR; CBNZ back 4 words, to the load.
+    let cas = Inst::AtomicCas {
+        dst: 3,
+        base: 0,
+        expected: 1,
+        new: 2,
+    };
+    assert_words(
+        &atomic_words(false, &[Reg(2), Reg(3), Reg(4), Reg(5)], &cas),
+        &[
+            0xc85f_fc50,
+            0xeb03_021f,
+            0x5400_0061,
+            0xc811_fc44,
+            0x35ff_ff91,
+            0xaa10_03e5,
+        ],
+        "ldaxr x16, [x2]; cmp x16, x3; b.ne #12; stlxr w17, x4, [x2]; cbnz w17, #-16; mov x5, x16",
+    );
+}
+
+#[test]
+fn an_atomic_compare_and_swap_is_one_casal_where_armv8_1_is_chosen() {
+    // CASAL Xs, Xt, [Xn]: 0xc8e0fc00. Xs holds the expected value and gets the old one.
+    assert_words(
+        &atomic_words(
+            true,
+            &[Reg(2), Reg(3), Reg(4), Reg(5)],
+            &Inst::AtomicCas {
+                dst: 3,
+                base: 0,
+                expected: 1,
+                new: 2,
+            },
+        ),
+        &[0xaa03_03f0, 0xc8f0_fc44, 0xaa10_03e5],
+        "mov x16, x3; casal x16, x4, [x2]; mov x5, x16",
+    );
+}
+
+#[test]
+fn the_thread_pointer_is_tpidr_el0() {
+    // MRS Xt, TPIDR_EL0 (0xd53bd040, Rt at 0); MSR TPIDR_EL0, Xt (0xd51bd040); and the
+    // block's own address stored at its first word, STR Xt, [Xt].
+    check(
+        "mrs x2, tpidr_el0",
+        &[Reg(2)],
+        Inst::ThreadPointer { dst: 0 },
+        &[0xd53b_d042],
+    );
+    check(
+        "str x3, [x3]; msr tpidr_el0, x3",
+        &[Reg(3)],
+        Inst::SetThreadPointer { src: 0 },
+        &[0xf900_0063, 0xd51b_d043],
+    );
+    check(
+        "ldr x9, [sp]; str x9, [x9]; msr tpidr_el0, x9",
+        &[Slot(0)],
+        Inst::SetThreadPointer { src: 0 },
+        &[0xf940_03e9, 0xf900_0129, 0xd51b_d049],
+    );
 }

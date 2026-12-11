@@ -50,6 +50,25 @@ impl<'p> Lowering<'p> {
     /// function value's drop by `free`, counts. Without the limit nothing
     /// changes.
     pub(super) fn counted(&self, instance: Instance) -> Instance {
+        if self.kind == Entry::CoveredTests && !self.uncounted {
+            // Every end of a covered test process hands over its counts
+            // (`std.rt`'s `exit_covered`); other executables keep `exit`,
+            // so their bytes are what they were.
+            if let Instance::Function {
+                source: Source::Runtime,
+                name,
+                type_args,
+            } = &instance
+            {
+                if name == "exit" {
+                    return Instance::Function {
+                        source: Source::Runtime,
+                        name: "exit_covered".to_string(),
+                        type_args: type_args.clone(),
+                    };
+                }
+            }
+        }
         if self.limits.max_memory.is_none() || self.uncounted {
             return instance;
         }
@@ -114,6 +133,10 @@ impl<'p> Lowering<'p> {
                 }
             }
             Entry::Tests => body.call_test()?,
+            Entry::CoveredTests => {
+                body.start_coverage()?;
+                body.call_test()?;
+            }
         }
         let zero = body.constant(0);
         body.call_runtime("exit", vec![zero], NOWHERE)?;
@@ -132,7 +155,13 @@ impl<'p> Lowering<'p> {
         let callback = self.reserve("_on_exception".to_string());
         let mut body = Body::new(self, Source::User, None);
         let pointers = body.temp();
-        let result = body.call_runtime("on_exception", vec![pointers], NOWHERE)?;
+        // A covered test executable hands over its counts before it ends.
+        let handler = if body.lowering.kind == Entry::CoveredTests {
+            "on_exception_covered"
+        } else {
+            "on_exception"
+        };
+        let result = body.call_runtime(handler, vec![pointers], NOWHERE)?;
         body.push(Inst::Return(result));
         self.functions[callback] = body.finish("_on_exception", 1, NOWHERE)?;
         Ok(Some(callback))
@@ -200,7 +229,20 @@ impl<'p> Lowering<'p> {
                 (zero, zero)
             }
         };
+        if body.lowering.threads {
+            // The first thread's block, before anything allocates: its
+            // arena is the process's own words.
+            let arena = body.temp();
+            body.push(Inst::Addr {
+                dst: arena,
+                symbol: Symbol::Data(0),
+            });
+            body.call_runtime("thread_start", vec![arena], NOWHERE)?;
+        }
         body.call_runtime("process_init", vec![argc, argv, handler], NOWHERE)?;
+        if body.lowering.arena_selftest {
+            body.call_runtime("arena_selftest", Vec::new(), NOWHERE)?;
+        }
         // The call stack, and how a report's frames end.
         let human = body.lowering.human;
         let depth = body.constant(i64::from(MAX_CALL_DEPTH));

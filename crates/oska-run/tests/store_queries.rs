@@ -15,13 +15,15 @@
 mod common;
 
 use common::{assert_refused, run_differential};
-use oska_run::FakeHost;
+use oska_run::{run, FakeHost};
+use std::sync::OnceLock;
 
 /// `main` with `io`, `read` and `dir` on `/data`, `key`, an untrusted
 /// codec `codec` and a validating one `vcodec`; `body` runs inside it.
 fn program(body: &str) -> String {
     format!(
         r#"use std.json
+use std.ed25519
 use std.store
 
 struct Item {{ name: Untrusted<String>, qty: Int }}
@@ -55,10 +57,22 @@ fn show(io: Stdout, result: Result<List<store.Row<Item>>, store.StoreError>) -> 
     Ok(())
 }}
 
+fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
+    let seed = Secret.new(Bytes.from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("/cp"), fs.write_only().restrict_to("/cp"), signer))
+}}
+
 fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     let read = fs.read_only().restrict_to("/data")
     let dir = fs.write_only().restrict_to("/data")
     let key = Secret.new("query key".to_bytes())
+    let cp = match capability(fs) {{
+        Some(c) => c
+        None => {{
+            return Ok(())
+        }}
+    }}
     let codec = store.Codec.new(to_value, from_value)
     let vcodec = store.Codec.validated(to_value, from_value)
 {body}
@@ -68,7 +82,21 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
     )
 }
 
+/// The program on the interpreter alone: Ed25519 is slow there, and a native
+/// build of each distinct program is slower still, so only
+/// `a_scan_with_no_condition_returns_the_live_records_in_order_with_labels`
+/// also builds natively.
 fn run_with(host: &mut FakeHost, body: &str) -> String {
+    let out = run(&program(body), host, &["prog.osk".to_string()]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{body}: {out:#?}"
+    );
+    out.stdout
+}
+
+/// The same on the interpreter and the native build, which must agree.
+fn run_differential_with(host: &mut FakeHost, body: &str) -> String {
     let out = run_differential(host, &program(body), &[]);
     assert!(
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
@@ -79,7 +107,7 @@ fn run_with(host: &mut FakeHost, body: &str) -> String {
 
 /// Four records: three through the untrusted codec, then `d` through the
 /// validating one; then `b` is deleted.
-const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("a", Item(name: "pen", qty: 3))
         let _ = st.put("b", Item(name: "ink", qty: 5))
@@ -92,7 +120,7 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }
-    let r2 = store.open(read, dir, key, vcodec, |s: store.Store<Item>| {
+    let r2 = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("d", Item(name: "cap", qty: 7))
         "done"
@@ -102,15 +130,47 @@ const WRITE: &str = r#"    let r = store.open(read, dir, key, codec, |s: store.S
         Err(e) => io.println(e.message())?
     }"#;
 
+/// The store of `WRITE`, signed once for the whole test file: each test
+/// copies its files into a world of its own.
 fn written() -> FakeHost {
-    let mut host = FakeHost::new().with_dir("data");
-    assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
-    host
+    static FILES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+    FILES
+        .get_or_init(|| {
+            let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+            assert_eq!(run_with(&mut host, WRITE), "done\ndone\n");
+            ["data/log", "data/protected", "cp/checkpoint"]
+                .into_iter()
+                .filter_map(|name| Some((name, host.file(name)?.to_string())))
+                .collect()
+        })
+        .iter()
+        .fold(
+            FakeHost::new().with_dir("data").with_dir("cp"),
+            |host, (name, text)| host.with_file(name, text),
+        )
+}
+
+/// Several scans of one read, `(query, budget)` each, as the output of each:
+/// one program, so the store is read and verified once.
+fn scans(host: &mut FakeHost, queries: &[(&str, &str)]) -> Vec<String> {
+    let mut body = String::from(
+        "    match store.read_protected(read, key, codec, cp) {\n        Ok(rd) => {\n",
+    );
+    for (n, (query, budget)) in queries.iter().enumerate() {
+        body.push_str(&format!(
+            "            let q{n}: store.Query<Item> = {query}\n            show(io, rd.scan(q{n}, {budget}))?\n            io.println(\"--\")?\n"
+        ));
+    }
+    body.push_str("        }\n        Err(e) => io.println(e.message())?\n    }");
+    let out = run_with(host, &body);
+    let parts: Vec<String> = out.split("--\n").map(str::to_string).collect();
+    assert_eq!(parts.len(), queries.len() + 1, "{out}");
+    parts[..queries.len()].to_vec()
 }
 
 fn scan(query: &str, budget: &str) -> String {
     format!(
-        r#"    match store.read(read, key, codec) {{
+        r#"    match store.read_protected(read, key, codec, cp) {{
         Ok(rd) => {{
             let q: store.Query<Item> = {query}
             show(io, rd.scan(q, {budget}))?
@@ -124,7 +184,7 @@ fn scan(query: &str, budget: &str) -> String {
 fn a_scan_with_no_condition_returns_the_live_records_in_order_with_labels() {
     let mut host = written();
     assert_eq!(
-        run_with(&mut host, &scan("store.Query.all()", "10")),
+        run_differential_with(&mut host, &scan("store.Query.all()", "10")),
         "4 rows\n\
          a pen 3 public untrusted\n\
          c pad 9 public untrusted\n\
@@ -158,66 +218,67 @@ fn a_query_filters_by_the_records_fields() {
             "3 rows",
         ),
     ];
-    for (query, first, count) in cases {
-        let out = run_with(&mut host, &scan(query, "10"));
+    // Conditions join with "and". A query that matches nothing is an empty
+    // list, not an error.
+    let joined =
+        "store.Query.all().text_starts_with(|i: Item| i.name, \"p\").int_ge(|i: Item| i.qty, 3)";
+    let none = "store.Query.all().int_ge(|i: Item| i.qty, 100)";
+    let mut queries: Vec<(&str, &str)> = cases.iter().map(|(q, _, _)| (*q, "10")).collect();
+    queries.push((joined, "10"));
+    queries.push((none, "10"));
+    let outs = scans(&mut host, &queries);
+    for ((query, first, count), out) in cases.iter().zip(&outs) {
         assert!(
             out.starts_with(&format!("{count}\n{first} ")),
             "{query}: {out}"
         );
     }
-    // Conditions join with "and".
-    let out = run_with(
-        &mut host,
-        &scan(
-            "store.Query.all().text_starts_with(|i: Item| i.name, \"p\").int_ge(|i: Item| i.qty, 3)",
-            "10",
-        ),
-    );
     assert_eq!(
-        out,
+        outs[cases.len()],
         "2 rows\na pen 3 public untrusted\nc pad 9 public untrusted\n"
     );
-    // A query that matches nothing is an empty list, not an error.
-    assert_eq!(
-        run_with(
-            &mut host,
-            &scan("store.Query.all().int_ge(|i: Item| i.qty, 100)", "10")
-        ),
-        "0 rows\n"
-    );
+    assert_eq!(outs[cases.len() + 1], "0 rows\n");
 }
 
 #[test]
 fn a_scan_over_the_budget_stops_with_a_clear_error() {
     let mut host = written();
+    let all = "store.Query.all()";
+    let outs = scans(
+        &mut host,
+        &[
+            (all, "3"),
+            ("store.Query.all().int_ge(|i: Item| i.qty, 100)", "2"),
+            (all, "4"),
+            (all, "0"),
+            (all, "-1"),
+        ],
+    );
     // Four live records (the deleted one does not count).
     assert_eq!(
-        run_with(&mut host, &scan("store.Query.all()", "3")),
+        outs[0],
         "store: scan over budget: 4 live records, budget 3\n"
     );
     // The budget counts the rows examined, not the rows returned.
     assert_eq!(
-        run_with(
-            &mut host,
-            &scan("store.Query.all().int_ge(|i: Item| i.qty, 100)", "2")
-        ),
+        outs[1],
         "store: scan over budget: 4 live records, budget 2\n"
     );
-    assert!(run_with(&mut host, &scan("store.Query.all()", "4")).starts_with("4 rows\n"));
+    assert!(outs[2].starts_with("4 rows\n"), "{}", outs[2]);
     assert_eq!(
-        run_with(&mut host, &scan("store.Query.all()", "0")),
+        outs[3],
         "store: scan over budget: 4 live records, budget 0\n"
     );
     // A negative budget admits nothing.
     assert_eq!(
-        run_with(&mut host, &scan("store.Query.all()", "-1")),
+        outs[4],
         "store: scan over budget: 4 live records, budget -1\n"
     );
 }
 
 #[test]
 fn an_empty_store_scans_within_any_budget() {
-    let mut host = FakeHost::new().with_dir("data");
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     assert_eq!(
         run_with(&mut host, &scan("store.Query.all()", "0")),
         "0 rows\n"
@@ -227,7 +288,7 @@ fn an_empty_store_scans_within_any_budget() {
 #[test]
 fn a_writer_scans_what_it_has_written_and_a_delete_leaves_the_scan() {
     let mut host = written();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("z", Item(name: "zip", qty: 2))
         let _ = st.delete("a")
@@ -251,7 +312,7 @@ fn a_writer_scans_what_it_has_written_and_a_delete_leaves_the_scan() {
 fn a_read_only_store_scans_and_reads_but_the_file_does_not_change() {
     let mut host = written();
     let before = host.file("data/log").expect("the log").to_string();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         let ro = s.read_only()
         let q: store.Query<Item> = store.Query.all().int_ge(|i: Item| i.qty, 7)
         match ro.scan(q, 10) {
@@ -277,7 +338,7 @@ fn rows_carry_the_higher_label_and_never_a_lower_one() {
     // gives each its own label, and a record rewritten untrusted over a
     // trusted one comes back untrusted.
     let mut host = written();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.put("d", Item(name: "cap", qty: 8))
         "done"
@@ -297,7 +358,7 @@ fn rows_carry_the_higher_label_and_never_a_lower_one() {
 #[test]
 fn a_scan_after_a_snapshot_and_a_restart_gives_the_same_rows() {
     let mut host = written();
-    let body = r#"    let r = store.open(read, dir, key, codec, |s: store.Store<Item>| {
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var st = s
         let _ = st.snapshot()
         "done"
@@ -315,7 +376,7 @@ fn a_scan_after_a_snapshot_and_a_restart_gives_the_same_rows() {
 #[test]
 fn text_from_a_scanned_row_stays_untrusted() {
     let src = program(
-        "    match store.read(read, key, codec) {\n        Ok(rd) => {\n            \
+        "    match store.read_protected(read, key, codec, cp) {\n        Ok(rd) => {\n            \
          match rd.scan(store.Query.all(), 10) {\n                Ok(rows) => {\n                    \
          for row in rows {\n                        let n: String = row.value.name\n                        \
          io.println(n)?\n                    }\n                }\n                Err(_) => {}\n            }\n        }\n        \

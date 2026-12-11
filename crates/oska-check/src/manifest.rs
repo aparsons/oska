@@ -10,8 +10,9 @@
 //!
 //! The subset: `[table]` headers, `key = value` pairs with bare keys,
 //! basic (`"..."`) and literal (`'...'`) single-line strings, arrays of
-//! strings (which may span lines), and `#` comments. Anything else in
-//! TOML is `E0401`, naming the feature. Milestone 1 accepts only
+//! strings (which may span lines), `#` comments, and `[[embed]]` as the
+//! one array-of-tables form (below). Anything else in TOML is `E0401`,
+//! naming the feature. Milestone 1 accepts only
 //! `[package]`, with a required `name` and `version`, and an optional
 //! `oska`: the oldest `oskac` the package works with. It is manifest and
 //! tooling, never language (ADR 0014): it changes which `oskac` may check
@@ -32,17 +33,35 @@
 //!   or a version that is not semver.
 //! - `E0406`: a repeated key or table.
 //! - `E0407`: `oska` names a newer toolchain than the running `oskac`.
+//! - `E0439`: `edition` is not a four-digit year, or not an edition this
+//!   `oskac` knows (ADR 0052).
 //!
 //! `[dependencies]` and `[approved]` are ADR 0042's: a dependency is one
 //! string, `alias = "url@version"`, and its approval is one array of
 //! capability kinds under the same alias. `E0403`, which refused the
 //! table, is retired.
+//!
+//! `[[embed]]` is the one array of tables this parser accepts (ADR 0060,
+//! ticket #1172): each entry is a `path` and an optional `name`, naming
+//! an embedded asset. Any other `[[...]]` is still `E0401`. `oskac build`
+//! merges these with its `--embed` flags into one validated list; naming
+//! an asset, applying `--embed-compress`, `--embed-encrypt` and
+//! `--embed-obscure` to it, and reading it at run time, are later
+//! tickets.
 
 use std::cmp::Ordering;
 
 use oska_syntax::{Applicability, Diagnostic, Edit, LineIndex, Span};
 
 use crate::{codes, suggest};
+
+/// The editions this `oskac` knows, oldest first (ADR 0052). An edition
+/// versions the prelude: a change that can alter what existing code
+/// means ships in a new edition.
+pub const EDITIONS: [&str; 1] = ["2026"];
+
+/// The current edition: what a manifest without `edition` means.
+pub const CURRENT_EDITION: &str = EDITIONS[EDITIONS.len() - 1];
 
 /// One entry of `[dependencies]`: `alias = "url@version"`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +87,21 @@ pub struct Approval {
     pub span: Span,
 }
 
+/// One entry of `[[embed]]`: `path`, and an optional `name` (ticket
+/// #1172). `oskac build` merges these with the `--embed` flags into one
+/// validated list of embedded assets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbedEntry {
+    /// The file to embed, as written: relative to the package directory.
+    pub path: String,
+    /// The asset's name, as written. Absent, it defaults to `path`'s file
+    /// name, decided where the manifest's and the flags' assets are
+    /// merged, not here.
+    pub name: Option<String>,
+    /// Where this `[[embed]]` entry was written.
+    pub span: Span,
+}
+
 /// A valid manifest: the `[package]` table, the dependencies and what is
 /// approved for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,10 +112,15 @@ pub struct Manifest {
     pub version: String,
     /// The oldest `oskac` the package works with: semver, as written.
     pub oska: Option<String>,
+    /// The edition: the year as written, or [`CURRENT_EDITION`] when the
+    /// manifest has no `edition`.
+    pub edition: String,
     /// `[dependencies]`, in the order written. Each has an approval.
     pub dependencies: Vec<Dependency>,
     /// `[approved]`, in the order written. Each has a dependency.
     pub approved: Vec<Approval>,
+    /// `[[embed]]`, in the order written.
+    pub embeds: Vec<EmbedEntry>,
 }
 
 /// Parse `text`, the manifest at `path`. A manifest with any error gives
@@ -121,6 +160,7 @@ pub fn parse_manifest_for(
         name: None,
         version: None,
         oska: None,
+        edition: None,
         running,
         too_old: None,
         keys_seen: Vec::new(),
@@ -130,6 +170,8 @@ pub fn parse_manifest_for(
         approved_table: None,
         dep_keys: Vec::new(),
         approved_keys: Vec::new(),
+        embeds: Vec::new(),
+        current_embed: None,
     };
     parser.run();
     parser.finish()
@@ -295,8 +337,20 @@ enum Table {
     Dependencies,
     /// `[approved]`.
     Approved,
+    /// The current entry of `[[embed]]`.
+    Embed,
     /// A table already reported: its keys are skipped.
     Skipped,
+}
+
+/// The `[[embed]]` entry being read: its header's span, and the `path`
+/// and `name` seen so far, each with where it was written.
+struct EmbedBuilder {
+    header: Span,
+    path: Option<(String, Span)>,
+    name: Option<(String, Span)>,
+    /// Every key seen in this entry, so a repeated one is `E0406`.
+    seen: Vec<(String, Span)>,
 }
 
 /// A parsed value.
@@ -325,6 +379,7 @@ struct Parser<'a> {
     name: Option<String>,
     version: Option<String>,
     oska: Option<String>,
+    edition: Option<String>,
     /// The version of the `oskac` reading the manifest.
     running: &'a str,
     /// The `E0407`, when `oska` is newer than `running`.
@@ -340,6 +395,10 @@ struct Parser<'a> {
     /// also reported unpaired.
     dep_keys: Vec<EntryKey>,
     approved_keys: Vec<EntryKey>,
+    /// `[[embed]]` entries, finished (ticket #1172).
+    embeds: Vec<EmbedEntry>,
+    /// The `[[embed]]` entry being read, if any.
+    current_embed: Option<EmbedBuilder>,
 }
 
 impl Parser<'_> {
@@ -422,16 +481,11 @@ impl Parser<'_> {
     // ---- Headers ------------------------------------------------------
 
     fn header(&mut self) {
+        // Any table header ends the `[[embed]]` entry being read, if any.
+        self.finish_embed_entry();
         let start = self.pos;
         if self.rest().starts_with("[[") {
-            let span = self.line_span_from(start);
-            self.error(
-                codes::MANIFEST_UNSUPPORTED,
-                "`oska.toml` does not support arrays of tables (`[[...]]`)",
-                span,
-            );
-            self.table = Table::Skipped;
-            self.skip_line();
+            self.array_table_header(start);
             return;
         }
         self.bump();
@@ -490,6 +544,81 @@ impl Parser<'_> {
             );
         }
         self.skip_line();
+    }
+
+    /// `[[...]]`: only `[[embed]]` is supported (ticket #1172); any other
+    /// name is `E0401`, as every array of tables was before.
+    fn array_table_header(&mut self, start: usize) {
+        self.pos += 2;
+        let name_start = self.pos;
+        let line_end = self.text[name_start..]
+            .find('\n')
+            .map_or(self.text.len(), |at| name_start + at);
+        let Some(close) = self.text[name_start..line_end].find("]]") else {
+            let span = self.line_span_from(start);
+            self.error(
+                codes::MANIFEST_SYNTAX,
+                "an array-of-tables header is missing its closing `]]`",
+                span,
+            );
+            self.table = Table::Skipped;
+            self.skip_line();
+            return;
+        };
+        let inner = &self.text[name_start..name_start + close];
+        let lead = inner.len() - inner.trim_start().len();
+        let name = inner.trim();
+        let span = Span {
+            start: name_start + lead,
+            end: name_start + lead + name.len(),
+        };
+        self.pos = name_start + close + 2;
+        if name == "embed" {
+            self.table = Table::Embed;
+            self.current_embed = Some(EmbedBuilder {
+                header: span,
+                path: None,
+                name: None,
+                seen: Vec::new(),
+            });
+        } else {
+            self.error(
+                codes::MANIFEST_UNSUPPORTED,
+                "`oska.toml` does not support arrays of tables (`[[...]]`) other than `[[embed]]`",
+                self.line_span_from(start),
+            );
+            self.table = Table::Skipped;
+        }
+        self.skip_blanks();
+        if !self.at_line_end() {
+            let extra = self.token_span();
+            self.error(
+                codes::MANIFEST_SYNTAX,
+                "unexpected text after a table header",
+                extra,
+            );
+        }
+        self.skip_line();
+    }
+
+    /// Finish the `[[embed]]` entry being read, if any: `path` is
+    /// required (`E0404`); `name` is kept as written.
+    fn finish_embed_entry(&mut self) {
+        let Some(builder) = self.current_embed.take() else {
+            return;
+        };
+        match builder.path {
+            Some((path, _)) => self.embeds.push(EmbedEntry {
+                path,
+                name: builder.name.map(|(name, _)| name),
+                span: builder.header,
+            }),
+            None => self.error(
+                codes::MANIFEST_MISSING,
+                "`[[embed]]` needs a `path`",
+                builder.header,
+            ),
+        }
     }
 
     fn table_named(&mut self, name: &str, span: Span) {
@@ -688,15 +817,15 @@ impl Parser<'_> {
                 key_span,
             ),
             Table::Package => {
-                if !["name", "version", "oska"].contains(&key) {
+                if !["name", "version", "oska", "edition"].contains(&key) {
                     let d = suggest::unknown(
                         codes::MANIFEST_UNKNOWN,
                         format!(
-                            "unknown key `{key}` in `[package]`; the keys are `name`, `version` and `oska`"
+                            "unknown key `{key}` in `[package]`; the keys are `name`, `version`, `oska` and `edition`"
                         ),
                         key,
                         key_span,
-                        &["name", "version", "oska"],
+                        &["name", "version", "oska", "edition"],
                     );
                     self.push(d);
                     return;
@@ -733,6 +862,20 @@ impl Parser<'_> {
                             value_span,
                         );
                     }
+                } else if key == "edition" {
+                    if EDITIONS.contains(&text.as_str()) {
+                        self.edition = Some(text);
+                    } else {
+                        self.error(
+                            codes::MANIFEST_EDITION,
+                            format!(
+                                "`edition` must be one of {}, not `{text}`; an edition is a four-digit year, \
+                                 and this `oskac` knows only those (leave `edition` out for the current one, `{CURRENT_EDITION}`)",
+                                EDITIONS.map(|e| format!("`{e}`")).join(", ")
+                            ),
+                            value_span,
+                        );
+                    }
                 } else if !is_semver(&text) {
                     self.error(
                         codes::MANIFEST_VALUE,
@@ -757,6 +900,58 @@ impl Parser<'_> {
                     self.oska = Some(text);
                 }
             }
+            Table::Embed => self.embed_field(key, key_span, value, value_span),
+        }
+    }
+
+    /// A key of the `[[embed]]` entry being read: `path` or `name`, both
+    /// strings (ticket #1172). Nothing is read here when `table_named`
+    /// found no `[[embed]]` header at all (`current_embed` is `None`):
+    /// that case is a table already reported elsewhere (`Table::Skipped`)
+    /// and `assign` is never called for it.
+    fn embed_field(&mut self, key: &str, key_span: Span, value: Value, value_span: Span) {
+        if !["path", "name"].contains(&key) {
+            let d = suggest::unknown(
+                codes::MANIFEST_UNKNOWN,
+                format!("unknown key `{key}` in `[[embed]]`; the keys are `path` and `name`"),
+                key,
+                key_span,
+                &["path", "name"],
+            );
+            self.push(d);
+            return;
+        }
+        if let Some(&(_, first)) = self
+            .current_embed
+            .as_ref()
+            .and_then(|b| b.seen.iter().find(|(k, _)| k == key))
+        {
+            self.push(
+                Diagnostic::new(
+                    codes::MANIFEST_DUPLICATE,
+                    format!("`{key}` is written twice in this `[[embed]]` entry"),
+                    key_span,
+                )
+                .with_related("first written here", first),
+            );
+            return;
+        }
+        let Value::Str(text) = value else {
+            self.error(
+                codes::MANIFEST_VALUE,
+                format!("`{key}` must be a string, not an array"),
+                value_span,
+            );
+            return;
+        };
+        let Some(builder) = self.current_embed.as_mut() else {
+            return;
+        };
+        builder.seen.push((key.to_string(), key_span));
+        if key == "path" {
+            builder.path = Some((text, value_span));
+        } else {
+            builder.name = Some((text, value_span));
         }
     }
 
@@ -1208,6 +1403,8 @@ impl Parser<'_> {
     // ---- The end ------------------------------------------------------
 
     fn finish(mut self) -> Result<Manifest, Vec<Diagnostic>> {
+        // The last `[[embed]]` entry has no following header to end it.
+        self.finish_embed_entry();
         if let Some(too_old) = self.too_old.take() {
             self.errors = vec![too_old];
         }
@@ -1238,8 +1435,10 @@ impl Parser<'_> {
                 name,
                 version,
                 oska: self.oska,
+                edition: self.edition.unwrap_or_else(|| CURRENT_EDITION.to_string()),
                 dependencies: self.dependencies,
                 approved: self.approved,
+                embeds: self.embeds,
             }),
             _ => Err(self
                 .errors
@@ -1384,7 +1583,18 @@ fn is_capability_kind(kind: &str) -> bool {
         s.starts_with(|c: char| c.is_ascii_uppercase())
             && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
-    kind == "cap fn" || kind.strip_prefix("generic ").is_some_and(name) || name(kind)
+    // A capability with a ceiling above `Public`: `HostConnect<Internal>`.
+    let ceiling = |s: &str| {
+        s.strip_suffix('>')
+            .and_then(|rest| rest.split_once('<'))
+            .is_some_and(|(kind, level)| {
+                name(kind) && ["Internal", "Confidential", "Restricted"].contains(&level)
+            })
+    };
+    kind == "cap fn"
+        || kind.strip_prefix("generic ").is_some_and(name)
+        || name(kind)
+        || ceiling(kind)
 }
 
 /// The aliases of `manifest` that are also the first segment of a module

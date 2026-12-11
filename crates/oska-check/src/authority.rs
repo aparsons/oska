@@ -57,11 +57,55 @@ pub fn capability_bearing(ty: &Ty, decls: &Decls) -> bool {
     reach(ty, decls, &[], &mut Vec::new()).bearing
 }
 
+/// The authority entry of a capability type: its name, and its ceiling
+/// when that is above `Public` (`HostConnect<Internal>`), so that a
+/// ceiling shows in the report and raising one is a widening (ADR 0029).
+fn capability_entry(ty: &Ty) -> String {
+    let Ty::Named(name, _, _) = ty else {
+        return String::new();
+    };
+    match ty.ceiling() {
+        Some(class) if class.level().is_some_and(|l| l > 0) => {
+            format!("{name}<{}>", class.name())
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// The `std.store` types that are a line of their own in the report, by the
+/// name the checker gives them in a package or in a single file, and the line
+/// each shows. A type has its line because of what it is, not because of how
+/// a program got it: a `History` made with `narrow` is the same line.
+const STORE_LINES: [(&str, &str, &str); 3] = [
+    (
+        "pkg.std.store.CheckpointCapability",
+        "store.CheckpointCapability",
+        "CheckpointCapability",
+    ),
+    ("pkg.std.store.History", "store.History", "History"),
+    ("pkg.std.store.Erasure", "store.Erasure", "Erasure"),
+];
+
+/// The report line of a `std.store` type that has one of its own.
+fn store_line(name: &str) -> Option<&'static str> {
+    STORE_LINES
+        .iter()
+        .find(|(package, single, _)| name == *package || name == *single)
+        .map(|(_, _, line)| *line)
+}
+
+/// Whether `name` is `std.store`'s `KeyRecovery`, the authority to replace a
+/// store's checkpoint key when the signing key is lost.
+fn is_key_recovery(name: &str) -> bool {
+    matches!(name, "pkg.std.store.KeyRecovery" | "store.KeyRecovery")
+}
+
 /// What `ty` reaches. Type arguments are expanded, and so are the fields
 /// of structs and enums, with their generics bound to the arguments. A
 /// type parameter named in `bounded` reaches itself; any other reaches
 /// nothing. `expanding` holds the types being expanded, so recursive types
-/// end.
+/// end. The line of a `std.store` capability comes from its type alone (see
+/// `STORE_LINES`), whatever made the value.
 fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>) -> Reach {
     match ty {
         Ty::Fn { cap, .. } => Reach {
@@ -75,11 +119,28 @@ fn reach(ty: &Ty, decls: &Decls, bounded: &[String], expanding: &mut Vec<String>
             };
             match decl.kind {
                 DeclKind::Capability => Reach {
-                    capabilities: vec![name.to_string()],
+                    capabilities: vec![capability_entry(ty)],
                     generics: Vec::new(),
                     bearing: true,
                 },
                 DeclKind::Primitive | DeclKind::Trait => Reach::default(),
+                // A store capability is its own line in the report, not the
+                // directories and the key it holds (ADR 0053 for the
+                // checkpoint, ADR 0056 for history, ADR 0057 for erasure): a
+                // program that gains one has gained that authority, which the
+                // baseline shows as a widening.
+                DeclKind::Data if store_line(name).is_some() => Reach {
+                    capabilities: store_line(name).map(str::to_string).into_iter().collect(),
+                    generics: Vec::new(),
+                    bearing: true,
+                },
+                // So is the recovery capability that replaces a lost key: a
+                // program that gains it can move a store to a key of its own.
+                DeclKind::Data if is_key_recovery(name) => Reach {
+                    capabilities: vec!["KeyRecovery".to_string()],
+                    generics: Vec::new(),
+                    bearing: true,
+                },
                 DeclKind::Data => {
                     let mut total = Reach::default();
                     if !expanding.iter().any(|e| e == name) {

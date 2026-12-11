@@ -612,6 +612,9 @@ fn rename_def(inst: &mut Inst, to: Temp) {
         | Inst::ArithImm { dst, .. }
         | Inst::Compare { dst, .. }
         | Inst::Load { dst, .. }
+        | Inst::AtomicAdd { dst, .. }
+        | Inst::AtomicCas { dst, .. }
+        | Inst::ThreadPointer { dst }
         | Inst::Call { dst, .. }
         | Inst::CallIndirect { dst, .. }
         | Inst::Syscall { dst, .. }
@@ -621,6 +624,7 @@ fn rename_def(inst: &mut Inst, to: Temp) {
         | Inst::Depth { dst }
         | Inst::EntrySp { dst } => *dst = to,
         Inst::Store { .. }
+        | Inst::SetThreadPointer { .. }
         | Inst::Label(_)
         | Inst::Jump(_)
         | Inst::JumpIfZero { .. }
@@ -657,9 +661,19 @@ fn rename_uses(inst: &mut Inst, from: Temp, to: Temp) {
         | Inst::CompareImm { lhs, .. }
         | Inst::ArithImm { lhs, .. } => swap(lhs),
         Inst::Load { base, .. } => swap(base),
-        Inst::Store { base, src, .. } => {
+        Inst::Store { base, src, .. } | Inst::AtomicAdd { base, src, .. } => {
             swap(base);
             swap(src);
+        }
+        Inst::AtomicCas {
+            base,
+            expected,
+            new,
+            ..
+        } => {
+            swap(base);
+            swap(expected);
+            swap(new);
         }
         Inst::Call { args, .. } | Inst::Syscall { args, .. } | Inst::LibCall { args, .. } => {
             args.iter_mut().for_each(swap)
@@ -669,6 +683,7 @@ fn rename_uses(inst: &mut Inst, from: Temp, to: Temp) {
             args.iter_mut().for_each(swap);
         }
         Inst::JumpIfZero { cond, .. } => swap(cond),
+        Inst::SetThreadPointer { src } => swap(src),
         Inst::CallOnStack { stack, .. } => swap(stack),
         Inst::Return(value) => swap(value),
         Inst::ReturnPair { value, second } => {
@@ -679,6 +694,7 @@ fn rename_uses(inst: &mut Inst, from: Temp, to: Temp) {
         | Inst::Second { .. }
         | Inst::EntrySp { .. }
         | Inst::Depth { .. }
+        | Inst::ThreadPointer { .. }
         | Inst::Addr { .. }
         | Inst::Label(_)
         | Inst::Jump(_)
@@ -842,6 +858,46 @@ mod tests {
         let mut f = secret_code();
         super::function(&mut f);
         assert_marked(&f, "all of them");
+    }
+
+    /// An atomic operation is kept when nothing reads its result: it
+    /// writes memory too.
+    #[test]
+    fn an_atomic_operation_with_an_unused_result_is_kept() {
+        let mut f = Function {
+            name: "f".to_string(),
+            params: 3,
+            temps: 6,
+            labels: 0,
+            insts: vec![
+                Inst::AtomicAdd {
+                    dst: 3,
+                    base: 0,
+                    src: 1,
+                },
+                Inst::AtomicCas {
+                    dst: 4,
+                    base: 0,
+                    expected: 1,
+                    new: 2,
+                },
+                Inst::Const { dst: 5, value: 0 },
+                Inst::Return(5),
+            ],
+            cold: 4,
+        };
+        super::function(&mut f);
+        let kept = |f: &Function, want: fn(&Inst) -> bool| f.insts.iter().any(want);
+        assert!(
+            kept(&f, |i| matches!(i, Inst::AtomicAdd { .. })),
+            "{:?}",
+            f.insts
+        );
+        assert!(
+            kept(&f, |i| matches!(i, Inst::AtomicCas { .. })),
+            "{:?}",
+            f.insts
+        );
     }
 
     /// A function that marks a secret is never inlined, so its mark stays

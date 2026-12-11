@@ -1,0 +1,74 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Native threads for parallel tasks (#970, #971)
+
+Status: design for review. Nothing here is built yet. It covers spec #963, tickets #970 (Linux) and #971 (macOS and Windows). ADR 0046 sets the rules; this note says what the native backend needs to follow them.
+
+## Where native stands today
+
+- `scope`, `spawn` and `join` run in the interpreter's old one-at-a-time order. A scope is `[count][closed][head][tail]`, a queue of tasks not yet started. `join` and the end of a scope run the queue on the calling thread (`crates/oska-native/src/lower/tasks.rs`).
+- The backend writes its own x86_64 and aarch64 machine code. The runtime is Oska code in `std.rt`, which reaches the OS through one-call intrinsics (ADR 0013, 0015, 0020).
+- The IR (`ir.rs`) has no atomic operation, no thread-local value and no way to start a thread. Reference counts are plain loads and stores on an object's first word. The step count and call depth are single process-wide values, and `Inst::CallOnStack` switches the entry stack only once, in `_start`.
+- Native refuses `scope(sched)` with `E0390`, so native threads only need to cover tasks that hold no capability.
+
+## What parallel pure tasks need
+
+1. **Atomic reference counts.** New IR instructions: atomic add (`lock xadd` on x86_64, `ldaddal` on aarch64, which needs ARMv8.1, or an `ldaxr`/`stlxr` loop) and compare-and-swap for the claim of an unstarted task. Every count change on an object reachable from two threads must use them. Static objects (count `-1`) stay untouched. Plain counts stay for objects that never leave one task: the check can say which, but the first version should use atomic counts for every count and measure.
+2. **Per-thread arenas (Adam's choice, 2026-12-03).** Each thread allocates from its own arena, so allocation scales with threads. A task's result and any object that crosses threads is freed by a thread other than the one that allocated it, so each arena has a shared, atomically pushed list of remote frees that its owner drains. The arena of a thread that ends is handed to the pool, not unmapped, so its live objects stay valid. Memory use is higher because each thread keeps its own free space. This is a redesign of the allocator every program uses, so it stays behind the build flag.
+3. **Per-thread state.** The call depth, the step counter under `--max-steps`, the panic site and the crash-handler stack are per-thread. ADR 0046 already runs every task in order on one thread under any limit, so the step counter stays single-threaded. Depth and the panic site need a per-thread slot, found from a thread register (`fs` base on x86_64, `tpidr_el0` on aarch64).
+4. **Thread start and park.** Linux needs `clone` with a new stack from `mmap`, and `futex` wait and wake, as new intrinsics (`rt_sys_clone`, `rt_sys_futex`). Each is one call, as ADR 0013 requires. The worker entry uses `CallOnStack`-like switching with the depth limit.
+5. **Pool and scan, in Oska.** The worker pool, claim, park on join and wake follow `oska-run`'s `tasks.rs`: a shared locked state, owner-waits rule, unstarted join runs the task itself after an atomic claim. The lock is a futex word with the usual three states.
+6. **Panics across threads.** A panic in a worker must reach the joiner as the interpreter does (the span of the `spawn`). The worker stores it in the task and wakes the joiner.
+
+## What is not in the first version
+
+- `scope(sched)` and tasks that hold a capability stay in spawn order (the same rule the interpreter already follows for capability tasks without a `Sched`).
+- macOS and Windows (#971). They reuse the IR and the pool; only the intrinsics change (`__ulock_wait`/`__ulock_wake` and `pthread_create` through libSystem; `WaitOnAddress`, `WakeByAddress*` and `CreateThread`). Each is one platform call under ADR 0015 and ADR 0020.
+
+## Risk
+
+This changes the allocator, the reference counts and the entry code that every program uses, in two assemblers, with no memory checker for generated code. The plan keeps the change behind one build flag until the differential suite and the stress test pass, so a program with no `scope` runs exactly the code it runs today.
+
+## Plan
+
+1. Atomic add and compare-and-swap in the IR and both assemblers, with encoding tests. No behaviour change.
+2. Per-thread arenas with a remote-free list, behind the flag, tested on one thread with a simulated remote free. Split in three, below.
+3. Per-thread depth and panic slot, behind the flag.
+4. `rt_sys_clone` and `rt_sys_futex` on Linux x86_64, then aarch64.
+5. Worker pool and scan in `std.rt` and `tasks.rs`; the differential suite `native_parallel` against the interpreter.
+6. Stress test with many seeds in the nightly job.
+7. #971: macOS and Windows.
+
+## Decisions
+
+- Allocator: per-thread arenas from the start (Adam, 2026-12-03).
+- aarch64 atomics: support both (Adam, 2026-12-03). The backend emits both forms and a program picks one at startup. Design below.
+
+## aarch64: both atomic forms
+
+- **Two encodings of each atomic IR instruction.** The v8.1 form (`ldaddal`, `casal`) and the v8.0 form (`ldaxr`/`stlxr` loop). Both get encoding tests.
+- **One flag chosen at startup.** `_start` sets a word in writable data to 1 if the core has v8.1 atomics. Each atomic site loads the flag and branches to one of the two forms. The branch is predictable, so it costs about one cycle, and one binary runs on every aarch64 core.
+- **Detection, one platform call each.** Linux reads `AT_HWCAP` bit `HWCAP_ATOMICS` from the auxiliary vector that follows envp on the entry stack, so it needs no system call. macOS asks `sysctlbyname("hw.optional.armv8_1_atomics")` through libSystem (ADR 0015). Windows calls `IsProcessorFeaturePresent(PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE)` in kernel32 (ADR 0020).
+- **Test both paths on one machine.** A hidden build option forces the flag to 0, so CI on a v8.1 runner exercises the loops. Both forms run in the differential suite and the stress test.
+- **x86_64** has one form (`lock xadd`, `lock cmpxchg`) and no flag.
+- Cost: a few more bytes per atomic site and one extra data word. A later change can drop the branch for a build that targets v8.1 only.
+
+## Step 2 in three parts (2026-12-05)
+
+The runtime's writable words (`rt.osk`, "Memory") are one block shared by the whole process. Per-thread arenas need a block of the thread's own, found from a thread pointer.
+
+- **2a, the thread pointer (done in the PR that adds this section).** `Inst::ThreadPointer` and `Inst::SetThreadPointer`: on Linux x86_64 the pointer is the FS base (`arch_prctl`, read as `mov r, fs:[0]`); on aarch64 it is `tpidr_el0` (`mrs`, `msr`). The block's first word holds its own address, so both targets read it the same way. The main thread keeps the process's own block, so a program that never starts a worker never sets a pointer and runs as today. macOS and Windows come with #971.
+- **2b, per-thread words.** Words that must be per thread, from the list in `rt.osk`: 0 to 9 and 40 to 44 (free lists and the chunk), 22 and 23 (the kept large mapping), 24 to 27 (deferred drops), 50 (the call stack, whose depth register `r15` is already per thread). Words that stay shared and read-only after start: 10 to 12 (arguments, environment). Words that a pure task never touches, because they belong to effects it cannot perform: 13 to 21 (the standard streams and `Random`), 32 to 38 and 52 to 53 (the test host and approvals), 45 to 49 (Windows handles and console), 51 (budgets). Words that need care: 28 (the one-byte texts are made on first use, so they must be made before a worker starts), 29 and 30 (the fault report), and 39, 54, 55 (the limits), which ADR 0046 already keeps on one thread by running every task in order under a limit. 2b moves the per-thread words behind a `thread_block()` function that returns the thread pointer for a worker and the process block for the main thread, with a build flag so programs without parallel tasks keep today's code.
+- **2c, arenas and remote frees.** A chunk is 1 MiB and aligned to 1 MiB, so a block's chunk header, found by masking its address, names the arena that owns it. `free` on an object of another arena pushes it, with an atomic compare-and-swap, onto that arena's remote-free stack; the owner drains the stack when its free list runs dry. A large object has its own mapping and is returned to the system by whoever frees it. An arena of a thread that ends is handed to the pool, not unmapped, because objects of other threads may still point into it.
+
+### What 2b did (2026-12-08)
+
+2b is narrower than the list above: it makes the allocator's own words the thread's. `std.rt`'s `alloc`, `try_alloc`, `carve` and `free` read the free lists (0 to 7, 40 to 44), the current chunk (8, 9) and the kept large mapping (22, 23) through `arena(index)`, which is `rt_mem_arena()` plus the index. A program not built for threads lowers `rt_mem_arena()` to the address of the runtime's words, as `rt_mem_globals()` always was, so one arena is the process's. A program built for threads (`Lowering::threads`, set only by tests until a worker pool exists) starts with `thread_start`, which maps the first thread's block (its own address, then its arena's) and makes it the thread pointer, and `rt_mem_arena()` reads the arena from it.
+
+Not byte-for-byte the code it was, so the plan's "programs without parallel tasks keep today's code" holds for behaviour, not for bytes: an executable of a small program has the same size, but its functions are in another order, so addresses differ (the wasm module grows by 36 bytes). The plan's `thread_block()` is `arena(index)` over `rt_mem_arena()` here, which returns the arena rather than the block; word 28 (the one-byte texts) is made before a worker starts in 2c. The words still to make per thread are 24 to 27 (deferred drops) and 50 (the call stack); 2c does them with the worker's block, because only a worker needs them to differ from the process's.
+
+### What 2c did (2026-12-09)
+
+2c is the allocator's half of the arenas; the worker pool, its start and the arena pool come next. A program built for threads (`rt_mem_threads()` is a constant 1) maps its chunks twice their size and uses the half aligned to 1 MiB, whose first word is the address of the arena that carved it, so `free` finds the owner by masking the block's address. A block of another arena is pushed, with `rt_mem_cas` (`Inst::AtomicCas`), onto the owner's remote-free stack, word 54 of its arena (so `GLOBALS` is 55 and the step and memory-report words moved up one); the link is the block's second word, so its class stays in the first. When a size class's list is empty `alloc` takes the whole stack with one compare-and-swap and sorts it onto the lists. Not a program built for threads: the same code as 2b plus a branch on the constant. A test build runs `arena_selftest` before `main`: it makes two arenas by hand, frees blocks of the first in the second, and checks that the first gets them back and the second keeps its own.
+
+Still to do: per-thread words 24 to 27 and 50 and the worker's own block (the pool), word 28 before a worker starts, and the arena pool for threads that end.
+

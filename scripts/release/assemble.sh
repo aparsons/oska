@@ -34,6 +34,10 @@
 # Cargo.lock at the root of this checkout (scripts/release/sbom.sh), and
 # SHA256SUMS lists it too, so the release signature covers it.
 #
+# It also takes the VS Code extension, <builds-dir>/oska-vscode.vsix (built
+# by build-vsix.sh, ADR 0067), into the release, and SHA256SUMS lists it too,
+# so the release signature covers it. check-vsix.sh checks it.
+#
 # Runs on Linux (it needs GNU coreutils' sha256sum).
 
 set -euo pipefail
@@ -57,6 +61,8 @@ IMAGE_DIGEST=oskac-image-digest
 # Not a binary either: the SPDX SBOM of the release (sbom.sh), from the
 # Cargo.lock of the commit this runs in, the one the builds used.
 SBOM=oskac.spdx.json
+# The VS Code extension (editors/vscode), a file, not a binary.
+VSIX=oska-vscode.vsix
 
 die() {
   echo "assemble.sh: $*" >&2
@@ -77,7 +83,7 @@ out=$3
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
   die "tag '$tag' is not of the form vX.Y.Z or vX.Y.Z-pre"
 
-for asset in "${ASSETS[@]}"; do
+for asset in "${ASSETS[@]}" "$VSIX"; do
   [ -f "$builds/$asset" ] || die "missing $builds/$asset"
 done
 
@@ -106,8 +112,10 @@ for asset in "${ASSETS[@]}"; do
 done
 printf '%s\n' "$digest" >"$dir/$IMAGE_DIGEST"
 printf '%s\n' "$sbom" >"$dir/$SBOM"
+cp "$builds/$VSIX" "$dir/$VSIX"
+chmod 644 "$dir/$VSIX"
 
 {
   printf '# oska-release %s\n' "$tag"
-  (cd "$dir" && LC_ALL=C sha256sum -- "${ASSETS[@]}" "$IMAGE_DIGEST" "$SBOM" | LC_ALL=C sort -k2)
+  (cd "$dir" && LC_ALL=C sha256sum -- "${ASSETS[@]}" "$IMAGE_DIGEST" "$SBOM" "$VSIX" | LC_ALL=C sort -k2)
 } >"$dir/SHA256SUMS"

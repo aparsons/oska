@@ -33,6 +33,8 @@ pub struct DependencyPackage {
     pub url: String,
     /// The version selected for it.
     pub version: String,
+    /// Its edition (ADR 0052).
+    pub edition: String,
     /// The first segment of every module's program path.
     pub namespace: String,
     /// Every `.osk` file under its `src/`, in path order. Its modules'
@@ -105,6 +107,7 @@ impl Dependencies {
             packages.push(DependencyPackage {
                 url: package.url.clone(),
                 version: package.version.clone(),
+                edition: package.edition.clone(),
                 modules: modules_of(&package.url, &package.version, &namespace, source)?,
                 namespace,
                 aliases: aliases(&package.dependencies, index_of),

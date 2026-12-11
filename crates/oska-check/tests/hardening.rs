@@ -253,11 +253,17 @@ fn a_scope_can_be_passed_as_a_parameter() {
 /// `(code, spanned text)` for each diagnostic of `src` checked with
 /// `--release`.
 fn release_errors(src: &str) -> Vec<(&'static str, &str)> {
-    check_module_with(src, CheckOptions { release: true })
-        .diagnostics
-        .iter()
-        .map(|d| (d.code, &src[d.span.start..d.span.end]))
-        .collect()
+    check_module_with(
+        src,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    )
+    .diagnostics
+    .iter()
+    .map(|d| (d.code, &src[d.span.start..d.span.end]))
+    .collect()
 }
 
 #[test]
@@ -350,7 +356,13 @@ fn a_missing_trait_method_fix_goes_after_the_existing_methods() {
 #[test]
 fn a_dbg_in_release_fix_keeps_only_its_argument() {
     let src = "fn twice(n: Int) -> Int {\n    dbg(n * 2)\n}";
-    let report = check_module_with(src, CheckOptions { release: true });
+    let report = check_module_with(
+        src,
+        CheckOptions {
+            release: true,
+            ..CheckOptions::default()
+        },
+    );
     let diagnostic = report
         .diagnostics
         .iter()

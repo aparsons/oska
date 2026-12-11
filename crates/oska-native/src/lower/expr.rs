@@ -166,6 +166,9 @@ impl Body<'_, '_> {
         if let Some(value) = self.html_intrinsic(name, values, expr)? {
             return Ok(Some(value));
         }
+        if let Some(value) = self.embedded_intrinsic(name, values, expr)? {
+            return Ok(Some(value));
+        }
         if name == "todo" {
             let todo = self.panic_static(panics::TODO, panics::NOT_WRITTEN, span)?;
             self.push(Inst::Jump(todo));
@@ -194,7 +197,10 @@ impl Body<'_, '_> {
             self.stmt(stmt)?;
         }
         let value = match value {
-            Some(value) => self.expr(value)?,
+            Some(value) => {
+                self.cover(value.span.start);
+                self.expr(value)?
+            }
             None => self.constant(0),
         };
         self.close_scope(height)?;

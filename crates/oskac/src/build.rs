@@ -82,6 +82,12 @@ pub struct Options<'a> {
     pub target: TargetChoice,
     /// `--allow-variable-time`, for `--target wasm32` only (ADR 0047).
     pub allow_variable_time: bool,
+    /// The build's embedded assets (ADR 0060, ticket #1179): `--embed`
+    /// and `[[embed]]`, already merged and validated by
+    /// [`crate::embed::resolve`]. Empty for a build with none, which is
+    /// unaffected: the same executable, byte for byte, as before this
+    /// field existed.
+    pub embedding: &'a crate::embed::Embedding,
 }
 
 /// What to make of a program that checked: `oskac build`'s executables,
@@ -93,6 +99,21 @@ pub enum Goal<'a> {
 }
 
 impl Goal<'_> {
+    /// The names of the goal's embedded assets, for `CheckOptions`
+    /// (ADR 0060, ticket #1179): empty for `Release`, which takes no
+    /// embedding flags.
+    fn embedded_asset_names(self) -> Vec<String> {
+        match self {
+            Goal::Build(options) => options
+                .embedding
+                .assets
+                .iter()
+                .map(|asset| asset.name.clone())
+                .collect(),
+            Goal::Release(_) => Vec::new(),
+        }
+    }
+
     /// Make the goal of `program`, named `name`.
     fn make(
         self,
@@ -130,7 +151,14 @@ pub fn file(
         return ExitCode::FAILURE;
     };
     let cached = Cached::new(store, cache::file_sources(path, &src));
-    let report = oska_check::check_file(path, &src, oska_check::CheckOptions::default());
+    let report = oska_check::check_file(
+        path,
+        &src,
+        oska_check::CheckOptions {
+            embedded_assets: goal.embedded_asset_names(),
+            ..oska_check::CheckOptions::default()
+        },
+    );
     let places = Places::File { path, src: &src };
     let Some(program) = report
         .program
@@ -179,7 +207,180 @@ fn compile(
     cached: &Cached,
 ) -> ExitCode {
     if options.target == TargetChoice::Wasm32 {
+        if !options.embedding.assets.is_empty() {
+            return refuse(
+                &[not_yet_implemented(
+                    "`oskac build --target wasm32` does not embed assets yet; build without \
+                     `--embed` for this target",
+                )],
+                json,
+                ExitCode::from(2),
+            );
+        }
         return compile_wasm32(program, places, name, options, json);
+    }
+    let assets = match crate::embed::read_assets(options.embedding, places.base_dir()) {
+        Ok(assets) => assets,
+        Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
+    };
+    // `--embed-compress` (ADR 0060, ticket #1180): `std.block.compress`
+    // is the innermost layer, applied to the raw plaintext before
+    // `--embed-obscure` or `--embed-encrypt` seal anything, since it is
+    // cheapest to run on the data before either adds its own overhead.
+    // An asset `compress` cannot shrink is stored raw (`compressed:
+    // false`), so every asset is still readable.
+    let compressed: Vec<crate::embed::CompressedAsset> = if options.embedding.compress {
+        match crate::embed::compress_assets(&assets) {
+            Ok(compressed) => compressed,
+            Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
+        }
+    } else {
+        assets
+            .iter()
+            .map(|(name, bytes)| crate::embed::CompressedAsset {
+                name: name.clone(),
+                bytes: bytes.clone(),
+                compressed: false,
+                original_len: bytes.len(),
+            })
+            .collect()
+    };
+    let after_compress: Vec<(String, Vec<u8>)> = compressed
+        .iter()
+        .map(|asset| (asset.name.clone(), asset.bytes.clone()))
+        .collect();
+    // `--embed-obscure` (ADR 0060, ticket #1182): a fresh key, generated
+    // here and compiled straight into the binary, seals every asset
+    // next — the inner layer of the two encryption flags, when
+    // `--embed-encrypt` also applies, so its externally supplied key
+    // ends up sealing the obscured ciphertext rather than the plaintext
+    // (or compressed) bytes directly.
+    let obscure_key: Option<[u8; 16]> = if options.embedding.obscure {
+        match crate::embed::generate_obscure_key() {
+            Ok(key) => Some(key),
+            Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
+        }
+    } else {
+        None
+    };
+    let obscured: Option<Vec<crate::embed::SealedAsset>> = match &obscure_key {
+        None => None,
+        Some(key) => match crate::embed::seal_assets(&after_compress, key) {
+            Ok(sealed) => Some(sealed),
+            Err(message) => return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE),
+        },
+    };
+    // What the next layer, `--embed-encrypt`, seals: the obscured
+    // ciphertext when `--embed-obscure` applied, the plaintext
+    // otherwise.
+    let after_obscure: Vec<(String, Vec<u8>)> = match &obscured {
+        None => after_compress.clone(),
+        Some(sealed) => sealed
+            .iter()
+            .map(|asset| (asset.name.clone(), asset.sealed.clone()))
+            .collect(),
+    };
+    // `--embed-encrypt` (ADR 0060, ticket #1181): the key is read once,
+    // here, by `oskac` itself (plain Rust, not through Oska's capability
+    // model, which is for the *running* program instead), and every
+    // asset is sealed with it, over whatever `--embed-obscure` already
+    // did, before any backend sees it: a native build never holds a
+    // plaintext asset's bytes once this returns.
+    let mut key_digest: Option<String> = None;
+    let encrypted = match &options.embedding.encrypt {
+        None => None,
+        Some(key_source) => {
+            let key = match crate::embed::read_key(key_source, places.base_dir()) {
+                Ok(key) => key,
+                Err(message) => {
+                    return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE)
+                }
+            };
+            // The key's own bytes never join the build cache's key (a
+            // cache flag is not a secret): only their digest, so a
+            // build whose key value changed misses the cache rather
+            // than reusing a stale build sealed under the old key.
+            key_digest = Some(crate::sha256::hex(&crate::sha256::digest(&key)));
+            match crate::embed::seal_assets(&after_obscure, &key) {
+                Ok(sealed) => Some(sealed),
+                Err(message) => {
+                    return refuse(&[unreadable_asset(&message)], json, ExitCode::FAILURE)
+                }
+            }
+        }
+    };
+    let native_assets: Vec<oska_native::Asset<'_>> = compressed
+        .iter()
+        .enumerate()
+        .map(|(i, asset)| {
+            let obscure_nonce = obscured.as_ref().map(|sealed| sealed[i].nonce);
+            let encrypt_nonce = encrypted.as_ref().map(|sealed| sealed[i].nonce);
+            let bytes: &[u8] = match (&encrypted, &obscured) {
+                (Some(sealed), _) => sealed[i].sealed.as_slice(),
+                (None, Some(sealed)) => sealed[i].sealed.as_slice(),
+                (None, None) => asset.bytes.as_slice(),
+            };
+            oska_native::Asset {
+                name: &asset.name,
+                bytes,
+                obscure_nonce,
+                encrypt_nonce,
+                compressed: asset.compressed,
+                original_len: asset.original_len as u64,
+            }
+        })
+        .collect();
+    let key_source: Option<oska_native::KeySource<'_>> =
+        options
+            .embedding
+            .encrypt
+            .as_ref()
+            .map(|key_source| match key_source {
+                crate::embed::KeySource::Env(name) => oska_native::KeySource::Env(name.as_str()),
+                crate::embed::KeySource::File(path) => oska_native::KeySource::File(path.as_str()),
+            });
+    // Only a build that embeds something feeds its assets into the cache
+    // key, so a build with none keys exactly as it always has. An
+    // encrypted build's key source joins the key too: two builds of the
+    // same plaintext under `env:` and `file:` (or different names or
+    // paths) must never share a cached executable, since each is sealed
+    // for a different key, read back a different way at run time. An
+    // obscured build's freshly generated key joins it too, by digest
+    // alone, never the key's own bytes: since it is generated anew every
+    // build, this means `--embed-obscure` never reuses a cached
+    // executable across builds, which is the point of generating a
+    // fresh key each time.
+    let mut embed_cache_flags: Vec<String> = assets
+        .iter()
+        .map(|(name, bytes)| {
+            format!(
+                "{name}:{}",
+                crate::sha256::hex(&crate::sha256::digest(bytes))
+            )
+        })
+        .collect();
+    if options.embedding.compress {
+        // `--embed-compress` changes the bytes the backend writes for
+        // the same plaintext (compressed, or raw with its own flag bit,
+        // per asset), so the flag itself must join the cache key, not
+        // only the plaintext's digest above.
+        embed_cache_flags.push("compress:true".to_string());
+    }
+    if let Some(key) = &obscure_key {
+        embed_cache_flags.push(format!(
+            "obscure:{}",
+            crate::sha256::hex(&crate::sha256::digest(key))
+        ));
+    }
+    if let Some(key_source) = &options.embedding.encrypt {
+        let described = match key_source {
+            crate::embed::KeySource::Env(name) => format!("env:{name}"),
+            crate::embed::KeySource::File(path) => format!("file:{path}"),
+        };
+        embed_cache_flags.push(format!(
+            "encrypt:{described}:{}",
+            key_digest.as_deref().unwrap_or("")
+        ));
     }
     let builds: Vec<(Target, String)> = match options.target {
         TargetChoice::One(target) => vec![(
@@ -207,14 +408,27 @@ fn compile(
     };
     let mut executables = Vec::with_capacity(builds.len());
     for (target, path) in builds {
-        match cached.native("build", target, json, &[], || {
-            oska_native::build_hooked(
-                program,
-                target,
-                places,
-                oska_check::limits::Limits::NONE,
-                crate::DNS_TEST_HOOKS,
-            )
+        match cached.native("build", target, json, &embed_cache_flags, || {
+            if native_assets.is_empty() {
+                oska_native::build_hooked(
+                    program,
+                    target,
+                    places,
+                    oska_check::limits::Limits::NONE,
+                    crate::DNS_TEST_HOOKS,
+                )
+            } else {
+                oska_native::build_embedded(
+                    program,
+                    target,
+                    places,
+                    oska_check::limits::Limits::NONE,
+                    crate::DNS_TEST_HOOKS,
+                    &native_assets,
+                    key_source,
+                    obscure_key.as_ref(),
+                )
+            }
         }) {
             Ok(bytes) => executables.push((path, bytes)),
             Err(refusal) => return refuse(&[places.locate(refusal)], json, ExitCode::from(2)),
@@ -335,6 +549,27 @@ pub(crate) fn write_executable(path: &str, bytes: &[u8]) -> std::io::Result<()> 
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
+}
+
+/// The refusal of an embedded asset's file that could not be read
+/// (`E0442`, ADR 0060, ticket #1179). `message` already names the file
+/// and the reason ([`crate::embed::read_assets`]).
+fn unreadable_asset(message: &str) -> Diagnostic {
+    Diagnostic::new(
+        oska_native::codes::UNREADABLE_EMBEDDED_ASSET,
+        message.to_string(),
+        Span { start: 0, end: 0 },
+    )
+}
+
+/// The refusal of a flag this build cannot honour yet (`E0390`), as the
+/// backend refuses anything else it cannot compile.
+fn not_yet_implemented(message: &str) -> Diagnostic {
+    Diagnostic::new(
+        oska_native::codes::UNSUPPORTED,
+        message.to_string(),
+        Span { start: 0, end: 0 },
+    )
 }
 
 /// The refusal of an output that could not be written (`E0391`). The

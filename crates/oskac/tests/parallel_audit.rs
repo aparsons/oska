@@ -13,7 +13,7 @@ use common::golden::assert_golden_file;
 use common::run_limits::{oskac_in, program};
 use std::path::Path;
 
-const SRC: &str = "fn ordered(io: Stdout) {\n    scope |s| {\n        let a = s.spawn(|| io.println(\"in order\"))\n        let _ = a.join()\n    }\n}\n\n\
+const SRC: &str = "use std.sched.{Sched}\nfn ordered(io: Stdout) {\n    scope |s| {\n        let a = s.spawn(|| io.println(\"in order\"))\n        let _ = a.join()\n    }\n}\n\n\
 fn parallel(io: Stdout, sched: Sched) {\n    scope(sched) |s| {\n        let a = s.spawn(|| io.println(\"parallel\"))\n        let _ = a.join()\n    }\n}\n\n\
 fn pure() -> Int {\n    scope |s| {\n        s.spawn(|| 1 + 2).join()\n    }\n}\n\n\
 fn main(io: Stdout) {\n    ordered(io)\n}\n";

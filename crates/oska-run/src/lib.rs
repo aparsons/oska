@@ -48,6 +48,7 @@ mod bytes;
 mod confine;
 mod crash_fs;
 mod data;
+mod embedded;
 mod float;
 mod host;
 mod html;
@@ -71,14 +72,17 @@ mod traits;
 mod value;
 
 pub use crash_fs::{explore, Crash, CrashHost, CrashRecording, Event as CrashEvent, Tears};
-pub use host::{DirLock, FakeHost, FakeWorld, Host, Output, RealHost, RootHandle, FAKE_SEED};
+pub use host::{
+    DirLock, EmbeddedCompress, EmbeddedEncryption, EmbeddedObscure, FakeHost, FakeWorld, Host,
+    KeySource, Output, RealHost, RootHandle, FAKE_SEED,
+};
 pub use interp::MAX_CALL_DEPTH;
 pub use oska_check::limits::Limits;
 pub use panics::codes;
 pub use resolve::Files as NameFiles;
 pub use testing::{
-    escape_control, test, test_duration_ms, test_program, test_refusal, test_result, Filtered,
-    TestOptions, TestReport, TestResult, TestStatus, DEFAULT_SEED,
+    escape_control, test, test_duration_ms, test_program, test_program_covered, test_refusal,
+    test_result, Filtered, Hits, TestOptions, TestReport, TestResult, TestStatus, DEFAULT_SEED,
 };
 
 use interp::{Interpreter, Stream};
@@ -261,7 +265,18 @@ fn run_main_profiled(
 }
 
 /// The `std` modules the runtime implements.
-const IMPLEMENTED_MODULES: &[&str] = &[html::MODULE];
+///
+/// `std.budget` is one: its `Budget` runs. `std.sched` holds only the
+/// `Sched` capability, which has no runtime, so a program that is given one
+/// is refused for the capability (`E0370`), not for the import.
+const IMPLEMENTED_MODULES: &[&str] = &[
+    embedded::MODULE,
+    html::MODULE,
+    "std.approval",
+    "std.test",
+    "std.budget",
+    "std.sched",
+];
 
 /// Whether the runtime runs the `std` module at `path`, such as
 /// `std.html`: a program that imports one that it does not is refused

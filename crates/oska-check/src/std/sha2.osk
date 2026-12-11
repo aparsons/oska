@@ -7,8 +7,8 @@
 // A digest is trusted `Bytes`, whatever the trust of the data hashed: it
 // is a fixed-length value computed from integers read out of the data,
 // which the data cannot shape into anything structural. `sha256_secret`
-// and `Sha256Secret` hash a `Secret<Bytes>`, such as key material, into
-// a secret digest, in constant time: no branch or memory address depends
+// and `Sha256Secret`, `sha512_secret` and `Sha512Secret` hash a
+// `Secret<Bytes>`, such as key material, into a secret digest, in constant time: no branch or memory address depends
 // on the secret bytes. Only the length of the data, and so the number of
 // blocks and the padding, is public.
 //
@@ -51,6 +51,14 @@ pub fn sha384(data: Untrusted<Bytes>) -> Bytes {
 // constant time. The length of `data` is public.
 pub fn sha256_secret(data: Secret<Bytes>) -> Secret<Bytes> {
     var hasher = Sha256Secret.new()
+    hasher.update(data)
+    hasher.finish()
+}
+
+// The SHA-512 digest of secret `data`, as a secret: 64 bytes, computed in
+// constant time. The length of `data` is public.
+pub fn sha512_secret(data: Secret<Bytes>) -> Secret<Bytes> {
+    var hasher = Sha512Secret.new()
     hasher.update(data)
     hasher.finish()
 }
@@ -164,6 +172,65 @@ impl Sha512 {
             at = at + 128
         }
         var digest = Bytes.new()
+        for word in state {
+            digest.push_u64_be(word)
+        }
+        digest
+    }
+}
+
+// A SHA-512 digest of secret data being computed, a piece at a time, in
+// constant time. Like `Sha512`, it is a value. The lengths of the pieces
+// are public.
+pub struct Sha512Secret { state: List<Secret<U64>>, pending: Secret<Bytes>, length: Int }
+
+impl Sha512Secret {
+    // A hasher that has hashed nothing yet.
+    pub fn new() -> Sha512Secret {
+        var state: List<Secret<U64>> = List.new()
+        for word in initial512() {
+            state.push(Secret.new(word))
+        }
+        Sha512Secret(state: state, pending: Secret.new(Bytes.new()), length: 0)
+    }
+
+    // Hash secret `data` after everything hashed so far. Hashing the data
+    // in any number of pieces, empty ones included, gives the digest of
+    // the pieces joined.
+    pub fn update(var self, data: Secret<Bytes>) {
+        self.length = self.length + data.len()
+        var at = 0
+        if self.pending.len() > 0 {
+            let take = min(128 - self.pending.len(), data.len())
+            self.pending.append(data.slice(0, take))
+            at = take
+            if self.pending.len() < 128 {
+                return
+            }
+            self.state = compress512_secret(self.state, self.pending, 0)
+            self.pending = Secret.new(Bytes.new())
+        }
+        while data.len() - at >= 128 {
+            self.state = compress512_secret(self.state, data, at)
+            at = at + 128
+        }
+        self.pending.append(data.slice(at, data.len()))
+    }
+
+    // The SHA-512 digest of everything hashed, as a secret: 64 bytes.
+    pub fn finish(self) -> Secret<Bytes> {
+        var block = self.pending
+        var tail = padding(self.pending.len(), 128)
+        tail.push_u64_be(0)
+        tail.push_u64_be((self.length * 8).to_u64())
+        block.append(Secret.new(tail))
+        var state = self.state
+        var at = 0
+        while at < block.len() {
+            state = compress512_secret(state, block, at)
+            at = at + 128
+        }
+        var digest = Secret.new(Bytes.new())
         for word in state {
             digest.push_u64_be(word)
         }
@@ -372,8 +439,8 @@ fn compress256_secret(state: List<Secret<U32>>, data: Secret<Bytes>, offset: Int
     var g = state.at(6)
     var h = state.at(7)
     for t in 0..64 {
-        let ch = (e & f) ^ (~e & g)
-        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let ch = g ^ (e & (f ^ g))
+        let maj = (a & b) ^ (c & (a ^ b))
         let t1 = h + big_sigma1_256_secret(e) + ch + k.at(t) + w.at(t)
         let t2 = big_sigma0_256_secret(a) + maj
         h = g
@@ -490,5 +557,65 @@ fn compress512(state: List<U64>, data: Untrusted<Bytes>, offset: Int) -> List<U6
         state.at(2).wrapping_add(c), state.at(3).wrapping_add(d),
         state.at(4).wrapping_add(e), state.at(5).wrapping_add(f),
         state.at(6).wrapping_add(g), state.at(7).wrapping_add(h)
+    ]
+}
+
+// ---- SHA-512 over secret words ------------------------------------------
+//
+// The same compression over secret integers, which wrap on `+`. A function
+// of its own, as `compress256_secret` is.
+
+fn big_sigma0_512_secret(x: Secret<U64>) -> Secret<U64> {
+    x.rotr(28) ^ x.rotr(34) ^ x.rotr(39)
+}
+
+fn big_sigma1_512_secret(x: Secret<U64>) -> Secret<U64> {
+    x.rotr(14) ^ x.rotr(18) ^ x.rotr(41)
+}
+
+fn small_sigma0_512_secret(x: Secret<U64>) -> Secret<U64> {
+    x.rotr(1) ^ x.rotr(8) ^ (x >> 7)
+}
+
+fn small_sigma1_512_secret(x: Secret<U64>) -> Secret<U64> {
+    x.rotr(19) ^ x.rotr(61) ^ (x >> 6)
+}
+
+// `state` after the 128-byte block of secret `data` at `offset`, which is
+// public (section 6.4.2).
+fn compress512_secret(state: List<Secret<U64>>, data: Secret<Bytes>, offset: Int) -> List<Secret<U64>> {
+    let k = constants512()
+    var w: List<Secret<U64>> = List.new()
+    for t in 0..16 {
+        w.push(data.read_u64_be(offset + t * 8))
+    }
+    for t in 16..80 {
+        w.push(small_sigma1_512_secret(w.at(t - 2)) + w.at(t - 7) + small_sigma0_512_secret(w.at(t - 15)) + w.at(t - 16))
+    }
+    var a = state.at(0)
+    var b = state.at(1)
+    var c = state.at(2)
+    var d = state.at(3)
+    var e = state.at(4)
+    var f = state.at(5)
+    var g = state.at(6)
+    var h = state.at(7)
+    for t in 0..80 {
+        let ch = (e & f) ^ (~e & g)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let t1 = h + big_sigma1_512_secret(e) + ch + k.at(t) + w.at(t)
+        let t2 = big_sigma0_512_secret(a) + maj
+        h = g
+        g = f
+        f = e
+        e = d + t1
+        d = c
+        c = b
+        b = a
+        a = t1 + t2
+    }
+    [
+        state.at(0) + a, state.at(1) + b, state.at(2) + c, state.at(3) + d,
+        state.at(4) + e, state.at(5) + f, state.at(6) + g, state.at(7) + h
     ]
 }

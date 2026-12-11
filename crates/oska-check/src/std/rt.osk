@@ -15,7 +15,13 @@
 // Every argument and result is an `Int` (a 64-bit word). A system call
 // returns the operating system's raw result: a negative value is `-errno`.
 
+use std.aes128gcm
+use std.approval.{ApprovalError}
+use std.block
+use std.budget.{Allowance, OverBudget, Spending}
 use std.dns
+use std.embedded.{EmbeddedError}
+use std.test.{TestContext}
 
 // ---- System calls ----------------------------------------------------------
 //
@@ -317,6 +323,32 @@ pub fn rt_mem_dns_test_hooks() -> Int
 // The address of the runtime's writable words, zero when the program
 // starts: see `global`.
 pub fn rt_mem_globals() -> Int
+// The address of the words of this thread's allocator arena, laid out as
+// the runtime's writable words (see `arena`). In a program not built for
+// threads it is `rt_mem_globals()`.
+pub fn rt_mem_arena() -> Int
+// Make the block at `block` this thread's: its first word is set to its
+// own address, and `rt_mem_arena` reads the arena from its second.
+pub fn rt_mem_set_thread_pointer(block: Int) -> Int
+// The word at `address` (8-byte aligned), which becomes `new` if it was
+// `expected`, as one step no other thread can split: the word it held, so
+// `expected` says the swap happened.
+pub fn rt_mem_cas(address: Int, expected: Int, new: Int) -> Int
+// 1 in a program built for threads, else 0: a constant.
+pub fn rt_mem_threads() -> Int
+// The address of the embedded-asset manifest the build's file format
+// appends right after the read-only data, as `embedded_read` scans it
+// (ADR 0060, ticket #1178): its first byte is the little-endian asset
+// count. 0 when the build embeds nothing, which `embedded_read` never
+// reaches, since the checker never lets a program name an asset the
+// build does not embed.
+pub fn rt_mem_embedded() -> Int
+// One past the embedded-asset manifest and payload's last byte: the
+// bound `embedded_read`'s scan checks every read against, so a
+// corrupted length or offset inside the manifest never reads past it
+// (ticket #1178). Equal to `rt_mem_embedded()` when the build embeds
+// nothing.
+pub fn rt_mem_embedded_end() -> Int
 // How many more calls of the program may nest: the generated code counts
 // it down at each call (`oska-native`'s `Inst::Enter`), from the most it
 // allows, and up again as each returns. Indexes the call stack ("The call
@@ -865,9 +897,13 @@ fn broken_pipe(result: Int) -> Bool {
 //   51      the root budget's counters, made on first use ("Budgets");
 //   52      in a test, `t.approver`'s answers still to give, 53 the
 //           questions it was asked ("Approvals");
-//   54      under `--max-steps` only, the steps left (`oska-native`'s
+//   54      the arena's remote-free stack: blocks of its chunks that
+//           another thread freed, pushed with a compare-and-swap and
+//           taken by the arena's own thread when its free list is empty
+//           (program built for threads only; see `free`);
+//   55      under `--max-steps` only, the steps left (`oska-native`'s
 //           `STEPS_WORD`);
-//   55      under `--max-memory` only, the report of its panic
+//   56      under `--max-memory` only, the report of its panic
 //           ("Memory limit").
 //
 // Every object the allocator gives out is preceded by a header word: its
@@ -881,6 +917,23 @@ fn global(index: Int) -> Int {
     rt_mem_add(rt_mem_globals(), rt_mem_shl(index, 3))
 }
 
+// The address of the word `index` of this thread's allocator arena: the
+// free lists (0 to 7 and 40 to 44), the chunk blocks are carved from (8 and
+// 9) and the large mapping kept for reuse (22 and 23). A program not built
+// for threads has one arena, the runtime's own words, so this is `global`.
+fn arena(index: Int) -> Int {
+    rt_mem_add(rt_mem_arena(), rt_mem_shl(index, 3))
+}
+
+// The first thread's block, made before anything allocates (a program built
+// for threads only): a page that holds its own address and its arena's,
+// `words`, here the runtime's own words.
+fn thread_start(words: Int) {
+    let block = map(0, 4096, 3, private_anonymous())
+    rt_mem_store64(rt_mem_add(block, 8), words)
+    let _ = rt_mem_set_thread_pointer(block)
+}
+
 // The largest block, header included, a size class holds: 64 KiB, so
 // texts and lists up to that size, which a program makes and frees by the
 // thousand as it builds text, reuse blocks instead of mapping and
@@ -892,9 +945,9 @@ fn largest_block() -> Int {
 // The address of the free list of size class `class`.
 fn free_list(class: Int) -> Int {
     if class < 8 {
-        return global(class)
+        return arena(class)
     }
-    global(rt_mem_add(class, 32))
+    arena(rt_mem_add(class, 32))
 }
 
 // How many bytes the allocator maps at once to carve blocks from.
@@ -946,10 +999,10 @@ pub fn alloc(size: Int) -> Int {
     if block > largest_block() {
         var length = rt_mem_and(rt_mem_add(block, 65535), -65536)
         // The kept mapping, if it fits without wasting more than half.
-        let kept = rt_mem_load64(global(22))
-        let kept_length = rt_mem_load64(global(23))
+        let kept = rt_mem_load64(arena(22))
+        let kept_length = rt_mem_load64(arena(23))
         if kept != 0 && kept_length >= length && rt_mem_shr(kept_length, 1) <= length {
-            rt_mem_store64(global(22), 0)
+            rt_mem_store64(arena(22), 0)
             at = kept
             length = kept_length
         } else {
@@ -965,6 +1018,9 @@ pub fn alloc(size: Int) -> Int {
         }
         let list = free_list(class)
         at = rt_mem_load64(list)
+        if at == 0 && rt_mem_threads() != 0 && drain_remote() != 0 {
+            at = rt_mem_load64(list)
+        }
         if at != 0 {
             rt_mem_store64(list, rt_mem_load64(at))
         } else {
@@ -999,14 +1055,74 @@ fn try_alloc(size: Int) -> Int {
     object
 }
 
+// A new chunk for this thread's arena, aligned to its size so that the chunk
+// of any block is its address with the low bits cleared (`free`): its
+// first word is its arena's address, whose thread frees its blocks
+// directly and takes the others back from the arena's remote-free stack.
+// It maps twice the size and uses the aligned half; the rest is never
+// touched.
+fn owned_chunk() -> Int {
+    let raw = map(0, rt_mem_shl(chunk_size(), 1), 3, private_anonymous())
+    let chunk = rt_mem_and(rt_mem_add(raw, rt_mem_sub(chunk_size(), 1)), rt_mem_sub(0, chunk_size()))
+    rt_mem_store64(chunk, rt_mem_arena())
+    chunk
+}
+
+// Take every block another thread freed into this arena (`free`) onto the
+// free lists of their classes: whether there was any.
+fn drain_remote() -> Int {
+    let word = arena(54)
+    var head = rt_mem_load64(word)
+    while head != 0 {
+        let seen = rt_mem_cas(word, head, 0)
+        if seen == head {
+            break
+        }
+        head = seen
+    }
+    var moved = 0
+    while head != 0 {
+        let next = rt_mem_load64(rt_mem_add(head, 8))
+        let list = free_list(rt_mem_load64(head))
+        rt_mem_store64(head, rt_mem_load64(list))
+        rt_mem_store64(list, head)
+        head = next
+        moved = 1
+    }
+    moved
+}
+
+// Give the block at `at` (still holding its class) to the arena at `owner`,
+// whose thread takes it back (`drain_remote`): its second word links it
+// onto that arena's remote-free stack.
+fn free_remote(owner: Int, at: Int) {
+    // Word 54 of the owner's arena (see "The runtime's writable words").
+    let word = rt_mem_add(owner, rt_mem_shl(54, 3))
+    while true {
+        let head = rt_mem_load64(word)
+        rt_mem_store64(rt_mem_add(at, 8), head)
+        if rt_mem_cas(word, head, at) == head {
+            return
+        }
+    }
+}
+
 // A new block of `bytes`, carved from the current chunk or a new one.
 fn carve(bytes: Int) -> Int {
-    var next = rt_mem_load64(global(8))
-    if next == 0 || rt_mem_add(next, bytes) > rt_mem_load64(global(9)) {
-        next = map(0, chunk_size(), 3, private_anonymous())
-        rt_mem_store64(global(9), rt_mem_add(next, chunk_size()))
+    var next = rt_mem_load64(arena(8))
+    if next == 0 || rt_mem_add(next, bytes) > rt_mem_load64(arena(9)) {
+        if rt_mem_threads() != 0 {
+            // Blocks start after the chunk's header word, which names its
+            // arena (`owned_chunk`).
+            let chunk = owned_chunk()
+            next = rt_mem_add(chunk, 64)
+            rt_mem_store64(arena(9), rt_mem_add(chunk, chunk_size()))
+        } else {
+            next = map(0, chunk_size(), 3, private_anonymous())
+            rt_mem_store64(arena(9), rt_mem_add(next, chunk_size()))
+        }
     }
-    rt_mem_store64(global(8), rt_mem_add(next, bytes))
+    rt_mem_store64(arena(8), rt_mem_add(next, bytes))
     next
 }
 
@@ -1019,21 +1135,65 @@ pub fn free(object: Int) {
         // The last large object freed keeps its mapping, for the next to
         // reuse: a program that makes one large text after another maps
         // and faults in fresh memory far less often.
-        let kept = rt_mem_load64(global(22))
+        let kept = rt_mem_load64(arena(22))
         if kept != 0 {
             if on_windows() {
                 let _ = rt_sys_virtual_free(kept)
             } else {
-                let _ = rt_sys_munmap(kept, rt_mem_load64(global(23)))
+                let _ = rt_sys_munmap(kept, rt_mem_load64(arena(23)))
             }
         }
-        rt_mem_store64(global(22), at)
-        rt_mem_store64(global(23), rt_mem_sub(0, class))
+        rt_mem_store64(arena(22), at)
+        rt_mem_store64(arena(23), rt_mem_sub(0, class))
         return
+    }
+    if rt_mem_threads() != 0 {
+        let owner = rt_mem_load64(rt_mem_and(at, rt_mem_sub(0, chunk_size())))
+        if owner != rt_mem_arena() {
+            free_remote(owner, at)
+            return
+        }
     }
     let list = free_list(class)
     rt_mem_store64(at, rt_mem_load64(list))
     rt_mem_store64(list, at)
+}
+
+// A block for a thread of its own, as `thread_start` makes the first
+// thread's, with an arena of its own: a page of zeroed words.
+fn new_thread_block() -> Int {
+    let block = map(0, 4096, 3, private_anonymous())
+    let words = map(0, 4096, 3, private_anonymous())
+    rt_mem_store64(rt_mem_add(block, 8), words)
+    block
+}
+
+// What a build for threads checks before `main` (tests only, until the
+// worker pool): blocks allocated in one arena and freed in another come
+// back to the first, and the second's own go to its own list.
+fn arena_selftest() {
+    let first = new_thread_block()
+    let second = new_thread_block()
+    let _ = rt_mem_set_thread_pointer(first)
+    let a = alloc(24)
+    let b = alloc(24)
+    let _ = rt_mem_set_thread_pointer(second)
+    let c = alloc(24)
+    free(a)
+    free(b)
+    free(c)
+    if alloc(24) != c {
+        exit(70)
+    }
+    let _ = rt_mem_set_thread_pointer(first)
+    if alloc(24) != a {
+        exit(71)
+    }
+    if alloc(24) != b {
+        exit(72)
+    }
+    free(a)
+    free(b)
 }
 
 // Copy the `count` bytes at `from` to `to`, which do not overlap, a word
@@ -5415,6 +5575,276 @@ pub fn html_escape(text: String) -> String {
 // `Html.concat`: the markup of `a`, then of `b`.
 pub fn html_concat(a: String, b: String) -> String {
     debug_concat(a, b)
+}
+
+// ---- std.embedded -----------------------------------------------------------
+//
+// The manifest `elf.rs`, `macho.rs` and `pe.rs` document: a little-endian
+// asset count, then, one after another, each asset's name length, name
+// bytes, payload offset, payload length (8 bytes each of the last two),
+// its 12-byte encrypt nonce, its 12-byte obscure nonce, a compressed-flag
+// byte and an 8-byte original length (`--embed-compress`); then one
+// key-source record (`--embed-encrypt`) and one obscure-key record
+// (`--embed-obscure`, the 16-byte key itself, compiled in, rather than a
+// source to read it from); then, right after that, the payload bytes of
+// every asset, back to back, in the same order (an entry's `offset` is
+// from the start of the payload, not of the manifest).
+//
+// `embedded_read` trusts none of this once it has read it: every length
+// it reads from the manifest is checked against `embedded_within`,
+// which `rt_mem_embedded()` and `rt_mem_embedded_end()` bound (the file
+// format gives these two, never a byte the manifest itself carries), so
+// a build whose manifest or payload was corrupted after linking is
+// never read past that bound, however large a stored length or offset
+// is. The checker lets a program name only an asset the build really
+// embeds, so a well-formed program's `embedded_read` always finds its
+// entry; `EmbeddedError` is for a build corrupted after it was made.
+//
+// When a build gives `--embed-encrypt`, `--embed-obscure` and
+// `--embed-compress` in any combination (ADR 0060), `oskac` applies
+// them to an asset's plaintext in this order: compress first (the
+// innermost layer, cheapest to run on raw data), obscure next (its key,
+// compiled into the binary, is the inner of the two AES-128-GCM
+// layers), encrypt last (its externally supplied key is the outer
+// layer). Reading it back undoes that in reverse: the encrypt layer
+// first, then the obscure layer, then decompressing last, to reach the
+// original bytes.
+
+// Whether the `count` bytes at `at` all lie inside `[start, end)`:
+// `embedded_read`'s one bound check, so every other test it makes of a
+// length or an offset the manifest carries goes through this, and a
+// corrupted one is caught before anything is read at the address it
+// would otherwise reach.
+fn embedded_within(at: Int, count: Int, start: Int, end: Int) -> Bool {
+    if count < 0 || at < start || at > end {
+        false
+    } else {
+        count <= rt_mem_sub(end, at)
+    }
+}
+
+// Whether the `count` bytes at `at` are `name`'s UTF-8 bytes.
+fn embedded_name_eq(at: Int, count: Int, name: String) -> Bool {
+    let object = rt_mem_text(name)
+    text_length(object) == count && bytes_equal(at, text_data(object), count)
+}
+
+// `EmbeddedError` of `code` and `message`.
+fn embedded_error(code: String, message: String) -> EmbeddedError {
+    EmbeddedError(code: code, message: message)
+}
+
+// The one way `embedded_read` fails: the manifest or payload is
+// corrupted (a stored length or offset reaches past the bound the file
+// format itself gives, or the asset's name is not in the manifest a
+// well-formed build always carries it in).
+fn embedded_corrupt() -> EmbeddedError {
+    embedded_error(
+        "embedded.corrupt",
+        "the embedded-asset manifest or payload is corrupted",
+    )
+}
+
+// `std.embedded`'s `read`: `name`'s bytes, decoded from the manifest the
+// build's file format carries (ticket #1178), decrypted when
+// `--embed-encrypt` sealed it (ticket #1181), obscured when
+// `--embed-obscure` sealed it (ticket #1182), decompressed when
+// `--embed-compress` compressed it (ticket #1180), or any combination,
+// undone in the reverse of the order `oskac` applied them (encrypt's
+// outer layer first, obscure's layer second, decompressing last).
+// Scans every asset record, so that, once it has found the matching
+// one, the address right after the last record is the key-source
+// record's start, right after that one is the obscure-key record's
+// start, and right after that one is the payload's start, from which
+// the found record's `offset` counts.
+pub fn embedded_read(name: String) -> Result<Bytes, EmbeddedError> {
+    let start = rt_mem_embedded()
+    let end = rt_mem_embedded_end()
+    if start == 0 || end < start || !embedded_within(start, 4, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let count = rt_mem_load32(start)
+    var at = rt_mem_add(start, 4)
+    var found = false
+    var found_offset = 0
+    var found_length = 0
+    var found_encrypt_nonce_at = 0
+    var found_obscure_nonce_at = 0
+    var found_compressed = 0
+    var found_original_len = 0
+    var i = 0
+    while i < count {
+        if !embedded_within(at, 4, start, end) {
+            return Err(embedded_corrupt())
+        }
+        let name_len = rt_mem_load32(at)
+        let name_at = rt_mem_add(at, 4)
+        if !embedded_within(name_at, name_len, start, end) {
+            return Err(embedded_corrupt())
+        }
+        // 8 (offset) + 8 (length) + 12 (encrypt nonce) + 12 (obscure
+        // nonce) + 1 (compressed flag) + 8 (original length).
+        let header_at = rt_mem_add(name_at, name_len)
+        if !embedded_within(header_at, 49, start, end) {
+            return Err(embedded_corrupt())
+        }
+        if embedded_name_eq(name_at, name_len, name) {
+            found = true
+            found_offset = rt_mem_load64(header_at)
+            found_length = rt_mem_load64(rt_mem_add(header_at, 8))
+            found_encrypt_nonce_at = rt_mem_add(header_at, 16)
+            found_obscure_nonce_at = rt_mem_add(header_at, 28)
+            found_compressed = rt_mem_load8(rt_mem_add(header_at, 40))
+            found_original_len = rt_mem_load64(rt_mem_add(header_at, 41))
+        }
+        at = rt_mem_add(header_at, 49)
+        i = i + 1
+    }
+    if !found || found_offset < 0 || found_length < 0 || found_original_len < 0 {
+        return Err(embedded_corrupt())
+    }
+    // The key-source record: a kind byte (0 for a plain build, 1 for
+    // `env:<VAR>`, 2 for `file:<path>`), its name's or path's length
+    // (4 bytes), then its UTF-8 bytes.
+    if !embedded_within(at, 5, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let key_kind = rt_mem_load8(at)
+    let key_name_len = rt_mem_load32(rt_mem_add(at, 1))
+    let key_name_at = rt_mem_add(at, 5)
+    if key_name_len < 0 || !embedded_within(key_name_at, key_name_len, start, end) {
+        return Err(embedded_corrupt())
+    }
+    at = rt_mem_add(key_name_at, key_name_len)
+    // The obscure-key record: a presence byte (0 when the build did not
+    // give `--embed-obscure`, 1 otherwise), then, only when it is 1, the
+    // 16-byte key compiled into the binary.
+    if !embedded_within(at, 1, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let obscure_present = rt_mem_load8(at)
+    at = rt_mem_add(at, 1)
+    var obscure_key_at = 0
+    if obscure_present == 1 {
+        if !embedded_within(at, 16, start, end) {
+            return Err(embedded_corrupt())
+        }
+        obscure_key_at = at
+        at = rt_mem_add(at, 16)
+    }
+    let payload_at = rt_mem_add(at, found_offset)
+    if !embedded_within(payload_at, found_length, start, end) {
+        return Err(embedded_corrupt())
+    }
+    let blob = rt_mem_as_bytes(bytes_copy_of(payload_at, found_length))
+    let after_encrypt = if key_kind == 0 {
+        Ok(blob)
+    } else {
+        let key_name = bytes_to_text(rt_mem_as_bytes(bytes_copy_of(key_name_at, key_name_len)))
+        match key_name {
+            Some(key_name) => embedded_decrypt(key_kind, key_name, found_encrypt_nonce_at, blob)
+            None => Err(embedded_corrupt())
+        }
+    }
+    let after_obscure = match after_encrypt {
+        Ok(intermediate) => {
+            if obscure_present == 1 {
+                embedded_decrypt_obscure(obscure_key_at, found_obscure_nonce_at, intermediate)
+            } else {
+                Ok(intermediate)
+            }
+        }
+        Err(err) => Err(err)
+    }
+    match after_obscure {
+        Ok(intermediate) => {
+            if found_compressed == 1 {
+                embedded_decompress(intermediate, found_original_len)
+            } else {
+                Ok(intermediate)
+            }
+        }
+        Err(err) => Err(err)
+    }
+}
+
+// `blob`, decompressed with `std.block.decompress`, bounded by
+// `original_len` (ADR 0060, `--embed-compress`, ticket #1180):
+// `EmbeddedError` when the block is malformed, or claims more than
+// `original_len` bytes, which `decompress` itself refuses before any
+// memory is spent on it, never UB or a panic.
+fn embedded_decompress(blob: Bytes, original_len: Int) -> Result<Bytes, EmbeddedError> {
+    match block.decompress(blob, original_len) {
+        Ok(bytes) => Ok(bytes.assume_trusted())
+        Err(_) => Err(embedded_corrupt())
+    }
+}
+
+// `blob` (the ciphertext and its 16-byte tag), opened with the key named
+// by `key_kind` and `key_name` (1 for `env:<VAR>`, 2 for `file:<path>`,
+// ADR 0060) and the 12-byte nonce at `nonce_at`: `EmbeddedError` when
+// the key cannot be read, is not exactly 16 bytes, or the tag does not
+// match (a corrupted ciphertext, tag, or manifest after the build),
+// never incorrect plaintext.
+fn embedded_decrypt(key_kind: Int, key_name: String, nonce_at: Int, blob: Bytes) -> Result<Bytes, EmbeddedError> {
+    match embedded_key(key_kind, key_name) {
+        Some(key) => {
+            if key.len() != 16 {
+                return Err(embedded_corrupt())
+            }
+            let nonce = rt_mem_as_bytes(bytes_copy_of(nonce_at, 12))
+            match aes128gcm.open(Secret.new(key), nonce, Bytes.new(), blob) {
+                Some(plain) => Ok(plain.expose())
+                None => Err(embedded_corrupt())
+            }
+        }
+        None => Err(embedded_corrupt())
+    }
+}
+
+// `blob`, opened with the 16-byte key compiled into the binary at
+// `key_at` and the 12-byte nonce at `nonce_at` (ADR 0060,
+// `--embed-obscure`, ticket #1182): `EmbeddedError` when the tag does
+// not match (a corrupted ciphertext, tag, or manifest after the
+// build), never incorrect plaintext. Unlike `--embed-encrypt`'s key,
+// this one is never read from anywhere outside the binary: it is
+// compiled in, right here in the manifest, so anyone who runs the
+// program under a debugger can recover it and the decrypted bytes just
+// the same; `--embed-obscure` only raises the cost of a casual scan of
+// the file, it never protects the asset the way `--embed-encrypt` does.
+fn embedded_decrypt_obscure(key_at: Int, nonce_at: Int, blob: Bytes) -> Result<Bytes, EmbeddedError> {
+    let key = rt_mem_as_bytes(bytes_copy_of(key_at, 16))
+    let nonce = rt_mem_as_bytes(bytes_copy_of(nonce_at, 12))
+    match aes128gcm.open(Secret.new(key), nonce, Bytes.new(), blob) {
+        Some(plain) => Ok(plain.expose())
+        None => Err(embedded_corrupt())
+    }
+}
+
+// The `--embed-encrypt` key the build named (ADR 0060, ticket #1181):
+// read once, at run time, confined to exactly the one environment
+// variable (`key_kind` 1) or file (`key_kind` 2) the manifest names,
+// with no user-facing capability: `std.embedded.read` is the only
+// caller, and it never exposes `key_name` or the key itself to the
+// program that called it. Confined the same way `Env.get` and a
+// `FileRead` restricted with `restrict_to_file` are: an environment
+// lookup by this one name alone, or a file opened by this one path
+// alone, its parent directory walked with no symlink followed.
+fn embedded_key(key_kind: Int, key_name: String) -> Option<Bytes> {
+    if key_kind == 1 {
+        let found = env_lookup(key_name)
+        if found == 0 {
+            return None
+        }
+        Some(cstr_text(found).to_bytes())
+    } else if key_kind == 2 {
+        match file_read_bytes(fs_restrict_to_file(0, key_name)) {
+            Ok(bytes) => Some(bytes)
+            Err(_) => None
+        }
+    } else {
+        None
+    }
 }
 
 // ---- Scopes and tasks ------------------------------------------------------
@@ -11092,7 +11522,7 @@ fn limit_reached() -> Int {
 // (`P0040`). Before this, nothing is checked.
 pub fn memory_limit_start(limit: Int, report: String) {
     rt_mem_store64(global(39), limit)
-    rt_mem_store64(global(55), rt_mem_text(report))
+    rt_mem_store64(global(56), rt_mem_text(report))
 }
 
 // The bytes of the block `alloc` gives an object of `size` bytes, header
@@ -11126,7 +11556,7 @@ fn spend_memory(bytes: Int) {
     let left = rt_mem_sub(rt_mem_load64(global(39)), bytes)
     if left < 0 {
         rt_mem_store64(global(39), limit_reached())
-        let _ = write_text(report_fd(), rt_mem_as_text(rt_mem_load64(global(55))))
+        let _ = write_text(report_fd(), rt_mem_as_text(rt_mem_load64(global(56))))
         panic_end_alone()
     }
     rt_mem_store64(global(39), left)
@@ -11141,7 +11571,7 @@ fn mark_counted(object: Int) {
 // Whether counting has started (`memory_limit_start`): until then a
 // block is neither counted nor marked.
 fn counting() -> Bool {
-    rt_mem_load64(global(55)) != 0
+    rt_mem_load64(global(56)) != 0
 }
 
 pub fn counted_alloc(size: Int) -> Int {
@@ -12224,4 +12654,77 @@ fn parse_float_text(text: String, lenient: Bool) -> Option<Float> {
         return None
     }
     Some(Float.from_bits(sign | bits.to_u64()))
+}
+
+// ---- Coverage in a test executable -----------------------------------------
+//
+// Under `oskac test --coverage` a test executable counts how often each
+// coverable unit ran, in the words of the runtime's writable data from 61
+// on, as many as word 56 says; words 57 to 60 hold the run's nonce. The
+// lowering starts it with `coverage_begin` and calls `exit_covered` for
+// every `exit`, and on Windows `on_exception_covered` for every fault, and
+// only then, so no other executable holds this code. It
+// sits at the end of the file so that no span of the runtime moves.
+
+// The nonce `oskac` gave this process in `OSKA_COVERAGE_NONCE` (32 bytes):
+// kept in words 57 to 60 and blanked where the environment holds it, so
+// that the test cannot read it back and forge the hand-over. Nothing is
+// allocated.
+pub fn coverage_begin() {
+    let at = env_lookup("OSKA_COVERAGE_NONCE")
+    if at != 0 {
+        let room = global(58)
+        var i = 0
+        while i < 32 && rt_mem_load8(rt_mem_add(at, i)) != 0 {
+            rt_mem_store8(rt_mem_add(room, i), rt_mem_load8(rt_mem_add(at, i)))
+            rt_mem_store8(rt_mem_add(at, i), 48)
+            i = i + 1
+        }
+    }
+}
+
+// `exit` for a covered test executable: first what stdout still holds, as
+// `exit` writes it (a write that fails is reported, and a pass ends with 1,
+// just as there), then its last word on stdout, the mark, the 32 bytes of
+// the nonce and the counters as they are in memory, 8 bytes each, least
+// significant first, and `exit`. The trailer's writes allocate nothing,
+// and one that fails is dropped, so the exit code is the program's.
+pub fn exit_covered(status: Int) {
+    var code = status
+    let flushed = flush_stdout()
+    if flushed < 0 {
+        let _ = print_error_line(os_error(-flushed))
+        if status == 0 {
+            code = 1
+        }
+    }
+    coverage_trailer()
+    exit(code)
+}
+
+// The trailer: the mark, the 32 bytes of the nonce and the counters.
+fn coverage_trailer() {
+    let _ = write_text(1, "oska-coverage-counts ")
+    let _ = write_all(1, global(58), 32)
+    let _ = write_all(1, global(62), rt_mem_shl(rt_mem_load64(global(57)), 3))
+}
+
+// `on_exception` for a covered test executable on Windows: a fault ends
+// the process there, so the trailer goes out first, after what stdout
+// still holds, and a test that ends in an exception keeps its counts. The
+// rest, the report on stderr and the end with the exception's code, is
+// `on_exception`'s, which it calls once stdout is empty. The handler
+// allocates nothing, and a write that fails is dropped, as in `exit_covered`.
+pub fn on_exception_covered(pointers: Int) -> Int {
+    let code = rt_mem_load32(rt_mem_load64(pointers))
+    if code < 3221225472 && code != 2147483651 && code != 2147483652 {
+        return 0
+    }
+    let used = rt_mem_load64(global(14))
+    if used > 0 {
+        rt_mem_store64(global(14), 0)
+        let _ = write_all(1, rt_mem_load64(global(13)), used)
+    }
+    coverage_trailer()
+    on_exception(pointers)
 }

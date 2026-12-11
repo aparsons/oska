@@ -108,7 +108,7 @@ _Avoid_: tool permissions, tool annotations (for this concept)
 
 **Pre-state value**:
 A value in a postcondition captured with `old(...)` when the function is entered, before a mutating method changes its receiver.
-_Avoid_: snapshot, previous value
+_Avoid_: previous value
 
 **Program input**:
 Data given to `main` that grants no authority, such as `Args`.
@@ -119,8 +119,12 @@ A method that declares `var self`. It can change its receiver in place, and can 
 _Avoid_: inout, mut ref
 
 **Prelude**:
-The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the built-in capabilities. A type that a program declares itself shadows a prelude name in that program (ADR 0052). It holds no function that does I/O, and the manifest's `edition` key versions it.
+The built-in declarations, written in Oska, that every program can use without importing them, such as `Int`, `Option`, `Result`, and the capabilities that `main` takes for common work. A type that a program declares itself shadows a prelude name in that program (ADR 0052). `Budget`, `Sched`, `Spawn`, `TestContext` and the approval types are not in it: they are in `std.budget`, `std.sched`, `std.proc`, `std.test` and `std.approval`. It holds no function that does I/O, and the manifest's `edition` key versions it.
 _Avoid_: stdlib (for this subset), builtins, ambient names
+
+**Edition**:
+The version of the prelude that a package is written for, a year in a string such as `"2026"`, set by the `edition` key of the manifest. A manifest without the key means the current edition. A change that can alter what existing code means ships in a new edition. An edition `oskac` does not know is `E0439`, and the lockfile records the edition of each package.
+_Avoid_: release, language version, prelude version
 
 **Checked program**:
 A program the checker has accepted, with every name, method call, and conversion already resolved, and every expression and slot typed. Both the interpreter and the native backend run only checked programs.
@@ -200,20 +204,28 @@ _Avoid_: sensitive, private
 A secret value of a fixed-width unsigned integer type: `Secret<U8>`, `Secret<U32>` or `Secret<U64>`. Code may compute with it in constant time, but never branch on it, index with it, divide by it, shift by it, or order it.
 _Avoid_: constant-time int, CtU32
 
+**Cryptographic key**:
+A secret value of the prelude's key type, which can be neither copied nor shared and is wiped when it goes out of scope. Reading its bytes is an audit site, and so is a named copy. Decided in ADR 0063 and not built yet.
+_Avoid_: key bytes, secret buffer (for a private or symmetric key)
+
 **Constant time**:
 The property of code that no conditional branch or memory address depends on a secret value, and no secret is a divisor or a shift amount, so the path the code takes and the memory it touches do not reveal the secret. It holds for native code, not for the interpreter, and not for what the hardware does with the instructions.
 _Avoid_: timing-safe, side-channel free
 
+**Default AEAD**:
+The authenticated encryption mode that `std.aead` uses when a program names none: AES-GCM-SIV, which leaks only that two messages were equal when a nonce repeats. A program can name another mode, and FIPS mode refuses the default. Decided in ADR 0070 and not built yet.
+_Avoid_: default cipher, default algorithm
+
 **Classification**:
-A flag on text and bytes that says how far the data may travel: `Public`, `Internal`, `Confidential` or `Restricted`, in that order. Decided in ADR 0029 and not built yet; it is separate from an untrusted value and from a secret value, and a value can have any combination.
+A flag on text and bytes that says how far the data may travel: `Public`, `Internal`, `Confidential` or `Restricted`, in that order. Decided in ADR 0029 and built; it is separate from an untrusted value and from a secret value, and a value can have any combination.
 _Avoid_: sensitivity level, label, tainted, sensitive
 
 **Ceiling**:
-The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening. Decided in ADR 0029 and not built yet.
+The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening, shown in the authority report as `HostConnect<Internal>`. Decided in ADR 0029.
 _Avoid_: clearance, limit
 
 **Declassification**:
-Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and not built yet.
+Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and built.
 _Avoid_: downgrade, unclassify, redact
 
 **Store**:
@@ -229,35 +241,103 @@ A signed pair of a sequence number and the head hash of a store's log at that se
 _Avoid_: save point, backup, anchor
 
 **Checkpoint capability**:
-The capability that holds the signing key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
+The capability that holds the checkpoint key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
 _Avoid_: signing key, anchor
 
+**Checkpoint key**:
+The Ed25519 key that signs a store's checkpoint. It is held by the checkpoint capability and its public half is named in the store's marker. It is replaced on purpose with `store.replace_key`, or with a key recovery when it is lost.
+_Avoid_: signing key, store key (that is the key that seals records)
+
+**Key recovery**:
+The `KeyRecovery` capability: it names a lost checkpoint key by its public half and lets `store.recover_key` move the store to a new checkpoint key after checking the checkpoint and the log. It shows in the authority report as its own line, and a function that gains one is a widening. Give it only to the person who runs a recovery.
+_Avoid_: recovery key, signing key, admin key
+
+**Batch**:
+Several writes of a store as one record: one append and one sync, so a crash keeps all of them or none. Written with `Store.batch`.
+_Avoid_: transaction, group commit
+
 **Store mode**:
-How a store protects its records on disk, fixed when the store is created and shown by `describe` and in the authority report. Sealed (the default) encrypts and authenticates each record with the store key. Authenticated writes records in the clear and makes the log tamper-evident with the hash chain and a keyed tag. Plain writes records in the clear and relies on the hash chain and the checkpoint. Authenticated and Plain stores accept only `Public` records. Not built yet.
+How a store protects its records on disk, fixed when the store is created and shown by `describe` and in the authority report. Sealed (the default) encrypts and authenticates each record with the store key. Authenticated writes records in the clear and makes the log tamper-evident with the hash chain and a keyed tag. Plain writes records in the clear and relies on the hash chain and the checkpoint. Authenticated and Plain stores accept only `Public` records.
 _Avoid_: encryption setting, security level, plaintext flag
 
 **Revision**:
-The sequence number of the write that last changed one key of a store. A conditional write names the revision it expects and fails with a typed conflict if the key has changed since. Not built yet.
+The sequence number of the write that last changed one key of a store. A conditional write names the revision it expects and fails with a typed conflict if the key has changed since. A key with no record has revision 0. Built (`get_rev`, `put_if`, `delete_if`).
 _Avoid_: version number, etag
 
+**Change feed**:
+The keys of a store that changed after a sequence number, read a page at a time with `changes_since(seq, limit)`. Each key is listed once, at the revision of its last change, oldest first, with whether the change was a delete and its label. A page holds at most the limit and never more than 1000. The **cursor** is the page's `next`, the sequence number to ask after for the next page.
+_Avoid_: event stream, watch, subscription
+
+**Retained history**:
+What a store can still answer about the past: the changes after the sequence number its snapshot ends at (every change when it has no snapshot). A question older than that is the typed error `TooOld` (`S0013`), never a partial answer. With the default retention policy it is the only history there is. `history` and `get_at` read the versions a snapshot keeps (the current version of each live key by default), through the history capability.
+_Avoid_: backlog, audit log
+
+**Schema version**:
+The number a versioned store codec writes in every record's header (`schema`), 1 or more; a record with none is version 0. A record of an older version is read through upcasters, one for each version up to the codec's; one that cannot be read is the typed error `Schema` (`S0016`). It is not the store's format version, which belongs to the files and not to the record type.
+_Avoid_: migration number, revision (a revision is a sequence number)
+
+**Upcaster**:
+A declared step from one schema version to the next, given as the schema the old version was written with and either a function from the old JSON to the new, or no function (`Upcaster.direct`) when the change is compatible by Avro's rules, which the store checks when it opens (`Incompatible`, `S0017`). A read applies them in order, and nothing is rewritten on disk.
+_Avoid_: converter, adapter
+
+**Migration**:
+The one-time move of a store to its codec's schema version (`open_migrating`): a `migrate` record in the chain naming the old and new fingerprints and the actor, then a snapshot at the new version. Reading an older record through an upcaster is not a migration; it rewrites nothing.
+_Avoid_: conversion
+
+**Schema fingerprint**:
+The SHA-256 of a schema's structure (kinds, field names and order, which fields are required, string choices) with its descriptions left out, written in the header beside the schema version. A record whose fingerprint is not the one of its version's schema is refused, because the schema changed and the version did not.
+_Avoid_: schema hash, checksum
+
+**History capability**:
+The authority to read the past of a store's keys with `history` and `get_at`, apart from the capability that opened the store: `store.History`, made from a directory capability and a key prefix. It narrows by prefix and works only in the store whose directory it reaches; anything else is the typed error `Denied` (`S0014`). It has no label of its own.
+_Avoid_: audit capability, read-history flag
+
+**Erasure capability**:
+The authority that holds the wrapping key of a store's subject keys, in a directory of its own outside the store's: `store.Erasure`. Writing a subject's records and destroying (`erase`), holding and releasing a subject need it; reading the past does not give it, and it does not give the past. Apart from the history capability and the checkpoint capability (ADR 0057).
+_Avoid_: key manager, delete capability
+
+**Subject key**:
+A random key that seals one subject's records in a sealed store. It is kept in the keyring wrapped under the wrapping key and is unwrapped only in memory; destroying it (`erase`) erases the subject's records from the store and from every copy of it (`put_subject`, `erase`).
+_Avoid_: user key, record key
+
+**Legal hold**:
+A state of a subject's keyring entry, put with `hold` and lifted with `release` through the erasure capability, each a log record with the actor and a reason code. A held subject cannot be erased or redacted (`Held`, `S0026`) and its replaced records are kept by retention at a snapshot. `describe` counts held subjects. It is a rule of the store, not a guard against a copy of the wrapping key.
+_Avoid_: freeze
+
+**Wrapping key**:
+The random 256-bit key, held by the erasure capability and never in the store's directory, from which each subject key's wrapping key is derived. Erasure is only as strong as the destruction of it and of every copy of the capability's directory.
+_Avoid_: master key, store key (that is another key)
+
+**Version**:
+One write or delete of a key that history still holds: its revision (the sequence number), its operation (`put`, or `delete` for a tombstone), its actor and its label as read, which is joined with the labels of every later version of the key and the store's floor, and for a put its value.
+_Avoid_: revision (that is the number)
+
+**Restore**:
+Writing an old version of a key again as a new write, with `restore` or `restore_if` (the latter only if the key is still at a revision). The old version stays. The new write has the joined label of the version as read and never a lower one. A redacted or erased version cannot be restored (`Redacted`, `Erased`).
+_Avoid_: rollback, undo, revert
+
+**Diff**:
+Two versions of one key side by side, each with the label it reads with (joined with every later version). The store does not compare their values.
+_Avoid_: patch, delta
+
+**Actor**:
+The name a program gives with `set_actor` for who writes: a user or an agent. It is sealed in the record and shown in a version. The store does not check it, so it is only as true as the program that opened the store.
+_Avoid_: author, user id
+
+**Tombstone**:
+The record that a `delete` writes. It hides the key from reads and shows in the change feed as a deleted change with a label that joins its own with the label of what it removed. The store keeps it until the next snapshot. It is not a soft delete in the schema, and not an erasure.
+_Avoid_: soft delete
+
 **Retention policy**:
-The rule a snapshot applies to decide which old versions of a record the store keeps. The default keeps only the current version, and a policy that keeps more is chosen when the store is created. Not built yet.
+The rule, chosen when a store is created, that says which old versions of a record a snapshot keeps: only the current version (the default), the last k versions of each key, the versions of the last M sequence numbers, or a rule for each classification. A subject on legal hold is exempt: a snapshot keeps its replaced records. It is shown in `describe`. A snapshot is the only place where versions are dropped.
 _Avoid_: expiry, TTL, history setting
 
 **Redaction**:
-Replacing the body of one stored version with its hash, so the chain and the checkpoint stay valid while the data is gone. It is not a delete, which writes a tombstone and keeps the earlier versions. Not built yet.
+Taking one older version's body out of what the store reads, with `redact` and the erasure capability. The redaction is itself a record in the log with its actor and a reason code, so the chain stays valid; the version keeps its sequence number, key and label and reads as `Redacted`. The sealed body leaves the live files at the next snapshot, and stays in earlier backups and freed blocks. It is not a delete, which writes a tombstone and keeps the earlier versions.
 _Avoid_: scrub, wipe
 
-**Subject key**:
-A random key for one subject, such as a person, an agent or a document, that seals that subject's records in a Sealed store. Destroying it makes the records unreadable in every copy, backups included. It sits in a keyring wrapped by a key that the erasure capability holds. Not built yet.
-_Avoid_: user key, per-record key
-
-**Erasure capability**:
-The capability that holds the key that wraps the subject keys, and so the right to erase a subject. It is kept apart from the checkpoint capability and appears as its own line in the authority report. Not built yet.
-_Avoid_: delete permission, admin key
-
 **Record label**:
-The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag; the classification is `Public` until ADR 0029 is built.
+The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag and the classification (ADR 0029).
 _Avoid_: row security, policy, tag
 
 **Approval**:
@@ -291,6 +371,34 @@ _Avoid_: regex string, expression (for the text)
 A compiled pattern that matches in time proportional to the length of the input times the size of the pattern. It has no backreferences and no lookaround. A match is leftmost-first and reports byte offsets.
 _Avoid_: regexp, regular expression (for the compiled value)
 
+## Knowledge graphs
+
+Not built yet. The terms follow RDF 1.1 Concepts and fix how Oska will hold them (the first spec is `std.rdf` with SHACL-core; the plan is in the knowledge graph research note).
+
+**Iri**:
+A validated type for the name of a thing in a graph: an absolute IRI under RFC 3987, at most 2,048 bytes, that also passes the look-alike rules of ADR 0068. Text read from a file is untrusted; only the validator gives an `Iri`. Not built yet.
+_Avoid_: URI, URL, identifier (for the value)
+
+**Literal**:
+A value in the object place of a triple: its lexical form (text), a datatype `Iri` and an optional language tag. Two literals are equal when all three are equal, so `"01"` and `"1"` of the same datatype differ. Numbers and booleans are parsed from the lexical form when asked, never at read time, so a `Float` never sits inside a `Set`. Not built yet.
+_Avoid_: typed value, scalar
+
+**Triple**:
+A subject, a predicate and an object: the subject is an `Iri` or a blank node, the predicate an `Iri`, the object an `Iri`, a blank node or a `Literal`. Not built yet.
+_Avoid_: statement, fact, edge
+
+**Graph**:
+A `Set<Triple>`. N-Triples reads and writes one. A graph is the unit that SHACL validates. Not built yet.
+_Avoid_: knowledge base, model
+
+**Dataset**:
+One default `Graph` plus named graphs, found by their label (an `Iri` or a blank node) in a `Map`. N-Quads reads and writes one. A dataset has a total triple cap as well as the cap on each graph. Not built yet.
+_Avoid_: quad store, graph collection
+
+**Shapes graph**:
+A `Graph` of SHACL constraints that a data `Graph` is checked against. It is data, so it is untrusted when read from a file; only `std.shacl` may compile a `sh:pattern` from it (ADR 0044, amendment of 2026-12-06). Not built yet.
+_Avoid_: schema, ruleset
+
 ## Packages
 
 **Module**:
@@ -301,7 +409,7 @@ A set of modules published together from one git repository and named by its URL
 _Avoid_: crate, library (for this concept)
 
 **Manifest**:
-The file in which a package states its identity, its direct dependencies, and the authority approved for each one.
+The file in which a package states its identity, its edition, its direct dependencies, and the authority approved for each one.
 _Avoid_: package file, config
 
 **Package cache**:
@@ -309,7 +417,7 @@ A local directory that holds fetched packages, keyed by package URL and version 
 _Avoid_: vendor directory, registry
 
 **Lockfile**:
-The record of the exact version, commit, content hash and computed authority of every package in the dependency graph.
+The record of the exact version, edition, commit, content hash and computed authority of every package in the dependency graph.
 
 **Direct dependency**:
 A package named in the manifest. Only direct dependencies need authority approval.
@@ -371,16 +479,20 @@ A program outside Oska that runs code a model wrote, in a sandbox it controls, a
 _Avoid_: host, code-mode host, MCP host (for this concept), agent harness
 
 **Target**:
-What `oskac build --target` writes for: a supported platform, or `wasm32`, a WebAssembly module with WASI 0.1 that is not a supported platform, is never in `--target all`, and has a refused set (ADR 0047).
+What `oskac build --target` writes for: a supported platform, `wasm32`, a WebAssembly module with WASI 0.1, or `android-aarch64` or `android-x86_64` (ADR 0072). `wasm32` and the Android targets are not supported platforms, are never in `--target all`, and have a refused set (ADR 0047, ADR 0072).
 _Avoid_: triple, architecture, backend (for the thing chosen with `--target`)
 
 **Refused set**:
-The capabilities that a target cannot honour: for `wasm32`, `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched`. A program that can reach a call that needs one does not build for that target, under every flag. One table in the checker lists them, and the docs read it.
+What a target cannot honour yet. For `wasm32` it is capabilities: `HostConnect`, `NetConnect`, `Net`, `NetListen`, `LoopbackListen`, `Spawn` and `Sched`. A program that can reach a call that needs one does not build for that target, under every flag. One table in the checker lists them, and the docs read it.
 _Avoid_: unsupported list, blocklist, denylist
 
 **Target platform**:
 The supported platform an executable is built for. Any host can build for any target platform, and the same program built by the same `oskac` gives the same bytes on every host.
 _Avoid_: triple, arch
+
+**Android binding**:
+A function that a program calls to reach one Android framework API. It is generated from a pinned description of the API, so its name and signature are checked at build time, and its JNI call lives only in the runtime. The build output lists every binding that a program can reach (ADR 0072).
+_Avoid_: JNI call (for what a program writes), native method, wrapper
 
 **Runtime**:
 What runs alongside a program to provide what the language promises it: memory, text, panics, the capabilities `main` is granted, filesystem confinement and the test host. For native executables it is `std.rt`, an Oska module owned by the toolchain and compiled into every executable, which no program can import; the interpreter provides the same itself.
@@ -429,6 +541,18 @@ _Avoid_: ambiguous time, invalid time, DST bug
 **Obfuscation pass**:
 A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on.
 _Avoid_: packer, protector (for this concept; "stack protector" is a different, always-on mitigation)
+
+**Embedded asset**:
+A file bundled into a compiled program with `oskac build --embed` or an `[[embed]]` entry in `oska.toml`. It is read back at run time through `std.embedded.read` and an embedded asset handle, never a bare name, and `--embed-compress`, `--embed-encrypt` and `--embed-obscure` each apply to every embedded asset in a build, never to one asset alone (ADR 0060).
+_Avoid_: resource (for this concept), bundled file
+
+**Embedded asset handle**:
+The typed value that `std.embedded.asset("name")` returns, once the checker has proved at check time that `"name"` names an actual embedded asset. `std.embedded.read` accepts only this handle, never a bare string, so it fails only on a decode error, never on a missing name (ADR 0060).
+_Avoid_: asset reference, resource id
+
+**Obscured asset**:
+An embedded asset run through `--embed-obscure`: encryption whose key is compiled into the binary. It raises the cost of a casual scan (`strings`, a hex viewer) but gives no real confidentiality, unlike `--embed-encrypt`, whose key is supplied from outside the binary. The key and the decrypted bytes both exist in the running process, so anyone who runs the program under a debugger can recover them regardless (ADR 0060).
+_Avoid_: encrypted asset (reserved for `--embed-encrypt`'s externally supplied key)
 
 **Oska Core**:
 The formal calculus that defines the typing and running of a subset of Oska. It has no generics or traits and grows one construct at a time; the core IR export refuses any program outside it. Its semantics is executable, and it is the reference that the interpreter is judged by for programs in that subset (ADR 0018).
@@ -488,8 +612,20 @@ The size of a value in a profile, by one formula over its contents: 16 bytes a v
 _Avoid_: heap size, allocation size
 
 **Coverage**:
-The share of a program's lines that a test run executed, counted per function, with the lines that never ran listed. It is line coverage only: whether each side of a branch ran is a different measure and has no term yet. It describes one run, not how good the tests are.
+The share of a program's lines that a test run executed, counted per function, with the lines that never ran listed. It is line coverage only: whether each side of a branch ran is a different measure and has no term yet. It describes one run, not how good the tests are. A **tracefile** is the LCOV file `--coverage-lcov` writes for other tools, in the format of the `geninfo` man page.
 _Avoid_: test coverage, code coverage (they suggest it grades the tests)
+
+**Algorithm policy**:
+A manifest-level list of the cryptographic algorithms a program may use, each with the date after which it warns and the date after which it fails. The default follows NIST IR 8547, and the `cnsa-2.0` profile follows CNSA 2.0. Decided in ADR 0061 and not built yet.
+_Avoid_: crypto config, cipher list
+
+**Crypto report**:
+The compiler's CycloneDX CBOM of every cryptographic algorithm and parameter set that a program can reach, each with its call site, its quantum status and the policy's verdict. Like the authority report, it is an output of the compiler, not a self-assessment. Decided in ADR 0062 and not built yet.
+_Avoid_: crypto inventory, CBOM (for the report as a whole)
+
+**Crypto baseline**:
+A saved crypto report that later reports are compared with. It is committed with the program, and updating it is how a new or changed algorithm is approved. Decided in ADR 0062 and not built yet.
+_Avoid_: crypto snapshot, authority baseline (a different file)
 
 ## Compliance
 
@@ -508,3 +644,15 @@ _Avoid_: minor finding, note, suggestion
 **Determination**:
 A self-assessment's verdict: Conforms, Partially conforms or Does not conform, given beside the standard's own measure, such as an SLSA Build level or a Scorecard score. Only findings can move it below Conforms.
 _Avoid_: rating, score, grade (for the headline verdict)
+
+**Parameter set**:
+One fixed choice of sizes and security strength within a post-quantum algorithm, such as ML-KEM-768 or ML-DSA-87. A parameter set fixes the lengths of its keys, ciphertexts and signatures, and a value of one set is never accepted where another is expected. The ML-KEM and ML-DSA sets are listed in ADR 0065.
+_Avoid_: key size, security level, variant (for the set itself)
+
+**Policy profile**:
+A named list of the algorithms and parameter sets that a program may offer or accept, in order of preference. The `default`, `cnsa-2.0` and `compat` profiles are policy profiles, and a planned opt-in `hedge` profile would be the only one to offer HQC. Not the **Profile** of `oskac profile`.
+_Avoid_: cipher suite list, crypto config
+
+**Compat profile**:
+The policy profile that alone allows the smallest parameter sets, ML-KEM-512 and ML-DSA-44, for peers that offer nothing larger. A program must choose it, and the crypto report flags each use. The `default` and `cnsa-2.0` profiles reject those sets.
+_Avoid_: legacy mode, weak mode

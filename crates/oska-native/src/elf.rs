@@ -20,7 +20,8 @@
 //! Nothing in the file depends on the host, so every host writes the same
 //! bytes for the same program and target.
 
-use crate::target::{Code, Layout};
+use crate::target::encode_manifest;
+pub use crate::target::{Asset, Code, KeySource, Layout};
 
 /// What the file says about its target's machine.
 pub struct Machine {
@@ -56,13 +57,25 @@ struct Segment {
 }
 
 /// The executable for `machine` holding `text`, `rodata` and
-/// `data_size` bytes of zeroed writable data.
-pub fn write(machine: &Machine, text: &dyn Code, rodata: &[u8], data_size: u32) -> Vec<u8> {
+/// `data_size` bytes of zeroed writable data, with, appended to the
+/// read-only segment right after `rodata`, the manifest and payload of
+/// `assets` ([`encode_manifest`]): unchanged from before this ticket
+/// when `assets` is empty.
+pub fn write(
+    machine: &Machine,
+    text: &dyn Code,
+    rodata: &[u8],
+    data_size: u32,
+    assets: &[Asset],
+    key_source: Option<KeySource>,
+    obscure_key: Option<&[u8; 16]>,
+) -> Vec<u8> {
     let page = machine.page;
+    let manifest = encode_manifest(assets, key_source, obscure_key);
     let read_only = Segment {
         offset: 0,
         vaddr: 0,
-        size: RODATA + rodata.len() as u64,
+        size: RODATA + rodata.len() as u64 + manifest.len() as u64,
         flags: PF_R,
     };
     let code = after(&read_only, text.size(), PF_R | PF_X, page);
@@ -72,6 +85,8 @@ pub fn write(machine: &Machine, text: &dyn Code, rodata: &[u8], data_size: u32) 
         code: code.vaddr,
         data: data.vaddr,
         got: 0,
+        embedded: RODATA + rodata.len() as u64,
+        embedded_end: RODATA + rodata.len() as u64 + manifest.len() as u64,
     });
 
     let mut file = Vec::new();
@@ -110,6 +125,7 @@ pub fn write(machine: &Machine, text: &dyn Code, rodata: &[u8], data_size: u32) 
     put64(&mut file, 16);
     // The segments' contents.
     file.extend_from_slice(rodata);
+    file.extend_from_slice(&manifest);
     pad_to(&mut file, code.offset);
     file.extend_from_slice(&linked);
     pad_to(&mut file, data.offset);
