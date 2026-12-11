@@ -140,12 +140,25 @@ fn the_guide_documents_exactly_the_store_error_codes() {
 
 // ---- the key schedule's cache lives only as long as the open store (#1049) ----------------
 
-/// A `Reader` holds the state and nothing else: no key, no cache.
+/// A `Reader` holds the state and nothing else, and the state holds key
+/// material only in `fetcher`, which is `None` in every mode but the large
+/// ones (`read_large`, `read_large_protected`, and `describe`, which keeps no
+/// value): `Some(Fetcher(...))` is built in one place, under `if lazy`, and
+/// the empty state, which every other open starts from, has `fetcher: None`.
 #[test]
-fn a_reader_holds_no_key_material() {
+fn a_reader_holds_no_key_material_outside_the_large_modes() {
     let source = read("src/std/store.osk");
-    let fields = block(&source, "pub struct Reader<T> {");
+    let fields = block(&source, "pub cap struct Reader<T> {");
     assert_eq!(fields.trim(), "state: State<T>,", "{fields}");
-    let state = block(&source, "struct State<T> {");
+    let state = block(&source, "cap struct State<T> {");
     assert!(!state.contains("Secret"), "{state}");
+    assert!(source.contains("State(index: Map.new(), locs: Map.new(), fetcher: None,"));
+    assert_eq!(source.matches("Some(Fetcher(").count(), 1);
+    let at = source.find("Some(Fetcher(").expect("the one place");
+    let before = &source[..at];
+    let guard = before.rfind("if lazy {").expect("a guard");
+    assert!(
+        at - guard < 120 && !before[guard..].contains('}'),
+        "the fetcher is set only under `if lazy`"
+    );
 }

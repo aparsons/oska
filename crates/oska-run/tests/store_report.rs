@@ -240,7 +240,7 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.Limit(9000000, 8388608),
         store.StoreError.Format(1, 9),
         store.StoreError.Checkpoint(5, "the checkpoint is not signed by this key"),
-        store.StoreError.Batch(3, "a batch holds at most 1000 writes"),
+        store.StoreError.Batch(10001, "a batch holds at most 10000 writes"),
         store.StoreError.Conflict(3, 7),
         store.StoreError.TooOld(2, 6),
         store.StoreError.Denied,
@@ -260,6 +260,8 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.AlreadyHeld,
         store.StoreError.NoActor,
         store.StoreError.Migration("a migration names its actor"),
+        store.StoreError.NoIndex("by_name"),
+        store.StoreError.SnapshotLine(3, "the hash does not match the snapshot"),
     ]
     for e in errors {
         io.println(e.code())?

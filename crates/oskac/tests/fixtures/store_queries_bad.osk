@@ -11,6 +11,14 @@ fn wrong_type() -> store.Query<Item> {
     store.Query.all().int_ge(|i: Item| i.qty, "two")
 }
 
+fn wrong_type_in_text_contains() -> store.Query<Item> {
+    store.Query.all().text_contains(|i: Item| i.name, 2)
+}
+
+fn wrong_type_in_or() -> store.Query<Item> {
+    store.Query.all().or(3)
+}
+
 fn read_only_cannot_write(s: store.Store<Item>) -> Bool {
     let r = s.read_only()
     let _ = r.put("k", Item(name: "pen", qty: 1))
