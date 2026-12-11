@@ -1,0 +1,25 @@
+{
+  "diagnostics": [],
+  "functions": [
+    {"name":"to_value","authority":[],"via":[],"pure":true},
+    {"name":"from_value","authority":[],"via":[],"pure":true},
+    {"name":"default_mode","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"sealed","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"authenticated","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"plain","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"retaining","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"chosen","authority":["DirRead","DirWrite","CheckpointCapability"],"via":[{"param":"read","capabilities":["DirRead"]},{"param":"dir","capabilities":["DirWrite"]},{"param":"cp","capabilities":["CheckpointCapability"]}],"pure":false},
+    {"name":"main","authority":["Stdout"],"via":[{"param":"io","capabilities":["Stdout"]}],"pure":false}
+  ],
+  "audit": [
+    {"function":"sealed","kind":"store_mode_sealed","path":"main.osk","span":{"start":554,"end":692}},
+    {"function":"authenticated","kind":"store_mode_authenticated","path":"main.osk","span":{"start":834,"end":979}},
+    {"function":"plain","kind":"store_mode_plain","path":"main.osk","span":{"start":1113,"end":1250}},
+    {"function":"retaining","kind":"store_mode_plain","path":"main.osk","span":{"start":1388,"end":1562}},
+    {"function":"chosen","kind":"store_mode_computed","path":"main.osk","span":{"start":1720,"end":1840}}
+  ],
+  "attenuations": [],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
+  "verdict": "ok"
+}

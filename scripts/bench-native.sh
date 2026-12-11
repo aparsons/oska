@@ -31,36 +31,55 @@
 #   recursion   fib(30), about 2.7M calls
 #   site        the site generator building the documentation site
 #               (`site/build.osk`, run from the repository root)
-#   store       `std.store` (spec #1043), native only, on a real directory,
-#               at 1k and 10k records: put (N puts into a new store),
-#               open (read a store of N records), scan (one query over N
-#               live records), snapshot (one put and one snapshot of N
-#               records), grow (N puts over 100 keys, so the policy
-#               snapshots as the log grows) and open_grown (open the store
-#               that grow left: the open time must stay flat as N grows,
-#               #1087), and, for hint files (#1098), open_seg and
-#               open_seg_nohint: N puts over 100 keys into segments of
-#               256 KiB with no snapshot (use N of 10000 or more, or
-#               there is no closed segment), then an open on demand
-#               (`read_large`) with the hint files and with them removed.
-#               open_seg_k50, open_seg_k50_nohint, ... give the number of
-#               keys the puts go over: a hint saves what the records of a
-#               key that a later record replaced cost, so the gain follows
-#               the records for each key.
-#               The table has the per-record cost.
+#   store       `std.store` (specs #1043, #1072), native only, on a real
+#               directory, at 1k records (OSKA_BENCH_STORE_SIZES="1000 10000"
+#               adds 10k, about 5 more minutes), for each store mode
+#               (Sealed, Authenticated, Plain) and, where it applies, with
+#               compression off and on: put (N puts into a new store; every
+#               put signs a checkpoint, so it runs once, on
+#               OSKA_BENCH_STORE_PUT_RECORDS records, default 200), batch (N
+#               writes in batches of 100, batch or batch_compressed), open
+#               (read a store of N records; with compression on, the store
+#               was written by compressed batches and a compressed
+#               snapshot), scan (one query over N live records) and snapshot
+#               (one put and one snapshot or snapshot_compressed of N
+#               records). The table has the per-record cost and the bytes
+#               of the store's files. OSKA_BENCH_STORE_MODES="Plain" picks
+#               modes.
 #               OSKA_BENCH_ONLY=store runs only these, and
 #               OSKA_BENCH_STORE_PHASES="put open" only those phases.
 #               OSKA_BENCH_STORE_SIZES="1000 10000 100000" picks the sizes
 #               (100k takes about 20 minutes, more than a CI job has) and
 #               OSKA_BENCH_STORE_RUNS=3 the runs (the stores are slow to
-#               build, so the default is 3, or `runs` when that is less).
+#               build, so the default is 2, or `runs` when that is less).
+#               The stores for open, scan and snapshot are built by
+#               batches, not puts, so a size costs seconds, not minutes.
+#               CI (.github/workflows/bench.yml) runs the script with these
+#               defaults and no override, in a job limited to 30 minutes:
+#               the store section is meant to take under 5 minutes on the
+#               slowest runner (Windows), most of it the put rows.
+#
+#               Spec #1045 adds, for a Sealed store with compression off (a
+#               store opened on demand is Sealed, ADR 0055): grow (N puts over
+#               100 keys, so the policy snapshots as the log grows) and
+#               open_grown (open the store that grow left: the open time must
+#               stay flat as N grows, #1087), and, for hint files (#1098),
+#               open_seg and open_seg_nohint: N puts over 100 keys into
+#               segments of 256 KiB with no snapshot (use N of 10000 or more,
+#               or there is no closed segment), then an open on demand
+#               (`read_large`) with the hint files and with them removed.
+#               open_seg_k50, open_seg_k50_nohint, ... give the number of
+#               keys the puts go over: a hint saves what the records of a
+#               key that a later record replaced cost, so the gain follows
+#               the records for each key. grow and open_grown are in the
+#               default phases; open_seg is opt-in (OSKA_BENCH_STORE_PHASES).
 #
 #               The large stores (spec #1045, ticket #1099) are an opt-in. They
 #               run unprotected (no rollback checkpoint): a put into a
 #               protected store signs one with ed25519, 23 ms of CPU, so
 #               a million would take hours. A store is created protected by
 #               one put, and its marker is removed before the timed puts.
-#               The phases above (put, grow) are protected.
+#               The phases above (put, batch, grow) are protected.
 #               OSKA_BENCH_STORE_LARGE="1000000" runs, for each size, the
 #               phases large_put (N puts over N/2 keys, so half the records
 #               are dead, into a store opened on demand with no snapshot, in
@@ -281,9 +300,10 @@ if [ "${OSKA_BENCH_ONLY:-}" != store ]; then
   bench site site/build.osk
 fi
 
-# The store workloads (spec #1043). Native only: the interpreter would take
-# minutes at 100k records, and the figure that matters is what a program
-# built with `oskac build` costs. One program, one phase per build.
+# The store workloads (spec #1043, store modes #1109). Native only: the
+# interpreter would take minutes at 100k records, and the figure that matters
+# is what a program built with `oskac build` costs. One program, one phase,
+# mode and compression setting per build.
 cat >"$work/store.osk" <<'EOF'
 use std.ed25519
 use std.json
@@ -291,6 +311,7 @@ use std.store
 
 const PHASE: String = "@PHASE@"
 const N: Int = @N@
+const BATCH: Int = 100
 const KEYS: Int = @KEYS@
 
 struct Rec { id: Int, tag: Untrusted<String> }
@@ -322,19 +343,39 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
     let cp = match capability(fs) {
         Some(c) => c
         None => {
+            io.println("no signing key")?
             return Ok(())
         }
     }
-    if PHASE == "put" {
-        let r = store.open(read, dir, key, codec, cp, |s: store.Store<Rec>| {
+    if PHASE == "put" || PHASE == "batch" || PHASE == "pack" || PHASE == "snapshot" {
+        let r = store.open_with_mode(read, dir, key, codec, cp, store.StoreMode.@MODE@, |s: store.Store<Rec>| {
             var st = s
-            for i in 0..N {
-                let _ = st.put("key {i}", Rec(id: i, tag: "record {i}"))
+            if PHASE == "put" {
+                for i in 0..N {
+                    let _ = st.put("key {i}", Rec(id: i, tag: "record {i}"))
+                }
+            } else if PHASE == "snapshot" {
+                let _ = st.put("bench", Rec(id: 0, tag: "bench"))
+                let _ = st.@SNAPSHOT@()
+            } else {
+                var i = 0
+                while i < N {
+                    var writes = []
+                    for j in 0..BATCH {
+                        let id = i + j
+                        writes.push(store.Write.put("key {id}", Rec(id: id, tag: "record {id}")))
+                    }
+                    let _ = st.@BATCH@(writes)
+                    i = i + BATCH
+                }
+                if PHASE == "pack" {
+                    let _ = st.snapshot_compressed()
+                }
             }
             st.len()
         })
         match r {
-            Ok(n) => io.println("put {n}")?
+            Ok(n) => io.println("{PHASE} {n}")?
             Err(e) => io.println(e.message())?
         }
     } else if PHASE == "open" {
@@ -455,7 +496,7 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             }
             Err(e) => io.println(e.message())?
         }
-    } else if PHASE == "scan" {
+    } else {
         match store.read_protected(read, key, codec, cp) {
             Ok(rd) => {
                 match rd.scan(store.Query.all().int_ge(|r: Rec| r.id, 0), N + 1) {
@@ -468,32 +509,30 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
             }
             Err(e) => io.println(e.message())?
         }
-    } else {
-        let r = store.open(read, dir, key, codec, cp, |s: store.Store<Rec>| {
-            var st = s
-            let _ = st.put("bench", Rec(id: 0, tag: "bench"))
-            st.snapshot()
-        })
-        match r {
-            Ok(_) => io.println("snapshot")?
-            Err(e) => io.println(e.message())?
-        }
     }
     Ok(())
 }
 EOF
 
-# Build the store program for one phase and size, and print its path.
+# Build the store program for one phase, size, mode and compression setting
+# (`on` or `off`), and print its path. `keys` is the number of keys the puts of
+# the `seg` and `big` phases go over (the phases of spec #1045; they use no
+# mode and no compression, as a store opened on demand is Sealed).
 store_exe() {
-  local phase="$1" n="$2" keys="${3:-100}"
-  local name="store-$phase-$n-k$keys"
-  sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" -e "s/@KEYS@/$keys/" "$work/store.osk" >"$work/$name.osk"
-  "$oskac" build "$work/$name.osk" -o "$work/$name.exe" >&2
-  echo "$work/$name.exe"
+  local phase="$1" n="$2" mode="$3" comp="$4" keys="${5:-100}" snap=snapshot batch=batch tag
+  if [ "$comp" = on ]; then
+    snap=snapshot_compressed
+    batch=batch_compressed
+  fi
+  tag="$phase-$n-$mode-$comp-k$keys"
+  sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" -e "s/@MODE@/$mode/" -e "s/@KEYS@/$keys/" \
+    -e "s/@SNAPSHOT@/$snap/" -e "s/@BATCH@/$batch/" "$work/store.osk" >"$work/store-$tag.osk"
+  "$oskac" build "$work/store-$tag.osk" -o "$work/store-$tag.exe" >&2
+  echo "$work/store-$tag.exe"
 }
 
-# One timed `put` run: the program in a directory of its own, with an empty
-# `data` inside it, so every run starts from no store.
+# One timed run from no store: the program in a directory of its own, with an
+# empty `data` and `cp` inside it, so every run starts fresh.
 fresh_put() {
   local dir
   dir=$(mktemp -d "$work/put.XXXXXX")
@@ -502,11 +541,30 @@ fresh_put() {
   rm -r "$dir"
 }
 
-# Time the store phase `phase` at `n` records: print "cpu wall" in ms of the
-# best of `store_runs` runs. The store for `open`, `scan` and `snapshot` is
-# built first, untimed, in `$work/store-data/data`.
+# One timed snapshot run: the program on a copy of the store in `$2`, because
+# every run adds a record.
+snapshot_copy() {
+  local dir
+  dir=$(mktemp -d "$work/snap.XXXXXX")
+  cp -r "$2/data" "$2/cp" "$dir"
+  (cd "$dir" && "$1")
+  rm -r "$dir"
+}
+
+# The bytes of the store's files in the current directory's `data`.
+data_bytes() {
+  cat data/* 2>/dev/null | wc -c
+}
+
+# Time the store phase `phase` at `n` records, in `mode`, with compression
+# `comp`: print "cpu wall bytes", the best of `store_runs` runs in ms, and the
+# bytes of the store after the phase. The store for `open`, `scan` and
+# `snapshot` is built first, untimed, in `$work/store-data`: by `batch` (a
+# `put` per record would sign a checkpoint per record, about 20 ms), or, when
+# compression is on, by `pack` (compressed batches, then a compressed
+# snapshot), so `open` and `scan` read what compression wrote.
 store_phase() {
-  local phase="$1" n="$2" exe
+  local phase="$1" n="$2" mode="$3" comp="$4" exe prep=batch bytes times dir
   # The hint-file phases take the number of keys the puts go over as a suffix:
   # open_seg_k50, open_seg_k50_nohint (100 keys with none).
   local keys=100 base="$phase"
@@ -518,15 +576,20 @@ store_phase() {
     case "$phase" in *_nohint) base=open_seg_nohint ;; esac
     ;;
   esac
-  exe=$(store_exe "$base" "$n" "$keys")
-  if [ "$phase" = put ] || [ "$phase" = grow ]; then
+  exe=$(store_exe "$base" "$n" "$mode" "$comp" "$keys")
+  if [ "$phase" = put ] || [ "$phase" = batch ] || [ "$phase" = grow ]; then
     fresh_put "$exe" >"$work/store.expected" 2>&1
-    runs="$store_runs" best "$work/store.expected" "store put $n" fresh_put "$exe"
+    dir=$(mktemp -d "$work/size.XXXXXX")
+    mkdir "$dir/data" "$dir/cp"
+    (cd "$dir" && "$exe" >/dev/null 2>&1)
+    bytes=$(cd "$dir" && data_bytes)
+    rm -r "$dir"
+    times=$(runs="$store_runs" best "$work/store.expected" "store $phase $n $mode $comp" fresh_put "$exe")
   else
     local data="$work/store-data"
     mkdir -p "$data/data" "$data/cp"
-    local build=put
-    [ "$phase" = open_grown ] && build=grow
+    if [ "$comp" = on ]; then prep=pack; fi
+    [ "$phase" = open_grown ] && prep=grow
     case "$phase" in
     open_seg*)
       # The store the puts leave is slow to build and the same for the phases
@@ -534,38 +597,70 @@ store_phase() {
       local cache="$work/seg-cache-$n-k$keys"
       if [ ! -d "$cache" ]; then
         mkdir -p "$cache/data" "$cache/cp"
-        (cd "$cache" && "$(store_exe seg "$n" "$keys")" >/dev/null 2>&1)
+        (cd "$cache" && "$(store_exe seg "$n" "$mode" "$comp" "$keys")" >/dev/null 2>&1)
       fi
       rm -r "$data"
       cp -r "$cache" "$data"
       ;;
-    *) (cd "$data" && "$(store_exe "$build" "$n")" >/dev/null 2>&1) ;;
+    *) (cd "$data" && "$(store_exe "$prep" "$n" "$mode" "$comp")" >/dev/null 2>&1) ;;
     esac
     cd "$data"
     # Without the hint files, the same open reads every record.
     case "$phase" in *_nohint) rm -f data/hint.* ;; esac
-    "$exe" >"$work/store.expected" 2>&1
-    runs="$store_runs" best "$work/store.expected" "store $phase $n" "$exe"
+    if [ "$phase" = snapshot ]; then
+      # Each run adds a record and a snapshot: run it on a copy.
+      snapshot_copy "$exe" "$data" >"$work/store.expected" 2>&1
+      times=$(runs="$store_runs" best "$work/store.expected" "store $phase $n $mode $comp" snapshot_copy "$exe" "$data")
+      (cd "$data" && "$exe" >/dev/null 2>&1)
+    else
+      "$exe" >"$work/store.expected" 2>&1
+      times=$(runs="$store_runs" best "$work/store.expected" "store $phase $n $mode $comp" "$exe")
+    fi
+    bytes=$(data_bytes)
     cd "$work"
     rm -r "$data"
   fi
+  echo "$times $bytes"
 }
 
-store_runs="${OSKA_BENCH_STORE_RUNS:-3}"
+store_runs="${OSKA_BENCH_STORE_RUNS:-2}"
 [ "$store_runs" -gt "$runs" ] && store_runs="$runs"
 echo
-echo "std.store, native, best CPU time of $store_runs runs (spec #1043):"
+echo "std.store, native, best CPU time of $store_runs runs (spec #1043, store modes #1109):"
+echo "batch and pack use batches of 100 writes; Compress on means batch_compressed and snapshot_compressed."
 echo
-echo "| Workload | Records | CPU time | Wall time | CPU per record |"
-echo "| -------- | ------: | -------: | --------: | -------------: |"
-for n in ${OSKA_BENCH_STORE_SIZES-1000 10000}; do
-  for phase in ${OSKA_BENCH_STORE_PHASES-put open scan snapshot grow open_grown}; do
-    result=$(store_phase "$phase" "$n")
-    awk -v p="$phase" -v n="$n" -v c="${result% *}" -v w="${result#* }" \
-      'BEGIN { printf "| %-8s | %7d | %5d ms | %6d ms | %11.1f us |\n", p, n, c, w, c * 1000 / n }'
+echo "| Mode          | Compress | Workload | Records | CPU time | Wall time | CPU per record | Bytes on disk |"
+echo "| ------------- | -------- | -------- | ------: | -------: | --------: | -------------: | ------------: |"
+sizes="${OSKA_BENCH_STORE_SIZES-1000}"
+first_size="${sizes%% *}"
+for n in $sizes; do
+  for mode in ${OSKA_BENCH_STORE_MODES:-Sealed Authenticated Plain}; do
+    for phase in ${OSKA_BENCH_STORE_PHASES-put batch open scan snapshot grow open_grown}; do
+      for comp in off on; do
+        # Compression changes only a batch, a snapshot, and what `open` and
+        # `scan` read after them; a `put` is one record.
+        if [ "$phase" = put ] && [ "$comp" = on ]; then continue; fi
+        # The phases of spec #1045 (grow, open_grown, open_seg) use a Sealed
+        # store without compression: a store opened on demand is Sealed.
+        case "$phase" in
+        grow | open_grown | open_seg*) { [ "$mode" = Sealed ] && [ "$comp" = off ]; } || continue ;;
+        esac
+        # Every `put` signs a checkpoint, about 20 ms natively (more on a
+        # slow runner), so `put` runs once, at OSKA_BENCH_STORE_PUT_RECORDS
+        # records (default 200), not at each size.
+        count="$n"
+        if [ "$phase" = put ]; then
+          [ "$n" = "$first_size" ] || continue
+          count="${OSKA_BENCH_STORE_PUT_RECORDS:-200}"
+        fi
+        result=$(store_phase "$phase" "$count" "$mode" "$comp")
+        read -r cpu wall bytes <<<"$result"
+        awk -v m="$mode" -v k="$comp" -v p="$phase" -v n="$count" -v c="$cpu" -v w="$wall" -v b="$bytes" \
+          'BEGIN { printf "| %-13s | %-8s | %-8s | %7d | %5d ms | %6d ms | %11.1f us | %13d |\n", m, k, p, n, c, w, c * 1000 / n, b }'
+      done
+    done
   done
 done
-
 
 # The large stores (ticket #1099): an opt-in, see the header. The store that
 # large_put builds is kept in `big-cache-N` for the phases after it.
@@ -578,13 +673,13 @@ large_phase() {
   large_put)
     rm -rf "$cache"
     mkdir -p "$cache/data" "$cache/cp"
-    exe=$(store_exe big "$n" "$keys")
+    exe=$(store_exe big "$n" Sealed off "$keys")
     # A put into a protected store signs a checkpoint, about 23 ms of CPU
     # (ed25519), so a million puts would take hours. The store is created
     # protected with one untimed put, its marker is removed, and the N puts
     # that are timed run on it unprotected (no checkpoint, so no rollback
     # protection: the log, its hash chain and the seals are the same).
-    (cd "$cache" && "$(store_exe big_seed "$n" "$keys")" >/dev/null 2>&1)
+    (cd "$cache" && "$(store_exe big_seed "$n" Sealed off "$keys")" >/dev/null 2>&1)
     rm -f "$cache/data/protected"
     rm -f "$work/store.expected"
     # shellcheck disable=SC2329 # `best` calls it by name
@@ -597,7 +692,7 @@ large_phase() {
     large_scan) base=big_scan ;;
     large_merge) base=big_merge ;;
     esac
-    exe=$(store_exe "$base" "$n" "$keys")
+    exe=$(store_exe "$base" "$n" Sealed off "$keys")
     rm -rf "$data"
     cp -r "$cache" "$data"
     # Without the hint files, the same open reads every record.
@@ -759,9 +854,9 @@ index_phases() {
   local cache="$work/ix-cache-$n"
   rm -rf "$cache"
   mkdir -p "$cache/data" "$cache/cp"
-  (cd "$cache" && "$(store_exe big_seed "$n" "$n")" >/dev/null 2>&1)
+  (cd "$cache" && "$(store_exe big_seed "$n" Sealed off "$n")" >/dev/null 2>&1)
   rm -f "$cache/data/protected"
-  (cd "$cache" && "$(store_exe big "$n" "$n")" >/dev/null 2>&1)
+  (cd "$cache" && "$(store_exe big "$n" Sealed off "$n")" >/dev/null 2>&1)
   for phase in ix_open ix; do
     sed -e "s/@PHASE@/$phase/" -e "s/@N@/$n/" "$work/storeix.osk" >"$work/$phase.osk"
     "$oskac" build "$work/$phase.osk" -o "$work/$phase.exe" >&2

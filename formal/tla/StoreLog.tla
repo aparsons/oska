@@ -49,6 +49,16 @@
 (* for a snapshot in progress (the writer's lock). Erase destroys the      *)
 (* keyring entry's key and the erasure capability's copy of it.            *)
 (*                                                                         *)
+(* The store mode (ADR 0055, spec #1072) is fixed at create: "sealed" or   *)
+(* "plain" (Authenticated differs from Plain only by a keyed tag, which    *)
+(* the engine tests cover; for what a record may be it is the same line).  *)
+(* A plaintext store holds only Public records: with GuardPublic a put of  *)
+(* a higher label writes nothing (MayPut). The file is in the clear, so    *)
+(* Tamper may edit a record's label; open reads a label above Public in a  *)
+(* plaintext store as corrupt (CheckPlainLabel). PlainPublicOnly is the    *)
+(* invariant. The history actions are independent of the mode: a record's  *)
+(* label is its own, whatever happens to its body.                         *)
+(*                                                                         *)
 (* The model assumes dropping the log's front is atomic and durable (the   *)
 (* log is a sequence of files and the old one is removed with a directory  *)
 (* sync); store-log.md says so. Tampering with a file is not modelled: the *)
@@ -82,7 +92,9 @@ CONSTANTS
   BatchAtomic,        \* TRUE: a batch is one record; FALSE: one record a write
   SnapCheckpoint,     \* TRUE: a snapshot is renamed only after the checkpoint covers it
   EraseDropsKey,      \* TRUE: erasure destroys the keyring entry's key and the capability's copy
-  DropOnlyExplicit    \* TRUE: a snapshot drops only the versions that retention chose
+  DropOnlyExplicit,   \* TRUE: a snapshot drops only the versions that retention chose
+  GuardPublic,        \* TRUE: a plaintext store refuses a put above Public
+  CheckPlainLabel     \* TRUE: open reads a plaintext record above Public as corrupt
 
 VARIABLES
   written,     \* every record written, in order; the first logSync are durable
@@ -107,15 +119,17 @@ VARIABLES
   snapDrop,    \* the versions the snapshot being written drops (retention)
   dropped,     \* versions a renamed snapshot dropped
   redacted,    \* versions that a redaction replaced with their body hash
-  erased       \* versions of the subject whose key an erasure destroyed
+  erased,      \* versions of the subject whose key an erasure destroyed
+  mode         \* the store mode, fixed at create: "sealed" or "plain"
 
 vars == <<written, logSync, acked, base, phase, snapN, dataSynced,
           crashed, recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr,
-          ring, ringKey, capKey, snapDrop, dropped, redacted, erased>>
+          ring, ringKey, capKey, snapDrop, dropped, redacted, erased, mode>>
 
-\* The history variables, for the actions that leave them alone.
-hist == <<ring, ringKey, capKey, snapDrop, dropped, redacted, erased>>
+\* The history variables and the mode, for the actions that leave them alone.
+hist == <<ring, ringKey, capKey, snapDrop, dropped, redacted, erased, mode>>
 
+Public == 0
 Known == 1
 Unknown == 2
 
@@ -183,6 +197,7 @@ TypeOK ==
   /\ dropped \subseteq 1 .. MaxWrites
   /\ redacted \subseteq 1 .. MaxWrites
   /\ erased \subseteq 1 .. MaxWrites
+  /\ mode \in {"sealed", "plain"}
 
 Init ==
   /\ written = <<>>
@@ -208,6 +223,7 @@ Init ==
   /\ dropped = {}
   /\ redacted = {}
   /\ erased = {}
+  /\ mode \in {"sealed", "plain"}
 
 Running == ~crashed /\ ~tampered
 
@@ -215,9 +231,14 @@ Running == ~crashed /\ ~tampered
 \* not erased.
 Writable(k) == k = 0 \/ ring \in {"active", "held"}
 
+\* A plaintext store takes only Public records (ADR 0055): with GuardPublic a
+\* put of a higher label is a typed error and writes nothing.
+MayPut(l) == mode = "sealed" \/ l = Public \/ ~GuardPublic
+
 Put(l, k) ==
   /\ Running
   /\ Writable(k)
+  /\ MayPut(l)
   /\ Len(written) < MaxWrites
   /\ written' = Append(written, New(l, k, 0))
   /\ UNCHANGED <<logSync, acked, base, phase, snapN, dataSynced, crashed,
@@ -228,6 +249,7 @@ Put(l, k) ==
 PutBatch(l, k) ==
   /\ Running
   /\ Writable(k)
+  /\ MayPut(l)
   /\ IF BatchAtomic
        THEN /\ Len(written) < MaxWrites
             /\ written' = Append(written, New(l, k, 0))
@@ -271,7 +293,7 @@ SnapTmp ==
   /\ \E keep \in 1 .. MaxWrites : snapDrop' = Superseded(logSync, keep)
   /\ UNCHANGED <<written, logSync, acked, base, dataSynced, crashed,
                  recovered, closed, cpSeq, tampered, refused, hdr,
-                 ring, ringKey, capKey, dropped, redacted, erased>>
+                 ring, ringKey, capKey, dropped, redacted, erased, mode>>
 
 \* The writer appends the next line of the snapshot to the temporary file.
 SnapLine ==
@@ -305,7 +327,7 @@ Rename ==
   /\ dropped' = dropped \union snapDrop
   /\ UNCHANGED <<written, logSync, acked, base, snapN, dataSynced, crashed,
                  recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr,
-                 ring, ringKey, capKey, snapDrop, redacted, erased>>
+                 ring, ringKey, capKey, snapDrop, redacted, erased, mode>>
 
 SyncDir ==
   /\ Running
@@ -380,17 +402,27 @@ CloseSegment ==
 
 \* The attacker's open: the directory holds the first k records of the
 \* chain (a cut log, or an older copy put back), and a header version v.
-\* Open refuses it when it is shorter than the checkpoint, or the version is
-\* unknown, each only if the check is on.
+\* In a plaintext store the attacker may also edit the label of record j
+\* (j = 0: none) to l, since the line is in the clear. Open refuses it when it
+\* is shorter than the checkpoint, the version is unknown, or a plaintext
+\* record names a label above Public, each only if the check is on.
 Tamper ==
   /\ Running
   /\ \E k \in 0 .. Len(written), v \in {Known, Unknown}, older \in BOOLEAN :
-       LET no == (CheckCheckpoint /\ k < cpSeq) \/ (CheckVersion /\ v = Unknown)
+     \E j \in 0 .. k, l \in 0 .. MaxLabel :
+       LET \* in a plaintext store the line is in the clear, so the attacker may
+           \* also edit the label of record j (j = 0: none) to l
+           forge == mode = "plain" /\ j > 0
+           no == (CheckCheckpoint /\ k < cpSeq) \/ (CheckVersion /\ v = Unknown)
+                 \/ (CheckPlainLabel /\ forge /\ l > Public)
            \* an older copy may predate the snapshot's drops
            view == [i \in 1 .. k |->
                       IF i \in dropped /\ ~older THEN Gone(written[i]) ELSE written[i]]
-       IN /\ refused' = no
-          /\ recovered' = IF no THEN <<>> ELSE view
+       IN /\ (forge \/ (j = 0 /\ l = Public))
+          /\ refused' = no
+          /\ recovered' = IF no THEN <<>>
+                           ELSE IF forge THEN [view EXCEPT ![j].lab = l]
+                           ELSE view
           /\ hdr' = v
   /\ tampered' = TRUE
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
@@ -402,13 +434,15 @@ Idle == phase \in {"none", "truncated"}
 
 \* The subject's first record needs its key: a random key, wrapped, held by
 \* the keyring and the erasure capability.
+\* Subjects need a sealed store (S0020): a key's wrap needs the seal.
 AddSubject ==
   /\ Running /\ Idle
+  /\ mode = "sealed"
   /\ ring = "none"
   /\ ring' = "active" /\ ringKey' = TRUE /\ capKey' = TRUE
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr,
-                 snapDrop, dropped, redacted, erased>>
+                 snapDrop, dropped, redacted, erased, mode>>
 
 \* Legal hold: exempts the subject from retention, erasure and redaction.
 Hold ==
@@ -417,7 +451,7 @@ Hold ==
   /\ ring' = "held"
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr,
-                 ringKey, capKey, snapDrop, dropped, redacted, erased>>
+                 ringKey, capKey, snapDrop, dropped, redacted, erased, mode>>
 
 Release ==
   /\ Running /\ Idle
@@ -425,7 +459,7 @@ Release ==
   /\ ring' = "active"
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr,
-                 ringKey, capKey, snapDrop, dropped, redacted, erased>>
+                 ringKey, capKey, snapDrop, dropped, redacted, erased, mode>>
 
 \* Erasure (ADR 0057): the keyring entry is erased and its wrapped key
 \* removed, and the erasure capability drops its own copy; the model takes the
@@ -441,7 +475,7 @@ Erase ==
   /\ erased' = {i \in 1 .. Len(written) : written[i].key = 1}
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr,
-                 snapDrop, dropped, redacted>>
+                 snapDrop, dropped, redacted, mode>>
 
 \* Redaction of one durable version replaces its body with its body hash. It
 \* needs the erasure capability (ADR 0057). The model keeps no state for the
@@ -455,7 +489,7 @@ Redact(i) ==
   /\ redacted' = redacted \union {i}
   /\ UNCHANGED <<written, logSync, acked, base, phase, snapN, dataSynced,
                  crashed, recovered, snapWritten, snapDurable, closed, cpSeq, tampered, refused, hdr,
-                 ring, ringKey, capKey, snapDrop, dropped, erased>>
+                 ring, ringKey, capKey, snapDrop, dropped, erased, mode>>
 
 Done == (crashed \/ tampered) /\ UNCHANGED vars
 
@@ -538,6 +572,13 @@ KnownVersionOnly ==
 NoHalfBatch ==
   crashed =>
     (Len(recovered) = 0 \/ recovered[Len(recovered)].left = 0)
+
+\* A plaintext store never holds a record above Public, written or opened.
+PlainPublicOnly ==
+  mode = "plain" =>
+    /\ \A i \in 1 .. Len(written) : written[i].lab = Public
+    /\ ((crashed \/ (tampered /\ ~refused)) =>
+         \A i \in 1 .. Len(recovered) : recovered[i].lab = Public)
 
 \* A revision is never lost: the last sequence of each key among the
 \* acknowledged writes is still the key's revision after open (a removed
