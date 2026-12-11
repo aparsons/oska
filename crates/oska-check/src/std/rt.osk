@@ -8153,6 +8153,130 @@ fn dir_read_raw(root: Root, path: Path, bytes: Bool) -> Result<Int, IoError> {
     read_raw_beneath(root.handle, names, bytes)
 }
 
+// `DirRead.read_bytes_at(path, position, length)`: exactly `length` bytes
+// of the file, from byte `position`; a range not wholly inside the file,
+// or a negative `position` or `length`, is an `IoError`.
+pub fn dir_read_bytes_at(root: Root, path: Path, position: Int, length: Int) -> Result<Bytes, IoError> {
+    usable(root)?
+    if position < 0 || length < 0 {
+        return Err(io_error_text("position and length must not be negative"))
+    }
+    let raw = path_text(path)
+    let names = confine_names(raw)?
+    if names.len() == 0 {
+        return Err(io_error_text("`{raw}` names the directory capability's root itself, not a file"))
+    }
+    if faking() {
+        let object = fake_read(fake_walk(root.path, names)?, true)?
+        return Ok(rt_mem_as_bytes(range_of(object, position, length)?))
+    }
+    win_check_names(names)?
+    let fd = open_file(root.handle, names, file_read_flags())?
+    let object = read_range(fd, position, length)
+    close(fd)
+    Ok(rt_mem_as_bytes(object?))
+}
+
+// A new bytes object holding the `length` bytes of the bytes object
+// `object` from `position`, which is freed; or the error of a range that
+// is not wholly inside it.
+fn range_of(object: Int, position: Int, length: Int) -> Result<Int, IoError> {
+    let size = bytes_length(object)
+    if position > size || length > size - position {
+        free(object)
+        return Err(io_error_text("unexpected end of file"))
+    }
+    let copy = raw_try_new(length, true)
+    if copy == 0 {
+        free(object)
+        return Err(io_error_text("out of memory"))
+    }
+    copy_bytes(bytes_data(copy), rt_mem_add(bytes_data(object), position), length)
+    rt_mem_store64(rt_mem_add(copy, 8), length)
+    free(object)
+    Ok(copy)
+}
+
+// The size of the file open at `fd`, or -1 when it is not known.
+fn file_size(fd: Int) -> Int {
+    if on_windows() {
+        return win_file_size(fd)
+    }
+    let platform = rt_mem_platform()
+    let buffer = alloc(rt_mem_add(platform.stat_bytes, 8))
+    var size = -1
+    if sys_fstat(fd, rt_mem_add(buffer, 8)) >= 0 {
+        size = rt_mem_load64(rt_mem_add(buffer, rt_mem_add(platform.stat_size, 8)))
+    }
+    free(buffer)
+    size
+}
+
+// Read up to `count` bytes from `fd` into `into`, as often as it takes:
+// how many it got (fewer only at the end of the file), or the negated
+// error number.
+fn read_some(fd: Int, into: Int, count: Int) -> Int {
+    var length = 0
+    while length < count {
+        let at = rt_mem_add(into, length)
+        let got = if on_windows() { win_read(fd, at, io_count(count - length)) } else { rt_sys_read(fd, at, io_count(count - length)) }
+        if interrupted(got) {
+            continue
+        }
+        if got < 0 {
+            return got
+        }
+        if got == 0 {
+            break
+        }
+        length = length + got
+    }
+    length
+}
+
+// A new bytes object holding the `length` bytes from `position` of the
+// file open at `fd`: its address. The bytes before `position` are read
+// and dropped a chunk at a time, so the memory held is `length` and one
+// chunk, never the file.
+fn read_range(fd: Int, position: Int, length: Int) -> Result<Int, IoError> {
+    let size = file_size(fd)
+    if size >= 0 && (position > size || length > size - position) {
+        return Err(io_error_text("unexpected end of file"))
+    }
+    let chunk = 65536
+    let scratch = alloc(chunk)
+    var skipped = 0
+    while skipped < position {
+        let want = if position - skipped < chunk { position - skipped } else { chunk }
+        let got = read_some(fd, scratch, want)
+        if got < 0 {
+            free(scratch)
+            return Err(io_error(0 - got))
+        }
+        if got < want {
+            free(scratch)
+            return Err(io_error_text("unexpected end of file"))
+        }
+        skipped = skipped + got
+    }
+    free(scratch)
+    let object = raw_try_new(length, true)
+    if object == 0 {
+        return Err(io_error_text("out of memory"))
+    }
+    let got = read_some(fd, bytes_data(object), length)
+    if got < 0 {
+        free(object)
+        return Err(io_error(0 - got))
+    }
+    if got < length {
+        free(object)
+        return Err(io_error_text("unexpected end of file"))
+    }
+    rt_mem_store64(rt_mem_add(object, 8), length)
+    Ok(object)
+}
+
 // `DirRead.list_dir(path)`: `.` lists the root.
 pub fn dir_list_dir(root: Root, path: Path) -> Result<List<String>, IoError> {
     usable(root)?

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// The helper narrows its history capability to a key prefix before passing it
+// on. The narrowed capability is the same line in the report: it cannot cover
+// more keys than the one it came from, so it is not a widening.
+use std.store
+
+fn audit(past: store.History) -> store.History {
+    past.narrow("notes/")
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}

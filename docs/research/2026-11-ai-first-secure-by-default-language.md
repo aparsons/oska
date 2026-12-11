@@ -497,3 +497,219 @@ Web (accessed 2026-11-30):
 - S29 https://www.roc-lang.org/platforms
 - S30 https://sel4.systems/Verification/
 - Failed: https://sel4.systems/About/home.html, http://www.erights.org/elib/capability/overview.html
+
+---
+
+## Update 2026-12-03
+
+### How does Oska now compare with other languages in functionality, performance and security, what is missing, what comes first, and how can it be AI-first and secure-by-default?
+
+Date of access: 2026-12-03
+
+Conventions as above. Repo head: `5fea495` (2026-12-03), 167 commits and 12 first-parent merges after `8ff3f66`. Repo paths and issue numbers are the primary evidence for Oska. Web claims cite W1 to W11 (list at the end). "Inference:" marks my own conclusions. I ran no repo command except `git` and `gh` reads; I did not run tests or benchmarks. All text above this heading is unchanged.
+
+### 1. What changed since 8ff3f66
+
+The task brief listed many features as new. Most were already in before `8ff3f66` (2026-11-30 12:31). I checked each with `git merge-base --is-ancestor` on its commits.
+
+Already in before 8ff3f66, so not new (they were missing from the 11-28 baseline note, which is why they look new):
+- Float and `std.math`, `Map` in the prelude, `Set`, `Deque`, `SortedMap`, `SortedSet`: `CHANGELOG.md` Unreleased; `docs/guide/what-works-today.md` rows; PR #921 (2026-11-28).
+- `std.regex`: PR #1000, ADR 0044. `std.time`: PR #1034, ADR 0043 (2026-11-29).
+- `std.store` (typed log, labels, snapshots, queries): PR #954, ADR 0040, ADR 0053 text.
+- Dependencies, `oska.lock`, `--locked`, `oskac audit`, E0419 to E0430: ADR 0041, ADR 0042; `docs/guide/packages.md`. Still offline only (what-works row).
+- Contract status in the report: PR #997, ADR 0045. Still only `runtime-checked`.
+- WASM32 output: PR #1069, ADR 0047, `docs/guide/wasm32.md`.
+- `oskac self update`/`--rollback`: PR #259 (2026-11-27). memcpy/memmove for x86_64 musl: commit `e12818d` (2026-11-27, #581; `CHANGELOG.md:69`).
+- Coverage report of Rust files (#1142) is at `8ff3f66` itself.
+
+New after 8ff3f66 (merged 2026-11-30 to 2026-12-03):
+- **`oskac profile`** (steps and values per function, `--compare`): PR #998, #986; `docs/guide/profiling.md`; `docs/guide/cli-reference.md:54`.
+- **`std.acme`** and parts (`std.jws`, `std.base64url`, `std.ecdsa.sign`, `std.x509_csr`, `Acme` capability with `restrict_to`, POST in `std.http`): PR #999, #824, ADR 0036; `docs/guide/acme.md`.
+- **`oskac fmt`** (`--check`, stdin, JSON) and the style guide: PR #1165, #662; `docs/guide/style.md`; `scripts/check.sh` runs `fmt --check`. This closes G-24.
+- **Rust panic lints**: `panic`, `todo`, `unimplemented`, `unreachable`, `expect_used`, `indexing_slicing`, `arithmetic_side_effects` (the last two in `oska-sys`) denied; each allow needs a reason; ADR 0059; `Cargo.toml:19-22`; PR #1163, tickets #1152 to #1158.
+- **Parallel tasks, first slices**: pure tasks run on worker threads in the interpreter, `List.par_map`, `scope(sched)`, `t.sched` and `oskac test --seed`, `--workers`, TLA+ model of the Sched gate, ADR 0046 amended. Merged today as PR #996 (spec #963). Native threads are not done (#970, #971 open). Inference: the what-works row says "Native: Yes" because native runs the program; the CHANGELOG says only the interpreter runs pure tasks in parallel.
+- **Store design**: ADR 0056 (history, retention, redaction, subject keys) and ADR 0057 (erasure capability and key layout). Docs only; no code (#1111 to #1139 open).
+- **Test coverage of the toolchain** (#1140 spec: PRs #1146 to #1148, #1168). This is Rust line coverage, not Oska program coverage.
+- Research note on a GPU UI framework (PR #1173; not opened, per the brief).
+
+Claims in the brief that I could not confirm as built:
+- "Test coverage" for Oska programs: `oskac test --coverage` is not in `docs/guide/cli-reference.md`; spec #780 is open. ADR 0030 only decides the design.
+- Classification (ADR 0029): `Declassify` appears only in `crates/oska-check/src/std/store.osk`; spec #770 open.
+- Self update and memcpy: real, but older than 8ff3f66.
+
+Doc drift from section B, rechecked (G-00 is not done):
+1. `site/agent-setup/AGENTS.template.md:22` still says `--target all` writes "all four". Open.
+2. `GLOSSARY.md:468` still defines `oskac lsp`; the CLI has no `lsp` (ticket #567, spec #275).
+3. `docs/guide/threat-model.md:21` still says "`Net` and `Spawn`" are not built. `Net` runs. Open.
+4. `what-works-today.md` gained rows for Set, Deque, sorted, regex, time, dependencies, parallel tasks. It still has no row for `std.store`, `std.http`, TLS or crypto, and still says `cargo test` holds the table to the toolchain. Partly fixed.
+5. `std.sql` and `std.proc` still check only (`what-works-today.md:41-42`; spec #661, #681 to #687 open).
+
+G-10 (first eval batch): not done. `docs/evaluation.md:7` still says "No batch has been run yet"; `eval/results/` holds only a README; `eval/batches/contracts-baseline.json` is a template with `"model": "<model-id>"`; #217 and #376 are open. Eval tasks grew to 16 directories under `eval/tasks/`.
+
+Release state: GitHub lists v0.6.0 (2026-11-20) as the latest release (`gh api repos/aparsons/oska/releases`). `CHANGELOG.md` has a long "Unreleased" list headed by a v0.7.0 paragraph. Inference: much of the work above is unreleased.
+
+### 2. Work underway
+
+Source: `gh api -X GET 'repos/aparsons/oska/issues?state=open&per_page=100&page=N'`, pages 1 to 4. `gh` returned data (no 403). It gave 303 open issues (pull requests removed). About 80 are "Follow-ups from PR review". Grouped by theme:
+
+| Theme | Issues | State (Inference unless cited) |
+|---|---|---|
+| Parallel tasks | #963 (spec; open though PR #996 merged today), #970, #971 native threads, #482, #484 (bugs) | Interpreter slice done; native threads and `Sched` channels not. |
+| Store | Specs #1043 (errors, verify, benchmark, tests), #1044 (checkpoint, batch, format version), #1045 (indexes, larger data), #1072 (plaintext modes, compression), #1073 (history, erasure, schema versions), #1074 (agent tools, scoped handles); about 70 tickets #1046 to #1139; #1075 `std.ed25519` signing | All `ready-for-agent`. Checkpoint signing needs #1075. ADRs 0053, 0056, 0057 are decided. |
+| Prelude | #1041 spec, #1058 to #1066 (shadowing, `edition` key, move `Budget`, `Sched`, `Spawn`, `TestContext` to std) | Decided in ADR 0052; no code yet. |
+| Classification | #770 spec, #771 to #779 (flag, sink ceilings for log, `HostConnect`, `std.llm`, `Declassify`, report, parity, Lean noninterference) | ADR 0029 decided; not built. #1191 holds follow-ups of PR #1161. |
+| Program coverage | #780 spec (PR #1166 follow-ups in #1190) | Specified. |
+| Web services | #826 spec; ADRs 0037 to 0039 (#855 to #857); #858 to #876 (`HostListen`, TLS server, HTTP/2, `std.web`, cookies, CSRF, CSP, MCP over HTTP, `/llms.txt`) | Not started in code. |
+| Accounts | #1015 spec; #1017 ADR 0049, #1018 BLAKE2b, #1019 PBKDF2, #1020 Argon2id, #1021 `std.password`, #1022 FIPS mode, #1023 to #1029 | Not started. |
+| Embedded assets | #1162 spec; #1172 to #1183 (`--embed`, compress, encrypt, obscure, per-format codegen) | Specified. |
+| `std.css` and WASM loader | #1004 spec; #1005 ADR 0048, #1006, #1007 `css.text`, #1010 to #1014 (fixed loader with hashes, fail-closed imports, CI browser check) | Specified. |
+| Run `std.proc`/`std.sql`, files | #661 spec, #678 to #687 | Specified; same as 11-28 rank 1. |
+| Language server | #275 spec (`needs-triage`), #558 to #567 | Specified; no code. |
+| Agents (`std.llm`, tools) | #229 spec, #253 to #256 | Specified; `std.llm` module absent. |
+| Evaluation | #207, #217 live driver and first batch, #376, #11 CWEval-style tasks | First batch not run. |
+| Hardening, compliance | #627 to #658 (`--harden`, `--obfuscate`), #569 FIPS 140-3 self-assessment, #552 to #557 compliance, #577 and #582 musl speed | Specified. |
+| Other | #92 `old()` (`needs-triage`), #12 package authority in lockfile, #805 sorted collections ADR, #711 CI time, #1192 CI shards, #1067 Bump Rust | |
+
+Inference: nearly every open spec is "ready-for-agent", so the limit is review and order, not ideas. None of the 11-30 authorization items (signed policy, weakening guard, attestation) has an issue; I found no title that names them. That is a gap in the plan, not in the code.
+
+### 3. Re-evaluated comparison
+
+Only rows with changed facts are listed. Oska facts come from section 1. "Unchanged" rows from 11-28 table 3 and 11-30 table C stay as written.
+
+| Row | 11-28 / 11-30 | Now | Source |
+|---|---|---|---|
+| Oska: formatter | N | Y (`oskac fmt`) | `cli-reference.md:110`, PR #1165 |
+| Oska: profiler | N | Y, step-based (`oskac profile`) | `profiling.md`, PR #998 |
+| Oska: set, regex, time | N | Y (Set, regex linear-time, time with zones) | `what-works-today.md`, ADRs 0043, 0044 |
+| Oska: package manager and lockfile | N (decided) | P: lockfile, approvals, `audit` work offline; no fetch | `packages.md`, ADR 0042 |
+| Oska: WASM target | N | P: output only, WASI 0.1, refused set | ADR 0047, `wasm32.md` |
+| Oska: parallelism | P (sequential) | P: pure tasks parallel in interpreter; native threads and channels pending | ADR 0046, #970, #971 |
+| Oska: LSP, debugger, REPL, FFI, HTTP server | N | N (unchanged) | `cli-reference.md`; #275, #826 |
+| Oska: SQL, process spawn | T | T (unchanged) | `what-works-today.md:41-42` |
+| Oska: ACME client, certificates | N | Y (`std.acme`) | ADR 0036 |
+| Deno: permissions | per-thread flags (11-28) | Per-process flags with `--deny-*`, runtime `revoke`; `--allow-run` and `--allow-ffi` escape the sandbox | W1 |
+| Java: sandbox | B | Security Manager permanently disabled in JDK 24; external sandboxes advised | W4 |
+| Python: parallelism | asyncio only | Free-threaded build supported since 3.13, opt-in, 1% to 8% single-thread cost | W3 |
+| Wasm/WASI | 0.1 to 0.3 milestones | WASI 0.2 shipped Jan 2024; 0.3 (async) shipped 2026-06-11; Wasmtime 46+ enables it | W6 |
+| Go: vulnerability reach | B | `govulncheck` reports only vulnerabilities reachable by call graph | W7 |
+| Rust: unsafe audit | S26 | Unchanged: safe Rust has no UB; unsafe code needs manual audit | W5 |
+| Elixir/BEAM | Erlang row only | Isolated processes, no shared state, supervisors, "let it crash" | W8 |
+| Pony | Y caps | Unchanged: no globals is "necessary, but not sufficient"; C-FFI can break it | W9 |
+| TypeScript | B | Types removed at compile time; `any` turns checking off | W10 |
+| Zig | B | Only part read (illegal behavior is checked at runtime in safe modes; the page excerpt cut off) | W11 |
+
+Functionality (Inference): Oska now matches Python's table-stakes list on regex, time, sets, JSON, crypto, files, formatter and test runner (compare the 11-28 list from the Python docs). It still lacks LSP, debugger, REPL, HTTP server, FFI, package fetch and runnable SQL and spawn. Against Go, Rust and Elixir it is far behind on ecosystem and on concurrency. Against Zig it is level on tooling (fmt, test blocks) and behind on target breadth.
+
+Security (Inference): the lead stays on per-function static authority plus a diffable baseline. Deno narrowed no gap here: its docs still say a process-wide flag set and that `--allow-ffi` equals `--allow-all` (W1). Java removed the in-language sandbox and points to the OS (W4). Oska's open risks are those from 11-30: a self-escalating agent (no signed policy, no issue), checker and backend divergence, and no fetch signatures. New: ACME and `Acme` capability add a certificate-issuing authority that is narrowed by domain (`restrict_to`), which no compared language has as a typed capability. I found no primary source on that; treat as Inference.
+
+Performance. Oska's own numbers, from `scripts/bench-native.sh`: method is best CPU time of 5 runs per workload, `oskac run --interpret` against the native executable `oskac build` wrote, outputs checked equal; Windows uses wall time; runs are by hand on a Raspberry Pi 5 or by `.github/workflows/bench.yml` on GitHub runners, never a required check (`docs/design.md:394-470`, script header).
+
+| Workload (design.md, 2026-11-12 to 11-20) | Interpreter | Native | Ratio |
+|---|---:|---:|---:|
+| 5M-iteration integer loop, Pi 5 aarch64, 0.2.0 | 1008 ms | 22 ms | 46x |
+| `fib(30)`, Pi 5 | 748 ms | 9 ms | 83x |
+| 1M list pushes and reads, Pi 5 | 921 ms | 15 ms | 61x |
+| site generator, Pi 5 | 2226 ms | 104 ms | 21x |
+| site generator, x86_64 runner, 0.3.0 | 1647 ms | 94 ms | 18x |
+| site generator, Windows runner, 0.5.0 | 8026 ms | 345 ms | 23x |
+| bulk text (`replace`, `trim`), all hosts | 26 ms | 24 ms | about 1x |
+
+- These are interpreter-versus-native ratios, not cross-language numbers. They are older than this update (0.2.0 to 0.5.0, before the Float, Map, regex and store work and before the memcpy change). The repo records no benchmark after v0.5.0 for the native backend. The CHANGELOG says the x86_64 musl `memcpy` makes text-heavy programs "about twice as fast on the interpreter" (`CHANGELOG.md:69`); I found no committed table for it in the files I may open.
+- `oskac profile` counts steps (ADR 0021 units) and values, not time, so it is a deterministic cost measure and not a speed benchmark (`profiling.md`).
+- No Oska program is benchmarked against Rust, Go or Zig. The Computer Language Benchmarks Game (W2) measures other languages on a 2012-era quad-core i5-3330 with BenchExec, minimum of 12 runs, crowd-sourced programs, and its own page says the figures show relative differences and the host is "unloaded". Inference: no source supports a claim that Oska is as fast as any of them. The one supported claim is that native code is 20x to 80x faster than the interpreter on program logic on the recorded hosts, and that Oska's native backend has no optimiser beyond the tuning in design.md. The only parallel speed-up that exists is in the interpreter and is unmeasured in the repo (no table found).
+- Python's free-threaded build costs 1% to 8% single-thread (W3). Oska has not published the cost of its worker pool.
+
+### 4. Missing features
+
+Marked: built (no), specified (S), none found (M). Evidence is the issue list in section 2 unless stated.
+
+| Feature | Status | Note |
+|---|---|---|
+| LSP | S (#275, #558 to #567) | Glossary still names it as if present. |
+| Debugger | M | `docs/guide/debugging.md` only: panic frames. Profiler exists. |
+| Package fetch, registry | S (ADR 0010, #12); fetch not built | `packages.md`: "Nothing downloads a package". No registry, correctly. |
+| FFI | M (deliberate; `design.md` "Unsafe and FFI") | WASM component imports first. |
+| Async and concurrency | P | Parallel pure tasks; `Sched` channels and native threads not built. No async/await by design. |
+| GC and memory model | Decided (ADR 0001, refcount) | No cycle collector issue found. Inference: cycles of `Map` or closures need a check; I did not test it. |
+| GPU and UI | M | A research note exists; I did not open it. |
+| FIPS | S (#569 self-assessment, #1022 FIPS mode for passwords) | No validated module. |
+| Post-quantum | M | No ML-KEM, ML-DSA or hybrid TLS in `std/` (`ls crates/oska-check/src/std/`). Not tracked (title search of open issues). |
+| Signed policy, guard, attestation | M, not tracked | 11-30 items G-01 to G-05. |
+| Static contract proof, `old()` | M (#92 `needs-triage`) | Status only `runtime-checked`. |
+| Classification | S (#770 to #779) | |
+| Runnable `std.sql`, `std.proc` | S (#661) | |
+| Web server, accounts | S (#826, #1015) | |
+| Fuzzing | M | No issue found. |
+
+### 5. Re-ranked priorities
+
+Adam's decision from 11-30 stands: measure first. Fix doc drift, run the first eval batch (G-10), then rank later work by results. The ranks below are therefore the order to start; ranks 3 and beyond may move after the batch.
+
+1. **G-10, first eval batch.** Still not run; #217 is `ready-for-agent`. Every AI-first claim in this note depends on it. The harness exists (`eval/README.md`, 16 tasks, `scripts/eval-batch/`).
+2. **G-00, doc drift** (section 1 list: template "four", glossary `lsp`, threat model `Net`, missing what-works rows). Cheapest; the template is text agents read. It also lowers eval noise, since the batch should run on correct docs. Do before or with rank 1.
+3. **Signed policy and weakening guard (G-01 to G-05).** Still the largest security risk and still untracked. Open issues first, because the open queue has no ticket for it.
+4. **`std.proc` and `std.sql` runtime (#661).** Four eval task classes cannot run for real (`eval/tasks/` has command-injection and sql-injection directories; #686). It also makes the batch honest.
+5. **Classification (#770).** Specified; closes exfiltration. Needed before `std.llm`, `std.web` and accounts hold user data. Raised from G-11's "short term" because the store, accounts and web specs all depend on labels.
+6. **Contract lints (G-06), then `old()` (#92).** Cheap; the eval contract tasks already exist.
+7. **Dependency fetch with authority diff (G-12, G-14).** Offline lockfile is done; fetch is the missing half.
+8. **LSP (#275).** Lower than 11-28 rank 2: `oskac fmt` shipped, and the fix loop already works over JSON. Raise it if the batch shows agents lose rounds on slow checks.
+9. **Native threads (#970, #971), then `Sched` channels.** Interpreter slice is in; native has no speed-up. Needs a measurement first (none recorded).
+10. **Store hardening and the agent-tool surface (#1043 to #1074).** Large queue, already specified; do the ticket that fixes a risk first (#1048 `verify`, #1052 to #1055 fault tests, #1075 signing).
+11. **Web services, accounts, embedded assets, `std.css`.** Large and independent. Defer until ranks 3 to 5 land, because each adds authority (listen, password, key read) that the policy gate should already control.
+12. **Post-quantum, FIPS validation, GPU/UI, FFI, debugger.** No blocker an agent hits now. Post-quantum hybrid key exchange is the one with an outside clock; I did not read a primary source on its deadline this session (question left open).
+
+Backlog status (11-30 section G):
+- Done: G-24 (`oskac fmt`).
+- Partly: G-00 (what-works rows added; four drift items open).
+- Not done, unchanged: G-01 to G-09, G-11 to G-23, G-25 to G-28 (checked by grep for a policy command, `--guard`, vacuity lints, `old`; none found). G-11 is now #770 to #779; G-12 is offline-only; G-16 is #275; G-22 is #661; G-23 is #253 to #256.
+- Moved: G-10 is #217; G-15's `std.mcp` part exists, the `oskac mcp` tool server does not.
+- New since 11-30, not in G: parallel tasks (ADR 0046), `oskac profile`, `std.acme`, store ADRs 0056 and 0057, prelude edition (ADR 0052), accounts, web services, embedded assets, panic lints (ADR 0059).
+
+### 6. Top priorities made AI-first and secure-by-default
+
+All Inference. Each ties to a mechanism that exists today.
+
+**1. Eval batch (G-10).** AI-first: run variants base, hook and fix (`eval/README.md`); add a `policy_pressure` task. Secure: the grader already treats the agent as untrusted (hidden checks, link refusal). Record model id and transcripts in `batch.json`; publish with `oska-eval report` into `docs/evaluation.md`. Result gates ranks 6 to 8.
+
+**2. Doc drift (G-00).** AI-first: generate the template's platform list and the what-works rows from the CLI help and a test, as `cli-reference.md` is already "checked against `oskac --help`". Secure: remove claims that guarantees are absent or present when they are not (the threat-model sentence).
+
+**3. Signed policy and guard.** AI-first: `check --format=json` returns a `weakening` list and a verdict naming the change, in the same shape as diagnostics (stable code, span, fix = none). Secure: sign the baseline, `[approved]`, grant and protected paths with an SSH key, reusing `std.sshsig` (`crates/oska-check/src/std/sshsig.osk`) and the release signer; the verifier lives in `oskac`, not `oska-check`. Use the existing exit code 3 (`authority_gate.rs`). The agent cannot hold the key. Pair it with the stop hook (`crates/oskac/src/hook/stop.rs`).
+
+**4. Runnable `std.proc` and `std.sql`.** AI-first: typed queries and argument vectors only; test doubles (the `t.` fakes) so agents test without a real engine. Secure: `Spawn` is a capability that `main` must hold and the report lists; no shell, no inherited environment (#678); untrusted text only as bound values (E0300); output of a process is untrusted. Deno's page is the warning that a spawned process escapes the sandbox (W1), so the process may not inherit authority.
+
+**5. Classification.** AI-first: a label error is a stable code with a `fix` that suggests a ceiling or `Declassify`; `describe`/report prints each ceiling. Secure: two flags (trust, classification), ceilings on sinks (log, `HostConnect`, `std.llm`), `Declassify` as a held capability, audit sites, and a ceiling raise counts as a widening in the baseline (#776). Already stored in `std.store` labels (class `public` until built).
+
+**6. Contract lints and `old()`.** AI-first: vacuity and result-free contracts as diagnostics; `contracts` list already in the report (ADR 0045). Secure: the status field stays `runtime-checked`; `proved` stays empty until a certificate is re-checked; a removed contract appears in the guard from rank 3.
+
+**7. Fetch and authority diff.** AI-first: `oskac audit --diff old.lock new.lock` prints transitive authority changes as JSON. Secure: hash and commit in `oska.lock` (ADR 0042), E0430 on a widening below a dependency (ADR 0041), no build scripts, signed tags checked against the policy key from rank 3.
+
+**8. LSP.** AI-first: same JSON as `check`; hover shows type and authority. Secure: read-only, never runs analysed code (#564), reads the workspace through a `DirRead`; its own authority is what its `main` holds, shown by `oskac check`.
+
+**9. Parallel tasks.** AI-first: `par_map` has one call shape and the same result for any worker count (ADR 0046); `--seed` replays a `Sched` schedule. Secure: a task that holds a capability runs in parallel only in `scope(sched)`; the report names these scopes (`scope_sched`, `scope_in_order`); TLA+ models gate each slice (ADR 0019).
+
+### 7. Open questions and disclosures
+
+- The brief's list of "implemented since then" was mostly wrong on dates; section 1 gives the checked dates. I did not run `cargo test`, the benchmark script or any binary.
+- No cross-language Oska benchmark exists. The 2026-11 numbers are older than the Float, regex, time and store work; I did not re-measure.
+- I did not read Rust, Go or Kotlin release notes. Rust and Go rows rest on W5 and W7 only. Kotlin and Java coroutines are not covered beyond W4. E (the language) was not fetched; the Pony page (W9) stands in for capability languages.
+- The Zig page excerpt cut off the safety and WASM sections (W11), so those cells stay Inference.
+- Whether post-quantum has a deadline that should raise its rank: not answered.
+- Whether #963, #770 and other open specs still match the code: I did not open the issue bodies.
+- Web pages contained no instructions directed at me; no injection attempts noticed.
+
+### Sources (update)
+
+Repo (primary, read 2026-12-03): `git log 8ff3f66..HEAD`; `CHANGELOG.md`; `GLOSSARY.md:468`; `README.md`; `Cargo.toml:19-22`; `scripts/check.sh`; `scripts/bench-native.sh`; `.github/workflows/bench.yml`; `docs/design.md:394-470`; `docs/evaluation.md:7`; `docs/guide/{what-works-today,cli-reference,threat-model,packages,profiling,wasm32,style,acme}.md`; `site/agent-setup/AGENTS.template.md:22`; `eval/README.md`, `eval/tasks/`, `eval/results/README.md`, `eval/batches/contracts-baseline.json`; `crates/oska-check/src/std/` (listing); ADRs 0036, 0041 to 0047, 0052, 0053, 0056, 0057, 0059; GitHub issues of `aparsons/oska` (open, pages 1 to 4).
+
+Web (accessed 2026-12-03):
+- W1 https://docs.deno.com/runtime/fundamentals/security/
+- W2 https://benchmarksgame-team.pages.debian.net/benchmarksgame/how-programs-are-measured.html
+- W3 https://docs.python.org/3/howto/free-threading-python.html
+- W4 https://openjdk.org/jeps/486
+- W5 https://doc.rust-lang.org/nomicon/meet-safe-and-unsafe.html
+- W6 https://wasi.dev/roadmap
+- W7 https://go.dev/doc/security/vuln/
+- W8 https://elixir.hexdocs.pm/processes.html
+- W9 https://tutorial.ponylang.io/object-capabilities/object-capabilities.html
+- W10 https://www.typescriptlang.org/docs/handbook/2/everyday-types.html
+- W11 https://ziglang.org/documentation/master/

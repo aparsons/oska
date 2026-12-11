@@ -23,8 +23,8 @@
 # no other shard names, so a new test file lands in `rest` with no change
 # here. native_tests/K is slice K of the CORPUS_SPLIT slices of the corpus
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
-# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows)
-# instead (rest_split_of of them: 3 on Linux, musl and Windows): each takes every N-th of
+# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows, `rest-4` on musl and Windows, `rest-5` on musl)
+# instead (rest_split_of of them: 5 on musl, 4 on Windows, 3 on Linux): each takes every N-th of
 # those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
@@ -35,9 +35,9 @@ cd "$(dirname "$0")/.."
 
 SITE_SPLIT=3
 # The leftover targets of a set are split into this many `rest-K` shards:
-# 3 on Linux, musl and Windows, 2 elsewhere (rest_split_of).
+# 5 on musl, 4 on Windows, 3 on Linux, 2 elsewhere (rest_split_of).
 rest_split_of() { # SET
-  case $1 in linux|musl|windows) echo 3 ;; *) echo 2 ;; esac
+  case $1 in musl) echo 5 ;; windows) echo 4 ;; linux | confinement) echo 3 ;; *) echo 2 ;; esac
 }
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
@@ -45,10 +45,11 @@ CORPUS_SPLIT=3
 # The shards of each set, then each shard's heavy targets, "PACKAGE:NAME".
 shards_of() {
   case $1 in
-    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 all" ;;
+    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5 all" ;;
     linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 all" ;;
-    macos) echo "native-1 native-2 rest all" ;;
-    windows) echo "native heavy rest-1 rest-2 rest-3 all" ;;
+    macos) echo "native-1 native-2 rest-1 rest-2 all" ;;
+    windows) echo "native heavy rest-1 rest-2 rest-3 rest-4 all" ;;
+    confinement) echo "acme rest-1 rest-2 rest-3 all" ;;
     *) return 1 ;;
   esac
 }
@@ -63,6 +64,10 @@ heavy_of() { # SET SHARD
     # doc tests 79 s. `rest` and `sites-1` alone took 27 and 21 minutes of the
     # 30-minute job limit, so the pinned shards hold some 14 minutes of
     # binaries each, and `rest` runs as three shards of some 10 minutes.
+    # The store mode and compression tests (spec #1072) are pinned too, from
+    # the CI of that spec (musl seconds: store_authenticated 241, store_mode
+    # 197, store_plain 173, store_compress_snapshot 171, store_compress_batch
+    # 130; on x86_64 96, 67, 64, 74 and 54), spread over the rest shards.
     "musl sites-1") echo "oska-run:acme_issue oska-run:site_api oska-run:site_home oska-run:site_meta oska-run:store_log" ;;
     "musl sites-2") echo "oska-run:store_snapshot oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:acme_storage oska-run:store_sealed" ;;
     "musl acme") echo "oska-run:acme_core oska-run:ecdsa_sign oska-run:jws oska-run:acme_renewal" ;;
@@ -76,9 +81,22 @@ heavy_of() { # SET SHARD
     # first to the lightest shard, from the mean of five CI runs, so the
     # three shards hold some 22 minutes of binaries each. A slow runner takes
     # 1.4 times that, which is why the musl job has 45 minutes (ci.yml).
-    "musl rest-1") echo "oska-run:store_hardening oska-run:store_upgrade oska-run:store_report oska-run:store_attacks oska-run:regex_limits oska-run:http_post oska-run:core oska-run:store_format_version oska-run:set_core oska-run:data" ;;
-    "musl rest-2") echo "oska-run:store_checkpoint oska-run:store_snapshot_checkpoint oska-run:acme_eab oska-run:text_toolkit oska-run:std_math_exact oska-run:float_text oska-run:store_key_replace oska-sys:wording oska-run:std_math_int oska-run:file_ops oska-sys:mem_symbols" ;;
-    "musl rest-3") echo "oska-run:store_queries oska-run:store_batch oska-run:store_labels oska-run:x509_csr oska-run:scopes oska-run:bytes_ops oska-run:postconditions oska-sys:wording_by_code oska-run:std_math_float oska-run:oska_core_closures oska-run:errors" ;;
+    # Rebalanced 2026-12-09 for the spec #1045 store tests (segments, offset
+    # index, merge, hint files: about 25 more binaries of 40 to 630 s each)
+    # and a fifth shard: with three, `musl rest-2` and `rest-3` ran into the
+    # 45-minute limit, and with four `rest-1` did. Binary seconds are from the
+    # CI logs of that spec's PR (run 48315759662, musl rest-1 to rest-4); about
+    # 7100 s of binaries, pinned largest first to the lightest of five shards,
+    # some 24 minutes each. The other leftover targets alternate by position.
+    # The store mode and compression tests of spec #1072 (above) were added to
+    # the five shards one each, from their musl seconds: store_authenticated to
+    # rest-1, store_mode to rest-2, store_plain to rest-3, store_compress_snapshot to
+    # rest-4 and store_compress_batch to rest-5, some 3 minutes more in each.
+    "musl rest-1") echo "oska-run:store_offset_index oska-run:store_segments oska-run:store_segment_merge_checkpoint oska-run:acme_eab oska-run:store_hint_sweeps oska-run:store_snapshot_checkpoint oska-run:http_post oska-run:core oska-run:store_format_version oska-run:set_core oska-run:data oska-run:store_upgrade oska-run:store_attacks oska-run:store_authenticated" ;;
+    "musl rest-2") echo "oska-run:store_segment_merge oska-run:store_query_paging oska-run:store_hint_merge oska-run:store_segment_merge_crash oska-run:text_toolkit oska-run:store_queries oska-run:store_key_replace oska-sys:wording oska-run:std_math_int oska-run:file_ops oska-sys:mem_symbols oska-run:store_hardening_sweeps oska-run:store_batch oska-run:store_mode" ;;
+    "musl rest-3") echo "oska-run:store_index_ordered oska-run:store_hint_attacks oska-run:store_merge_review oska-run:store_hint_files oska-run:store_snapshot_policy oska-run:std_math_exact oska-run:bytes_ops oska-run:postconditions oska-run:store_report oska-run:store_plain" ;;
+    "musl rest-4") echo "oska-run:store_streaming_replay oska-run:store_batch_segments oska-run:store_segments_crash oska-run:store_hint_crash oska-run:regex_limits oska-run:store_labels oska-sys:wording_by_code oska-run:std_math_float oska-run:oska_core_closures oska-run:errors oska-run:store_checkpoint oska-run:store_compress_snapshot" ;;
+    "musl rest-5") echo "oska-run:store_hint_writer oska-run:store_index_hash oska-run:store_hint_merge_crash oska-run:store_snapshot_crash_recover oska-run:x509_csr oska-run:scopes oska-run:float_text oska-run:store_hardening oska-run:store_snapshot_policy_crash oska-run:store_compress_batch" ;;
     # The ACME tests (spec #824) are some 10 minutes of test binaries, more
     # than the two `rest` shards could take on with their own 14 minutes.
     "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
@@ -94,14 +112,19 @@ heavy_of() { # SET SHARD
     # 2026-12-08 the same way as musl, from the mean of x86_64 and arm: `rest-1`
     # took 26 minutes on x86_64 against 14 for the others, with store_hardening
     # 159 s, store_log 129 s and store_batch 70 s; each shard now holds some 18.
-    "linux rest-1") echo "oska-run:store_hardening oska-run:x509_csr oskac:front_door oska-run:regex_limits oska-run:store_attacks oskac:self_check oskac:self_update oskac:native_http oska-run:windows_names" ;;
-    "linux rest-2") echo "oskac:native_sockets oska-run:store_snapshot_checkpoint oska-run:store_batch oskac:native_tls oska-run:store_checkpoint oska-run:store_upgrade oska-run:text_toolkit oska-check:text_toolkit oska-run:lean_reference oskac:native_contracts" ;;
-    "linux rest-3") echo "oska-run:store_log oska-run:store_snapshot oska-run:store_report oskac:native_ints oska-run:std_math_exact oska-run:scopes oska-run:store_labels oska-check:store_labels oskac:native_conversions" ;;
+    "linux rest-1") echo "oska-run:store_hardening oska-run:x509_csr oskac:front_door oska-run:regex_limits oska-run:store_attacks oskac:self_check oskac:self_update oskac:native_http oska-run:windows_names oska-run:store_compress_snapshot" ;;
+    "linux rest-2") echo "oskac:native_sockets oska-run:store_snapshot_checkpoint oska-run:store_batch oskac:native_tls oska-run:store_checkpoint oska-run:store_upgrade oska-run:text_toolkit oska-check:text_toolkit oska-run:lean_reference oskac:native_contracts oska-run:store_authenticated oska-run:store_plain" ;;
+    "linux rest-3") echo "oska-run:store_log oska-run:store_snapshot oska-run:store_report oskac:native_ints oska-run:std_math_exact oska-run:scopes oska-run:store_labels oska-check:store_labels oskac:native_conversions oska-run:store_mode oska-run:store_compress_batch" ;;
     # Linux `native`: some 490 s of tests in 7 binaries (CI run 45908735193),
     # in two shards of about 250 s each; the native_tests corpus cases run in
     # the same CORPUS_SPLIT slices as on macOS.
     "linux native-1") echo "oskac:native_tests/0 oskac:native_prelude" ;;
     "linux native-2") echo "oskac:native_tests/1 oskac:native_tests/2 oskac:native_corpus oskac:run_limits oskac:run_limits_steps_native oskac:build_cache oskac:native_sshsig" ;;
+    # The Confinement workflow (oska-sys and oska-run on the host, on five
+    # machines, 60 minutes a job): the whole of it passed 47 to 58 minutes on
+    # an Arm or Intel runner and ran out of time on the store tests of spec
+    # #1045. The ACME tests are one shard, the rest are three.
+    "confinement acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
     "windows native") echo "oskac:native_tests" ;;
     "windows heavy") echo "oskac:native_prelude oskac:native_corpus oskac:native_tls oskac:native_ints" ;;
     "macos native-1") echo "oskac:native_prelude oskac:native_data oskac:native_system_calls oskac:native_tests/0" ;;
@@ -118,6 +141,7 @@ universe() { # SET
   case $1 in
     musl) set -- oska-sys oska-run ;;
     macos) set -- oskac ;;
+    confinement) set -- oska-sys oska-run ;;
     windows) set -- oska-run oskac ;;
     *) mapfile -t pkgs < <(ls crates); set -- "${pkgs[@]}" ;;
   esac
@@ -179,7 +203,7 @@ plan() { # SET SHARD
 usage() { echo "usage: scripts/test-shard.sh SET SHARD [--plan] | --sets" >&2; exit 2; }
 
 if [ "${1:-}" = --sets ]; then
-  for set in musl linux macos windows; do
+  for set in musl linux macos windows confinement; do
     for shard in $(shards_of "$set"); do echo "$set $shard"; done
   done
   exit 0

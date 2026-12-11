@@ -266,6 +266,21 @@ impl Host for CrashHost {
         Ok(())
     }
 
+    fn write_private_file_beneath(
+        &mut self,
+        root: &RootHandle,
+        names: &[String],
+        contents: &[u8],
+    ) -> io::Result<()> {
+        self.operation()?;
+        self.fs.write_private_file_beneath(root, names, contents)?;
+        self.note(Event::Write {
+            path: joined(root, names),
+            bytes: contents.to_vec(),
+        });
+        Ok(())
+    }
+
     fn create_dir_beneath(&mut self, root: &RootHandle, names: &[String]) -> io::Result<()> {
         self.operation()?;
         self.fs.create_dir_beneath(root, names)?;
