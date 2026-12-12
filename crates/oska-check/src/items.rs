@@ -839,6 +839,8 @@ impl Items {
 pub struct Lower<'d, 'a> {
     decls: &'d Decls<'a>,
     pub generics: Vec<String>,
+    /// The length parameters (`const N: Int`) among `generics`.
+    pub const_generics: Vec<String>,
     /// The bounds on `generics`.
     pub bounds: Vec<Bound>,
     /// Where each written generic parameter is, for fixes that add a
@@ -867,6 +869,7 @@ impl<'d, 'a> Lower<'d, 'a> {
         Lower {
             decls,
             generics: Vec::new(),
+            const_generics: Vec::new(),
             bounds: Vec::new(),
             sites: Vec::new(),
             keys: Vec::new(),
@@ -879,6 +882,12 @@ impl<'d, 'a> Lower<'d, 'a> {
     pub fn with_generics(mut self, generics: &[GenericParam]) -> Self {
         self.generics
             .extend(generics.iter().map(|g| g.name.name.clone()));
+        self.const_generics.extend(
+            generics
+                .iter()
+                .filter(|g| g.is_const)
+                .map(|g| g.name.name.clone()),
+        );
         for g in generics {
             for bound in &g.bounds {
                 if let Some((trait_name, args)) = self.bound(bound) {
@@ -1048,6 +1057,20 @@ impl<'d, 'a> Lower<'d, 'a> {
     pub fn ty(&self, ty: &Type) -> Ty {
         match &ty.kind {
             TypeKind::Unit => Ty::Unit,
+            // A length is a numeral type: `32` in `Array<U8, 32>`, equal
+            // only to itself (ADR 0071).
+            TypeKind::Length(digits) => ty::length(digits),
+            // `2 * K + 2`: in normal form. Any operator but `+` and `*` is
+            // refused by the resolver (`E0446`); here it is an error type.
+            TypeKind::LengthExpr { op, lhs, rhs } => match op {
+                oska_syntax::ast::BinaryOp::Add => {
+                    crate::length::combine(crate::length::SUM, self.ty(lhs), self.ty(rhs))
+                }
+                oska_syntax::ast::BinaryOp::Mul => {
+                    crate::length::combine(crate::length::PRODUCT, self.ty(lhs), self.ty(rhs))
+                }
+                _ => Ty::Error,
+            },
             TypeKind::Fn {
                 cap,
                 params,

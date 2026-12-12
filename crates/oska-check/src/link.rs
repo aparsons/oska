@@ -1238,7 +1238,11 @@ impl Rewriter<'_> {
 
     fn ty(&mut self, ty: &mut Type) {
         match &mut ty.kind {
-            TypeKind::Unit => {}
+            TypeKind::Unit | TypeKind::Length(_) => {}
+            TypeKind::LengthExpr { lhs, rhs, .. } => {
+                self.ty(lhs);
+                self.ty(rhs);
+            }
             TypeKind::Fn {
                 params,
                 return_type,

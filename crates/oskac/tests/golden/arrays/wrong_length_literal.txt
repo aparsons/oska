@@ -1,0 +1,7 @@
+$ oskac check main.osk
+--- stdout
+fn main: Stdout (io)
+--- stderr
+main.osk:2:29: error[E0238]: expected `Array<U8, 4>`, found an array literal of 3 items: the length is part of the type; write exactly 4 items, or change the length where the type is written to 3 (bytes 50..59)
+--- exit Some(1)
+

@@ -172,6 +172,14 @@ _Avoid_: tainted, dirty, unsafe input
 The prelude's buffer of raw bytes, for binary data that is not text. It is a value, like every Oska value, and it carries the same trust flag as text.
 _Avoid_: byte array, blob, binary string
 
+**Array**:
+`Array<T, N>`: a value of exactly `N` items of type `T`, where the length `N` is part of the type, so `Array<U8, 32>` and `Array<U8, 64>` are different types and assigning one to the other is a compile error. It is copied on write like a `List` and its items keep their trust flag. Unlike a `List`, its length never changes. Arrays are outside Oska Core (ADR 0071).
+_Avoid_: fixed list, vector, buffer
+
+**Length parameter**:
+A generic parameter that stands for an array length, declared `const N: Int` beside type parameters. A length is an integer literal, a length parameter, or a sum or product of those (ADR 0071); a module `const` is not a length yet. The checker solves it at each call.
+_Avoid_: const generic, size parameter, dimension
+
 **Map**:
 `Map<K, V>`, in the prelude (no `use`): a value that holds entries and finds one by its key. Keys need `Eq` and `Hash`; ADR 0028 refuses `Float` and secret values as keys: a secret key is refused now (`E0351`, `E0354`), a `Float` key once `Float` exists. Like a list, it is copied on write. It has an entry limit (`P0044`), and keys that collide under every hash it tries panic with `P0045`.
 _Avoid_: dictionary, hash table, hash map

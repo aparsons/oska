@@ -1,0 +1,8 @@
+$ oskac check main.osk
+--- stdout
+fn f: pure
+fn main: Stdout (io)
+--- stderr
+main.osk:1:20: error[E0443]: the length `99999999999999999999` of an `Array` is too large: it must fit an `Int`, at most 9223372036854775807 (bytes 19..39)
+--- exit Some(1)
+
