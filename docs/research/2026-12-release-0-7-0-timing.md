@@ -16,9 +16,9 @@ Accessed 2026-12-12. This note is a planning review of the repo and the issue tr
 ## Planned work (from open issues, PRs and project notes on 2026-12-12)
 
 Building now:
-- Native threads, spec #963: step 4 is PR #1342 (clone, futex, started thread, Linux).
-- Fixed-size arrays and length parameters, spec #1255: 6 of 10 tickets merged, PR #1302.
-- Signed policy and guard, spec #1307 (then #1308 validators and approver, #1309 agent profile, manifest, replay).
+- Native threads, spec #963: PRs #1338, #1341 and #1343 merged; step 4 is PR #1342 (open) (clone, futex, started thread, Linux).
+- Fixed-size arrays and length parameters, spec #1255: all 10 tickets built and reviewed in PR #1302 (draft, merging per its thread, per the coordinator on 2026-12-12).
+- Signed policy and guard, spec #1307, on its first ticket #1310 (then #1308 validators and approver, #1309 agent profile, manifest, replay).
 - aarch64 memcpy measurement, #582 (PR #1303, edits `bench.yml`, Adam's merge).
 - Parser error recovery, spec #1222 (PR not yet open, edits `ci.yml`).
 
