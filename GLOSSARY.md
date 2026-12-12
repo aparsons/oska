@@ -691,6 +691,14 @@ _Avoid_: crypto inventory, CBOM (for the report as a whole)
 A saved crypto report that later reports are compared with. It is committed with the program, and updating it is how a new or changed algorithm is approved. Decided in ADR 0062 and not built yet.
 _Avoid_: crypto snapshot, authority baseline (a different file)
 
+**Flaky test**:
+A test that passes and fails on the same code. It is fixed at its cause: a rerun, a skip and a quarantine are not allowed, and no check reruns a failed test by itself.
+_Avoid_: intermittent failure, random failure, retry
+
+**Merge gate**:
+The one required CI check that passes only when every check a change needs has passed or was correctly skipped. It is not the **Parity gate**, which is a rule about features, nor the authority gate, which refuses an unapproved widening.
+_Avoid_: gate (alone), required check
+
 ## Compliance
 
 **Self-assessment**:
