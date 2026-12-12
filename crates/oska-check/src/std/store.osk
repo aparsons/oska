@@ -1902,6 +1902,97 @@ fn idx_change<T>(idxs: List<Idx<T>>, key: Untrusted<String>, old: Option<T>, new
     out
 }
 
+// How a query would run, as `explain` says it, without running it (ticket
+// #1129, spec #1074). It is a fixed set of fields, so it is bounded however
+// many records the store holds, and no key, value or label is in it: it is
+// worked out from the counts the store keeps in memory, so it reads no
+// record body and writes nothing.
+pub struct Plan {
+    // `scan` (every live record) or `index` (the candidates an index gives).
+    pub access: String,
+    // The index the query goes through, `none` for a full scan.
+    pub index: String,
+    // The budget the caller gave.
+    pub budget: Int,
+    // How many records the run would read: the live records for a scan, the
+    // candidates the index gives for an indexed scan (0 for an index that
+    // is not declared).
+    pub estimate: Int,
+    // How many conditions the query holds (an `or` or `not` counts as one).
+    pub conditions: Int,
+    // Whether the query orders its rows.
+    pub ordered: Bool,
+    // The error the run would give, `None` when it would run. A query over its
+    // budget is `Budget`, with the same counts as the run.
+    pub would_fail: Option<StoreError>,
+}
+
+impl Plan {
+    // The plan as one line, in a fixed order: `plan: scan; index none;
+    // conditions 1; ordered no; estimate 6 of budget 10; ok`. The last part
+    // is `ok` or `fails S0006`, the code of the error the run would give.
+    pub fn line(self) -> String {
+        let order = if self.ordered { "yes" } else { "no" }
+        let end = match self.would_fail {
+            Some(e) => {
+                let code = e.code()
+                "fails {code}"
+            }
+            None => "ok"
+        }
+        "plan: {self.access}; index {self.index}; conditions {self.conditions}; ordered {order}; estimate {self.estimate} of budget {self.budget}; {end}"
+    }
+
+    // The plan as JSON: `access`, `index`, `budget`, `estimate`,
+    // `conditions`, `ordered` and `would_fail` (the error's code, or null).
+    pub fn to_json(self) -> json.Value {
+        let fail = match self.would_fail {
+            Some(e) => json.Value.Text(e.code())
+            None => json.Value.Null
+        }
+        json.Value.Object([
+            json.Member(key: "access", value: json.Value.Text(self.access)),
+            json.Member(key: "index", value: json.Value.Text(self.index)),
+            number("budget", self.budget),
+            number("estimate", self.estimate),
+            number("conditions", self.conditions),
+            json.Member(key: "ordered", value: json.Value.Bool(self.ordered)),
+            json.Member(key: "would_fail", value: fail),
+        ])
+    }
+}
+
+fn plan_of<T>(query: Query<T>, access: String, index: String, budget: Int, estimate: Int, would_fail: Option<StoreError>) -> Plan {
+    let ordered = match query.order {
+        Some(_) => true
+        None => false
+    }
+    Plan(access: access, index: index, budget: budget, estimate: estimate, conditions: query.tests.len(), ordered: ordered, would_fail: would_fail)
+}
+
+// The plan of `scan_state`: it reads every live record, and fails with
+// `Budget` when there are more than `budget`.
+fn explain_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Plan {
+    let live = state.labels.len()
+    let fail = if live > budget { Some(StoreError.Budget(live, budget)) } else { None }
+    plan_of(query, "scan", "none", budget, live, fail)
+}
+
+// The plan of `scan_index` through the index `name` for the bucket `field`.
+fn explain_index<T>(state: State<T>, name: String, field: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+    for idx in state.indexes {
+        if idx.name == name {
+            let live = match idx.buckets.get(field) {
+                Some(b) => b.len()
+                None => 0
+            }
+            let fail = if live > budget { Some(StoreError.Budget(live, budget)) } else { None }
+            return plan_of(query, "index", name, budget, live, fail)
+        }
+    }
+    plan_of(query, "index", name, budget, 0, Some(no_index(state, name)))
+}
+
 // The rows of `state` whose index `name` holds `field` and that `query`
 // matches. The budget counts the candidates the index gives, so a scan
 // through an index examines only those.
@@ -7782,6 +7873,26 @@ impl<T> Reader<T> {
         scan_state(self.state, query, budget)
     }
 
+    // How `scan(query, budget)` would run, without running it: a `Plan` with
+    // the access, the conditions, the estimate of records read and, for a
+    // query over its budget, the `Budget` error the scan would give. It reads
+    // no record body and writes nothing.
+    pub fn explain(self, query: Query<T>, budget: Int) -> Plan {
+        explain_state(self.state, query, budget)
+    }
+
+    // How `scan_text(name, value, query, budget)` would run: the estimate is
+    // the candidates the index holds for `value`, and `NoIndex` is the error
+    // for a name that was not declared.
+    pub fn explain_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, value, query, budget)
+    }
+
+    // How `scan_int(name, value, query, budget)` would run, as `explain_text`.
+    pub fn explain_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, "{value}", query, budget)
+    }
+
     // A page of at most `limit` rows of `query`, in its order, from `after`
     // (`None` for the first page), as `Store.scan_page` gives it.
     pub fn scan_page(self, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
@@ -7996,6 +8107,26 @@ impl<T> Store<T> {
     // The live records that `query` matches, as `Reader.scan` gives them.
     pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
         scan_state(self.state, query, budget)
+    }
+
+    // How `scan(query, budget)` would run, without running it: a `Plan` with
+    // the access, the conditions, the estimate of records read and, for a
+    // query over its budget, the `Budget` error the scan would give. It reads
+    // no record body and writes nothing.
+    pub fn explain(self, query: Query<T>, budget: Int) -> Plan {
+        explain_state(self.state, query, budget)
+    }
+
+    // How `scan_text(name, value, query, budget)` would run: the estimate is
+    // the candidates the index holds for `value`, and `NoIndex` is the error
+    // for a name that was not declared.
+    pub fn explain_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, value, query, budget)
+    }
+
+    // How `scan_int(name, value, query, budget)` would run, as `explain_text`.
+    pub fn explain_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, "{value}", query, budget)
     }
 
     // A page of at most `limit` rows of `query`, in its order, and the
