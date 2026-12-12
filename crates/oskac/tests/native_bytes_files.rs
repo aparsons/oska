@@ -98,6 +98,31 @@ fn read_bytes_reads_a_file_that_is_not_utf8_exactly() {
 }
 
 #[test]
+fn read_bytes_at_reads_exactly_the_range_and_refuses_past_the_end() {
+    let outcome = same(&case(
+        "ranged",
+        r#"    let root = fs.restrict_to("root").read_only()
+    io.println(hex(root.read_bytes_at(Path.from("blob.bin"), 1, 3)))?
+    io.println(hex(root.read_bytes_at(Path.from("blob.bin"), 7, 0)))?
+    io.println(hex(root.read_bytes_at(Path.from("blob.bin"), 5, 3)))?
+    io.println(hex(root.read_bytes_at(Path.from("blob.bin"), 8, 0)))?
+    io.println(hex(root.read_bytes_at(Path.from("blob.bin"), -1, 1)))?
+    io.println(hex(root.read_bytes_at(Path.from("../outside/secret.txt"), 0, 3)))?"#,
+    ));
+    let lines: Vec<&str> = outcome.stdout.lines().collect();
+    assert_eq!(lines.len(), 6, "{outcome:#?}");
+    assert_eq!(lines[0], "00ff41");
+    assert_eq!(lines[1], "");
+    assert_eq!(lines[2], "REFUSED: unexpected end of file");
+    assert_eq!(lines[3], "REFUSED: unexpected end of file");
+    assert_eq!(
+        lines[4],
+        "REFUSED: position and length must not be negative"
+    );
+    assert!(lines[5].starts_with("REFUSED: "), "{outcome:#?}");
+}
+
+#[test]
 fn write_bytes_writes_exactly_the_bytes_given() {
     let outcome = same(&case(
         "write",

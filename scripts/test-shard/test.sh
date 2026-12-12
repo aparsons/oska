@@ -19,7 +19,7 @@ bad() { printf 'FAIL %s: %s\n' "$1" "$2"; failures=$((failures + 1)); }
 split=$(grep '^SITE_SPLIT=' scripts/test-shard.sh | cut -d= -f2)
 corpus=$(grep '^CORPUS_SPLIT=' scripts/test-shard.sh | cut -d= -f2)
 
-for set in musl linux macos windows; do
+for set in musl linux macos windows confinement; do
   # Each shard but `all`, one "PACKAGE KIND NAME" line a target; a site slice
   # is "oska-run test site/K".
   got=$(for shard in $(scripts/test-shard.sh --sets | awk -v s="$set" '$1 == s && $2 != "all" {print $2}'); do
@@ -62,10 +62,11 @@ ok "linux: every test file of the crates is a target"
 
 # ci.yml (windows.yml for windows) names each shard of every set, and none the script lacks: a line
 # `# shards SET: a b c` above each matrix lists them.
-for set in musl linux macos windows; do
+for set in musl linux macos windows confinement; do
   want=$(scripts/test-shard.sh --sets | awk -v s="$set" '$1 == s && $2 != "all" {print $2}' | sort | tr '\n' ' ')
   wf=.github/workflows/ci.yml
   [ "$set" = windows ] && wf=.github/workflows/windows.yml
+  [ "$set" = confinement ] && wf=.github/workflows/confinement.yml
   have=$(sed -n "s/^ *# shards $set: //p" "$wf" | tr ' ' '\n' | sort | tr '\n' ' ')
   if [ "$want" = "$have" ]; then
     ok "$set: its workflow names every shard"

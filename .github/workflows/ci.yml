@@ -217,13 +217,13 @@ jobs:
     # each shard builds `oskac` and its own test binaries, which trades
     # runner minutes for wall time. A new shard must be added to this matrix
     # and to the script (`scripts/test-shard.sh --sets` names them).
-    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3
+    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     strategy:
       fail-fast: false
       matrix:
-        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3]
+        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3, rest-4, rest-5]
     name: musl (${{ matrix.shard }})
     runs-on: ubuntu-latest
     # One shard: the build, then some 22 minutes of tests at most (the rest
@@ -280,9 +280,9 @@ jobs:
     # checks that macOS accepts each executable's signature (`codesign
     # --verify --strict`).
     #
-    # Intel is the slow one, so its tests run as three parallel shards
+    # Intel is the slow one, so its tests run as four parallel shards
     # (scripts/test-shard.sh, spec #631); Apple silicon runs them whole.
-    # shards macos: native-1 native-2 rest
+    # shards macos: native-1 native-2 rest-1 rest-2
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spec/'))))
     strategy:
@@ -292,7 +292,8 @@ jobs:
           - {os: macos-latest, arch: arm64, shard: all}
           - {os: macos-15-intel, arch: x86_64, shard: native-1}
           - {os: macos-15-intel, arch: x86_64, shard: native-2}
-          - {os: macos-15-intel, arch: x86_64, shard: rest}
+          - {os: macos-15-intel, arch: x86_64, shard: rest-1}
+          - {os: macos-15-intel, arch: x86_64, shard: rest-2}
     name: macos (${{ matrix.os }}, ${{ matrix.arch }}${{ matrix.shard != 'all' && format(', {0}', matrix.shard) || '' }})
     runs-on: ${{ matrix.os }}
     # Incremental data about doubles the size of `target`, which is cached

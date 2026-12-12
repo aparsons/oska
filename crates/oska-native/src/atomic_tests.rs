@@ -446,3 +446,43 @@ fn a_program_not_built_for_threads_never_reads_the_thread_pointer() {
     assert_eq!(reads(&plain), 0);
     assert!(reads(&threaded) > 0);
 }
+
+/// Reference counts are atomic in a program built for threads (an object
+/// may be reachable from two threads) and plain loads and stores in one
+/// that is not, which is the code it always was.
+#[test]
+fn reference_counts_are_atomic_only_in_a_program_built_for_threads() {
+    let report = oska_check::check_module(ALLOCATING);
+    let program = report.program.expect("the program checks");
+    let rt = oska_check::check_toolchain_rt()
+        .program
+        .expect("std.rt checks");
+    let target = Target::host().expect("a Linux host with a target");
+    let plain = crate::lower::program(
+        &program,
+        &rt,
+        &crate::Unplaced,
+        crate::lower::Entry::Main,
+        target,
+        oska_check::limits::Limits::NONE,
+        false,
+    )
+    .expect("the program lowers");
+    let threaded = crate::lower::program_threaded(
+        &program,
+        &rt,
+        &crate::Unplaced,
+        crate::lower::Entry::Main,
+        target,
+    )
+    .expect("the program lowers");
+    let adds = |m: &Module| {
+        m.functions
+            .iter()
+            .flat_map(|f| &f.insts)
+            .filter(|i| matches!(i, Inst::AtomicAdd { .. }))
+            .count()
+    };
+    assert_eq!(adds(&plain), 0);
+    assert!(adds(&threaded) > 0);
+}

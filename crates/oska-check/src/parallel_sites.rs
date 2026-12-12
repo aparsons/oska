@@ -36,6 +36,7 @@ fn in_body(function: &str, body: &Expr) -> Vec<AuditSite> {
     let mut scopes: Vec<Scope> = Vec::new();
     // Each bearing spawned closure, by the span of the closure.
     let mut bearing: Vec<Span> = Vec::new();
+    let mut stores: Vec<AuditSite> = Vec::new();
     let _ = walk::<()>(body, &mut |visit| {
         if let Visit::Expr(expr) = visit {
             match &expr.kind {
@@ -50,6 +51,14 @@ fn in_body(function: &str, body: &Expr) -> Vec<AuditSite> {
                     ordered: false,
                 }),
                 ExprKind::Call { callee, args, .. } => {
+                    if let Some(kind) = store_mode_site(callee, args) {
+                        stores.push(AuditSite {
+                            function: function.to_string(),
+                            kind,
+                            span: expr.span,
+                            location: None,
+                        });
+                    }
                     let spawns =
                         matches!(callee, Callee::Intrinsic(n) if n.as_str() == "Scope.spawn");
                     if spawns {
@@ -77,7 +86,7 @@ fn in_body(function: &str, body: &Expr) -> Vec<AuditSite> {
             owner.ordered = true;
         }
     }
-    scopes
+    let scopes = scopes
         .into_iter()
         .filter_map(|scope| {
             let kind = match (scope.sched, scope.ordered) {
@@ -92,5 +101,38 @@ fn in_body(function: &str, body: &Expr) -> Vec<AuditSite> {
                 location: None,
             })
         })
-        .collect()
+        .collect::<Vec<_>>();
+    scopes.into_iter().chain(stores).collect()
+}
+
+/// The store mode a call of `store.open_with_mode` or
+/// `store.open_retaining_with_mode` asks for (ADR 0055): the mode's name when
+/// the argument is a literal `StoreMode` variant, else computed. A call of
+/// `store.open` or `store.open_retaining` asks for nothing and is the
+/// default, Sealed, so it has no site.
+fn store_mode_site(callee: &Callee, args: &[Expr]) -> Option<AuditKind> {
+    let Callee::Function(name) = callee else {
+        return None;
+    };
+    if !name.contains("store") {
+        return None;
+    }
+    // The mode is the argument after the checkpoint capability, and after the retention policy when there is one.
+    let at = match name.rsplit('.').next() {
+        Some("open_with_mode") => 5,
+        Some("open_retaining_with_mode") => 6,
+        _ => return None,
+    };
+    let mode = args.get(at)?;
+    Some(match &mode.kind {
+        ExprKind::Construct { ctor, .. } if ctor.ty.ends_with("StoreMode") => {
+            match ctor.variant.as_deref() {
+                Some("Sealed") => AuditKind::StoreModeSealed,
+                Some("Authenticated") => AuditKind::StoreModeAuthenticated,
+                Some("Plain") => AuditKind::StoreModePlain,
+                _ => AuditKind::StoreModeComputed,
+            }
+        }
+        _ => AuditKind::StoreModeComputed,
+    })
 }

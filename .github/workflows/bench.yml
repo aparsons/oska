@@ -37,12 +37,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - run: lscpu | grep -E '^(Model name|CPU\(s\)):' || sysctl -n machdep.cpu.brand_string hw.ncpu || echo "$PROCESSOR_IDENTIFIER, $NUMBER_OF_PROCESSORS CPUs" || true
-      - run: scripts/bench-native.sh | tee -a "$GITHUB_STEP_SUMMARY"
+      # The store phases sign a checkpoint on every put (about 19 ms each), so
+      # the 10000-record store takes some 200 s a phase: one run of each.
+      - run: OSKA_BENCH_STORE_RUNS=1 scripts/bench-native.sh | tee -a "$GITHUB_STEP_SUMMARY"
       - if: runner.os == 'Linux'
         run: rustup target add "$(uname -m)-unknown-linux-musl"
       - if: runner.os == 'Linux'
         name: bench the musl build
-        run: OSKA_BENCH_TARGET="$(uname -m)-unknown-linux-musl" scripts/bench-native.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        run: OSKA_BENCH_STORE_SIZES="" OSKA_BENCH_TARGET="$(uname -m)-unknown-linux-musl" scripts/bench-native.sh | tee -a "$GITHUB_STEP_SUMMARY"
       # `oskac build` of the site, best CPU time (user plus system) of 5 runs,
       # with each build. The bench steps above built both and wrote the
       # site's generated inputs.

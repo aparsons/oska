@@ -1,0 +1,14 @@
+fn to_value: pure
+fn from_value: pure
+fn default_mode: DirRead (read), DirWrite (dir), CheckpointCapability (cp)
+fn sealed: DirRead (read), DirWrite (dir), CheckpointCapability (cp)
+fn authenticated: DirRead (read), DirWrite (dir), CheckpointCapability (cp)
+fn plain: DirRead (read), DirWrite (dir), CheckpointCapability (cp)
+fn retaining: DirRead (read), DirWrite (dir), CheckpointCapability (cp)
+fn chosen: DirRead (read), DirWrite (dir), CheckpointCapability (cp)
+fn main: Stdout (io)
+main.osk:17:5: audit: store_mode_sealed (bytes 554..692)
+main.osk:21:5: audit: store_mode_authenticated (bytes 834..979)
+main.osk:25:5: audit: store_mode_plain (bytes 1113..1250)
+main.osk:29:5: audit: store_mode_plain (bytes 1388..1562)
+main.osk:33:5: audit: store_mode_computed (bytes 1720..1840)
