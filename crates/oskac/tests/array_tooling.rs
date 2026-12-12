@@ -223,7 +223,12 @@ fn semantic_tokens(editor: &mut Editor, file: &std::path::Path, types: &[String]
 type Token = (u64, u64, u64, String, u64);
 
 fn open() -> (Scratch, Editor, PathBuf, Vec<String>) {
-    let (dir, file) = package("array-tooling-lsp", ARRAYS);
+    // One directory per call: the tests run in parallel and a `Scratch` is
+    // named by its prefix, name and process, so a shared name would let one
+    // test delete another's package.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (dir, file) = package(&format!("array-tooling-lsp-{n}"), ARRAYS);
     let mut editor = Editor::start(&dir);
     let init = editor.initialize_in(&dir, None);
     let legend = field(
