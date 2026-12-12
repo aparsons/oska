@@ -112,12 +112,14 @@ for fn in memcpy memmove; do
   probes="$probes uprobe:$oskac:$fn { @${fn}_calls = count(); @${fn}_size = hist(arg2); }"
   probes="$probes uprobe:$oskac:$fn /arg2 == 1/ { @${fn}_one = count(); }"
 done
-# The redirects name files in $work, which the unprivileged user owns: that is
-# the point, so the warning does not apply.
+# bpftrace starts the program itself (sudo cannot see the wrapper in $work), so
+# the program's own output is filtered out: only the maps are kept. The
+# redirects name files in $work, which the unprivileged user owns: that is the
+# point, so SC2024 does not apply.
 # shellcheck disable=SC2024
-if sudo bpftrace -e "$probes" -c "$work/run.sh" >"$work/bt.out" 2>"$work/bt.err"; then
+if sudo bpftrace -e "$probes" -c "$oskac run --interpret site/build.osk" >"$work/bt.out" 2>"$work/bt.err"; then
   echo '```'
-  grep -v '^Attaching' "$work/bt.out"
+  grep -E '^@|^\[|^\(|^$' "$work/bt.out" | cat -s
   echo '```'
 else
   echo "not measured: bpftrace failed: $(head -c 300 "$work/bt.err" 2>/dev/null || true)"
