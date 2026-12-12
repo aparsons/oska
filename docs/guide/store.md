@@ -175,7 +175,7 @@ Take these points with the promise:
 `st.batch(writes)` writes several records as one. `writes` is a list of `store.Write.put(key, value)` and `store.Write.delete(key)`, applied in order, so a later write of the same key wins. The whole batch is one record of the log: one append and one sync, however many writes it holds. A crash leaves all of the batch or none of it, because the record is one line under one hash and a torn last line is dropped when the store opens (the `NoHalfBatch` invariant of the store model, `formal/tla/store-log.md`). On one machine, four `put`s cost four syncs of the log and a batch of the same four cost one.
 
 ```oska fragment
-fn save(st: store.Store<Item>) -> Result<(), store.StoreError> {
+fn save(st: store.Store<Item>) -> Result<store.Receipt, store.StoreError> {
     var st = st
     st.batch([
         store.Write.put("a", Item(name: "a", qty: 1)),

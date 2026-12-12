@@ -1404,6 +1404,19 @@ impl<T> Write<T> {
     }
 }
 
+// The receipt of a write (spec #1074, ticket #1128): the sequence number of
+// the record the write appended and the hash of its line, which is the head of
+// the log right after it. `put`, `delete`, `batch` and the calls built on them
+// return one only after the record is durable, so a failed write returns an
+// error and no receipt. A reviewer matches a receipt to the log by finding
+// the line at `seq` and checking that its leading hash is `head`. A write that
+// writes nothing (an empty batch, `delete_if` of a key with no record at `0`)
+// returns the log's current sequence number and head.
+pub struct Receipt {
+    pub seq: Int,
+    pub head: Untrusted<String>,
+}
+
 // What a log says once read: the live records by key, the sequence number
 // of the last record, the hash of the last line, and whether a torn last
 // line was found.
@@ -7955,8 +7968,14 @@ impl<T> Store<T> {
         let v = get_at_state(self.state, grant, key, seq)?
         let label = higher(v.label, self.new_label())
         match v.value {
-            Some(value) => self.put_labeled(key, value, label)
-            None => self.delete_labeled(key, label)
+            Some(value) => {
+                let _ = self.put_labeled(key, value, label)?
+                Ok(())
+            }
+            None => {
+                let _ = self.delete_labeled(key, label)?
+                Ok(())
+            }
         }
     }
 
@@ -8309,13 +8328,13 @@ impl<T> Store<T> {
     // Write `value` under `key`, replacing a record that was there. It
     // appends the record to the log and syncs the file, and only then
     // returns `Ok`: the write is acknowledged and survives a crash.
-    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
         let label = self.new_label()
         self.put_labeled(key, value, label)
     }
 
     // `put` with the label the caller chose, which is never lower than `new_label`.
-    fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<(), StoreError> {
+    fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<Receipt, StoreError> {
         let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         // The record it replaces, for the indexes, is read before anything is
         // written, so a record that does not read refuses the write.
@@ -8347,20 +8366,21 @@ impl<T> Store<T> {
             let before = self.state.versions.remove(key).unwrap_or([])
             self.state.versions.put(key, appended(before, Version(key: key, seq: self.state.seq, op: "put", actor: self.actor, label: label, value: Some(value), redacted: false), self.state.keep))
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // Remove the record under `key`. A key with no record still writes a
     // `delete` record. Acknowledged as `put` is.
-    pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
+    pub fn delete(var self, key: Untrusted<String>) -> Result<Receipt, StoreError> {
         let label = self.new_label()
         self.delete_labeled(key, label)
     }
 
     // `delete` with the label the caller chose, which is never lower than `new_label`.
-    fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<(), StoreError> {
+    fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<Receipt, StoreError> {
         let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor, self.codec)?
         let old = self.old_value(key)?
         let prev = self.state.head
@@ -8384,9 +8404,10 @@ impl<T> Store<T> {
             let before = self.state.versions.remove(key).unwrap_or([])
             self.state.versions.put(key, appended(before, Version(key: key, seq: self.state.seq, op: "delete", actor: self.actor, label: label, value: None, redacted: false), self.state.keep))
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // The live value under `key` that the indexes hold, or `None` when no
@@ -8476,7 +8497,7 @@ impl<T> Store<T> {
     // no record, so `put_if(key, value, 0)` creates and never replaces).
     // Otherwise `Conflict` with the revision expected and the one the key
     // has, and nothing is written.
-    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<(), StoreError> {
+    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<Receipt, StoreError> {
         expect_revision(self.state, key, expected)?
         self.put(key, value)
     }
@@ -8484,10 +8505,10 @@ impl<T> Store<T> {
     // `delete`, if the key is still at revision `expected`, as `put_if`.
     // Deleting a key with no record at `expected` of `0` is already done:
     // it returns `Ok` and writes nothing, so it takes no sequence number.
-    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
+    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<Receipt, StoreError> {
         expect_revision(self.state, key, expected)?
         if expected == 0 {
-            return Ok(())
+            return Ok(Receipt(seq: self.state.seq, head: self.state.head))
         }
         self.delete(key)
     }
@@ -8565,7 +8586,7 @@ impl<T> Store<T> {
     // the revision (the record's sequence number) and the version that a `put`
     // or `delete` at that number gets; of two writes of one key in a batch,
     // the later is the key's version at that number.
-    pub fn batch(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+    pub fn batch(var self, writes: List<Write<T>>) -> Result<Receipt, StoreError> {
         self.write_batch(writes, false)
     }
 
@@ -8579,14 +8600,14 @@ impl<T> Store<T> {
     // size is no decompression bomb (`S0004`); in a plaintext store the cap
     // is the whole bound, as the size is not sealed. A store reads the same
     // with and without compression, and the log may hold both kinds.
-    pub fn batch_compressed(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+    pub fn batch_compressed(var self, writes: List<Write<T>>) -> Result<Receipt, StoreError> {
         self.write_batch(writes, true)
     }
 
-    fn write_batch(var self, writes: List<Write<T>>, compress: Bool) -> Result<(), StoreError> {
+    fn write_batch(var self, writes: List<Write<T>>, compress: Bool) -> Result<Receipt, StoreError> {
         let count = writes.len()
         if count == 0 {
-            return Ok(())
+            return Ok(Receipt(seq: self.state.seq, head: self.state.head))
         }
         if count > MAX_BATCH {
             return Err(StoreError.Batch(count, "a batch holds at most {MAX_BATCH} writes"))
@@ -8674,9 +8695,10 @@ impl<T> Store<T> {
                 }
             }
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // Append the record and return where its line is, for the read on demand.
