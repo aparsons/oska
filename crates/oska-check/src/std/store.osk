@@ -3728,6 +3728,31 @@ fn schedule(key: Secret<Bytes>) -> Secret<Bytes> {
     hkdf.extract(Secret.new("oska.store.v1".to_bytes()), key)
 }
 
+// The subkey of one agent (spec #1074, ticket #1133): 32 bytes that HKDF-SHA-256
+// derives from the store key and the agent's id, so no new secret is stored.
+// An agent that opens a store with its subkey in place of the store key seals
+// and reads only records sealed under that subkey: another agent's records,
+// and the store key's own, do not open (`WrongKey`, `S0003`), so a record shows
+// which agent wrote it. The id is length-prefixed in the derivation, so two ids
+// never read as another split of the same bytes. `mode` is the store's mode,
+// as `describe` gives it: only a `sealed` store has a key to derive from, and
+// any other is `NotSealed` (`S0020`), as for `subjects_allowed`. An empty id is
+// `Seal`. The subkey is a `Secret`: hand it to `open`, `read` and the other
+// calls that take the store key, and nowhere else. Neither it nor the store
+// key is written to the directory or to any message of an error.
+pub fn agent_key(key: Secret<Bytes>, mode: String, agent: Untrusted<String>) -> Result<Secret<Bytes>, StoreError> {
+    subjects_allowed(mode)?
+    if agent.byte_len() == 0 {
+        return Err(StoreError.Seal("an agent id is empty"))
+    }
+    let prk = hkdf.extract(Secret.new("oska.store.agent.v1".to_bytes()), key)
+    let id = sized(agent)
+    match hkdf.expand(prk, "oska.store.agent {id}".to_bytes(), 32) {
+        Some(sub) => Ok(sub)
+        None => Err(StoreError.Seal("no agent key"))
+    }
+}
+
 // The key or nonce key of record `seq`: 32 bytes from HKDF-Expand of `prk`.
 fn derive(prk: Secret<Bytes>, seq: Int, purpose: String) -> Option<Secret<Bytes>> {
     hkdf.expand(prk, "{purpose} {seq}".to_bytes(), 32)
