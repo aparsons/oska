@@ -206,7 +206,7 @@ fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     // run, and `cp`, a process of its own, writes the executable (as in
     // crates/oska-run/tests/common/native.rs).
     let scratch = dir.join("bytes");
-    std::fs::write(&scratch, bytes).expect("the executable's bytes are written");
+    retry_busy(|| std::fs::write(&scratch, &bytes));
     let copied = std::process::Command::new("cp")
         .arg(&scratch)
         .arg(&path)
@@ -390,7 +390,7 @@ fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
     ));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     let path = dir.join("main");
-    std::fs::write(&path, bytes).expect("the executable is written");
+    retry_busy(|| std::fs::write(&path, &bytes));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
     let out = retry_busy(|| std::process::Command::new(&path).output());
