@@ -383,10 +383,14 @@ fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
         None,
         None,
     );
+    // One directory for each call: two tests of this process build in
+    // parallel, and one's cleanup must not remove the other's file.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "oska-threaded-{}-{}",
+        "oska-threaded-{}-{}-{}",
         std::process::id(),
-        if threads { "on" } else { "off" }
+        if threads { "on" } else { "off" },
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     let path = dir.join("main");
