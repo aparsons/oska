@@ -216,9 +216,7 @@ fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
     let status = retry_busy(|| std::process::Command::new(&path).status());
-    if std::env::var_os("KEEP_EXE").is_none() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    let _ = std::fs::remove_dir_all(&dir);
     status.code().expect("the executable exits")
 }
 

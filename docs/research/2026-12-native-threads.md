@@ -84,3 +84,11 @@ The call depth was already per thread: it is a register (`r15` on x86_64). The t
 
 Two notes for the pool step (review of PR 1339): `record_call` stores through word 50 of the thread's arena without a zero check, so every worker must run `frames_init` on its own arena before it calls anything counted (only the first thread's arena has it today); and the plan's "per-thread words 24 to 27 and 50" and "per-thread depth and panic slot" above are done by this step for the first thread and wait only for the worker block.
 
+
+### What step 4 did (2026-12-12)
+
+One new IR instruction, `StartThread`, and one new system call, `rt_sys_futex(address, operation, value)` (Linux only; the other targets have no row until #971). The plan named `rt_sys_clone` as a system-call intrinsic, but a child that starts on a fresh stack cannot return through a generic call row: after `clone` it must load its argument from its stack, call its entry, and end itself with `exit` (this thread only; the program ends with `exit_group`). That is more than the one call ADR 0013 allows an intrinsic, so the three steps are one instruction, emitted by the x86_64 and aarch64 backends (`rt_mem_start_thread` lowers to it). It writes the block's own address into the block's first word, as `SetThreadPointer` does, then calls `std.rt`'s `worker_entry` with the argument at the top of the stack. The clone number and flag word are in the two emitters (Linux only; no other backend may emit this instruction, and wasm lowers the intrinsic to -1).
+
+A build for threads (tests only) starts one thread before `main` (`thread_selftest`): the thread allocates and frees in its own arena, adds 42 to a cell and wakes the parent, which waits on the futex. No program starts threads yet. The aarch64 form is run only by CI's arm64 job.
+
+Notes for the pool step: `worker_entry` does not run `frames_init`, so a worker that calls anything counted needs it first (3b note above); the stack must be sized like `_start`'s and have a guard page, because the thread is allowed `MAX_CALL_DEPTH` nested calls; stacks and blocks of ended threads are never freed yet; futex is tested through the one wait and wake pair only.

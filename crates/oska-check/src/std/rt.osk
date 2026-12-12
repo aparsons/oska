@@ -341,7 +341,9 @@ pub fn rt_mem_threads() -> Int
 // Start a thread that runs `worker_entry` with the word at the top of
 // `stack` (16-aligned, 16 bytes below the end of its memory) as its
 // argument, and `block` as its thread pointer. Gives the thread's id, or
-// a negative error number (-1 in a module, which has one thread).
+// a negative error number (-1 in a module, which has one thread). The
+// thread may nest `MAX_CALL_DEPTH` counted calls, so the stack must be
+// sized as `_start`'s is (`size_stack`), with a guard page below it.
 pub fn rt_mem_start_thread(stack: Int, block: Int) -> Int
 // Add `delta` to the reference count at `address` and give the old count:
 // one atomic add in a program built for threads, else a load and a store.
@@ -1202,6 +1204,7 @@ fn thread_selftest() {
     let top = rt_mem_add(stack, 1048560)
     rt_mem_store64(top, cell)
     let id = rt_mem_start_thread(top, new_thread_block())
+    // Exit 73: no thread was started. Exit 74: it did not do its work.
     if id <= 0 {
         exit(73)
     }

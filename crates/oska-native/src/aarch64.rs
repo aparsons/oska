@@ -708,8 +708,8 @@ impl Emitter {
                 self.put(movz(X8, 220, 0));
                 self.put(SVC_0);
                 // `cbnz x0, parent` over the new thread's code: its
-                // argument is the stack's first word; it calls `callee`,
-                // which never returns here, then ends itself (`exit`).
+                // argument is the stack's first word; it calls `callee`
+                // and, when it returns, ends itself (`exit`: this thread only).
                 let skip = self.words.len();
                 self.put(CBNZ | X0);
                 // `ldr x0, [sp], #16`: the argument, and `sp` past it.

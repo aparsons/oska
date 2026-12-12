@@ -642,8 +642,8 @@ impl Emitter {
                 self.asm.test(RAX, RAX);
                 let parent = self.asm.jcc8(NE);
                 // The new thread, on the new stack: its argument is the
-                // stack's first word. It calls `callee`, which never
-                // returns here, then ends itself (`exit`).
+                // stack's first word. It calls `callee` and, when
+                // it returns, ends itself (`exit`: this thread only).
                 self.asm.load(Size::Q, RDI, offset(RSP, 0));
                 self.asm.alu_imm(Alu::Add, RSP, 16);
                 self.asm.constant(DEPTH, i64::from(*depth));
