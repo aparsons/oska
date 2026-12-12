@@ -629,10 +629,7 @@ impl Emitter {
                 // `fs:[0]` reads back.
                 let b = self.read(*block, R10);
                 self.asm.store(Size::Q, offset(b, 0), b);
-                let moves = vec![
-                    (reg(RSI), self.loc(*stack)),
-                    (reg(R8), self.loc(*block)),
-                ];
+                let moves = vec![(reg(RSI), self.loc(*stack)), (reg(R8), self.loc(*block))];
                 self.parallel_move(moves);
                 self.asm.constant(RDI, 0xd_0f00);
                 self.asm.constant(RDX, 0);
