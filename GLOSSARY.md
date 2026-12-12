@@ -177,7 +177,7 @@ _Avoid_: byte array, blob, binary string
 _Avoid_: fixed list, vector, buffer
 
 **Length parameter**:
-A generic parameter that stands for an array length, declared `const N: Int` beside type parameters. A length is an integer constant, a length parameter, or a sum or product of those (ADR 0071). The checker solves it at each call.
+A generic parameter that stands for an array length, declared `const N: Int` beside type parameters. A length is an integer literal, a length parameter, or a sum or product of those (ADR 0071); a module `const` is not a length yet. The checker solves it at each call.
 _Avoid_: const generic, size parameter, dimension
 
 **Map**:

@@ -6,7 +6,7 @@ Proposed. It reopens the "fixed-size arrays" item that [ADR 0031](0031-list-gets
 
 ## Decision
 
-Oska gets a fixed-size array type and const generics, a length in a type, before the post-quantum algorithms of [ADR 0065](0065-ml-kem-and-ml-dsa-ship-all-their-parameter-sets-and-the-algorithm-is-swappable.md) are built. A key, a ciphertext, a signature and a shared secret each have a type whose length is part of the type. Mixing the sizes of two parameter sets is then a compile error, not a run-time check.
+Oska gets a fixed-size array type and length parameters, a length in a type, before the post-quantum algorithms of [ADR 0065](0065-ml-kem-and-ml-dsa-ship-all-their-parameter-sets-and-the-algorithm-is-swappable.md) are built. A key, a ciphertext, a signature and a shared secret each have a type whose length is part of the type. Mixing the sizes of two parameter sets is then a compile error, not a run-time check.
 
 ## Why
 
@@ -24,4 +24,4 @@ The post-quantum build waits on a spec for this feature. That spec changes the c
 
 ## Note: syntax and Lean
 
-[ADR 0071](0071-an-array-is-written-array-t-n-and-its-length-is-a-sum-or-product-of-constants-and-length-parameters.md) records the surface syntax (`Array<T, N>`), the length rule, the heap policy for large arrays, and why arrays stay outside Oska Core and the Lean model, which settles the Lean question left open under Consequences.
+[ADR 0071](0071-an-array-is-written-array-t-n-and-its-length-is-a-sum-or-product-of-constants-and-length-parameters.md) records the surface syntax (`Array<T, N>`), the length rule, the heap policy for large arrays, and why arrays stay outside Oska Core and the Lean model, which settles the Lean question left open under Consequences. The title says "const generics"; the term used since is **length parameter** (`GLOSSARY.md`).
