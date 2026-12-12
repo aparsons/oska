@@ -2,7 +2,9 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
-## Unreleased
+## v0.7.0
+
+Released 2026-12-14.
 
 - **`std.store` ordered index measured at 100,000 records.** `OSKA_BENCH_STORE_INDEX="100000" scripts/bench-native.sh` times, inside one open of an unprotected store opened on demand, the declaration of `index_ordered_int` and each query with the clock. A range of 100 records takes 49 ms on the index against 45.2 s by a filtered `scan` (about 900 times faster), and a page of 100 rows 23 ms through `scan_ordered` against 47.0 s with `order_by_int` and `scan_page` (about 2,000 times). Declaring the index costs 39.8 s, about one scan, because it reads every record, so it pays for itself after one query; a program that opens, queries once and exits gains nothing. Nothing in your programs changes. See [the store guide](docs/guide/store.md#limits-and-when-to-leave).
 - **`std.store` limits measured at 1,000,000 records, and a benchmark for large stores.** `OSKA_BENCH_STORE_LARGE="1000000" scripts/bench-native.sh` (an opt-in, about 50 minutes, 800 MB of disk) times `put`, an open on demand with and without hint files, a `scan` and `merge()` on a store opened with `open_large_unprotected`; the guide's limits section now cites a number for each limit and the one-writer rule. The numbers also correct the guide: a put into a protected store costs about 25 ms, because the checkpoint's ed25519 signature costs about 23 ms of CPU, not the 0.5 ms it gave. Nothing in your programs changes.
