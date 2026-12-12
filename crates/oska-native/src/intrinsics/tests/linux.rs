@@ -33,6 +33,7 @@ fn linux_makes_each_call_as_the_system_call_it_made_before() {
         ("rt_sys_fcntl", 25, 72, &[]),
         ("rt_sys_flock", 32, 73, &[]),
         ("rt_sys_fsync", 82, 74, &[]),
+        ("rt_sys_futex", 98, 202, &[0, 0, 0]),
         ("rt_sys_mmap", 222, 9, &[]),
         ("rt_sys_munmap", 215, 11, &[]),
         ("rt_sys_clock_gettime", 113, 228, &[]),

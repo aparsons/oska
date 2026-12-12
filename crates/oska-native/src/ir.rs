@@ -368,6 +368,22 @@ pub enum Inst {
     SetThreadPointer {
         src: Temp,
     },
+    /// Start a thread that shares this one's memory and files (Linux:
+    /// `clone`). `stack` is the 16-aligned top of a stack the program
+    /// mapped, whose first word holds the one argument the new thread's
+    /// first call takes; `block` is its thread block, which becomes its
+    /// thread pointer (its first word holds its own address, as
+    /// [`Inst::SetThreadPointer`] makes it). The new thread allows calls to
+    /// nest `depth` deep, calls `callee(argument)` and, when that returns,
+    /// ends itself. `dst =` the new thread's id here, or a negative error
+    /// number. A system call, so registers are not kept across it.
+    StartThread {
+        dst: Temp,
+        stack: Temp,
+        block: Temp,
+        callee: FnId,
+        depth: u32,
+    },
     /// `dst = callee(args...)`. At most [`MAX_ARGS`] arguments.
     Call {
         dst: Temp,
@@ -515,6 +531,7 @@ impl Inst {
             | Inst::AtomicAdd { dst, .. }
             | Inst::AtomicCas { dst, .. }
             | Inst::ThreadPointer { dst }
+            | Inst::StartThread { dst, .. }
             | Inst::Call { dst, .. }
             | Inst::CallIndirect { dst, .. }
             | Inst::Syscall { dst, .. }
@@ -598,6 +615,13 @@ impl Inst {
             }
             Inst::JumpIfZero { cond, .. } => each(cond),
             Inst::SetThreadPointer { src } => each(src),
+            Inst::StartThread {
+                dst, stack, block, ..
+            } => {
+                each(dst);
+                each(stack);
+                each(block);
+            }
             Inst::CallOnStack { stack, .. } => each(stack),
             Inst::Return(value) => each(value),
             Inst::ReturnPair { value, second } => {
@@ -642,6 +666,7 @@ impl Inst {
                 .collect(),
             Inst::JumpIfZero { cond, .. } => vec![*cond],
             Inst::SetThreadPointer { src } => vec![*src],
+            Inst::StartThread { stack, block, .. } => vec![*stack, *block],
             Inst::CallOnStack { stack, .. } => vec![*stack],
             Inst::Return(value) => vec![*value],
             Inst::ReturnPair { value, second } => vec![*value, *second],

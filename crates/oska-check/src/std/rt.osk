@@ -53,6 +53,8 @@ pub fn rt_sys_flock(fd: Int, operation: Int) -> Int
 // `fsync(fd)`: Linux's call. macOS uses `fcntl(F_FULLFSYNC)` instead, and
 // Windows `FlushFileBuffers`.
 pub fn rt_sys_fsync(fd: Int) -> Int
+// `futex(address, operation, value)`: Linux's wait and wake on a word.
+pub fn rt_sys_futex(address: Int, operation: Int, value: Int) -> Int
 pub fn rt_sys_mmap(addr: Int, length: Int, prot: Int, flags: Int, fd: Int, offset: Int) -> Int
 pub fn rt_sys_munmap(addr: Int, length: Int) -> Int
 pub fn rt_sys_clock_gettime(clock: Int, tp: Int) -> Int
@@ -336,6 +338,11 @@ pub fn rt_mem_set_thread_pointer(block: Int) -> Int
 pub fn rt_mem_cas(address: Int, expected: Int, new: Int) -> Int
 // 1 in a program built for threads, else 0: a constant.
 pub fn rt_mem_threads() -> Int
+// Start a thread that runs `worker_entry` with the word at the top of
+// `stack` (16-aligned, 16 bytes below the end of its memory) as its
+// argument, and `block` as its thread pointer. Gives the thread's id, or
+// a negative error number (-1 in a module, which has one thread).
+pub fn rt_mem_start_thread(stack: Int, block: Int) -> Int
 // Add `delta` to the reference count at `address` and give the old count:
 // one atomic add in a program built for threads, else a load and a store.
 pub fn rt_mem_count_add(address: Int, delta: Int) -> Int
@@ -1175,6 +1182,35 @@ fn new_thread_block() -> Int {
     let words = map(0, 4096, 3, private_anonymous())
     rt_mem_store64(rt_mem_add(block, 8), words)
     block
+}
+
+// The entry of a thread started with `rt_mem_start_thread`: `cell` is the
+// word its parent waits on. It allocates and frees in its own arena, adds
+// 42 to the cell and wakes the parent.
+fn worker_entry(cell: Int) {
+    let p = alloc(24)
+    free(p)
+    let _ = rt_mem_count_add(cell, 42)
+    let _ = rt_sys_futex(cell, 1, 1)
+}
+
+// Start a thread and wait on a futex for it to finish (tests only, until
+// the worker pool).
+fn thread_selftest() {
+    let cell = map(0, 4096, 3, private_anonymous())
+    let stack = map(0, 1048576, 3, private_anonymous())
+    let top = rt_mem_add(stack, 1048560)
+    rt_mem_store64(top, cell)
+    let id = rt_mem_start_thread(top, new_thread_block())
+    if id <= 0 {
+        exit(73)
+    }
+    while rt_mem_count_add(cell, 0) == 0 {
+        let _ = rt_sys_futex(cell, 0, 0)
+    }
+    if rt_mem_load64(cell) != 42 {
+        exit(74)
+    }
 }
 
 // What a build for threads checks before `main` (tests only, until the

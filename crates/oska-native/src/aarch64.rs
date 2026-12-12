@@ -156,6 +156,9 @@ pub(crate) fn emit_with(module: &Module, lse: bool) -> Result<Text, String> {
 // Registers.
 const X0: u32 = 0;
 const X1: u32 = 1;
+const X2: u32 = 2;
+const X3: u32 = 3;
+const X4: u32 = 4;
 const X8: u32 = 8;
 const X9: u32 = 9;
 const X10: u32 = 10;
@@ -682,6 +685,44 @@ impl Emitter {
                 let s = self.read(*src, X9);
                 self.put(0xf900_0000 | s << 5 | s);
                 self.put(msr_tpidr_el0(s));
+            }
+            Inst::StartThread {
+                dst,
+                stack,
+                block,
+                callee,
+                depth,
+            } => {
+                // clone(flags, stack, parent_tid, tls, child_tid): as on
+                // x86_64, with the thread pointer register for `tls`.
+                let b = self.read(*block, X9);
+                self.put(0xf900_0000 | b << 5 | b);
+                let moves = vec![
+                    (Loc::Reg(X1), self.loc(*stack)),
+                    (Loc::Reg(X3), self.loc(*block)),
+                ];
+                self.parallel_move(moves);
+                self.constant(X0, 0xd_0f00);
+                self.constant(X2, 0);
+                self.constant(X4, 0);
+                self.put(movz(X8, 220, 0));
+                self.put(SVC_0);
+                // `cbnz x0, parent` over the new thread's code: its
+                // argument is the stack's first word; it calls `callee`,
+                // which never returns here, then ends itself (`exit`).
+                let skip = self.words.len();
+                self.put(CBNZ | X0);
+                // `ldr x0, [sp], #16`: the argument, and `sp` past it.
+                self.put(0xf841_07e0);
+                self.constant(DEPTH, i64::from(*depth));
+                self.calls.push((self.words.len(), *callee));
+                self.put(BL);
+                self.constant(X0, 0);
+                self.put(movz(X8, 93, 0));
+                self.put(SVC_0);
+                let words = (self.words.len() - skip) as u32;
+                self.words[skip] = CBNZ | (words & 0x7_ffff) << 5 | X0;
+                self.write(*dst, X0);
             }
             Inst::Call { dst, callee, args } => {
                 self.arguments(args);

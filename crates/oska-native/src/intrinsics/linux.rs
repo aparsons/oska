@@ -40,6 +40,9 @@ fn linux_call(call: Sys, number: fn(Sys) -> Option<u16>) -> OsCall {
         Sys::Recv => &[0, 0, 0],
         // ppoll(entries, count, timeout, 0, 8): no signal mask, of 8 bytes.
         Sys::Poll => &[0, 8],
+        // futex(address, operation, value, timeout, address 2, value 3):
+        // no timeout, no second word.
+        Sys::Futex => &[0, 0, 0],
         _ => &[],
     };
     OsCall::Trap { number, extra_args }
@@ -71,6 +74,7 @@ fn linux_aarch64_syscall(call: Sys) -> Option<u16> {
         Sys::Fcntl => 25,
         Sys::Flock => 32,
         Sys::Fsync => 82,
+        Sys::Futex => 98,
         Sys::Mmap => 222,
         Sys::Munmap => 215,
         Sys::ClockGettime => 113,
@@ -132,6 +136,7 @@ fn linux_x86_64_syscall(call: Sys) -> Option<u16> {
         Sys::Fcntl => 72,
         Sys::Flock => 73,
         Sys::Fsync => 74,
+        Sys::Futex => 202,
         Sys::Mmap => 9,
         Sys::Munmap => 11,
         Sys::ClockGettime => 228,

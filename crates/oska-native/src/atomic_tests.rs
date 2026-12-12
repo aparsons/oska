@@ -19,11 +19,11 @@ use crate::ir::{Cond, Function, Inst, Module, Symbol, Width};
 use crate::target::{Code, Target};
 use std::os::unix::fs::PermissionsExt;
 
-/// The Linux system call `exit` for this machine.
+/// The Linux system call `exit_group` for this machine (`exit` would end only the calling thread).
 #[cfg(target_arch = "x86_64")]
-const EXIT: u16 = 60;
+const EXIT: u16 = 231;
 #[cfg(target_arch = "aarch64")]
-const EXIT: u16 = 93;
+const EXIT: u16 = 94;
 
 /// A `main` that runs the operations on the data word at offset 0 and exits
 /// with a bit set for each result that was as expected, `CHECKS` in all.
@@ -216,7 +216,9 @@ fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
     let status = retry_busy(|| std::process::Command::new(&path).status());
-    let _ = std::fs::remove_dir_all(&dir);
+    if std::env::var_os("KEEP_EXE").is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     status.code().expect("the executable exits")
 }
 
@@ -316,6 +318,114 @@ fn the_thread_pointer_reads_back_what_was_set() {
     let target = Target::host().expect("a Linux host with a target");
     let text = target.emit(&module).expect("the module is emitted");
     assert_eq!(run("thread-pointer", &*text, &module), 3);
+}
+
+/// `StartThread` starts a thread on a stack the program made, which calls
+/// its function with the word at the top of that stack and stores the
+/// result where the first thread, which waits for it, reads it: the exit
+/// status is that result, 21 + 21.
+#[test]
+fn a_started_thread_runs_its_function_with_its_argument() {
+    let main = vec![
+        // t0 = &result; t1 = the new thread's block, its own address in its
+        // first word; t2 = the new stack's top, 16-aligned, whose first
+        // word is the argument 21.
+        Inst::Addr {
+            dst: 0,
+            symbol: Symbol::Data(0),
+        },
+        Inst::Addr {
+            dst: 1,
+            symbol: Symbol::Data(64),
+        },
+        Inst::Store {
+            width: Width::W64,
+            base: 1,
+            offset: 0,
+            src: 1,
+        },
+        Inst::Addr {
+            dst: 2,
+            symbol: Symbol::Data(8176),
+        },
+        Inst::Const { dst: 3, value: 21 },
+        Inst::Store {
+            width: Width::W64,
+            base: 2,
+            offset: 0,
+            src: 3,
+        },
+        Inst::StartThread {
+            dst: 4,
+            stack: 2,
+            block: 1,
+            callee: 1,
+            depth: 100,
+        },
+        // Wait for the result word to become non-zero.
+        Inst::Label(0),
+        Inst::Load {
+            width: Width::W64,
+            dst: 5,
+            base: 0,
+            offset: 0,
+        },
+        Inst::JumpIfZero { cond: 5, target: 0 },
+        Inst::Syscall {
+            dst: 6,
+            number: EXIT,
+            args: vec![5],
+        },
+        Inst::Return(6),
+    ];
+    let child = vec![
+        // t0 = the argument; the result = argument + 21.
+        Inst::Const { dst: 1, value: 21 },
+        Inst::Binary {
+            op: crate::ir::BinOp::Add,
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        },
+        Inst::Addr {
+            dst: 3,
+            symbol: Symbol::Data(0),
+        },
+        Inst::Store {
+            width: Width::W64,
+            base: 3,
+            offset: 0,
+            src: 2,
+        },
+        Inst::Return(2),
+    ];
+    let function = |name: &str, params: u32, temps: u32, labels: u32, insts: Vec<Inst>| {
+        let cold = insts.len();
+        Function {
+            name: name.to_string(),
+            params,
+            temps,
+            labels,
+            insts,
+            cold,
+        }
+    };
+    let module = Module {
+        functions: vec![
+            function("main", 0, 8, 1, main),
+            function("child", 1, 4, 0, child),
+        ],
+        entry: 0,
+        rodata: Vec::new(),
+        data_size: 8192,
+        extra_args: 0,
+        callback: None,
+        stack: 0,
+        secret_users: Vec::new(),
+    };
+    let target = Target::host().expect("a Linux host with a target");
+    let text = target.emit(&module).expect("the module is emitted");
+    assert_eq!(run("start-thread", &*text, &module), 42);
 }
 
 /// A program that allocates: a list that grows, texts built and dropped,
