@@ -922,8 +922,10 @@ fn global(index: Int) -> Int {
 
 // The address of the word `index` of this thread's allocator arena: the
 // free lists (0 to 7 and 40 to 44), the chunk blocks are carved from (8 and
-// 9) and the large mapping kept for reuse (22 and 23). A program not built
-// for threads has one arena, the runtime's own words, so this is `global`.
+// 9), the large mapping kept for reuse (22 and 23), the remote-free stack
+// (54), and the words only the thread itself touches: the deferred drops
+// (24 to 27) and the call stack (50). A program not built for threads has
+// one arena, the runtime's own words, so this is `global`.
 fn arena(index: Int) -> Int {
     rt_mem_add(rt_mem_arena(), rt_mem_shl(index, 3))
 }
@@ -935,6 +937,10 @@ fn thread_start(words: Int) {
     let block = map(0, 4096, 3, private_anonymous())
     rt_mem_store64(rt_mem_add(block, 8), words)
     let _ = rt_mem_set_thread_pointer(block)
+    // Words that are made on first use and then shared by every thread
+    // (the one-byte texts, word 28) are made now, before a second thread
+    // can race to make them.
+    let _ = ascii_table()
 }
 
 // The largest block, header included, a size class holds: 64 KiB, so
@@ -1295,9 +1301,9 @@ fn retain(object: Int) {
 
 // Put the drop of `object` by the code at `code` on the pending list.
 pub fn drop_later(object: Int, code: Int) {
-    let count = rt_mem_load64(global(25))
-    let capacity = rt_mem_load64(global(26))
-    var pending = rt_mem_load64(global(24))
+    let count = rt_mem_load64(arena(25))
+    let capacity = rt_mem_load64(arena(26))
+    var pending = rt_mem_load64(arena(24))
     if count == capacity {
         var bigger = 4096
         if capacity != 0 {
@@ -1313,22 +1319,22 @@ pub fn drop_later(object: Int, code: Int) {
             }
         }
         pending = fresh
-        rt_mem_store64(global(24), fresh)
-        rt_mem_store64(global(26), bigger)
+        rt_mem_store64(arena(24), fresh)
+        rt_mem_store64(arena(26), bigger)
     }
     let at = rt_mem_add(pending, rt_mem_shl(count, 4))
     rt_mem_store64(at, object)
     rt_mem_store64(rt_mem_add(at, 8), code)
-    rt_mem_store64(global(25), rt_mem_add(count, 1))
+    rt_mem_store64(arena(25), rt_mem_add(count, 1))
 }
 
 // Whether the caller, a drop function that has done its own part, is the
 // outermost and must run the pending drops (`drop_next` until 0).
 pub fn drops_begin() -> Bool {
-    if rt_mem_load64(global(27)) != 0 || rt_mem_load64(global(25)) == 0 {
+    if rt_mem_load64(arena(27)) != 0 || rt_mem_load64(arena(25)) == 0 {
         return false
     }
-    rt_mem_store64(global(27), 1)
+    rt_mem_store64(arena(27), 1)
     true
 }
 
@@ -1336,14 +1342,14 @@ pub fn drops_begin() -> Bool {
 // (object, code), good until the next `drop_later`; or 0 when none is
 // left, which ends the outermost drop's run.
 pub fn drop_next() -> Int {
-    let count = rt_mem_load64(global(25))
+    let count = rt_mem_load64(arena(25))
     if count == 0 {
-        rt_mem_store64(global(27), 0)
+        rt_mem_store64(arena(27), 0)
         return 0
     }
     let last = rt_mem_sub(count, 1)
-    rt_mem_store64(global(25), last)
-    rt_mem_add(rt_mem_load64(global(24)), rt_mem_shl(last, 4))
+    rt_mem_store64(arena(25), last)
+    rt_mem_add(rt_mem_load64(arena(24)), rt_mem_shl(last, 4))
 }
 
 // ---- Text ------------------------------------------------------------------
@@ -3407,18 +3413,18 @@ pub fn frames_init(depth: Int, end: String, more_before: String, more_after: Str
     rt_mem_store64(rt_mem_add(stack, 8), rt_mem_text(more_before))
     rt_mem_store64(rt_mem_add(stack, 16), rt_mem_text(more_after))
     rt_mem_store64(rt_mem_add(stack, 24), most)
-    rt_mem_store64(global(50), stack)
+    rt_mem_store64(arena(50), stack)
 }
 
 // The address of word `index` of the call stack.
 fn frames_word(index: Int) -> Int {
-    rt_mem_add(rt_mem_load64(global(50)), rt_mem_shl(index, 3))
+    rt_mem_add(rt_mem_load64(arena(50)), rt_mem_shl(index, 3))
 }
 
 // End a panic's report: the frames of the running calls, as many as it
 // lists and a count of the rest, then the end; and exit with 101.
 fn panic_end() {
-    if rt_mem_load64(global(50)) != 0 {
+    if rt_mem_load64(arena(50)) != 0 {
         let fd = report_fd()
         write_frames(fd)
         let _ = write_text(fd, rt_mem_as_text(rt_mem_load64(frames_word(0))))
@@ -3454,7 +3460,7 @@ fn write_frames(fd: Int) {
 // End a report whose static text names its one frame, and exit with 101:
 // the memory limit's, which no call can be blamed for.
 fn panic_end_alone() {
-    if rt_mem_load64(global(50)) != 0 {
+    if rt_mem_load64(arena(50)) != 0 {
         let _ = write_text(report_fd(), rt_mem_as_text(rt_mem_load64(frames_word(0))))
     }
     exit(101)
@@ -10144,7 +10150,7 @@ pub fn test_snapshot(head: String, value: String, site: String) {
     let _ = write_text(1, "{head}{length}\n")
     let _ = write_text(1, value)
     let _ = write_text(1, site)
-    if rt_mem_load64(global(50)) != 0 {
+    if rt_mem_load64(arena(50)) != 0 {
         write_frames(1)
     }
     let _ = write_text(1, "\n")
