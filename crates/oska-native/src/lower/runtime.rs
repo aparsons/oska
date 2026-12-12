@@ -311,6 +311,32 @@ impl Body<'_, '_> {
         dst
     }
 
+    /// The address of this thread's allocator arena, laid out as the
+    /// runtime's writable words: the thread's block names it in a program
+    /// built for threads; in any other it is the process's own words, as
+    /// `rt_mem_globals()` always was.
+    pub(super) fn arena_base(&mut self) -> Temp {
+        let dst = self.temp();
+        if self.lowering.threads {
+            // The thread's block: word 0 is its own address
+            // (`SetThreadPointer`), word 1 its arena's address.
+            let block = self.temp();
+            self.push(Inst::ThreadPointer { dst: block });
+            self.push(Inst::Load {
+                width: crate::ir::Width::W64,
+                dst,
+                base: block,
+                offset: layout::WORD,
+            });
+        } else {
+            self.push(Inst::Addr {
+                dst,
+                symbol: Symbol::Data(0),
+            });
+        }
+        dst
+    }
+
     /// A `std.rt` intrinsic applied to `args`. The checker has matched
     /// their number to its declaration.
     pub(super) fn runtime_intrinsic(
@@ -371,29 +397,10 @@ impl Body<'_, '_> {
                 });
                 dst
             }
-            Runtime::Arena => {
-                let dst = self.temp();
-                if self.lowering.threads {
-                    // The thread's block: word 0 is its own address
-                    // (`SetThreadPointer`), word 1 its arena's address.
-                    let block = self.temp();
-                    self.push(Inst::ThreadPointer { dst: block });
-                    self.push(Inst::Load {
-                        width: crate::ir::Width::W64,
-                        dst,
-                        base: block,
-                        offset: layout::WORD,
-                    });
-                } else {
-                    // The process's one set of words, as `Globals`: a
-                    // program not built for threads has the code it
-                    // always had.
-                    self.push(Inst::Addr {
-                        dst,
-                        symbol: Symbol::Data(0),
-                    });
-                }
-                dst
+            Runtime::Arena => self.arena_base(),
+            Runtime::SetThreadPointer => {
+                self.push(Inst::SetThreadPointer { src: arg(0) });
+                self.constant(0)
             }
             Runtime::Cas if self.lowering.wasm => {
                 // A module is one thread (ADR 0047): the compare and the
@@ -433,10 +440,6 @@ impl Body<'_, '_> {
             }
             Runtime::Threads => self.constant(i64::from(self.lowering.threads)),
             Runtime::CountAdd => self.count_add(arg(0), arg(1)),
-            Runtime::SetThreadPointer => {
-                self.push(Inst::SetThreadPointer { src: arg(0) });
-                self.constant(0)
-            }
             Runtime::Embedded => {
                 let dst = self.temp();
                 self.push(Inst::Addr {
