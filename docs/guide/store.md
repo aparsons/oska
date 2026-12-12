@@ -189,6 +189,19 @@ A batch that fails writes nothing and leaves the `Store` as it was: more than 10
 
 A batch works with the rest of the store as any record does. Segments: it is one record, so it goes in one segment. Stores larger than memory: `open_large` reads a batch's keys from the one line (a later write of a key in the batch wins) and a writer opened with `open_large` can `batch`. Merge: the batch's line is kept whole (see [merging segments](#merging-segments)). Hint files: the segment that holds a batch has no hint file, so an open reads that segment in full. Snapshots: a snapshot covers a batch as any record, and keeps the highest format version of the records it covers (3), so `describe` still says 3 after the log's front is dropped. `store.upgrade`, `store.replace_key` and `store.recover_key` write no record, so they work on such a store, including one larger than memory (they read it on demand and check every record, without hint files).
 
+## Write receipts
+
+`put`, `delete`, `put_if`, `delete_if`, `batch` and `batch_compressed` return a `store.Receipt` with two fields: `seq`, the sequence number of the record the write appended, and `head`, the hash of that record's line, which is the head of the log right after the write. The write is durable before the receipt exists, and a write that fails returns its typed error and no receipt (nothing was appended). A batch is one record, so it has one receipt. A write that appends nothing (an empty batch, `delete_if` of a key with no record at revision `0`) returns the log's current `seq` and `head`.
+
+To match a receipt to the log, find the line at `seq` (counting records from 1 over all the segments), check that it starts with `head`, and check that `head` is the SHA-256, in hex, of the rest of the line after the first space. A snapshot may have dropped the line since; the receipt of a later write still names the head that line had. `restore` and `put_subject` return `()` and give no receipt yet.
+
+```oska fragment
+fn note(st: store.Store<Item>) -> Result<store.Receipt, store.StoreError> {
+    var st = st
+    st.put("a", Item(name: "a", qty: 1))
+}
+```
+
 ## Crashes and damage
 
 A crash can leave the last line of the log cut short. When a writer opens the store, it drops a last line that has no line break at its end, and it does this through a temporary file and a `rename`. A reader ignores such a line and does not change the file. Both keep every record that was acknowledged.
