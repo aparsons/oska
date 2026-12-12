@@ -31,7 +31,7 @@ die() {
 [ $# -eq 1 ] || [ $# -eq 2 ] || die "usage: check-vsix.sh <release-dir> [<public-key>]"
 dir=$1
 tag=$(basename "$(cd "$dir" && pwd)")
-[[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "$dir is not named for a release tag vX.Y.Z"
+[[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]] || die "$dir is not named for a release tag vX.Y.Z or vX.Y.Z-rc.N"
 version=${BASH_REMATCH[1]}
 vsix=$dir/oska-vscode.vsix
 
