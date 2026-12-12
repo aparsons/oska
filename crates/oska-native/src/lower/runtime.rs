@@ -2,6 +2,7 @@
 //! Runtime checks, library calls, `main` and `display`.
 
 use super::*;
+use crate::NOWHERE;
 
 impl Body<'_, '_> {
     /// Panic after a [`Prelude::Checked`] call of `args` that gave `result`:
@@ -435,6 +436,27 @@ impl Body<'_, '_> {
                     base: arg(0),
                     expected: arg(1),
                     new: arg(2),
+                });
+                dst
+            }
+            Runtime::StartThread if self.lowering.wasm => self.constant(-1),
+            Runtime::StartThread => {
+                let origin = self.origin.unwrap_or(NOWHERE);
+                let callee = self.lowering.request(
+                    Instance::Function {
+                        source: Source::Runtime,
+                        name: "worker_entry".to_string(),
+                        type_args: Vec::new(),
+                    },
+                    origin,
+                );
+                let dst = self.temp();
+                self.push(Inst::StartThread {
+                    dst,
+                    stack: arg(0),
+                    block: arg(1),
+                    callee,
+                    depth: MAX_CALL_DEPTH,
                 });
                 dst
             }

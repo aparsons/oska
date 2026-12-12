@@ -614,6 +614,47 @@ impl Emitter {
                 self.asm.constant(RAX, 158);
                 self.asm.syscall();
             }
+            Inst::StartThread {
+                dst,
+                stack,
+                block,
+                callee,
+                depth,
+            } => {
+                // clone(flags, stack, parent_tid, child_tid, tls): the
+                // thread shares memory, files, signal handlers and its
+                // process (`CLONE_VM | FS | FILES | SIGHAND | THREAD |
+                // SYSVSEM | SETTLS`), and `tls` becomes its `fs` base.
+                // The block's first word holds its own address first, which
+                // `fs:[0]` reads back.
+                let b = self.read(*block, R10);
+                self.asm.store(Size::Q, offset(b, 0), b);
+                let moves = vec![
+                    (reg(RSI), self.loc(*stack)),
+                    (reg(R8), self.loc(*block)),
+                ];
+                self.parallel_move(moves);
+                self.asm.constant(RDI, 0xd_0f00);
+                self.asm.constant(RDX, 0);
+                self.asm.constant(R10, 0);
+                self.asm.constant(RAX, 56);
+                self.asm.syscall();
+                self.asm.test(RAX, RAX);
+                let parent = self.asm.jcc8(NE);
+                // The new thread, on the new stack: its argument is the
+                // stack's first word. It calls `callee` and, when
+                // it returns, ends itself (`exit`: this thread only).
+                self.asm.load(Size::Q, RDI, offset(RSP, 0));
+                self.asm.alu_imm(Alu::Add, RSP, 16);
+                self.asm.constant(DEPTH, i64::from(*depth));
+                let at = self.asm.call();
+                self.calls.push((at, *callee));
+                self.asm.constant(RDI, 0);
+                self.asm.constant(RAX, 60);
+                self.asm.syscall();
+                self.asm.land8(parent);
+                self.write(*dst, RAX);
+            }
             Inst::Call { dst, callee, args } => {
                 self.arguments(args);
                 let at = self.asm.call();
