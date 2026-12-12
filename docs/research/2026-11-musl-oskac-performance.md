@@ -8,6 +8,7 @@
 - **Update 2026-11-21 (ticket #507):** re-measured on both processors after fixes 1 to 6. The musl build still misses the 1.10x threshold of spec #521 on most workloads: section 7.
 - **Update 2026-11-21 (ticket #523):** re-measured with the musl build's allocator (fix 7). aarch64 is at the 1.10x threshold (the site build 1.09x to 1.11x, every other workload under it in most runs); x86_64 still misses it on `text`, `bulk-text`, the site build and `oskac build`, which **(Inference)** is musl's `memcpy`: section 8.
 - **Update 2026-11-21 (ticket #572):** profiled the x86_64 gap left with the allocator: `memcpy` is 97% of it on `text`, 79% on `bulk-text`, 73% on `oskac build` and 37% on the site build, whose next largest part is the kernel (musl's `mmap` churn for requests over 1 KiB). Cutting short copies took `bulk-text`'s `memcpy` calls down 99%, `text`'s 44%, the compile's 41% and the site build's 18%. x86_64 still misses 1.10x on `text` and `oskac build`, and is at it on the site build; aarch64 is at it: section 9.
+- **Update 2026-12-12 (ticket #582):** counted `mem*` calls and sampled the `memcpy` share on aarch64: `memcpy` plus `memmove` is 0.9% to 1.3% of the interpreted site build's CPU time, so no port: section 18.
 - **Method:** Built both release binaries of `oskac` at `36167da` with the pinned Rust 1.100.0: `cargo build --release -p oskac` and the same with `--target x86_64-unknown-linux-musl`. Ran `scripts/bench-native.sh` once with each. Timed the site generator with `perf stat`. Profiled with `perf record` (CPU-clock sampling, as this VM has no hardware counters), `strace -c`, and `valgrind --tool=callgrind`, which counts instructions and calls exactly. Disassembled the C library routines in the binaries. Wrote a small Rust program that times `memcpy` and allocation on each C library.
 - **Machine:** Intel Xeon @ 2.10GHz, 4 CPUs, a Linux 6.18 VM shared with one other agent. CPU times (user plus system) are used, as other work stretches the wall clock but not CPU time much. Each figure is the best of 3 to 5 runs. The musl build was slower in every run, but absolute times differ between runs and tools: the musl interpreter's site build took 8,333 ms in the bench script and 8,879 ms under `perf stat`, 6.5% apart.
 - **Sources:** what this note measured, plus the musl release notes. The musl source site and its GitHub mirror were not reachable from this session, so each claim about how musl works is either read from the disassembly of the shipped `libc.a` or marked **Inference**.
@@ -771,6 +772,51 @@ Interpreter (`oskac run --interpret`), CPU time:
 - **Native executables** are the same on both builds, as before (`site` native 320 ms after, 329 ms before, 304 to 320 ms on glibc).
 - **The executable has our symbols.** `crates/oska-sys/tests/mem_symbols.rs` finds `memcpy` and `memmove` defined once and no `__memcpy_fwd`, the label of musl's object, in the test executable's symbol table. The shipped binary is stripped, so the test is the check; `text` halving is the same evidence at the program level.
 - **The gate of #581 is met** (above 1.10x with `memcpy` explaining it, in section 16), the ticket's tests are in, and spec #521's threshold now holds on every row on x86_64 in this run. It was not re-run on aarch64 (it was at the threshold in section 5).
+
+## 18. `memcpy` and `memmove` on aarch64 (2026-12-12, spec #577, ticket #582)
+
+Ticket #582 asked whether the musl build's `memcpy` and `memmove` are worth a port on aarch64, as ticket #581 did on x86_64 (section 17). **Answer: no.** They take about 1% of an interpreted run, and the musl build already runs at the glibc build's speed on this processor.
+
+- **Tree and machine:** PR #1303 (main of 2026-12-12 plus `scripts/bench-mem.sh`), the `dist` profile for both builds, on GitHub's `ubuntu-24.04-arm` runner. Section 5 found an Arm Neoverse-N2 with 4 CPUs on that runner label; the `mem` job does not print `lscpu`, so this run's CPU is not confirmed.
+- **Method:** the `mem` job of `.github/workflows/bench.yml` runs `scripts/bench-mem.sh` on the musl build of the interpreted site build (`oskac run --interpret site/build.osk`). It takes `perf record` samples (1,999 Hz, one run), exact call counts and instructions from `callgrind`, and calls by size from `bpftrace` uprobes on the executable's own `memcpy` and `memmove`. The ratios come from the `bench` job of the same PR: `scripts/bench-native.sh 5` for both builds, on a second runner of the same label.
+
+### Share of the interpreted site build
+
+| Measure | `memcpy` | `memmove` | `memcmp` and `bcmp` |
+| --- | ---: | ---: | ---: |
+| CPU time (perf, one run) | 0.89% | not listed | 1.70% |
+| CPU time (perf, an earlier run of the same job) | 1.26% | not listed | 2.01% |
+| Instructions (callgrind, 82.4 billion) | 0.93% | under 0.01% | 2.5% |
+| Calls (callgrind) | 16,752,291 | 710 | about 169 million |
+
+perf lists only the symbols above its cut-off, so `memmove` (710 calls) is below it. In musl `bcmp` and `memcmp` are one routine, so callgrind lists its calls under both names; the table counts them once. The 0.37 point spread between the two perf runs is the sampling noise of one run at 1,999 Hz.
+
+### Calls by size (bpftrace)
+
+`memcpy` made 16,752,304 calls (callgrind counted 16,752,291). 73% of them (12,246,618) copy one byte, and 1.5% copy nothing. The rest by size: 454,226 of 2 to 3 bytes, 916,878 of 4 to 7, 543,050 of 8 to 15, 440,681 of 16 to 31, 352,172 of 32 to 63, 256,806 of 64 to 127, 201,172 of 128 to 255, 442,626 of 256 to 511, 277,032 of 512 to 1,023, 160,512 of 1 to 2 KiB, and 218,267 above 2 KiB (the largest are 262 copies of 1 to 2 MiB). `memmove` made 710 calls, 171 of them of zero bytes and 5 of one byte; its largest are 9 calls of 4 to 7 KiB.
+
+This is the same shape as x86_64's (section 11: 70% one-byte copies, from `String.join` of one-character texts). It does not matter here, because the aarch64 `memcpy` has no `rep` instruction and so no fixed cost per short copy (section 5).
+
+### musl against glibc on aarch64 (interpreter, best CPU time of 5)
+
+| Workload | glibc | musl | musl / glibc |
+| --- | ---: | ---: | ---: |
+| loop | 558 ms | 560 ms | 1.00x |
+| text | 45 ms | 44 ms | 0.98x |
+| bulk-text | 13 ms | 13 ms | 1.00x |
+| lists | 335 ms | 335 ms | 1.00x |
+| recursion | 467 ms | 449 ms | 0.96x |
+| site | 8,930 ms | 8,977 ms | 1.01x |
+
+`oskac build` of the site takes 67 ms with the glibc build and 65 ms with the musl build. Every row is at or under spec #521's 1.10x.
+
+### Verdict
+
+**Do not port `memcpy` or `memmove` to aarch64.** Even if a port made every copy free, the interpreted site build would gain about 1%, which is below the run-to-run noise of its own timing (the ratios above differ by up to 4% from one row to the next). musl's aarch64 `memcpy` is Arm's Optimized Routines code, as expected, and the callgrind figure (0.93% of instructions) agrees with perf (0.9% to 1.3% of time). `memmove` is not used enough to measure. `memcmp` and `bcmp` take more than both (about 2% of time), and are also not worth a port at that size.
+
+Not measured: a CPU other than the runner's, the native executables (their `memcpy` use is not counted; `bench-native.sh` shows them at the same speed on both builds), and the cost of one short copy in cycles.
+
+To measure again, dispatch `bench.yml` (the `mem` job) or run `scripts/bench-mem.sh <oskac>` on an aarch64 Linux machine with `perf`, `valgrind` and `bpftrace`.
 
 ## Open questions
 
