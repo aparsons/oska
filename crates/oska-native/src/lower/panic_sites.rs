@@ -71,12 +71,9 @@ impl Body<'_, '_> {
     pub(super) fn record_call(&mut self, span: Span) {
         let text = self.frame_text(span);
         let site = self.text(&text);
-        let globals = self.temp();
-        self.push(Inst::Addr {
-            dst: globals,
-            symbol: Symbol::Data(0),
-        });
-        let stack = self.load(globals, FRAMES_WORD * layout::WORD);
+        // The thread's own call stack: word 50 of its arena.
+        let arena = self.arena_base();
+        let stack = self.load(arena, FRAMES_WORD * layout::WORD);
         let depth = self.temp();
         self.push(Inst::Depth { dst: depth });
         let three = self.constant(3);

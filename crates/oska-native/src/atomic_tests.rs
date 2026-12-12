@@ -340,6 +340,12 @@ const ALLOCATING: &str = "fn main(io: Stdout) -> Result<(), IoError> {
 ";
 
 fn build_run(src: &str, threads: bool) -> (i32, String) {
+    let (code, out, _) = build_run_all(src, threads);
+    (code, out)
+}
+
+/// [`build_run`], and what the program wrote to standard error.
+fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
     let report = oska_check::check_module(src);
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let program = report.program.expect("the program checks");
@@ -392,6 +398,7 @@ fn build_run(src: &str, threads: bool) -> (i32, String) {
     (
         out.status.code().expect("the executable exits"),
         String::from_utf8(out.stdout).expect("UTF-8 output"),
+        String::from_utf8(out.stderr).expect("UTF-8 output"),
     )
 }
 
@@ -485,4 +492,38 @@ fn reference_counts_are_atomic_only_in_a_program_built_for_threads() {
     };
     assert_eq!(adds(&plain), 0);
     assert!(adds(&threaded) > 0);
+}
+
+/// A panic three calls deep reports the same frames when the thread's
+/// call stack (word 50), the deferred drops (24 to 27) and the rest of its
+/// words are the thread's own, found from its block.
+const PANICKING: &str = "fn third(items: List<Int>, at: Int) -> Int {
+    items.at(at)
+}
+
+fn second(items: List<Int>, at: Int) -> Int {
+    third(items, at) + 1
+}
+
+fn first(items: List<Int>, at: Int) -> Int {
+    second(items, at) + 1
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let f = |x: Int| x + 1
+    let items = [1, 2, 3]
+    let good = f(first(items, 1))
+    io.println(\"{good}\")?
+    let bad = first(items, 9)
+    io.println(\"{bad}\")
+}
+";
+
+#[test]
+fn a_panic_reports_the_same_frames_from_the_threads_own_call_stack() {
+    let plain = build_run_all(PANICKING, false);
+    assert_eq!(plain.0, 101, "{plain:?}");
+    assert!(plain.1.starts_with("5\n"), "{plain:?}");
+    assert!(plain.2.contains("third"), "{plain:?}");
+    assert_eq!(build_run_all(PANICKING, true), plain);
 }
