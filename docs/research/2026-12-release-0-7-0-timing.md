@@ -44,3 +44,7 @@ Inference: Monday and Wednesday are chosen so that Adam, who must push the tags,
 - `docs/agents/release.md`, `.github/workflows/release.yml`, `CHANGELOG.md`, `Cargo.toml` at `origin/main` c845565e (2026-12-12).
 - GitHub Releases API for aparsons/oska, accessed 2026-12-12.
 - Issues #552 to #557, #1213, #1304, #1283 and open PRs #1342, #1303, #1302, #1159, accessed 2026-12-12.
+
+## Update 2026-12-12 (Adam's decision)
+
+Adam chose to plan v0.7.0 after three items have merged: the aarch64 memcpy measurement (#582, PR #1303), parser error recovery (#1222) and store agent tools (#1074). This replaces the dates above (rc.1 on 2026-12-14, v0.7.0 on 2026-12-16). Spec #1074 is not started, so no date is set. The rc then follows the same steps: bump PR, rc tag, checks, v0.7.0 tag. The bump PR #1346 is held as a draft and needs a new version date and a rebase of the changelog heading when the three merge.
