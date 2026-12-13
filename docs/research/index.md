@@ -57,6 +57,7 @@ Each note answers one question, with its sources and the date it was written. A 
 - [Where can the Oska code base be improved, and in what order?](2026-11-improve-the-code-base.md) (2026-11-28): `unsafe` and panics are already well controlled, so the work is structural. Split the oversized native-backend and CLI files, break up the longest functions, align the lint config and `rust-version` with the docs, and add aarch64 encoder tests.
 These notes are about this repository's development process, not about the language.
 
+- [Unhobbling agent harnesses, and Oska](2026-12-unhobbling-agent-harnesses.md) (2026-12-13): what Anthropic's harness posts say about re-testing scaffolding at each model release, and which of Oska's agent rules, skills and eval variants to test. The requested article could not be read; the note uses two Anthropic engineering posts.
 - [An AI-driven software factory on Claude Code](2026-11-claude-code-software-factory.md) (2026-11-12): the project's spec, ticket, review and merge flow, and what would make it a complete factory.
 - [Keeping Claude and the development process fast](2026-11-development-throughput.md) (2026-11-15): why checks were slow on the development machine (several heavy runs sharing four cores, and repeated checks), and what to change.
 - [Could Oska speed up the project's own tooling?](2026-11-oska-for-development-tooling.md) (2026-11-15): not yet, and speed is the smallest reason.
