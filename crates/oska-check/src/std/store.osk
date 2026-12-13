@@ -3835,6 +3835,30 @@ pub cap struct Reader<T> {
     state: State<T>,
 }
 
+// A store open for appending and for nothing else (spec #1074, ADR 0081). It
+// holds the writer in a private field and has one method, `append`, so it has
+// no read of any kind, no `put` over a record, no `delete` and no way back to
+// a `Store` or a `Reader`: the checker refuses each (ADR 0008).
+pub cap struct Inbox<T> {
+    store: Store<T>,
+}
+
+impl<T> Inbox<T> {
+    // Write `value` under `key`, which must have no record: an append never
+    // replaces what another writer put. A key that has one is `Conflict`
+    // with `0` for both revisions, so the error does not say what the record
+    // is or when it was written, and nothing is written; that is accepted as
+    // is. Otherwise it is `put` and returns its `Receipt`; a failed append
+    // returns its typed error and no receipt.
+    pub fn append(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
+        match self.store.put_if(key, value, 0) {
+            Ok(r) => Ok(r)
+            Err(StoreError.Conflict(_, _)) => Err(StoreError.Conflict(0, 0))
+            Err(e) => Err(e)
+        }
+    }
+}
+
 fn hash(body: Untrusted<String>) -> Untrusted<String> {
     sha2.sha256(body.to_bytes()).to_hex()
 }
@@ -8371,6 +8395,12 @@ impl<T> Store<T> {
     // writes is there for the writer to read.
     pub fn within(self, prefix: String) -> Scoped<T> {
         Scoped(inner: self, prefix: prefix)
+    }
+
+    // The store narrowed to an inbox: it appends and cannot read (ADR 0008,
+    // ADR 0081). Its key must have no record, see `Inbox.append`.
+    pub fn inbox(self) -> Inbox<T> {
+        Inbox(store: self)
     }
 
     // The label a new record gets: its codec's trust, and never less than
