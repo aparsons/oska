@@ -40,7 +40,7 @@ fn item(q: Int) -> Item {{
     Item(name: "n{{q}}", qty: q)
 }}
 
-fn tag(r: Result<(), store.StoreError>) -> String {{
+fn tag<R>(r: Result<R, store.StoreError>) -> String {{
     match r {{
         Ok(_) => "ok"
         Err(e) => e.code()

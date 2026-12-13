@@ -7859,25 +7859,25 @@ impl<T> Scoped<T> {
     }
 
     // As `Store.put`, and `Denied` for a key outside the prefix, writing nothing.
-    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
         self.covers(key)?
         self.inner.put(key, value)
     }
 
     // As `Store.delete`, and `Denied` for a key outside the prefix.
-    pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
+    pub fn delete(var self, key: Untrusted<String>) -> Result<Receipt, StoreError> {
         self.covers(key)?
         self.inner.delete(key)
     }
 
     // As `Store.put_if`, and `Denied` for a key outside the prefix.
-    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<(), StoreError> {
+    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<Receipt, StoreError> {
         self.covers(key)?
         self.inner.put_if(key, value, expected)
     }
 
     // As `Store.delete_if`, and `Denied` for a key outside the prefix.
-    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
+    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<Receipt, StoreError> {
         self.covers(key)?
         self.inner.delete_if(key, expected)
     }
