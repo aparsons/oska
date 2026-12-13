@@ -126,6 +126,10 @@ _Avoid_: connection, client state
 The authority report's entry for one tool of a toolset: the capabilities the code that runs that tool can reach, computed from its arm of the `match` on the tool's name, not the union of the whole toolset.
 _Avoid_: tool permissions, tool annotations (for this concept)
 
+**Projection**:
+A read of a store record for a model with named fields removed before anything is built for it. It is attenuation of a read: it carries the record's label and trust flag unchanged and never lowers them. A name that is not a field of the record is refused. Decided in ADR 0081.
+_Avoid_: view, mask, redacted read
+
 **Pre-state value**:
 A value in a postcondition captured with `old(...)` when the function is entered, before a mutating method changes its receiver.
 _Avoid_: previous value
