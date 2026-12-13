@@ -48,9 +48,9 @@ fn item(qty: Int) -> Item {{
     Item(name: "item", qty: qty)
 }}
 
-fn outcome(result: Result<(), store.StoreError>) -> Untrusted<String> {{
+fn outcome<T>(result: Result<T, store.StoreError>) -> Untrusted<String> {{
     match result {{
-        Ok(()) => "ok"
+        Ok(_) => "ok"
         Err(e) => {{
             let code = e.code()
             let message = e.message()
@@ -473,11 +473,11 @@ fn the_conflict_error_prints_as_the_golden_file_says() {
             r#"        let _ = st.put("a", item(1))
         let _ = st.put("a", item(2))
         match st.put_if("a", item(3), 1) {
-            Ok(()) => lines.push("written")
+            Ok(_) => lines.push("written")
             Err(e) => lines.push(json.encode(e.to_json()))
         }
         match st.delete_if("a", 1) {
-            Ok(()) => lines.push("deleted")
+            Ok(_) => lines.push("deleted")
             Err(e) => lines.push(json.encode(e.to_json()))
         }"#,
         ),

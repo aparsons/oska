@@ -93,9 +93,9 @@ fn shown(result: Result<Option<Item>, store.StoreError>) -> Untrusted<String> {{
 }}
 
 /// `ok`, or the error's code and message.
-fn done(result: Result<(), store.StoreError>) -> Untrusted<String> {{
+fn done<T>(result: Result<T, store.StoreError>) -> Untrusted<String> {{
     match result {{
-        Ok(()) => "ok"
+        Ok(_) => "ok"
         Err(e) => failed(e)
     }}
 }}
