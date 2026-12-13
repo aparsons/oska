@@ -30,7 +30,7 @@ What Oska already has that matches:
 What looks like scaffolding for older limits, to test again (Inference; none of it is measured):
 
 1. **Prose rules in `docs/agents/implementer.md`.** The shell habits (no heredocs, no compound git commands, no `eval` in a command line) exist because the permission check refuses those shapes. That is a tool limit, not a model limit, so it stays. The "report once, no progress reports" and "wait on a file, not on `pgrep`" rules came from agents re-reporting while waiting (`docs/wiki/problem-agent-repeat-handbacks.md`). Test whether Sonnet 5.5 still does that. If not, shorten the rules.
-2. **Skill count and size.** `.claude/skills/` has 36 skills and about 224 KB of `SKILL.md` text. Each model release, run a sample of tickets with a skill removed and compare. Remove a skill that changes nothing.
+2. **Skill count and size.** `.claude/skills/` has 38 skills and about 223 KB of `SKILL.md` text. Each model release, run a sample of tickets with a skill removed and compare. Remove a skill that changes nothing.
 3. **Fast tier and pass stamp.** These answer machine cost, not model weakness. They stay.
 4. **Model per task.** The default is Sonnet 5.5, light threads on Haiku 5.5. Each new model is a reason to rerun the choice on two or three representative tickets: merged without rework, CI minutes, cost.
 5. **Context anxiety.** Nothing in the repo records whether current models still end work early near the context limit. A search of recent thread transcripts for early wrap-ups would settle it cheaply.
