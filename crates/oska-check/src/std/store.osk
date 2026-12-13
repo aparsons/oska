@@ -1404,6 +1404,19 @@ impl<T> Write<T> {
     }
 }
 
+// The receipt of a write (spec #1074, ticket #1128): the sequence number of
+// the record the write appended and the hash of its line, which is the head of
+// the log right after it. `put`, `delete`, `batch` and the calls built on them
+// return one only after the record is durable, so a failed write returns an
+// error and no receipt. A reviewer matches a receipt to the log by finding
+// the line at `seq` and checking that its leading hash is `head`. A write that
+// writes nothing (an empty batch, `delete_if` of a key with no record at `0`)
+// returns the log's current sequence number and head.
+pub struct Receipt {
+    pub seq: Int,
+    pub head: Untrusted<String>,
+}
+
 // What a log says once read: the live records by key, the sequence number
 // of the last record, the hash of the last line, and whether a torn last
 // line was found.
@@ -1900,6 +1913,97 @@ fn idx_change<T>(idxs: List<Idx<T>>, key: Untrusted<String>, old: Option<T>, new
         out.push(cur)
     }
     out
+}
+
+// How a query would run, as `explain` says it, without running it (ticket
+// #1129, spec #1074). It is a fixed set of fields, so it is bounded however
+// many records the store holds, and no key, value or label is in it: it is
+// worked out from the counts the store keeps in memory, so it reads no
+// record body and writes nothing.
+pub struct Plan {
+    // `scan` (every live record) or `index` (the candidates an index gives).
+    pub access: String,
+    // The index the query goes through, `none` for a full scan.
+    pub index: String,
+    // The budget the caller gave.
+    pub budget: Int,
+    // How many records the run would read: the live records for a scan, the
+    // candidates the index gives for an indexed scan (0 for an index that
+    // is not declared).
+    pub estimate: Int,
+    // How many conditions the query holds (an `or` or `not` counts as one).
+    pub conditions: Int,
+    // Whether the query orders its rows.
+    pub ordered: Bool,
+    // The error the run would give, `None` when it would run. A query over its
+    // budget is `Budget`, with the same counts as the run.
+    pub would_fail: Option<StoreError>,
+}
+
+impl Plan {
+    // The plan as one line, in a fixed order: `plan: scan; index none;
+    // conditions 1; ordered no; estimate 6 of budget 10; ok`. The last part
+    // is `ok` or `fails S0006`, the code of the error the run would give.
+    pub fn line(self) -> String {
+        let order = if self.ordered { "yes" } else { "no" }
+        let end = match self.would_fail {
+            Some(e) => {
+                let code = e.code()
+                "fails {code}"
+            }
+            None => "ok"
+        }
+        "plan: {self.access}; index {self.index}; conditions {self.conditions}; ordered {order}; estimate {self.estimate} of budget {self.budget}; {end}"
+    }
+
+    // The plan as JSON: `access`, `index`, `budget`, `estimate`,
+    // `conditions`, `ordered` and `would_fail` (the error's code, or null).
+    pub fn to_json(self) -> json.Value {
+        let fail = match self.would_fail {
+            Some(e) => json.Value.Text(e.code())
+            None => json.Value.Null
+        }
+        json.Value.Object([
+            json.Member(key: "access", value: json.Value.Text(self.access)),
+            json.Member(key: "index", value: json.Value.Text(self.index)),
+            number("budget", self.budget),
+            number("estimate", self.estimate),
+            number("conditions", self.conditions),
+            json.Member(key: "ordered", value: json.Value.Bool(self.ordered)),
+            json.Member(key: "would_fail", value: fail),
+        ])
+    }
+}
+
+fn plan_of<T>(query: Query<T>, access: String, index: String, budget: Int, estimate: Int, would_fail: Option<StoreError>) -> Plan {
+    let ordered = match query.order {
+        Some(_) => true
+        None => false
+    }
+    Plan(access: access, index: index, budget: budget, estimate: estimate, conditions: query.tests.len(), ordered: ordered, would_fail: would_fail)
+}
+
+// The plan of `scan_state`: it reads every live record, and fails with
+// `Budget` when there are more than `budget`.
+fn explain_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Plan {
+    let live = state.labels.len()
+    let fail = if live > budget { Some(StoreError.Budget(live, budget)) } else { None }
+    plan_of(query, "scan", "none", budget, live, fail)
+}
+
+// The plan of `scan_index` through the index `name` for the bucket `field`.
+fn explain_index<T>(state: State<T>, name: String, field: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+    for idx in state.indexes {
+        if idx.name == name {
+            let live = match idx.buckets.get(field) {
+                Some(b) => b.len()
+                None => 0
+            }
+            let fail = if live > budget { Some(StoreError.Budget(live, budget)) } else { None }
+            return plan_of(query, "index", name, budget, live, fail)
+        }
+    }
+    plan_of(query, "index", name, budget, 0, Some(no_index(state, name)))
 }
 
 // The rows of `state` whose index `name` holds `field` and that `query`
@@ -7807,6 +7911,26 @@ impl<T> Reader<T> {
         scan_state(self.state, query, budget)
     }
 
+    // How `scan(query, budget)` would run, without running it: a `Plan` with
+    // the access, the conditions, the estimate of records read and, for a
+    // query over its budget, the `Budget` error the scan would give. It reads
+    // no record body and writes nothing.
+    pub fn explain(self, query: Query<T>, budget: Int) -> Plan {
+        explain_state(self.state, query, budget)
+    }
+
+    // How `scan_text(name, value, query, budget)` would run: the estimate is
+    // the candidates the index holds for `value`, and `NoIndex` is the error
+    // for a name that was not declared.
+    pub fn explain_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, value, query, budget)
+    }
+
+    // How `scan_int(name, value, query, budget)` would run, as `explain_text`.
+    pub fn explain_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, "{value}", query, budget)
+    }
+
     // A page of at most `limit` rows of `query`, in its order, from `after`
     // (`None` for the first page), as `Store.scan_page` gives it.
     pub fn scan_page(self, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
@@ -7980,8 +8104,14 @@ impl<T> Store<T> {
         let v = get_at_state(self.state, grant, key, seq)?
         let label = higher(v.label, self.new_label())
         match v.value {
-            Some(value) => self.put_labeled(key, value, label)
-            None => self.delete_labeled(key, label)
+            Some(value) => {
+                let _ = self.put_labeled(key, value, label)?
+                Ok(())
+            }
+            None => {
+                let _ = self.delete_labeled(key, label)?
+                Ok(())
+            }
         }
     }
 
@@ -8021,6 +8151,26 @@ impl<T> Store<T> {
     // The live records that `query` matches, as `Reader.scan` gives them.
     pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
         scan_state(self.state, query, budget)
+    }
+
+    // How `scan(query, budget)` would run, without running it: a `Plan` with
+    // the access, the conditions, the estimate of records read and, for a
+    // query over its budget, the `Budget` error the scan would give. It reads
+    // no record body and writes nothing.
+    pub fn explain(self, query: Query<T>, budget: Int) -> Plan {
+        explain_state(self.state, query, budget)
+    }
+
+    // How `scan_text(name, value, query, budget)` would run: the estimate is
+    // the candidates the index holds for `value`, and `NoIndex` is the error
+    // for a name that was not declared.
+    pub fn explain_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, value, query, budget)
+    }
+
+    // How `scan_int(name, value, query, budget)` would run, as `explain_text`.
+    pub fn explain_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, "{value}", query, budget)
     }
 
     // A page of at most `limit` rows of `query`, in its order, and the
@@ -8334,13 +8484,13 @@ impl<T> Store<T> {
     // Write `value` under `key`, replacing a record that was there. It
     // appends the record to the log and syncs the file, and only then
     // returns `Ok`: the write is acknowledged and survives a crash.
-    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
         let label = self.new_label()
         self.put_labeled(key, value, label)
     }
 
     // `put` with the label the caller chose, which is never lower than `new_label`.
-    fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<(), StoreError> {
+    fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<Receipt, StoreError> {
         let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         // The record it replaces, for the indexes, is read before anything is
         // written, so a record that does not read refuses the write.
@@ -8372,20 +8522,21 @@ impl<T> Store<T> {
             let before = self.state.versions.remove(key).unwrap_or([])
             self.state.versions.put(key, appended(before, Version(key: key, seq: self.state.seq, op: "put", actor: self.actor, label: label, value: Some(value), redacted: false), self.state.keep))
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // Remove the record under `key`. A key with no record still writes a
     // `delete` record. Acknowledged as `put` is.
-    pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
+    pub fn delete(var self, key: Untrusted<String>) -> Result<Receipt, StoreError> {
         let label = self.new_label()
         self.delete_labeled(key, label)
     }
 
     // `delete` with the label the caller chose, which is never lower than `new_label`.
-    fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<(), StoreError> {
+    fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<Receipt, StoreError> {
         let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor, self.codec)?
         let old = self.old_value(key)?
         let prev = self.state.head
@@ -8409,9 +8560,10 @@ impl<T> Store<T> {
             let before = self.state.versions.remove(key).unwrap_or([])
             self.state.versions.put(key, appended(before, Version(key: key, seq: self.state.seq, op: "delete", actor: self.actor, label: label, value: None, redacted: false), self.state.keep))
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // The live value under `key` that the indexes hold, or `None` when no
@@ -8501,7 +8653,7 @@ impl<T> Store<T> {
     // no record, so `put_if(key, value, 0)` creates and never replaces).
     // Otherwise `Conflict` with the revision expected and the one the key
     // has, and nothing is written.
-    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<(), StoreError> {
+    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<Receipt, StoreError> {
         expect_revision(self.state, key, expected)?
         self.put(key, value)
     }
@@ -8509,10 +8661,10 @@ impl<T> Store<T> {
     // `delete`, if the key is still at revision `expected`, as `put_if`.
     // Deleting a key with no record at `expected` of `0` is already done:
     // it returns `Ok` and writes nothing, so it takes no sequence number.
-    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
+    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<Receipt, StoreError> {
         expect_revision(self.state, key, expected)?
         if expected == 0 {
-            return Ok(())
+            return Ok(Receipt(seq: self.state.seq, head: self.state.head))
         }
         self.delete(key)
     }
@@ -8590,7 +8742,7 @@ impl<T> Store<T> {
     // the revision (the record's sequence number) and the version that a `put`
     // or `delete` at that number gets; of two writes of one key in a batch,
     // the later is the key's version at that number.
-    pub fn batch(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+    pub fn batch(var self, writes: List<Write<T>>) -> Result<Receipt, StoreError> {
         self.write_batch(writes, false)
     }
 
@@ -8604,14 +8756,14 @@ impl<T> Store<T> {
     // size is no decompression bomb (`S0004`); in a plaintext store the cap
     // is the whole bound, as the size is not sealed. A store reads the same
     // with and without compression, and the log may hold both kinds.
-    pub fn batch_compressed(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+    pub fn batch_compressed(var self, writes: List<Write<T>>) -> Result<Receipt, StoreError> {
         self.write_batch(writes, true)
     }
 
-    fn write_batch(var self, writes: List<Write<T>>, compress: Bool) -> Result<(), StoreError> {
+    fn write_batch(var self, writes: List<Write<T>>, compress: Bool) -> Result<Receipt, StoreError> {
         let count = writes.len()
         if count == 0 {
-            return Ok(())
+            return Ok(Receipt(seq: self.state.seq, head: self.state.head))
         }
         if count > MAX_BATCH {
             return Err(StoreError.Batch(count, "a batch holds at most {MAX_BATCH} writes"))
@@ -8699,9 +8851,10 @@ impl<T> Store<T> {
                 }
             }
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // Append the record and return where its line is, for the read on demand.
