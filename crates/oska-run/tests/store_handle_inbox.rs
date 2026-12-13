@@ -161,7 +161,11 @@ fn an_append_never_replaces_and_its_error_does_not_leak() {
         var ib = w.inbox()
         match ib.append("a", Item(name: "mine", qty: 1)) {
             Ok(_) => "replaced"
-            Err(e) => "{e.code()} {e.message()}"
+            Err(e) => {
+                let c = e.code()
+                let m = e.message()
+                "{c} {m}"
+            }
         }
     })
     match r {
