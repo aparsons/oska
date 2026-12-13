@@ -94,6 +94,11 @@ pub struct Program {
     /// Empty for every program in the repository's corpus (examples,
     /// guide samples, CLI fixtures).
     pub unsolved: Vec<Span>,
+    /// The span of each word `Array` the module writes, in source order.
+    /// An array is a list in the checked program (ADR 0071), so a type or
+    /// a call does not say that the program uses one; the core IR export
+    /// reads this to refuse it, because arrays are outside Oska Core.
+    pub arrays: Vec<Span>,
     /// Every struct, enum, trait, `impl` and `const` the module
     /// declares, in source order. A backend needs nothing from this
     /// list: what they declare reaches it as [`Program::types`] and
@@ -1005,15 +1010,34 @@ impl Callee {
 #[derive(Debug, Clone)]
 pub struct IntrinsicName {
     name: String,
+    /// The name the program wrote, when the intrinsic runs as another: an
+    /// `Array` method runs as the `List` method of the same name, because
+    /// an array is a list at run time (ADR 0071). The name is then the
+    /// `List` one, which both backends implement, and the call still
+    /// answers to the written one in comparisons.
+    written: Option<String>,
     resolved: OnceLock<u32>,
 }
 
 impl IntrinsicName {
     pub fn new(name: impl Into<String>) -> IntrinsicName {
-        IntrinsicName {
-            name: name.into(),
-            resolved: OnceLock::new(),
+        let written: String = name.into();
+        match written.strip_prefix("Array.") {
+            Some(method) => IntrinsicName {
+                name: format!("List.{method}"),
+                written: Some(written),
+                resolved: OnceLock::new(),
+            },
+            None => IntrinsicName {
+                name: written,
+                written: None,
+                resolved: OnceLock::new(),
+            },
         }
+    }
+
+    fn answers_to(&self, other: &str) -> bool {
+        self.name == other || self.written.as_deref() == Some(other)
     }
 
     pub fn as_str(&self) -> &str {
@@ -1056,19 +1080,19 @@ impl Eq for IntrinsicName {}
 
 impl PartialEq<str> for IntrinsicName {
     fn eq(&self, other: &str) -> bool {
-        self.name == other
+        self.answers_to(other)
     }
 }
 
 impl PartialEq<&str> for IntrinsicName {
     fn eq(&self, other: &&str) -> bool {
-        self.name == *other
+        self.answers_to(other)
     }
 }
 
 impl PartialEq<String> for IntrinsicName {
     fn eq(&self, other: &String) -> bool {
-        self.name == *other
+        self.answers_to(other)
     }
 }
 

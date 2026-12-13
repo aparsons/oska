@@ -30,6 +30,9 @@ pub struct Decl<'a> {
     pub kind: DeclKind,
     /// The names of its generic parameters, in order.
     pub generics: Vec<&'a str>,
+    /// For each generic parameter, whether it is a length parameter
+    /// (`const N: Int`, ADR 0071). Empty for a declaration with none.
+    pub const_params: Vec<bool>,
     /// The types of all its fields, across every variant of an enum.
     pub field_types: Vec<&'a Type>,
     /// Declared in the prelude (or built in), not in the user module.
@@ -186,6 +189,7 @@ impl<'a> Decls<'a> {
                 Decl {
                     kind: DeclKind::Primitive,
                     generics: Vec::new(),
+                    const_params: Vec::new(),
                     field_types: Vec::new(),
                     in_prelude: true,
                 },
@@ -198,6 +202,7 @@ impl<'a> Decls<'a> {
             Decl {
                 kind: DeclKind::Primitive,
                 generics: vec!["T"],
+                const_params: Vec::new(),
                 field_types: Vec::new(),
                 in_prelude: true,
             },
@@ -209,6 +214,7 @@ impl<'a> Decls<'a> {
             Decl {
                 kind: DeclKind::Primitive,
                 generics: vec!["T", "L"],
+                const_params: Vec::new(),
                 field_types: Vec::new(),
                 in_prelude: true,
             },
@@ -374,6 +380,7 @@ fn declaration(item: &Item, in_prelude: bool) -> Option<(&str, Span, Decl<'_>)> 
     let decl = Decl {
         kind,
         generics: generics.iter().map(|g| g.name.name.as_str()).collect(),
+        const_params: generics.iter().map(|g| g.is_const).collect(),
         field_types,
         in_prelude,
     };
