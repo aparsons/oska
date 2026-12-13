@@ -154,7 +154,7 @@ Inside `body`, a `Store<T>` has these methods:
 - `read_only()` gives a `Reader` that cannot write.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
-A `Reader<T>` has `get`, `try_get`, `len`, `get_rev`, `changes_since`, `history`, `get_at`, `diff`, `label`, `scan`, `scan_page`, `scan_text`, `scan_int`, `scan_range_int`, `scan_range_text`, `scan_ordered`, `opened`, `describe`, `export` and `export_scope`. It has no `put`, `delete`, `batch`, `merge` or `snapshot`. A call to one of them is a check error (`E0228`). `State`, `Store` and `Reader` are `cap struct`s, because a store opened on demand holds a directory capability and reads its files when asked (see [stores larger than memory](#stores-larger-than-memory)). So `oskac check` lists `DirRead (name)` for every function that takes a `Reader<T>`, and `CheckpointCapability, DirRead, DirWrite (name)` for one that takes a `Store<T>`, in the plain modes too, where nothing is read on demand: a function that gains these lines is a widening against an authority baseline (`oskac check --baseline`). Review it, then refresh the baseline; see the changelog.
+A `Reader<T>` has `get`, `try_get`, `len`, `get_rev`, `changes_since`, `history`, `get_at`, `diff`, `label`, `scan`, `scan_page`, `scan_text`, `scan_int`, `scan_range_int`, `scan_range_text`, `scan_ordered`, `explain`, `explain_text`, `explain_int`, `opened`, `describe`, `export` and `export_scope`. It has no `put`, `delete`, `batch`, `merge` or `snapshot`. A call to one of them is a check error (`E0228`). `State`, `Store` and `Reader` are `cap struct`s, because a store opened on demand holds a directory capability and reads its files when asked (see [stores larger than memory](#stores-larger-than-memory)). So `oskac check` lists `DirRead (name)` for every function that takes a `Reader<T>`, and `CheckpointCapability, DirRead, DirWrite (name)` for one that takes a `Store<T>`, in the plain modes too, where nothing is read on demand: a function that gains these lines is a widening against an authority baseline (`oskac check --baseline`). Review it, then refresh the baseline; see the changelog.
 
 A key is `Untrusted<String>`. A record's text fields are `Untrusted<String>` too.
 
@@ -175,7 +175,7 @@ Take these points with the promise:
 `st.batch(writes)` writes several records as one. `writes` is a list of `store.Write.put(key, value)` and `store.Write.delete(key)`, applied in order, so a later write of the same key wins. The whole batch is one record of the log: one append and one sync, however many writes it holds. A crash leaves all of the batch or none of it, because the record is one line under one hash and a torn last line is dropped when the store opens (the `NoHalfBatch` invariant of the store model, `formal/tla/store-log.md`). On one machine, four `put`s cost four syncs of the log and a batch of the same four cost one.
 
 ```oska fragment
-fn save(st: store.Store<Item>) -> Result<(), store.StoreError> {
+fn save(st: store.Store<Item>) -> Result<store.Receipt, store.StoreError> {
     var st = st
     st.batch([
         store.Write.put("a", Item(name: "a", qty: 1)),
@@ -188,6 +188,19 @@ fn save(st: store.Store<Item>) -> Result<(), store.StoreError> {
 A batch that fails writes nothing and leaves the `Store` as it was: more than 10,000 writes is `S0011`, a record over 8 MiB is `S0008`, and a failed file operation is `S0001` (then drop the store and open it again, as after a `put`). A batch of no writes writes nothing. A batch record has format version 3, so a build that does not know batches refuses a store that has one with `S0009`; a store that never batches stays in version 2.
 
 A batch works with the rest of the store as any record does. Segments: it is one record, so it goes in one segment. Stores larger than memory: `open_large` reads a batch's keys from the one line (a later write of a key in the batch wins) and a writer opened with `open_large` can `batch`. Merge: the batch's line is kept whole (see [merging segments](#merging-segments)). Hint files: the segment that holds a batch has no hint file, so an open reads that segment in full. Snapshots: a snapshot covers a batch as any record, and keeps the highest format version of the records it covers (3), so `describe` still says 3 after the log's front is dropped. `store.upgrade`, `store.replace_key` and `store.recover_key` write no record, so they work on such a store, including one larger than memory (they read it on demand and check every record, without hint files).
+
+## Write receipts
+
+`put`, `delete`, `put_if`, `delete_if`, `batch` and `batch_compressed` return a `store.Receipt` with two fields: `seq`, the sequence number of the record the write appended, and `head`, the hash of that record's line, which is the head of the log right after the write. The write is durable before the receipt exists, and a write that fails returns its typed error and no receipt (nothing was appended). A batch is one record, so it has one receipt. A write that appends nothing (an empty batch, `delete_if` of a key with no record at revision `0`) returns the log's current `seq` and `head`.
+
+To match a receipt to the log, find the line at `seq` (counting records from 1 over all the segments), check that it starts with `head`, and check that `head` is the SHA-256, in hex, of the rest of the line after the first space. A snapshot may have dropped the line since; the receipt of a later write still names the head that line had. `restore` and `put_subject` return `()` and give no receipt yet.
+
+```oska fragment
+fn note(st: store.Store<Item>) -> Result<store.Receipt, store.StoreError> {
+    var st = st
+    st.put("a", Item(name: "a", qty: 1))
+}
+```
 
 ## Crashes and damage
 
@@ -555,6 +568,8 @@ Order rows with `order_by_int(field, descending)` or `order_by_text(field, desce
 Every scan takes a budget. The budget counts the live records that the scan would examine. It does not count the rows that the scan returns. If the store has more live records than the budget, the scan gives `StoreError.Budget` (`S0006`) and reads nothing. This is an error value, so add an arm for it when you match every `StoreError`. A scan that matches no record is not an error.
 
 A scan reads every live record, so scan time grows with the size of the store. For equality, declare a hash index inside `store.open`: `st.index_text("name", |i: Item| i.name)` or `st.index_int("qty", |i: Item| i.qty)`. It is built from the records at that moment and kept up to date by `put` and `delete`. It lives only in memory and is never written, so declare it in every `open` that needs it: a damaged file cannot make an index lie, because the log is checked before the index is built. `st.scan_text("name", value, query, budget)` and `st.scan_int("qty", n, query, budget)` give the rows whose indexed field equals the value and that `query` also matches, with the labels a scan gives. Their order is the order the rows entered the index, not the order of their first write. The budget counts the candidates the index gives. A name that was not declared gives `StoreError.NoIndex`. A `Reader` from `read` has no index; one from `Store.read_only` has the writer's.
+
+To see what a query would do before you run it, call `explain(query, budget)` (or `explain_text(name, value, query, budget)` and `explain_int(name, n, query, budget)` for an index). It returns a `Plan` and runs nothing: it reads no record body and writes nothing, because it works from the counts the store keeps in memory. A `Plan` has `access` (`scan` or `index`), `index` (`none` for a scan), `budget`, `estimate` (the records the run would read), `conditions`, `ordered` and `would_fail` (the `StoreError` the run would give, such as `Budget` for a query over its budget or `NoIndex`). `line()` prints it on one line and `to_json()` as JSON; both are a fixed size and hold no key, value or label. The estimate is an upper bound on records read, not on rows returned.
 
 For ranges and order, declare an ordered index: `st.index_ordered_int("qty", |i: Item| i.qty)` or `st.index_ordered_text("name", |i: Item| i.name)`. It is a sorted list searched by binary search (ADR 0033), rebuilt on open and never written, like the hash index. `st.scan_range_int("qty", lo, hi, query, budget)` and `st.scan_range_text(...)` give the rows whose field is from `lo` to `hi`, both included, ascending by field and then key, that `query` also matches; the budget counts the entries in the range. `st.scan_ordered("qty", query, budget, limit, descending, after)` gives one `Page` in index order, walking from the start (or the end) and stopping at `limit` rows, so it does not read every record; the budget counts the entries it examines, and the query's own `order_by` is not used. A `put` or `delete` moves the entries after the record's place, so it costs time in proportion to the size of the index, while a range or a page finds its start in O(log n). The same labels apply as for a scan, a `Reader` from `Store.read_only` has the writer's ordered indexes, and a name that was not declared gives `StoreError.NoIndex`.
 
