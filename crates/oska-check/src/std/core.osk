@@ -289,3 +289,42 @@ pub fn list_sorted_by<T>(items: List<T>, cmp: fn(T, T) -> Ordering) -> List<T> {
 pub fn list_sorted<T: Ord>(items: List<T>) -> List<T> {
     list_sorted_by(items, |a, b| a.cmp(b))
 }
+
+// ---- Array -------------------------------------------------------------
+// The functions of `Array`'s conversions are named `array_<method>`. An
+// array is a list at run time (ADR 0071), so these take lists. The length
+// an array type holds is not known at run time: the checker passes it as
+// the last argument of `array_from_list` and `array_from_bytes`, read from
+// the type the call is given (`program/lower.rs`). None of them panics.
+
+// The bytes of an array of bytes, as `Bytes`.
+pub fn array_to_bytes(items: List<U8>) -> Bytes {
+    var out = Bytes.new()
+    for item in items {
+        out.push(item)
+    }
+    out
+}
+
+// The items as an array of `len` items, or the lengths when they differ.
+pub fn array_from_list<T>(items: List<T>, len: Int) -> Result<List<T>, ArrayLengthError> {
+    if items.len() == len {
+        Ok(items)
+    } else {
+        Err(ArrayLengthError(expected: len, found: items.len()))
+    }
+}
+
+// The bytes as an array of `len` bytes, or the lengths when they differ.
+pub fn array_from_bytes(bytes: Bytes, len: Int) -> Result<List<U8>, ArrayLengthError> {
+    if bytes.len() != len {
+        return Err(ArrayLengthError(expected: len, found: bytes.len()))
+    }
+    var out: List<U8> = []
+    var at = 0
+    while at < len {
+        out.push(bytes.at(at))
+        at = at + 1
+    }
+    Ok(out)
+}

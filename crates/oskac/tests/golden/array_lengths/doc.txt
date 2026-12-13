@@ -1,0 +1,8 @@
+std.fixture
+  
+Key
+  pub struct Key<const N: Int> { pub bytes: Array<U8, N> }
+first
+  pub fn first<const N: Int>(a: Array<U8, N>) -> U8
+widen
+  pub fn widen<const K: Int>(a: Array<U8, K>) -> Array<U8, 2 * K + 1>
