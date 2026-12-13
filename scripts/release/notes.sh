@@ -17,7 +17,8 @@
 #   - the container image as ghcr.io/aparsons/oskac@sha256:<hex>, from
 #     <image-digest-file> (oskac-image-digest), left out when none is
 #     named, as for releases before the image;
-#   - the version's anchor on https://oskalang.dev/changelog.html.
+#   - the version's anchor on https://oskalang.dev/changelog.html;
+#   - the support page, https://oskalang.dev/support.html.
 #
 # It fails closed, printing nothing: a tag that is not a version, an
 # unreadable file, no section for the version, two of them, a section with
@@ -135,3 +136,4 @@ if [ -n "$digest" ]; then
   printf -- '- Container image: `%s@%s`\n' "$image" "$digest"
 fi
 printf -- '- These notes on oskalang.dev: %s/changelog.html#%s\n' "$site" "$anchor"
+printf -- '- Support Oska (optional): %s/support.html\n' "$site"
