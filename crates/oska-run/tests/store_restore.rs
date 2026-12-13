@@ -87,7 +87,7 @@ fn page(result: Result<store.Versions<Item>, store.StoreError>) -> Untrusted<Str
     }}
 }}
 
-fn unit(result: Result<(), store.StoreError>) -> Untrusted<String> {{
+fn unit<T>(result: Result<T, store.StoreError>) -> Untrusted<String> {{
     match result {{
         Ok(_) => "ok"
         Err(e) => {{
