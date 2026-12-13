@@ -8,10 +8,6 @@
 //! The attack tests: one agent's subkey does not open another's records nor
 //! the store key's; a plaintext mode is refused with a typed error; the
 //! subkey and the store key never reach the directory or a printed line.
-#![expect(
-    clippy::expect_used,
-    reason = "test code: a failed expect fails the test"
-)]
 
 mod common;
 
