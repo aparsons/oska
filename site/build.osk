@@ -1317,7 +1317,7 @@ fn structured_data(version: String) -> html.Html {
 // The site's navigation, with the link to `current`, the page it is on,
 // marked. After the home page it leads with tasks, in a fixed order:
 // install, learn, set up an agent, look up a code, report a
-// vulnerability, see what changed in a release; the internals are one
+// vulnerability, see what changed in a release, support the project; the internals are one
 // step away, on the Reference page. An entry whose page the site does not
 // publish is left out.
 fn navigation(all: Site, current: Untrusted<String>) -> html.Html {
@@ -1331,6 +1331,7 @@ fn navigation(all: Site, current: Untrusted<String>) -> html.Html {
         ["codes/index.html", "Codes"],
         ["security.html", "Security"],
         ["changelog.html", "Changelog"],
+        ["support.html", "Support"],
         ["reference.html", "Reference"],
     ]
     for entry in entries {

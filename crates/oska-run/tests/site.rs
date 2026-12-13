@@ -2024,6 +2024,7 @@ fn the_real_navigation_and_reference_page_reach_every_section() {
             "Codes",
             "Security",
             "Changelog",
+            "Support",
             "Reference"
         ]
     );
