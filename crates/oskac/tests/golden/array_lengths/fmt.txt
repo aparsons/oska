@@ -1,0 +1,12 @@
+--- input
+struct Key<const N:Int>{
+bytes: Array<U8,N>,
+}
+
+fn f<const K:Int>(a: Array<U8,2*K+1>) -> Array<U8,K+1> {
+}
+--- output
+struct Key<const N: Int> { bytes: Array<U8, N> }
+
+fn f<const K: Int>(a: Array<U8, 2 * K + 1>) -> Array<U8, K + 1> {}
+--- exit Some(0)

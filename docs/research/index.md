@@ -37,6 +37,7 @@ Each note answers one question, with its sources and the date it was written. A 
 
 ## Installing, releases and the site
 
+- [Planned work and when to release v0.7.0](2026-12-release-0-7-0-timing.md) (2026-12-12): nothing tagged for 22 days and 204 unreleased changelog lines; recommends a v0.7.0-rc.1 on 2026-12-14 to run the never-live release paths, then v0.7.0 on 2026-12-16, with the building specs left to v0.8.0.
 - [Installing, updating and uninstalling Oska](2026-11-install-update-uninstall.md) (2026-11-12): what the installers did at v0.3.0, the gaps (nothing announced a new release, and the unsigned `latest.json` chose the release), and what would close them.
 - [A review of oskalang.dev](2026-11-site-review.md) (2026-11-12): the site as a person and an agent see it, with ranked fixes. Specs [#183](https://github.com/aparsons/oska/issues/183) and [#288](https://github.com/aparsons/oska/issues/288) came from it.
 

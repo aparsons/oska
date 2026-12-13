@@ -1,0 +1,11 @@
+--- input
+fn f(m: Array<Array<U8,256>,4>) {
+}
+
+fn g<const N: Int>(k: Array<Secret<U8>,N>, n: Array<Array<Secret<U8>,N>,2>) {
+}
+--- output
+fn f(m: Array<Array<U8, 256>, 4>) {}
+
+fn g<const N: Int>(k: Array<Secret<U8>, N>, n: Array<Array<Secret<U8>, N>, 2>) {}
+--- exit Some(0)
