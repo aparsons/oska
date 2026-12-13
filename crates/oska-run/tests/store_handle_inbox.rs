@@ -122,31 +122,48 @@ fn an_inbox_appends_records_the_writer_then_reads() {
     assert_eq!(out.stdout, "done\n2 records\na pen 3\nb pad 4\nc none\n");
 }
 
+/// An append returns the receipt `put` returns: the sequence number and head
+/// of its own record, and a failed append returns no receipt.
 #[test]
-fn an_append_returns_unit_and_no_receipt_of_other_records() {
+fn an_append_returns_the_receipt_of_its_own_record() {
     let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
-        var ib = s.inbox()
-        let first: Result<(), store.StoreError> = ib.append("a", Item(name: "pen", qty: 3))
-        let second: Result<(), store.StoreError> = ib.append("b", Item(name: "pad", qty: 4))
-        match first {
-            Ok(_) => match second {
-                Ok(_) => "both unit"
-                Err(_) => "second failed"
+        var w = s
+        let seeded: Result<store.Receipt, store.StoreError> = w.put("a", Item(name: "pen", qty: 3))
+        var ib = w.inbox()
+        let first: Result<store.Receipt, store.StoreError> = ib.append("b", Item(name: "pad", qty: 4))
+        let second: Result<store.Receipt, store.StoreError> = ib.append("c", Item(name: "cap", qty: 5))
+        let taken: Result<store.Receipt, store.StoreError> = ib.append("b", Item(name: "x", qty: 6))
+        match seeded {
+            Ok(r0) => match first {
+                Ok(r1) => match second {
+                    Ok(r2) => match taken {
+                        Ok(_) => "taken key got a receipt"
+                        Err(_) => {
+                            let s0 = r0.seq
+                            let s1 = r1.seq
+                            let s2 = r2.seq
+                            let distinct = if r1.head == r2.head { "same head" } else { "distinct heads" }
+                            "{s0} {s1} {s2} {distinct}"
+                        }
+                    }
+                    Err(_) => "second failed"
+                }
+                Err(_) => "first failed"
             }
-            Err(_) => "first failed"
+            Err(_) => "seed failed"
         }
     })
     match r {
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }"#;
-    let out = run(&program(body), &mut host, &["prog.osk".to_string()]);
+    let out = run_differential(&mut host, &program(body), &[]);
     assert!(
-        out.diagnostics.is_empty() && out.panic.is_none(),
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{out:#?}"
     );
-    assert_eq!(out.stdout, "both unit\n");
+    assert_eq!(out.stdout, "1 2 3 distinct heads\n");
 }
 
 /// An append under a key that has a record does not replace it, and the

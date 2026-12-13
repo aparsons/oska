@@ -3810,11 +3810,12 @@ impl<T> Inbox<T> {
     // Write `value` under `key`, which must have no record: an append never
     // replaces what another writer put. A key that has one is `Conflict`
     // with `0` for both revisions, so the error does not say what the record
-    // is or when it was written, and nothing is written. Otherwise it is
-    // `put`, and it gives no receipt: `Ok(())` says nothing of other records.
-    pub fn append(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+    // is or when it was written, and nothing is written; that is accepted as
+    // is. Otherwise it is `put` and returns its `Receipt`; a failed append
+    // returns its typed error and no receipt.
+    pub fn append(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
         match self.store.put_if(key, value, 0) {
-            Ok(_) => Ok(())
+            Ok(r) => Ok(r)
             Err(StoreError.Conflict(_, _)) => Err(StoreError.Conflict(0, 0))
             Err(e) => Err(e)
         }
