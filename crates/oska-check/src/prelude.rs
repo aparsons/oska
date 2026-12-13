@@ -342,6 +342,7 @@ pub const PRELUDE_STD: &[(&str, &[&str])] = &[
 /// call of one resolves to that function of `std.core`, so a program whose
 /// text calls one is joined to the module.
 pub const CORE_METHODS: &[(&str, &[&str])] = &[
+    ("Array", &["to_bytes", "from_list", "from_bytes"]),
     (
         "List",
         &[

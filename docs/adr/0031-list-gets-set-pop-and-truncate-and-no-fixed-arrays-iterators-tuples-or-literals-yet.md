@@ -28,3 +28,7 @@
 ## Consequences
 
 The differential suite ([ADR 0011](0011-oska-generates-native-code-itself.md)) gains programs for each method, with a bad `set` index, `pop` on an empty list, an out-of-range `truncate` and a copy that must not see the change, and compares step counts. The checker, interpreter and both native back ends change; the syntax crate and the formatter do not. The Lean model does not change, because lists stay outside it, so `docs/agents/formal.md` does not apply unless that changes. Later ADRs for `Set`, `Deque` and the sorted collections each name this one.
+
+## Note: fixed-size arrays
+
+The "fixed-size arrays" item above was reopened by [ADR 0064](0064-fixed-size-arrays-and-const-generics-are-built-before-the-post-quantum-algorithms.md). Their syntax, length rule and heap policy are in [ADR 0071](0071-an-array-is-written-array-t-n-and-its-length-is-a-sum-or-product-of-constants-and-length-parameters.md). Iterators, tuples and new literals still wait.

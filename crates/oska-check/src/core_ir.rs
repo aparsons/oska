@@ -39,8 +39,9 @@
 //! any other `impl` or `const` is refused even when nothing uses it,
 //! and so are a generic struct or enum, one with a field whose type is
 //! outside Oska Core (refused at its declaration), a `use`, a `test`
-//! block, a generic function, a contract, a prelude type such as
-//! `Option` (and `?` on one), and any type the checker left unsolved.
+//! block, a generic function, any use of `Array` (ADR 0071), a
+//! contract, a prelude type such as `Option` (and `?` on one), and any
+//! type the checker left unsolved.
 //! It also refuses any other built-in call (a mutating one such as
 //! `List.push` included), `==` and `!=` on anything but `Int`, `Bool`
 //! and `()`, a struct or enum with a capability or function field, a
@@ -323,6 +324,16 @@ pub fn export(program: &Program) -> Result<String, Refusal> {
             .collect(),
     };
     let mut refusals: Vec<Refusal> = Vec::new();
+    // An array is a list in the checked program, so its use is found in
+    // the source: arrays and length parameters are outside Oska Core,
+    // which has no generics (ADR 0018, ADR 0071).
+    refusals.extend(program.arrays.iter().map(|span| {
+        Refusal {
+            construct: "a fixed-size array (`Array`), whose length is part of its type, as Oska Core has no generics"
+                .to_string(),
+            span: *span,
+        }
+    }));
     let mut types = Vec::new();
     for declaration in &program.declarations {
         match core.declaration(program, declaration) {
