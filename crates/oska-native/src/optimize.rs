@@ -622,6 +622,7 @@ fn rename_def(inst: &mut Inst, to: Temp) {
         | Inst::Arith { dst, .. }
         | Inst::Second { dst }
         | Inst::Depth { dst }
+        | Inst::StartThread { dst, .. }
         | Inst::EntrySp { dst } => *dst = to,
         Inst::Store { .. }
         | Inst::SetThreadPointer { .. }
@@ -684,6 +685,10 @@ fn rename_uses(inst: &mut Inst, from: Temp, to: Temp) {
         }
         Inst::JumpIfZero { cond, .. } => swap(cond),
         Inst::SetThreadPointer { src } => swap(src),
+        Inst::StartThread { stack, block, .. } => {
+            swap(stack);
+            swap(block);
+        }
         Inst::CallOnStack { stack, .. } => swap(stack),
         Inst::Return(value) => swap(value),
         Inst::ReturnPair { value, second } => {
