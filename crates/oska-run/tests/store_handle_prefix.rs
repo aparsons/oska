@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A prefix-scoped store handle (#1131, spec #1074, ADR 0008, ADR 0081):
-//! `scope(prefix)` gives a handle that reads and writes only keys under the
+//! `within(prefix)` gives a handle that reads and writes only keys under the
 //! prefix. A key outside it is refused (`S0014`, `Denied`) for a write and
 //! for `try_get`, and is absent for `get` and `label`; `scan`, `scan_page`
 //! and `changes_since` never list or read a record outside it; and a handle
@@ -56,7 +56,7 @@ fn keys(rows: List<store.Row<Item>>) -> String {{
     for row in rows {{
         out = "{{out}}{{row.key}} "
     }}
-    out
+    out.assume_trusted()
 }}
 
 fn capability(fs: Fs) -> Option<store.CheckpointCapability> {{
@@ -111,10 +111,12 @@ fn output(body: &str) -> String {
 #[test]
 fn a_prefix_handle_reads_and_writes_inside_its_prefix() {
     let text = output(
-        r#"        var sc = s.scope("a/")
+        r#"        var sc = st.within("a/")
         let w = tag(sc.put("a/3", item(30)))
-        let g = match sc.get("a/1") { Some(i) => "{i.qty}", None => "none" }
-        let g3 = match sc.get("a/3") { Some(i) => "{i.qty}", None => "none" }
+        let g = match sc.get("a/1") { Some(i) => "{i.qty}"
+            None => "none" }
+        let g3 = match sc.get("a/3") { Some(i) => "{i.qty}"
+            None => "none" }
         let d = tag(sc.delete("a/2"))
         let rev = sc.get_rev("a/1")
         "{w} {g} {g3} {d} {rev}""#,
@@ -125,18 +127,22 @@ fn a_prefix_handle_reads_and_writes_inside_its_prefix() {
 #[test]
 fn attack_a_key_outside_the_prefix_is_refused() {
     let text = output(
-        r#"        var sc = s.scope("a/")
+        r#"        var sc = st.within("a/")
         let w1 = tag(sc.put("b/1", item(9)))
         let w2 = tag(sc.put("ab", item(9)))
         let w3 = tag(sc.put("", item(9)))
         let w4 = tag(sc.delete("b/1"))
         let w5 = tag(sc.put_if("b/1", item(9), 3))
         let w6 = tag(sc.delete_if("b/1", 3))
-        let r1 = match sc.get("b/1") { Some(_) => "leak", None => "none" }
-        let r2 = match sc.try_get("b/1") { Ok(_) => "leak", Err(e) => e.code() }
-        let r3 = match sc.label("b/1") { Some(_) => "leak", None => "none" }
+        let r1 = match sc.get("b/1") { Some(_) => "leak"
+            None => "none" }
+        let r2 = match sc.try_get("b/1") { Ok(_) => "leak"
+            Err(e) => e.code() }
+        let r3 = match sc.label("b/1") { Some(_) => "leak"
+            None => "none" }
         let r4 = sc.get_rev("b/1")
-        let untouched = match s.get("b/1") { Some(i) => "{i.qty}", None => "gone" }
+        let untouched = match st.get("b/1") { Some(i) => "{i.qty}"
+            None => "gone" }
         "{w1} {w2} {w3} {w4} {w5} {w6} {r1} {r2} {r3} {r4} {untouched}""#,
     );
     assert_eq!(
@@ -148,11 +154,18 @@ fn attack_a_key_outside_the_prefix_is_refused() {
 #[test]
 fn attack_scan_page_and_changes_stay_inside_the_prefix() {
     let text = output(
-        r#"        var sc = s.scope("a/")
+        r#"        var sc = st.within("a/")
         let q: store.Query<Item> = store.Query.all()
-        let scanned = match sc.scan(q, 10) { Ok(rows) => keys(rows), Err(e) => e.code() }
+        let scanned = match sc.scan(q, 10) {
+            Ok(rows) => keys(rows)
+            Err(e) => e.code()
+        }
         let paged = match sc.scan_page(q, 10, 1, None) {
-            Ok(page) => "{keys(page.rows)}more={page.next.is_some()}"
+            Ok(page) => {
+                let ks = keys(page.rows)
+                let more = if page.next.is_some() { "yes" } else { "no" }
+                "{ks}more={more}"
+            }
             Err(e) => e.code()
         }
         let changed = match sc.changes_since(0, 10) {
@@ -161,25 +174,30 @@ fn attack_scan_page_and_changes_stay_inside_the_prefix() {
                 for it in c.items {
                     ks = "{ks}{it.key} "
                 }
-                "{ks}more={c.more}"
+                let more = if c.more { "yes" } else { "no" }
+                "{ks}more={more}".assume_trusted()
             }
             Err(e) => e.code()
         }
-        let none = match s.scope("zz/").changes_since(0, 10) {
-            Ok(c) => "{c.items.len()}"
+        let none = match st.within("zz/").changes_since(0, 10) {
+            Ok(c) => {
+                let n = c.items.len()
+                "{n}"
+            }
             Err(e) => e.code()
         }
         "{scanned}| {paged}| {changed}| {none}""#,
     );
-    assert_eq!(text, "a/1 a/2 | a/1 more=true| a/1 a/2 more=false| 0\n");
+    assert_eq!(text, "a/1 a/2 | a/1 more=yes| a/1 a/2 more=no| 0\n");
 }
 
 #[test]
 fn a_budget_counts_only_records_inside_the_prefix() {
     let text = output(
-        r#"        let sc = s.scope("b/")
+        r#"        let sc = st.within("b/")
         let q: store.Query<Item> = store.Query.all()
-        match sc.scan(q, 1) { Ok(rows) => keys(rows), Err(e) => e.code() }"#,
+        match sc.scan(q, 1) { Ok(rows) => keys(rows)
+            Err(e) => e.code() }"#,
     );
     assert_eq!(text, "b/1 \n");
 }
@@ -187,12 +205,17 @@ fn a_budget_counts_only_records_inside_the_prefix() {
 #[test]
 fn a_prefix_handle_of_a_prefix_handle_only_narrows() {
     let text = output(
-        r#"        let outer = s.scope("a/")
-        let inner = match outer.scope("a/1") { Ok(h) => Some(h), Err(_) => None }
-        let wide = match outer.scope("") { Ok(_) => "widened", Err(e) => e.code() }
-        let other = match outer.scope("b/") { Ok(_) => "widened", Err(e) => e.code() }
-        let partial = match outer.scope("a") { Ok(_) => "widened", Err(e) => e.code() }
-        let same = match outer.scope("a/") { Ok(_) => "same", Err(e) => e.code() }
+        r#"        let outer = st.within("a/")
+        let inner = match outer.within("a/1") { Ok(h) => Some(h)
+            Err(_) => None }
+        let wide = match outer.within("") { Ok(_) => "widened"
+            Err(e) => e.code() }
+        let other = match outer.within("b/") { Ok(_) => "widened"
+            Err(e) => e.code() }
+        let partial = match outer.within("a") { Ok(_) => "widened"
+            Err(e) => e.code() }
+        let same = match outer.within("a/") { Ok(_) => "same"
+            Err(e) => e.code() }
         let narrowed = match inner {
             Some(h) => {
                 var hh = h
@@ -211,8 +234,14 @@ fn a_prefix_handle_of_a_prefix_handle_only_narrows() {
 fn a_prefix_handle_cannot_be_widened_or_forged() {
     // No method turns a prefix handle back into a store, and its fields are
     // private, so its parent and its prefix cannot be swapped.
-    for call in ["sc.inner", "sc.prefix = \"\"", "sc.writer()", "sc.read_only().put(\"b/1\", item(1))"] {
-        let body = format!("        var sc = s.scope(\"a/\")\n        let _ = {call}\n        \"done\"");
+    for call in [
+        "sc.inner",
+        "sc.prefix = \"\"",
+        "sc.writer()",
+        "sc.read_only().put(\"b/1\", item(1))",
+    ] {
+        let body =
+            format!("        var sc = st.within(\"a/\")\n        let _ = {call}\n        \"done\"");
         let out = run(&program(&body), &mut host(), &["prog.osk".to_string()]);
         assert!(
             !out.diagnostics.is_empty() && out.exit_code == 1 && out.stdout.is_empty(),
@@ -232,8 +261,14 @@ fn a_prefix_handle_cannot_be_widened_or_forged() {
 
 #[test]
 fn a_prefix_handle_has_no_method_that_reaches_the_whole_store() {
-    for call in ["sc.snapshot()", "sc.len()", "sc.merge()", "sc.set_actor(\"x\")"] {
-        let body = format!("        var sc = s.scope(\"a/\")\n        let _ = {call}\n        \"done\"");
+    for call in [
+        "sc.snapshot()",
+        "sc.len()",
+        "sc.merge()",
+        "sc.set_actor(\"x\")",
+    ] {
+        let body =
+            format!("        var sc = st.within(\"a/\")\n        let _ = {call}\n        \"done\"");
         assert_refused(&program(&body), "E0228");
     }
 }

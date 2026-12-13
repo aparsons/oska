@@ -2358,12 +2358,27 @@ fn text_order(a: Untrusted<String>, b: Untrusted<String>) -> Ordering {
 // a scan would examine, not the rows it returns, so a query cannot read more
 // than the caller allowed. Nothing is returned on an error.
 fn scan_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
-    let live = state.labels.len()
+    scan_in(state, "", query, budget)
+}
+
+// `scan_state` over the keys that start with `prefix` only (`""` is every
+// key): a record outside the prefix is not read, and the budget counts only
+// the live records inside it.
+fn scan_in<T>(state: State<T>, prefix: String, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+    var live = 0
+    for entry in state.labels.entries() {
+        if entry.key.starts_with(prefix) {
+            live = live + 1
+        }
+    }
     if live > budget {
         return Err(StoreError.Budget(live, budget))
     }
     var rows = []
     for entry in state.labels.entries() {
+        if !entry.key.starts_with(prefix) {
+            continue
+        }
         match value_of(state, entry.key) {
             Ok(Some(value)) => {
                 if query.matches(value) {
@@ -2399,10 +2414,15 @@ pub struct Page<T> {
 // `limit` must be above 0 and at most `budget`, and the scan keeps the
 // budget of `scan_state`; either failing is `Budget`, with no rows.
 fn page_state<T>(state: State<T>, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+    page_in(state, "", query, budget, limit, after)
+}
+
+// `page_state` over the keys that start with `prefix` only, as `scan_in`.
+fn page_in<T>(state: State<T>, prefix: String, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
     if limit <= 0 || limit > budget {
         return Err(StoreError.Budget(limit, budget))
     }
-    let all = scan_state(state, query, budget)?
+    let all = scan_in(state, prefix, query, budget)?
     let start = match after {
         Some(c) => c.offset
         None => 0
@@ -2489,6 +2509,12 @@ fn tomb_label<T>(state: State<T>, key: Untrusted<String>, own: Label) -> Label {
 }
 
 fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, StoreError> {
+    changes_in(state, "", seq, limit)
+}
+
+// `changes_state` over the keys that start with `prefix` only (`""` is every
+// key): a change to a key outside it is not listed and does not count.
+fn changes_in<T>(state: State<T>, prefix: String, seq: Int, limit: Int) -> Result<Changes, StoreError> {
     if seq < state.retained {
         return Err(StoreError.TooOld(seq, state.retained))
     }
@@ -2496,12 +2522,12 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
         // An empty page, never more than was asked for. `more` says whether there is anything to ask for.
         var any = false
         for entry in state.revs.entries() {
-            if entry.value > seq {
+            if entry.value > seq && entry.key.starts_with(prefix) {
                 any = true
             }
         }
         for entry in state.gone.entries() {
-            if entry.value.seq > seq {
+            if entry.value.seq > seq && entry.key.starts_with(prefix) {
                 any = true
             }
         }
@@ -2514,7 +2540,7 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
     var found = []
     var total = 0
     for entry in state.revs.entries() {
-        if entry.value > seq {
+        if entry.value > seq && entry.key.starts_with(prefix) {
             let label = match state.labels.get(entry.key) {
                 Some(l) => l
                 None => state.floor
@@ -2524,7 +2550,7 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
         }
     }
     for entry in state.gone.entries() {
-        if entry.value.seq > seq {
+        if entry.value.seq > seq && entry.key.starts_with(prefix) {
             found = keep_oldest(found, Change(key: entry.key, rev: entry.value.seq, deleted: true, label: entry.value.label), size + 1)
             total = total + 1
         }
@@ -3687,6 +3713,17 @@ pub cap struct Store<T> {
     state: State<T>,
     actor: Untrusted<String>,
     ring: Option<Keyring>,
+}
+
+// A store open for writing, narrowed to the keys that start with one prefix
+// (ADR 0008, ADR 0081). It reads and writes only keys under the prefix: a
+// key outside it is `Denied` (`S0014`) for a write and for `try_get`, and is
+// absent for `get`, `label` and `get_rev`. Narrowing it again can only
+// narrow. It has no `snapshot`, `merge`, `len` or `set_actor`, which reach
+// the whole store.
+pub cap struct Scoped<T> {
+    inner: Store<T>,
+    prefix: String,
 }
 
 // A store open for reading.
@@ -7664,6 +7701,101 @@ fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
     }
 }
 
+impl<T> Scoped<T> {
+    // The prefix every key of this handle starts with.
+    pub fn prefix(self) -> String {
+        self.prefix
+    }
+
+    // This handle narrowed to `prefix`, which must start with this handle's
+    // prefix: any other prefix would widen it, and is `Denied` (`S0014`).
+    pub fn within(self, prefix: String) -> Result<Scoped<T>, StoreError> {
+        if !prefix.starts_with(self.prefix) {
+            return Err(StoreError.Denied)
+        }
+        Ok(Scoped(inner: self.inner, prefix: prefix))
+    }
+
+    // `Ok` when `key` starts with the prefix, else `Denied`, touching nothing.
+    fn covers(self, key: Untrusted<String>) -> Result<(), StoreError> {
+        if !key.starts_with(self.prefix) {
+            return Err(StoreError.Denied)
+        }
+        Ok(())
+    }
+
+    // The record under `key`, or `None`, which a key outside the prefix is.
+    pub fn get(self, key: Untrusted<String>) -> Option<T> {
+        if !key.starts_with(self.prefix) {
+            return None
+        }
+        self.inner.get(key)
+    }
+
+    // As `Store.try_get`, and `Denied` for a key outside the prefix.
+    pub fn try_get(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+        self.covers(key)?
+        self.inner.try_get(key)
+    }
+
+    // The revision of the record under `key`, `0` for a key outside the prefix.
+    pub fn get_rev(self, key: Untrusted<String>) -> Int {
+        if !key.starts_with(self.prefix) {
+            return 0
+        }
+        self.inner.get_rev(key)
+    }
+
+    // The label of the record under `key`, `None` for a key outside the prefix.
+    pub fn label(self, key: Untrusted<String>) -> Option<Label> {
+        if !key.starts_with(self.prefix) {
+            return None
+        }
+        self.inner.label(key)
+    }
+
+    // As `Store.put`, and `Denied` for a key outside the prefix, writing nothing.
+    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+        self.covers(key)?
+        self.inner.put(key, value)
+    }
+
+    // As `Store.delete`, and `Denied` for a key outside the prefix.
+    pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
+        self.covers(key)?
+        self.inner.delete(key)
+    }
+
+    // As `Store.put_if`, and `Denied` for a key outside the prefix.
+    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<(), StoreError> {
+        self.covers(key)?
+        self.inner.put_if(key, value, expected)
+    }
+
+    // As `Store.delete_if`, and `Denied` for a key outside the prefix.
+    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
+        self.covers(key)?
+        self.inner.delete_if(key, expected)
+    }
+
+    // As `Store.scan` over the records under the prefix: it reads no other
+    // record, and the budget counts only these.
+    pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_in(self.inner.state, self.prefix, query, budget)
+    }
+
+    // As `Store.scan_page` over the records under the prefix.
+    pub fn scan_page(self, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+        page_in(self.inner.state, self.prefix, query, budget, limit, after)
+    }
+
+    // As `Store.changes_since` for the keys under the prefix: a change to
+    // another key is not listed.
+    pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
+        changes_in(self.inner.state, self.prefix, seq, limit)
+    }
+}
+
 impl<T> Reader<T> {
     // The value of the subject's record under `key`, as `Store.get_subject`
     // gives it: `Ok(None)` for a key with no subject record, `Locked`
@@ -8081,6 +8213,14 @@ impl<T> Store<T> {
     // capability. It sees the records as of this call.
     pub fn read_only(self) -> Reader<T> {
         Reader(state: self.state)
+    }
+
+    // The store narrowed to the keys that start with `prefix` (ADR 0008,
+    // narrowing): the handle reads and writes only those keys. `""` is every
+    // key. A write through it is a write of this store, so a record it
+    // writes is there for the writer to read.
+    pub fn within(self, prefix: String) -> Scoped<T> {
+        Scoped(inner: self, prefix: prefix)
     }
 
     // The label a new record gets: its codec's trust, and never less than
