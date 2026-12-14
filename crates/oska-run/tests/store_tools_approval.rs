@@ -7,10 +7,6 @@
 //! a refused request); and an approval is single use. Each program runs on the
 //! interpreter and natively (`common/mod.rs`). The approver is the terminal
 //! one, reading its answers from the test's standard input.
-#![expect(
-    clippy::expect_used,
-    reason = "test code: a failed expect fails the test"
-)]
 
 mod common;
 
