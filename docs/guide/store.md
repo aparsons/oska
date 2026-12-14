@@ -340,19 +340,53 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0032` | `SnapshotLine` | A line of the snapshot does not check, and the log cannot stand in for it: its hash, its seal, its place, its link to the line before, or the number of lines. `line()` is the snapshot's line, counted from 1. | Stop. Restore the snapshot from a backup, or run `verify` on a copy. |
 | `S0033` | `Mode` | A header names a store mode this version does not know, or the program asked for a mode other than the one the store has. Nothing is written. | Update `oskac`, or open the store in the mode it has (see [store modes](#store-modes)). |
 | `S0034` | `Class` | A `put` or `delete` of a record above `Public` into an Authenticated or Plain store. A header in the file with a class above `Public` is `S0002` instead. Nothing is written. | Keep the record in a Sealed store. |
-| `S0035` | `NoField` | A projection (`Reader.project`, `project_scan`) removes a field that the record does not have. Nothing is read out. | Fix the name; a misspelt name is refused so that it cannot leave a field in a view meant to remove it. |
+| `S0035` | `NoField` | A projection (`Reader.project`, `project_scan`) removes a field that the record does not have. Nothing is read out. | Fix the name; a misspelt name is refused so that it cannot leave a field in a projection meant to remove it. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
 
-## Projections for a model
+## Giving an agent a store
 
-A read that reaches a prompt or a tool result is a projection of the record, with named fields removed before anything is built for the model (ADR 0081, spec #1074). Build one from the record's codec, `store.Projection.removing(codec, ["secret"])`, and read with `rd.project(key, p)` (`Ok(None)` for no record) or `rd.project_scan(query, budget, p)`. A `Projected` has `key`, `value` (the record's JSON without the removed fields) and `label`. Both `Store` and `Reader` have the two reads, and neither writes.
+A program that lets an AI agent use a store does not hand over the `Store`. It makes a handle with less authority, gives that handle to a `std.mcp` toolset, and gives the toolset to the agent (ADR 0081, spec #1074). The limit is then a type, which the checker enforces and the authority report shows, not a sentence in a tool description that a model may ignore.
 
-A projection is attenuation of a read: it holds less of the record, never more, and it never lowers a label. The projected value has the label and the trust flag of the record it came from, as a read gives it (the higher of the record's label and the capability's, ADR 0040), so removing a field does not launder what stays past a sink ceiling (ADR 0029). Lowering a label is declassification and needs a `Declassify` capability. Only the top-level fields of the record are projected, and a field goes with everything it holds. A name that is not a field of the record is `StoreError.NoField` (`S0035`) and nothing is read out; it is never ignored.
+The parts, in the order a program uses them:
 
-## Tools for an agent
+1. [Handles](#handles-with-less-authority): a read-only `Reader`, a prefix-scoped `Scoped`, or an append-only `Inbox`.
+2. [Projections for a model](#projections-for-a-model): which fields of a record reach the prompt.
+3. [Tools for an agent](#tools-for-an-agent): the `std.mcp` toolset over one handle, with its bounds, its approvals and its authority report line.
+4. [Receipts, export and subkeys](#receipts-export-and-subkeys): how to show later what an agent wrote.
+5. [What the agent tools do not do](#what-the-agent-tools-do-not-do): the known limits. Read this before you rely on them.
 
-A program gives an agent a store through a `std.mcp` toolset over one narrowed handle (ADR 0081, spec #1074). The toolset holds that handle and nothing else, so a tool reaches no other store and no wider handle, and a tool the handle cannot support is not in the toolset, so the model is never offered it.
+### Handles with less authority
+
+Each handle is attenuation of the `Store` it was made from (ADR 0008): it holds a subset of that store's authority, and no call on it returns a handle with more.
+
+- `st.read_only()` gives a `Reader<T>`. It has the reads of a store and none of the writes: `put`, `delete`, `batch`, `merge` and `snapshot` are a check error (`E0228`), not a runtime refusal. The full list is under [open a store](#open-a-store).
+- `st.within(prefix)` gives a `Scoped<T>` that reads and writes only keys that start with `prefix`. A write outside the prefix is `Denied` (`S0014`) and writes nothing, `try_get` is `Denied`, and `get`, `label` and `get_rev` see no record there. `Scoped.within(longer)` only attenuates: a prefix that does not start with the handle's own is `Denied`. A `Scoped` has no `snapshot`, `merge`, `len` or `set_actor`, which reach the whole store. The method is called `within`, and the name is open to change; a `Scoped` cannot be made from a `Reader`.
+- `st.inbox()` gives an `Inbox<T>` that can only `append(key, value)`: it reads nothing, never replaces a record, and cannot be turned back into a `Store` or a `Reader`. See [open a store](#open-a-store) for what a failed append returns.
+
+```oska fragment
+fn handles(st: store.Store<Item>) -> store.Reader<Item> {
+    let mine = st.within("agent/7/")
+    let drop_box = st.inbox()
+    st.read_only()
+}
+```
+
+### Projections for a model
+
+A read that reaches a prompt or a tool result is a projection of the record, with named fields removed before anything is built for the model (ADR 0081, spec #1074). Build one from the record's codec, `store.Projection.removing(codec, ["secret"])`, and read with `rd.project(key, p)` (`Ok(None)` for no record) or `rd.project_scan(query, budget, p)`. A `Projected` has `key`, `value` (the record's JSON without the removed fields) and `label`. Both `Store` and `Reader` have the two reads, and neither writes. There is no projection on a `Scoped` handle yet; a `ScopedTools` applies one to what it reads.
+
+A projection is attenuation of a read: it holds less of the record, never more, and it never lowers a label. The projected value has the label and the trust flag of the whole record it came from, as a read gives it (the higher of the record's label and the capability's, ADR 0040), so removing a field does not launder what stays past a sink ceiling (ADR 0029). Lowering a label is declassification and needs a `Declassify` capability. Only the top-level fields of the record are projected, and a field goes with everything it holds: a field inside a nested object cannot be removed on its own, so remove the whole field. A name that is not a field of the record is `StoreError.NoField` (`S0035`) and nothing is read out; it is never ignored.
+
+```oska fragment
+fn without_secret(rd: store.Reader<Item>, p: store.Projection<Item>) -> Result<Option<store.Projected>, store.StoreError> {
+    rd.project("a", p)
+}
+```
+
+### Tools for an agent
+
+A `std.mcp` toolset holds the one handle it is given and nothing else, so a tool reaches no other store and no wider handle, and a tool the handle cannot support is not in the toolset, so the model is never offered it.
 
 | Toolset | Built from | Tools |
 | --- | --- | --- |
@@ -362,14 +396,36 @@ A program gives an agent a store through a `std.mcp` toolset over one narrowed h
 
 `record` is the `json.Schema` of what the codec writes, and `query` is the program's own `store.Query` for `store_list` and `store_explain`: a model never writes a query. Hand the toolset to `mcp.serve`, or drive it with `mcp.handle`.
 
-- **Inputs are untrusted.** Each tool's arguments are checked (unknown arguments, a key of 1 to 256 bytes, an integer of the right range), and a record is checked against `record` and read by the codec, before any write. A refused call is an error result and writes nothing.
+- **Inputs are untrusted.** Each tool's arguments are checked (unknown arguments, a key of 1 to 256 bytes, an integer of the right range), and a record is checked against `record` and read by the codec, before any write. A refused call is an error result and writes nothing. An error does not echo the value that was refused.
 - **A write names the revision it read.** `store_put` and `store_delete` take `rev`, the revision `store_get` gave (`0` to create a key that has no record), and run `put_if` and `delete_if`: a record that changed since is `S0012`. A key outside the prefix is `S0014`. The answer is the write's receipt, `seq` and `head`. Each write is built in two steps inside the toolset, a checked request and then the write, so a gate such as an approval has one place to go between them.
-- **A write can need an approval.** `.requiring_approval()` on `ScopedTools` or `InboxTools` makes `call` refuse each write (`store_put needs an approval`) and write nothing. A write then goes in two calls: `tools.ask(approver, "store_put", args)` checks the arguments and asks the `Approver` (nothing is written), giving an `Approval` or an error; `tools.call_approved("store_put", args, approval)` consumes the approval and writes. The approver is shown the operation as the summary and the key, revision and record as details, escaped, and the approval covers exactly that write: another key, revision, record or tool is refused with `ApprovalError.Mismatch` and leaves it unused, a second use is refused with `Used`, and a read tool, an unknown name or arguments that fail their checks never consume it. The summary names the operation and says the key is in the first detail, because the key is untrusted text and a summary is trusted text. Never build the approver over the standard input of an MCP server (ADR 0079).
+- **A write can need an approval.** `.requiring_approval()` on `ScopedTools` or `InboxTools` makes `call` refuse each write (`store_put needs an approval`) and write nothing. A write then goes in two calls: `tools.ask(approver, "store_put", args)` checks the arguments and asks the `Approver` (nothing is written), giving an `Approval` or an error; `tools.call_approved("store_put", args, approval)` consumes the approval and writes. The approver is shown the operation as the summary and the key, revision and record as details, escaped, and the approval covers exactly that write: another key, revision, record or tool is refused with `ApprovalError.Mismatch` and leaves it unused, a second use is refused with `Used`, and a read tool, an unknown name or arguments that fail their checks never consume it. The summary is fixed text for each operation: it names the operation and says the key is in the first detail, and it does not contain the key, because the key is untrusted text and a summary is trusted text. Never build the approver over the standard input of an MCP server (ADR 0079).
 - **Reads are projections.** A record reaches the model as the `Projection` keeps it, with its revision, and a field the projection removes is never built into an answer.
-- **Answers are bounded.** `store_list` returns at most 50 records a page (`with_limits(rows, bytes)` changes it, to at most 1000), with `next` for the following page, and no answer is more than 16 KiB: a longer one is an error that asks for fewer records, never a cut one. A result whose label is above the model channel's ceiling, `Public` (ADR 0029), is refused. This version has the one classification, so the check does not refuse yet.
-- **A toolset over a writer reads the log afresh on each call.** A handle is a value, and a tool call gets a copy, so a write through the copy would leave the caller's handle behind. A call therefore starts from the log on disk, and a write through one call is seen by the next. This costs a read of the log per call. `ReadTools` holds a `Reader`, which is a snapshot taken when it was made.
-- **The authority report shows the limit.** `st.read_only()`, `st.within(prefix)` and `st.inbox()` are attenuation lines of the function that makes them (`Store -> Scoped: within "agent/"`). A function that holds a `Scoped` handle or a `ScopedTools` reports `Scoped (tools)`, one that holds an `Inbox` or an `InboxTools` reports `Inbox (tools)`, and one that holds a `Reader` or a `ReadTools` reports `DirRead (tools)`, each less than a `Store`'s `CheckpointCapability, DirRead, DirWrite`. Against a baseline, a `Store` becoming one of them is a narrowing, and the other way is a widening (ADR 0081, #1138).
-- **Annotations are conservative.** `tools/list` derives each tool's annotations from what the checker computed it reaches. For these toolsets, which hold their handle behind a type parameter, that is unknown, so every tool is listed as not read-only.
+- **Answers are bounded.** `store_list` returns at most 50 records a page (`with_limits(rows, bytes)` changes it, to at most 1000, on `ReadTools` and `ScopedTools`), with `next` for the following page, and no answer is more than 16 KiB: a longer one is an error that asks for fewer records, never a cut one.
+- **The authority report shows the limit.** `st.read_only()`, `st.within(prefix)` and `st.inbox()` are attenuation lines of the function that makes them (`Store -> Scoped: within "agent/"`). A function that holds a `Scoped` handle or a `ScopedTools` reports `Scoped (tools)`, one that holds an `Inbox` or an `InboxTools` reports `Inbox (tools)`, and one that holds a `Reader` or a `ReadTools` reports `DirRead (tools)`, each less than a `Store`'s `CheckpointCapability, DirRead, DirWrite`. Against a baseline, a `Store` becoming one of them is an attenuation, and the other way is a widening (ADR 0081, #1138).
+
+### Receipts, export and subkeys
+
+Three features let a program show later what an agent did.
+
+- **A receipt for each write.** Every write tool answers with the `seq` and `head` of its [write receipt](#write-receipts), so the agent's write can be found in the log.
+- **A canonical export.** `export_scope(prefix)` gives the records under an agent's prefix as one [canonical export](#canonical-export) with a hash, to compare or to keep.
+- **A subkey for each agent.** In a Sealed store, [`store.agent_key`](#per-agent-subkeys) derives a key for one agent id, so a record sealed under it is readable only with it.
+
+### What the agent tools do not do
+
+Each limit below is known and accepted for this version. A reviewer should not assume more.
+
+- **The sink ceiling is not checked on every result.** A result above the model channel's ceiling, `Public` (ADR 0029), is meant to be refused, but this version has the one classification, so the refusal cannot fire, and no test can show it. The check is on the rows of `store_get` and `store_list` only; a receipt and an `explain` result are not checked. Do not rely on it for a Restricted record; remove the field in the projection, and keep Restricted records out of a store an agent can read.
+- **An export has no sink ceiling check.** A `Reader` can export a record of any label, in the clear. Do not hand an agent's output channel an export of a store that holds more than `Public`.
+- **A receipt shows the size of the log.** `seq` counts every record of the store, not only the agent's, so an agent that can see a receipt can see how many records the log holds, and how fast it grows.
+- **An inbox shows that a key exists.** `append` never replaces a record, so a key that is taken is `Conflict(0, 0)`. The error does not say what the record is or when it was written, but a holder who cannot read can learn that the key is taken by trying it. Choose keys the agent cannot guess, or accept that.
+- **A record does not name its agent.** The only mark of which agent wrote a record is the subkey it is sealed under. There is no agent field or label on the record, so an audit by agent needs the agent id.
+- **A projection removes whole top-level fields.** It cannot remove a field inside a nested object, and a projection with a misspelt name is refused. See [projections for a model](#projections-for-a-model).
+- **An export is the live state, and RFC 8785 in style only.** Its hash covers the live records, not the head or length of the log, so it is not an identity of a store. A record sealed under a subject key is left out of it without a count, so a hash can stamp a state that is partial. Keys sort by code point and numbers are as the codec wrote them. See [canonical export](#canonical-export).
+- **Tool annotations are conservative.** `tools/list` derives each tool's annotations from what the checker computed it reaches. For these toolsets, which hold their handle behind a type parameter, that is unknown, so every tool is listed as not read-only, including the read tools. A host that hides tools it thinks write will see them all as writes.
+- **A toolset over a writer re-reads the log on each call.** A handle is a value, and a tool call gets a copy, so a write through the copy would leave the caller's handle behind. A call therefore starts from the log on disk, and a write through one call is seen by the next. The price is a read of the log for each call, however many records the call touches. `ReadTools` holds a `Reader`, which is a snapshot taken when it was made, so it does not see a later write. A second writer on the same directory is not checked for by the toolset.
+- **`explain` covers a scan, `scan_text` and `scan_int` only.** Not `scan_page`, `scan_range_*` or `scan_ordered`.
+- **`restore` and `put_subject` give no receipt,** and a `Reader` cannot be made into a `Scoped` handle.
 
 ## Revisions and conditional writes
 
