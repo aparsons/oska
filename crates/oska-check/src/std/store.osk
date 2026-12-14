@@ -8062,6 +8062,87 @@ impl<T> Scoped<T> {
     }
 }
 
+// A canonical export of a store or of one scope of it (spec #1074). `content`
+// is canonical JSON, in the style of RFC 8785: no whitespace, every object's
+// members in the order of their keys (by code point, which is the order of
+// RFC 8785 for every key without a character above U+FFFF), numbers as the
+// codec wrote them, and strings escaped as `json.encode` escapes them. It is
+// one line and holds `format`, `records` and `scope`. `records` lists each
+// live record, in the order of its key, as `key`, `label` (`classification`
+// and `trust`, the label a read gives) and `value` (what the codec writes).
+// `scope` is the prefix of an export of one scope, and `null` for the whole
+// store. `hash` is the SHA-256 of `content`, in lowercase hex: the stamp. Two
+// exports of one state are byte-equal, so are their hashes.
+pub struct Export {
+    pub content: Untrusted<String>,
+    pub hash: Untrusted<String>,
+    pub records: Int,
+}
+
+// The value with every object's members put in the order of their keys, at every depth.
+fn canonical(value: json.Value) -> json.Value {
+    match value {
+        json.Value.List(items) => {
+            var out = []
+            for item in items {
+                out.push(canonical(item))
+            }
+            json.Value.List(out)
+        }
+        json.Value.Object(members) => {
+            var out = []
+            for m in members {
+                out.push(json.Member(key: m.key, value: canonical(m.value)))
+            }
+            json.Value.Object(out.sorted_by(|a: json.Member, b: json.Member| text_order(a.key, b.key)))
+        }
+        _ => value
+    }
+}
+
+fn export_state<T>(state: State<T>, codec: Codec<T>, within: Option<Untrusted<String>>) -> Result<Export, StoreError> {
+    var keys = []
+    for entry in state.labels.entries() {
+        let inside = match within {
+            Some(prefix) => entry.key.starts_with(prefix)
+            None => true
+        }
+        if inside {
+            keys.push(entry.key)
+        }
+    }
+    var records = []
+    for key in keys.sorted_by(text_order) {
+        match value_of(state, key) {
+            Ok(Some(value)) => {
+                let label = state.labels.get(key).unwrap_or(state.floor)
+                records.push(json.Value.Object([
+                    json.Member(key: "key", value: json.Value.Text(key)),
+                    json.Member(key: "label", value: json.Value.Object([
+                        json.Member(key: "classification", value: json.Value.Text(label.classification.name())),
+                        json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
+                    ])),
+                    json.Member(key: "value", value: canonical(codec.encode(value))),
+                ]))
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(e)
+            }
+        }
+    }
+    let within_value = match within {
+        Some(prefix) => json.Value.Text(prefix)
+        None => json.Value.Null
+    }
+    let content = json.encode(json.Value.Object([
+        json.Member(key: "format", value: json.Value.Text("oska.store.export.v1")),
+        json.Member(key: "records", value: json.Value.List(records)),
+        json.Member(key: "scope", value: within_value),
+    ]))
+    Ok(Export(content: content, hash: hash(content), records: records.len()))
+}
+
 impl<T> Reader<T> {
     // The value of the subject's record under `key`, as `Store.get_subject`
     // gives it: `Ok(None)` for a key with no subject record, `Locked`
@@ -8126,6 +8207,16 @@ impl<T> Reader<T> {
     // The keys that changed after sequence number `seq`, as `Store.changes_since` gives them.
     pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
         changes_state(self.state, seq, limit)
+    }
+
+    // The whole store as a canonical export, with its hash (`Export`). `codec` writes the records, as the store's own does.
+    pub fn export(self, codec: Codec<T>) -> Result<Export, StoreError> {
+        export_state(self.state, codec, None)
+    }
+
+    // The records whose key starts with `prefix`, and only those, as a canonical export (`Export`), each with its label.
+    pub fn export_scope(self, codec: Codec<T>, prefix: Untrusted<String>) -> Result<Export, StoreError> {
+        export_state(self.state, codec, Some(prefix))
     }
 
     // Every redaction of the store, oldest first: each is a record of the
@@ -8291,6 +8382,16 @@ impl<T> Store<T> {
     // The label of the record under `key`, as `Reader.label` gives it.
     pub fn label(self, key: Untrusted<String>) -> Option<Label> {
         self.state.labels.get(key)
+    }
+
+    // The whole store as a canonical export with its hash, as `Reader.export` gives it, written by the store's own codec.
+    pub fn export(self) -> Result<Export, StoreError> {
+        export_state(self.state, self.codec, None)
+    }
+
+    // The records whose key starts with `prefix` as a canonical export, as `Reader.export_scope` gives it.
+    pub fn export_scope(self, prefix: Untrusted<String>) -> Result<Export, StoreError> {
+        export_state(self.state, self.codec, Some(prefix))
     }
 
     // The keys that changed after sequence number `seq`, at most `limit` of
