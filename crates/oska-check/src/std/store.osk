@@ -134,6 +134,7 @@
 // user code and run as Oska by both backends. The comment block directly
 // above a `pub` item is its description in the API reference.
 
+use std.approval.{Approval, Approver}
 use std.block
 use std.chacha20poly1305
 use std.ed25519
@@ -11389,6 +11390,7 @@ pub cap struct ScopedTools<T> {
     query: Query<T>,
     rows: Int,
     bytes: Int,
+    gated: Bool,
 }
 
 impl<T> ScopedTools<T> {
@@ -11396,12 +11398,80 @@ impl<T> ScopedTools<T> {
     // the schema of what `codec` writes, and be read by `codec`; a read
     // shows it as `projection` keeps it, and `store_list` runs `query`.
     pub fn new(store: Scoped<T>, codec: Codec<T>, record: json.Schema, projection: Projection<T>, query: Query<T>) -> ScopedTools<T> {
-        ScopedTools(store: store, codec: codec, record: record, projection: projection, query: query, rows: TOOL_ROWS, bytes: TOOL_BYTES)
+        ScopedTools(store: store, codec: codec, record: record, projection: projection, query: query, rows: TOOL_ROWS, bytes: TOOL_BYTES, gated: false)
     }
 
     // As `ReadTools.with_limits`.
     pub fn with_limits(self, rows: Int, bytes: Int) -> ScopedTools<T> {
-        ScopedTools(store: self.store, codec: self.codec, record: self.record, projection: self.projection, query: self.query, rows: clamp(rows, 1, 1000), bytes: clamp(bytes, 1, mcp.MAX_LINE))
+        ScopedTools(store: self.store, codec: self.codec, record: self.record, projection: self.projection, query: self.query, rows: clamp(rows, 1, 1000), bytes: clamp(bytes, 1, mcp.MAX_LINE), gated: self.gated)
+    }
+
+    // The same tools, with each write gated on an approval (ADR 0079): `call`
+    // refuses `store_put` and `store_delete` and writes nothing. A write goes
+    // through `ask`, which makes the approval, and `call_approved`, which
+    // consumes it.
+    pub fn requiring_approval(self) -> ScopedTools<T> {
+        ScopedTools(store: self.store, codec: self.codec, record: self.record, projection: self.projection, query: self.query, rows: self.rows, bytes: self.bytes, gated: true)
+    }
+
+    // Ask `approver` whether the write that `name` and `args` describe may
+    // happen. The question names the operation in its summary and the key,
+    // the revision and the record in its details, as the write would do them.
+    // Nothing is written. `Err` says why there is no approval: the arguments
+    // are refused, the tool is not a write, or the answer was no.
+    pub fn ask(self, approver: Approver, name: String, args: json.Value) -> Result<Approval, Untrusted<String>> {
+        match name {
+            "store_put" => {
+                let request = self.prepare_put(args)?
+                match approver.confirm(PUT_SUMMARY, put_details(self.codec, request)) {
+                    Some(approval) => Ok(approval)
+                    None => Err("not approved")
+                }
+            }
+            "store_delete" => {
+                let request = self.prepare_delete(args)?
+                match approver.confirm(DELETE_SUMMARY, delete_details(request)) {
+                    Some(approval) => Ok(approval)
+                    None => Err("not approved")
+                }
+            }
+            _ => Err("{name} is not a write tool")
+        }
+    }
+
+    // Run the write tool `name` with `args` if `approval` was given for
+    // exactly this write, and use it up. An approval for a different write
+    // (another key, revision, record or operation) is refused and stays
+    // unused, a used one is refused, and a read tool or an unknown name
+    // never touches it. A request that fails its checks consumes nothing.
+    pub fn call_approved(self, name: String, args: json.Value, approval: Approval) -> mcp.ToolResult {
+        match name {
+            "store_put" => {
+                let request = match self.prepare_put(args) {
+                    Ok(r) => r
+                    Err(m) => {
+                        return mcp.ToolResult.error(m)
+                    }
+                }
+                match approval.consume(PUT_SUMMARY, put_details(self.codec, request)) {
+                    Ok(()) => self.run_put(request)
+                    Err(e) => mcp.ToolResult.error("{e}")
+                }
+            }
+            "store_delete" => {
+                let request = match self.prepare_delete(args) {
+                    Ok(r) => r
+                    Err(m) => {
+                        return mcp.ToolResult.error(m)
+                    }
+                }
+                match approval.consume(DELETE_SUMMARY, delete_details(request)) {
+                    Ok(()) => self.run_delete(request)
+                    Err(e) => mcp.ToolResult.error("{e}")
+                }
+            }
+            _ => self.call(name, args)
+        }
     }
 
     // The handle as the log has it now: see `resynced`.
@@ -11498,6 +11568,9 @@ impl<T> ScopedTools<T> {
     }
 
     fn put(self, args: json.Value) -> mcp.ToolResult {
+        if self.gated {
+            return mcp.ToolResult.error("store_put needs an approval")
+        }
         match self.prepare_put(args) {
             Ok(request) => self.run_put(request)
             Err(m) => mcp.ToolResult.error(m)
@@ -11529,6 +11602,9 @@ impl<T> ScopedTools<T> {
     }
 
     fn delete(self, args: json.Value) -> mcp.ToolResult {
+        if self.gated {
+            return mcp.ToolResult.error("store_delete needs an approval")
+        }
         match self.prepare_delete(args) {
             Ok(request) => self.run_delete(request)
             Err(m) => mcp.ToolResult.error(m)
@@ -11571,13 +11647,51 @@ pub cap struct InboxTools<T> {
     codec: Codec<T>,
     record: json.Schema,
     bytes: Int,
+    gated: Bool,
 }
 
 impl<T> InboxTools<T> {
     // The tool over `inbox`. A record must match `record`, the schema of what
     // `codec` writes, and be read by `codec`.
     pub fn new(inbox: Inbox<T>, codec: Codec<T>, record: json.Schema) -> InboxTools<T> {
-        InboxTools(inbox: inbox, codec: codec, record: record, bytes: TOOL_BYTES)
+        InboxTools(inbox: inbox, codec: codec, record: record, bytes: TOOL_BYTES, gated: false)
+    }
+
+    // The same tool, gated on an approval: `call` refuses `store_append` and
+    // writes nothing. See `ScopedTools.requiring_approval`.
+    pub fn requiring_approval(self) -> InboxTools<T> {
+        InboxTools(inbox: self.inbox, codec: self.codec, record: self.record, bytes: self.bytes, gated: true)
+    }
+
+    // Ask `approver` whether the append that `args` describes may happen:
+    // see `ScopedTools.ask`. Nothing is written.
+    pub fn ask(self, approver: Approver, name: String, args: json.Value) -> Result<Approval, Untrusted<String>> {
+        if name != "store_append" {
+            return Err("{name} is not a write tool")
+        }
+        let request = self.prepare_append(args)?
+        match approver.confirm(APPEND_SUMMARY, put_details(self.codec, request)) {
+            Some(approval) => Ok(approval)
+            None => Err("not approved")
+        }
+    }
+
+    // Run `store_append` with `args` if `approval` was given for exactly this
+    // append, and use it up: see `ScopedTools.call_approved`.
+    pub fn call_approved(self, name: String, args: json.Value, approval: Approval) -> mcp.ToolResult {
+        if name != "store_append" {
+            return self.call(name, args)
+        }
+        let request = match self.prepare_append(args) {
+            Ok(r) => r
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        match approval.consume(APPEND_SUMMARY, put_details(self.codec, request)) {
+            Ok(()) => self.run_append(request)
+            Err(e) => mcp.ToolResult.error("{e}")
+        }
     }
 
     // The arguments of `store_append`, checked: nothing is written here.
@@ -11605,6 +11719,9 @@ impl<T> InboxTools<T> {
     }
 
     fn append(self, args: json.Value) -> mcp.ToolResult {
+        if self.gated {
+            return mcp.ToolResult.error("store_append needs an approval")
+        }
         match self.prepare_append(args) {
             Ok(request) => self.run_append(request)
             Err(m) => mcp.ToolResult.error(m)
@@ -11628,6 +11745,27 @@ impl<T> mcp.Toolset for InboxTools<T> {
             _ => mcp.ToolResult.error("no such tool")
         }
     }
+}
+
+// What an approver is shown for a write: the operation as the summary (text
+// the program wrote), and the key, revision and record, which a model chose,
+// as details (an approver shows them escaped). An approval is for exactly
+// these, so it cannot be used for another key, revision, record or tool.
+const PUT_SUMMARY: String = "store_put: write the record under the key in the first detail"
+const DELETE_SUMMARY: String = "store_delete: delete the record under the key in the first detail"
+const APPEND_SUMMARY: String = "store_append: add the record under the key in the first detail"
+
+fn put_details<T>(codec: Codec<T>, request: PutRequest<T>) -> List<Untrusted<String>> {
+    let key = request.key
+    let rev = request.rev
+    let record = json.encode(codec.encode(request.value))
+    ["key: {key}", "rev: {rev}", "value: {record}"]
+}
+
+fn delete_details(request: DeleteRequest) -> List<Untrusted<String>> {
+    let key = request.key
+    let rev = request.rev
+    ["key: {key}", "rev: {rev}"]
 }
 
 fn clamp(n: Int, least: Int, most: Int) -> Int {
