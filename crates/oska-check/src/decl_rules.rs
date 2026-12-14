@@ -159,7 +159,7 @@ pub fn scope_escapes(span: Span, place: &str) -> Diagnostic {
 /// parameters.
 fn holds_scope(ty: &Type) -> bool {
     match &ty.kind {
-        TypeKind::Unit => false,
+        TypeKind::Unit | TypeKind::Length(_) | TypeKind::LengthExpr { .. } => false,
         TypeKind::Fn { return_type, .. } => return_type.as_deref().is_some_and(holds_scope),
         TypeKind::Path { segments, args } => {
             matches!(segments.as_slice(), [only] if only.name == SCOPE)

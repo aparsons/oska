@@ -748,6 +748,46 @@ impl<T, E> Result<T, E> {
     pub fn err(self) -> Option<E>
 }
 
+// An array of exactly `N` items, where `N` is an integer written in the type:
+// `Array<Int, 3>` and `Array<Int, 4>` are different types, and giving one
+// where the other is expected is a compile error (`E0238`). `[a, b, c]`
+// makes one where an array type is expected. An array is a value (ADR 0001):
+// a copy made before a `set` does not see it.
+pub struct Array<T, const N: Int> { handle: Int }
+
+impl<T, const N: Int> Array<T, N> {
+    // The number of items, which is `N`.
+    pub fn len(self) -> Int
+    // The item at `index`, from 0, or `None` when the index is out of
+    // bounds.
+    pub fn get(self, index: Int) -> Option<T>
+    // The item at `index`. An index out of bounds panics (`P0002`); an
+    // integer literal out of bounds is a compile error (`E0239`).
+    pub fn at(self, index: Int) -> T
+    // Replace the item at `index` with `item`. The array must be a `var`.
+    // An index out of bounds panics (`P0002`) and `set` never changes the
+    // length.
+    pub fn set(var self, index: Int, item: T)
+    // The array of `items`, or an `ArrayLengthError` when `items` does not
+    // have exactly `N` items. `N` comes from the type the result is
+    // given, as in `let a: Result<Array<Int, 3>, ArrayLengthError> =
+    // Array.from_list(xs)`. It never panics.
+    pub fn from_list(items: List<T>) -> Result<Array<T, N>, ArrayLengthError>
+}
+
+// An array of bytes and `Bytes` convert both ways.
+impl<const N: Int> Array<U8, N> {
+    // The same bytes as `Bytes`.
+    pub fn to_bytes(self) -> Bytes
+    // The array of `bytes`, or an `ArrayLengthError` when `bytes` does not
+    // have exactly `N` bytes. It never panics.
+    pub fn from_bytes(bytes: Bytes) -> Result<Array<U8, N>, ArrayLengthError>
+}
+
+// Why `Array.from_list` or `Array.from_bytes` refused: the array type
+// wants `expected` items and the source had `found`.
+pub struct ArrayLengthError { pub expected: Int, pub found: Int }
+
 // A growable list. `[a, b, c]` makes one, and `for item in list` visits
 // its items in order.
 pub struct List<T> { handle: Int }

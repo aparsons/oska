@@ -1168,3 +1168,12 @@ fn the_places_the_lean_typing_rejects_the_checker_rejects() {
         "the export should be a plain call:\n{json}"
     );
 }
+
+#[test]
+fn a_program_that_uses_an_array_is_refused_at_the_word_array() {
+    assert_refused(
+        "fn main() {\n    let a: Array<Int, 2> = [1, 2]\n    let _ = a.len()\n}\n",
+        "a fixed-size array (`Array`), whose length is part of its type, as Oska Core has no generics",
+        "Array",
+    );
+}

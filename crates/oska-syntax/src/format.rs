@@ -748,7 +748,14 @@ impl Printer<'_> {
         let params: Vec<Doc> = generics
             .iter()
             .map(|g| {
-                let mut parts = vec![text(&g.name.name)];
+                let mut parts = vec![];
+                if g.is_const {
+                    parts.push(text("const "));
+                }
+                parts.push(text(&g.name.name));
+                if g.is_const {
+                    parts.push(text(": Int"));
+                }
                 for (i, bound) in g.bounds.iter().enumerate() {
                     parts.push(text(if i == 0 { ": " } else { " + " }));
                     parts.push(self.ty(bound));
@@ -843,6 +850,27 @@ impl Printer<'_> {
     fn ty(&self, ty: &Type) -> Doc {
         match &ty.kind {
             TypeKind::Unit => text("()"),
+            TypeKind::Length(digits) => text(digits.clone()),
+            TypeKind::LengthExpr { op, lhs, rhs } => {
+                let own = length_precedence(*op);
+                let side = |ty: &Type, tighter: bool| {
+                    let doc = self.ty(ty);
+                    match &ty.kind {
+                        TypeKind::LengthExpr { op, .. }
+                            if length_precedence(*op) < own
+                                || (tighter && length_precedence(*op) == own) =>
+                        {
+                            cat(vec![text("("), doc, text(")")])
+                        }
+                        _ => doc,
+                    }
+                };
+                cat(vec![
+                    side(lhs, false),
+                    text(format!(" {} ", op.text())),
+                    side(rhs, true),
+                ])
+            }
             TypeKind::Path { segments, args } => {
                 let path: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
                 let mut parts = vec![text(path.join("."))];
@@ -1232,5 +1260,13 @@ impl Printer<'_> {
                 cat(vec![path, delimited("(", ")", docs)])
             }
         }
+    }
+}
+
+/// How tightly a length operator binds: `* / %` over `+ -`.
+fn length_precedence(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 2,
+        _ => 1,
     }
 }

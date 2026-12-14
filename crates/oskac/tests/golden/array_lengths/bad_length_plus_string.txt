@@ -1,0 +1,8 @@
+$ oskac check main.osk
+--- stdout
+fn f: pure
+fn main: Stdout (io)
+--- stderr
+main.osk:1:37: error[E0446]: a length is an integer, a length parameter, or a sum or product of those, written with `+` and `*`; this is neither, so name a length parameter (`const N: Int`) or write an integer (bytes 36..42)
+--- exit Some(1)
+

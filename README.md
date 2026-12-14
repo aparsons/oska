@@ -4,6 +4,8 @@
 
 **Install, docs and guides:** [oskalang.dev](https://oskalang.dev), and the [install guide](docs/guide/install.md) for the one-line installer.
 
+**Support Oska:** [help build it on GoFundMe](https://www.gofundme.com/f/help-build-oska-a-safer-programming-language-for-ai), or see [Support Oska](docs/support.md). Giving is optional.
+
 > Status: pre-alpha. Nothing here is stable; the language design is being worked out in [`docs/design.md`](docs/design.md), with key decisions recorded in [`docs/adr/`](docs/adr/).
 
 ## Why Oska?
