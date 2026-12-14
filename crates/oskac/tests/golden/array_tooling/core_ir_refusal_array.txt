@@ -1,0 +1,2 @@
+refused: a fixed-size array (`Array`), whose length is part of its type, as Oska Core has no generics at 23..28 is outside Oska Core
+text: Array

@@ -183,6 +183,7 @@ pub(crate) fn build(
         entries: Vec::new(),
         scopes: Vec::new(),
         generics: Vec::new(),
+        length_params: Vec::new(),
         self_type: None,
         decls,
         holders: HashSet::new(),
@@ -343,6 +344,34 @@ pub fn type_text(ty: &ast::Type) -> String {
             }
         }
         TypeKind::Unit => "()".to_string(),
+        TypeKind::Length(digits) => digits.clone(),
+        TypeKind::LengthExpr { op, lhs, rhs } => {
+            let precedence = |ty: &ast::Type| match &ty.kind {
+                TypeKind::LengthExpr {
+                    op: ast::BinaryOp::Mul | ast::BinaryOp::Div | ast::BinaryOp::Rem,
+                    ..
+                } => 2,
+                TypeKind::LengthExpr { .. } => 1,
+                _ => 3,
+            };
+            let own = if matches!(
+                op,
+                ast::BinaryOp::Mul | ast::BinaryOp::Div | ast::BinaryOp::Rem
+            ) {
+                2
+            } else {
+                1
+            };
+            let side = |ty: &ast::Type, strict: bool| {
+                let text = type_text(ty);
+                if precedence(ty) < own || (strict && precedence(ty) == own) {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            };
+            format!("{} {} {}", side(lhs, false), op.text(), side(rhs, true))
+        }
         TypeKind::Fn {
             cap,
             params,
@@ -373,7 +402,30 @@ fn fn_signature(f: &FnDecl) -> String {
         .return_type
         .as_ref()
         .map_or(String::new(), |t| format!(" -> {}", type_text(t)));
-    format!("fn {}({}){ret}", short(&f.name.name), params.join(", "))
+    let generics = if f.generics.is_empty() {
+        String::new()
+    } else {
+        let written: Vec<String> = f
+            .generics
+            .iter()
+            .map(|g| {
+                if g.is_const {
+                    format!("const {}: Int", g.name.name)
+                } else if g.bounds.is_empty() {
+                    g.name.name.clone()
+                } else {
+                    let bounds: Vec<String> = g.bounds.iter().map(type_text).collect();
+                    format!("{}: {}", g.name.name, bounds.join(" + "))
+                }
+            })
+            .collect();
+        format!("<{}>", written.join(", "))
+    };
+    format!(
+        "fn {}{generics}({}){ret}",
+        short(&f.name.name),
+        params.join(", ")
+    )
 }
 
 /// The last segment of an item's key: what the author wrote.
@@ -403,6 +455,9 @@ struct Builder<'a> {
     scopes: Vec<(String, Span, Kind)>,
     /// The generic parameters in scope, innermost last.
     generics: Vec<(String, Span)>,
+    /// The definition span of each length parameter (`const N: Int`), which
+    /// hover shows as written (ADR 0071).
+    length_params: Vec<Span>,
     /// The key of the type whose methods are being walked.
     self_type: Option<String>,
     decls: &'a Decls<'a>,
@@ -584,7 +639,11 @@ impl Builder<'_> {
         for param in params {
             self.generics
                 .push((param.name.name.clone(), param.name.span));
-            self.define(param.name.span, Kind::TypeParam, &param.name.name, None);
+            let ty = param.is_const.then(|| {
+                self.length_params.push(param.name.span);
+                format!("const {}: Int", param.name.name)
+            });
+            self.define(param.name.span, Kind::TypeParam, &param.name.name, ty);
         }
         for param in params {
             for bound in &param.bounds {
@@ -668,12 +727,16 @@ impl Builder<'_> {
                         None
                     };
                     if let Some(def) = generic {
+                        let ty = self
+                            .length_params
+                            .contains(&def)
+                            .then(|| format!("const {}: Int", first.name));
                         self.push(
                             first.span,
                             Kind::TypeParam,
                             Role::Reference,
                             &first.name,
-                            None,
+                            ty,
                             Some(def),
                         );
                     } else if let Some(def) = self.globals.types.get(&first.name).copied() {
@@ -691,7 +754,11 @@ impl Builder<'_> {
                     self.type_ref(arg);
                 }
             }
-            TypeKind::Unit => {}
+            TypeKind::Unit | TypeKind::Length(_) => {}
+            TypeKind::LengthExpr { lhs, rhs, .. } => {
+                self.type_ref(lhs);
+                self.type_ref(rhs);
+            }
             TypeKind::Fn {
                 params,
                 return_type,
