@@ -350,6 +350,25 @@ A read that reaches a prompt or a tool result is a projection of the record, wit
 
 A projection is attenuation of a read: it holds less of the record, never more, and it never lowers a label. The projected value has the label and the trust flag of the record it came from, as a read gives it (the higher of the record's label and the capability's, ADR 0040), so removing a field does not launder what stays past a sink ceiling (ADR 0029). Lowering a label is declassification and needs a `Declassify` capability. Only the top-level fields of the record are projected, and a field goes with everything it holds. A name that is not a field of the record is `StoreError.NoField` (`S0035`) and nothing is read out; it is never ignored.
 
+## Tools for an agent
+
+A program gives an agent a store through a `std.mcp` toolset over one narrowed handle (ADR 0081, spec #1074). The toolset holds that handle and nothing else, so a tool reaches no other store and no wider handle, and a tool the handle cannot support is not in the toolset, so the model is never offered it.
+
+| Toolset | Built from | Tools |
+| --- | --- | --- |
+| `store.ReadTools.new(st.read_only(), projection, query)` | a `Reader` | `store_get`, `store_list`, `store_explain` |
+| `store.ScopedTools.new(st.within(prefix), codec, record, projection, query)` | a `Scoped` handle | `store_get`, `store_list`, `store_put`, `store_delete` |
+| `store.InboxTools.new(st.inbox(), codec, record)` | an `Inbox` | `store_append` |
+
+`record` is the `json.Schema` of what the codec writes, and `query` is the program's own `store.Query` for `store_list` and `store_explain`: a model never writes a query. Hand the toolset to `mcp.serve`, or drive it with `mcp.handle`.
+
+- **Inputs are untrusted.** Each tool's arguments are checked (unknown arguments, a key of 1 to 256 bytes, an integer of the right range), and a record is checked against `record` and read by the codec, before any write. A refused call is an error result and writes nothing.
+- **A write names the revision it read.** `store_put` and `store_delete` take `rev`, the revision `store_get` gave (`0` to create a key that has no record), and run `put_if` and `delete_if`: a record that changed since is `S0012`. A key outside the prefix is `S0014`. The answer is the write's receipt, `seq` and `head`. Each write is built in two steps inside the toolset, a checked request and then the write, so a gate such as an approval has one place to go between them.
+- **Reads are projections.** A record reaches the model as the `Projection` keeps it, with its revision, and a field the projection removes is never built into an answer.
+- **Answers are bounded.** `store_list` returns at most 50 records a page (`with_limits(rows, bytes)` changes it, to at most 1000), with `next` for the following page, and no answer is more than 16 KiB: a longer one is an error that asks for fewer records, never a cut one. A result whose label is above the model channel's ceiling, `Public` (ADR 0029), is refused. This version has the one classification, so the check does not refuse yet.
+- **A toolset over a writer reads the log afresh on each call.** A handle is a value, and a tool call gets a copy, so a write through the copy would leave the caller's handle behind. A call therefore starts from the log on disk, and a write through one call is seen by the next. This costs a read of the log per call. `ReadTools` holds a `Reader`, which is a snapshot taken when it was made.
+- **Annotations are conservative.** `tools/list` derives each tool's annotations from what the checker computed it reaches. For these toolsets, which hold their handle behind a type parameter, that is unknown, so every tool is listed as not read-only.
+
 ## Revisions and conditional writes
 
 Every key has a **revision**: the sequence number of the write that last changed it. `get_rev(key)` returns it, and `0` for a key with no record, whether it was never written or was deleted. A new `put` gives a new revision, so a key that is deleted and written again has a different one. The revision is rebuilt in memory while the log replays, and a snapshot records each live key's revision as a `rev` member of its record, so it survives a snapshot and a reopen. The log's format is unchanged. The snapshot gains that one optional member: a reader that predates it reads only the members it knows and ignores `rev`, and a snapshot with no `rev` (one written before revisions) is read with each record at the snapshot's own sequence number, which is a revision a conditional write can name.
