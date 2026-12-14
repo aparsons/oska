@@ -340,8 +340,15 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0032` | `SnapshotLine` | A line of the snapshot does not check, and the log cannot stand in for it: its hash, its seal, its place, its link to the line before, or the number of lines. `line()` is the snapshot's line, counted from 1. | Stop. Restore the snapshot from a backup, or run `verify` on a copy. |
 | `S0033` | `Mode` | A header names a store mode this version does not know, or the program asked for a mode other than the one the store has. Nothing is written. | Update `oskac`, or open the store in the mode it has (see [store modes](#store-modes)). |
 | `S0034` | `Class` | A `put` or `delete` of a record above `Public` into an Authenticated or Plain store. A header in the file with a class above `Public` is `S0002` instead. Nothing is written. | Keep the record in a Sealed store. |
+| `S0035` | `NoField` | A projection (`Reader.project`, `project_scan`) removes a field that the record does not have. Nothing is read out. | Fix the name; a misspelt name is refused so that it cannot leave a field in a view meant to remove it. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
+
+## Projections for a model
+
+A read that reaches a prompt or a tool result is a projection of the record, with named fields removed before anything is built for the model (ADR 0081, spec #1074). Build one from the record's codec, `store.Projection.removing(codec, ["secret"])`, and read with `rd.project(key, p)` (`Ok(None)` for no record) or `rd.project_scan(query, budget, p)`. A `Projected` has `key`, `value` (the record's JSON without the removed fields) and `label`. Both `Store` and `Reader` have the two reads, and neither writes.
+
+A projection is attenuation of a read: it holds less of the record, never more, and it never lowers a label. The projected value has the label and the trust flag of the record it came from, as a read gives it (the higher of the record's label and the capability's, ADR 0040), so removing a field does not launder what stays past a sink ceiling (ADR 0029). Lowering a label is declassification and needs a `Declassify` capability. Only the top-level fields of the record are projected, and a field goes with everything it holds. A name that is not a field of the record is `StoreError.NoField` (`S0035`) and nothing is read out; it is never ignored.
 
 ## Revisions and conditional writes
 

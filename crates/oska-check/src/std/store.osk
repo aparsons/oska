@@ -388,10 +388,15 @@ pub enum StoreError {
     // store that names no actor: call `set_actor` first (ADR 0057). Nothing was
     // changed.
     NoActor,
+    // `S0035`: a projection named a field that the record does not have
+    // (ADR 0081, #1134): the name. Nothing was read for the model. A name
+    // that is not a field is refused, never ignored, so a misspelt name
+    // cannot leave a field in a view that was meant to remove it.
+    NoField(String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0034`, one for each variant.
+    // The error's stable code: `S0001` to `S0035`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -428,6 +433,7 @@ impl StoreError {
             StoreError.NotHeld => "S0027"
             StoreError.AlreadyHeld => "S0028"
             StoreError.NoActor => "S0029"
+            StoreError.NoField(_) => "S0035"
         }
     }
 
@@ -469,6 +475,7 @@ impl StoreError {
             StoreError.NotHeld => "The subject is not on legal hold"
             StoreError.AlreadyHeld => "The subject is already on legal hold"
             StoreError.NoActor => "A keyring change names no actor"
+            StoreError.NoField(_) => "A projection names a field the record does not have"
         }
     }
 
@@ -492,6 +499,7 @@ impl StoreError {
             StoreError.Seal(_) => 0
             StoreError.Limit(_, _) => 0
             StoreError.NoIndex(_) => 0
+            StoreError.NoField(_) => 0
             StoreError.Conflict(_, _) => 0
             StoreError.TooOld(_, _) => 0
             StoreError.Denied => 0
@@ -555,6 +563,7 @@ impl StoreError {
             StoreError.Migration(why) => why
             StoreError.Batch(count, why) => "{count} writes: {why}"
             StoreError.NoIndex(name) => "no index named {name}"
+            StoreError.NoField(name) => "the record has no field named {name}"
             StoreError.SnapshotLine(_, why) => why
             StoreError.Held => "the subject is on hold: release it first"
             StoreError.NotHeld => "the subject is not on hold"
@@ -661,6 +670,7 @@ impl StoreError {
                 "store: batch refused: {why}"
             }
             StoreError.NoIndex(name) => "store: no index named {name}"
+            StoreError.NoField(name) => "store: projection: the record has no field named {name}"
             StoreError.SnapshotLine(line, why) => "store: corrupt snapshot: line {line}: {why}"
             StoreError.Held => {
                 let why = self.reason()
@@ -2317,6 +2327,109 @@ fn page_ordered<T>(state: State<T>, name: String, query: Query<T>, budget: Int, 
     }
     let next = if seen < total { Some(Cursor(offset: seen)) } else { None }
     Ok(Page(rows: rows, next: next))
+}
+
+// A projection for a read that reaches a model (ADR 0081, spec #1074, ticket
+// #1134): the codec that turns a record into JSON and the names of the
+// fields to remove. Build it with `Projection.removing`, read with
+// `Reader.project` or `Reader.project_scan`. The fields go before anything
+// is built for the model; a view made afterwards is too late.
+//
+// It is attenuation of a read: a projection holds less of the record than
+// the record, and the label stays. What is kept has the label it had, so the
+// projected value has the record's label and its trust flag (ADR 0006, ADR
+// 0029, ADR 0040). Removing a field never lowers a label: lowering one is
+// declassification and needs a `Declassify` capability. A name that is not a
+// field of the record is `NoField` (`S0035`), never ignored. Only the top
+// level of the record is projected; a field is removed with what it holds.
+pub struct Projection<T> {
+    to_value: fn(T) -> json.Value,
+    removed: List<String>,
+}
+
+impl<T> Projection<T> {
+    // A projection of records of `codec` without the fields named in
+    // `removed`.
+    pub fn removing(codec: Codec<T>, removed: List<String>) -> Projection<T> {
+        Projection(to_value: codec.to_value, removed: removed)
+    }
+
+    // The names of the fields the projection removes.
+    pub fn removed(self) -> List<String> {
+        self.removed
+    }
+}
+
+// A record as a model may read it: its key, its value as JSON with the
+// removed fields gone, and the label of the record it came from (the higher
+// of the label it was written with and the capability's). A projection never
+// changes the label of what it keeps.
+pub struct Projected {
+    pub key: Untrusted<String>,
+    pub value: json.Value,
+    pub label: Label,
+}
+
+// `value` without the members named in `removed`, or `NoField` for the first
+// name that is not a member. A value that is not an object has no fields, so
+// any name is refused and an empty `removed` keeps it as it is.
+fn remove_fields(value: json.Value, removed: List<String>) -> Result<json.Value, StoreError> {
+    for name in removed {
+        match value.get(name) {
+            Some(_) => {}
+            None => {
+                return Err(StoreError.NoField(name))
+            }
+        }
+    }
+    match value {
+        json.Value.Object(members) => {
+            var kept: List<json.Member> = []
+            for member in members {
+                var drop = false
+                for name in removed {
+                    if member.key == name {
+                        drop = true
+                    }
+                }
+                if !drop {
+                    kept.push(member)
+                }
+            }
+            Ok(json.Value.Object(kept))
+        }
+        _ => Ok(value)
+    }
+}
+
+fn project_row<T>(projection: Projection<T>, key: Untrusted<String>, value: T, label: Label) -> Result<Projected, StoreError> {
+    let to_value = projection.to_value
+    let kept = remove_fields(to_value(value), projection.removed)?
+    Ok(Projected(key: key, value: kept, label: label))
+}
+
+fn project_state<T>(state: State<T>, key: Untrusted<String>, projection: Projection<T>) -> Result<Option<Projected>, StoreError> {
+    match value_of(state, key)? {
+        Some(v) => {
+            let label = match state.labels.get(key) {
+                Some(l) => l
+                None => higher(Label(classification: Classification.Public, trust: Trust.Untrusted), state.floor)
+            }
+            let p = project_row(projection, key, v, label)?
+            Ok(Some(p))
+        }
+        None => Ok(None)
+    }
+}
+
+fn project_scan_state<T>(state: State<T>, query: Query<T>, budget: Int, projection: Projection<T>) -> Result<List<Projected>, StoreError> {
+    let rows = scan_state(state, query, budget)?
+    var out: List<Projected> = []
+    for row in rows {
+        let p = project_row(projection, row.key, row.value, row.label)?
+        out.push(p)
+    }
+    Ok(out)
 }
 
 // A record that a scan found: its key, its value, and its label, which is
@@ -8067,6 +8180,20 @@ impl<T> Reader<T> {
         scan_state(self.state, query, budget)
     }
 
+    // The record under `key` as a model may read it: a projection without the
+    // fields the projection removes, and the label of the record (ADR 0081).
+    // `Ok(None)` when there is no record, `NoField` (`S0035`) for a name that
+    // is not a field of the record. Nothing is written.
+    pub fn project(self, key: Untrusted<String>, projection: Projection<T>) -> Result<Option<Projected>, StoreError> {
+        project_state(self.state, key, projection)
+    }
+
+    // The live records that `query` matches, each projected as `project`
+    // gives it, in the order of `scan`.
+    pub fn project_scan(self, query: Query<T>, budget: Int, projection: Projection<T>) -> Result<List<Projected>, StoreError> {
+        project_scan_state(self.state, query, budget, projection)
+    }
+
     // How `scan(query, budget)` would run, without running it: a `Plan` with
     // the access, the conditions, the estimate of records read and, for a
     // query over its budget, the `Budget` error the scan would give. It reads
@@ -8307,6 +8434,20 @@ impl<T> Store<T> {
     // The live records that `query` matches, as `Reader.scan` gives them.
     pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
         scan_state(self.state, query, budget)
+    }
+
+    // The record under `key` as a model may read it: a projection without the
+    // fields the projection removes, and the label of the record (ADR 0081).
+    // `Ok(None)` when there is no record, `NoField` (`S0035`) for a name that
+    // is not a field of the record. Nothing is written.
+    pub fn project(self, key: Untrusted<String>, projection: Projection<T>) -> Result<Option<Projected>, StoreError> {
+        project_state(self.state, key, projection)
+    }
+
+    // The live records that `query` matches, each projected as `project`
+    // gives it, in the order of `scan`.
+    pub fn project_scan(self, query: Query<T>, budget: Int, projection: Projection<T>) -> Result<List<Projected>, StoreError> {
+        project_scan_state(self.state, query, budget, projection)
     }
 
     // How `scan(query, budget)` would run, without running it: a `Plan` with
