@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// A program that hands an agent a narrowed store handle, three ways: a
+// A program that hands an agent an attenuated store handle, three ways: a
 // read-only handle, a handle restricted to a key prefix, and an inbox
 // (ADR 0081, #1138). Each is built into a `std.mcp` toolset over that one
 // handle, so the authority report lists the handle as less than the store.

@@ -293,6 +293,44 @@ fn explain_has_a_bounded_json_form() {
 }
 
 #[test]
+fn explain_shows_a_long_index_name_as_its_length() {
+    // The name is the caller's text, so a plan shows at most 64 bytes of it:
+    // a longer name is shown as its length, and the plan stays small.
+    let mut host = written();
+    let body = r#"    match store.read_protected(read, key, codec, cp) {
+        Ok(rd) => {
+            let q: store.Query<Item> = store.Query.all()
+            let long = "x".repeat(5000)
+            let edge = "y".repeat(64)
+            let over = "z".repeat(65)
+            let a = rd.explain_text(long, "pen", q, 10)
+            io.println(a.line())?
+            io.println(json.encode(a.to_json()))?
+            io.println(rd.explain_int(edge, 1, q, 10).line())?
+            io.println(rd.explain_int(over, 1, q, 10).line())?
+        }
+        Err(e) => io.println(e.message())?
+    }"#;
+    let got = run_differential_with(&mut host, body);
+    let lines: Vec<&str> = got.lines().collect();
+    assert_eq!(
+        lines[0],
+        "plan: index; index (a name of 5000 bytes); conditions 0; ordered no; estimate 0 of budget 10; fails S0031"
+    );
+    assert!(
+        lines[1].contains("\"index\":\"(a name of 5000 bytes)\""),
+        "{got}"
+    );
+    assert!(!got.contains("xxxxxxxx"), "{got}");
+    assert!(
+        lines[2].contains(&format!("index {};", "y".repeat(64))),
+        "{got}"
+    );
+    assert!(lines[3].contains("index (a name of 65 bytes);"), "{got}");
+    assert!(got.len() < 800, "{}", got.len());
+}
+
+#[test]
 fn explain_output_matches_its_golden_file() {
     let mut host = written();
     let mut out = String::new();

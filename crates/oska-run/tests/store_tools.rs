@@ -286,6 +286,72 @@ fn attack_a_hostile_input_is_refused_before_any_write() {
 }
 
 #[test]
+fn attack_an_error_names_the_rule_and_never_echoes_the_value_it_refused() {
+    // Every call carries LEAKVAL where the rule is broken: as a value of the
+    // wrong type, in a member the schema does not name, in an argument the
+    // tool does not take, in a key that is too long, in a tool name that is
+    // not one. No answer may contain it. The control: the same text in a
+    // record that is valid is stored and a read shows it, so the check below
+    // can see it when a message does echo it. A schema violation names a
+    // path (`$.qty`, and `$.admin` for a member that the schema does not
+    // name), never the value there.
+    let text = output(
+        r#"        let tools = store.ScopedTools.new(st.within("a/"), codec, schema(), projection, all)
+        let calls = [
+            "\{\"key\":\"a/9\",\"rev\":0,\"value\":\{\"name\":\"n\",\"qty\":\"LEAKVAL\",\"secret\":\"s\"\}\}",
+            "\{\"key\":\"a/9\",\"rev\":0,\"value\":\{\"name\":[\"LEAKVAL\"],\"qty\":1,\"secret\":\"s\"\}\}",
+            "\{\"key\":\"a/9\",\"rev\":0,\"value\":\{\"name\":\"n\",\"qty\":1,\"secret\":\"s\",\"admin\":\"LEAKVAL\"\}\}",
+            "\{\"key\":\"a/9\",\"rev\":0,\"value\":\{\"name\":\"n\",\"qty\":1,\"secret\":\"s\",\"a b\":\"LEAKVAL\"\}\}",
+            "\{\"key\":\"a/9\",\"rev\":0,\"value\":\"LEAKVAL\"\}",
+            "\{\"key\":\"a/9\",\"rev\":\"LEAKVAL\",\"value\":\{\"name\":\"n\",\"qty\":1,\"secret\":\"s\"\}\}",
+            "\{\"key\":\"a/9\",\"rev\":0,\"LEAKVAL\":1,\"value\":\{\"name\":\"n\",\"qty\":1,\"secret\":\"s\"\}\}",
+            "\{\"key\":7,\"rev\":0,\"value\":\"LEAKVAL\"\}",
+        ]
+        var shown = ""
+        for c in calls {
+            let r = show(tools.call("store_put", args(c)))
+            shown = "{shown}{r}\n"
+        }
+        let k = "LEAKVAL".repeat(60)
+        let long = show(tools.call("store_put", args("\{\"key\":\"a/{k}\",\"rev\":0,\"value\":\{\"name\":\"n\",\"qty\":1,\"secret\":\"s\"\}\}")))
+        let get = show(tools.call("store_get", args("\{\"key\":\"a/LEAKVAL\",\"LEAKVAL\":1\}")))
+        let none = show(tools.call("LEAKVAL", args("\{\}")))
+        let control_put = show(tools.call("store_put", args("\{\"key\":\"a/ok\",\"rev\":0,\"value\":\{\"name\":\"LEAKVAL\",\"qty\":1,\"secret\":\"s\"\}\}")))
+        let control_get = show(tools.call("store_get", args("\{\"key\":\"a/ok\"\}")))
+        "{shown}{long}\n{get}\n{none}\n{control_put}\n{control_get}""#,
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 13, "{text}");
+    // The control shows the harness sees the text when it is returned.
+    assert!(lines[11].starts_with("ok: "), "control: {text}");
+    assert!(lines[12].contains("LEAKVAL"), "control: {text}");
+    for (i, line) in lines[..11].iter().enumerate() {
+        assert!(line.starts_with("error: "), "{line}");
+        assert!(
+            !line.contains("LEAKVAL"),
+            "call {i} echoes the value: {line}"
+        );
+    }
+    // A schema violation names the path and what was expected.
+    assert_eq!(
+        lines[0],
+        "error: value is not a record: $.qty: expected an integer"
+    );
+    assert_eq!(
+        lines[1],
+        "error: value is not a record: $.name: expected a string"
+    );
+    assert_eq!(
+        lines[2],
+        "error: value is not a record: $.admin: expected no member by this name"
+    );
+    assert_eq!(
+        lines[3],
+        "error: value is not a record: $.(member 4): expected no member by this name"
+    );
+}
+
+#[test]
 fn attack_hostile_text_in_a_record_is_stored_as_data_and_stays_untrusted() {
     let text = output(
         r#"        let tools = store.ScopedTools.new(st.within("a/"), codec, schema(), projection, all)
@@ -459,4 +525,34 @@ fn a_call_through_the_server_checks_the_arguments_against_the_schema_first() {
         "{flagged} {n}""#,
     );
     assert_eq!(text, "true 3\n");
+}
+
+/// A record with no label is refused by a tool, never shown as `Public` and
+/// `Trusted` (it fails closed). A well-formed store has a label for every
+/// record, so no program can build the case: the store module's own code is
+/// what holds the rule, and this test pins it there. The refusal and its
+/// message are `tool_label`, and each read in the tools uses it; a fallback
+/// to the capability's label in the toolset code would fail this test.
+#[test]
+fn a_tool_refuses_a_record_that_has_no_label_instead_of_trusting_it() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../oska-check/src/std/store.osk"),
+    )
+    .expect("the store module's source");
+    let tools = &src[src.find("pub cap struct ReadTools<T>").expect("ReadTools")..];
+    assert!(
+        !tools.contains("capability_label()"),
+        "a toolset read falls back to a label"
+    );
+    assert_eq!(tools.matches("tool_label(").count(), 2, "{}", tools.len());
+    let head = &src[..src.find("pub cap struct ReadTools<T>").expect("ReadTools")];
+    assert!(
+        head.contains("None => Err(mcp.ToolResult.error(\"the record has no label: refused\"))")
+    );
+    // The control: a record that has a label is served with it.
+    let text = output(
+        r#"        let tools = store.ReadTools.new(st.read_only(), projection, all)
+        show(tools.call("store_get", args("\{\"key\":\"a/1\"\}")))"#,
+    );
+    assert!(text.starts_with("ok: {\"key\":\"a/1\""), "{text}");
 }

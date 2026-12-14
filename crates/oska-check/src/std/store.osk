@@ -1987,12 +1987,25 @@ impl Plan {
     }
 }
 
+// The most bytes of an index name a `Plan` shows. A longer name is shown as
+// its length, so a plan stays small whatever name the caller gave.
+const PLAN_NAME: Int = 64
+
+fn plan_name(name: String) -> String {
+    let n = name.byte_len()
+    if n > PLAN_NAME {
+        return "(a name of {n} bytes)"
+    }
+    name
+}
+
 fn plan_of<T>(query: Query<T>, access: String, index: String, budget: Int, estimate: Int, would_fail: Option<StoreError>) -> Plan {
+    let shown = plan_name(index)
     let ordered = match query.order {
         Some(_) => true
         None => false
     }
-    Plan(access: access, index: index, budget: budget, estimate: estimate, conditions: query.tests.len(), ordered: ordered, would_fail: would_fail)
+    Plan(access: access, index: shown, budget: budget, estimate: estimate, conditions: query.tests.len(), ordered: ordered, would_fail: would_fail)
 }
 
 // The plan of `scan_state`: it reads every live record, and fails with
@@ -3944,8 +3957,8 @@ pub cap struct Store<T> {
 // A store open for writing, narrowed to the keys that start with one prefix
 // (ADR 0008, ADR 0081). It reads and writes only keys under the prefix: a
 // key outside it is `Denied` (`S0014`) for a write and for `try_get`, and is
-// absent for `get`, `label` and `get_rev`. Narrowing it again can only
-// narrow. It has no `snapshot`, `merge`, `len` or `set_actor`, which reach
+// absent for `get`, `label` and `get_rev`. Attenuating it again can only
+// attenuate. It has no `snapshot`, `merge`, `len` or `set_actor`, which reach
 // the whole store.
 pub cap struct Scoped<T> {
     inner: Store<T>,
@@ -8110,6 +8123,10 @@ pub struct Export {
     pub content: Untrusted<String>,
     pub hash: Untrusted<String>,
     pub records: Int,
+    // How many records under the scope the export left out because they are
+    // sealed under a subject key (`put_subject`): the content has none of
+    // them, erased or not. `0` for a store with no subject records.
+    pub omitted: Int,
 }
 
 // The value with every object's members put in the order of their keys, at every depth.
@@ -8173,7 +8190,17 @@ fn export_state<T>(state: State<T>, codec: Codec<T>, within: Option<Untrusted<St
         json.Member(key: "records", value: json.Value.List(records)),
         json.Member(key: "scope", value: within_value),
     ]))
-    Ok(Export(content: content, hash: hash(content), records: records.len()))
+    var omitted = 0
+    for entry in state.subjects.entries() {
+        let inside = match within {
+            Some(prefix) => entry.key.starts_with(prefix)
+            None => true
+        }
+        if inside {
+            omitted = omitted + 1
+        }
+    }
+    Ok(Export(content: content, hash: hash(content), records: records.len(), omitted: omitted))
 }
 
 impl<T> Reader<T> {
@@ -8683,14 +8710,14 @@ impl<T> Store<T> {
 
     // The store narrowed to what a reader can do: it reads, scans and
     // labels, and has no `put`, `delete` or `snapshot`, so a caller that is
-    // handed it cannot write (ADR 0008, narrowing). It holds no directory
+    // handed it cannot write (ADR 0008, attenuation). It holds no directory
     // capability. It sees the records as of this call.
     pub fn read_only(self) -> Reader<T> {
         Reader(state: self.state)
     }
 
     // The store narrowed to the keys that start with `prefix` (ADR 0008,
-    // narrowing): the handle reads and writes only those keys. `""` is every
+    // attenuation): the handle reads and writes only those keys. `""` is every
     // key. A write through it is a write of this store, so a record it
     // writes is there for the writer to read.
     pub fn within(self, prefix: String) -> Scoped<T> {
