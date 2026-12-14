@@ -812,6 +812,12 @@ store.open_with(read, dir, key, codec, cp, erasure, |s: store.Store<Item>| {
 
 A hold is not a secret: `describe().held` counts the subjects on hold, and `Reader` and `store.describe` give the same count. Release does not erase. The hold is only a rule of the store: it does not stop a person with host access who copied the wrapping key. `Store.keyring_events()` and `Reader.keyring_events()` list every hold, release and erasure of the log and of the snapshots before it, each with its sequence number, subject, reason code and actor. They are chain events; they hold no key.
 
+## Per-agent subkeys
+
+`store.agent_key(key, mode, agent)` derives a 32-byte subkey from the store key and an agent id with HKDF-SHA-256, so no new secret is stored. An agent that opens a store with its subkey in place of the store key seals and reads only records sealed under that subkey: another agent's subkey, and the store key itself, give `WrongKey` (`S0003`) and show no value, so a record shows which agent wrote it. The same id always gives the same subkey, and the id is length-prefixed in the derivation, so `"alice bob"` and `"alicebob"` give different keys.
+
+`mode` is the store's mode, as `describe` gives it. Only a `sealed` store has a key to derive from; any other mode gives `NotSealed` (`S0020`), and an empty id gives `Seal` (`S0007`). The subkey is a `Secret`: it never reaches the directory or an error message, and the program must not print it.
+
 ## What erasure can and cannot do
 
 An erasure destroys a subject's key. Everything below follows from that: data that a copy holds only as ciphertext is gone with the key, and data that a copy holds in any other form is not.
