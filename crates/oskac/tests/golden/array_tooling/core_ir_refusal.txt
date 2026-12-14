@@ -1,0 +1,8 @@
+refused: the generic struct `Key` at 0..53 is outside Oska Core
+text: struct Key<const N: Int> {
+    bytes: Array<U8, N>,
+}
+
+---
+refused: a fixed-size array (`Array`), whose length is part of its type, as Oska Core has no generics at 23..28 is outside Oska Core
+text: Array

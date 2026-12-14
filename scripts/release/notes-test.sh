@@ -122,6 +122,7 @@ v1.10.0 makes things faster. These are the changes you can see:
 - Release key fingerprint: \`$(fingerprint_of key.pub)\`. Check it as [Verify a release by hand](https://oskalang.dev/guide/install.html#verify-a-release-by-hand) says.
 - Container image: \`ghcr.io/aparsons/oskac@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\`
 - These notes on oskalang.dev: https://oskalang.dev/changelog.html#v1100
+- Support Oska (optional): https://oskalang.dev/support.html
 MD
   diff expected notes.md || fail "unexpected release notes"
 }
