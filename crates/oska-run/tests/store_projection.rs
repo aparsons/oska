@@ -8,7 +8,7 @@
 //! never lowers a label), and a name that is not a field of the record is the
 //! typed error `S0035` (`NoField`). Each program runs on the interpreter, and
 //! the golden file `tests/golden/store_projection.txt` is what they print;
-//! regenerate it with `OSKA_BLESS=1 cargo test -p oska-run --test
+//! regenerate it with `UPDATE_GOLDEN=1 cargo test -p oska-run --test
 //! store_projection`. One program also runs natively (`common/mod.rs`).
 #![expect(
     clippy::expect_used,
@@ -223,7 +223,7 @@ const CONTROL: &str = r#"    match store.read_protected(read, key, codec, cp) {
 fn a_removed_field_never_appears_in_the_output() {
     let mut host = written();
     // Control: the unprojected read holds the secret and the field's name.
-    let plain = run_with(&mut host, CONTROL);
+    let plain = run_differential_with(&mut host, CONTROL);
     assert!(
         plain.contains(SECRET) && plain.contains("secret"),
         "{plain}"
@@ -234,17 +234,17 @@ fn a_removed_field_never_appears_in_the_output() {
     let one = run_differential_with(&mut host, &projected("codec", "[\"secret\"]"));
     assert!(!one.contains(SECRET) && !one.contains("secret"), "{one}");
     assert!(one.contains("pen") && one.contains("qty"), "{one}");
-    let all = run_with(&mut host, &projected_scan("[\"secret\"]"));
+    let all = run_differential_with(&mut host, &projected_scan("[\"secret\"]"));
     assert!(!all.contains(SECRET) && !all.contains("secret"), "{all}");
     assert_eq!(all.lines().count(), 2, "{all}");
 
     // Removing another field leaves the secret where it was: the removal is
     // by the name given, not by a general mask.
-    let other = run_with(&mut host, &projected("codec", "[\"qty\"]"));
+    let other = run_differential_with(&mut host, &projected("codec", "[\"qty\"]"));
     assert!(other.contains(SECRET) && !other.contains("qty"), "{other}");
 
     // Removing every field leaves an empty object, still with the label.
-    let none = run_with(
+    let none = run_differential_with(
         &mut host,
         &projected("codec", "[\"name\", \"qty\", \"secret\"]"),
     );
@@ -255,18 +255,18 @@ fn a_removed_field_never_appears_in_the_output() {
 fn a_projection_keeps_the_label_and_the_trust_flag_of_the_record() {
     let mut host = written();
     assert_eq!(
-        run_with(&mut host, &projected("codec", "[\"secret\"]")),
+        run_differential_with(&mut host, &projected("codec", "[\"secret\"]")),
         "{\"name\":\"pen\",\"qty\":3} | public untrusted\n"
     );
     // A record written through the validating codec stays trusted, and a
     // projection that removes its text fields does not change that.
     let mut host = written_trusted();
     assert_eq!(
-        run_with(&mut host, &projected("vcodec", "[\"secret\"]")),
+        run_differential_with(&mut host, &projected("vcodec", "[\"secret\"]")),
         "{\"name\":\"pen\",\"qty\":3} | public trusted\n"
     );
     assert_eq!(
-        run_with(&mut host, &projected("vcodec", "[\"name\", \"secret\"]")),
+        run_differential_with(&mut host, &projected("vcodec", "[\"name\", \"secret\"]")),
         "{\"qty\":3} | public trusted\n"
     );
 }
@@ -274,16 +274,16 @@ fn a_projection_keeps_the_label_and_the_trust_flag_of_the_record() {
 #[test]
 fn a_name_that_is_not_a_field_is_a_typed_error_and_nothing_is_read_out() {
     let mut host = written();
-    let got = run_with(&mut host, &projected("codec", "[\"secrect\"]"));
+    let got = run_differential_with(&mut host, &projected("codec", "[\"secrect\"]"));
     assert_eq!(
         got,
         "S0035 store: projection: the record has no field named secrect\n"
     );
     assert!(!got.contains(SECRET), "{got}");
     // One unknown name among known ones refuses the whole projection.
-    let got = run_with(&mut host, &projected("codec", "[\"secret\", \"nope\"]"));
+    let got = run_differential_with(&mut host, &projected("codec", "[\"secret\", \"nope\"]"));
     assert!(got.starts_with("S0035 "), "{got}");
-    let got = run_with(&mut host, &projected_scan("[\"nope\"]"));
+    let got = run_differential_with(&mut host, &projected_scan("[\"nope\"]"));
     assert_eq!(
         got,
         "store: projection: the record has no field named nope\n"
@@ -298,7 +298,7 @@ fn a_projection_writes_nothing() {
         .into_iter()
         .map(|n| host.file(n).expect("a file").to_string())
         .collect();
-    let _ = run_with(&mut host, &projected("codec", "[\"secret\"]"));
+    let _ = run_differential_with(&mut host, &projected("codec", "[\"secret\"]"));
     let after: Vec<String> = FILES
         .into_iter()
         .map(|n| host.file(n).expect("a file").to_string())
@@ -327,11 +327,11 @@ fn projection_output_matches_its_golden_file() {
             written()
         };
         out.push_str(&format!("== {name}\n"));
-        out.push_str(&run_with(&mut host, &body));
+        out.push_str(&run_differential_with(&mut host, &body));
     }
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/store_projection.txt");
-    if std::env::var_os("OSKA_BLESS").is_some() {
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(&path, &out).expect("write golden");
     }
     let want = std::fs::read_to_string(&path).expect("golden file");

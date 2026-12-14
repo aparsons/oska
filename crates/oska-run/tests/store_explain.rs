@@ -177,7 +177,7 @@ fn explain_says_how_a_scan_would_run() {
         6,
     );
     assert_eq!(
-        run_with(&mut host, &two),
+        run_differential_with(&mut host, &two),
         "plan: scan; index none; conditions 1; ordered yes; estimate 6 of budget 6; ok\n"
     );
 }
@@ -188,7 +188,7 @@ fn explain_writes_nothing_and_reads_no_body_on_demand() {
     let before = snapshot_of(&host);
     // A reader that reads values on demand explains too, from the counts
     // it keeps in memory.
-    let got = run_with(&mut host, &explained(ON_DEMAND, "store.Query.all()", 10));
+    let got = run_differential_with(&mut host, &explained(ON_DEMAND, "store.Query.all()", 10));
     assert_eq!(
         got,
         "plan: scan; index none; conditions 0; ordered no; estimate 6 of budget 10; ok\n"
@@ -201,10 +201,10 @@ fn explain_writes_nothing_and_reads_no_body_on_demand() {
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }"#;
-    run_with(&mut host, control);
+    run_differential_with(&mut host, control);
     let idle = snapshot_of(&host);
     let mut host = written();
-    run_with(
+    run_differential_with(
         &mut host,
         &explained_index("explain_text(\"name\", \"pen\", q, 10)"),
     );
@@ -237,14 +237,18 @@ fn an_indexed_explain_counts_the_candidates_of_the_index() {
         ),
     ];
     for (call, want) in cases {
-        assert_eq!(run_with(&mut host, &explained_index(call)), want, "{call}");
+        assert_eq!(
+            run_differential_with(&mut host, &explained_index(call)),
+            want,
+            "{call}"
+        );
     }
 }
 
 #[test]
 fn a_query_over_its_budget_is_reported_as_the_scan_would_fail() {
     let mut host = written();
-    let got = run_with(&mut host, &explained(READ, "store.Query.all()", 5));
+    let got = run_differential_with(&mut host, &explained(READ, "store.Query.all()", 5));
     assert_eq!(
         got,
         "plan: scan; index none; conditions 0; ordered no; estimate 6 of budget 5; fails S0006\n"
@@ -267,7 +271,7 @@ fn a_query_over_its_budget_is_reported_as_the_scan_would_fail() {
         Err(e) => io.println(e.message())?
     }"#;
     assert_eq!(
-        run_with(&mut host, body),
+        run_differential_with(&mut host, body),
         "true store: scan over budget: 6 live records, budget 5\n"
     );
 }
@@ -283,7 +287,7 @@ fn explain_has_a_bounded_json_form() {
         Err(e) => io.println(e.message())?
     }"#;
     assert_eq!(
-        run_with(&mut host, body),
+        run_differential_with(&mut host, body),
         "{\"access\":\"scan\",\"index\":\"none\",\"budget\":5,\"estimate\":6,\"conditions\":0,\"ordered\":false,\"would_fail\":\"S0006\"}\n"
     );
 }
@@ -314,11 +318,11 @@ fn explain_output_matches_its_golden_file() {
         ),
     ] {
         out.push_str(&format!("== {name}\n"));
-        out.push_str(&run_with(&mut host, &body));
+        out.push_str(&run_differential_with(&mut host, &body));
     }
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/store_explain.txt");
-    if std::env::var_os("OSKA_BLESS").is_some() {
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(&path, &out).expect("write golden");
     }
     let want = std::fs::read_to_string(&path).expect("golden file");

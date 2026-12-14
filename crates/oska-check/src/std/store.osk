@@ -393,7 +393,7 @@ pub enum StoreError {
     // `S0035`: a projection named a field that the record does not have
     // (ADR 0081, #1134): the name. Nothing was read for the model. A name
     // that is not a field is refused, never ignored, so a misspelt name
-    // cannot leave a field in a view that was meant to remove it.
+    // cannot leave a field in a projection that was meant to remove it.
     NoField(String),
 }
 
@@ -2335,7 +2335,7 @@ fn page_ordered<T>(state: State<T>, name: String, query: Query<T>, budget: Int, 
 // #1134): the codec that turns a record into JSON and the names of the
 // fields to remove. Build it with `Projection.removing`, read with
 // `Reader.project` or `Reader.project_scan`. The fields go before anything
-// is built for the model; a view made afterwards is too late.
+// is built for the model; a projection made afterwards is too late.
 //
 // It is attenuation of a read: a projection holds less of the record than
 // the record, and the label stays. What is kept has the label it had, so the
@@ -2410,13 +2410,20 @@ fn project_row<T>(projection: Projection<T>, key: Untrusted<String>, value: T, l
     Ok(Projected(key: key, value: kept, label: label))
 }
 
+// The label of the record under `key` as `state` holds it. A record with no
+// label entry gets the least trusted `Public` label joined with the floor,
+// never a more trusted one.
+fn record_label<T>(state: State<T>, key: Untrusted<String>) -> Label {
+    match state.labels.get(key) {
+        Some(l) => l
+        None => higher(Label(classification: Classification.Public, trust: Trust.Untrusted), state.floor)
+    }
+}
+
 fn project_state<T>(state: State<T>, key: Untrusted<String>, projection: Projection<T>) -> Result<Option<Projected>, StoreError> {
     match value_of(state, key)? {
         Some(v) => {
-            let label = match state.labels.get(key) {
-                Some(l) => l
-                None => higher(Label(classification: Classification.Public, trust: Trust.Untrusted), state.floor)
-            }
+            let label = record_label(state, key)
             let p = project_row(projection, key, v, label)?
             Ok(Some(p))
         }
@@ -6865,6 +6872,14 @@ pub fn open_retaining_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<
 // default policy and dropping its history. The first open after the policy is
 // set writes that snapshot, once: it is then in the store's format. A store
 // with no records has nothing to drop yet; its first snapshot carries the format.
+fn history_sealed<T>(store: Store<T>) -> Result<Store<T>, StoreError> {
+    var sealed = store
+    if sealed.state.seq > 0 && sealed.state.format < HISTORY_FORMAT && !sealed.state.policy.same(Retention.current()) {
+        sealed.snapshot()?
+    }
+    Ok(sealed)
+}
+
 // `store` as the log on disk has it now, read afresh, with the settings the
 // program gave it (retention policy, snapshot and segment thresholds, mode)
 // and its keyring. A handle is a value: a call that gets a copy of it, as a
@@ -6887,14 +6902,6 @@ fn resynced<T>(store: Store<T>) -> Result<Store<T>, StoreError> {
         state.mode = old.mode
     }
     Ok(Store(cp: store.cp, read: store.read, dir: store.dir, prk: store.prk, codec: store.codec, state: state, actor: store.actor, ring: store.ring))
-}
-
-fn history_sealed<T>(store: Store<T>) -> Result<Store<T>, StoreError> {
-    var sealed = store
-    if sealed.state.seq > 0 && sealed.state.format < HISTORY_FORMAT && !sealed.state.policy.same(Retention.current()) {
-        sealed.snapshot()?
-    }
-    Ok(sealed)
 }
 
 // A store read on demand holds no version: a store whose policy keeps older
@@ -8141,7 +8148,7 @@ fn export_state<T>(state: State<T>, codec: Codec<T>, within: Option<Untrusted<St
     for key in keys.sorted_by(text_order) {
         match value_of(state, key) {
             Ok(Some(value)) => {
-                let label = state.labels.get(key).unwrap_or(state.floor)
+                let label = record_label(state, key)
                 records.push(json.Value.Object([
                     json.Member(key: "key", value: json.Value.Text(key)),
                     json.Member(key: "label", value: json.Value.Object([
@@ -11076,6 +11083,16 @@ fn bounded(value: json.Value, limit: Int) -> mcp.ToolResult {
     mcp.ToolResult.json(value)
 }
 
+// The label of a record a tool is about to show. A record with no label is
+// refused, never treated as `Public` and `Trusted`: a tool fails closed, so a
+// record whose label is lost can not reach the model's channel.
+fn tool_label(found: Option<Label>) -> Result<Label, mcp.ToolResult> {
+    match found {
+        Some(l) => Ok(l)
+        None => Err(mcp.ToolResult.error("the record has no label: refused"))
+    }
+}
+
 // A store error as a tool error: its code and title, which say what went
 // wrong and nothing of the store's files.
 fn store_failure(e: StoreError) -> mcp.ToolResult {
@@ -11294,9 +11311,11 @@ impl<T> ReadTools<T> {
         }
         match self.reader.try_get(key) {
             Ok(Some(v)) => {
-                let label = match self.reader.label(key) {
-                    Some(l) => l
-                    None => capability_label()
+                let label = match tool_label(self.reader.label(key)) {
+                    Ok(l) => l
+                    Err(refusal) => {
+                        return refusal
+                    }
                 }
                 match tool_row(self.projection, Row(key: key, value: v, label: label), self.reader.get_rev(key)) {
                     Ok(value) => bounded(value, self.bytes)
@@ -11497,9 +11516,11 @@ impl<T> ScopedTools<T> {
         }
         match store.try_get(key) {
             Ok(Some(v)) => {
-                let label = match store.label(key) {
-                    Some(l) => l
-                    None => capability_label()
+                let label = match tool_label(store.label(key)) {
+                    Ok(l) => l
+                    Err(refusal) => {
+                        return refusal
+                    }
                 }
                 match tool_row(self.projection, Row(key: key, value: v, label: label), store.get_rev(key)) {
                     Ok(value) => bounded(value, self.bytes)

@@ -230,18 +230,23 @@ fn a_prefix_handle_of_a_prefix_handle_only_narrows() {
 fn a_prefix_handle_cannot_be_widened_or_forged() {
     // No method turns a prefix handle back into a store, and its fields are
     // private, so its parent and its prefix cannot be swapped.
-    for call in [
-        "sc.inner",
-        "sc.prefix = \"\"",
-        "sc.writer()",
-        "sc.read_only().put(\"b/1\", item(1))",
+    // Each is refused for its own reason: a private field (`E0360`), an
+    // assignment to a field of a `let`-bound value (`E0101`), or no such
+    // method on a scoped handle (`E0228`).
+    for (call, code) in [
+        ("sc.inner", "E0360"),
+        ("sc.prefix = \"\"", "E0101"),
+        ("sc.writer()", "E0228"),
+        ("sc.read_only().put(\"b/1\", item(1))", "E0228"),
     ] {
         let body =
             format!("        var sc = st.within(\"a/\")\n        let _ = {call}\n        \"done\"");
         let out = run(&program(&body), &mut host(), &["prog.osk".to_string()]);
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+        assert_eq!(codes, [code], "{call} should be refused: {out:#?}");
         assert!(
-            !out.diagnostics.is_empty() && out.exit_code == 1 && out.stdout.is_empty(),
-            "{call} should be refused: {out:#?}"
+            out.exit_code == 1 && out.stdout.is_empty(),
+            "{call}: {out:#?}"
         );
     }
     let forge = program("        \"done\"").replace(
@@ -249,10 +254,13 @@ fn a_prefix_handle_cannot_be_widened_or_forged() {
         "fn forge(s: store.Store<Item>) -> store.Scoped<Item> {\n    store.Scoped(inner: s, prefix: \"\")\n}\n\nfn capability",
     );
     let out = run(&forge, &mut host(), &["prog.osk".to_string()]);
-    assert!(
-        !out.diagnostics.is_empty() && out.exit_code == 1,
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+    assert_eq!(
+        codes,
+        ["E0360"],
         "a scoped handle cannot be built from its fields: {out:#?}"
     );
+    assert_eq!(out.exit_code, 1);
 }
 
 #[test]

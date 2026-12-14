@@ -248,3 +248,39 @@ fn the_subkey_and_the_store_key_never_reach_the_directory_or_a_printed_line() {
     );
     assert!(!held.contains("TOPSECRETVALUE"), "a record is not sealed");
 }
+
+#[test]
+fn the_subkey_is_the_hkdf_sha256_of_the_store_key_with_a_length_prefixed_id() {
+    // Known answers, computed outside Oska with RFC 5869 HKDF-SHA-256:
+    // salt "oska.store.agent.v1", input key "agent store key", info
+    // "oska.store.agent <len>:<id>", 32 bytes. They pin the salt, the info
+    // text and the length prefix: a derivation without the prefix gives
+    // 54dc75b2... for "alice", so this test is red without it.
+    let mut host = world();
+    let body = r#"    io.println(hex_of(key, "alice"))?
+    io.println(hex_of(key, "bob"))?"#;
+    assert_eq!(
+        run(&mut host, body),
+        "444fe41e3f1a36f96be2b77bd270fb0708287cb7b266ef07abb3034f58dd8bec\n\
+         9493720714330504c7ba66030bfe6703e63f9e160e5d87c9f6bc880ba77b3038\n"
+    );
+}
+
+#[test]
+fn ids_that_differ_only_by_the_length_prefix_give_different_keys() {
+    let mut host = world();
+    // "5:alice" is what the derivation writes for "alice": an id that is
+    // already in that form must not collide with the id it spells.
+    let body = r#"    var line = ""
+    for same in [
+        hex_of(key, "alice") == hex_of(key, "bob"),
+        hex_of(key, "alice") == hex_of(key, "5:alice"),
+        hex_of(key, "a") == hex_of(key, "1:a"),
+        hex_of(key, "alice") == hex_of(key, "Alice"),
+        hex_of(key, "alice") == hex_of(key, "alice "),
+    ] {
+        line = if same { "{line}T" } else { "{line}F" }
+    }
+    io.println(line)?"#;
+    assert_eq!(run(&mut host, body), "FFFFF\n");
+}

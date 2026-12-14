@@ -252,46 +252,53 @@ fn attack_an_inbox_cannot_delete_replace_or_run_other_writes() {
 
 #[test]
 fn attack_an_inbox_cannot_be_widened() {
-    for call in [
-        "ib.read_only()",
-        "ib.inbox().get(\"a\")",
-        "ib.writer()",
-        "ib.store",
-        "ib.state",
-        "ib.dir",
-        "ib.read",
-        "ib.codec",
+    // Each is refused for its own reason: no such method on an inbox
+    // (`E0228`), a private field (`E0360`), or a field it does not have (`E0227`).
+    for (call, code) in [
+        ("ib.read_only()", "E0228"),
+        ("ib.inbox().get(\"a\")", "E0228"),
+        ("ib.writer()", "E0228"),
+        ("ib.store", "E0360"),
+        ("ib.state", "E0227"),
+        ("ib.dir", "E0227"),
+        ("ib.read", "E0227"),
+        ("ib.codec", "E0227"),
     ] {
         let src = through_inbox(&format!("        let _ = {call}"));
         let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+        assert_eq!(codes, [code], "{call} should be refused: {out:#?}");
         assert!(
-            !out.diagnostics.is_empty() && out.exit_code == 1 && out.stdout.is_empty(),
-            "{call} should be refused: {out:#?}"
+            out.exit_code == 1 && out.stdout.is_empty(),
+            "{call}: {out:#?}"
         );
     }
-    for (name, widen) in [
+    for (name, widen, want) in [
         (
             "a store",
             "fn widen(i: store.Inbox<Item>) -> store.Store<Item> {\n    i\n}\n",
+            vec!["E0220"],
         ),
         (
             "a reader",
             "fn widen(i: store.Inbox<Item>) -> store.Reader<Item> {\n    i\n}\n",
+            vec!["E0220"],
         ),
         (
             "a forged store",
             "fn widen(i: store.Inbox<Item>, w: DirWrite, k: Secret<Bytes>, c: store.Codec<Item>) -> store.Store<Item> {\n    store.Store(cp: None, read: w, dir: w, prk: k, codec: c, state: i.state, actor: \"x\", ring: None)\n}\n",
+            vec!["E0360", "E0227"],
         ),
         (
             "a forged inbox",
             "fn widen(s: store.Store<Item>) -> store.Inbox<Item> {\n    store.Inbox(store: s)\n}\n",
+            vec!["E0360"],
         ),
     ] {
         let src = program("").replace("fn capability", &format!("{widen}\nfn capability"));
         let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
-        assert!(
-            !out.diagnostics.is_empty() && out.exit_code == 1,
-            "an inbox is not {name}: {out:#?}"
-        );
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+        assert_eq!(codes, want, "an inbox is not {name}: {out:#?}");
+        assert_eq!(out.exit_code, 1);
     }
 }

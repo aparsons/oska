@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A read-only narrowed handle of a store (#1130, spec #1074, ADR 0008): the
-//! handle reads and cannot write, it cannot be widened back into a writable
-//! one, and every read through it carries the record's label. A write
-//! through it is a typed refusal before the program starts (`E0228`, no such
-//! method), so the log does not change. Each program runs on the
-//! interpreter; the labels also run natively (`common/mod.rs`).
+//! A read-only handle of a store, attenuated from the writer (#1130, spec
+//! #1074, ADR 0008): the handle reads and cannot write, it cannot be widened
+//! back into a writable one, and every read through it carries the record's
+//! label. A write through it is a typed refusal before the program starts
+//! (`E0228`, no such method), so the log does not change. The programs that
+//! run use the interpreter and natively (`common/mod.rs`); the refusals are
+//! checker diagnostics, which do not depend on a backend.
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
@@ -80,7 +81,22 @@ fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {{
 }
 
 /// Print the label of `a` to `d` through `ro`, a `Reader`.
-const LABELS_OF: &str = r#"fn label_line(io: Stdout, ro: store.Reader<Item>, key: String) -> Result<(), IoError> {
+const LABELS_OF: &str = r#"fn rows_line(tag: String, result: Result<List<store.Row<Item>>, store.StoreError>) -> Untrusted<String> {
+    match result {
+        Ok(rows) => {
+            var out: Untrusted<String> = "{tag}:"
+            for row in rows {
+                let t = if row.label.is_trusted() { "trusted" } else { "untrusted" }
+                let c = row.label.classification_name()
+                out = "{out} {row.key} {c} {t};"
+            }
+            out
+        }
+        Err(e) => "{tag}: error"
+    }
+}
+
+fn label_line(io: Stdout, ro: store.Reader<Item>, key: String) -> Result<(), IoError> {
     match ro.label(key) {
         Some(l) => {
             let c = l.classification_name()
@@ -189,33 +205,108 @@ fn every_read_through_a_read_only_handle_carries_the_records_label() {
     );
 }
 
-/// A narrowed handle opened over a store that the capability labels higher
-/// than the records never reads a record below that label.
+/// A narrowed handle never lowers a label: the record `a` was written
+/// through the untrusted codec, so its label is untrusted, and the narrowed
+/// handle gives that label, class and trust, not the trusted one that
+/// `d` (the validating codec) has.
 #[test]
 fn a_read_only_handle_does_not_lower_a_label() {
     let mut host = written();
     let body = r#"    let r = store.open(read, dir, key, vcodec, cp, |s: store.Store<Item>| {
         let ro = s.read_only()
-        let w = s.label("a")
-        let n = ro.label("a")
-        match w {
-            Some(a) => match n {
-                Some(b) => if a.is_trusted() == b.is_trusted() { "same" } else { "differ" }
-                None => "narrow lost it"
+        var out = ""
+        for k in ["a", "d"] {
+            match s.label(k) {
+                Some(a) => match ro.label(k) {
+                    Some(b) => {
+                        let same = a.is_trusted() == b.is_trusted() && a.classification_name() == b.classification_name()
+                        let t = if b.is_trusted() { "trusted" } else { "untrusted" }
+                        let verdict = if same { "same" } else { "differ" }
+                        out = "{out}{k} {verdict} {t}\n"
+                    }
+                    None => { out = "{out}{k} narrow lost it\n" }
+                }
+                None => { out = "{out}{k} writer lost it\n" }
             }
-            None => "writer lost it"
         }
+        out
     })
     match r {
         Ok(text) => io.println(text)?
         Err(e) => io.println(e.message())?
     }"#;
-    let out = run(&labelled(body), &mut host, &["prog.osk".to_string()]);
+    let out = run_differential(&mut host, &labelled(body), &[]);
     assert!(
-        out.diagnostics.is_empty() && out.panic.is_none(),
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{out:#?}"
     );
-    assert_eq!(out.stdout, "same\n");
+    assert_eq!(out.stdout, "a same untrusted\nd same trusted\n\n");
+}
+
+/// Every other read of a narrowed handle gives the label the record has: the
+/// rows of `scan_text`, `scan_int`, `scan_range_int`, `scan_range_text` and
+/// `scan_ordered`, and the label of a record that `get` and `try_get` read.
+/// `a` and `c` are untrusted and `d` is trusted, so a read that dropped or
+/// raised a label shows in the line of its own method.
+#[test]
+fn every_other_read_through_a_read_only_handle_carries_the_records_label() {
+    let mut host = written();
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
+        var st = s
+        st.index_text("name", |i: Item| i.name)
+        st.index_int("qty", |i: Item| i.qty)
+        st.index_ordered_int("oqty", |i: Item| i.qty)
+        st.index_ordered_text("oname", |i: Item| i.name)
+        let ro = st.read_only()
+        let q: store.Query<Item> = store.Query.all()
+        var lines: List<Untrusted<String>> = []
+        lines.push(rows_line("scan_text", ro.scan_text("name", "cap", q, 10)))
+        lines.push(rows_line("scan_text", ro.scan_text("name", "pen", q, 10)))
+        lines.push(rows_line("scan_int", ro.scan_int("qty", 9, q, 10)))
+        lines.push(rows_line("scan_int", ro.scan_int("qty", 7, q, 10)))
+        lines.push(rows_line("scan_range_int", ro.scan_range_int("oqty", 0, 100, q, 10)))
+        lines.push(rows_line("scan_range_text", ro.scan_range_text("oname", "a", "z", q, 10)))
+        match ro.scan_ordered("oqty", q, 10, 10, true, None) {
+            Ok(page) => { lines.push(rows_line("scan_ordered", Ok(page.rows))) }
+            Err(e) => { lines.push("scan_ordered error") }
+        }
+        for k in ["a", "d"] {
+            let got = match ro.get(k) { Some(i) => i.name
+                None => "none" }
+            let tried = match ro.try_get(k) { Ok(Some(i)) => i.name
+                Ok(None) => "none"
+                Err(e) => "error" }
+            let l = match ro.label(k) { Some(l) => if l.is_trusted() { "trusted" } else { "untrusted" }
+                None => "none" }
+            lines.push("get {k} {got} {tried} {l}")
+        }
+        var out: Untrusted<String> = ""
+        for line in lines {
+            out = "{out}{line}\n"
+        }
+        out
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }"#;
+    let out = run_differential(&mut host, &labelled(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{out:#?}"
+    );
+    assert_eq!(
+        out.stdout,
+        "scan_text: d public trusted;\n\
+         scan_text: a public untrusted;\n\
+         scan_int: c public untrusted;\n\
+         scan_int: d public trusted;\n\
+         scan_range_int: a public untrusted; d public trusted; c public untrusted;\n\
+         scan_range_text: d public trusted; c public untrusted; a public untrusted;\n\
+         scan_ordered: c public untrusted; d public trusted; a public untrusted;\n\
+         get a pen pen untrusted\n\
+         get d cap cap trusted\n\n"
+    );
 }
 
 /// A program that holds only a read capability and calls `call` on a reader.
@@ -260,21 +351,29 @@ fn attack_a_read_only_handle_cannot_be_widened() {
     // No method turns a reader into a store, a store cannot be built from
     // its fields (they are private), and a reader is not accepted where a
     // writer is wanted.
-    for call in [
-        "rd.read_only().put(\"k\", Item(name: \"x\", qty: 1))",
-        "rd.writer()",
-        "rd.state",
-        "rd.dir",
-        "rd.codec",
+    // Each is refused with the diagnostic that names the reason: no such
+    // method on a reader (`E0228`), a private field of a `cap struct`
+    // (`E0360`), or a field that a reader does not have (`E0227`).
+    for (call, code) in [
+        (
+            "rd.read_only().put(\"k\", Item(name: \"x\", qty: 1))",
+            "E0228",
+        ),
+        ("rd.writer()", "E0228"),
+        ("rd.state", "E0360"),
+        ("rd.dir", "E0227"),
+        ("rd.codec", "E0227"),
     ] {
         let out = run(
             &reading(call),
             &mut FakeHost::new(),
             &["prog.osk".to_string()],
         );
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+        assert_eq!(codes, [code], "{call} should be refused: {out:#?}");
         assert!(
-            !out.diagnostics.is_empty() && out.exit_code == 1 && out.stdout.is_empty(),
-            "{call} should be refused: {out:#?}"
+            out.exit_code == 1 && out.stdout.is_empty(),
+            "{call}: {out:#?}"
         );
     }
     let widen = r#"fn widen(r: store.Reader<Item>) -> store.Store<Item> {
@@ -283,20 +382,20 @@ fn attack_a_read_only_handle_cannot_be_widened() {
 "#;
     let src = program("").replace("fn capability", &format!("{widen}\nfn capability"));
     let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
-    assert!(
-        out.diagnostics
-            .iter()
-            .any(|d| d.code == "E0200" || d.code.starts_with("E02")),
-        "a reader is not a store: {out:#?}"
-    );
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+    assert_eq!(codes, ["E0220"], "a reader is not a store: {out:#?}");
     let build = r#"fn forge(r: store.Reader<Item>, w: DirWrite, k: Secret<Bytes>, c: store.Codec<Item>) -> store.Store<Item> {
     store.Store(cp: None, read: w, dir: w, prk: k, codec: c, state: r.state, actor: "x", ring: None)
 }
 "#;
     let src = program("").replace("fn capability", &format!("{build}\nfn capability"));
     let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
-    assert!(
-        !out.diagnostics.is_empty() && out.exit_code == 1,
+    // Both the private `state` of the reader and the fields of `Store`.
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+    assert_eq!(
+        codes,
+        ["E0360", "E0360"],
         "a store cannot be forged from a reader: {out:#?}"
     );
+    assert_eq!(out.exit_code, 1);
 }
