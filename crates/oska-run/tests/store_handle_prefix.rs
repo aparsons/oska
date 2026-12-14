@@ -242,7 +242,7 @@ fn a_prefix_handle_cannot_be_widened_or_forged() {
         let body =
             format!("        var sc = st.within(\"a/\")\n        let _ = {call}\n        \"done\"");
         let out = run(&program(&body), &mut host(), &["prog.osk".to_string()]);
-        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code).collect();
         assert_eq!(codes, [code], "{call} should be refused: {out:#?}");
         assert!(
             out.exit_code == 1 && out.stdout.is_empty(),
@@ -254,7 +254,7 @@ fn a_prefix_handle_cannot_be_widened_or_forged() {
         "fn forge(s: store.Store<Item>) -> store.Scoped<Item> {\n    store.Scoped(inner: s, prefix: \"\")\n}\n\nfn capability",
     );
     let out = run(&forge, &mut host(), &["prog.osk".to_string()]);
-    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(
         codes,
         ["E0360"],

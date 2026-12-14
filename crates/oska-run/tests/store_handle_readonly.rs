@@ -369,7 +369,7 @@ fn attack_a_read_only_handle_cannot_be_widened() {
             &mut FakeHost::new(),
             &["prog.osk".to_string()],
         );
-        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code).collect();
         assert_eq!(codes, [code], "{call} should be refused: {out:#?}");
         assert!(
             out.exit_code == 1 && out.stdout.is_empty(),
@@ -382,7 +382,7 @@ fn attack_a_read_only_handle_cannot_be_widened() {
 "#;
     let src = program("").replace("fn capability", &format!("{widen}\nfn capability"));
     let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
-    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(codes, ["E0220"], "a reader is not a store: {out:#?}");
     let build = r#"fn forge(r: store.Reader<Item>, w: DirWrite, k: Secret<Bytes>, c: store.Codec<Item>) -> store.Store<Item> {
     store.Store(cp: None, read: w, dir: w, prk: k, codec: c, state: r.state, actor: "x", ring: None)
@@ -391,7 +391,7 @@ fn attack_a_read_only_handle_cannot_be_widened() {
     let src = program("").replace("fn capability", &format!("{build}\nfn capability"));
     let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
     // Both the private `state` of the reader and the fields of `Store`.
-    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(
         codes,
         ["E0360", "E0360"],

@@ -266,7 +266,7 @@ fn attack_an_inbox_cannot_be_widened() {
     ] {
         let src = through_inbox(&format!("        let _ = {call}"));
         let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
-        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code).collect();
         assert_eq!(codes, [code], "{call} should be refused: {out:#?}");
         assert!(
             out.exit_code == 1 && out.stdout.is_empty(),
@@ -297,7 +297,7 @@ fn attack_an_inbox_cannot_be_widened() {
     ] {
         let src = program("").replace("fn capability", &format!("{widen}\nfn capability"));
         let out = run(&src, &mut FakeHost::new(), &["prog.osk".to_string()]);
-        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_ref()).collect();
+        let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code).collect();
         assert_eq!(codes, want, "an inbox is not {name}: {out:#?}");
         assert_eq!(out.exit_code, 1);
     }
