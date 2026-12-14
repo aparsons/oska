@@ -22,6 +22,7 @@ Each note answers one question, with its sources and the date it was written. A 
 - [What "code mode" is, and how Oska fits it](2026-11-code-mode.md) (2026-11-19): code mode means the model writes a program that calls its tools, run in a sandbox. Anthropic's and Cloudflare's forms of it, and where Oska could serve.
 - [The changes Oska needs for code mode](2026-11-code-mode-changes.md) (2026-11-19): the follow-up to the note above. The changes, ranked by value for their cost.
 - [Does `oskac lsp` meet its latency budget?](2026-12-language-server-latency.md) (2026-12-05): yes, by a wide margin, with whole-package re-checking and no incremental design. Cold start 66 to 96 ms and an edit to diagnostics 62 to 87 ms on generated packages of 1 to 40 modules. Not measured on a large real package or by pass.
+- [Neuralese and agent-to-agent communication](2026-12-neuralese-and-agent-to-agent-communication.md) (2026-12-12): neuralese (latent or KV-cache exchange) defeats reasoning monitors, injection scanning and classification, so Oska should refuse opaque latent channels across trust boundaries by default. First build typed, signed, classified, recorded A2A and MCP messages with attenuated capabilities. A bounded `Embedding` with a text twin is a deferred, high-risk option.
 
 ## Running natively on every platform
 
