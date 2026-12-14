@@ -140,6 +140,7 @@ use std.ed25519
 use std.hkdf
 use std.hmac
 use std.json
+use std.mcp
 use std.sha2
 
 // The snapshot policy (spec #1045, ticket #1087): a commit takes a snapshot
@@ -6863,6 +6864,30 @@ pub fn open_retaining_with_mode<T, R>(read: DirRead, dir: DirWrite, key: Secret<
 // default policy and dropping its history. The first open after the policy is
 // set writes that snapshot, once: it is then in the store's format. A store
 // with no records has nothing to drop yet; its first snapshot carries the format.
+// `store` as the log on disk has it now, read afresh, with the settings the
+// program gave it (retention policy, snapshot and segment thresholds, mode)
+// and its keyring. A handle is a value: a call that gets a copy of it, as a
+// tool of a toolset does, writes to the log but leaves the caller's copy at
+// the sequence number it had, so a second write through that copy would
+// write the same sequence number again and fork the log. A toolset reads the
+// log afresh at the start of each call, so every call starts from the log.
+fn resynced<T>(store: Store<T>) -> Result<Store<T>, StoreError> {
+    let old = store.state
+    let lazy = old.fetcher.is_some()
+    let subjects = subjects_of(store.read, None)?
+    var state = recover(store.read, store.prk, store.codec, capability_label(), subjects, lazy, lazy)?
+    state.settle(store.ring)
+    state.policy = old.policy
+    state.keep = old.keep
+    state.after_records = old.after_records
+    state.after_bytes = old.after_bytes
+    state.seg_limit = old.seg_limit
+    if state.seq == 0 {
+        state.mode = old.mode
+    }
+    Ok(Store(cp: store.cp, read: store.read, dir: store.dir, prk: store.prk, codec: store.codec, state: state, actor: store.actor, ring: store.ring))
+}
+
 fn history_sealed<T>(store: Store<T>) -> Result<Store<T>, StoreError> {
     var sealed = store
     if sealed.state.seq > 0 && sealed.state.format < HISTORY_FORMAT && !sealed.state.policy.same(Retention.current()) {
@@ -10997,5 +11022,620 @@ fn refresh_hints<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: Sta
             }
         }
         Err(_) => {}
+    }
+}
+
+// ---- Agent tools (spec #1074, ticket #1135, ADR 0081) -------------------
+//
+// A toolset for `std.mcp` over one narrowed handle. Each of the three
+// holds the handle it is given and nothing else, so a tool reaches no
+// other store, no wider handle and no ambient authority; the tools a
+// handle cannot support are not in the toolset, so a model is never
+// offered them (`ReadTools` over a `Reader` has no write tool, `InboxTools`
+// over an `Inbox` has no read tool).
+//
+// Every input is untrusted text from a model. It is checked against the
+// tool's input rules, and a record against the record's schema and codec,
+// before any write. Every output is one JSON value that is checked: a read
+// goes through a `Projection`, so removed fields are never built; a result
+// above the sink ceiling (ADR 0029) is refused, not masked or cut; a
+// result longer than the byte limit is refused, and a list has at most
+// `rows` records, so no tool answer is unbounded. The ceiling is `Public`:
+// the only classification this version has, so the check never refuses yet,
+// and the rule is in place for the first level above it.
+
+// The most records one `store_list` returns, unless `with_limits` lowers it.
+pub const TOOL_ROWS: Int = 50
+
+// The most bytes of JSON one tool result has, unless `with_limits` changes it.
+pub const TOOL_BYTES: Int = 16384
+
+// The longest key a tool takes, in bytes.
+const TOOL_KEY_BYTES: Int = 256
+
+// How many records a `store_list` scan may match before it is `Budget`.
+const TOOL_SCAN: Int = 10000
+
+// The ceiling of the model's channel: `Public`, as a sink's default (ADR 0029).
+fn sink_ceiling() -> Classification {
+    Classification.Public
+}
+
+// Whether a record of `label` may not reach the model's channel.
+fn over_ceiling(label: Label) -> Bool {
+    label.classification.rank() > sink_ceiling().rank()
+}
+
+// `value` as a tool result, or an error that says the result is too long.
+fn bounded(value: json.Value, limit: Int) -> mcp.ToolResult {
+    let size = json.encode(value).byte_len()
+    if size > limit {
+        return mcp.ToolResult.error("the result is {size} bytes, over the limit of {limit}: ask for fewer records")
+    }
+    mcp.ToolResult.json(value)
+}
+
+// A store error as a tool error: its code and title, which say what went
+// wrong and nothing of the store's files.
+fn store_failure(e: StoreError) -> mcp.ToolResult {
+    let code = e.code()
+    let title = e.title()
+    mcp.ToolResult.error("{code}: {title}")
+}
+
+// Whether `args` is an object and every member of it is named in `names`.
+fn only_args(args: json.Value, names: List<String>) -> Bool {
+    match args {
+        json.Value.Object(members) => {
+            for member in members {
+                var known = false
+                for name in names {
+                    if member.key == name {
+                        known = true
+                    }
+                }
+                if !known {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+// The argument `key`: a string of 1 to `TOOL_KEY_BYTES` bytes.
+fn key_arg(args: json.Value) -> Result<Untrusted<String>, Untrusted<String>> {
+    match args.text("key") {
+        Some(key) => {
+            if key.byte_len() == 0 || key.byte_len() > TOOL_KEY_BYTES {
+                Err("key must be 1 to {TOOL_KEY_BYTES} bytes")
+            } else {
+                Ok(key)
+            }
+        }
+        None => Err("key must be a string")
+    }
+}
+
+// The argument `name`: `None` when it is absent, else an integer of at least `least`.
+fn int_arg(args: json.Value, name: String, least: Int) -> Result<Option<Int>, Untrusted<String>> {
+    match args.get(name) {
+        None => Ok(None)
+        Some(v) => {
+            match v.as_int() {
+                Some(n) => {
+                    if n < least {
+                        Err("{name} must be at least {least}")
+                    } else {
+                        Ok(Some(n))
+                    }
+                }
+                None => Err("{name} must be an integer")
+            }
+        }
+    }
+}
+
+// The revision argument of a write: required, 0 or more. 0 means no record.
+fn rev_arg(args: json.Value) -> Result<Int, Untrusted<String>> {
+    match int_arg(args, "rev", 0)? {
+        Some(n) => Ok(n)
+        None => Err("rev is required: the revision you read, or 0 to create")
+    }
+}
+
+// The record in `value`, as the record's schema and codec read it: a value
+// that breaks the schema, or that the codec does not read, is an error and
+// nothing else happens.
+fn record_arg<T>(args: json.Value, schema: json.Schema, codec: Codec<T>) -> Result<T, Untrusted<String>> {
+    let value = match args.get("value") {
+        Some(v) => v
+        None => {
+            return Err("value is required: the record")
+        }
+    }
+    match schema.validate(value) {
+        Ok(()) => {}
+        Err(violation) => {
+            return Err("value is not a record: {violation}")
+        }
+    }
+    match codec.decode(value) {
+        Some(record) => Ok(record)
+        None => Err("value is not a record the store reads")
+    }
+}
+
+fn tool_number(n: Int) -> json.Value {
+    json.Value.Number(json.Number.from_int(n))
+}
+
+// One record for the model: key, revision and the projected value. A label
+// above the ceiling, or a field the projection does not have, is an error.
+fn tool_row<T>(projection: Projection<T>, row: Row<T>, rev: Int) -> Result<json.Value, mcp.ToolResult> {
+    if over_ceiling(row.label) {
+        return Err(mcp.ToolResult.error("the record is above the ceiling of the model's channel: refused"))
+    }
+    let p = match project_row(projection, row.key, row.value, row.label) {
+        Ok(p) => p
+        Err(e) => {
+            return Err(store_failure(e))
+        }
+    }
+    Ok(json.Value.Object([
+        json.Member(key: "key", value: json.Value.Text(p.key)),
+        json.Member(key: "rev", value: tool_number(rev)),
+        json.Member(key: "value", value: p.value),
+    ]))
+}
+
+// The arguments of `store_list`: how many records, and where to start.
+struct ListArgs {
+    limit: Int,
+    after: Option<Cursor>,
+}
+
+fn list_args(args: json.Value, rows: Int) -> Result<ListArgs, Untrusted<String>> {
+    if !only_args(args, ["limit", "after"]) {
+        return Err("store_list takes limit and after only")
+    }
+    let limit = match int_arg(args, "limit", 1)? {
+        Some(n) => {
+            if n > rows {
+                return Err("limit must be at most {rows}")
+            }
+            n
+        }
+        None => rows
+    }
+    let after = match int_arg(args, "after", 0)? {
+        Some(n) => Some(Cursor(offset: n))
+        None => None
+    }
+    Ok(ListArgs(limit: limit, after: after))
+}
+
+// The answer of `store_list` for `items`: the records and where the next page starts.
+fn list_answer(items: List<json.Value>, next: Option<Cursor>, bytes: Int) -> mcp.ToolResult {
+    let after = match next {
+        Some(c) => tool_number(c.offset)
+        None => json.Value.Null
+    }
+    bounded(json.Value.Object([
+        json.Member(key: "records", value: json.Value.List(items)),
+        json.Member(key: "next", value: after),
+    ]), bytes)
+}
+
+fn receipt_answer(receipt: Receipt, bytes: Int) -> mcp.ToolResult {
+    bounded(json.Value.Object([
+        json.Member(key: "seq", value: tool_number(receipt.seq)),
+        json.Member(key: "head", value: json.Value.Text(receipt.head)),
+    ]), bytes)
+}
+
+fn key_schema() -> json.Field {
+    json.Field.required("key", json.Schema.string().describe("The key of the record, 1 to 256 bytes."))
+}
+
+fn rev_schema() -> json.Field {
+    json.Field.required("rev", json.Schema.integer().describe("The revision from store_get, or 0 for a record that does not exist yet. The write is refused if the record changed since."))
+}
+
+fn list_spec(rows: Int) -> mcp.ToolSpec {
+    mcp.ToolSpec.new("store_list", "List records, at most {rows} at a time, in the store's order. Give `after` from the last answer's `next` for the next page.", json.Schema.object([
+        json.Field.optional("limit", json.Schema.integer().describe("How many records, 1 to {rows}.")),
+        json.Field.optional("after", json.Schema.integer().describe("Where to start: the `next` of the last answer.")),
+    ]))
+}
+
+fn get_spec() -> mcp.ToolSpec {
+    mcp.ToolSpec.new("store_get", "Read one record, with its revision.", json.Schema.object([key_schema()]))
+}
+
+// The tools of a read-only handle (`Store.read_only`): `store_get`,
+// `store_list` and `store_explain`, over records that pass through a
+// `Projection`. It holds the `Reader`, so it has no tool that writes.
+pub cap struct ReadTools<T> {
+    reader: Reader<T>,
+    projection: Projection<T>,
+    query: Query<T>,
+    rows: Int,
+    bytes: Int,
+}
+
+impl<T> ReadTools<T> {
+    // The tools over `reader`: a read shows a record as `projection` keeps
+    // it, and `store_list` and `store_explain` run `query`, which the
+    // program chooses, so a model never writes a query. At most `TOOL_ROWS`
+    // records and `TOOL_BYTES` bytes in an answer.
+    pub fn new(reader: Reader<T>, projection: Projection<T>, query: Query<T>) -> ReadTools<T> {
+        ReadTools(reader: reader, projection: projection, query: query, rows: TOOL_ROWS, bytes: TOOL_BYTES)
+    }
+
+    // The same tools with at most `rows` records (1 to 1000) and `bytes`
+    // bytes (1 to 1 MiB) in an answer: a value outside the range is the
+    // nearest one in it.
+    pub fn with_limits(self, rows: Int, bytes: Int) -> ReadTools<T> {
+        ReadTools(reader: self.reader, projection: self.projection, query: self.query, rows: clamp(rows, 1, 1000), bytes: clamp(bytes, 1, mcp.MAX_LINE))
+    }
+
+    fn get(self, args: json.Value) -> mcp.ToolResult {
+        if !only_args(args, ["key"]) {
+            return mcp.ToolResult.error("store_get takes key only")
+        }
+        let key = match key_arg(args) {
+            Ok(k) => k
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        match self.reader.try_get(key) {
+            Ok(Some(v)) => {
+                let label = match self.reader.label(key) {
+                    Some(l) => l
+                    None => capability_label()
+                }
+                match tool_row(self.projection, Row(key: key, value: v, label: label), self.reader.get_rev(key)) {
+                    Ok(value) => bounded(value, self.bytes)
+                    Err(refusal) => refusal
+                }
+            }
+            Ok(None) => mcp.ToolResult.error("no record under that key")
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn list(self, args: json.Value) -> mcp.ToolResult {
+        let wanted = match list_args(args, self.rows) {
+            Ok(w) => w
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        let page = match self.reader.scan_page(self.query, TOOL_SCAN, wanted.limit, wanted.after) {
+            Ok(p) => p
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        var items: List<json.Value> = []
+        for row in page.rows {
+            match tool_row(self.projection, row, self.reader.get_rev(row.key)) {
+                Ok(value) => items.push(value)
+                Err(refusal) => {
+                    return refusal
+                }
+            }
+        }
+        list_answer(items, page.next, self.bytes)
+    }
+
+    fn explain(self, args: json.Value) -> mcp.ToolResult {
+        if !only_args(args, []) {
+            return mcp.ToolResult.error("store_explain takes no arguments")
+        }
+        // A plan is a fixed set of counts and names: it holds no key,
+        // value or label, so it has nothing to check against the ceiling.
+        bounded(self.reader.explain(self.query, TOOL_SCAN).to_json(), self.bytes)
+    }
+}
+
+impl<T> mcp.Toolset for ReadTools<T> {
+    fn specs(self) -> List<mcp.ToolSpec> {
+        [
+            get_spec(),
+            list_spec(self.rows),
+            mcp.ToolSpec.new("store_explain", "Say how `store_list` would run, without running it: how many records it would read.", json.Schema.object([])),
+        ]
+    }
+
+    fn call(self, name: String, args: json.Value) -> mcp.ToolResult {
+        match name {
+            "store_get" => self.get(args)
+            "store_list" => self.list(args)
+            "store_explain" => self.explain(args)
+            _ => mcp.ToolResult.error("no such tool")
+        }
+    }
+}
+
+// A write the model asked for, checked and decoded but not yet done. It is
+// the point where an approval goes (ticket #1136): the request is what the
+// approver is shown, and `run_put` is what an approval allows.
+struct PutRequest<T> {
+    key: Untrusted<String>,
+    value: T,
+    rev: Int,
+}
+
+struct DeleteRequest {
+    key: Untrusted<String>,
+    rev: Int,
+}
+
+// The tools of a handle narrowed to a key prefix (`Store.within`): the three
+// reads of `ReadTools` (except `store_explain`, which `Scoped` does not
+// have), and two writes, `store_put` and `store_delete`, each of which
+// takes the revision the model read and is refused with `Conflict`
+// (`S0012`) if the record changed since (`put_if`, `delete_if`). A key
+// outside the prefix is `Denied` (`S0014`), so no tool reaches another prefix.
+pub cap struct ScopedTools<T> {
+    store: Scoped<T>,
+    codec: Codec<T>,
+    record: json.Schema,
+    projection: Projection<T>,
+    query: Query<T>,
+    rows: Int,
+    bytes: Int,
+}
+
+impl<T> ScopedTools<T> {
+    // The tools over `store`. A record a model writes must match `record`,
+    // the schema of what `codec` writes, and be read by `codec`; a read
+    // shows it as `projection` keeps it, and `store_list` runs `query`.
+    pub fn new(store: Scoped<T>, codec: Codec<T>, record: json.Schema, projection: Projection<T>, query: Query<T>) -> ScopedTools<T> {
+        ScopedTools(store: store, codec: codec, record: record, projection: projection, query: query, rows: TOOL_ROWS, bytes: TOOL_BYTES)
+    }
+
+    // As `ReadTools.with_limits`.
+    pub fn with_limits(self, rows: Int, bytes: Int) -> ScopedTools<T> {
+        ScopedTools(store: self.store, codec: self.codec, record: self.record, projection: self.projection, query: self.query, rows: clamp(rows, 1, 1000), bytes: clamp(bytes, 1, mcp.MAX_LINE))
+    }
+
+    // The handle as the log has it now: see `resynced`.
+    fn current(self) -> Result<Scoped<T>, StoreError> {
+        Ok(Scoped(inner: resynced(self.store.inner)?, prefix: self.store.prefix))
+    }
+
+    fn get(self, args: json.Value) -> mcp.ToolResult {
+        if !only_args(args, ["key"]) {
+            return mcp.ToolResult.error("store_get takes key only")
+        }
+        let key = match key_arg(args) {
+            Ok(k) => k
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        let store = match self.current() {
+            Ok(s) => s
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        match store.try_get(key) {
+            Ok(Some(v)) => {
+                let label = match store.label(key) {
+                    Some(l) => l
+                    None => capability_label()
+                }
+                match tool_row(self.projection, Row(key: key, value: v, label: label), store.get_rev(key)) {
+                    Ok(value) => bounded(value, self.bytes)
+                    Err(refusal) => refusal
+                }
+            }
+            Ok(None) => mcp.ToolResult.error("no record under that key")
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn list(self, args: json.Value) -> mcp.ToolResult {
+        let wanted = match list_args(args, self.rows) {
+            Ok(w) => w
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        let store = match self.current() {
+            Ok(s) => s
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        let page = match store.scan_page(self.query, TOOL_SCAN, wanted.limit, wanted.after) {
+            Ok(p) => p
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        var items: List<json.Value> = []
+        for row in page.rows {
+            match tool_row(self.projection, row, store.get_rev(row.key)) {
+                Ok(value) => items.push(value)
+                Err(refusal) => {
+                    return refusal
+                }
+            }
+        }
+        list_answer(items, page.next, self.bytes)
+    }
+
+    // The arguments of `store_put`, checked: nothing is written here.
+    fn prepare_put(self, args: json.Value) -> Result<PutRequest<T>, Untrusted<String>> {
+        if !only_args(args, ["key", "rev", "value"]) {
+            return Err("store_put takes key, rev and value only")
+        }
+        let key = key_arg(args)?
+        let rev = rev_arg(args)?
+        let value = record_arg(args, self.record, self.codec)?
+        Ok(PutRequest(key: key, value: value, rev: rev))
+    }
+
+    // The write of a checked request: `put_if`.
+    fn run_put(self, request: PutRequest<T>) -> mcp.ToolResult {
+        var store = match self.current() {
+            Ok(s) => s
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        match store.put_if(request.key, request.value, request.rev) {
+            Ok(receipt) => receipt_answer(receipt, self.bytes)
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn put(self, args: json.Value) -> mcp.ToolResult {
+        match self.prepare_put(args) {
+            Ok(request) => self.run_put(request)
+            Err(m) => mcp.ToolResult.error(m)
+        }
+    }
+
+    // The arguments of `store_delete`, checked: nothing is deleted here.
+    fn prepare_delete(self, args: json.Value) -> Result<DeleteRequest, Untrusted<String>> {
+        if !only_args(args, ["key", "rev"]) {
+            return Err("store_delete takes key and rev only")
+        }
+        let key = key_arg(args)?
+        let rev = rev_arg(args)?
+        Ok(DeleteRequest(key: key, rev: rev))
+    }
+
+    // The delete of a checked request: `delete_if`.
+    fn run_delete(self, request: DeleteRequest) -> mcp.ToolResult {
+        var store = match self.current() {
+            Ok(s) => s
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        match store.delete_if(request.key, request.rev) {
+            Ok(receipt) => receipt_answer(receipt, self.bytes)
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn delete(self, args: json.Value) -> mcp.ToolResult {
+        match self.prepare_delete(args) {
+            Ok(request) => self.run_delete(request)
+            Err(m) => mcp.ToolResult.error(m)
+        }
+    }
+}
+
+impl<T> mcp.Toolset for ScopedTools<T> {
+    fn specs(self) -> List<mcp.ToolSpec> {
+        [
+            get_spec(),
+            list_spec(self.rows),
+            mcp.ToolSpec.new("store_put", "Write a record under a key. It is refused if the record changed since you read it.", json.Schema.object([
+                key_schema(),
+                rev_schema(),
+                json.Field.required("value", self.record),
+            ])),
+            mcp.ToolSpec.new("store_delete", "Delete the record under a key. It is refused if the record changed since you read it.", json.Schema.object([
+                key_schema(),
+                rev_schema(),
+            ])),
+        ]
+    }
+
+    fn call(self, name: String, args: json.Value) -> mcp.ToolResult {
+        match name {
+            "store_get" => self.get(args)
+            "store_list" => self.list(args)
+            "store_put" => self.put(args)
+            "store_delete" => self.delete(args)
+            _ => mcp.ToolResult.error("no such tool")
+        }
+    }
+}
+
+// The tool of an append-only handle (`Store.inbox`): `store_append`, which
+// writes a record under a key that has none, and no tool that reads.
+pub cap struct InboxTools<T> {
+    inbox: Inbox<T>,
+    codec: Codec<T>,
+    record: json.Schema,
+    bytes: Int,
+}
+
+impl<T> InboxTools<T> {
+    // The tool over `inbox`. A record must match `record`, the schema of what
+    // `codec` writes, and be read by `codec`.
+    pub fn new(inbox: Inbox<T>, codec: Codec<T>, record: json.Schema) -> InboxTools<T> {
+        InboxTools(inbox: inbox, codec: codec, record: record, bytes: TOOL_BYTES)
+    }
+
+    // The arguments of `store_append`, checked: nothing is written here.
+    fn prepare_append(self, args: json.Value) -> Result<PutRequest<T>, Untrusted<String>> {
+        if !only_args(args, ["key", "value"]) {
+            return Err("store_append takes key and value only")
+        }
+        let key = key_arg(args)?
+        let value = record_arg(args, self.record, self.codec)?
+        Ok(PutRequest(key: key, value: value, rev: 0))
+    }
+
+    // The append of a checked request.
+    fn run_append(self, request: PutRequest<T>) -> mcp.ToolResult {
+        var inbox = match resynced(self.inbox.store) {
+            Ok(fresh) => Inbox(store: fresh)
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        match inbox.append(request.key, request.value) {
+            Ok(receipt) => receipt_answer(receipt, self.bytes)
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn append(self, args: json.Value) -> mcp.ToolResult {
+        match self.prepare_append(args) {
+            Ok(request) => self.run_append(request)
+            Err(m) => mcp.ToolResult.error(m)
+        }
+    }
+}
+
+impl<T> mcp.Toolset for InboxTools<T> {
+    fn specs(self) -> List<mcp.ToolSpec> {
+        [
+            mcp.ToolSpec.new("store_append", "Add a record under a key that has none. It cannot change or read a record.", json.Schema.object([
+                key_schema(),
+                json.Field.required("value", self.record),
+            ])),
+        ]
+    }
+
+    fn call(self, name: String, args: json.Value) -> mcp.ToolResult {
+        match name {
+            "store_append" => self.append(args)
+            _ => mcp.ToolResult.error("no such tool")
+        }
+    }
+}
+
+fn clamp(n: Int, least: Int, most: Int) -> Int {
+    if n < least {
+        least
+    } else if n > most {
+        most
+    } else {
+        n
     }
 }
