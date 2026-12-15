@@ -345,6 +345,10 @@ pub fn rt_mem_threads() -> Int
 // thread may nest `MAX_CALL_DEPTH` counted calls, so the stack must be
 // sized as `_start`'s is (`size_stack`), with a guard page below it.
 pub fn rt_mem_start_thread(stack: Int, block: Int) -> Int
+// This thread's block, or 0 in a program not built for threads.
+pub fn rt_mem_thread_block() -> Int
+// Call the function at `target` with `argument`: what it returns.
+pub fn rt_mem_call(target: Int, argument: Int) -> Int
 // Add `delta` to the reference count at `address` and give the old count:
 // one atomic add in a program built for threads, else a load and a store.
 pub fn rt_mem_count_add(address: Int, delta: Int) -> Int
@@ -945,6 +949,8 @@ fn arena(index: Int) -> Int {
 fn thread_start(words: Int) {
     let block = map(0, 4096, 3, private_anonymous())
     rt_mem_store64(rt_mem_add(block, 8), words)
+    // The pool's page, which every thread block names (word 2).
+    rt_mem_store64(rt_mem_add(block, 16), map(0, 4096, 3, private_anonymous()))
     let _ = rt_mem_set_thread_pointer(block)
     // Words that are made on first use and then shared by every thread
     // (the one-byte texts, word 28) are made now, before a second thread
@@ -1183,37 +1189,184 @@ fn new_thread_block() -> Int {
     let block = map(0, 4096, 3, private_anonymous())
     let words = map(0, 4096, 3, private_anonymous())
     rt_mem_store64(rt_mem_add(block, 8), words)
+    rt_mem_store64(rt_mem_add(block, 16), pool())
     block
 }
 
-// The entry of a thread started with `rt_mem_start_thread`: `cell` is the
-// word its parent waits on. It allocates and frees in its own arena, adds
-// 42 to the cell and wakes the parent.
-fn worker_entry(cell: Int) {
-    let p = alloc(24)
-    free(p)
-    let _ = rt_mem_count_add(cell, 42)
-    let _ = rt_sys_futex(cell, 1, 1)
+// ---- The worker pool --------------------------------------------------------
+//
+// A program built for threads has one pool of worker threads, made on
+// demand. Its state is one page of words, whose address every thread block
+// holds in its word 2 (`thread_start` makes it, `new_thread_block` copies
+// it):
+//   0 lock (a futex mutex: 0 free, 1 held, 2 held with waiters)
+//   1 head, 2 tail of the queue of items `[count][next][runner][argument]`
+//   3 workers started, 4 most workers, 5 the size of a worker's stack
+//   6 7 8 9 12 what a worker's call stack records start with
+//   10 workers asleep, 11 the sleepers' futex word (a count of submissions)
+// A worker takes an item off the queue and calls `runner(argument)`.
+
+// The futex operations: wait and wake with the private flag, which a
+// process's own threads need no more than.
+fn futex_wait_op() -> Int {
+    128
 }
 
-// Start a thread and wait on a futex for it to finish (tests only, until
-// the worker pool).
-fn thread_selftest() {
+fn futex_wake_op() -> Int {
+    129
+}
+
+// The address of the pool's page.
+fn pool() -> Int {
+    rt_mem_load64(rt_mem_add(rt_mem_thread_block(), 16))
+}
+
+// The address of word `index` of the pool's page.
+fn pool_word(index: Int) -> Int {
+    rt_mem_add(pool(), rt_mem_shl(index, 3))
+}
+
+// Take the mutex at `m` (a futex word).
+fn mutex_lock(m: Int) {
+    var c = rt_mem_cas(m, 0, 1)
+    while c != 0 {
+        // Say there are waiters (2), then sleep while that stays so.
+        if c == 2 || rt_mem_cas(m, 1, 2) != 0 {
+            let _ = rt_sys_futex(m, futex_wait_op(), 2)
+        }
+        c = rt_mem_cas(m, 0, 2)
+    }
+}
+
+// Let go of the mutex at `m`, waking a waiter if there is one.
+fn mutex_unlock(m: Int) {
+    if rt_mem_count_add(m, -1) != 1 {
+        rt_mem_store64(m, 0)
+        let _ = rt_sys_futex(m, futex_wake_op(), 1)
+    }
+}
+
+// Queue `runner(argument)` for a worker; start another worker, up to the
+// most, when none is asleep to take it.
+fn pool_submit(runner: Int, argument: Int) {
+    let item = alloc(32)
+    rt_mem_store64(rt_mem_add(item, 8), 0)
+    rt_mem_store64(rt_mem_add(item, 16), runner)
+    rt_mem_store64(rt_mem_add(item, 24), argument)
+    let lock = pool_word(0)
+    mutex_lock(lock)
+    let tail = rt_mem_load64(pool_word(2))
+    if tail == 0 {
+        rt_mem_store64(pool_word(1), item)
+    } else {
+        rt_mem_store64(rt_mem_add(tail, 8), item)
+    }
+    rt_mem_store64(pool_word(2), item)
+    rt_mem_store64(pool_word(11), rt_mem_add(rt_mem_load64(pool_word(11)), 1))
+    var start = 0
+    if rt_mem_load64(pool_word(10)) == 0 {
+        let started = rt_mem_load64(pool_word(3))
+        if started < rt_mem_load64(pool_word(4)) {
+            rt_mem_store64(pool_word(3), rt_mem_add(started, 1))
+            start = 1
+        }
+    }
+    mutex_unlock(lock)
+    if start != 0 {
+        if pool_start_worker() <= 0 {
+            // No thread: the item stays queued, for a worker that exists
+            // or the thread that waits for it.
+            mutex_lock(lock)
+            rt_mem_store64(pool_word(3), rt_mem_add(rt_mem_load64(pool_word(3)), -1))
+            mutex_unlock(lock)
+        }
+    } else {
+        let _ = rt_sys_futex(pool_word(11), futex_wake_op(), 1)
+    }
+}
+
+// Start one worker thread: its own stack (as the program's), block and
+// arena. Its thread id, or a negative error number.
+fn pool_start_worker() -> Int {
+    let top = stack_map(rt_mem_load64(pool_word(5)))
+    rt_mem_store64(rt_mem_add(top, -16), 0)
+    rt_mem_start_thread(rt_mem_add(top, -16), new_thread_block())
+}
+
+// A worker thread: take items off the queue and run them, for ever (the
+// process's exit ends it).
+fn worker_entry(argument: Int) {
+    frames_setup(
+        rt_mem_load64(pool_word(12)),
+        rt_mem_load64(pool_word(6)),
+        rt_mem_load64(pool_word(7)),
+        rt_mem_load64(pool_word(8)),
+        rt_mem_load64(pool_word(9)),
+    )
+    let lock = pool_word(0)
+    mutex_lock(lock)
+    while true {
+        let item = rt_mem_load64(pool_word(1))
+        if item == 0 {
+            let seen = rt_mem_load64(pool_word(11))
+            rt_mem_store64(pool_word(10), rt_mem_add(rt_mem_load64(pool_word(10)), 1))
+            mutex_unlock(lock)
+            let _ = rt_sys_futex(pool_word(11), futex_wait_op(), seen)
+            mutex_lock(lock)
+            rt_mem_store64(pool_word(10), rt_mem_add(rt_mem_load64(pool_word(10)), -1))
+        } else {
+            let next = rt_mem_load64(rt_mem_add(item, 8))
+            rt_mem_store64(pool_word(1), next)
+            if next == 0 {
+                rt_mem_store64(pool_word(2), 0)
+            }
+            var more = 0
+            if next != 0 && rt_mem_load64(pool_word(10)) != 0 {
+                more = 1
+            }
+            mutex_unlock(lock)
+            if more != 0 {
+                let _ = rt_sys_futex(pool_word(11), futex_wake_op(), 1)
+            }
+            let runner = rt_mem_load64(rt_mem_add(item, 16))
+            let work = rt_mem_load64(rt_mem_add(item, 24))
+            free(item)
+            let _ = rt_mem_call(runner, work)
+            mutex_lock(lock)
+        }
+    }
+}
+
+// What a build for threads checks before `main` (tests only): 200 items
+// run by at most 3 workers, each adding one to a cell; the jobs allocate
+// and free in their own arenas.
+fn pool_selftest(job: Int) {
     let cell = map(0, 4096, 3, private_anonymous())
-    let stack = map(0, 1048576, 3, private_anonymous())
-    let top = rt_mem_add(stack, 1048560)
-    rt_mem_store64(top, cell)
-    let id = rt_mem_start_thread(top, new_thread_block())
-    // Exit 73: no thread was started. Exit 74: it did not do its work.
-    if id <= 0 {
-        exit(73)
+    rt_mem_store64(pool_word(4), 3)
+    var i = 0
+    while i < 200 {
+        pool_submit(job, cell)
+        i = rt_mem_add(i, 1)
     }
-    while rt_mem_count_add(cell, 0) == 0 {
-        let _ = rt_sys_futex(cell, 0, 0)
+    var seen = rt_mem_count_add(cell, 0)
+    while seen < 200 {
+        let _ = rt_sys_futex(cell, futex_wait_op(), seen)
+        seen = rt_mem_count_add(cell, 0)
     }
-    if rt_mem_load64(cell) != 42 {
-        exit(74)
+    if rt_mem_load64(pool_word(3)) == 0 {
+        exit(75)
     }
+    let p = alloc(32)
+    free(p)
+}
+
+// The selftest's job: allocate and free, count one in the cell, wake.
+fn pool_selftest_job(cell: Int) -> Int {
+    let p = alloc(24)
+    free(p)
+    let _ = rt_mem_count_add(cell, 1)
+    let _ = rt_sys_futex(cell, futex_wake_op(), 1)
+    0
 }
 
 // What a build for threads checks before `main` (tests only, until the
@@ -3446,11 +3599,28 @@ pub fn panic(report: String) {
 // texts a report's frames end with (`end`, `more_before`, `more_after`)
 // and the most records it lists, `most`.
 pub fn frames_init(depth: Int, end: String, more_before: String, more_after: String, most: Int) {
+    let end_text = rt_mem_text(end)
+    let before_text = rt_mem_text(more_before)
+    let after_text = rt_mem_text(more_after)
+    // A worker thread starts its own records the same way.
+    if rt_mem_threads() != 0 {
+        rt_mem_store64(pool_word(12), depth)
+        rt_mem_store64(pool_word(6), end_text)
+        rt_mem_store64(pool_word(7), before_text)
+        rt_mem_store64(pool_word(8), after_text)
+        rt_mem_store64(pool_word(9), most)
+    }
+    frames_setup(depth, end_text, before_text, after_text, most)
+}
+
+// The call stack's records of this thread, `depth` of them, and the
+// addresses of the texts its report's frames end with.
+fn frames_setup(depth: Int, end: Int, more_before: Int, more_after: Int, most: Int) {
     let flags = rt_mem_or(private_anonymous(), no_reserve())
     let stack = map(0, rt_mem_shl(depth + 8, 3), 3, flags)
-    rt_mem_store64(stack, rt_mem_text(end))
-    rt_mem_store64(rt_mem_add(stack, 8), rt_mem_text(more_before))
-    rt_mem_store64(rt_mem_add(stack, 16), rt_mem_text(more_after))
+    rt_mem_store64(stack, end)
+    rt_mem_store64(rt_mem_add(stack, 8), more_before)
+    rt_mem_store64(rt_mem_add(stack, 16), more_after)
     rt_mem_store64(rt_mem_add(stack, 24), most)
     rt_mem_store64(arena(50), stack)
 }
@@ -3568,6 +3738,15 @@ pub fn message_message(head: String, message: String) -> String {
 // below it that no access may touch: its top. The generated code counts
 // calls, so recursion panics (`P0021`) before it reaches the guard.
 pub fn stack_new(size: Int) -> Int {
+    // A worker thread's stack is this size too.
+    if rt_mem_threads() != 0 {
+        rt_mem_store64(pool_word(5), size)
+    }
+    stack_map(size)
+}
+
+// The memory of a stack of `size` bytes: its top.
+fn stack_map(size: Int) -> Int {
     let guard = 1048576
     let flags = rt_mem_or(private_anonymous(), no_reserve())
     let base = map(0, guard + size, 0, flags)
