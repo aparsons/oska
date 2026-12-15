@@ -23,6 +23,8 @@
     reason = "test code: a failed expect fails the test"
 )]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -345,10 +347,7 @@ fn a_corrupted_ciphertext_gives_embedded_error_never_wrong_plaintext() {
     let ciphertext_at = header_at + 8 + 8 + 12 + key_source_record;
     bytes[ciphertext_at] ^= 0x01;
     std::fs::write(&exe, &bytes).expect("should rewrite the executable");
-    let run = Command::new(&exe)
-        .current_dir(&dir)
-        .output()
-        .expect("the corrupted executable should still run, not crash");
+    let run = common::portable::output_of(Command::new(&exe).current_dir(&dir));
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert_ne!(
         stdout, "hello from disk, encrypted\n",
@@ -643,10 +642,7 @@ fn a_corrupted_obscured_ciphertext_gives_embedded_error_never_wrong_plaintext() 
     let ciphertext_at = header_at + 8 + 8 + 12 + 12 + 1 + 4 + 1 + 16;
     bytes[ciphertext_at] ^= 0x01;
     std::fs::write(&exe, &bytes).expect("should rewrite the executable");
-    let run = Command::new(&exe)
-        .current_dir(&dir)
-        .output()
-        .expect("the corrupted executable should still run, not crash");
+    let run = common::portable::output_of(Command::new(&exe).current_dir(&dir));
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert_ne!(
         stdout, "hello from disk, obscured\n",
