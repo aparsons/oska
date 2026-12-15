@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // `std.mlkem`: ML-KEM (FIPS 203), the lattice key-encapsulation mechanism.
-// This first slice has the ML-KEM-768 parameter set, with the sizes of its
-// keys, ciphertexts and shared secrets in their types (ADR 0065, ADR 0071),
+// ML-KEM-512, ML-KEM-768 and ML-KEM-1024, each with the sizes of its keys,
+// ciphertexts and shared secrets in its types (ADR 0065, ADR 0071),
 // and the deterministic functions that FIPS 203 calls `KeyGen_internal`,
 // `Encaps_internal` and `Decaps_internal`, which take the random bytes as
 // arguments so that the NIST known-answer vectors can drive them. A module
 // sees them only after `use std.mlkem`.
 //
-// Not yet (the tickets of spec #1358 add them): the other two parameter
-// sets, the private key as a wiped `Key`, constant-time code on secret
+// Not yet (the tickets of spec #1358 add them): the `compat`-only mark on
+// ML-KEM-512 (policy), the private key as a wiped `Key`, constant-time code on secret
 // integers, and the randomized entry points.
 //
 // FOR NOW this code computes on public integers and is NOT constant time:
@@ -21,6 +21,139 @@
 // above a `pub` item is its description in the API reference.
 
 use std.sha3
+
+// What can go wrong with a key or a ciphertext that has the right length.
+pub enum MlKemError {
+    // A coefficient of the encapsulation key is not below 3329
+    // (FIPS 203, section 7.2).
+    BadEncapsulationKey,
+    // The hash inside the decapsulation key does not match the
+    // encapsulation key inside it (FIPS 203, section 7.3).
+    BadDecapsulationKey,
+    // An internal size did not match its type. This cannot happen; it is a
+    // variant so that no function here has to panic.
+    Size
+}
+
+// ---- The ML-KEM-512 types -------------------------------------------------
+
+// An ML-KEM-512 encapsulation (public) key: 800 bytes.
+pub struct EncapsulationKey512 { bytes: Array<U8, 800> }
+
+// An ML-KEM-512 decapsulation (private) key: 1632 bytes.
+pub struct DecapsulationKey512 { bytes: Array<U8, 1632> }
+
+// An ML-KEM-512 ciphertext: 768 bytes.
+pub struct Ciphertext512 { bytes: Array<U8, 768> }
+
+// A key pair.
+pub struct KeyPair512 { pub encapsulation: EncapsulationKey512, pub decapsulation: DecapsulationKey512 }
+
+// The result of encapsulating: the ciphertext to send, and the 32-byte
+// shared secret to keep.
+pub struct Encapsulated512 { pub ciphertext: Ciphertext512, pub shared_secret: Array<U8, 32> }
+
+impl EncapsulationKey512 {
+    // The key as 800 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 800 bytes. A wrong length is an error. The key is not
+    // checked for its coefficients here; `encapsulate_512` does it.
+    pub fn from_bytes(bytes: Bytes) -> Result<EncapsulationKey512, ArrayLengthError> {
+        let array: Result<Array<U8, 800>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(EncapsulationKey512(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl DecapsulationKey512 {
+    // The key as 1632 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 1632 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey512, ArrayLengthError> {
+        let array: Result<Array<U8, 1632>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(DecapsulationKey512(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl Ciphertext512 {
+    // The ciphertext as 768 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The ciphertext from 768 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<Ciphertext512, ArrayLengthError> {
+        let array: Result<Array<U8, 768>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(Ciphertext512(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// ML-KEM-512 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
+// the 32-byte seeds `d` and `z`.
+pub fn keygen_512(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair512, MlKemError> {
+    let made = keygen_internal(d.to_bytes(), z.to_bytes(), 2, 3)
+    let ek: Result<Array<U8, 800>, ArrayLengthError> = Array.from_bytes(made.ek)
+    let dk: Result<Array<U8, 1632>, ArrayLengthError> = Array.from_bytes(made.dk)
+    match ek {
+        Ok(e) => match dk {
+            Ok(k) => Ok(KeyPair512(encapsulation: EncapsulationKey512(bytes: e), decapsulation: DecapsulationKey512(bytes: k)))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-512 `Encaps_internal` (FIPS 203, algorithm 17): the ciphertext and
+// shared secret for the 32 bytes `m`. It checks the key first (section 7.2).
+pub fn encapsulate_512(key: EncapsulationKey512, m: Array<U8, 32>) -> Result<Encapsulated512, MlKemError> {
+    let ek = key.bytes.to_bytes()
+    if !ek_is_valid(ek, 2) {
+        return Err(MlKemError.BadEncapsulationKey)
+    }
+    let out = encaps_internal(ek, m.to_bytes(), 2, 3, 2, 10, 4)
+    let ct: Result<Array<U8, 768>, ArrayLengthError> = Array.from_bytes(out.ciphertext)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(out.shared_secret)
+    match ct {
+        Ok(c) => match ss {
+            Ok(s) => Ok(Encapsulated512(ciphertext: Ciphertext512(bytes: c), shared_secret: s))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-512 `Decaps_internal` (FIPS 203, algorithm 18): the shared secret
+// for a ciphertext. A ciphertext that was not made for this key gives a
+// pseudorandom secret, not an error (implicit rejection). It checks the key
+// first (section 7.3).
+pub fn decapsulate_512(key: DecapsulationKey512, ciphertext: Ciphertext512) -> Result<Array<U8, 32>, MlKemError> {
+    let dk = key.bytes.to_bytes()
+    let k = 2
+    let h = sha3.sha3_256(dk.slice(384 * k, 768 * k + 32))
+    if h.to_hex() != dk.slice(768 * k + 32, 768 * k + 64).to_hex() {
+        return Err(MlKemError.BadDecapsulationKey)
+    }
+    let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 2, 3, 2, 10, 4)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(shared)
+    match ss {
+        Ok(s) => Ok(s)
+        Err(_) => Err(MlKemError.Size)
+    }
+}
 
 // ---- The ML-KEM-768 types -------------------------------------------------
 
@@ -89,19 +222,6 @@ impl Ciphertext768 {
     }
 }
 
-// What can go wrong with a key or a ciphertext that has the right length.
-pub enum MlKemError {
-    // A coefficient of the encapsulation key is not below 3329
-    // (FIPS 203, section 7.2).
-    BadEncapsulationKey,
-    // The hash inside the decapsulation key does not match the
-    // encapsulation key inside it (FIPS 203, section 7.3).
-    BadDecapsulationKey,
-    // An internal size did not match its type. This cannot happen; it is a
-    // variant so that no function here has to panic.
-    Size
-}
-
 // ML-KEM-768 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
 // the 32-byte seeds `d` and `z`.
 pub fn keygen_768(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair768, MlKemError> {
@@ -148,6 +268,126 @@ pub fn decapsulate_768(key: DecapsulationKey768, ciphertext: Ciphertext768) -> R
         return Err(MlKemError.BadDecapsulationKey)
     }
     let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 3, 2, 2, 10, 4)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(shared)
+    match ss {
+        Ok(s) => Ok(s)
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ---- The ML-KEM-1024 types -------------------------------------------------
+
+// An ML-KEM-1024 encapsulation (public) key: 1568 bytes.
+pub struct EncapsulationKey1024 { bytes: Array<U8, 1568> }
+
+// An ML-KEM-1024 decapsulation (private) key: 3168 bytes.
+pub struct DecapsulationKey1024 { bytes: Array<U8, 3168> }
+
+// An ML-KEM-1024 ciphertext: 1568 bytes.
+pub struct Ciphertext1024 { bytes: Array<U8, 1568> }
+
+// A key pair.
+pub struct KeyPair1024 { pub encapsulation: EncapsulationKey1024, pub decapsulation: DecapsulationKey1024 }
+
+// The result of encapsulating: the ciphertext to send, and the 32-byte
+// shared secret to keep.
+pub struct Encapsulated1024 { pub ciphertext: Ciphertext1024, pub shared_secret: Array<U8, 32> }
+
+impl EncapsulationKey1024 {
+    // The key as 1568 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 1568 bytes. A wrong length is an error. The key is not
+    // checked for its coefficients here; `encapsulate_1024` does it.
+    pub fn from_bytes(bytes: Bytes) -> Result<EncapsulationKey1024, ArrayLengthError> {
+        let array: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(EncapsulationKey1024(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl DecapsulationKey1024 {
+    // The key as 3168 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 3168 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey1024, ArrayLengthError> {
+        let array: Result<Array<U8, 3168>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(DecapsulationKey1024(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl Ciphertext1024 {
+    // The ciphertext as 1568 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The ciphertext from 1568 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<Ciphertext1024, ArrayLengthError> {
+        let array: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(Ciphertext1024(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// ML-KEM-1024 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
+// the 32-byte seeds `d` and `z`.
+pub fn keygen_1024(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair1024, MlKemError> {
+    let made = keygen_internal(d.to_bytes(), z.to_bytes(), 4, 2)
+    let ek: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(made.ek)
+    let dk: Result<Array<U8, 3168>, ArrayLengthError> = Array.from_bytes(made.dk)
+    match ek {
+        Ok(e) => match dk {
+            Ok(k) => Ok(KeyPair1024(encapsulation: EncapsulationKey1024(bytes: e), decapsulation: DecapsulationKey1024(bytes: k)))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-1024 `Encaps_internal` (FIPS 203, algorithm 17): the ciphertext and
+// shared secret for the 32 bytes `m`. It checks the key first (section 7.2).
+pub fn encapsulate_1024(key: EncapsulationKey1024, m: Array<U8, 32>) -> Result<Encapsulated1024, MlKemError> {
+    let ek = key.bytes.to_bytes()
+    if !ek_is_valid(ek, 4) {
+        return Err(MlKemError.BadEncapsulationKey)
+    }
+    let out = encaps_internal(ek, m.to_bytes(), 4, 2, 2, 11, 5)
+    let ct: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(out.ciphertext)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(out.shared_secret)
+    match ct {
+        Ok(c) => match ss {
+            Ok(s) => Ok(Encapsulated1024(ciphertext: Ciphertext1024(bytes: c), shared_secret: s))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-1024 `Decaps_internal` (FIPS 203, algorithm 18): the shared secret
+// for a ciphertext. A ciphertext that was not made for this key gives a
+// pseudorandom secret, not an error (implicit rejection). It checks the key
+// first (section 7.3).
+pub fn decapsulate_1024(key: DecapsulationKey1024, ciphertext: Ciphertext1024) -> Result<Array<U8, 32>, MlKemError> {
+    let dk = key.bytes.to_bytes()
+    let k = 4
+    let h = sha3.sha3_256(dk.slice(384 * k, 768 * k + 32))
+    if h.to_hex() != dk.slice(768 * k + 32, 768 * k + 64).to_hex() {
+        return Err(MlKemError.BadDecapsulationKey)
+    }
+    let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 4, 2, 2, 11, 5)
     let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(shared)
     match ss {
         Ok(s) => Ok(s)
