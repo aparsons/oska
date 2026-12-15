@@ -22,6 +22,7 @@ Each note answers one question, with its sources and the date it was written. A 
 - [What "code mode" is, and how Oska fits it](2026-11-code-mode.md) (2026-11-19): code mode means the model writes a program that calls its tools, run in a sandbox. Anthropic's and Cloudflare's forms of it, and where Oska could serve.
 - [The changes Oska needs for code mode](2026-11-code-mode-changes.md) (2026-11-19): the follow-up to the note above. The changes, ranked by value for their cost.
 - [Does `oskac lsp` meet its latency budget?](2026-12-language-server-latency.md) (2026-12-05): yes, by a wide margin, with whole-package re-checking and no incremental design. Cold start 66 to 96 ms and an edit to diagnostics 62 to 87 ms on generated packages of 1 to 40 modules. Not measured on a large real package or by pass.
+- [Neuralese and agent-to-agent communication](2026-12-neuralese-and-agent-to-agent-communication.md) (2026-12-12): neuralese (latent or KV-cache exchange) defeats reasoning monitors, injection scanning and classification, so Oska should refuse opaque latent channels across trust boundaries by default. First build typed, signed, classified, recorded A2A and MCP messages with attenuated capabilities. A bounded `Embedding` with a text twin is a deferred, high-risk option.
 
 ## Running natively on every platform
 
@@ -57,6 +58,7 @@ Each note answers one question, with its sources and the date it was written. A 
 - [Where can the Oska code base be improved, and in what order?](2026-11-improve-the-code-base.md) (2026-11-28): `unsafe` and panics are already well controlled, so the work is structural. Split the oversized native-backend and CLI files, break up the longest functions, align the lint config and `rust-version` with the docs, and add aarch64 encoder tests.
 These notes are about this repository's development process, not about the language.
 
+- [Unhobbling agent harnesses, and Oska](2026-12-unhobbling-agent-harnesses.md) (2026-12-14): what Anthropic's 2026-12-08 article says about harness structure that no longer pays (rituals, per-step review, mandated sub-agents, undersized limits), what Oska's agent rules already follow, and what to test per model.
 - [An AI-driven software factory on Claude Code](2026-11-claude-code-software-factory.md) (2026-11-12): the project's spec, ticket, review and merge flow, and what would make it a complete factory.
 - [Keeping Claude and the development process fast](2026-11-development-throughput.md) (2026-11-15): why checks were slow on the development machine (several heavy runs sharing four cores, and repeated checks), and what to change.
 - [Could Oska speed up the project's own tooling?](2026-11-oska-for-development-tooling.md) (2026-11-15): not yet, and speed is the smallest reason.
