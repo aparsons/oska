@@ -152,9 +152,10 @@ Inside `body`, a `Store<T>` has these methods:
 - `snapshot()` writes a snapshot, and `snapshot_compressed()` writes one with its records compressed. See [snapshots](#snapshots).
 - `batch_compressed(writes)` writes a batch as `batch` does, with its writes compressed. See [snapshots](#snapshots).
 - `read_only()` gives a `Reader` that cannot write.
+- `inbox()` gives an `Inbox` that can only `append(key, value)`: it reads nothing, never replaces a record, and cannot be turned back into a `Store` or a `Reader`. `append` returns the `Receipt` of its record, as `put` does, and a failed append returns its typed error and no receipt. A key that already has a record is `Conflict(0, 0)`: both revisions are `0`, so the error does not say what the record is or when it was written, but it does show that the key is taken. Whether that is acceptable is an open question (see [what the agent tools do not do](#what-the-agent-tools-do-not-do)). A receipt's `seq` also shows how many records the log holds.
 - `describe()` says what the store is. See [describe and verify](#describe-and-verify).
 
-A `Reader<T>` has `get`, `try_get`, `len`, `get_rev`, `changes_since`, `history`, `get_at`, `diff`, `label`, `scan`, `scan_page`, `scan_text`, `scan_int`, `scan_range_int`, `scan_range_text`, `scan_ordered`, `opened` and `describe`. It has no `put`, `delete`, `batch`, `merge` or `snapshot`. A call to one of them is a check error (`E0228`). `State`, `Store` and `Reader` are `cap struct`s, because a store opened on demand holds a directory capability and reads its files when asked (see [stores larger than memory](#stores-larger-than-memory)). So `oskac check` lists `DirRead (name)` for every function that takes a `Reader<T>`, and `CheckpointCapability, DirRead, DirWrite (name)` for one that takes a `Store<T>`, in the plain modes too, where nothing is read on demand: a function that gains these lines is a widening against an authority baseline (`oskac check --baseline`). Review it, then refresh the baseline; see the changelog.
+A `Reader<T>` has `get`, `try_get`, `len`, `get_rev`, `changes_since`, `history`, `get_at`, `diff`, `label`, `scan`, `scan_page`, `scan_text`, `scan_int`, `scan_range_int`, `scan_range_text`, `scan_ordered`, `explain`, `explain_text`, `explain_int`, `opened`, `describe`, `export` and `export_scope`. It has no `put`, `delete`, `batch`, `merge` or `snapshot`. A call to one of them is a check error (`E0228`). `State`, `Store` and `Reader` are `cap struct`s, because a store opened on demand holds a directory capability and reads its files when asked (see [stores larger than memory](#stores-larger-than-memory)). So `oskac check` lists `DirRead (name)` for every function that takes a `Reader<T>`, and `CheckpointCapability, DirRead, DirWrite (name)` for one that takes a `Store<T>`, in the plain modes too, where nothing is read on demand: a function that gains these lines is a widening against an authority baseline (`oskac check --baseline`). Review it, then refresh the baseline; see the changelog.
 
 A key is `Untrusted<String>`. A record's text fields are `Untrusted<String>` too.
 
@@ -175,7 +176,7 @@ Take these points with the promise:
 `st.batch(writes)` writes several records as one. `writes` is a list of `store.Write.put(key, value)` and `store.Write.delete(key)`, applied in order, so a later write of the same key wins. The whole batch is one record of the log: one append and one sync, however many writes it holds. A crash leaves all of the batch or none of it, because the record is one line under one hash and a torn last line is dropped when the store opens (the `NoHalfBatch` invariant of the store model, `formal/tla/store-log.md`). On one machine, four `put`s cost four syncs of the log and a batch of the same four cost one.
 
 ```oska fragment
-fn save(st: store.Store<Item>) -> Result<(), store.StoreError> {
+fn save(st: store.Store<Item>) -> Result<store.Receipt, store.StoreError> {
     var st = st
     st.batch([
         store.Write.put("a", Item(name: "a", qty: 1)),
@@ -188,6 +189,19 @@ fn save(st: store.Store<Item>) -> Result<(), store.StoreError> {
 A batch that fails writes nothing and leaves the `Store` as it was: more than 10,000 writes is `S0011`, a record over 8 MiB is `S0008`, and a failed file operation is `S0001` (then drop the store and open it again, as after a `put`). A batch of no writes writes nothing. A batch record has format version 3, so a build that does not know batches refuses a store that has one with `S0009`; a store that never batches stays in version 2.
 
 A batch works with the rest of the store as any record does. Segments: it is one record, so it goes in one segment. Stores larger than memory: `open_large` reads a batch's keys from the one line (a later write of a key in the batch wins) and a writer opened with `open_large` can `batch`. Merge: the batch's line is kept whole (see [merging segments](#merging-segments)). Hint files: the segment that holds a batch has no hint file, so an open reads that segment in full. Snapshots: a snapshot covers a batch as any record, and keeps the highest format version of the records it covers (3), so `describe` still says 3 after the log's front is dropped. `store.upgrade`, `store.replace_key` and `store.recover_key` write no record, so they work on such a store, including one larger than memory (they read it on demand and check every record, without hint files).
+
+## Write receipts
+
+`put`, `delete`, `put_if`, `delete_if`, `batch` and `batch_compressed` return a `store.Receipt` with two fields: `seq`, the sequence number of the record the write appended, and `head`, the hash of that record's line, which is the head of the log right after the write. The write is durable before the receipt exists, and a write that fails returns its typed error and no receipt (nothing was appended). A batch is one record, so it has one receipt. A write that appends nothing (an empty batch, `delete_if` of a key with no record at revision `0`) returns the log's current `seq` and `head`.
+
+To match a receipt to the log, find the line at `seq` (counting records from 1 over all the segments), check that it starts with `head`, and check that `head` is the SHA-256, in hex, of the rest of the line after the first space. A snapshot may have dropped the line since; the receipt of a later write still names the head that line had. `restore` and `put_subject` return `()` and give no receipt yet.
+
+```oska fragment
+fn note(st: store.Store<Item>) -> Result<store.Receipt, store.StoreError> {
+    var st = st
+    st.put("a", Item(name: "a", qty: 1))
+}
+```
 
 ## Crashes and damage
 
@@ -326,8 +340,109 @@ Every `StoreError` has a stable code, `StoreError.code()`, so a program can choo
 | `S0032` | `SnapshotLine` | A line of the snapshot does not check, and the log cannot stand in for it: its hash, its seal, its place, its link to the line before, or the number of lines. `line()` is the snapshot's line, counted from 1. | Stop. Restore the snapshot from a backup, or run `verify` on a copy. |
 | `S0033` | `Mode` | A header names a store mode this version does not know, or the program asked for a mode other than the one the store has. Nothing is written. | Update `oskac`, or open the store in the mode it has (see [store modes](#store-modes)). |
 | `S0034` | `Class` | A `put` or `delete` of a record above `Public` into an Authenticated or Plain store. A header in the file with a class above `Public` is `S0002` instead. Nothing is written. | Keep the record in a Sealed store. |
+| `S0035` | `NoField` | A projection (`Reader.project`, `project_scan`) removes a field that the record does not have. Nothing is read out. | Fix the name; a misspelt name is refused so that it cannot leave a field in a projection meant to remove it. |
 
 A new variant adds a row. A test fails when a variant has no code, when two share one, or when this table and `code()` differ.
+
+## Giving an agent a store
+
+In this chapter an agent is the program or model that holds a handle or a toolset, not the MCP client that a toolset serves. A program that lets an agent use a store does not hand over the `Store`. It makes a handle with less authority, gives that handle to a `std.mcp` toolset, and gives the toolset to the agent (ADR 0081, spec #1074). The limit is then a type, which the checker enforces and the authority report shows, not a sentence in a tool description that a model may ignore.
+
+The parts, in the order a program uses them:
+
+1. [Handles](#handles-with-less-authority): a read-only `Reader`, a prefix-scoped `Scoped`, or an append-only `Inbox`.
+2. [Projections for a model](#projections-for-a-model): which fields of a record reach the prompt.
+3. [Tools for an agent](#tools-for-an-agent): the `std.mcp` toolset over one handle, with its bounds, its approvals and its authority report line.
+4. [Receipts, export and subkeys](#receipts-export-and-subkeys): how to show later what an agent wrote.
+5. [What the agent tools do not do](#what-the-agent-tools-do-not-do): the known limits. Read this before you rely on them.
+
+### Handles with less authority
+
+Each handle is attenuation of the `Store` it was made from (ADR 0008): it holds a subset of that store's authority, and no call on it returns a handle with more.
+
+- `st.read_only()` gives a `Reader<T>`. It has the reads of a store and none of the writes: `put`, `delete`, `batch`, `merge` and `snapshot` are a check error (`E0228`), not a runtime refusal. The full list is under [open a store](#open-a-store).
+- `st.within(prefix)` gives a `Scoped<T>` that reads and writes only keys that start with `prefix`. A write outside the prefix is `Denied` (`S0014`) and writes nothing, `try_get` is `Denied`, and `get`, `label` and `get_rev` see no record there. `Scoped.within(longer)` only attenuates: a prefix that does not start with the handle's own is `Denied`. A `Scoped` has no `snapshot`, `merge`, `len` or `set_actor`, which reach the whole store. The method is called `within`, and the name is open to change; a `Scoped` cannot be made from a `Reader`.
+- `st.inbox()` gives an `Inbox<T>` that can only `append(key, value)`: it reads nothing, never replaces a record, and cannot be turned back into a `Store` or a `Reader`. See [open a store](#open-a-store) for what a failed append returns.
+
+The methods of the two writable handles:
+
+| Handle | Methods |
+| --- | --- |
+| `Scoped<T>` | `prefix()` (the handle's prefix), `within(longer)` (a `Result<Scoped<T>, StoreError>`; `Denied` unless `longer` starts with the prefix), `get`, `try_get`, `get_rev`, `label`, `put`, `delete`, `put_if`, `delete_if`, `scan`, `scan_page`, `changes_since` |
+| `Inbox<T>` | `append(key, value)` |
+
+Each method of a `Scoped` acts on keys under its prefix only: a key outside is `Denied` (`S0014`) for a write and for `try_get`, and absent for `get`, `get_rev` and `label`. A `Scoped` has no `snapshot`, `merge`, `len`, `set_actor`, `project` or `export`, and a read-only `Reader` has no `within`, so a `Scoped` cannot be made from a `Reader`. `Store.within` gives a `Scoped` directly, while `Scoped.within` gives a `Result`: the open question of the name `within` and of this difference is the maintainer's to settle.
+
+```oska fragment
+fn handles(st: store.Store<Item>) -> store.Reader<Item> {
+    let mine = st.within("agent/7/")
+    let drop_box = st.inbox()
+    st.read_only()
+}
+```
+
+### Projections for a model
+
+A read that reaches a prompt or a tool result is a projection of the record, with named fields removed before anything is built for the model (ADR 0081, spec #1074). Build one from the record's codec, `store.Projection.removing(codec, ["secret"])`, and read with `rd.project(key, p)` (`Ok(None)` for no record) or `rd.project_scan(query, budget, p)`. A `Projected` has `key`, `value` (the record's JSON without the removed fields) and `label`. Both `Store` and `Reader` have the two reads, and neither writes. There is no projection on a `Scoped` handle yet; a `ScopedTools` applies one to what it reads.
+
+A projection is attenuation of a read: it holds less of the record, never more, and it never lowers a label. The projected value has the label and the trust flag of the whole record it came from, as a read gives it (the higher of the record's label and the capability's, ADR 0040), so removing a field does not launder what stays past a sink ceiling (ADR 0029). Lowering a label is declassification and needs a `Declassify` capability. Only the top-level fields of the record are projected, and a field goes with everything it holds: a field inside a nested object cannot be removed on its own, so remove the whole field. A name that is not a field of the record is `StoreError.NoField` (`S0035`) and nothing is read out; it is never ignored.
+
+```oska fragment
+fn without_secret(rd: store.Reader<Item>, p: store.Projection<Item>) -> Result<Option<store.Projected>, store.StoreError> {
+    rd.project("a", p)
+}
+```
+
+### Tools for an agent
+
+A `std.mcp` toolset holds the one handle it is given and nothing else, so a tool reaches no other store and no wider handle, and a tool the handle cannot support is not in the toolset, so the model is never offered it.
+
+| Toolset | Built from | Tools |
+| --- | --- | --- |
+| `store.ReadTools.new(st.read_only(), projection, query)` | a `Reader` | `store_get`, `store_list`, `store_explain` |
+| `store.ScopedTools.new(st.within(prefix), codec, record, projection, query)` | a `Scoped` handle | `store_get`, `store_list`, `store_put`, `store_delete` |
+| `store.InboxTools.new(st.inbox(), codec, record)` | an `Inbox` | `store_append` |
+
+`record` is the `json.Schema` of what the codec writes, and `query` is the program's own `store.Query` for `store_list` and `store_explain`: a model never writes a query. Hand the toolset to `mcp.serve`, or drive it with `mcp.handle`.
+
+- **Inputs are untrusted.** Each tool's arguments are checked (unknown arguments, a key of 1 to 256 bytes, an integer of the right range), and a record is checked against `record` and read by the codec, before any write. A refused call is an error result and writes nothing. An error says which rule was broken and, for a record, the path of the member (`$.qty: expected an integer`); it does not echo the value that was refused. A member the schema does not name appears in a path by its name when that is a plain name of up to 64 letters, digits, `_` and `-`, and as `(member 3)` otherwise.
+- **A write names the revision it read.** `store_put` and `store_delete` take `rev`, the revision `store_get` gave (`0` to create a key that has no record), and run `put_if` and `delete_if`: a record that changed since is `S0012`. A key outside the prefix is `S0014`. The answer is the write's receipt, `seq` and `head`. Each write is built in two steps inside the toolset, a checked request and then the write, so a gate such as an approval has one place to go between them.
+- **A write can need an approval.** `.requiring_approval()` on `ScopedTools` or `InboxTools` makes `call` refuse each write (`store_put needs an approval`) and write nothing. A write then goes in two calls: `tools.ask(approver, "store_put", args)` checks the arguments and asks the `Approver` (nothing is written), giving an `Approval` or an error; `tools.call_approved("store_put", args, approval)` consumes the approval and writes. The approver is shown the operation as the summary and the key, revision and record as details, escaped, and the approval covers exactly that write: another key, revision, record or tool is refused with `ApprovalError.Mismatch` and leaves it unused, a second use is refused with `Used`, and a read tool, an unknown name or arguments that fail their checks never consume it. The summary is fixed text for each operation: it names the operation and says the key is in the first detail, and it does not contain the key, because the key is untrusted text and a summary is trusted text. Never build the approver over the standard input of an MCP server (ADR 0079).
+- **Reads are projections.** A record reaches the model as the `Projection` keeps it, with its revision, and a field the projection removes is never built into an answer.
+- **Answers are bounded.** `store_list` returns at most 50 records a page (`with_limits(rows, bytes)` changes it, to at most 1000, on `ReadTools` and `ScopedTools`), with `next` for the following page, and no answer is more than 16 KiB: a longer one is an error that asks for fewer records, never a cut one.
+- **The authority report shows the limit.** `st.read_only()`, `st.within(prefix)` and `st.inbox()` are attenuation lines of the function that makes them (`Store -> Scoped: within "agent/"`). A function that holds a `Scoped` handle or a `ScopedTools` reports `Scoped (tools)`, one that holds an `Inbox` or an `InboxTools` reports `Inbox (tools)`, and one that holds a `Reader` or a `ReadTools` reports `DirRead (tools)`, each less than a `Store`'s `CheckpointCapability, DirRead, DirWrite`. Against a baseline, a `Store` becoming one of them is an attenuation, and the other way is a widening (ADR 0081, #1138).
+
+### Receipts, export and subkeys
+
+Three features let a program show later what an agent did.
+
+- **A receipt for each write.** Every write tool answers with the `seq` and `head` of its [write receipt](#write-receipts), so the agent's write can be found in the log.
+- **A canonical export.** `export_scope(prefix)` gives the records under an agent's prefix as one [canonical export](#canonical-export) with a hash, to compare or to keep.
+- **A subkey for each agent.** In a Sealed store, [`store.agent_key`](#per-agent-subkeys) derives a key for one agent id, so a record sealed under it is readable only with it, in a store directory of that agent's own.
+
+### Per-agent subkeys
+
+`store.agent_key(key, mode, agent)` derives a 32-byte subkey from the store key and an agent id with HKDF-SHA-256, so no new secret is stored. An agent that opens a store with its subkey in place of the store key seals and reads only records sealed under that subkey: another agent's subkey, and the store key itself, give `WrongKey` (`S0003`) and show no value. Give each agent a store directory of its own: a store opened with one agent's subkey, in a directory that holds another agent's records, is `WrongKey`, so two agents do not share a directory. A record does not name its agent: the subkey is the only mark of who wrote it (see [what the agent tools do not do](#what-the-agent-tools-do-not-do)). The same id always gives the same subkey, and the id is length-prefixed in the derivation, so `"alice bob"` and `"alicebob"` give different keys.
+
+`mode` is the store's mode, as `describe` gives it, and the caller gives it: the store does not check that it is the mode of the store the key will open. Only a `sealed` store has a key to derive from; any other mode gives `NotSealed` (`S0020`), and an empty id gives `Seal` (`S0007`). The subkey is a `Secret`: it never reaches the directory or an error message, and the program must not print it.
+
+### What the agent tools do not do
+
+Each limit below is known and accepted for this version. A reviewer should not assume more.
+
+- **The sink ceiling is not checked on every result.** A result above the model channel's ceiling, `Public` (ADR 0029), is meant to be refused, but this version has the one classification, so the refusal cannot fire, and no test can show it. The check is on the rows of `store_get` and `store_list` only; a receipt and an `explain` result are not checked. Do not rely on it for a Restricted record; remove the field in the projection, and keep Restricted records out of a store an agent can read.
+- **An export has no sink ceiling check.** A `Reader` can export a record of any label, in the clear. Do not hand an agent's output channel an export of a store that holds more than `Public`.
+- **A receipt shows the size of the log.** `seq` counts every record of the store, not only the agent's, so an agent that can see a receipt can see how many records the log holds, and how fast it grows. The same holds for `head`, and for `changes_since` on a `Scoped` handle, whose `next` is the log's sequence number. Whether a `Scoped` or an `Inbox` should show the log's numbers is an open question.
+- **An inbox shows that a key exists.** `append` never replaces a record, so a key that is taken is `Conflict(0, 0)`. The error does not say what the record is or when it was written, but a holder who cannot read can learn that the key is taken by trying it. Choose keys the agent cannot guess, or accept that. Whether an inbox should instead choose its own keys, or redact its receipt, is an open question.
+- **A record does not name its agent.** The only mark of which agent wrote a record is the subkey it is sealed under. There is no agent field or label on the record, so an audit by agent needs the agent id.
+- **A projection removes whole top-level fields.** It cannot remove a field inside a nested object, and a projection with a misspelt name is refused. See [projections for a model](#projections-for-a-model).
+- **An export is the live state, and RFC 8785 in style only.** Its hash covers the live records, not the head or length of the log, so it is not an identity of a store. A record sealed under a subject key is left out of it without a count, so a hash can stamp a state that is partial. Keys sort by code point and numbers are as the codec wrote them. See [canonical export](#canonical-export).
+- **Tool annotations are conservative.** `tools/list` derives each tool's annotations from what the checker computed it reaches. For these toolsets, which hold their handle behind a type parameter, that is unknown, so every tool is listed as not read-only, including the read tools. A host that hides tools it thinks write will see them all as writes.
+- **A toolset over a writer re-reads the log on each call.** A handle is a value, and a tool call gets a copy, so a write through the copy would leave the caller's handle behind. A call therefore starts from the log on disk, and a write through one call is seen by the next. The price is a read of the log for each call, however many records the call touches. `ReadTools` holds a `Reader`, which is a snapshot taken when it was made, so it does not see a later write. A second writer on the same directory is not checked for by the toolset.
+- **`explain` covers a scan, `scan_text` and `scan_int` only.** Not `scan_page`, `scan_range_*` or `scan_ordered`.
+- **`restore` and `put_subject` give no receipt,** and a `Reader` cannot be made into a `Scoped` handle.
+- **The toolsets have no wasm32 parity.** `oskac build --target wasm32` refuses a program that can reach an operation on a secret integer (`E0438`), and a sealed store opens its records with them, so a program that opens a store is refused on that target, a toolset included, unless `--allow-variable-time` is given (`scripts/wasmtime/refused.txt` lists `store_agent.osk`, as it lists `store_notes.osk`). The toolsets run on the interpreter and on every native platform. See [building for WebAssembly](wasm32.md).
+- **A toolset re-reads the log in `call`, and `Toolset.call` takes a copy.** Both follow from how a toolset is typed today and are open to change.
 
 ## Revisions and conditional writes
 
@@ -556,7 +671,19 @@ Every scan takes a budget. The budget counts the live records that the scan woul
 
 A scan reads every live record, so scan time grows with the size of the store. For equality, declare a hash index inside `store.open`: `st.index_text("name", |i: Item| i.name)` or `st.index_int("qty", |i: Item| i.qty)`. It is built from the records at that moment and kept up to date by `put` and `delete`. It lives only in memory and is never written, so declare it in every `open` that needs it: a damaged file cannot make an index lie, because the log is checked before the index is built. `st.scan_text("name", value, query, budget)` and `st.scan_int("qty", n, query, budget)` give the rows whose indexed field equals the value and that `query` also matches, with the labels a scan gives. Their order is the order the rows entered the index, not the order of their first write. The budget counts the candidates the index gives. A name that was not declared gives `StoreError.NoIndex`. A `Reader` from `read` has no index; one from `Store.read_only` has the writer's.
 
+To see what a query would do before you run it, call `explain(query, budget)` (or `explain_text(name, value, query, budget)` and `explain_int(name, n, query, budget)` for an index). It returns a `Plan` and runs nothing: it reads no record body and writes nothing, because it works from the counts the store keeps in memory. A `Plan` has `access` (`scan` or `index`), `index` (`none` for a scan), `budget`, `estimate` (the records the run would read), `conditions`, `ordered` and `would_fail` (the `StoreError` the run would give, such as `Budget` for a query over its budget or `NoIndex`). `line()` prints it on one line and `to_json()` as JSON; both are a fixed size and hold no key, value or label. The estimate is an upper bound on records read, not on rows returned. `explain` covers the three reads it is named for, `scan`, `scan_text` and `scan_int`; there is no plan for `scan_page`, `scan_range_int`, `scan_range_text` or `scan_ordered`. A plan shows at most 64 bytes of an index name: a longer one is shown as `(a name of N bytes)`.
+
 For ranges and order, declare an ordered index: `st.index_ordered_int("qty", |i: Item| i.qty)` or `st.index_ordered_text("name", |i: Item| i.name)`. It is a sorted list searched by binary search (ADR 0033), rebuilt on open and never written, like the hash index. `st.scan_range_int("qty", lo, hi, query, budget)` and `st.scan_range_text(...)` give the rows whose field is from `lo` to `hi`, both included, ascending by field and then key, that `query` also matches; the budget counts the entries in the range. `st.scan_ordered("qty", query, budget, limit, descending, after)` gives one `Page` in index order, walking from the start (or the end) and stopping at `limit` rows, so it does not read every record; the budget counts the entries it examines, and the query's own `order_by` is not used. A `put` or `delete` moves the entries after the record's place, so it costs time in proportion to the size of the index, while a range or a page finds its start in O(log n). The same labels apply as for a scan, a `Reader` from `Store.read_only` has the writer's ordered indexes, and a name that was not declared gives `StoreError.NoIndex`.
+
+## Canonical export
+
+`export()` on a `Store`, and `export(codec)` on a `Reader`, give the live records as one `store.Export`; `export_scope(prefix)` (`export_scope(codec, prefix)` on a `Reader`) gives only the records whose key starts with `prefix`. A `Reader` has no codec of its own, so it takes the one that wrote the records. `Export` has `content`, `hash`, `records` (how many records `content` holds) and `omitted` (how many records under the scope it left out, see below).
+
+`content` is canonical JSON in the style of RFC 8785: one line, no whitespace, every object's members in the order of their keys (also inside a record's value, whatever order the codec wrote them), strings escaped as `json.encode` escapes them. It holds `format` (`oska.store.export.v1`), `records` and `scope` (the prefix, or `null` for the whole store). Each record is `key`, `label` (`classification` and `trust`, the label a read gives) and `value`, and the records are in the order of their keys. `hash` is the SHA-256 of `content` in lowercase hex. The export holds the state, not the log: two exports of one state are byte-equal, however the records were written, and so are their hashes. So the hash covers the live records, the scope and the format, and nothing else: not the log's head or its sequence number, not a record that was deleted or replaced, and not the store's mode or key. It is a stamp of what the export holds, not an identity of the store.
+
+It differs from RFC 8785, and is not a conforming implementation of it. Keys sort by code point, where RFC 8785 sorts by UTF-16 code unit: the orders agree for every key without a character above U+FFFF. Numbers are written as the codec wrote them, where RFC 8785 serialises a number as ECMAScript does, so a codec that writes `1.0` and `1` for one value gives two exports. Strings are escaped as `json.encode` escapes them.
+
+A record sealed under a subject key (`put_subject`) is not in an export, whether or not its subject is erased, and the hash does not show it. `omitted` counts those records under the scope, so a program that needs a whole-store stamp checks that it is `0`. `omitted` is not part of `content` or of `hash`.
 
 ## Snapshots
 

@@ -30,7 +30,28 @@ pub(crate) const METHODS: &[(&str, bool)] = &[
     // `DirWrite.with_lock(f)` gives `f` the same capability, locked: the
     // result is a `Result`, so the report names the capability itself.
     ("with_lock", false),
+    // A store handle narrowed for an agent (ADR 0081): `Store.read_only`
+    // gives a `Reader`, `Store.within(prefix)` a `Scoped` handle and
+    // `Store.inbox` an `Inbox`; each holds a subset of the store's authority.
+    ("within", true),
+    ("inbox", false),
 ];
+
+/// The narrowings of a `std.store` handle (ADR 0081), by the checker's name
+/// for the handle and the method: the handle's short name and the short name
+/// of what it gives. Narrowing a `Scoped` handle again gives a `Scoped` one.
+/// Each result holds a subset of the authority of its source, so the report
+/// lists it as an attenuation and the diff never counts it as a widening
+/// (`authority_diff::covers`).
+fn store_narrowing(type_name: &str, method: &str) -> Option<(&'static str, &'static str)> {
+    match (type_name, method) {
+        ("pkg.std.store.Store", "read_only") => Some(("Store", "Reader")),
+        ("pkg.std.store.Store", "within") => Some(("Store", "Scoped")),
+        ("pkg.std.store.Store", "inbox") => Some(("Store", "Inbox")),
+        ("pkg.std.store.Scoped", "within") => Some(("Scoped", "Scoped")),
+        _ => None,
+    }
+}
 
 impl Body<'_, '_, '_> {
     /// Record the call at `span` of the method `sig` on a value of the
@@ -45,6 +66,26 @@ impl Body<'_, '_, '_> {
         let Some(&(method, takes_root)) = METHODS.iter().find(|(name, _)| *name == sig.name) else {
             return;
         };
+        if let Some(store) = store_narrowing(type_name, method) {
+            let root = if takes_root {
+                match args.first().and_then(|arg| self.root_text(&arg.value)) {
+                    Some(text) => AttenuationRoot::Literal(text),
+                    None => AttenuationRoot::Computed,
+                }
+            } else {
+                AttenuationRoot::Absent
+            };
+            self.out.attenuations.push(Attenuation {
+                function: self.out.function.clone(),
+                method: method.to_string(),
+                span,
+                source: store.0.to_string(),
+                result: store.1.to_string(),
+                root,
+                location: None,
+            });
+            return;
+        }
         let Some(result) = (match method {
             "with_lock" => Some(type_name),
             _ => sig.ret.head(),

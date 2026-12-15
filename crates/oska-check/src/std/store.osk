@@ -134,12 +134,14 @@
 // user code and run as Oska by both backends. The comment block directly
 // above a `pub` item is its description in the API reference.
 
+use std.approval.{Approval, Approver}
 use std.block
 use std.chacha20poly1305
 use std.ed25519
 use std.hkdf
 use std.hmac
 use std.json
+use std.mcp
 use std.sha2
 
 // The snapshot policy (spec #1045, ticket #1087): a commit takes a snapshot
@@ -388,10 +390,15 @@ pub enum StoreError {
     // store that names no actor: call `set_actor` first (ADR 0057). Nothing was
     // changed.
     NoActor,
+    // `S0035`: a projection named a field that the record does not have
+    // (ADR 0081, #1134): the name. Nothing was read for the model. A name
+    // that is not a field is refused, never ignored, so a misspelt name
+    // cannot leave a field in a projection that was meant to remove it.
+    NoField(String),
 }
 
 impl StoreError {
-    // The error's stable code: `S0001` to `S0034`, one for each variant.
+    // The error's stable code: `S0001` to `S0035`, one for each variant.
     pub fn code(self) -> String {
         match self {
             StoreError.Io(_) => "S0001"
@@ -428,6 +435,7 @@ impl StoreError {
             StoreError.NotHeld => "S0027"
             StoreError.AlreadyHeld => "S0028"
             StoreError.NoActor => "S0029"
+            StoreError.NoField(_) => "S0035"
         }
     }
 
@@ -469,6 +477,7 @@ impl StoreError {
             StoreError.NotHeld => "The subject is not on legal hold"
             StoreError.AlreadyHeld => "The subject is already on legal hold"
             StoreError.NoActor => "A keyring change names no actor"
+            StoreError.NoField(_) => "A projection names a field the record does not have"
         }
     }
 
@@ -492,6 +501,7 @@ impl StoreError {
             StoreError.Seal(_) => 0
             StoreError.Limit(_, _) => 0
             StoreError.NoIndex(_) => 0
+            StoreError.NoField(_) => 0
             StoreError.Conflict(_, _) => 0
             StoreError.TooOld(_, _) => 0
             StoreError.Denied => 0
@@ -555,6 +565,7 @@ impl StoreError {
             StoreError.Migration(why) => why
             StoreError.Batch(count, why) => "{count} writes: {why}"
             StoreError.NoIndex(name) => "no index named {name}"
+            StoreError.NoField(name) => "the record has no field named {name}"
             StoreError.SnapshotLine(_, why) => why
             StoreError.Held => "the subject is on hold: release it first"
             StoreError.NotHeld => "the subject is not on hold"
@@ -661,6 +672,7 @@ impl StoreError {
                 "store: batch refused: {why}"
             }
             StoreError.NoIndex(name) => "store: no index named {name}"
+            StoreError.NoField(name) => "store: projection: the record has no field named {name}"
             StoreError.SnapshotLine(line, why) => "store: corrupt snapshot: line {line}: {why}"
             StoreError.Held => {
                 let why = self.reason()
@@ -1404,6 +1416,19 @@ impl<T> Write<T> {
     }
 }
 
+// The receipt of a write (spec #1074, ticket #1128): the sequence number of
+// the record the write appended and the hash of its line, which is the head of
+// the log right after it. `put`, `delete`, `batch` and the calls built on them
+// return one only after the record is durable, so a failed write returns an
+// error and no receipt. A reviewer matches a receipt to the log by finding
+// the line at `seq` and checking that its leading hash is `head`. A write that
+// writes nothing (an empty batch, `delete_if` of a key with no record at `0`)
+// returns the log's current sequence number and head.
+pub struct Receipt {
+    pub seq: Int,
+    pub head: Untrusted<String>,
+}
+
 // What a log says once read: the live records by key, the sequence number
 // of the last record, the hash of the last line, and whether a torn last
 // line was found.
@@ -1902,6 +1927,110 @@ fn idx_change<T>(idxs: List<Idx<T>>, key: Untrusted<String>, old: Option<T>, new
     out
 }
 
+// How a query would run, as `explain` says it, without running it (ticket
+// #1129, spec #1074). It is a fixed set of fields, so it is bounded however
+// many records the store holds, and no key, value or label is in it: it is
+// worked out from the counts the store keeps in memory, so it reads no
+// record body and writes nothing.
+pub struct Plan {
+    // `scan` (every live record) or `index` (the candidates an index gives).
+    pub access: String,
+    // The index the query goes through, `none` for a full scan.
+    pub index: String,
+    // The budget the caller gave.
+    pub budget: Int,
+    // How many records the run would read: the live records for a scan, the
+    // candidates the index gives for an indexed scan (0 for an index that
+    // is not declared).
+    pub estimate: Int,
+    // How many conditions the query holds (an `or` or `not` counts as one).
+    pub conditions: Int,
+    // Whether the query orders its rows.
+    pub ordered: Bool,
+    // The error the run would give, `None` when it would run. A query over its
+    // budget is `Budget`, with the same counts as the run.
+    pub would_fail: Option<StoreError>,
+}
+
+impl Plan {
+    // The plan as one line, in a fixed order: `plan: scan; index none;
+    // conditions 1; ordered no; estimate 6 of budget 10; ok`. The last part
+    // is `ok` or `fails S0006`, the code of the error the run would give.
+    pub fn line(self) -> String {
+        let order = if self.ordered { "yes" } else { "no" }
+        let end = match self.would_fail {
+            Some(e) => {
+                let code = e.code()
+                "fails {code}"
+            }
+            None => "ok"
+        }
+        "plan: {self.access}; index {self.index}; conditions {self.conditions}; ordered {order}; estimate {self.estimate} of budget {self.budget}; {end}"
+    }
+
+    // The plan as JSON: `access`, `index`, `budget`, `estimate`,
+    // `conditions`, `ordered` and `would_fail` (the error's code, or null).
+    pub fn to_json(self) -> json.Value {
+        let fail = match self.would_fail {
+            Some(e) => json.Value.Text(e.code())
+            None => json.Value.Null
+        }
+        json.Value.Object([
+            json.Member(key: "access", value: json.Value.Text(self.access)),
+            json.Member(key: "index", value: json.Value.Text(self.index)),
+            number("budget", self.budget),
+            number("estimate", self.estimate),
+            number("conditions", self.conditions),
+            json.Member(key: "ordered", value: json.Value.Bool(self.ordered)),
+            json.Member(key: "would_fail", value: fail),
+        ])
+    }
+}
+
+// The most bytes of an index name a `Plan` shows. A longer name is shown as
+// its length, so a plan stays small whatever name the caller gave.
+const PLAN_NAME: Int = 64
+
+fn plan_name(name: String) -> String {
+    let n = name.byte_len()
+    if n > PLAN_NAME {
+        return "(a name of {n} bytes)"
+    }
+    name
+}
+
+fn plan_of<T>(query: Query<T>, access: String, index: String, budget: Int, estimate: Int, would_fail: Option<StoreError>) -> Plan {
+    let shown = plan_name(index)
+    let ordered = match query.order {
+        Some(_) => true
+        None => false
+    }
+    Plan(access: access, index: shown, budget: budget, estimate: estimate, conditions: query.tests.len(), ordered: ordered, would_fail: would_fail)
+}
+
+// The plan of `scan_state`: it reads every live record, and fails with
+// `Budget` when there are more than `budget`.
+fn explain_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Plan {
+    let live = state.labels.len()
+    let fail = if live > budget { Some(StoreError.Budget(live, budget)) } else { None }
+    plan_of(query, "scan", "none", budget, live, fail)
+}
+
+// The plan of `scan_index` through the index `name` for the bucket `field`.
+fn explain_index<T>(state: State<T>, name: String, field: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+    for idx in state.indexes {
+        if idx.name == name {
+            let live = match idx.buckets.get(field) {
+                Some(b) => b.len()
+                None => 0
+            }
+            let fail = if live > budget { Some(StoreError.Budget(live, budget)) } else { None }
+            return plan_of(query, "index", name, budget, live, fail)
+        }
+    }
+    plan_of(query, "index", name, budget, 0, Some(no_index(state, name)))
+}
+
 // The rows of `state` whose index `name` holds `field` and that `query`
 // matches. The budget counts the candidates the index gives, so a scan
 // through an index examines only those.
@@ -2215,6 +2344,116 @@ fn page_ordered<T>(state: State<T>, name: String, query: Query<T>, budget: Int, 
     Ok(Page(rows: rows, next: next))
 }
 
+// A projection for a read that reaches a model (ADR 0081, spec #1074, ticket
+// #1134): the codec that turns a record into JSON and the names of the
+// fields to remove. Build it with `Projection.removing`, read with
+// `Reader.project` or `Reader.project_scan`. The fields go before anything
+// is built for the model; a projection made afterwards is too late.
+//
+// It is attenuation of a read: a projection holds less of the record than
+// the record, and the label stays. What is kept has the label it had, so the
+// projected value has the record's label and its trust flag (ADR 0006, ADR
+// 0029, ADR 0040). Removing a field never lowers a label: lowering one is
+// declassification and needs a `Declassify` capability. A name that is not a
+// field of the record is `NoField` (`S0035`), never ignored. Only the top
+// level of the record is projected; a field is removed with what it holds.
+pub struct Projection<T> {
+    to_value: fn(T) -> json.Value,
+    removed: List<String>,
+}
+
+impl<T> Projection<T> {
+    // A projection of records of `codec` without the fields named in
+    // `removed`.
+    pub fn removing(codec: Codec<T>, removed: List<String>) -> Projection<T> {
+        Projection(to_value: codec.to_value, removed: removed)
+    }
+
+    // The names of the fields the projection removes.
+    pub fn removed(self) -> List<String> {
+        self.removed
+    }
+}
+
+// A record as a model may read it: its key, its value as JSON with the
+// removed fields gone, and the label of the record it came from (the higher
+// of the label it was written with and the capability's). A projection never
+// changes the label of what it keeps.
+pub struct Projected {
+    pub key: Untrusted<String>,
+    pub value: json.Value,
+    pub label: Label,
+}
+
+// `value` without the members named in `removed`, or `NoField` for the first
+// name that is not a member. A value that is not an object has no fields, so
+// any name is refused and an empty `removed` keeps it as it is.
+fn remove_fields(value: json.Value, removed: List<String>) -> Result<json.Value, StoreError> {
+    for name in removed {
+        match value.get(name) {
+            Some(_) => {}
+            None => {
+                return Err(StoreError.NoField(name))
+            }
+        }
+    }
+    match value {
+        json.Value.Object(members) => {
+            var kept: List<json.Member> = []
+            for member in members {
+                var drop = false
+                for name in removed {
+                    if member.key == name {
+                        drop = true
+                    }
+                }
+                if !drop {
+                    kept.push(member)
+                }
+            }
+            Ok(json.Value.Object(kept))
+        }
+        _ => Ok(value)
+    }
+}
+
+fn project_row<T>(projection: Projection<T>, key: Untrusted<String>, value: T, label: Label) -> Result<Projected, StoreError> {
+    let to_value = projection.to_value
+    let kept = remove_fields(to_value(value), projection.removed)?
+    Ok(Projected(key: key, value: kept, label: label))
+}
+
+// The label of the record under `key` as `state` holds it. A record with no
+// label entry gets the least trusted `Public` label joined with the floor,
+// never a more trusted one.
+fn record_label<T>(state: State<T>, key: Untrusted<String>) -> Label {
+    match state.labels.get(key) {
+        Some(l) => l
+        None => higher(Label(classification: Classification.Public, trust: Trust.Untrusted), state.floor)
+    }
+}
+
+fn project_state<T>(state: State<T>, key: Untrusted<String>, projection: Projection<T>) -> Result<Option<Projected>, StoreError> {
+    match value_of(state, key)? {
+        Some(v) => {
+            let label = record_label(state, key)
+            let p = project_row(projection, key, v, label)?
+            Ok(Some(p))
+        }
+        None => Ok(None)
+    }
+}
+
+fn project_scan_state<T>(state: State<T>, query: Query<T>, budget: Int, projection: Projection<T>) -> Result<List<Projected>, StoreError> {
+    let rows = scan_state(state, query, budget)?
+    var out: List<Projected> = []
+    for row in rows {
+        let p = project_row(projection, row.key, row.value, row.label)?
+        out.push(p)
+    }
+    Ok(out)
+}
+
 // A record that a scan found: its key, its value, and its label, which is
 // the higher of the label it was written with and the capability's.
 pub struct Row<T> {
@@ -2358,12 +2597,27 @@ fn text_order(a: Untrusted<String>, b: Untrusted<String>) -> Ordering {
 // a scan would examine, not the rows it returns, so a query cannot read more
 // than the caller allowed. Nothing is returned on an error.
 fn scan_state<T>(state: State<T>, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
-    let live = state.labels.len()
+    scan_in(state, "", query, budget)
+}
+
+// `scan_state` over the keys that start with `prefix` only (`""` is every
+// key): a record outside the prefix is not read, and the budget counts only
+// the live records inside it.
+fn scan_in<T>(state: State<T>, prefix: String, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+    var live = 0
+    for entry in state.labels.entries() {
+        if entry.key.starts_with(prefix) {
+            live = live + 1
+        }
+    }
     if live > budget {
         return Err(StoreError.Budget(live, budget))
     }
     var rows = []
     for entry in state.labels.entries() {
+        if !entry.key.starts_with(prefix) {
+            continue
+        }
         match value_of(state, entry.key) {
             Ok(Some(value)) => {
                 if query.matches(value) {
@@ -2399,10 +2653,15 @@ pub struct Page<T> {
 // `limit` must be above 0 and at most `budget`, and the scan keeps the
 // budget of `scan_state`; either failing is `Budget`, with no rows.
 fn page_state<T>(state: State<T>, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+    page_in(state, "", query, budget, limit, after)
+}
+
+// `page_state` over the keys that start with `prefix` only, as `scan_in`.
+fn page_in<T>(state: State<T>, prefix: String, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
     if limit <= 0 || limit > budget {
         return Err(StoreError.Budget(limit, budget))
     }
-    let all = scan_state(state, query, budget)?
+    let all = scan_in(state, prefix, query, budget)?
     let start = match after {
         Some(c) => c.offset
         None => 0
@@ -2489,6 +2748,12 @@ fn tomb_label<T>(state: State<T>, key: Untrusted<String>, own: Label) -> Label {
 }
 
 fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, StoreError> {
+    changes_in(state, "", seq, limit)
+}
+
+// `changes_state` over the keys that start with `prefix` only (`""` is every
+// key): a change to a key outside it is not listed and does not count.
+fn changes_in<T>(state: State<T>, prefix: String, seq: Int, limit: Int) -> Result<Changes, StoreError> {
     if seq < state.retained {
         return Err(StoreError.TooOld(seq, state.retained))
     }
@@ -2496,12 +2761,12 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
         // An empty page, never more than was asked for. `more` says whether there is anything to ask for.
         var any = false
         for entry in state.revs.entries() {
-            if entry.value > seq {
+            if entry.value > seq && entry.key.starts_with(prefix) {
                 any = true
             }
         }
         for entry in state.gone.entries() {
-            if entry.value.seq > seq {
+            if entry.value.seq > seq && entry.key.starts_with(prefix) {
                 any = true
             }
         }
@@ -2514,7 +2779,7 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
     var found = []
     var total = 0
     for entry in state.revs.entries() {
-        if entry.value > seq {
+        if entry.value > seq && entry.key.starts_with(prefix) {
             let label = match state.labels.get(entry.key) {
                 Some(l) => l
                 None => state.floor
@@ -2524,7 +2789,7 @@ fn changes_state<T>(state: State<T>, seq: Int, limit: Int) -> Result<Changes, St
         }
     }
     for entry in state.gone.entries() {
-        if entry.value.seq > seq {
+        if entry.value.seq > seq && entry.key.starts_with(prefix) {
             found = keep_oldest(found, Change(key: entry.key, rev: entry.value.seq, deleted: true, label: entry.value.label), size + 1)
             total = total + 1
         }
@@ -3689,9 +3954,44 @@ pub cap struct Store<T> {
     ring: Option<Keyring>,
 }
 
+// A store open for writing, narrowed to the keys that start with one prefix
+// (ADR 0008, ADR 0081). It reads and writes only keys under the prefix: a
+// key outside it is `Denied` (`S0014`) for a write and for `try_get`, and is
+// absent for `get`, `label` and `get_rev`. Attenuating it again can only
+// attenuate. It has no `snapshot`, `merge`, `len` or `set_actor`, which reach
+// the whole store.
+pub cap struct Scoped<T> {
+    inner: Store<T>,
+    prefix: String,
+}
+
 // A store open for reading.
 pub cap struct Reader<T> {
     state: State<T>,
+}
+
+// A store open for appending and for nothing else (spec #1074, ADR 0081). It
+// holds the writer in a private field and has one method, `append`, so it has
+// no read of any kind, no `put` over a record, no `delete` and no way back to
+// a `Store` or a `Reader`: the checker refuses each (ADR 0008).
+pub cap struct Inbox<T> {
+    store: Store<T>,
+}
+
+impl<T> Inbox<T> {
+    // Write `value` under `key`, which must have no record: an append never
+    // replaces what another writer put. A key that has one is `Conflict`
+    // with `0` for both revisions, so the error does not say what the record
+    // is or when it was written, and nothing is written; that is accepted as
+    // is. Otherwise it is `put` and returns its `Receipt`; a failed append
+    // returns its typed error and no receipt.
+    pub fn append(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
+        match self.store.put_if(key, value, 0) {
+            Ok(r) => Ok(r)
+            Err(StoreError.Conflict(_, _)) => Err(StoreError.Conflict(0, 0))
+            Err(e) => Err(e)
+        }
+    }
 }
 
 fn hash(body: Untrusted<String>) -> Untrusted<String> {
@@ -3726,6 +4026,31 @@ fn copied(data: Untrusted<Bytes>) -> Bytes {
 // test `a_reader_holds_no_key_material` checks that.
 fn schedule(key: Secret<Bytes>) -> Secret<Bytes> {
     hkdf.extract(Secret.new("oska.store.v1".to_bytes()), key)
+}
+
+// The subkey of one agent (spec #1074, ticket #1133): 32 bytes that HKDF-SHA-256
+// derives from the store key and the agent's id, so no new secret is stored.
+// An agent that opens a store with its subkey in place of the store key seals
+// and reads only records sealed under that subkey: another agent's records,
+// and the store key's own, do not open (`WrongKey`, `S0003`), so a record shows
+// which agent wrote it. The id is length-prefixed in the derivation, so two ids
+// never read as another split of the same bytes. `mode` is the store's mode,
+// as `describe` gives it: only a `sealed` store has a key to derive from, and
+// any other is `NotSealed` (`S0020`), as for `subjects_allowed`. An empty id is
+// `Seal`. The subkey is a `Secret`: hand it to `open`, `read` and the other
+// calls that take the store key, and nowhere else. Neither it nor the store
+// key is written to the directory or to any message of an error.
+pub fn agent_key(key: Secret<Bytes>, mode: String, agent: Untrusted<String>) -> Result<Secret<Bytes>, StoreError> {
+    subjects_allowed(mode)?
+    if agent.byte_len() == 0 {
+        return Err(StoreError.Seal("an agent id is empty"))
+    }
+    let prk = hkdf.extract(Secret.new("oska.store.agent.v1".to_bytes()), key)
+    let id = sized(agent)
+    match hkdf.expand(prk, "oska.store.agent {id}".to_bytes(), 32) {
+        Some(sub) => Ok(sub)
+        None => Err(StoreError.Seal("no agent key"))
+    }
 }
 
 // The key or nonce key of record `seq`: 32 bytes from HKDF-Expand of `prk`.
@@ -6568,6 +6893,30 @@ fn history_sealed<T>(store: Store<T>) -> Result<Store<T>, StoreError> {
     Ok(sealed)
 }
 
+// `store` as the log on disk has it now, read afresh, with the settings the
+// program gave it (retention policy, snapshot and segment thresholds, mode)
+// and its keyring. A handle is a value: a call that gets a copy of it, as a
+// tool of a toolset does, writes to the log but leaves the caller's copy at
+// the sequence number it had, so a second write through that copy would
+// write the same sequence number again and fork the log. A toolset reads the
+// log afresh at the start of each call, so every call starts from the log.
+fn resynced<T>(store: Store<T>) -> Result<Store<T>, StoreError> {
+    let old = store.state
+    let lazy = old.fetcher.is_some()
+    let subjects = subjects_of(store.read, None)?
+    var state = recover(store.read, store.prk, store.codec, capability_label(), subjects, lazy, lazy)?
+    state.settle(store.ring)
+    state.policy = old.policy
+    state.keep = old.keep
+    state.after_records = old.after_records
+    state.after_bytes = old.after_bytes
+    state.seg_limit = old.seg_limit
+    if state.seq == 0 {
+        state.mode = old.mode
+    }
+    Ok(Store(cp: store.cp, read: store.read, dir: store.dir, prk: store.prk, codec: store.codec, state: state, actor: store.actor, ring: store.ring))
+}
+
 // A store read on demand holds no version: a store whose policy keeps older
 // versions is not opened that way (`S0025`), as its snapshot would drop them.
 // Nor is a store of the Authenticated or the Plain mode (`S0033`, ADR 0055): a
@@ -7664,6 +8013,196 @@ fn sync_io(result: Result<(), IoError>) -> Result<(), StoreError> {
     }
 }
 
+impl<T> Scoped<T> {
+    // The prefix every key of this handle starts with.
+    pub fn prefix(self) -> String {
+        self.prefix
+    }
+
+    // This handle narrowed to `prefix`, which must start with this handle's
+    // prefix: any other prefix would widen it, and is `Denied` (`S0014`).
+    pub fn within(self, prefix: String) -> Result<Scoped<T>, StoreError> {
+        if !prefix.starts_with(self.prefix) {
+            return Err(StoreError.Denied)
+        }
+        Ok(Scoped(inner: self.inner, prefix: prefix))
+    }
+
+    // `Ok` when `key` starts with the prefix, else `Denied`, touching nothing.
+    fn covers(self, key: Untrusted<String>) -> Result<(), StoreError> {
+        if !key.starts_with(self.prefix) {
+            return Err(StoreError.Denied)
+        }
+        Ok(())
+    }
+
+    // The record under `key`, or `None`, which a key outside the prefix is.
+    pub fn get(self, key: Untrusted<String>) -> Option<T> {
+        if !key.starts_with(self.prefix) {
+            return None
+        }
+        self.inner.get(key)
+    }
+
+    // As `Store.try_get`, and `Denied` for a key outside the prefix.
+    pub fn try_get(self, key: Untrusted<String>) -> Result<Option<T>, StoreError> {
+        self.covers(key)?
+        self.inner.try_get(key)
+    }
+
+    // The revision of the record under `key`, `0` for a key outside the prefix.
+    pub fn get_rev(self, key: Untrusted<String>) -> Int {
+        if !key.starts_with(self.prefix) {
+            return 0
+        }
+        self.inner.get_rev(key)
+    }
+
+    // The label of the record under `key`, `None` for a key outside the prefix.
+    pub fn label(self, key: Untrusted<String>) -> Option<Label> {
+        if !key.starts_with(self.prefix) {
+            return None
+        }
+        self.inner.label(key)
+    }
+
+    // As `Store.put`, and `Denied` for a key outside the prefix, writing nothing.
+    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
+        self.covers(key)?
+        self.inner.put(key, value)
+    }
+
+    // As `Store.delete`, and `Denied` for a key outside the prefix.
+    pub fn delete(var self, key: Untrusted<String>) -> Result<Receipt, StoreError> {
+        self.covers(key)?
+        self.inner.delete(key)
+    }
+
+    // As `Store.put_if`, and `Denied` for a key outside the prefix.
+    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<Receipt, StoreError> {
+        self.covers(key)?
+        self.inner.put_if(key, value, expected)
+    }
+
+    // As `Store.delete_if`, and `Denied` for a key outside the prefix.
+    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<Receipt, StoreError> {
+        self.covers(key)?
+        self.inner.delete_if(key, expected)
+    }
+
+    // As `Store.scan` over the records under the prefix: it reads no other
+    // record, and the budget counts only these.
+    pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
+        scan_in(self.inner.state, self.prefix, query, budget)
+    }
+
+    // As `Store.scan_page` over the records under the prefix.
+    pub fn scan_page(self, query: Query<T>, budget: Int, limit: Int, after: Option<Cursor>) -> Result<Page<T>, StoreError> {
+        page_in(self.inner.state, self.prefix, query, budget, limit, after)
+    }
+
+    // As `Store.changes_since` for the keys under the prefix: a change to
+    // another key is not listed.
+    pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
+        changes_in(self.inner.state, self.prefix, seq, limit)
+    }
+}
+
+// A canonical export of a store or of one scope of it (spec #1074). `content`
+// is canonical JSON, in the style of RFC 8785: no whitespace, every object's
+// members in the order of their keys (by code point, which is the order of
+// RFC 8785 for every key without a character above U+FFFF), numbers as the
+// codec wrote them, and strings escaped as `json.encode` escapes them. It is
+// one line and holds `format`, `records` and `scope`. `records` lists each
+// live record, in the order of its key, as `key`, `label` (`classification`
+// and `trust`, the label a read gives) and `value` (what the codec writes).
+// `scope` is the prefix of an export of one scope, and `null` for the whole
+// store. `hash` is the SHA-256 of `content`, in lowercase hex: the stamp. Two
+// exports of one state are byte-equal, so are their hashes.
+pub struct Export {
+    pub content: Untrusted<String>,
+    pub hash: Untrusted<String>,
+    pub records: Int,
+    // How many records under the scope the export left out because they are
+    // sealed under a subject key (`put_subject`): the content has none of
+    // them, erased or not. `0` for a store with no subject records.
+    pub omitted: Int,
+}
+
+// The value with every object's members put in the order of their keys, at every depth.
+fn canonical(value: json.Value) -> json.Value {
+    match value {
+        json.Value.List(items) => {
+            var out = []
+            for item in items {
+                out.push(canonical(item))
+            }
+            json.Value.List(out)
+        }
+        json.Value.Object(members) => {
+            var out = []
+            for m in members {
+                out.push(json.Member(key: m.key, value: canonical(m.value)))
+            }
+            json.Value.Object(out.sorted_by(|a: json.Member, b: json.Member| text_order(a.key, b.key)))
+        }
+        _ => value
+    }
+}
+
+fn export_state<T>(state: State<T>, codec: Codec<T>, within: Option<Untrusted<String>>) -> Result<Export, StoreError> {
+    var keys = []
+    for entry in state.labels.entries() {
+        let inside = match within {
+            Some(prefix) => entry.key.starts_with(prefix)
+            None => true
+        }
+        if inside {
+            keys.push(entry.key)
+        }
+    }
+    var records = []
+    for key in keys.sorted_by(text_order) {
+        match value_of(state, key) {
+            Ok(Some(value)) => {
+                let label = record_label(state, key)
+                records.push(json.Value.Object([
+                    json.Member(key: "key", value: json.Value.Text(key)),
+                    json.Member(key: "label", value: json.Value.Object([
+                        json.Member(key: "classification", value: json.Value.Text(label.classification.name())),
+                        json.Member(key: "trust", value: json.Value.Text(label.trust.name())),
+                    ])),
+                    json.Member(key: "value", value: canonical(codec.encode(value))),
+                ]))
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(e)
+            }
+        }
+    }
+    let within_value = match within {
+        Some(prefix) => json.Value.Text(prefix)
+        None => json.Value.Null
+    }
+    let content = json.encode(json.Value.Object([
+        json.Member(key: "format", value: json.Value.Text("oska.store.export.v1")),
+        json.Member(key: "records", value: json.Value.List(records)),
+        json.Member(key: "scope", value: within_value),
+    ]))
+    var omitted = 0
+    for entry in state.subjects.entries() {
+        let inside = match within {
+            Some(prefix) => entry.key.starts_with(prefix)
+            None => true
+        }
+        if inside {
+            omitted = omitted + 1
+        }
+    }
+    Ok(Export(content: content, hash: hash(content), records: records.len(), omitted: omitted))
+}
+
 impl<T> Reader<T> {
     // The value of the subject's record under `key`, as `Store.get_subject`
     // gives it: `Ok(None)` for a key with no subject record, `Locked`
@@ -7730,6 +8269,16 @@ impl<T> Reader<T> {
         changes_state(self.state, seq, limit)
     }
 
+    // The whole store as a canonical export, with its hash (`Export`). `codec` writes the records, as the store's own does.
+    pub fn export(self, codec: Codec<T>) -> Result<Export, StoreError> {
+        export_state(self.state, codec, None)
+    }
+
+    // The records whose key starts with `prefix`, and only those, as a canonical export (`Export`), each with its label.
+    pub fn export_scope(self, codec: Codec<T>, prefix: Untrusted<String>) -> Result<Export, StoreError> {
+        export_state(self.state, codec, Some(prefix))
+    }
+
     // Every redaction of the store, oldest first: each is a record of the
     // chain with its sequence number, key, the version it redacted, the reason's
     // code and the actor (ADR 0056). It needs no capability and holds no body.
@@ -7780,6 +8329,40 @@ impl<T> Reader<T> {
     // records than `budget`.
     pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
         scan_state(self.state, query, budget)
+    }
+
+    // The record under `key` as a model may read it: a projection without the
+    // fields the projection removes, and the label of the record (ADR 0081).
+    // `Ok(None)` when there is no record, `NoField` (`S0035`) for a name that
+    // is not a field of the record. Nothing is written.
+    pub fn project(self, key: Untrusted<String>, projection: Projection<T>) -> Result<Option<Projected>, StoreError> {
+        project_state(self.state, key, projection)
+    }
+
+    // The live records that `query` matches, each projected as `project`
+    // gives it, in the order of `scan`.
+    pub fn project_scan(self, query: Query<T>, budget: Int, projection: Projection<T>) -> Result<List<Projected>, StoreError> {
+        project_scan_state(self.state, query, budget, projection)
+    }
+
+    // How `scan(query, budget)` would run, without running it: a `Plan` with
+    // the access, the conditions, the estimate of records read and, for a
+    // query over its budget, the `Budget` error the scan would give. It reads
+    // no record body and writes nothing.
+    pub fn explain(self, query: Query<T>, budget: Int) -> Plan {
+        explain_state(self.state, query, budget)
+    }
+
+    // How `scan_text(name, value, query, budget)` would run: the estimate is
+    // the candidates the index holds for `value`, and `NoIndex` is the error
+    // for a name that was not declared.
+    pub fn explain_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, value, query, budget)
+    }
+
+    // How `scan_int(name, value, query, budget)` would run, as `explain_text`.
+    pub fn explain_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, "{value}", query, budget)
     }
 
     // A page of at most `limit` rows of `query`, in its order, from `after`
@@ -7859,6 +8442,16 @@ impl<T> Store<T> {
     // The label of the record under `key`, as `Reader.label` gives it.
     pub fn label(self, key: Untrusted<String>) -> Option<Label> {
         self.state.labels.get(key)
+    }
+
+    // The whole store as a canonical export with its hash, as `Reader.export` gives it, written by the store's own codec.
+    pub fn export(self) -> Result<Export, StoreError> {
+        export_state(self.state, self.codec, None)
+    }
+
+    // The records whose key starts with `prefix` as a canonical export, as `Reader.export_scope` gives it.
+    pub fn export_scope(self, prefix: Untrusted<String>) -> Result<Export, StoreError> {
+        export_state(self.state, self.codec, Some(prefix))
     }
 
     // The keys that changed after sequence number `seq`, at most `limit` of
@@ -7955,8 +8548,14 @@ impl<T> Store<T> {
         let v = get_at_state(self.state, grant, key, seq)?
         let label = higher(v.label, self.new_label())
         match v.value {
-            Some(value) => self.put_labeled(key, value, label)
-            None => self.delete_labeled(key, label)
+            Some(value) => {
+                let _ = self.put_labeled(key, value, label)?
+                Ok(())
+            }
+            None => {
+                let _ = self.delete_labeled(key, label)?
+                Ok(())
+            }
         }
     }
 
@@ -7996,6 +8595,40 @@ impl<T> Store<T> {
     // The live records that `query` matches, as `Reader.scan` gives them.
     pub fn scan(self, query: Query<T>, budget: Int) -> Result<List<Row<T>>, StoreError> {
         scan_state(self.state, query, budget)
+    }
+
+    // The record under `key` as a model may read it: a projection without the
+    // fields the projection removes, and the label of the record (ADR 0081).
+    // `Ok(None)` when there is no record, `NoField` (`S0035`) for a name that
+    // is not a field of the record. Nothing is written.
+    pub fn project(self, key: Untrusted<String>, projection: Projection<T>) -> Result<Option<Projected>, StoreError> {
+        project_state(self.state, key, projection)
+    }
+
+    // The live records that `query` matches, each projected as `project`
+    // gives it, in the order of `scan`.
+    pub fn project_scan(self, query: Query<T>, budget: Int, projection: Projection<T>) -> Result<List<Projected>, StoreError> {
+        project_scan_state(self.state, query, budget, projection)
+    }
+
+    // How `scan(query, budget)` would run, without running it: a `Plan` with
+    // the access, the conditions, the estimate of records read and, for a
+    // query over its budget, the `Budget` error the scan would give. It reads
+    // no record body and writes nothing.
+    pub fn explain(self, query: Query<T>, budget: Int) -> Plan {
+        explain_state(self.state, query, budget)
+    }
+
+    // How `scan_text(name, value, query, budget)` would run: the estimate is
+    // the candidates the index holds for `value`, and `NoIndex` is the error
+    // for a name that was not declared.
+    pub fn explain_text(self, name: String, value: Untrusted<String>, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, value, query, budget)
+    }
+
+    // How `scan_int(name, value, query, budget)` would run, as `explain_text`.
+    pub fn explain_int(self, name: String, value: Int, query: Query<T>, budget: Int) -> Plan {
+        explain_index(self.state, name, "{value}", query, budget)
     }
 
     // A page of at most `limit` rows of `query`, in its order, and the
@@ -8077,10 +8710,24 @@ impl<T> Store<T> {
 
     // The store narrowed to what a reader can do: it reads, scans and
     // labels, and has no `put`, `delete` or `snapshot`, so a caller that is
-    // handed it cannot write (ADR 0008, narrowing). It holds no directory
+    // handed it cannot write (ADR 0008, attenuation). It holds no directory
     // capability. It sees the records as of this call.
     pub fn read_only(self) -> Reader<T> {
         Reader(state: self.state)
+    }
+
+    // The store narrowed to the keys that start with `prefix` (ADR 0008,
+    // attenuation): the handle reads and writes only those keys. `""` is every
+    // key. A write through it is a write of this store, so a record it
+    // writes is there for the writer to read.
+    pub fn within(self, prefix: String) -> Scoped<T> {
+        Scoped(inner: self, prefix: prefix)
+    }
+
+    // The store narrowed to an inbox: it appends and cannot read (ADR 0008,
+    // ADR 0081). Its key must have no record, see `Inbox.append`.
+    pub fn inbox(self) -> Inbox<T> {
+        Inbox(store: self)
     }
 
     // The label a new record gets: its codec's trust, and never less than
@@ -8309,13 +8956,13 @@ impl<T> Store<T> {
     // Write `value` under `key`, replacing a record that was there. It
     // appends the record to the log and syncs the file, and only then
     // returns `Ok`: the write is acknowledged and survives a crash.
-    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<(), StoreError> {
+    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
         let label = self.new_label()
         self.put_labeled(key, value, label)
     }
 
     // `put` with the label the caller chose, which is never lower than `new_label`.
-    fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<(), StoreError> {
+    fn put_labeled(var self, key: Untrusted<String>, value: T, label: Label) -> Result<Receipt, StoreError> {
         let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "put", key, Some(self.codec.encode(value)), self.actor, self.codec)?
         // The record it replaces, for the indexes, is read before anything is
         // written, so a record that does not read refuses the write.
@@ -8347,20 +8994,21 @@ impl<T> Store<T> {
             let before = self.state.versions.remove(key).unwrap_or([])
             self.state.versions.put(key, appended(before, Version(key: key, seq: self.state.seq, op: "put", actor: self.actor, label: label, value: Some(value), redacted: false), self.state.keep))
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // Remove the record under `key`. A key with no record still writes a
     // `delete` record. Acknowledged as `put` is.
-    pub fn delete(var self, key: Untrusted<String>) -> Result<(), StoreError> {
+    pub fn delete(var self, key: Untrusted<String>) -> Result<Receipt, StoreError> {
         let label = self.new_label()
         self.delete_labeled(key, label)
     }
 
     // `delete` with the label the caller chose, which is never lower than `new_label`.
-    fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<(), StoreError> {
+    fn delete_labeled(var self, key: Untrusted<String>, label: Label) -> Result<Receipt, StoreError> {
         let body = body_of(self.prk, self.state.mode, self.state.seq + 1, self.state.head, label, "delete", key, None, self.actor, self.codec)?
         let old = self.old_value(key)?
         let prev = self.state.head
@@ -8384,9 +9032,10 @@ impl<T> Store<T> {
             let before = self.state.versions.remove(key).unwrap_or([])
             self.state.versions.put(key, appended(before, Version(key: key, seq: self.state.seq, op: "delete", actor: self.actor, label: label, value: None, redacted: false), self.state.keep))
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // The live value under `key` that the indexes hold, or `None` when no
@@ -8476,7 +9125,7 @@ impl<T> Store<T> {
     // no record, so `put_if(key, value, 0)` creates and never replaces).
     // Otherwise `Conflict` with the revision expected and the one the key
     // has, and nothing is written.
-    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<(), StoreError> {
+    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<Receipt, StoreError> {
         expect_revision(self.state, key, expected)?
         self.put(key, value)
     }
@@ -8484,10 +9133,10 @@ impl<T> Store<T> {
     // `delete`, if the key is still at revision `expected`, as `put_if`.
     // Deleting a key with no record at `expected` of `0` is already done:
     // it returns `Ok` and writes nothing, so it takes no sequence number.
-    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<(), StoreError> {
+    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<Receipt, StoreError> {
         expect_revision(self.state, key, expected)?
         if expected == 0 {
-            return Ok(())
+            return Ok(Receipt(seq: self.state.seq, head: self.state.head))
         }
         self.delete(key)
     }
@@ -8565,7 +9214,7 @@ impl<T> Store<T> {
     // the revision (the record's sequence number) and the version that a `put`
     // or `delete` at that number gets; of two writes of one key in a batch,
     // the later is the key's version at that number.
-    pub fn batch(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+    pub fn batch(var self, writes: List<Write<T>>) -> Result<Receipt, StoreError> {
         self.write_batch(writes, false)
     }
 
@@ -8579,14 +9228,14 @@ impl<T> Store<T> {
     // size is no decompression bomb (`S0004`); in a plaintext store the cap
     // is the whole bound, as the size is not sealed. A store reads the same
     // with and without compression, and the log may hold both kinds.
-    pub fn batch_compressed(var self, writes: List<Write<T>>) -> Result<(), StoreError> {
+    pub fn batch_compressed(var self, writes: List<Write<T>>) -> Result<Receipt, StoreError> {
         self.write_batch(writes, true)
     }
 
-    fn write_batch(var self, writes: List<Write<T>>, compress: Bool) -> Result<(), StoreError> {
+    fn write_batch(var self, writes: List<Write<T>>, compress: Bool) -> Result<Receipt, StoreError> {
         let count = writes.len()
         if count == 0 {
-            return Ok(())
+            return Ok(Receipt(seq: self.state.seq, head: self.state.head))
         }
         if count > MAX_BATCH {
             return Err(StoreError.Batch(count, "a batch holds at most {MAX_BATCH} writes"))
@@ -8674,9 +9323,10 @@ impl<T> Store<T> {
                 }
             }
         }
+        let receipt = Receipt(seq: self.state.seq, head: self.state.head)
         self.tick()?
         self.snapshot_by_policy()
-        Ok(())
+        Ok(receipt)
     }
 
     // Append the record and return where its line is, for the read on demand.
@@ -10407,5 +11057,771 @@ fn refresh_hints<T>(read: DirRead, dir: DirWrite, prk: Secret<Bytes>, state: Sta
             }
         }
         Err(_) => {}
+    }
+}
+
+// ---- Agent tools (spec #1074, ticket #1135, ADR 0081) -------------------
+//
+// A toolset for `std.mcp` over one narrowed handle. Each of the three
+// holds the handle it is given and nothing else, so a tool reaches no
+// other store, no wider handle and no ambient authority; the tools a
+// handle cannot support are not in the toolset, so a model is never
+// offered them (`ReadTools` over a `Reader` has no write tool, `InboxTools`
+// over an `Inbox` has no read tool).
+//
+// Every input is untrusted text from a model. It is checked against the
+// tool's input rules, and a record against the record's schema and codec,
+// before any write. Every output is one JSON value that is checked: a read
+// goes through a `Projection`, so removed fields are never built; a result
+// above the sink ceiling (ADR 0029) is refused, not masked or cut; a
+// result longer than the byte limit is refused, and a list has at most
+// `rows` records, so no tool answer is unbounded. The ceiling is `Public`:
+// the only classification this version has, so the check never refuses yet,
+// and the rule is in place for the first level above it.
+
+// The most records one `store_list` returns, unless `with_limits` lowers it.
+pub const TOOL_ROWS: Int = 50
+
+// The most bytes of JSON one tool result has, unless `with_limits` changes it.
+pub const TOOL_BYTES: Int = 16384
+
+// The longest key a tool takes, in bytes.
+const TOOL_KEY_BYTES: Int = 256
+
+// How many records a `store_list` scan may match before it is `Budget`.
+const TOOL_SCAN: Int = 10000
+
+// The ceiling of the model's channel: `Public`, as a sink's default (ADR 0029).
+fn sink_ceiling() -> Classification {
+    Classification.Public
+}
+
+// Whether a record of `label` may not reach the model's channel.
+fn over_ceiling(label: Label) -> Bool {
+    label.classification.rank() > sink_ceiling().rank()
+}
+
+// `value` as a tool result, or an error that says the result is too long.
+fn bounded(value: json.Value, limit: Int) -> mcp.ToolResult {
+    let size = json.encode(value).byte_len()
+    if size > limit {
+        return mcp.ToolResult.error("the result is {size} bytes, over the limit of {limit}: ask for fewer records")
+    }
+    mcp.ToolResult.json(value)
+}
+
+// The label of a record a tool is about to show. A record with no label is
+// refused, never treated as `Public` and `Trusted`: a tool fails closed, so a
+// record whose label is lost can not reach the model's channel.
+fn tool_label(found: Option<Label>) -> Result<Label, mcp.ToolResult> {
+    match found {
+        Some(l) => Ok(l)
+        None => Err(mcp.ToolResult.error("the record has no label: refused"))
+    }
+}
+
+// A store error as a tool error: its code and title, which say what went
+// wrong and nothing of the store's files.
+fn store_failure(e: StoreError) -> mcp.ToolResult {
+    let code = e.code()
+    let title = e.title()
+    mcp.ToolResult.error("{code}: {title}")
+}
+
+// Whether `args` is an object and every member of it is named in `names`.
+fn only_args(args: json.Value, names: List<String>) -> Bool {
+    match args {
+        json.Value.Object(members) => {
+            for member in members {
+                var known = false
+                for name in names {
+                    if member.key == name {
+                        known = true
+                    }
+                }
+                if !known {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+// The argument `key`: a string of 1 to `TOOL_KEY_BYTES` bytes.
+fn key_arg(args: json.Value) -> Result<Untrusted<String>, Untrusted<String>> {
+    match args.text("key") {
+        Some(key) => {
+            if key.byte_len() == 0 || key.byte_len() > TOOL_KEY_BYTES {
+                Err("key must be 1 to {TOOL_KEY_BYTES} bytes")
+            } else {
+                Ok(key)
+            }
+        }
+        None => Err("key must be a string")
+    }
+}
+
+// The argument `name`: `None` when it is absent, else an integer of at least `least`.
+fn int_arg(args: json.Value, name: String, least: Int) -> Result<Option<Int>, Untrusted<String>> {
+    match args.get(name) {
+        None => Ok(None)
+        Some(v) => {
+            match v.as_int() {
+                Some(n) => {
+                    if n < least {
+                        Err("{name} must be at least {least}")
+                    } else {
+                        Ok(Some(n))
+                    }
+                }
+                None => Err("{name} must be an integer")
+            }
+        }
+    }
+}
+
+// The revision argument of a write: required, 0 or more. 0 means no record.
+fn rev_arg(args: json.Value) -> Result<Int, Untrusted<String>> {
+    match int_arg(args, "rev", 0)? {
+        Some(n) => Ok(n)
+        None => Err("rev is required: the revision you read, or 0 to create")
+    }
+}
+
+// The record in `value`, as the record's schema and codec read it: a value
+// that breaks the schema, or that the codec does not read, is an error and
+// nothing else happens.
+fn record_arg<T>(args: json.Value, schema: json.Schema, codec: Codec<T>) -> Result<T, Untrusted<String>> {
+    let value = match args.get("value") {
+        Some(v) => v
+        None => {
+            return Err("value is required: the record")
+        }
+    }
+    match schema.validate(value) {
+        Ok(()) => {}
+        Err(violation) => {
+            return Err("value is not a record: {violation}")
+        }
+    }
+    match codec.decode(value) {
+        Some(record) => Ok(record)
+        None => Err("value is not a record the store reads")
+    }
+}
+
+fn tool_number(n: Int) -> json.Value {
+    json.Value.Number(json.Number.from_int(n))
+}
+
+// One record for the model: key, revision and the projected value. A label
+// above the ceiling, or a field the projection does not have, is an error.
+fn tool_row<T>(projection: Projection<T>, row: Row<T>, rev: Int) -> Result<json.Value, mcp.ToolResult> {
+    if over_ceiling(row.label) {
+        return Err(mcp.ToolResult.error("the record is above the ceiling of the model's channel: refused"))
+    }
+    let p = match project_row(projection, row.key, row.value, row.label) {
+        Ok(p) => p
+        Err(e) => {
+            return Err(store_failure(e))
+        }
+    }
+    Ok(json.Value.Object([
+        json.Member(key: "key", value: json.Value.Text(p.key)),
+        json.Member(key: "rev", value: tool_number(rev)),
+        json.Member(key: "value", value: p.value),
+    ]))
+}
+
+// The arguments of `store_list`: how many records, and where to start.
+struct ListArgs {
+    limit: Int,
+    after: Option<Cursor>,
+}
+
+fn list_args(args: json.Value, rows: Int) -> Result<ListArgs, Untrusted<String>> {
+    if !only_args(args, ["limit", "after"]) {
+        return Err("store_list takes limit and after only")
+    }
+    let limit = match int_arg(args, "limit", 1)? {
+        Some(n) => {
+            if n > rows {
+                return Err("limit must be at most {rows}")
+            }
+            n
+        }
+        None => rows
+    }
+    let after = match int_arg(args, "after", 0)? {
+        Some(n) => Some(Cursor(offset: n))
+        None => None
+    }
+    Ok(ListArgs(limit: limit, after: after))
+}
+
+// The answer of `store_list` for `items`: the records and where the next page starts.
+fn list_answer(items: List<json.Value>, next: Option<Cursor>, bytes: Int) -> mcp.ToolResult {
+    let after = match next {
+        Some(c) => tool_number(c.offset)
+        None => json.Value.Null
+    }
+    bounded(json.Value.Object([
+        json.Member(key: "records", value: json.Value.List(items)),
+        json.Member(key: "next", value: after),
+    ]), bytes)
+}
+
+fn receipt_answer(receipt: Receipt, bytes: Int) -> mcp.ToolResult {
+    bounded(json.Value.Object([
+        json.Member(key: "seq", value: tool_number(receipt.seq)),
+        json.Member(key: "head", value: json.Value.Text(receipt.head)),
+    ]), bytes)
+}
+
+fn key_schema() -> json.Field {
+    json.Field.required("key", json.Schema.string().describe("The key of the record, 1 to 256 bytes."))
+}
+
+fn rev_schema() -> json.Field {
+    json.Field.required("rev", json.Schema.integer().describe("The revision from store_get, or 0 for a record that does not exist yet. The write is refused if the record changed since."))
+}
+
+fn list_spec(rows: Int) -> mcp.ToolSpec {
+    mcp.ToolSpec.new("store_list", "List records, at most {rows} at a time, in the store's order. Give `after` from the last answer's `next` for the next page.", json.Schema.object([
+        json.Field.optional("limit", json.Schema.integer().describe("How many records, 1 to {rows}.")),
+        json.Field.optional("after", json.Schema.integer().describe("Where to start: the `next` of the last answer.")),
+    ]))
+}
+
+fn get_spec() -> mcp.ToolSpec {
+    mcp.ToolSpec.new("store_get", "Read one record, with its revision.", json.Schema.object([key_schema()]))
+}
+
+// The tools of a read-only handle (`Store.read_only`): `store_get`,
+// `store_list` and `store_explain`, over records that pass through a
+// `Projection`. It holds the `Reader`, so it has no tool that writes.
+pub cap struct ReadTools<T> {
+    reader: Reader<T>,
+    projection: Projection<T>,
+    query: Query<T>,
+    rows: Int,
+    bytes: Int,
+}
+
+impl<T> ReadTools<T> {
+    // The tools over `reader`: a read shows a record as `projection` keeps
+    // it, and `store_list` and `store_explain` run `query`, which the
+    // program chooses, so a model never writes a query. At most `TOOL_ROWS`
+    // records and `TOOL_BYTES` bytes in an answer.
+    pub fn new(reader: Reader<T>, projection: Projection<T>, query: Query<T>) -> ReadTools<T> {
+        ReadTools(reader: reader, projection: projection, query: query, rows: TOOL_ROWS, bytes: TOOL_BYTES)
+    }
+
+    // The same tools with at most `rows` records (1 to 1000) and `bytes`
+    // bytes (1 to 1 MiB) in an answer: a value outside the range is the
+    // nearest one in it.
+    pub fn with_limits(self, rows: Int, bytes: Int) -> ReadTools<T> {
+        ReadTools(reader: self.reader, projection: self.projection, query: self.query, rows: clamp(rows, 1, 1000), bytes: clamp(bytes, 1, mcp.MAX_LINE))
+    }
+
+    fn get(self, args: json.Value) -> mcp.ToolResult {
+        if !only_args(args, ["key"]) {
+            return mcp.ToolResult.error("store_get takes key only")
+        }
+        let key = match key_arg(args) {
+            Ok(k) => k
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        match self.reader.try_get(key) {
+            Ok(Some(v)) => {
+                let label = match tool_label(self.reader.label(key)) {
+                    Ok(l) => l
+                    Err(refusal) => {
+                        return refusal
+                    }
+                }
+                match tool_row(self.projection, Row(key: key, value: v, label: label), self.reader.get_rev(key)) {
+                    Ok(value) => bounded(value, self.bytes)
+                    Err(refusal) => refusal
+                }
+            }
+            Ok(None) => mcp.ToolResult.error("no record under that key")
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn list(self, args: json.Value) -> mcp.ToolResult {
+        let wanted = match list_args(args, self.rows) {
+            Ok(w) => w
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        let page = match self.reader.scan_page(self.query, TOOL_SCAN, wanted.limit, wanted.after) {
+            Ok(p) => p
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        var items: List<json.Value> = []
+        for row in page.rows {
+            match tool_row(self.projection, row, self.reader.get_rev(row.key)) {
+                Ok(value) => items.push(value)
+                Err(refusal) => {
+                    return refusal
+                }
+            }
+        }
+        list_answer(items, page.next, self.bytes)
+    }
+
+    fn explain(self, args: json.Value) -> mcp.ToolResult {
+        if !only_args(args, []) {
+            return mcp.ToolResult.error("store_explain takes no arguments")
+        }
+        // A plan is a fixed set of counts and names: it holds no key,
+        // value or label, so it has nothing to check against the ceiling.
+        bounded(self.reader.explain(self.query, TOOL_SCAN).to_json(), self.bytes)
+    }
+}
+
+impl<T> mcp.Toolset for ReadTools<T> {
+    fn specs(self) -> List<mcp.ToolSpec> {
+        [
+            get_spec(),
+            list_spec(self.rows),
+            mcp.ToolSpec.new("store_explain", "Say how `store_list` would run, without running it: how many records it would read.", json.Schema.object([])),
+        ]
+    }
+
+    fn call(self, name: String, args: json.Value) -> mcp.ToolResult {
+        match name {
+            "store_get" => self.get(args)
+            "store_list" => self.list(args)
+            "store_explain" => self.explain(args)
+            _ => mcp.ToolResult.error("no such tool")
+        }
+    }
+}
+
+// A write the model asked for, checked and decoded but not yet done. It is
+// the point where an approval goes (ticket #1136): the request is what the
+// approver is shown, and `run_put` is what an approval allows.
+struct PutRequest<T> {
+    key: Untrusted<String>,
+    value: T,
+    rev: Int,
+}
+
+struct DeleteRequest {
+    key: Untrusted<String>,
+    rev: Int,
+}
+
+// The tools of a handle narrowed to a key prefix (`Store.within`): the three
+// reads of `ReadTools` (except `store_explain`, which `Scoped` does not
+// have), and two writes, `store_put` and `store_delete`, each of which
+// takes the revision the model read and is refused with `Conflict`
+// (`S0012`) if the record changed since (`put_if`, `delete_if`). A key
+// outside the prefix is `Denied` (`S0014`), so no tool reaches another prefix.
+pub cap struct ScopedTools<T> {
+    store: Scoped<T>,
+    codec: Codec<T>,
+    record: json.Schema,
+    projection: Projection<T>,
+    query: Query<T>,
+    rows: Int,
+    bytes: Int,
+    gated: Bool,
+}
+
+impl<T> ScopedTools<T> {
+    // The tools over `store`. A record a model writes must match `record`,
+    // the schema of what `codec` writes, and be read by `codec`; a read
+    // shows it as `projection` keeps it, and `store_list` runs `query`.
+    pub fn new(store: Scoped<T>, codec: Codec<T>, record: json.Schema, projection: Projection<T>, query: Query<T>) -> ScopedTools<T> {
+        ScopedTools(store: store, codec: codec, record: record, projection: projection, query: query, rows: TOOL_ROWS, bytes: TOOL_BYTES, gated: false)
+    }
+
+    // As `ReadTools.with_limits`.
+    pub fn with_limits(self, rows: Int, bytes: Int) -> ScopedTools<T> {
+        ScopedTools(store: self.store, codec: self.codec, record: self.record, projection: self.projection, query: self.query, rows: clamp(rows, 1, 1000), bytes: clamp(bytes, 1, mcp.MAX_LINE), gated: self.gated)
+    }
+
+    // The same tools, with each write gated on an approval (ADR 0079): `call`
+    // refuses `store_put` and `store_delete` and writes nothing. A write goes
+    // through `ask`, which makes the approval, and `call_approved`, which
+    // consumes it.
+    pub fn requiring_approval(self) -> ScopedTools<T> {
+        ScopedTools(store: self.store, codec: self.codec, record: self.record, projection: self.projection, query: self.query, rows: self.rows, bytes: self.bytes, gated: true)
+    }
+
+    // Ask `approver` whether the write that `name` and `args` describe may
+    // happen. The question names the operation in its summary and the key,
+    // the revision and the record in its details, as the write would do them.
+    // Nothing is written. `Err` says why there is no approval: the arguments
+    // are refused, the tool is not a write, or the answer was no.
+    pub fn ask(self, approver: Approver, name: String, args: json.Value) -> Result<Approval, Untrusted<String>> {
+        match name {
+            "store_put" => {
+                let request = self.prepare_put(args)?
+                match approver.confirm(PUT_SUMMARY, put_details(self.codec, request)) {
+                    Some(approval) => Ok(approval)
+                    None => Err("not approved")
+                }
+            }
+            "store_delete" => {
+                let request = self.prepare_delete(args)?
+                match approver.confirm(DELETE_SUMMARY, delete_details(request)) {
+                    Some(approval) => Ok(approval)
+                    None => Err("not approved")
+                }
+            }
+            _ => Err("{name} is not a write tool")
+        }
+    }
+
+    // Run the write tool `name` with `args` if `approval` was given for
+    // exactly this write, and use it up. An approval for a different write
+    // (another key, revision, record or operation) is refused and stays
+    // unused, a used one is refused, and a read tool or an unknown name
+    // never touches it. A request that fails its checks consumes nothing.
+    pub fn call_approved(self, name: String, args: json.Value, approval: Approval) -> mcp.ToolResult {
+        match name {
+            "store_put" => {
+                let request = match self.prepare_put(args) {
+                    Ok(r) => r
+                    Err(m) => {
+                        return mcp.ToolResult.error(m)
+                    }
+                }
+                match approval.consume(PUT_SUMMARY, put_details(self.codec, request)) {
+                    Ok(()) => self.run_put(request)
+                    Err(e) => mcp.ToolResult.error("{e}")
+                }
+            }
+            "store_delete" => {
+                let request = match self.prepare_delete(args) {
+                    Ok(r) => r
+                    Err(m) => {
+                        return mcp.ToolResult.error(m)
+                    }
+                }
+                match approval.consume(DELETE_SUMMARY, delete_details(request)) {
+                    Ok(()) => self.run_delete(request)
+                    Err(e) => mcp.ToolResult.error("{e}")
+                }
+            }
+            _ => self.call(name, args)
+        }
+    }
+
+    // The handle as the log has it now: see `resynced`.
+    fn current(self) -> Result<Scoped<T>, StoreError> {
+        Ok(Scoped(inner: resynced(self.store.inner)?, prefix: self.store.prefix))
+    }
+
+    fn get(self, args: json.Value) -> mcp.ToolResult {
+        if !only_args(args, ["key"]) {
+            return mcp.ToolResult.error("store_get takes key only")
+        }
+        let key = match key_arg(args) {
+            Ok(k) => k
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        let store = match self.current() {
+            Ok(s) => s
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        match store.try_get(key) {
+            Ok(Some(v)) => {
+                let label = match tool_label(store.label(key)) {
+                    Ok(l) => l
+                    Err(refusal) => {
+                        return refusal
+                    }
+                }
+                match tool_row(self.projection, Row(key: key, value: v, label: label), store.get_rev(key)) {
+                    Ok(value) => bounded(value, self.bytes)
+                    Err(refusal) => refusal
+                }
+            }
+            Ok(None) => mcp.ToolResult.error("no record under that key")
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn list(self, args: json.Value) -> mcp.ToolResult {
+        let wanted = match list_args(args, self.rows) {
+            Ok(w) => w
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        let store = match self.current() {
+            Ok(s) => s
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        let page = match store.scan_page(self.query, TOOL_SCAN, wanted.limit, wanted.after) {
+            Ok(p) => p
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        var items: List<json.Value> = []
+        for row in page.rows {
+            match tool_row(self.projection, row, store.get_rev(row.key)) {
+                Ok(value) => items.push(value)
+                Err(refusal) => {
+                    return refusal
+                }
+            }
+        }
+        list_answer(items, page.next, self.bytes)
+    }
+
+    // The arguments of `store_put`, checked: nothing is written here.
+    fn prepare_put(self, args: json.Value) -> Result<PutRequest<T>, Untrusted<String>> {
+        if !only_args(args, ["key", "rev", "value"]) {
+            return Err("store_put takes key, rev and value only")
+        }
+        let key = key_arg(args)?
+        let rev = rev_arg(args)?
+        let value = record_arg(args, self.record, self.codec)?
+        Ok(PutRequest(key: key, value: value, rev: rev))
+    }
+
+    // The write of a checked request: `put_if`.
+    fn run_put(self, request: PutRequest<T>) -> mcp.ToolResult {
+        var store = match self.current() {
+            Ok(s) => s
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        match store.put_if(request.key, request.value, request.rev) {
+            Ok(receipt) => receipt_answer(receipt, self.bytes)
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn put(self, args: json.Value) -> mcp.ToolResult {
+        if self.gated {
+            return mcp.ToolResult.error("store_put needs an approval")
+        }
+        match self.prepare_put(args) {
+            Ok(request) => self.run_put(request)
+            Err(m) => mcp.ToolResult.error(m)
+        }
+    }
+
+    // The arguments of `store_delete`, checked: nothing is deleted here.
+    fn prepare_delete(self, args: json.Value) -> Result<DeleteRequest, Untrusted<String>> {
+        if !only_args(args, ["key", "rev"]) {
+            return Err("store_delete takes key and rev only")
+        }
+        let key = key_arg(args)?
+        let rev = rev_arg(args)?
+        Ok(DeleteRequest(key: key, rev: rev))
+    }
+
+    // The delete of a checked request: `delete_if`.
+    fn run_delete(self, request: DeleteRequest) -> mcp.ToolResult {
+        var store = match self.current() {
+            Ok(s) => s
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        match store.delete_if(request.key, request.rev) {
+            Ok(receipt) => receipt_answer(receipt, self.bytes)
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn delete(self, args: json.Value) -> mcp.ToolResult {
+        if self.gated {
+            return mcp.ToolResult.error("store_delete needs an approval")
+        }
+        match self.prepare_delete(args) {
+            Ok(request) => self.run_delete(request)
+            Err(m) => mcp.ToolResult.error(m)
+        }
+    }
+}
+
+impl<T> mcp.Toolset for ScopedTools<T> {
+    fn specs(self) -> List<mcp.ToolSpec> {
+        [
+            get_spec(),
+            list_spec(self.rows),
+            mcp.ToolSpec.new("store_put", "Write a record under a key. It is refused if the record changed since you read it.", json.Schema.object([
+                key_schema(),
+                rev_schema(),
+                json.Field.required("value", self.record),
+            ])),
+            mcp.ToolSpec.new("store_delete", "Delete the record under a key. It is refused if the record changed since you read it.", json.Schema.object([
+                key_schema(),
+                rev_schema(),
+            ])),
+        ]
+    }
+
+    fn call(self, name: String, args: json.Value) -> mcp.ToolResult {
+        match name {
+            "store_get" => self.get(args)
+            "store_list" => self.list(args)
+            "store_put" => self.put(args)
+            "store_delete" => self.delete(args)
+            _ => mcp.ToolResult.error("no such tool")
+        }
+    }
+}
+
+// The tool of an append-only handle (`Store.inbox`): `store_append`, which
+// writes a record under a key that has none, and no tool that reads.
+pub cap struct InboxTools<T> {
+    inbox: Inbox<T>,
+    codec: Codec<T>,
+    record: json.Schema,
+    bytes: Int,
+    gated: Bool,
+}
+
+impl<T> InboxTools<T> {
+    // The tool over `inbox`. A record must match `record`, the schema of what
+    // `codec` writes, and be read by `codec`.
+    pub fn new(inbox: Inbox<T>, codec: Codec<T>, record: json.Schema) -> InboxTools<T> {
+        InboxTools(inbox: inbox, codec: codec, record: record, bytes: TOOL_BYTES, gated: false)
+    }
+
+    // The same tool, gated on an approval: `call` refuses `store_append` and
+    // writes nothing. See `ScopedTools.requiring_approval`.
+    pub fn requiring_approval(self) -> InboxTools<T> {
+        InboxTools(inbox: self.inbox, codec: self.codec, record: self.record, bytes: self.bytes, gated: true)
+    }
+
+    // Ask `approver` whether the append that `args` describes may happen:
+    // see `ScopedTools.ask`. Nothing is written.
+    pub fn ask(self, approver: Approver, name: String, args: json.Value) -> Result<Approval, Untrusted<String>> {
+        if name != "store_append" {
+            return Err("{name} is not a write tool")
+        }
+        let request = self.prepare_append(args)?
+        match approver.confirm(APPEND_SUMMARY, put_details(self.codec, request)) {
+            Some(approval) => Ok(approval)
+            None => Err("not approved")
+        }
+    }
+
+    // Run `store_append` with `args` if `approval` was given for exactly this
+    // append, and use it up: see `ScopedTools.call_approved`.
+    pub fn call_approved(self, name: String, args: json.Value, approval: Approval) -> mcp.ToolResult {
+        if name != "store_append" {
+            return self.call(name, args)
+        }
+        let request = match self.prepare_append(args) {
+            Ok(r) => r
+            Err(m) => {
+                return mcp.ToolResult.error(m)
+            }
+        }
+        match approval.consume(APPEND_SUMMARY, put_details(self.codec, request)) {
+            Ok(()) => self.run_append(request)
+            Err(e) => mcp.ToolResult.error("{e}")
+        }
+    }
+
+    // The arguments of `store_append`, checked: nothing is written here.
+    fn prepare_append(self, args: json.Value) -> Result<PutRequest<T>, Untrusted<String>> {
+        if !only_args(args, ["key", "value"]) {
+            return Err("store_append takes key and value only")
+        }
+        let key = key_arg(args)?
+        let value = record_arg(args, self.record, self.codec)?
+        Ok(PutRequest(key: key, value: value, rev: 0))
+    }
+
+    // The append of a checked request.
+    fn run_append(self, request: PutRequest<T>) -> mcp.ToolResult {
+        var inbox = match resynced(self.inbox.store) {
+            Ok(fresh) => Inbox(store: fresh)
+            Err(e) => {
+                return store_failure(e)
+            }
+        }
+        match inbox.append(request.key, request.value) {
+            Ok(receipt) => receipt_answer(receipt, self.bytes)
+            Err(e) => store_failure(e)
+        }
+    }
+
+    fn append(self, args: json.Value) -> mcp.ToolResult {
+        if self.gated {
+            return mcp.ToolResult.error("store_append needs an approval")
+        }
+        match self.prepare_append(args) {
+            Ok(request) => self.run_append(request)
+            Err(m) => mcp.ToolResult.error(m)
+        }
+    }
+}
+
+impl<T> mcp.Toolset for InboxTools<T> {
+    fn specs(self) -> List<mcp.ToolSpec> {
+        [
+            mcp.ToolSpec.new("store_append", "Add a record under a key that has none. It cannot change or read a record.", json.Schema.object([
+                key_schema(),
+                json.Field.required("value", self.record),
+            ])),
+        ]
+    }
+
+    fn call(self, name: String, args: json.Value) -> mcp.ToolResult {
+        match name {
+            "store_append" => self.append(args)
+            _ => mcp.ToolResult.error("no such tool")
+        }
+    }
+}
+
+// What an approver is shown for a write: the operation as the summary (text
+// the program wrote), and the key, revision and record, which a model chose,
+// as details (an approver shows them escaped). An approval is for exactly
+// these, so it cannot be used for another key, revision, record or tool.
+const PUT_SUMMARY: String = "store_put: write the record under the key in the first detail"
+const DELETE_SUMMARY: String = "store_delete: delete the record under the key in the first detail"
+const APPEND_SUMMARY: String = "store_append: add the record under the key in the first detail"
+
+fn put_details<T>(codec: Codec<T>, request: PutRequest<T>) -> List<Untrusted<String>> {
+    let key = request.key
+    let rev = request.rev
+    let record = json.encode(codec.encode(request.value))
+    ["key: {key}", "rev: {rev}", "value: {record}"]
+}
+
+fn delete_details(request: DeleteRequest) -> List<Untrusted<String>> {
+    let key = request.key
+    let rev = request.rev
+    ["key: {key}", "rev: {rev}"]
+}
+
+fn clamp(n: Int, least: Int, most: Int) -> Int {
+    if n < least {
+        least
+    } else if n > most {
+        most
+    } else {
+        n
     }
 }

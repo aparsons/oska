@@ -103,7 +103,7 @@ One operation that an agent, such as an MCP client or a model, may call by name,
 _Avoid_: function, command, action (for this concept)
 
 **Toolset**:
-A value that describes a set of tools and runs them: a `cap struct` holding only the narrowed capabilities its tools need, implementing `std.mcp`'s `Toolset` trait.
+A value that describes a set of tools and runs them: a `cap struct` holding only the attenuated capabilities its tools need, implementing `std.mcp`'s `Toolset` trait.
 _Avoid_: server, tool registry (for the value itself)
 
 **MCP server**:
@@ -399,6 +399,30 @@ _Avoid_: scrub, wipe
 **Record label**:
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag and the classification (ADR 0029).
 _Avoid_: row security, policy, tag
+
+**Scoped handle**:
+A store handle made by attenuation from a `Store`, which holds a subset of its authority (ADR 0008, ADR 0081). There are three: `st.read_only()` (a `Reader`, which reads and cannot write), `st.within(prefix)` (a `Scoped`, which reads and writes only keys that start with the prefix) and `st.inbox()` (an `Inbox`). None can be turned back into a `Store`. A program gives one to an agent, here the program or model that holds the handle, not the MCP client that a toolset serves.
+_Avoid_: sub-store, namespace, view
+
+**Inbox**:
+The scoped handle that only appends: `st.inbox()` gives an `Inbox<T>` with `append(key, value)`, which never replaces a record. It reads nothing, so a holder can report to a store and not read it. Decided in ADR 0081.
+_Avoid_: mailbox, queue, drop box
+
+**Projection**:
+A read of a store record for a model with named fields removed before anything is built for it. It is attenuation of a read: it carries the label of the whole record and its trust flag unchanged and never lowers them. A name that is not a field of the record is refused. Decided in ADR 0081.
+_Avoid_: view, mask, redacted read
+
+**Write receipt**:
+What a store write returns, `store.Receipt(seq, head)`: the sequence number of the record the write appended and the hash of its line, the head of the log right after it. A reviewer finds the log's line at `seq` and checks it against `head`. A failed write returns its typed error and no receipt.
+_Avoid_: acknowledgement, transaction id
+
+**Query plan**:
+What `explain` returns for a query, a `Plan`: the access (a scan or an index), the index, the conditions, an estimate of the records the run would read, the budget and the error the run would give. It is a fixed size, holds no key, value or label, and runs nothing.
+_Avoid_: query text, execution plan (a store runs no optimiser)
+
+**Export**:
+The live records of a store, or of the keys under a prefix, as one canonical JSON text with each record's label and the SHA-256 of that text (`export`, `export_scope`). Two exports of one state are byte-equal. It is the state, not the log, and a record sealed under a subject key is not in it.
+_Avoid_: dump, backup (an export is not a copy of the store)
 
 **Approval**:
 A person's yes to one consequential action, such as a tool deleting a file, recorded with the action's summary and details. Only an approver makes one, and it is single use: the tool it is given to consumes it, and the runtime refuses a second use. It is not the approval of a widening, which is a change to an authority baseline that a reviewer makes before a build.
