@@ -104,6 +104,12 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.sha3",
+        source: include_str!("std/sha3.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.net_error",
         source: include_str!("std/net_error.osk"),
         sink_literal: None,

@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.sha3`: the SHA-3 hash functions SHA3-256 and SHA3-512 and the
+// extendable-output functions SHAKE128 and SHAKE256 of FIPS 202, in one
+// call (`sha3.sha3_256(data)`, `sha3.shake128(data, 168)`) or, for the
+// SHAKE functions, absorbed a piece at a time and squeezed as many bytes at
+// a time as the caller needs (`Shake`), as ML-KEM and ML-DSA read them. A
+// module sees them only after `use std.sha3`.
+//
+// A digest is trusted `Bytes`, whatever the trust of the data hashed.
+//
+// Every function here is a pure function, and the module has no audit
+// site: no `expose()` and no `.assume_trusted()`.
+//
+// This code is hand-written and has not been audited (ADR 0012). It is
+// held by NIST's FIPS 202 examples and digests recorded from an
+// independent implementation for every message length from 0 to 400 bytes
+// and every output length that a SHAKE read can span, on the interpreter
+// and natively.
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference.
+
+// The SHA3-256 digest of `data`: 32 bytes.
+pub fn sha3_256(data: Untrusted<Bytes>) -> Bytes {
+    var sponge = Shake.new(136, 6)
+    sponge.absorb(data)
+    sponge.squeeze(32)
+}
+
+// The SHA3-512 digest of `data`: 64 bytes.
+pub fn sha3_512(data: Untrusted<Bytes>) -> Bytes {
+    var sponge = Shake.new(72, 6)
+    sponge.absorb(data)
+    sponge.squeeze(64)
+}
+
+// The first `length` bytes of the SHAKE128 output for `data`. `length` is
+// not negative.
+pub fn shake128(data: Untrusted<Bytes>, length: Int) -> Bytes {
+    var sponge = Shake.shake128()
+    sponge.absorb(data)
+    sponge.squeeze(length)
+}
+
+// The first `length` bytes of the SHAKE256 output for `data`. `length` is
+// not negative.
+pub fn shake256(data: Untrusted<Bytes>, length: Int) -> Bytes {
+    var sponge = Shake.shake256()
+    sponge.absorb(data)
+    sponge.squeeze(length)
+}
+
+// A sponge being computed: data absorbed a piece at a time, then output
+// squeezed a piece at a time. It is a value: a copy made part-way goes on
+// independently of the original, so a shared prefix is absorbed once.
+// Once a byte has been squeezed no more data can be absorbed.
+pub struct Shake {
+    state: List<U64>,
+    pending: Bytes,
+    rate: Int,
+    suffix: U8,
+    squeezing: Bool,
+    block: Bytes,
+    taken: Int
+}
+
+impl Shake {
+    // A SHAKE128 sponge that has absorbed nothing yet.
+    pub fn shake128() -> Shake {
+        Shake.new(168, 31)
+    }
+
+    // A SHAKE256 sponge that has absorbed nothing yet.
+    pub fn shake256() -> Shake {
+        Shake.new(136, 31)
+    }
+
+    // A sponge of `rate` bytes with the domain suffix `suffix` (6 for
+    // SHA-3, 31 for SHAKE), for a caller inside this module.
+    fn new(rate: Int, suffix: U8) -> Shake {
+        Shake(
+            state: zero_state(),
+            pending: Bytes.new(),
+            rate: rate,
+            suffix: suffix,
+            squeezing: false,
+            block: Bytes.new(),
+            taken: 0
+        )
+    }
+
+    // Absorb `data` after everything absorbed so far. Absorbing the data
+    // in any number of pieces, empty ones included, is the same as
+    // absorbing the pieces joined.
+    pub fn absorb(var self, data: Untrusted<Bytes>)
+        requires !self.squeezing
+    {
+        for at in 0..data.len() {
+            self.pending.push(data.at(at))
+            if self.pending.len() == self.rate {
+                self.state = absorb_block(self.state, self.pending, self.rate)
+                self.pending = Bytes.new()
+            }
+        }
+    }
+
+    // The next `length` bytes of output. The first call ends the
+    // absorbing. `length` is not negative.
+    pub fn squeeze(var self, length: Int) -> Bytes {
+        if !self.squeezing {
+            self.finish_absorbing()
+        }
+        var out = Bytes.new()
+        for _ in 0..length {
+            if self.taken == self.rate {
+                self.state = keccak_f(self.state)
+                self.block = state_bytes(self.state, self.rate)
+                self.taken = 0
+            }
+            out.push(self.block.at(self.taken))
+            self.taken = self.taken + 1
+        }
+        out
+    }
+
+    // Pad the last block (FIPS 202, sections 5.1 and 6.1) and make the
+    // first block of output.
+    fn finish_absorbing(var self) {
+        var last = self.pending
+        last.push(self.suffix)
+        while last.len() < self.rate {
+            last.push(0)
+        }
+        last.set(self.rate - 1, last.at(self.rate - 1) | 128)
+        self.state = absorb_block(self.state, last, self.rate)
+        self.pending = Bytes.new()
+        self.block = state_bytes(self.state, self.rate)
+        self.taken = 0
+        self.squeezing = true
+    }
+}
+
+// A state of 25 lanes, all zero.
+fn zero_state() -> List<U64> {
+    var state: List<U64> = List.new()
+    for _ in 0..25 {
+        state.push(0)
+    }
+    state
+}
+
+// The state with one block of `rate` bytes xored into its first lanes,
+// then permuted.
+fn absorb_block(state: List<U64>, block: Bytes, rate: Int) -> List<U64> {
+    var next = state
+    for lane in 0..rate / 8 {
+        next.set(lane, next.at(lane) ^ block.read_u64_le(lane * 8))
+    }
+    keccak_f(next)
+}
+
+// The first `rate` bytes of the state, lane by lane, little-endian.
+fn state_bytes(state: List<U64>, rate: Int) -> Bytes {
+    var out = Bytes.new()
+    for lane in 0..rate / 8 {
+        out.push_u64_le(state.at(lane))
+    }
+    out
+}
+
+// ---- Keccak-f[1600] (FIPS 202, section 3) ---------------------------------
+
+// The 24 round constants of the `iota` step (section 3.2.5), in decimal:
+// Oska has no hexadecimal literals.
+fn round_constants() -> List<U64> {
+    [
+        1, 32898, 9223372036854808714,
+        9223372039002292224, 32907, 2147483649,
+        9223372039002292353, 9223372036854808585, 138,
+        136, 2147516425, 2147483658,
+        2147516555, 9223372036854775947, 9223372036854808713,
+        9223372036854808579, 9223372036854808578, 9223372036854775936,
+        32778, 9223372039002259466, 9223372039002292353,
+        9223372036854808704, 2147483649, 9223372039002292232
+    ]
+}
+
+// The rotation of each lane in the `rho` step (section 3.2.2), lane
+// `x + 5 * y` at index `x + 5 * y`.
+fn rotations() -> List<Int> {
+    [
+        0, 1, 62, 28, 27,
+        36, 44, 6, 55, 20,
+        3, 10, 43, 25, 39,
+        41, 45, 15, 21, 8,
+        18, 2, 61, 56, 14
+    ]
+}
+
+// The permutation: 24 rounds of `theta`, `rho`, `pi`, `chi` and `iota`
+// over the 25 lanes of `state`, lane `x + 5 * y` holding the lane at
+// column `x` and row `y`.
+fn keccak_f(state: List<U64>) -> List<U64> {
+    var a = state
+    let constants = round_constants()
+    let rho = rotations()
+    for round in 0..24 {
+        // theta (section 3.2.1): each lane is xored with the parities of two columns.
+        var parity: List<U64> = List.new()
+        for x in 0..5 {
+            parity.push(a.at(x) ^ a.at(x + 5) ^ a.at(x + 10) ^ a.at(x + 15) ^ a.at(x + 20))
+        }
+        for x in 0..5 {
+            let d = parity.at((x + 4) % 5) ^ parity.at((x + 1) % 5).rotl(1)
+            for y in 0..5 {
+                a.set(x + 5 * y, a.at(x + 5 * y) ^ d)
+            }
+        }
+        // rho and pi (sections 3.2.2 and 3.2.3): rotate each lane and move it.
+        var b = a
+        for x in 0..5 {
+            for y in 0..5 {
+                b.set(y + 5 * ((2 * x + 3 * y) % 5), a.at(x + 5 * y).rotl(rho.at(x + 5 * y)))
+            }
+        }
+        // chi (section 3.2.4): each lane is xored with a function of the next two in its row.
+        for y in 0..5 {
+            for x in 0..5 {
+                a.set(x + 5 * y, b.at(x + 5 * y) ^ (~b.at((x + 1) % 5 + 5 * y) & b.at((x + 2) % 5 + 5 * y)))
+            }
+        }
+        // iota (section 3.2.5)
+        a.set(0, a.at(0) ^ constants.at(round))
+    }
+    a
+}
