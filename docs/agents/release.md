@@ -72,6 +72,7 @@ Each release ships `oskac.spdx.json`, an SPDX 2.3 JSON document (data license CC
 
 Each release ships `oska-vscode.vsix` (spec #1223, ADR 0067), the extension in `editors/vscode`.
 
+- **A pre-release tag `vX.Y.Z-rc.N` builds the same extension at version `X.Y.Z`,** marked pre-release for VS Code (`vsce package --pre-release`), because a `.vsix` version has no pre-release part; `check-vsix.sh` checks it against the base version.
 - **Built by `scripts/release/build-vsix.sh <tag> <out>`** in the `build` step before `assemble.sh`: it copies the extension files, runs `npm ci --ignore-scripts` against the pinned lockfile, and runs `@vscode/vsce package` (pinned in `editors/vscode/package-lock.json` like every npm package, ADR 0067; its install scripts do not run, and it only packs). `scripts/release/vsix-normalize.py` then rewrites the zip with sorted entries, the `SOURCE_DATE_EPOCH` time and fixed modes, so two builds of one tag give the same bytes. The package version is the tag's.
 - **Not yet installed in VS Code.** No run so far installed the output in VS Code. Do it once by hand before anyone relies on it. `npm audit` reports a moderate `minimatch` advisory in vsce's tree; it affects the build machine only, and nothing of it ships in the `.vsix`.
 - **Signed and attested like a binary.** `assemble.sh` copies it and `SHA256SUMS` lists it; the `attest` job attests it with the binaries and checks the attestation before signing. `stage-site.sh` does not list it in `latest.json`'s `binaries` (the installers never download it).
