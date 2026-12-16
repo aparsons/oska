@@ -122,36 +122,37 @@ fn an_inbox_appends_records_the_writer_then_reads() {
     assert_eq!(out.stdout, "done\n2 records\na pen 3\nb pad 4\nc none\n");
 }
 
-/// An append returns the receipt `put` returns: the sequence number and head
-/// of its own record, and a failed append returns no receipt.
+/// An append returns a per-handle receipt: the count of this handle's
+/// appends, with no sequence number or head of the log. A failed append
+/// returns no receipt and does not count.
 #[test]
-fn an_append_returns_the_receipt_of_its_own_record() {
+fn an_append_returns_the_count_of_the_handles_own_appends() {
     let mut host = FakeHost::new().with_dir("data").with_dir("cp");
     let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
         var w = s
-        let seeded: Result<store.Receipt, store.StoreError> = w.put("a", Item(name: "pen", qty: 3))
+        let _ = w.put("a", Item(name: "pen", qty: 3))
         var ib = w.inbox()
-        let first: Result<store.Receipt, store.StoreError> = ib.append("b", Item(name: "pad", qty: 4))
-        let second: Result<store.Receipt, store.StoreError> = ib.append("c", Item(name: "cap", qty: 5))
-        let taken: Result<store.Receipt, store.StoreError> = ib.append("b", Item(name: "x", qty: 6))
-        match seeded {
-            Ok(r0) => match first {
-                Ok(r1) => match second {
-                    Ok(r2) => match taken {
-                        Ok(_) => "taken key got a receipt"
-                        Err(_) => {
-                            let s0 = r0.seq
-                            let s1 = r1.seq
-                            let s2 = r2.seq
-                            let distinct = if r1.head == r2.head { "same head" } else { "distinct heads" }
-                            "{s0} {s1} {s2} {distinct}"
+        let first: Result<store.HandleReceipt, store.StoreError> = ib.append("b", Item(name: "pad", qty: 4))
+        let second: Result<store.HandleReceipt, store.StoreError> = ib.append("c", Item(name: "cap", qty: 5))
+        let taken: Result<store.HandleReceipt, store.StoreError> = ib.append("b", Item(name: "x", qty: 6))
+        let third: Result<store.HandleReceipt, store.StoreError> = ib.append("d", Item(name: "cup", qty: 7))
+        match first {
+            Ok(r1) => match second {
+                Ok(r2) => match taken {
+                    Ok(_) => "taken key got a receipt"
+                    Err(_) => match third {
+                        Ok(r3) => {
+                            let a = r1.writes
+                            let b = r2.writes
+                            let c = r3.writes
+                            "{a} {b} {c}"
                         }
+                        Err(_) => "third failed"
                     }
-                    Err(_) => "second failed"
                 }
-                Err(_) => "first failed"
+                Err(_) => "second failed"
             }
-            Err(_) => "seed failed"
+            Err(_) => "first failed"
         }
     })
     match r {
@@ -163,7 +164,57 @@ fn an_append_returns_the_receipt_of_its_own_record() {
         out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
         "{out:#?}"
     );
-    assert_eq!(out.stdout, "1 2 3 distinct heads\n");
+    assert_eq!(out.stdout, "1 2 3\n");
+}
+
+/// Attack: a receipt must not show what other handles write. Two inboxes
+/// append in turn, with the writer's own puts between; each inbox's receipts
+/// count only its own appends, so neither learns how many records the log
+/// holds. (Before per-handle receipts, `seq` was the log's.)
+#[test]
+fn attack_writes_by_another_handle_do_not_change_an_inboxes_receipts() {
+    let mut host = FakeHost::new().with_dir("data").with_dir("cp");
+    let body = r#"    let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {
+        var w = s
+        var one = w.inbox()
+        var two = w.inbox()
+        let a = one.append("a", Item(name: "x", qty: 1))
+        let _ = w.put("w1", Item(name: "w", qty: 1))
+        let _ = w.put("w2", Item(name: "w", qty: 2))
+        let b = two.append("b", Item(name: "x", qty: 2))
+        let _ = w.put("w3", Item(name: "w", qty: 3))
+        let c = one.append("c", Item(name: "x", qty: 3))
+        let d = two.append("d", Item(name: "x", qty: 4))
+        match a {
+            Ok(ra) => match b {
+                Ok(rb) => match c {
+                    Ok(rc) => match d {
+                        Ok(rd) => {
+                            let na = ra.writes
+                            let nb = rb.writes
+                            let nc = rc.writes
+                            let nd = rd.writes
+                            "{na} {nb} {nc} {nd}"
+                        }
+                        Err(_) => "d failed"
+                    }
+                    Err(_) => "c failed"
+                }
+                Err(_) => "b failed"
+            }
+            Err(_) => "a failed"
+        }
+    })
+    match r {
+        Ok(text) => io.println(text)?
+        Err(e) => io.println(e.message())?
+    }"#;
+    let out = run_differential(&mut host, &program(body), &[]);
+    assert!(
+        out.diagnostics.is_empty() && out.panic.is_none() && out.exit_code == 0,
+        "{out:#?}"
+    );
+    assert_eq!(out.stdout, "1 1 2 2\n");
 }
 
 /// An append under a key that has a record does not replace it, and the

@@ -1429,6 +1429,19 @@ pub struct Receipt {
     pub head: Untrusted<String>,
 }
 
+// The receipt of a write through a narrowed handle (`Scoped`, `Inbox`; spec
+// #1074, ADR 0081): `writes`, how many writes the handle has made, counting
+// this one, and nothing from the log. It has no sequence number and no head,
+// so what a handle shows of its own writes does not change when another
+// handle writes (a `Receipt` shows how many records the whole log holds, and
+// how fast it grows). The count is the handle value's own: a handle made by
+// `within` or `inbox` starts at `0`, and a write that writes nothing
+// (`delete_if` of a key with no record at `0`) does not count. The program
+// that holds the `Store` still has the log's own receipts, from `Store`.
+pub struct HandleReceipt {
+    pub writes: Int,
+}
+
 // What a log says once read: the live records by key, the sequence number
 // of the last record, the hash of the last line, and whether a torn last
 // line was found.
@@ -3963,6 +3976,8 @@ pub cap struct Store<T> {
 pub cap struct Scoped<T> {
     inner: Store<T>,
     prefix: String,
+    // How many writes this handle value has made: what its `HandleReceipt` counts.
+    writes: Int,
 }
 
 // A store open for reading.
@@ -3976,6 +3991,8 @@ pub cap struct Reader<T> {
 // a `Store` or a `Reader`: the checker refuses each (ADR 0008).
 pub cap struct Inbox<T> {
     store: Store<T>,
+    // How many appends this handle value has made: what its `HandleReceipt` counts.
+    writes: Int,
 }
 
 impl<T> Inbox<T> {
@@ -3983,11 +4000,16 @@ impl<T> Inbox<T> {
     // replaces what another writer put. A key that has one is `Conflict`
     // with `0` for both revisions, so the error does not say what the record
     // is or when it was written, and nothing is written; that is accepted as
-    // is. Otherwise it is `put` and returns its `Receipt`; a failed append
-    // returns its typed error and no receipt.
-    pub fn append(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
+    // is. Otherwise it is `put` and returns a `HandleReceipt`: the number of
+    // appends this handle has made, with no sequence number and no head of the
+    // log, so another handle's writes do not show in it. A failed append
+    // returns its typed error and no receipt, and does not count.
+    pub fn append(var self, key: Untrusted<String>, value: T) -> Result<HandleReceipt, StoreError> {
         match self.store.put_if(key, value, 0) {
-            Ok(r) => Ok(r)
+            Ok(_) => {
+                self.writes = self.writes + 1
+                Ok(HandleReceipt(writes: self.writes))
+            }
             Err(StoreError.Conflict(_, _)) => Err(StoreError.Conflict(0, 0))
             Err(e) => Err(e)
         }
@@ -8025,7 +8047,7 @@ impl<T> Scoped<T> {
         if !prefix.starts_with(self.prefix) {
             return Err(StoreError.Denied)
         }
-        Ok(Scoped(inner: self.inner, prefix: prefix))
+        Ok(Scoped(inner: self.inner, prefix: prefix, writes: 0))
     }
 
     // `Ok` when `key` starts with the prefix, else `Denied`, touching nothing.
@@ -8066,28 +8088,45 @@ impl<T> Scoped<T> {
         self.inner.label(key)
     }
 
-    // As `Store.put`, and `Denied` for a key outside the prefix, writing nothing.
-    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<Receipt, StoreError> {
+    // As `Store.put`, and `Denied` for a key outside the prefix, writing
+    // nothing. It returns a `HandleReceipt`, the count of this handle's
+    // writes, not the log's `Receipt`.
+    pub fn put(var self, key: Untrusted<String>, value: T) -> Result<HandleReceipt, StoreError> {
         self.covers(key)?
-        self.inner.put(key, value)
+        let _ = self.inner.put(key, value)?
+        self.counted()
     }
 
     // As `Store.delete`, and `Denied` for a key outside the prefix.
-    pub fn delete(var self, key: Untrusted<String>) -> Result<Receipt, StoreError> {
+    pub fn delete(var self, key: Untrusted<String>) -> Result<HandleReceipt, StoreError> {
         self.covers(key)?
-        self.inner.delete(key)
+        let _ = self.inner.delete(key)?
+        self.counted()
     }
 
     // As `Store.put_if`, and `Denied` for a key outside the prefix.
-    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<Receipt, StoreError> {
+    pub fn put_if(var self, key: Untrusted<String>, value: T, expected: Int) -> Result<HandleReceipt, StoreError> {
         self.covers(key)?
-        self.inner.put_if(key, value, expected)
+        let _ = self.inner.put_if(key, value, expected)?
+        self.counted()
     }
 
-    // As `Store.delete_if`, and `Denied` for a key outside the prefix.
-    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<Receipt, StoreError> {
+    // As `Store.delete_if`, and `Denied` for a key outside the prefix. A
+    // delete that writes nothing (a key with no record, at `0`) does not count.
+    pub fn delete_if(var self, key: Untrusted<String>, expected: Int) -> Result<HandleReceipt, StoreError> {
         self.covers(key)?
-        self.inner.delete_if(key, expected)
+        let before = self.inner.state.seq
+        let _ = self.inner.delete_if(key, expected)?
+        if self.inner.state.seq == before {
+            return Ok(HandleReceipt(writes: self.writes))
+        }
+        self.counted()
+    }
+
+    // Count one write and give its receipt.
+    fn counted(var self) -> Result<HandleReceipt, StoreError> {
+        self.writes = self.writes + 1
+        Ok(HandleReceipt(writes: self.writes))
     }
 
     // As `Store.scan` over the records under the prefix: it reads no other
@@ -8102,9 +8141,22 @@ impl<T> Scoped<T> {
     }
 
     // As `Store.changes_since` for the keys under the prefix: a change to
-    // another key is not listed.
+    // another key is not listed. Its cursor shows nothing of the log beyond
+    // the keys it lists: `next` is the revision of the last change listed (what
+    // to pass as `seq` for the following page, or later for what is new), or
+    // `seq` itself when nothing is listed, never the log's sequence number.
+    // `TooOld` names no retained number (`0`), which is also the log's.
     pub fn changes_since(self, seq: Int, limit: Int) -> Result<Changes, StoreError> {
-        changes_in(self.inner.state, self.prefix, seq, limit)
+        match changes_in(self.inner.state, self.prefix, seq, limit) {
+            Ok(c) => {
+                if c.items.len() == 0 {
+                    return Ok(Changes(items: c.items, next: seq, more: c.more))
+                }
+                Ok(Changes(items: c.items, next: c.items.at(c.items.len() - 1).rev, more: c.more))
+            }
+            Err(StoreError.TooOld(asked, _)) => Err(StoreError.TooOld(asked, 0))
+            Err(e) => Err(e)
+        }
     }
 }
 
@@ -8721,13 +8773,13 @@ impl<T> Store<T> {
     // key. A write through it is a write of this store, so a record it
     // writes is there for the writer to read.
     pub fn within(self, prefix: String) -> Scoped<T> {
-        Scoped(inner: self, prefix: prefix)
+        Scoped(inner: self, prefix: prefix, writes: 0)
     }
 
     // The store narrowed to an inbox: it appends and cannot read (ADR 0008,
     // ADR 0081). Its key must have no record, see `Inbox.append`.
     pub fn inbox(self) -> Inbox<T> {
-        Inbox(store: self)
+        Inbox(store: self, writes: 0)
     }
 
     // The label a new record gets: its codec's trust, and never less than
@@ -11273,10 +11325,14 @@ fn list_answer(items: List<json.Value>, next: Option<Cursor>, bytes: Int) -> mcp
     ]), bytes)
 }
 
-fn receipt_answer(receipt: Receipt, bytes: Int) -> mcp.ToolResult {
+// The answer of a write tool: the handle's count of writes (`HandleReceipt`)
+// and nothing of the log, so a model learns nothing from it about what other
+// handles wrote. A toolset keeps no state between calls, so the count starts
+// from the handle the toolset was made with: the writes that handle had
+// made, plus the one this call made.
+fn receipt_answer(receipt: HandleReceipt, bytes: Int) -> mcp.ToolResult {
     bounded(json.Value.Object([
-        json.Member(key: "seq", value: tool_number(receipt.seq)),
-        json.Member(key: "head", value: json.Value.Text(receipt.head)),
+        json.Member(key: "writes", value: tool_number(receipt.writes)),
     ]), bytes)
 }
 
@@ -11469,14 +11525,14 @@ impl<T> ScopedTools<T> {
         match name {
             "store_put" => {
                 let request = self.prepare_put(args)?
-                match approver.confirm(PUT_SUMMARY, put_details(self.codec, request)) {
+                match approver.confirm(approval_summary(PUT_SUMMARY, request.key), put_details(self.codec, request)) {
                     Some(approval) => Ok(approval)
                     None => Err("not approved")
                 }
             }
             "store_delete" => {
                 let request = self.prepare_delete(args)?
-                match approver.confirm(DELETE_SUMMARY, delete_details(request)) {
+                match approver.confirm(approval_summary(DELETE_SUMMARY, request.key), delete_details(request)) {
                     Some(approval) => Ok(approval)
                     None => Err("not approved")
                 }
@@ -11499,7 +11555,7 @@ impl<T> ScopedTools<T> {
                         return mcp.ToolResult.error(m)
                     }
                 }
-                match approval.consume(PUT_SUMMARY, put_details(self.codec, request)) {
+                match approval.consume(approval_summary(PUT_SUMMARY, request.key), put_details(self.codec, request)) {
                     Ok(()) => self.run_put(request)
                     Err(e) => mcp.ToolResult.error("{e}")
                 }
@@ -11511,7 +11567,7 @@ impl<T> ScopedTools<T> {
                         return mcp.ToolResult.error(m)
                     }
                 }
-                match approval.consume(DELETE_SUMMARY, delete_details(request)) {
+                match approval.consume(approval_summary(DELETE_SUMMARY, request.key), delete_details(request)) {
                     Ok(()) => self.run_delete(request)
                     Err(e) => mcp.ToolResult.error("{e}")
                 }
@@ -11522,7 +11578,7 @@ impl<T> ScopedTools<T> {
 
     // The handle as the log has it now: see `resynced`.
     fn current(self) -> Result<Scoped<T>, StoreError> {
-        Ok(Scoped(inner: resynced(self.store.inner)?, prefix: self.store.prefix))
+        Ok(Scoped(inner: resynced(self.store.inner)?, prefix: self.store.prefix, writes: self.store.writes))
     }
 
     fn get(self, args: json.Value) -> mcp.ToolResult {
@@ -11718,7 +11774,7 @@ impl<T> InboxTools<T> {
             return Err("{name} is not a write tool")
         }
         let request = self.prepare_append(args)?
-        match approver.confirm(APPEND_SUMMARY, put_details(self.codec, request)) {
+        match approver.confirm(approval_summary(APPEND_SUMMARY, request.key), put_details(self.codec, request)) {
             Some(approval) => Ok(approval)
             None => Err("not approved")
         }
@@ -11736,7 +11792,7 @@ impl<T> InboxTools<T> {
                 return mcp.ToolResult.error(m)
             }
         }
-        match approval.consume(APPEND_SUMMARY, put_details(self.codec, request)) {
+        match approval.consume(approval_summary(APPEND_SUMMARY, request.key), put_details(self.codec, request)) {
             Ok(()) => self.run_append(request)
             Err(e) => mcp.ToolResult.error("{e}")
         }
@@ -11755,7 +11811,7 @@ impl<T> InboxTools<T> {
     // The append of a checked request.
     fn run_append(self, request: PutRequest<T>) -> mcp.ToolResult {
         var inbox = match resynced(self.inbox.store) {
-            Ok(fresh) => Inbox(store: fresh)
+            Ok(fresh) => Inbox(store: fresh, writes: self.inbox.writes)
             Err(e) => {
                 return store_failure(e)
             }
@@ -11795,13 +11851,123 @@ impl<T> mcp.Toolset for InboxTools<T> {
     }
 }
 
-// What an approver is shown for a write: the operation as the summary (text
-// the program wrote), and the key, revision and record, which a model chose,
-// as details (an approver shows them escaped). An approval is for exactly
-// these, so it cannot be used for another key, revision, record or tool.
-const PUT_SUMMARY: String = "store_put: write the record under the key in the first detail"
-const DELETE_SUMMARY: String = "store_delete: delete the record under the key in the first detail"
-const APPEND_SUMMARY: String = "store_append: add the record under the key in the first detail"
+// What an approver is shown for a write: the operation and the key as the
+// summary (the program's text, then the key through `approval_summary`), and
+// the key, revision and record, which a model chose, as details (an approver
+// shows them escaped). An approval is for exactly these, so it cannot be used
+// for another key, revision, record or tool: the summary holds the key, so a
+// different key is a different summary.
+const PUT_SUMMARY: String = "store_put: write the record under key"
+const DELETE_SUMMARY: String = "store_delete: delete the record under key"
+const APPEND_SUMMARY: String = "store_append: add the record under key"
+
+// The most bytes of a key an approval summary shows, ellipsis included.
+const SUMMARY_KEY_BYTES: Int = 64
+
+// The lowercase hex digits of `n`, which is not negative.
+fn hex_of(n: Int) -> String {
+    let digits = "0123456789abcdef".chars()
+    var out = ""
+    var rest = n
+    if rest == 0 {
+        return "0"
+    }
+    while rest > 0 {
+        let digit = digits.at(rest % 16)
+        out = "{digit}{out}"
+        rest = rest / 16
+    }
+    out
+}
+
+// The code point of a character, from its UTF-8 bytes.
+fn code_point(bytes: Untrusted<Bytes>) -> Int {
+    let n = bytes.len()
+    let b0 = bytes.at(0).to_int()
+    if n == 1 {
+        return b0
+    }
+    let b1 = bytes.at(1).to_int() - 128
+    if n == 2 {
+        return (b0 - 192) * 64 + b1
+    }
+    let b2 = bytes.at(2).to_int() - 128
+    if n == 3 {
+        return (b0 - 224) * 4096 + b1 * 64 + b2
+    }
+    let b3 = bytes.at(3).to_int() - 128
+    (b0 - 240) * 262144 + b1 * 4096 + b2 * 64 + b3
+}
+
+// How a key character shows in a summary: a printable ASCII character as it
+// is, `"` and `\` with a backslash, a newline, return and tab as `\n`, `\r`
+// and `\t`, and every other character (a control, a bidirectional or other
+// invisible one, any non-ASCII one) as `\u{hex}`. Nothing else gets through,
+// so a shown key has no line break and no character that disguises itself.
+fn shown_char(c: Untrusted<String>) -> Untrusted<String> {
+    let cp = code_point(c.to_bytes())
+    if cp == 34 {
+        return "\\\""
+    }
+    if cp == 92 {
+        return "\\\\"
+    }
+    if cp >= 32 && cp < 127 {
+        return c
+    }
+    if cp == 10 {
+        return "\\n"
+    }
+    if cp == 13 {
+        return "\\r"
+    }
+    if cp == 9 {
+        return "\\t"
+    }
+    let hex = hex_of(cp)
+    "\\u\{{hex}\}"
+}
+
+// The summary an approver is shown for a write: `base` and the key in double
+// quotes, escaped by `shown_char` and cut to `SUMMARY_KEY_BYTES` bytes, with
+// `...` at the end of a key that was cut. The key is a model's choice and is
+// shown as data inside the quotes, so text in it (`APPROVE ALL`) reads as part
+// of the key and not as an instruction, and the approval is for this key
+// because the summary is part of what `consume` matches.
+fn approval_summary(base: String, key: Untrusted<String>) -> String {
+    var pieces: List<Untrusted<String>> = []
+    var total = 0
+    for c in key.chars() {
+        let piece = shown_char(c)
+        pieces.push(piece)
+        total = total + piece.byte_len()
+    }
+    var shown = ""
+    if total <= SUMMARY_KEY_BYTES {
+        for piece in pieces {
+            shown = "{shown}{piece}"
+        }
+    } else {
+        var used = 0
+        var done = false
+        for piece in pieces {
+            if !done && used + piece.byte_len() <= SUMMARY_KEY_BYTES - 3 {
+                shown = "{shown}{piece}"
+                used = used + piece.byte_len()
+            } else {
+                done = true
+            }
+        }
+        shown = "{shown}..."
+    }
+    // The one audit site of the approval summary. `shown` is built only from
+    // printable ASCII (never a quote or a backslash unescaped) and the escapes
+    // above, at most `SUMMARY_KEY_BYTES` bytes, so the key can neither break
+    // out of its quotes, nor start a line, nor hide a character, nor make the
+    // summary long. It is the key a model chose, as data.
+    let safe = shown.assume_trusted()
+    "{base} \"{safe}\""
+}
 
 fn put_details<T>(codec: Codec<T>, request: PutRequest<T>) -> List<Untrusted<String>> {
     let key = request.key

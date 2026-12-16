@@ -276,3 +276,78 @@ fn a_prefix_handle_has_no_method_that_reaches_the_whole_store() {
         assert_refused(&program(&body), "E0228");
     }
 }
+
+/// A receipt through a `Scoped` handle counts that handle's writes and shows
+/// nothing of the log, so a write by anyone else does not change it (spec
+/// #1074, ADR 0081). Before, `seq` and `head` were the whole log's.
+#[test]
+fn attack_writes_by_another_handle_do_not_change_a_scoped_handles_receipts() {
+    let text = output(
+        r#"        var one = st.within("a/")
+        let first = match one.put("a/3", item(30)) { Ok(r) => r.writes
+            Err(_) => -1 }
+        // The log grows by three records from outside the handle.
+        let _ = st.put("n/1", item(1))
+        let _ = st.put("n/2", item(2))
+        let _ = st.put("n/3", item(3))
+        var two = st.within("b/")
+        let other = match two.put("b/2", item(5)) { Ok(r) => r.writes
+            Err(_) => -1 }
+        let second = match one.put_if("a/3", item(31), 5) { Ok(r) => r.writes
+            Err(_) => -1 }
+        let third = match one.delete("a/3") { Ok(r) => r.writes
+            Err(_) => -1 }
+        // A delete that writes nothing and a refused write do not count.
+        let nothing = match one.delete_if("a/none", 0) { Ok(r) => r.writes
+            Err(_) => -1 }
+        let denied = match one.put("b/9", item(9)) { Ok(r) => r.writes
+            Err(_) => -1 }
+        let last = match one.put("a/4", item(40)) { Ok(r) => r.writes
+            Err(_) => -1 }
+        "{first} {other} {second} {third} {nothing} {denied} {last}""#,
+    );
+    assert_eq!(text, "1 1 2 3 3 -1 4\n");
+}
+
+/// `changes_since` through a `Scoped` handle gives a cursor from the keys it
+/// lists, never the log's sequence number, and the cursor still pages.
+#[test]
+fn a_scoped_changes_cursor_is_not_the_log_sequence_number() {
+    let text = output(
+        r#"        let sc = st.within("a/")
+        let all = match sc.changes_since(0, 10) { Ok(c) => {
+            let m = if c.more { "more" } else { "end" }
+            "{c.next}/{m}"
+        }
+            Err(_) => "err" }
+        let p1 = match sc.changes_since(0, 1) { Ok(c) => {
+            let m = if c.more { "more" } else { "end" }
+            "{c.next}/{m}"
+        }
+            Err(_) => "err" }
+        let p2 = match sc.changes_since(1, 1) { Ok(c) => {
+            let m = if c.more { "more" } else { "end" }
+            "{c.next}/{m}"
+        }
+            Err(_) => "err" }
+        let rest = match sc.changes_since(2, 10) { Ok(c) => {
+                let n = c.items.len()
+                let m = if c.more { "more" } else { "end" }
+                "{c.next}/{m}/{n}"
+            }
+            Err(_) => "err" }
+        let none = match st.within("zz/").changes_since(0, 10) { Ok(c) => {
+            let m = if c.more { "more" } else { "end" }
+            "{c.next}/{m}"
+        }
+            Err(_) => "err" }
+        let zero = match sc.changes_since(0, 0) { Ok(c) => {
+            let m = if c.more { "more" } else { "end" }
+            "{c.next}/{m}"
+        }
+            Err(_) => "err" }
+        "{all} {p1} {p2} {rest} {none} {zero}""#,
+    );
+    // The log holds 4 records; no cursor says so.
+    assert_eq!(text, "2/end 1/more 2/end 2/end/0 0/end 0/more\n");
+}

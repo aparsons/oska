@@ -225,16 +225,17 @@ fn scoped_tools_write_with_a_revision_and_refuse_a_stale_one() {
         lines[0],
         "ok: {\"key\":\"a/1\",\"rev\":1,\"value\":{\"name\":\"n1\",\"qty\":1}}"
     );
-    assert!(lines[1].starts_with("ok: {\"seq\":4,\"head\":\""), "{text}");
+    // A write's answer counts the handle's writes, never the log's sequence number or head.
+    assert_eq!(lines[1], "ok: {\"writes\":1}");
     assert_eq!(lines[2], "error: S0012: The key changed since it was read");
     assert_eq!(lines[3], "error: S0012: The key changed since it was read");
-    assert!(lines[4].starts_with("ok: {\"seq\":5,"), "{text}");
+    assert_eq!(lines[4], "ok: {\"writes\":1}");
     assert_eq!(
         lines[5],
         "ok: {\"key\":\"a/1\",\"rev\":5,\"value\":{\"name\":\"x\",\"qty\":9}}"
     );
     assert_eq!(lines[6], "error: S0012: The key changed since it was read");
-    assert!(lines[7].starts_with("ok: {\"seq\":6,"), "{text}");
+    assert_eq!(lines[7], "ok: {\"writes\":1}");
     assert_eq!(lines[8], "error: no record under that key");
     assert_eq!(lines[9], "live=3");
 }

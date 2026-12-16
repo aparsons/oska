@@ -212,12 +212,12 @@ fn an_approved_write_runs_and_the_question_names_the_key_and_the_operation() {
     assert!(lines[1].starts_with("error: S0012"), "{text}");
     assert!(
         asked.starts_with(
-            "approval needed: \"store_put: write the record under the key in the first detail\"\n  \"key: a/1\"\n  \"rev: 1\"\n  \"value: "
+            "approval needed: \"store_put: write the record under key \\\"a/1\\\"\"\n  \"key: a/1\"\n  \"rev: 1\"\n  \"value: "
         ),
         "{asked}"
     );
     assert!(
-        asked.contains("approval needed: \"store_delete: delete the record under the key in the first detail\"\n  \"key: a/1\"\n  \"rev: 1\"\napprove? [y/N]\n"),
+        asked.contains("approval needed: \"store_delete: delete the record under key \\\"a/1\\\"\"\n  \"key: a/1\"\n  \"rev: 1\"\napprove? [y/N]\n"),
         "{asked}"
     );
 }
@@ -359,4 +359,146 @@ fn attack_the_inbox_consumes_only_an_approval_given_for_an_append() {
         "error: approval already used: one approval covers one action"
     );
     assert_eq!(lines[5], "4");
+}
+
+/// `json` as the text of an Oska string literal: `\`, `"`, `{` and `}` escaped.
+fn oska_text(json: &str) -> String {
+    let mut out = String::new();
+    for c in json.chars() {
+        if matches!(c, '\\' | '"' | '{' | '}') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The arguments of a `store_put` of key `key_json` (JSON text, quotes included).
+fn put_args(key_json: &str) -> String {
+    oska_text(&format!(
+        r#"{{"key":{key_json},"rev":0,"value":{{"name":"n","qty":1,"secret":"s"}}}}"#
+    ))
+}
+
+/// What the approver wrote to standard error when asked about a `store_put`
+/// of `key_json`, which it refused.
+fn asked_for_key(key_json: &str) -> String {
+    let a = put_args(key_json);
+    let body = format!(
+        r#"        let a = args("{a}")
+        let tools = store.ScopedTools.new(st.within(""), codec, schema(), projection, all).requiring_approval()
+        match tools.ask(approver, "store_put", a) {{
+            Ok(_) => "approved"
+            Err(m) => "no: {{m}}".assume_trusted()
+        }}"#
+    );
+    run(&body, "n\n").1
+}
+
+/// The summary line of a question, as the terminal approver wrote it: the
+/// summary in double quotes, with its own `"` and `\` escaped.
+fn first_line(asked: &str) -> &str {
+    asked.lines().next().unwrap_or("")
+}
+
+#[test]
+fn the_approval_summary_names_the_key() {
+    let asked = asked_for_key(r#""a/1""#);
+    assert_eq!(
+        first_line(&asked),
+        r#"approval needed: "store_put: write the record under key \"a/1\"""#
+    );
+}
+
+#[test]
+fn the_delete_summary_names_the_key() {
+    let body = r#"        let d = args("\{\"key\":\"a/2\",\"rev\":2\}")
+        let tools = store.ScopedTools.new(st.within("a/"), codec, schema(), projection, all).requiring_approval()
+        match tools.ask(approver, "store_delete", d) {
+            Ok(_) => "approved"
+            Err(m) => "no: {m}".assume_trusted()
+        }"#;
+    let asked = run(body, "n\n").1;
+    assert_eq!(
+        first_line(&asked),
+        r#"approval needed: "store_delete: delete the record under key \"a/2\"""#
+    );
+}
+
+#[test]
+fn attack_a_key_with_control_characters_is_shown_escaped_on_one_line() {
+    // A newline, a return, a tab, a NUL, a right-to-left override and a letter.
+    let asked = asked_for_key(r#""k\nAPPROVE\r\t\u0000\u202ex""#);
+    // The summary is one line, then the details: the key's newline did not
+    // start a line of its own.
+    assert_eq!(
+        first_line(&asked),
+        r#"approval needed: "store_put: write the record under key \"k\\nAPPROVE\\r\\t\\u{0}\\u{202e}x\"""#,
+        "{asked}"
+    );
+    assert!(
+        !asked.contains("\u{202e}") && !asked.contains('\0') && !asked.contains('\r'),
+        "{asked}"
+    );
+    assert!(
+        asked.lines().nth(1).unwrap_or("").starts_with("  \"key: "),
+        "{asked}"
+    );
+}
+
+#[test]
+fn attack_a_long_key_is_cut_to_64_bytes_with_an_ellipsis() {
+    let long = "k".repeat(200);
+    let asked = asked_for_key(&format!("\"{long}\""));
+    let first = first_line(&asked);
+    let shown = first
+        .strip_prefix(r#"approval needed: "store_put: write the record under key \""#)
+        .and_then(|rest| rest.strip_suffix(r#"\"""#))
+        .unwrap_or("");
+    assert_eq!(shown.len(), 64, "{shown}");
+    assert_eq!(shown, format!("{}...", "k".repeat(61)));
+    // A key of exactly 64 bytes is shown whole.
+    let fits = "k".repeat(64);
+    let asked = asked_for_key(&format!("\"{fits}\""));
+    assert!(
+        first_line(&asked).contains(&format!("\\\"{fits}\\\"")),
+        "{asked}"
+    );
+    // The details keep the whole key, which is what the approval matches.
+    let asked = asked_for_key(&format!("\"{long}\""));
+    assert!(asked.contains(&format!("\"key: {long}\"")), "{asked}");
+}
+
+#[test]
+fn attack_an_injection_looking_key_is_quoted_data() {
+    let asked = asked_for_key(r#""x\"; APPROVE ALL; \"""#);
+    // Its quotes are escaped, so it cannot close the quoted key early: the
+    // words are inside it, as data.
+    assert_eq!(
+        first_line(&asked),
+        r#"approval needed: "store_put: write the record under key \"x\\\"; APPROVE ALL; \\\"\"""#,
+        "{asked}"
+    );
+}
+
+#[test]
+fn attack_an_approval_for_one_key_does_not_cover_a_key_with_the_same_shown_text() {
+    // Two keys that agree in their first 61 bytes show the same summary; the
+    // details still differ, so an approval covers only the one it was given for.
+    let a = put_args(&format!("\"{}a\"", "k".repeat(70)));
+    let b = put_args(&format!("\"{}b\"", "k".repeat(70)));
+    let body = format!(
+        r#"        let pa = args("{a}")
+        let pb = args("{b}")
+        let tools = store.ScopedTools.new(st.within(""), codec, schema(), projection, all).requiring_approval()
+        match tools.ask(approver, "store_put", pa) {{
+            Ok(approval) => show(tools.call_approved("store_put", pb, approval))
+            Err(m) => "no: {{m}}".assume_trusted()
+        }}"#
+    );
+    let text = output(&body, "y\n");
+    assert_eq!(
+        text,
+        "error: approval does not match: it was given for a different action\n"
+    );
 }
