@@ -65,6 +65,7 @@ ok "linux: every test file of the crates is a target"
 for set in musl linux macos windows confinement; do
   want=$(scripts/test-shard.sh --sets | awk -v s="$set" '$1 == s && $2 != "all" {print $2}' | sort | tr '\n' ' ')
   wf=.github/workflows/ci.yml
+  [ "$set" = macos ] && wf=.github/workflows/macos.yml
   [ "$set" = windows ] && wf=.github/workflows/windows.yml
   [ "$set" = confinement ] && wf=.github/workflows/confinement.yml
   have=$(sed -n "s/^ *# shards $set: //p" "$wf" | tr ' ' '\n' | sort | tr '\n' ' ')
