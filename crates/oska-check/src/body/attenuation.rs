@@ -46,9 +46,9 @@ pub(crate) const METHODS: &[(&str, bool)] = &[
 fn store_narrowing(type_name: &str, method: &str) -> Option<(&'static str, &'static str)> {
     match (type_name, method) {
         ("pkg.std.store.Store", "read_only") => Some(("Store", "Reader")),
-        ("pkg.std.store.Store", "within") => Some(("Store", "Scoped")),
+        ("pkg.std.store.Store", "scope") => Some(("Store", "Scoped")),
         ("pkg.std.store.Store", "inbox") => Some(("Store", "Inbox")),
-        ("pkg.std.store.Scoped", "within") => Some(("Scoped", "Scoped")),
+        ("pkg.std.store.Scoped", "scope") => Some(("Scoped", "Scoped")),
         _ => None,
     }
 }
