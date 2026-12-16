@@ -367,21 +367,21 @@ The parts, in the order a program uses them:
 Each handle is attenuation of the `Store` it was made from (ADR 0008): it holds a subset of that store's authority, and no call on it returns a handle with more.
 
 - `st.read_only()` gives a `Reader<T>`. It has the reads of a store and none of the writes: `put`, `delete`, `batch`, `merge` and `snapshot` are a check error (`E0228`), not a runtime refusal. The full list is under [open a store](#open-a-store).
-- `st.within(prefix)` gives a `Scoped<T>` that reads and writes only keys that start with `prefix`. A write outside the prefix is `Denied` (`S0014`) and writes nothing, `try_get` is `Denied`, and `get`, `label` and `get_rev` see no record there. `Scoped.within(longer)` only attenuates: a prefix that does not start with the handle's own is `Denied`. A `Scoped` has no `snapshot`, `merge`, `len` or `set_actor`, which reach the whole store. The method is called `within`, and the name is open to change; a `Scoped` cannot be made from a `Reader`.
+- `st.scope(prefix)` gives a `Scoped<T>` that reads and writes only keys that start with `prefix`. A write outside the prefix is `Denied` (`S0014`) and writes nothing, `try_get` is `Denied`, and `get`, `label` and `get_rev` see no record there. `Scoped.scope(longer)` only attenuates: a prefix that does not start with the handle's own is `Denied`. A `Scoped` has no `snapshot`, `merge`, `len` or `set_actor`, which reach the whole store. The method is called `within`, and the name is open to change; a `Scoped` cannot be made from a `Reader`.
 - `st.inbox()` gives an `Inbox<T>` that can only `append(key, value)`: it reads nothing, never replaces a record, and cannot be turned back into a `Store` or a `Reader`. See [open a store](#open-a-store) for what a failed append returns.
 
 The methods of the two writable handles:
 
 | Handle | Methods |
 | --- | --- |
-| `Scoped<T>` | `prefix()` (the handle's prefix), `within(longer)` (a `Result<Scoped<T>, StoreError>`; `Denied` unless `longer` starts with the prefix), `get`, `try_get`, `get_rev`, `label`, `put`, `delete`, `put_if`, `delete_if`, `scan`, `scan_page`, `changes_since` |
+| `Scoped<T>` | `prefix()` (the handle's prefix), `scope(longer)` (a `Result<Scoped<T>, StoreError>`; `Denied` unless `longer` starts with the prefix), `get`, `try_get`, `get_rev`, `label`, `put`, `delete`, `put_if`, `delete_if`, `scan`, `scan_page`, `changes_since` |
 | `Inbox<T>` | `append(key, value)` |
 
 Each method of a `Scoped` acts on keys under its prefix only: a key outside is `Denied` (`S0014`) for a write and for `try_get`, and absent for `get`, `get_rev` and `label`. A `Scoped` has no `snapshot`, `merge`, `len`, `set_actor`, `project` or `export`, and a read-only `Reader` has no `within`, so a `Scoped` cannot be made from a `Reader`. `Store.within` gives a `Scoped` directly, while `Scoped.within` gives a `Result`: the open question of the name `within` and of this difference is the maintainer's to settle.
 
 ```oska fragment
 fn handles(st: store.Store<Item>) -> store.Reader<Item> {
-    let mine = st.within("agent/7/")
+    let mine = st.scope("agent/7/")
     let drop_box = st.inbox()
     st.read_only()
 }
@@ -406,7 +406,7 @@ A `std.mcp` toolset holds the one handle it is given and nothing else, so a tool
 | Toolset | Built from | Tools |
 | --- | --- | --- |
 | `store.ReadTools.new(st.read_only(), projection, query)` | a `Reader` | `store_get`, `store_list`, `store_explain` |
-| `store.ScopedTools.new(st.within(prefix), codec, record, projection, query)` | a `Scoped` handle | `store_get`, `store_list`, `store_put`, `store_delete` |
+| `store.ScopedTools.new(st.scope(prefix), codec, record, projection, query)` | a `Scoped` handle | `store_get`, `store_list`, `store_put`, `store_delete` |
 | `store.InboxTools.new(st.inbox(), codec, record)` | an `Inbox` | `store_append` |
 
 `record` is the `json.Schema` of what the codec writes, and `query` is the program's own `store.Query` for `store_list` and `store_explain`: a model never writes a query. Hand the toolset to `mcp.serve`, or drive it with `mcp.handle`.
@@ -416,7 +416,7 @@ A `std.mcp` toolset holds the one handle it is given and nothing else, so a tool
 - **A write can need an approval.** `.requiring_approval()` on `ScopedTools` or `InboxTools` makes `call` refuse each write (`store_put needs an approval`) and write nothing. A write then goes in two calls: `tools.ask(approver, "store_put", args)` checks the arguments and asks the `Approver` (nothing is written), giving an `Approval` or an error; `tools.call_approved("store_put", args, approval)` consumes the approval and writes. The approver is shown the operation as the summary and the key, revision and record as details, escaped, and the approval covers exactly that write: another key, revision, record or tool is refused with `ApprovalError.Mismatch` and leaves it unused, a second use is refused with `Used`, and a read tool, an unknown name or arguments that fail their checks never consume it. The summary names the operation and the key, as `store_put: write the record under key "a/1"`. The key is a model's choice, so it is shown as data: a printable ASCII character as it is, `"` and `\` escaped, a newline, return and tab as `\n`, `\r` and `\t`, and every other character (a control, an invisible or bidirectional one, any non-ASCII one) as `\u{hex}`, so the key cannot break the line or the quotes, and words in it such as `APPROVE ALL` stay inside them. It is at most 64 bytes, and a longer key is cut with `...` at the end. One audited `assume_trusted` makes the summary text; it holds only what that escaping lets through. The details still hold the whole key, escaped by the approver, and the approval matches both, so two keys that look alike in the summary are still two approvals. Never build the approver over the standard input of an MCP server (ADR 0079).
 - **Reads are projections.** A record reaches the model as the `Projection` keeps it, with its revision, and a field the projection removes is never built into an answer.
 - **Answers are bounded.** `store_list` returns at most 50 records a page (`with_limits(rows, bytes)` changes it, to at most 1000, on `ReadTools` and `ScopedTools`), with `next` for the following page, and no answer is more than 16 KiB: a longer one is an error that asks for fewer records, never a cut one.
-- **The authority report shows the limit.** `st.read_only()`, `st.within(prefix)` and `st.inbox()` are attenuation lines of the function that makes them (`Store -> Scoped: within "agent/"`). A function that holds a `Scoped` handle or a `ScopedTools` reports `Scoped (tools)`, one that holds an `Inbox` or an `InboxTools` reports `Inbox (tools)`, and one that holds a `Reader` or a `ReadTools` reports `DirRead (tools)`, each less than a `Store`'s `CheckpointCapability, DirRead, DirWrite`. Against a baseline, a `Store` becoming one of them is an attenuation, and the other way is a widening (ADR 0081, #1138).
+- **The authority report shows the limit.** `st.read_only()`, `st.scope(prefix)` and `st.inbox()` are attenuation lines of the function that makes them (`Store -> Scoped: scope "agent/"`). A function that holds a `Scoped` handle or a `ScopedTools` reports `Scoped (tools)`, one that holds an `Inbox` or an `InboxTools` reports `Inbox (tools)`, and one that holds a `Reader` or a `ReadTools` reports `DirRead (tools)`, each less than a `Store`'s `CheckpointCapability, DirRead, DirWrite`. Against a baseline, a `Store` becoming one of them is an attenuation, and the other way is a widening (ADR 0081, #1138).
 
 ### Receipts, export and subkeys
 

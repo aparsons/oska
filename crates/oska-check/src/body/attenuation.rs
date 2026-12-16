@@ -31,9 +31,9 @@ pub(crate) const METHODS: &[(&str, bool)] = &[
     // result is a `Result`, so the report names the capability itself.
     ("with_lock", false),
     // A store handle narrowed for an agent (ADR 0081): `Store.read_only`
-    // gives a `Reader`, `Store.within(prefix)` a `Scoped` handle and
+    // gives a `Reader`, `Store.scope(prefix)` a `Scoped` handle and
     // `Store.inbox` an `Inbox`; each holds a subset of the store's authority.
-    ("within", true),
+    ("scope", true),
     ("inbox", false),
 ];
 

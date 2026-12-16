@@ -1435,7 +1435,7 @@ pub struct Receipt {
 // so what a handle shows of its own writes does not change when another
 // handle writes (a `Receipt` shows how many records the whole log holds, and
 // how fast it grows). The count is the handle value's own: a handle made by
-// `within` or `inbox` starts at `0`, and a write that writes nothing
+// `scope` or `inbox` starts at `0`, and a write that writes nothing
 // (`delete_if` of a key with no record at `0`) does not count. The program
 // that holds the `Store` still has the log's own receipts, from `Store`.
 pub struct HandleReceipt {
@@ -8043,7 +8043,7 @@ impl<T> Scoped<T> {
 
     // This handle narrowed to `prefix`, which must start with this handle's
     // prefix: any other prefix would widen it, and is `Denied` (`S0014`).
-    pub fn within(self, prefix: String) -> Result<Scoped<T>, StoreError> {
+    pub fn scope(self, prefix: String) -> Result<Scoped<T>, StoreError> {
         if !prefix.starts_with(self.prefix) {
             return Err(StoreError.Denied)
         }
@@ -8772,7 +8772,7 @@ impl<T> Store<T> {
     // attenuation): the handle reads and writes only those keys. `""` is every
     // key. A write through it is a write of this store, so a record it
     // writes is there for the writer to read.
-    pub fn within(self, prefix: String) -> Scoped<T> {
+    pub fn scope(self, prefix: String) -> Scoped<T> {
         Scoped(inner: self, prefix: prefix, writes: 0)
     }
 
@@ -11478,7 +11478,7 @@ struct DeleteRequest {
     rev: Int,
 }
 
-// The tools of a handle narrowed to a key prefix (`Store.within`): the three
+// The tools of a handle narrowed to a key prefix (`Store.scope`): the three
 // reads of `ReadTools` (except `store_explain`, which `Scoped` does not
 // have), and two writes, `store_put` and `store_delete`, each of which
 // takes the revision the model read and is refused with `Conflict`

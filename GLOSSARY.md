@@ -401,7 +401,7 @@ The classification and trust that a store writes with each record and restores o
 _Avoid_: row security, policy, tag
 
 **Scoped handle**:
-A store handle made by attenuation from a `Store`, which holds a subset of its authority (ADR 0008, ADR 0081). There are three: `st.read_only()` (a `Reader`, which reads and cannot write), `st.within(prefix)` (a `Scoped`, which reads and writes only keys that start with the prefix) and `st.inbox()` (an `Inbox`). None can be turned back into a `Store`. A program gives one to an agent, here the program or model that holds the handle, not the MCP client that a toolset serves.
+A store handle made by attenuation from a `Store`, which holds a subset of its authority (ADR 0008, ADR 0081). There are three: `st.read_only()` (a `Reader`, which reads and cannot write), `st.scope(prefix)` (a `Scoped`, which reads and writes only keys that start with the prefix) and `st.inbox()` (an `Inbox`). None can be turned back into a `Store`. A program gives one to an agent, here the program or model that holds the handle, not the MCP client that a toolset serves.
 _Avoid_: sub-store, namespace, view
 
 **Inbox**:

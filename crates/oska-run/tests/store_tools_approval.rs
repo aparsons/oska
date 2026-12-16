@@ -154,7 +154,7 @@ fn run(body: &str, stdin: &str) -> (String, String) {
 const ARGS: &str = r#"        let put1 = args("\{\"key\":\"a/1\",\"rev\":1,\"value\":\{\"name\":\"new\",\"qty\":9,\"secret\":\"s\"\}\}")
         let put2 = args("\{\"key\":\"a/2\",\"rev\":2,\"value\":\{\"name\":\"new\",\"qty\":9,\"secret\":\"s\"\}\}")
         let del1 = args("\{\"key\":\"a/1\",\"rev\":1\}")
-        let tools = store.ScopedTools.new(st.within("a/"), codec, schema(), projection, all).requiring_approval()
+        let tools = store.ScopedTools.new(st.scope("a/"), codec, schema(), projection, all).requiring_approval()
 "#;
 
 /// The text of `a/1` on disk now, for a body's last line.
@@ -323,7 +323,7 @@ fn attack_an_approval_given_to_a_changed_record_or_revision_is_refused() {
 fn attack_the_inbox_consumes_only_an_approval_given_for_an_append() {
     let text = output(
         r#"        let inbox = store.InboxTools.new(st.inbox(), codec, schema()).requiring_approval()
-        let scoped = store.ScopedTools.new(st.within("a/"), codec, schema(), projection, all).requiring_approval()
+        let scoped = store.ScopedTools.new(st.scope("a/"), codec, schema(), projection, all).requiring_approval()
         let put1 = args("\{\"key\":\"a/1\",\"rev\":1,\"value\":\{\"name\":\"new\",\"qty\":9,\"secret\":\"s\"\}\}")
         let append = args("\{\"key\":\"c/1\",\"value\":\{\"name\":\"in\",\"qty\":1,\"secret\":\"s\"\}\}")
         let plain = show(inbox.call("store_append", append))
@@ -386,7 +386,7 @@ fn asked_for_key(key_json: &str) -> String {
     let a = put_args(key_json);
     let body = format!(
         r#"        let a = args("{a}")
-        let tools = store.ScopedTools.new(st.within(""), codec, schema(), projection, all).requiring_approval()
+        let tools = store.ScopedTools.new(st.scope(""), codec, schema(), projection, all).requiring_approval()
         match tools.ask(approver, "store_put", a) {{
             Ok(_) => "approved"
             Err(m) => "no: {{m}}".assume_trusted()
@@ -413,7 +413,7 @@ fn the_approval_summary_names_the_key() {
 #[test]
 fn the_delete_summary_names_the_key() {
     let body = r#"        let d = args("\{\"key\":\"a/2\",\"rev\":2\}")
-        let tools = store.ScopedTools.new(st.within("a/"), codec, schema(), projection, all).requiring_approval()
+        let tools = store.ScopedTools.new(st.scope("a/"), codec, schema(), projection, all).requiring_approval()
         match tools.ask(approver, "store_delete", d) {
             Ok(_) => "approved"
             Err(m) => "no: {m}".assume_trusted()
@@ -490,7 +490,7 @@ fn attack_an_approval_for_one_key_does_not_cover_a_key_with_the_same_shown_text(
     let body = format!(
         r#"        let pa = args("{a}")
         let pb = args("{b}")
-        let tools = store.ScopedTools.new(st.within(""), codec, schema(), projection, all).requiring_approval()
+        let tools = store.ScopedTools.new(st.scope(""), codec, schema(), projection, all).requiring_approval()
         match tools.ask(approver, "store_put", pa) {{
             Ok(approval) => show(tools.call_approved("store_put", pb, approval))
             Err(m) => "no: {{m}}".assume_trusted()

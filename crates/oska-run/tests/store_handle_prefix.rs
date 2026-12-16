@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A prefix-scoped store handle (#1131, spec #1074, ADR 0008, ADR 0081):
-//! `within(prefix)` gives a handle that reads and writes only keys under the
+//! `scope(prefix)` gives a handle that reads and writes only keys under the
 //! prefix. A key outside it is refused (`S0014`, `Denied`) for a write and
 //! for `try_get`, and is absent for `get` and `label`; `scan`, `scan_page`
 //! and `changes_since` never list or read a record outside it; and a handle
@@ -107,7 +107,7 @@ fn output(body: &str) -> String {
 #[test]
 fn a_prefix_handle_reads_and_writes_inside_its_prefix() {
     let text = output(
-        r#"        var sc = st.within("a/")
+        r#"        var sc = st.scope("a/")
         let w = tag(sc.put("a/3", item(30)))
         let g = match sc.get("a/1") { Some(i) => "{i.qty}"
             None => "none" }
@@ -123,7 +123,7 @@ fn a_prefix_handle_reads_and_writes_inside_its_prefix() {
 #[test]
 fn attack_a_key_outside_the_prefix_is_refused() {
     let text = output(
-        r#"        var sc = st.within("a/")
+        r#"        var sc = st.scope("a/")
         let w1 = tag(sc.put("b/1", item(9)))
         let w2 = tag(sc.put("ab", item(9)))
         let w3 = tag(sc.put("", item(9)))
@@ -150,7 +150,7 @@ fn attack_a_key_outside_the_prefix_is_refused() {
 #[test]
 fn attack_scan_page_and_changes_stay_inside_the_prefix() {
     let text = output(
-        r#"        var sc = st.within("a/")
+        r#"        var sc = st.scope("a/")
         let q: store.Query<Item> = store.Query.all()
         let scanned = match sc.scan(q, 10) {
             Ok(rows) => keys(rows)
@@ -175,7 +175,7 @@ fn attack_scan_page_and_changes_stay_inside_the_prefix() {
             }
             Err(e) => e.code()
         }
-        let none = match st.within("zz/").changes_since(0, 10) {
+        let none = match st.scope("zz/").changes_since(0, 10) {
             Ok(c) => {
                 let n = c.items.len()
                 "{n}"
@@ -190,7 +190,7 @@ fn attack_scan_page_and_changes_stay_inside_the_prefix() {
 #[test]
 fn a_budget_counts_only_records_inside_the_prefix() {
     let text = output(
-        r#"        let sc = st.within("b/")
+        r#"        let sc = st.scope("b/")
         let q: store.Query<Item> = store.Query.all()
         match sc.scan(q, 1) { Ok(rows) => keys(rows)
             Err(e) => e.code() }"#,
@@ -201,16 +201,16 @@ fn a_budget_counts_only_records_inside_the_prefix() {
 #[test]
 fn a_prefix_handle_of_a_prefix_handle_only_narrows() {
     let text = output(
-        r#"        let outer = st.within("a/")
-        let inner = match outer.within("a/1") { Ok(h) => Some(h)
+        r#"        let outer = st.scope("a/")
+        let inner = match outer.scope("a/1") { Ok(h) => Some(h)
             Err(_) => None }
-        let wide = match outer.within("") { Ok(_) => "widened"
+        let wide = match outer.scope("") { Ok(_) => "widened"
             Err(e) => e.code() }
-        let other = match outer.within("b/") { Ok(_) => "widened"
+        let other = match outer.scope("b/") { Ok(_) => "widened"
             Err(e) => e.code() }
-        let partial = match outer.within("a") { Ok(_) => "widened"
+        let partial = match outer.scope("a") { Ok(_) => "widened"
             Err(e) => e.code() }
-        let same = match outer.within("a/") { Ok(_) => "same"
+        let same = match outer.scope("a/") { Ok(_) => "same"
             Err(e) => e.code() }
         let narrowed = match inner {
             Some(h) => {
@@ -240,7 +240,7 @@ fn a_prefix_handle_cannot_be_widened_or_forged() {
         ("sc.read_only().put(\"b/1\", item(1))", "E0228"),
     ] {
         let body =
-            format!("        var sc = st.within(\"a/\")\n        let _ = {call}\n        \"done\"");
+            format!("        var sc = st.scope(\"a/\")\n        let _ = {call}\n        \"done\"");
         let out = run(&program(&body), &mut host(), &["prog.osk".to_string()]);
         let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code).collect();
         assert_eq!(codes, [code], "{call} should be refused: {out:#?}");
@@ -272,7 +272,7 @@ fn a_prefix_handle_has_no_method_that_reaches_the_whole_store() {
         "sc.set_actor(\"x\")",
     ] {
         let body =
-            format!("        var sc = st.within(\"a/\")\n        let _ = {call}\n        \"done\"");
+            format!("        var sc = st.scope(\"a/\")\n        let _ = {call}\n        \"done\"");
         assert_refused(&program(&body), "E0228");
     }
 }
@@ -283,14 +283,14 @@ fn a_prefix_handle_has_no_method_that_reaches_the_whole_store() {
 #[test]
 fn attack_writes_by_another_handle_do_not_change_a_scoped_handles_receipts() {
     let text = output(
-        r#"        var one = st.within("a/")
+        r#"        var one = st.scope("a/")
         let first = match one.put("a/3", item(30)) { Ok(r) => r.writes
             Err(_) => -1 }
         // The log grows by three records from outside the handle.
         let _ = st.put("n/1", item(1))
         let _ = st.put("n/2", item(2))
         let _ = st.put("n/3", item(3))
-        var two = st.within("b/")
+        var two = st.scope("b/")
         let other = match two.put("b/2", item(5)) { Ok(r) => r.writes
             Err(_) => -1 }
         let second = match one.put_if("a/3", item(31), 5) { Ok(r) => r.writes
@@ -314,7 +314,7 @@ fn attack_writes_by_another_handle_do_not_change_a_scoped_handles_receipts() {
 #[test]
 fn a_scoped_changes_cursor_is_not_the_log_sequence_number() {
     let text = output(
-        r#"        let sc = st.within("a/")
+        r#"        let sc = st.scope("a/")
         let all = match sc.changes_since(0, 10) { Ok(c) => {
             let m = if c.more { "more" } else { "end" }
             "{c.next}/{m}"
@@ -336,7 +336,7 @@ fn a_scoped_changes_cursor_is_not_the_log_sequence_number() {
                 "{c.next}/{m}/{n}"
             }
             Err(_) => "err" }
-        let none = match st.within("zz/").changes_since(0, 10) { Ok(c) => {
+        let none = match st.scope("zz/").changes_since(0, 10) { Ok(c) => {
             let m = if c.more { "more" } else { "end" }
             "{c.next}/{m}"
         }

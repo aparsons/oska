@@ -16,7 +16,7 @@
   "audit": [],
   "attenuations": [
     {"function":"readonly_tools","method":"read_only","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":1225,"end":1239},"source":"Store","result":"Reader","root":null},
-    {"function":"prefix_tools","method":"within","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":1458,"end":1477},"source":"Store","result":"Scoped","root":"agent/"},
+    {"function":"prefix_tools","method":"scope","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":1458,"end":1477},"source":"Store","result":"Scoped","root":"agent/"},
     {"function":"inbox_tools","method":"inbox","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":1659,"end":1669},"source":"Store","result":"Inbox","root":null},
     {"function":"checkpoint","method":"read_only","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2315,"end":2329},"source":"Fs","result":"FsRead","root":null},
     {"function":"checkpoint","method":"restrict_to","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2315,"end":2361},"source":"FsRead","result":"DirRead","root":"items-checkpoint"},

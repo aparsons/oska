@@ -41,7 +41,7 @@ fn readonly_tools(st: store.Store<Item>, codec: store.Codec<Item>) -> store.Read
 
 fn prefix_tools(st: store.Store<Item>, codec: store.Codec<Item>) -> store.ScopedTools<Item> {
     let all: store.Query<Item> = store.Query.all()
-    store.ScopedTools.new(st.within("agent/"), codec, schema(), store.Projection.removing(codec, []), all)
+    store.ScopedTools.new(st.scope("agent/"), codec, schema(), store.Projection.removing(codec, []), all)
 }
 
 fn inbox_tools(st: store.Store<Item>, codec: store.Codec<Item>) -> store.InboxTools<Item> {

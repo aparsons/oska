@@ -132,7 +132,7 @@ fn the_authority_report_lists_each_narrowed_handle_and_toolset() {
     let text = check_agent(None);
     for line in [
         "Store -> Reader: read_only",
-        "Store -> Scoped: within \"agent/\"",
+        "Store -> Scoped: scope \"agent/\"",
         "Store -> Inbox: inbox",
         "fn agent_reads: DirRead (tools)",
         "fn agent_writes_under_a_prefix: Scoped (tools)",

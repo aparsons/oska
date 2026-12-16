@@ -4,7 +4,7 @@ fn schema: pure
 fn readonly_tools: CheckpointCapability, DirRead, DirWrite (st)
   crates/oskac/tests/fixtures/store_agent.osk:39:25: Store -> Reader: read_only (bytes 1225..1239)
 fn prefix_tools: CheckpointCapability, DirRead, DirWrite (st)
-  crates/oskac/tests/fixtures/store_agent.osk:44:27: Store -> Scoped: within "agent/" (bytes 1458..1477)
+  crates/oskac/tests/fixtures/store_agent.osk:44:27: Store -> Scoped: scope "agent/" (bytes 1458..1477)
 fn inbox_tools: CheckpointCapability, DirRead, DirWrite (st)
   crates/oskac/tests/fixtures/store_agent.osk:48:26: Store -> Inbox: inbox (bytes 1659..1669)
 fn agent_reads: DirRead (tools)
