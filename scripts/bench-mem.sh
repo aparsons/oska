@@ -23,9 +23,10 @@
 #           power-of-two buckets, from the executable's own symbols
 #
 # It needs perf, valgrind, bpftrace and sudo (for bpftrace and for
-# perf_event_paranoid). The tools are only read for what they print; the
-# script writes only to a temporary directory and, for the sample inputs,
-# to site/ as scripts/bench-native.sh does.
+# perf_event_paranoid). It sets kernel.perf_event_paranoid to -1 so that perf
+# samples kernel code too, which is meant for a throwaway CI runner, not a
+# shared machine. It writes only to a temporary directory and, for the sample
+# inputs, to site/ as scripts/bench-native.sh does.
 
 set -euo pipefail
 
@@ -35,6 +36,11 @@ if [ "$#" -ne 1 ] || [ ! -x "$1" ]; then
   exit 2
 fi
 oskac="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+# The path goes into a bpftrace program and a command that runs as root.
+if ! [[ "$oskac" =~ ^[A-Za-z0-9._/+-]+$ ]]; then
+  echo "bench-mem.sh: the path of oskac has characters other than letters, digits and ._/+-: $oskac" >&2
+  exit 2
+fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

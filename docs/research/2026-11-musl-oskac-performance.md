@@ -789,11 +789,11 @@ Ticket #582 asked whether the musl build's `memcpy` and `memmove` are worth a po
 | Instructions (callgrind, 82.4 billion) | 0.93% | under 0.01% | 2.5% |
 | Calls (callgrind) | 16,752,291 | 710 | about 169 million |
 
-perf lists only the symbols above its cut-off, so `memmove` (710 calls) is below it. In musl `bcmp` and `memcmp` are one routine, so callgrind lists its calls under both names; the table counts them once. The 0.37 point spread between the two perf runs is the sampling noise of one run at 1,999 Hz.
+perf lists only the symbols above its cut-off, so `memmove` (710 calls) is below it. In musl `bcmp` and `memcmp` are one routine, so callgrind lists its calls under both names; the table counts them once. The 0.37 point spread between the two perf runs comes from two different commits of the PR and one sample run each; **(Inference)** it is mostly sampling noise at 1,999 Hz, which this note did not test.
 
 ### Calls by size (bpftrace)
 
-`memcpy` made 16,752,304 calls (callgrind counted 16,752,291). 73% of them (12,246,618) copy one byte, and 1.5% copy nothing. The rest by size: 454,226 of 2 to 3 bytes, 916,878 of 4 to 7, 543,050 of 8 to 15, 440,681 of 16 to 31, 352,172 of 32 to 63, 256,806 of 64 to 127, 201,172 of 128 to 255, 442,626 of 256 to 511, 277,032 of 512 to 1,023, 160,512 of 1 to 2 KiB, and 218,267 above 2 KiB (the largest are 262 copies of 1 to 2 MiB). `memmove` made 710 calls, 171 of them of zero bytes and 5 of one byte; its largest are 9 calls of 4 to 7 KiB.
+`memcpy` made 16,752,304 calls (callgrind counted 16,752,291). 73% of them (12,246,618) copy one byte, and 1.5% copy nothing. The rest by size: 454,226 of 2 to 3 bytes, 916,878 of 4 to 7, 543,050 of 8 to 15, 440,681 of 16 to 31, 352,172 of 32 to 63, 256,806 of 64 to 127, 201,172 of 128 to 255, 442,626 of 256 to 511, 277,032 of 512 to 1,023, 160,512 of 1 to 2 KiB, and 218,267 above 2 KiB (the largest are 262 copies of 1 to 2 MiB). `memset` made 276 calls and `memchr` 15 (with 4,369 and 553 more from Rust's own `memchr_aligned`, which is not the C routine). `memmove` made 710 calls, 171 of them of zero bytes and 5 of one byte; its largest are 9 calls of 4 to 7 KiB.
 
 This is the same shape as x86_64's (section 11: 70% one-byte copies, from `String.join` of one-character texts). It does not matter here, because the aarch64 `memcpy` has no `rep` instruction and so no fixed cost per short copy (section 5).
 
@@ -808,11 +808,13 @@ This is the same shape as x86_64's (section 11: 70% one-byte copies, from `Strin
 | recursion | 467 ms | 449 ms | 0.96x |
 | site | 8,930 ms | 8,977 ms | 1.01x |
 
+These times are not comparable with sections 5 to 8: the interpreted `site` row is 8.9 s here against about 3.4 s then, on the same runner label, because the documentation site that `site/build.osk` builds has grown since. **(Inference)** The ratios are, as both builds ran the same site in one job.
+
 `oskac build` of the site takes 67 ms with the glibc build and 65 ms with the musl build. Every row is at or under spec #521's 1.10x.
 
 ### Verdict
 
-**Do not port `memcpy` or `memmove` to aarch64.** Even if a port made every copy free, the interpreted site build would gain about 1%, which is below the run-to-run noise of its own timing (the ratios above differ by up to 4% from one row to the next). musl's aarch64 `memcpy` is Arm's Optimized Routines code, as expected, and the callgrind figure (0.93% of instructions) agrees with perf (0.9% to 1.3% of time). `memmove` is not used enough to measure. `memcmp` and `bcmp` take more than both (about 2% of time), and are also not worth a port at that size.
+**Do not port `memcpy` or `memmove` to aarch64.** Even if a port made every copy free, the interpreted site build would gain about 1%, which is below the run-to-run noise of its own timing (section 17 puts this bench's noise at about ±10%, and the six ratios above are 0.96x to 1.01x). **(Inference)** musl's aarch64 `memcpy` is Arm's Optimized Routines code, as section 5 expects; no disassembly was read for this section. The callgrind figure (0.93% of instructions) agrees with perf (0.9% to 1.3% of time). `memmove` is called 710 times and takes under 0.01% of the instructions, which perf cannot see. `memcmp` and `bcmp` take more than both (about 2% of time), and are also not worth a port at that size.
 
 Not measured: a CPU other than the runner's, the native executables (their `memcpy` use is not counted; `bench-native.sh` shows them at the same speed on both builds), and the cost of one short copy in cycles.
 
