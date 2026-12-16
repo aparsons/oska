@@ -360,6 +360,14 @@ test_check_vsix_accepts_a_signed_release_with_its_extension() {
   "$here/check-vsix.sh" out/v1.2.3 key.pub
 }
 
+test_check_vsix_accepts_a_pre_release_tag_with_the_base_version() {
+  fake_builds
+  tiny_vsix application 1.2.3
+  cp ext.vsix builds/oska-vscode.vsix
+  signed_release v1.2.3-rc.1
+  "$here/check-vsix.sh" out/v1.2.3-rc.1 key.pub
+}
+
 test_check_vsix_refuses_an_extension_changed_after_signing() {
   vsix_release
   printf 'x' >>out/v1.2.3/oska-vscode.vsix
