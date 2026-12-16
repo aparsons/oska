@@ -808,7 +808,7 @@ This is the same shape as x86_64's (section 11: 70% one-byte copies, from `Strin
 | recursion | 467 ms | 449 ms | 0.96x |
 | site | 8,930 ms | 8,977 ms | 1.01x |
 
-These times are not comparable with sections 5 to 8: the interpreted `site` row is 8.9 s here against about 3.4 s then, on the same runner label, because the documentation site that `site/build.osk` builds has grown since. **(Inference)** The ratios are, as both builds ran the same site in one job.
+These times are not comparable with sections 5 to 8: the interpreted `site` row is 8.9 s here against about 3.4 s then, on the same runner label. **(Inference)** The documentation site that `site/build.osk` builds has grown since, and that is the reason; I did not check. The ratios still compare like with like, as both builds ran the same site in one job.
 
 `oskac build` of the site takes 67 ms with the glibc build and 65 ms with the musl build. Every row is at or under spec #521's 1.10x.
 
