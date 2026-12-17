@@ -1101,7 +1101,7 @@ if step "docs-test list tests" --fast-when 'scripts/docs-tests/*' --concurrent -
   bash scripts/docs-tests/test.sh
 fi
 
-if step "test shard tests" --fast-when 'scripts/test-shard*' --fast-when '.github/workflows/ci.yml' --fast-when 'crates/*/tests/*' --concurrent --group scripts; then
+if step "test shard tests" --fast-when 'scripts/test-shard*' --fast-when '.github/workflows/ci.yml' --fast-when '.github/workflows/macos.yml' --fast-when 'crates/*/tests/*' --concurrent --group scripts; then
   # Each test of a CI job's set runs in exactly one shard (scripts/test-shard.sh).
   bash scripts/test-shard/test.sh
 fi

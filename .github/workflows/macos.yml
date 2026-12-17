@@ -1,0 +1,102 @@
+name: macOS
+
+# The macOS tests (spec #154, ADR 0014) in a workflow of their own, so that a
+# Mac queue never holds up the Linux run of `ci.yml` (spec #711, the review in
+# docs/research/2026-12-ci-review.md). They run on every push to main and
+# spec/**, on dispatch (`gh workflow run macos.yml --ref <branch>`) and once a
+# day on main, never on a pull request. The `gate` check of ci.yml does not
+# wait for them, and the merge policy checks them by hand when platform code
+# changes.
+#
+# Mac runners queue for up to hours, and main moves several commits an hour.
+# GitHub keeps one run going and one waiting per group, and a newer push
+# replaces the waiting run, so the Macs test the newest commit and never a
+# backlog. A run that has started is not cancelled: at about 40 minutes of
+# tests it would otherwise be cancelled by the next push and never finish.
+on:
+  push:
+    branches: [main, "spec/**"]
+  workflow_dispatch:
+  schedule:
+    - cron: "47 7 * * *"
+
+permissions:
+  contents: read
+
+env:
+  RUST_BACKTRACE: 1
+
+concurrency:
+  group: macos-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    # Spec #154: on a Mac `oskac run` and `oskac test` are native by
+    # default (tickets #172 and #173), so the whole of `oskac`'s tests run
+    # here, on Apple silicon and on Intel: the differential suite (every
+    # native_*.rs, the corpus and the site included) compares each
+    # host's macOS executable with the interpreter, and `build_macos`
+    # checks that macOS accepts each executable's signature (`codesign
+    # --verify --strict`).
+    #
+    # Intel is the slow one, so its tests run as four parallel shards
+    # (scripts/test-shard.sh, spec #631); Apple silicon runs them whole.
+    # shards macos: native-1 native-2 rest-1 rest-2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, arch: arm64, shard: all}
+          - {os: macos-15-intel, arch: x86_64, shard: native-1}
+          - {os: macos-15-intel, arch: x86_64, shard: native-2}
+          - {os: macos-15-intel, arch: x86_64, shard: rest-1}
+          - {os: macos-15-intel, arch: x86_64, shard: rest-2}
+    name: macos (${{ matrix.os }}, ${{ matrix.arch }}${{ matrix.shard != 'all' && format(', {0}', matrix.shard) || '' }})
+    runs-on: ${{ matrix.os }}
+    # Incremental data about doubles the size of `target`, which is cached
+    # (scripts/cargo-cache/mtimes.sh); CI builds each changed crate once.
+    env:
+      CARGO_INCREMENTAL: 0
+      # oskac's build cache (spec #279) inside target, so it is cached with
+      # the build: a test that compiles a program oskac has compiled before,
+      # with the same oskac, reuses the executable. Its key holds the oskac
+      # executable's hash and every input, so a compiler change misses.
+      OSKA_CACHE_DIR: ${{ github.workspace }}/target/oska-cache
+    # The `rest` shard was cancelled at this limit in three runs on main (the
+    # slowest macOS job runs about 40 minutes, queue not counted). 60 is the
+    # workflow guard's ceiling (spec #208), so the fix is a smaller shard (#716).
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      # Each runner runs its own processor's executables: a label that
+      # moves to the other processor must fail, not run the wrong ones.
+      - run: test "$(uname -m)" = "${{ matrix.arch }}"
+      # The `target` of this job's last run on main, if any, so cargo
+      # builds only what changed since. mtimes.sh gives each unchanged file
+      # an old time and leaves every changed one newer than the cached
+      # build, so cargo never reuses a stale one. Only main saves: a pull
+      # request reads main's cache and adds none of its own, which keeps
+      # the repository under GitHub's 10 GB cache limit.
+      - id: cargo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target
+          key: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      - run: scripts/cargo-cache/mtimes.sh
+      - run: scripts/test-shard.sh macos "${{ matrix.shard }}"
+      # The saved list stands for the build only if no tracked file changed
+      # meanwhile and every cargo step ran on the tree as checked out (CI
+      # always runs them all). target/tmp holds the tests' scratch files,
+      # sparse files of terabytes among them: tar would read them in full.
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.shard == 'all')
+        run: |
+          scripts/cargo-cache/mtimes.sh verify
+          rm -rf target/tmp
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.shard == 'all')
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
