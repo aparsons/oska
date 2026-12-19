@@ -2,7 +2,9 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
-## Unreleased
+## v0.7.0
+
+Released 2026-12-14.
 
 - **GitHub release notes link to the Support page.** The footer of each release body now has one more line, `Support Oska (optional)`, with a link to [the support page](docs/support.md). Nothing to change in a program.
 - **Length parameters for arrays: `fn first<const N: Int>(a: Array<U8, N>)`.** A function, struct or impl can take a length parameter `const N: Int`; the generic is checked once and each call solves `N` from its arguments (or from a type annotation), so one function serves arrays of any length. A length is an integer, a length parameter, or a sum or product of those (`2 * N + 1`); `2 * K + 2 * K` and `4 * K` are the same length. Two lengths that differ are `E0238` and name both; any other length expression (`N - 1`, `N / 2`) is the new `E0446`. `oskac fmt` spaces length expressions. Part of fixed-size arrays (ADR 0071, #1255, #1292).
