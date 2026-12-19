@@ -1,0 +1,33 @@
+{
+  "diagnostics": [],
+  "functions": [
+    {"name":"to_value","authority":[],"via":[],"pure":true},
+    {"name":"from_value","authority":[],"via":[],"pure":true},
+    {"name":"schema","authority":[],"via":[],"pure":true},
+    {"name":"readonly_tools","authority":["CheckpointCapability","DirRead","DirWrite"],"via":[{"param":"st","capabilities":["CheckpointCapability","DirRead","DirWrite"]}],"pure":false},
+    {"name":"prefix_tools","authority":["CheckpointCapability","DirRead","DirWrite"],"via":[{"param":"st","capabilities":["CheckpointCapability","DirRead","DirWrite"]}],"pure":false},
+    {"name":"inbox_tools","authority":["CheckpointCapability","DirRead","DirWrite"],"via":[{"param":"st","capabilities":["CheckpointCapability","DirRead","DirWrite"]}],"pure":false},
+    {"name":"agent_reads","authority":["DirRead"],"via":[{"param":"tools","capabilities":["DirRead"]}],"pure":false},
+    {"name":"agent_writes_under_a_prefix","authority":["Scoped"],"via":[{"param":"tools","capabilities":["Scoped"]}],"pure":false},
+    {"name":"agent_appends","authority":["Inbox"],"via":[{"param":"tools","capabilities":["Inbox"]}],"pure":false},
+    {"name":"checkpoint","authority":["Fs"],"via":[{"param":"fs","capabilities":["Fs"]}],"pure":false},
+    {"name":"main","authority":["Stdout","Fs"],"via":[{"param":"io","capabilities":["Stdout"]},{"param":"fs","capabilities":["Fs"]}],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": [
+    {"function":"readonly_tools","method":"read_only","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":1225,"end":1239},"source":"Store","result":"Reader","root":null},
+    {"function":"prefix_tools","method":"scope","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":1458,"end":1476},"source":"Store","result":"Scoped","root":"agent/"},
+    {"function":"inbox_tools","method":"inbox","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":1658,"end":1668},"source":"Store","result":"Inbox","root":null},
+    {"function":"checkpoint","method":"read_only","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2314,"end":2328},"source":"Fs","result":"FsRead","root":null},
+    {"function":"checkpoint","method":"restrict_to","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2314,"end":2360},"source":"FsRead","result":"DirRead","root":"items-checkpoint"},
+    {"function":"checkpoint","method":"write_only","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2362,"end":2377},"source":"Fs","result":"FsWrite","root":null},
+    {"function":"checkpoint","method":"restrict_to","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2362,"end":2409},"source":"FsWrite","result":"DirWrite","root":"items-checkpoint"},
+    {"function":"main","method":"read_only","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2491,"end":2505},"source":"Fs","result":"FsRead","root":null},
+    {"function":"main","method":"restrict_to","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2491,"end":2526},"source":"FsRead","result":"DirRead","root":"items"},
+    {"function":"main","method":"write_only","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2541,"end":2556},"source":"Fs","result":"FsWrite","root":null},
+    {"function":"main","method":"restrict_to","path":"crates/oskac/tests/fixtures/store_agent.osk","span":{"start":2541,"end":2577},"source":"FsWrite","result":"DirWrite","root":"items"}
+  ],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
+  "verdict": "ok"
+}
