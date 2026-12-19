@@ -1,0 +1,914 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.mldsa`: ML-DSA (FIPS 204), the lattice digital signature algorithm.
+// This first slice has the ML-DSA-65 parameter set, with the sizes of its
+// keys and signatures in their types (ADR 0065, ADR 0071). Signing takes the
+// 32 random bytes `rnd` as an argument, which FIPS 204 calls the hedged
+// mode when they are random and the deterministic mode when they are 32
+// zero bytes, so that known-answer vectors can drive it. A module sees them
+// only after `use std.mldsa`.
+//
+// Not yet (the tickets of spec #1358 add them): ML-DSA-44 and ML-DSA-87
+// (`compat`-only and `cnsa-2.0`), the private key as a wiped `Key`,
+// constant-time code on secret integers, and the entry point that draws
+// `rnd` from the random capability.
+//
+// FOR NOW this code computes on public integers and is NOT constant time:
+// do not use it on secrets until the constant-time ticket lands.
+//
+// This code is hand-written and has not been audited (ADR 0012).
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference.
+
+use std.sha3
+
+// ---- The ML-DSA-65 types --------------------------------------------------
+
+// An ML-DSA-65 public key: 1952 bytes.
+pub struct PublicKey65 { bytes: Array<U8, 1952> }
+
+// An ML-DSA-65 private key: 4032 bytes.
+pub struct PrivateKey65 { bytes: Array<U8, 4032> }
+
+// An ML-DSA-65 signature: 3309 bytes.
+pub struct Signature65 { bytes: Array<U8, 3309> }
+
+// A key pair.
+pub struct KeyPair65 { pub public_key: PublicKey65, pub private_key: PrivateKey65 }
+
+// What can go wrong.
+pub enum MlDsaError {
+    // The context is longer than 255 bytes (FIPS 204, algorithm 2).
+    ContextTooLong,
+    // An internal size did not match its type. This cannot happen; it is a
+    // variant so that no function here has to panic.
+    Size
+}
+
+impl PublicKey65 {
+    // The key as 1952 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 1952 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PublicKey65, ArrayLengthError> {
+        let array: Result<Array<U8, 1952>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(PublicKey65(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl PrivateKey65 {
+    // The key as 4032 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 4032 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey65, ArrayLengthError> {
+        let array: Result<Array<U8, 4032>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(PrivateKey65(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl Signature65 {
+    // The signature as 3309 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The signature from 3309 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<Signature65, ArrayLengthError> {
+        let array: Result<Array<U8, 3309>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(Signature65(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// ML-DSA-65 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
+// 32-byte seed.
+pub fn keygen_65(seed: Array<U8, 32>) -> Result<KeyPair65, MlDsaError> {
+    let made = keygen_internal(seed.to_bytes(), params_65())
+    let pk: Result<Array<U8, 1952>, ArrayLengthError> = Array.from_bytes(made.pk)
+    let sk: Result<Array<U8, 4032>, ArrayLengthError> = Array.from_bytes(made.sk)
+    match pk {
+        Ok(p) => match sk {
+            Ok(s) => Ok(KeyPair65(public_key: PublicKey65(bytes: p), private_key: PrivateKey65(bytes: s)))
+            Err(_) => Err(MlDsaError.Size)
+        }
+        Err(_) => Err(MlDsaError.Size)
+    }
+}
+
+// The message `M'` that FIPS 204 signs (algorithm 2, line 10): a zero byte,
+// the length of the context, the context, then the message.
+fn formatted(message: Bytes, context: Bytes) -> Bytes {
+    var out = Bytes.new()
+    out.push(0)
+    out.push(context.len().to_u8())
+    out.append(context)
+    out.append(message)
+    out
+}
+
+// An ML-DSA-65 signature of `message` under `context` (at most 255 bytes,
+// FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
+// 32 zero bytes for a deterministic one.
+pub fn sign_65(key: PrivateKey65, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature65, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    let sig = sign_internal(key.bytes.to_bytes(), formatted(message, context), rnd.to_bytes(), params_65())
+    let made: Result<Array<U8, 3309>, ArrayLengthError> = Array.from_bytes(sig)
+    match made {
+        Ok(a) => Ok(Signature65(bytes: a))
+        Err(_) => Err(MlDsaError.Size)
+    }
+}
+
+// Whether `signature` is a valid ML-DSA-65 signature of `message` under
+// `context` for `key` (FIPS 204, algorithm 3). A context longer than 255
+// bytes is never valid.
+pub fn verify_65(key: PublicKey65, message: Bytes, context: Bytes, signature: Signature65) -> Bool {
+    if context.len() > 255 {
+        return false
+    }
+    verify_internal(key.bytes.to_bytes(), formatted(message, context), signature.bytes.to_bytes(), params_65())
+}
+
+// ---- The algorithms (FIPS 204, sections 5 to 8), for a parameter set given by `Params` ----
+
+// The parameters of one set (table 1): `k` by `l` matrix, `eta` bound of the
+// secret, `tau` ones in a challenge, `lambda` bits of collision strength,
+// `gamma1` mask range, `gamma2` rounding range, `omega` hint limit.
+struct Params {
+    k: Int,
+    l: Int,
+    eta: Int,
+    tau: Int,
+    lambda: Int,
+    gamma1: Int,
+    gamma2: Int,
+    omega: Int
+}
+
+fn params_65() -> Params {
+    Params(k: 6, l: 5, eta: 4, tau: 49, lambda: 192, gamma1: 524288, gamma2: 261888, omega: 55)
+}
+
+// The prime of the ring.
+fn q() -> Int {
+    8380417
+}
+
+// The number of bits of `x`, as `bitlen` in FIPS 204.
+fn bitlen(x: Int) -> Int {
+    var n = 0
+    var v = x
+    while v > 0 {
+        n = n + 1
+        v = v / 2
+    }
+    n
+}
+
+// `x` reduced to 0 up to `q - 1`.
+fn md(x: Int) -> Int {
+    (x % q() + q()) % q()
+}
+
+// `x` modulo `m` in the symmetric range, as `mod±` in FIPS 204: between
+// `-(m / 2)` (exclusive, for even `m`) and `m / 2`.
+fn mod_pm(x: Int, m: Int) -> Int {
+    var r = (x % m + m) % m
+    if r > m / 2 {
+        r = r - m
+    }
+    r
+}
+
+// `x` as a value between `-(q / 2)` and `q / 2`.
+fn centered(x: Int) -> Int {
+    mod_pm(x, q())
+}
+
+fn abs_int(x: Int) -> Int {
+    if x < 0 { 0 - x } else { x }
+}
+
+fn bit_rev8(i: Int) -> Int {
+    var out = 0
+    var x = i
+    for _ in 0..8 {
+        out = out * 2 + x % 2
+        x = x / 2
+    }
+    out
+}
+
+fn pow_mod(base: Int, exp: Int) -> Int {
+    var result = 1
+    for _ in 0..exp {
+        result = result * base % q()
+    }
+    result
+}
+
+// `1753 ^ BitRev8(m) mod q` for `m` below 256 (appendix B).
+fn zetas() -> List<Int> {
+    var out: List<Int> = List.new()
+    for m in 0..256 {
+        out.push(pow_mod(1753, bit_rev8(m)))
+    }
+    out
+}
+
+// Algorithm 41, the number-theoretic transform.
+fn ntt(f: List<Int>, zs: List<Int>) -> List<Int> {
+    var w = f
+    var m = 0
+    var len = 128
+    while len >= 1 {
+        var start = 0
+        while start < 256 {
+            m = m + 1
+            let z = zs.at(m)
+            for j in start..start + len {
+                let t = z * w.at(j + len) % q()
+                w.set(j + len, md(w.at(j) - t))
+                w.set(j, md(w.at(j) + t))
+            }
+            start = start + 2 * len
+        }
+        len = len / 2
+    }
+    w
+}
+
+// Algorithm 42, the inverse transform.
+fn ntt_inverse(f: List<Int>, zs: List<Int>) -> List<Int> {
+    var w = f
+    var m = 256
+    var len = 1
+    while len < 256 {
+        var start = 0
+        while start < 256 {
+            m = m - 1
+            let z = md(0 - zs.at(m))
+            for j in start..start + len {
+                let t = w.at(j)
+                w.set(j, md(t + w.at(j + len)))
+                w.set(j + len, md(z * md(t - w.at(j + len))))
+            }
+            start = start + 2 * len
+        }
+        len = len * 2
+    }
+    var out: List<Int> = List.new()
+    for j in 0..256 {
+        out.push(w.at(j) * 8347681 % q())
+    }
+    out
+}
+
+fn poly_add(a: List<Int>, b: List<Int>) -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..256 {
+        out.push(md(a.at(i) + b.at(i)))
+    }
+    out
+}
+
+fn poly_sub(a: List<Int>, b: List<Int>) -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..256 {
+        out.push(md(a.at(i) - b.at(i)))
+    }
+    out
+}
+
+fn poly_mul(a: List<Int>, b: List<Int>) -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..256 {
+        out.push(a.at(i) * b.at(i) % q())
+    }
+    out
+}
+
+fn zero_poly() -> List<Int> {
+    var out: List<Int> = List.new()
+    for _ in 0..256 {
+        out.push(0)
+    }
+    out
+}
+
+fn cat(a: Bytes, b: Bytes) -> Bytes {
+    var out = a
+    out.append(b)
+    out
+}
+
+fn pow2() -> List<Int> {
+    var out: List<Int> = List.new()
+    var v = 1
+    for _ in 0..32 {
+        out.push(v)
+        v = v * 2
+    }
+    out
+}
+
+// `n` values of `bits` bits each, little-endian within and across bytes,
+// into bytes.
+fn pack_bits(values: List<Int>, bits: Int) -> Bytes {
+    let p = pow2()
+    var all: List<Int> = List.new()
+    for i in 0..values.len() {
+        for b in 0..bits {
+            all.push(values.at(i) / p.at(b) % 2)
+        }
+    }
+    var out = Bytes.new()
+    for i in 0..all.len() / 8 {
+        var byte = 0
+        for j in 0..8 {
+            byte = byte + all.at(8 * i + j) * p.at(j)
+        }
+        out.push(byte.to_u8())
+    }
+    out
+}
+
+// The inverse of `pack_bits`: `count` values of `bits` bits.
+fn unpack_bits(data: Bytes, bits: Int, count: Int) -> List<Int> {
+    let p = pow2()
+    var all: List<Int> = List.new()
+    for i in 0..data.len() {
+        let byte = data.at(i).to_int()
+        for j in 0..8 {
+            all.push(byte / p.at(j) % 2)
+        }
+    }
+    var out: List<Int> = List.new()
+    for i in 0..count {
+        var v = 0
+        for b in 0..bits {
+            v = v + all.at(i * bits + b) * p.at(b)
+        }
+        out.push(v)
+    }
+    out
+}
+
+// Algorithm 17, `BitPack`: coefficients between `-a` and `b` (as values
+// modulo `q`) into `32 * bitlen(a + b)` bytes.
+fn bit_pack(w: List<Int>, a: Int, b: Int) -> Bytes {
+    var vals: List<Int> = List.new()
+    for i in 0..256 {
+        vals.push(b - centered(w.at(i)))
+    }
+    pack_bits(vals, bitlen(a + b))
+}
+
+// Algorithm 19, `BitUnpack`.
+fn bit_unpack(data: Bytes, a: Int, b: Int) -> List<Int> {
+    let raw = unpack_bits(data, bitlen(a + b), 256)
+    var out: List<Int> = List.new()
+    for i in 0..256 {
+        out.push(md(b - raw.at(i)))
+    }
+    out
+}
+
+// Algorithm 16, `SimpleBitPack`: values between 0 and `b`.
+fn simple_bit_pack(w: List<Int>, b: Int) -> Bytes {
+    pack_bits(w, bitlen(b))
+}
+
+fn simple_bit_unpack(data: Bytes, b: Int) -> List<Int> {
+    unpack_bits(data, bitlen(b), 256)
+}
+
+// Algorithm 14, `CoeffFromThreeBytes`: -1 when rejected.
+fn coeff_from_three_bytes(b0: Int, b1: Int, b2: Int) -> Int {
+    let top = if b2 > 127 { b2 - 128 } else { b2 }
+    let z = 65536 * top + 256 * b1 + b0
+    if z < q() { z } else { 0 - 1 }
+}
+
+// Algorithm 15, `CoeffFromHalfByte`: the coefficient as a value modulo `q`,
+// or -1 when rejected.
+fn coeff_from_half_byte(b: Int, eta: Int) -> Int {
+    if eta == 2 {
+        if b < 15 { md(2 - b % 5) } else { 0 - 1 }
+    } else {
+        if b < 9 { md(4 - b) } else { 0 - 1 }
+    }
+}
+
+// Algorithm 30, `RejNTTPoly`.
+fn rej_ntt_poly(seed: Bytes) -> List<Int> {
+    var sponge = sha3.Shake.shake128()
+    sponge.absorb(seed)
+    var out: List<Int> = List.new()
+    while out.len() < 256 {
+        let c = sponge.squeeze(3)
+        let v = coeff_from_three_bytes(c.at(0).to_int(), c.at(1).to_int(), c.at(2).to_int())
+        if v >= 0 {
+            out.push(v)
+        }
+    }
+    out
+}
+
+// Algorithm 31, `RejBoundedPoly`.
+fn rej_bounded_poly(seed: Bytes, eta: Int) -> List<Int> {
+    var sponge = sha3.Shake.shake256()
+    sponge.absorb(seed)
+    var out: List<Int> = List.new()
+    while out.len() < 256 {
+        let z = sponge.squeeze(1).at(0).to_int()
+        let a0 = coeff_from_half_byte(z % 16, eta)
+        let a1 = coeff_from_half_byte(z / 16, eta)
+        if a0 >= 0 {
+            out.push(a0)
+        }
+        if a1 >= 0 && out.len() < 256 {
+            out.push(a1)
+        }
+    }
+    out
+}
+
+// Algorithm 32, `ExpandA`: the matrix in the transform domain.
+fn expand_a(rho: Bytes, p: Params) -> List<List<List<Int>>> {
+    var a: List<List<List<Int>>> = List.new()
+    for r in 0..p.k {
+        var row: List<List<Int>> = List.new()
+        for s in 0..p.l {
+            var seed = rho
+            seed.push(s.to_u8())
+            seed.push(r.to_u8())
+            row.push(rej_ntt_poly(seed))
+        }
+        a.push(row)
+    }
+    a
+}
+
+// Algorithm 33, `ExpandS`: the secret vectors `s1` and `s2`.
+fn expand_s(rho: Bytes, p: Params) -> List<List<List<Int>>> {
+    var s1: List<List<Int>> = List.new()
+    for r in 0..p.l {
+        var seed = rho
+        seed.push(r.to_u8())
+        seed.push(0)
+        s1.push(rej_bounded_poly(seed, p.eta))
+    }
+    var s2: List<List<Int>> = List.new()
+    for r in 0..p.k {
+        var seed = rho
+        seed.push((r + p.l).to_u8())
+        seed.push(0)
+        s2.push(rej_bounded_poly(seed, p.eta))
+    }
+    [s1, s2]
+}
+
+// Algorithm 34, `ExpandMask`.
+fn expand_mask(rho: Bytes, mu: Int, p: Params) -> List<List<Int>> {
+    let c = 1 + bitlen(p.gamma1 - 1)
+    var y: List<List<Int>> = List.new()
+    for r in 0..p.l {
+        var seed = rho
+        let n = mu + r
+        seed.push((n % 256).to_u8())
+        seed.push((n / 256).to_u8())
+        let v = sha3.shake256(seed, 32 * c)
+        y.push(bit_unpack(v, p.gamma1 - 1, p.gamma1))
+    }
+    y
+}
+
+// Algorithm 29, `SampleInBall`: a polynomial of `tau` coefficients of
+// plus or minus one.
+fn sample_in_ball(seed: Bytes, tau: Int) -> List<Int> {
+    var sponge = sha3.Shake.shake256()
+    sponge.absorb(seed)
+    let signs = sponge.squeeze(8)
+    var h: List<Int> = List.new()
+    let p2 = pow2()
+    for i in 0..8 {
+        for j in 0..8 {
+            h.push(signs.at(i).to_int() / p2.at(j) % 2)
+        }
+    }
+    var c = zero_poly()
+    for i in 256 - tau..256 {
+        var j = sponge.squeeze(1).at(0).to_int()
+        while j > i {
+            j = sponge.squeeze(1).at(0).to_int()
+        }
+        c.set(i, c.at(j))
+        c.set(j, if h.at(i + tau - 256) == 1 { q() - 1 } else { 1 })
+    }
+    c
+}
+
+// Algorithm 35, `Power2Round`: `(r1, r0)` with `r = r1 * 2^13 + r0`.
+fn power2round(r: Int) -> List<Int> {
+    let rp = md(r)
+    let r0 = mod_pm(rp, 8192)
+    [(rp - r0) / 8192, r0]
+}
+
+// Algorithm 36, `Decompose`: `(r1, r0)`.
+fn decompose(r: Int, gamma2: Int) -> List<Int> {
+    let rp = md(r)
+    var r0 = mod_pm(rp, 2 * gamma2)
+    if rp - r0 == q() - 1 {
+        r0 = r0 - 1
+        [0, r0]
+    } else {
+        [(rp - r0) / (2 * gamma2), r0]
+    }
+}
+
+fn high_bits(r: Int, gamma2: Int) -> Int {
+    decompose(r, gamma2).at(0)
+}
+
+fn low_bits(r: Int, gamma2: Int) -> Int {
+    decompose(r, gamma2).at(1)
+}
+
+// Algorithm 39, `MakeHint`.
+fn make_hint(z: Int, r: Int, gamma2: Int) -> Int {
+    if high_bits(r, gamma2) != high_bits(md(r + z), gamma2) { 1 } else { 0 }
+}
+
+// Algorithm 40, `UseHint`.
+fn use_hint(h: Int, r: Int, gamma2: Int) -> Int {
+    let m = (q() - 1) / (2 * gamma2)
+    let d = decompose(r, gamma2)
+    if h == 1 {
+        if d.at(1) > 0 { (d.at(0) + 1) % m } else { (d.at(0) - 1 + m) % m }
+    } else {
+        d.at(0)
+    }
+}
+
+// The largest absolute value of a coefficient, read as a value between
+// `-(q / 2)` and `q / 2`, over a vector.
+fn inf_norm(v: List<List<Int>>) -> Int {
+    var m = 0
+    for i in 0..v.len() {
+        for j in 0..256 {
+            let a = abs_int(centered(v.at(i).at(j)))
+            if a > m {
+                m = a
+            }
+        }
+    }
+    m
+}
+
+fn ntt_vector(v: List<List<Int>>, zs: List<Int>) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for i in 0..v.len() {
+        out.push(ntt(v.at(i), zs))
+    }
+    out
+}
+
+fn ntt_inverse_vector(v: List<List<Int>>, zs: List<Int>) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for i in 0..v.len() {
+        out.push(ntt_inverse(v.at(i), zs))
+    }
+    out
+}
+
+fn vec_add(a: List<List<Int>>, b: List<List<Int>>) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for i in 0..a.len() {
+        out.push(poly_add(a.at(i), b.at(i)))
+    }
+    out
+}
+
+fn vec_sub(a: List<List<Int>>, b: List<List<Int>>) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for i in 0..a.len() {
+        out.push(poly_sub(a.at(i), b.at(i)))
+    }
+    out
+}
+
+// The matrix `a` (in the transform domain) times the vector `v` (in the
+// transform domain).
+fn mat_vec(a: List<List<List<Int>>>, v: List<List<Int>>) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for r in 0..a.len() {
+        var acc = zero_poly()
+        for s in 0..v.len() {
+            acc = poly_add(acc, poly_mul(a.at(r).at(s), v.at(s)))
+        }
+        out.push(acc)
+    }
+    out
+}
+
+// The challenge `c_hat` (in the transform domain) times each entry of `v`
+// (in the transform domain).
+fn scale(c: List<Int>, v: List<List<Int>>) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for i in 0..v.len() {
+        out.push(poly_mul(c, v.at(i)))
+    }
+    out
+}
+
+// Algorithm 28, `w1Encode`.
+fn w1_encode(w1: List<List<Int>>, gamma2: Int) -> Bytes {
+    var out = Bytes.new()
+    for i in 0..w1.len() {
+        out.append(simple_bit_pack(w1.at(i), (q() - 1) / (2 * gamma2) - 1))
+    }
+    out
+}
+
+// Algorithm 20, `HintBitPack`: `omega + k` bytes.
+fn hint_pack(h: List<List<Int>>, p: Params) -> Bytes {
+    var y: List<Int> = List.new()
+    for _ in 0..p.omega + p.k {
+        y.push(0)
+    }
+    var index = 0
+    for i in 0..p.k {
+        for j in 0..256 {
+            if h.at(i).at(j) != 0 {
+                y.set(index, j)
+                index = index + 1
+            }
+        }
+        y.set(p.omega + i, index)
+    }
+    var out = Bytes.new()
+    for i in 0..y.len() {
+        out.push(y.at(i).to_u8())
+    }
+    out
+}
+
+// Algorithm 21, `HintBitUnpack`: the hint vector, or `None` when the bytes
+// are not a valid encoding.
+fn hint_unpack(y: Bytes, p: Params) -> Option<List<List<Int>>> {
+    var h: List<List<Int>> = List.new()
+    for _ in 0..p.k {
+        h.push(zero_poly())
+    }
+    var index = 0
+    for i in 0..p.k {
+        let limit = y.at(p.omega + i).to_int()
+        if limit < index || limit > p.omega {
+            return None
+        }
+        let first = index
+        while index < limit {
+            if index > first && y.at(index - 1).to_int() >= y.at(index).to_int() {
+                return None
+            }
+            var row = h.at(i)
+            row.set(y.at(index).to_int(), 1)
+            h.set(i, row)
+            index = index + 1
+        }
+    }
+    for i in index..p.omega {
+        if y.at(i).to_int() != 0 {
+            return None
+        }
+    }
+    Some(h)
+}
+
+struct PublicKey { rho: Bytes, t1: List<List<Int>> }
+
+// Algorithm 22, `pkEncode`.
+fn pk_encode(rho: Bytes, t1: List<List<Int>>) -> Bytes {
+    var out = rho
+    for i in 0..t1.len() {
+        out.append(simple_bit_pack(t1.at(i), 1023))
+    }
+    out
+}
+
+fn pk_decode(pk: Bytes, p: Params) -> PublicKey {
+    var t1: List<List<Int>> = List.new()
+    for i in 0..p.k {
+        t1.push(simple_bit_unpack(pk.slice(32 + 320 * i, 32 + 320 * (i + 1)), 1023))
+    }
+    PublicKey(rho: pk.slice(0, 32), t1: t1)
+}
+
+// The 32-byte parts of a secret key: `rho`, `K`, `tr`.
+struct SecretKey {
+    rho: Bytes,
+    key: Bytes,
+    tr: Bytes,
+    s1: List<List<Int>>,
+    s2: List<List<Int>>,
+    t0: List<List<Int>>
+}
+
+// Algorithm 24, `skEncode`.
+fn sk_encode(rho: Bytes, key: Bytes, tr: Bytes, s1: List<List<Int>>, s2: List<List<Int>>, t0: List<List<Int>>, p: Params) -> Bytes {
+    var out = cat(cat(rho, key), tr)
+    for i in 0..p.l {
+        out.append(bit_pack(s1.at(i), p.eta, p.eta))
+    }
+    for i in 0..p.k {
+        out.append(bit_pack(s2.at(i), p.eta, p.eta))
+    }
+    for i in 0..p.k {
+        out.append(bit_pack(t0.at(i), 4095, 4096))
+    }
+    out
+}
+
+// Algorithm 25, `skDecode`.
+fn sk_decode(sk: Bytes, p: Params) -> SecretKey {
+    let eb = 32 * bitlen(2 * p.eta)
+    var at = 128
+    var s1: List<List<Int>> = List.new()
+    for _ in 0..p.l {
+        s1.push(bit_unpack(sk.slice(at, at + eb), p.eta, p.eta))
+        at = at + eb
+    }
+    var s2: List<List<Int>> = List.new()
+    for _ in 0..p.k {
+        s2.push(bit_unpack(sk.slice(at, at + eb), p.eta, p.eta))
+        at = at + eb
+    }
+    var t0: List<List<Int>> = List.new()
+    for _ in 0..p.k {
+        t0.push(bit_unpack(sk.slice(at, at + 416), 4095, 4096))
+        at = at + 416
+    }
+    SecretKey(rho: sk.slice(0, 32), key: sk.slice(32, 64), tr: sk.slice(64, 128), s1: s1, s2: s2, t0: t0)
+}
+
+struct KeyBytes { pk: Bytes, sk: Bytes }
+
+// Algorithm 6, `ML-DSA.KeyGen_internal`: the key pair for the 32-byte seed.
+fn keygen_internal(xi: Bytes, p: Params) -> KeyBytes {
+    var seed = xi
+    seed.push(p.k.to_u8())
+    seed.push(p.l.to_u8())
+    let expanded = sha3.shake256(seed, 128)
+    let rho = expanded.slice(0, 32)
+    let rho_prime = expanded.slice(32, 96)
+    let key = expanded.slice(96, 128)
+    let zs = zetas()
+    let a_hat = expand_a(rho, p)
+    let s = expand_s(rho_prime, p)
+    let s1 = s.at(0)
+    let s2 = s.at(1)
+    let t = vec_add(ntt_inverse_vector(mat_vec(a_hat, ntt_vector(s1, zs)), zs), s2)
+    var t1: List<List<Int>> = List.new()
+    var t0: List<List<Int>> = List.new()
+    for i in 0..p.k {
+        var a1: List<Int> = List.new()
+        var a0: List<Int> = List.new()
+        for j in 0..256 {
+            let r = power2round(t.at(i).at(j))
+            a1.push(r.at(0))
+            a0.push(md(r.at(1)))
+        }
+        t1.push(a1)
+        t0.push(a0)
+    }
+    let pk = pk_encode(rho, t1)
+    let tr = sha3.shake256(pk, 64)
+    KeyBytes(pk: pk, sk: sk_encode(rho, key, tr, s1, s2, t0, p))
+}
+
+// Algorithm 7, `ML-DSA.Sign_internal`: a signature of the message `m` (the
+// already-formatted `M'`) with the 32 bytes `rnd`.
+fn sign_internal(sk: Bytes, m: Bytes, rnd: Bytes, p: Params) -> Bytes {
+    let zs = zetas()
+    let k = sk_decode(sk, p)
+    let s1_hat = ntt_vector(k.s1, zs)
+    let s2_hat = ntt_vector(k.s2, zs)
+    let t0_hat = ntt_vector(k.t0, zs)
+    let a_hat = expand_a(k.rho, p)
+    let mu = sha3.shake256(cat(k.tr, m), 64)
+    let rho2 = sha3.shake256(cat(cat(k.key, rnd), mu), 64)
+    let beta = p.tau * p.eta
+    var kappa = 0
+    while true {
+        let y = expand_mask(rho2, kappa, p)
+        let w = ntt_inverse_vector(mat_vec(a_hat, ntt_vector(y, zs)), zs)
+        var w1: List<List<Int>> = List.new()
+        for i in 0..p.k {
+            var row: List<Int> = List.new()
+            for j in 0..256 {
+                row.push(high_bits(w.at(i).at(j), p.gamma2))
+            }
+            w1.push(row)
+        }
+        let c_tilde = sha3.shake256(cat(mu, w1_encode(w1, p.gamma2)), p.lambda / 4)
+        let c_hat = ntt(sample_in_ball(c_tilde, p.tau), zs)
+        let cs1 = ntt_inverse_vector(scale(c_hat, s1_hat), zs)
+        let cs2 = ntt_inverse_vector(scale(c_hat, s2_hat), zs)
+        let z = vec_add(y, cs1)
+        let w_cs2 = vec_sub(w, cs2)
+        var r0_norm = 0
+        for i in 0..p.k {
+            for j in 0..256 {
+                let a = abs_int(low_bits(w_cs2.at(i).at(j), p.gamma2))
+                if a > r0_norm {
+                    r0_norm = a
+                }
+            }
+        }
+        if inf_norm(z) < p.gamma1 - beta && r0_norm < p.gamma2 - beta {
+            let ct0 = ntt_inverse_vector(scale(c_hat, t0_hat), zs)
+            var h: List<List<Int>> = List.new()
+            var ones = 0
+            for i in 0..p.k {
+                var row: List<Int> = List.new()
+                for j in 0..256 {
+                    let bit = make_hint(md(0 - ct0.at(i).at(j)), md(w_cs2.at(i).at(j) + ct0.at(i).at(j)), p.gamma2)
+                    ones = ones + bit
+                    row.push(bit)
+                }
+                h.push(row)
+            }
+            if inf_norm(ct0) < p.gamma2 && ones <= p.omega {
+                var sig = c_tilde
+                for i in 0..p.l {
+                    sig.append(bit_pack(z.at(i), p.gamma1 - 1, p.gamma1))
+                }
+                sig.append(hint_pack(h, p))
+                return sig
+            }
+        }
+        kappa = kappa + p.l
+    }
+    Bytes.new()
+}
+
+// Algorithm 8, `ML-DSA.Verify_internal`.
+fn verify_internal(pk: Bytes, m: Bytes, sig: Bytes, p: Params) -> Bool {
+    let zs = zetas()
+    let key = pk_decode(pk, p)
+    let ct = p.lambda / 4
+    let zb = 32 * (1 + bitlen(p.gamma1 - 1))
+    let c_tilde = sig.slice(0, ct)
+    var z: List<List<Int>> = List.new()
+    for i in 0..p.l {
+        z.push(bit_unpack(sig.slice(ct + zb * i, ct + zb * (i + 1)), p.gamma1 - 1, p.gamma1))
+    }
+    match hint_unpack(sig.slice(ct + zb * p.l, sig.len()), p) {
+        None => false
+        Some(h) => {
+            let a_hat = expand_a(key.rho, p)
+            let tr = sha3.shake256(pk, 64)
+            let mu = sha3.shake256(cat(tr, m), 64)
+            let c_hat = ntt(sample_in_ball(c_tilde, p.tau), zs)
+            var t1_scaled: List<List<Int>> = List.new()
+            for i in 0..p.k {
+                var row: List<Int> = List.new()
+                for j in 0..256 {
+                    row.push(md(key.t1.at(i).at(j) * 8192))
+                }
+                t1_scaled.push(row)
+            }
+            let az = mat_vec(a_hat, ntt_vector(z, zs))
+            let ct1 = scale(c_hat, ntt_vector(t1_scaled, zs))
+            let w_approx = ntt_inverse_vector(vec_sub(az, ct1), zs)
+            var w1: List<List<Int>> = List.new()
+            for i in 0..p.k {
+                var row: List<Int> = List.new()
+                for j in 0..256 {
+                    row.push(use_hint(h.at(i).at(j), w_approx.at(i).at(j), p.gamma2))
+                }
+                w1.push(row)
+            }
+            let again = sha3.shake256(cat(mu, w1_encode(w1, p.gamma2)), ct)
+            inf_norm(z) < p.gamma1 - p.tau * p.eta && again.to_hex() == c_tilde.to_hex()
+        }
+    }
+}

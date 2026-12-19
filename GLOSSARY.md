@@ -233,7 +233,7 @@ A secret value of a fixed-width unsigned integer type: `Secret<U8>`, `Secret<U32
 _Avoid_: constant-time int, CtU32
 
 **Cryptographic key**:
-A secret value of the prelude's key type, which can be neither copied nor shared and is wiped when it goes out of scope. Reading its bytes is an audit site, and so is a named copy. Decided in ADR 0063 and not built yet.
+A secret value of the prelude's key type, which can be neither copied nor shared and is wiped when it goes out of scope. Reading its bytes is an audit site, and so is a named copy. Decided in ADR 0063; its move rule and the `Key<N>` type are in ADR 0082. Not built yet.
 _Avoid_: key bytes, secret buffer (for a private or symmetric key)
 
 **Constant time**:

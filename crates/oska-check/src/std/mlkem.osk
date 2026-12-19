@@ -1,0 +1,848 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.mlkem`: ML-KEM (FIPS 203), the lattice key-encapsulation mechanism.
+// ML-KEM-512, ML-KEM-768 and ML-KEM-1024, each with the sizes of its keys,
+// ciphertexts and shared secrets in its types (ADR 0065, ADR 0071),
+// and the deterministic functions that FIPS 203 calls `KeyGen_internal`,
+// `Encaps_internal` and `Decaps_internal`, which take the random bytes as
+// arguments so that the NIST known-answer vectors can drive them. A module
+// sees them only after `use std.mlkem`.
+//
+// Not yet (the tickets of spec #1358 add them): the `compat`-only mark on
+// ML-KEM-512 (policy), the private key as a wiped `Key`, constant-time code on secret
+// integers, and the randomized entry points.
+//
+// FOR NOW this code computes on public integers and is NOT constant time:
+// do not use it on secrets until the constant-time ticket lands.
+//
+// This code is hand-written and has not been audited (ADR 0012).
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference.
+
+use std.sha3
+
+// What can go wrong with a key or a ciphertext that has the right length.
+pub enum MlKemError {
+    // A coefficient of the encapsulation key is not below 3329
+    // (FIPS 203, section 7.2).
+    BadEncapsulationKey,
+    // The hash inside the decapsulation key does not match the
+    // encapsulation key inside it (FIPS 203, section 7.3).
+    BadDecapsulationKey,
+    // An internal size did not match its type. This cannot happen; it is a
+    // variant so that no function here has to panic.
+    Size
+}
+
+// ---- The ML-KEM-512 types -------------------------------------------------
+
+// An ML-KEM-512 encapsulation (public) key: 800 bytes.
+pub struct EncapsulationKey512 { bytes: Array<U8, 800> }
+
+// An ML-KEM-512 decapsulation (private) key: 1632 bytes.
+pub struct DecapsulationKey512 { bytes: Array<U8, 1632> }
+
+// An ML-KEM-512 ciphertext: 768 bytes.
+pub struct Ciphertext512 { bytes: Array<U8, 768> }
+
+// A key pair.
+pub struct KeyPair512 { pub encapsulation: EncapsulationKey512, pub decapsulation: DecapsulationKey512 }
+
+// The result of encapsulating: the ciphertext to send, and the 32-byte
+// shared secret to keep.
+pub struct Encapsulated512 { pub ciphertext: Ciphertext512, pub shared_secret: Array<U8, 32> }
+
+impl EncapsulationKey512 {
+    // The key as 800 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 800 bytes. A wrong length is an error. The key is not
+    // checked for its coefficients here; `encapsulate_512` does it.
+    pub fn from_bytes(bytes: Bytes) -> Result<EncapsulationKey512, ArrayLengthError> {
+        let array: Result<Array<U8, 800>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(EncapsulationKey512(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl DecapsulationKey512 {
+    // The key as 1632 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 1632 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey512, ArrayLengthError> {
+        let array: Result<Array<U8, 1632>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(DecapsulationKey512(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl Ciphertext512 {
+    // The ciphertext as 768 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The ciphertext from 768 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<Ciphertext512, ArrayLengthError> {
+        let array: Result<Array<U8, 768>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(Ciphertext512(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// ML-KEM-512 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
+// the 32-byte seeds `d` and `z`.
+pub fn keygen_512(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair512, MlKemError> {
+    let made = keygen_internal(d.to_bytes(), z.to_bytes(), 2, 3)
+    let ek: Result<Array<U8, 800>, ArrayLengthError> = Array.from_bytes(made.ek)
+    let dk: Result<Array<U8, 1632>, ArrayLengthError> = Array.from_bytes(made.dk)
+    match ek {
+        Ok(e) => match dk {
+            Ok(k) => Ok(KeyPair512(encapsulation: EncapsulationKey512(bytes: e), decapsulation: DecapsulationKey512(bytes: k)))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-512 `Encaps_internal` (FIPS 203, algorithm 17): the ciphertext and
+// shared secret for the 32 bytes `m`. It checks the key first (section 7.2).
+pub fn encapsulate_512(key: EncapsulationKey512, m: Array<U8, 32>) -> Result<Encapsulated512, MlKemError> {
+    let ek = key.bytes.to_bytes()
+    if !ek_is_valid(ek, 2) {
+        return Err(MlKemError.BadEncapsulationKey)
+    }
+    let out = encaps_internal(ek, m.to_bytes(), 2, 3, 2, 10, 4)
+    let ct: Result<Array<U8, 768>, ArrayLengthError> = Array.from_bytes(out.ciphertext)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(out.shared_secret)
+    match ct {
+        Ok(c) => match ss {
+            Ok(s) => Ok(Encapsulated512(ciphertext: Ciphertext512(bytes: c), shared_secret: s))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-512 `Decaps_internal` (FIPS 203, algorithm 18): the shared secret
+// for a ciphertext. A ciphertext that was not made for this key gives a
+// pseudorandom secret, not an error (implicit rejection). It checks the key
+// first (section 7.3).
+pub fn decapsulate_512(key: DecapsulationKey512, ciphertext: Ciphertext512) -> Result<Array<U8, 32>, MlKemError> {
+    let dk = key.bytes.to_bytes()
+    let k = 2
+    let h = sha3.sha3_256(dk.slice(384 * k, 768 * k + 32))
+    if h.to_hex() != dk.slice(768 * k + 32, 768 * k + 64).to_hex() {
+        return Err(MlKemError.BadDecapsulationKey)
+    }
+    let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 2, 3, 2, 10, 4)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(shared)
+    match ss {
+        Ok(s) => Ok(s)
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ---- The ML-KEM-768 types -------------------------------------------------
+
+// An ML-KEM-768 encapsulation (public) key: 1184 bytes.
+pub struct EncapsulationKey768 { bytes: Array<U8, 1184> }
+
+// An ML-KEM-768 decapsulation (private) key: 2400 bytes.
+pub struct DecapsulationKey768 { bytes: Array<U8, 2400> }
+
+// An ML-KEM-768 ciphertext: 1088 bytes.
+pub struct Ciphertext768 { bytes: Array<U8, 1088> }
+
+// A key pair.
+pub struct KeyPair768 { pub encapsulation: EncapsulationKey768, pub decapsulation: DecapsulationKey768 }
+
+// The result of encapsulating: the ciphertext to send, and the 32-byte
+// shared secret to keep.
+pub struct Encapsulated768 { pub ciphertext: Ciphertext768, pub shared_secret: Array<U8, 32> }
+
+impl EncapsulationKey768 {
+    // The key as 1184 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 1184 bytes. A wrong length is an error. The key is not
+    // checked for its coefficients here; `encapsulate_768` does it.
+    pub fn from_bytes(bytes: Bytes) -> Result<EncapsulationKey768, ArrayLengthError> {
+        let array: Result<Array<U8, 1184>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(EncapsulationKey768(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl DecapsulationKey768 {
+    // The key as 2400 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 2400 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey768, ArrayLengthError> {
+        let array: Result<Array<U8, 2400>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(DecapsulationKey768(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl Ciphertext768 {
+    // The ciphertext as 1088 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The ciphertext from 1088 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<Ciphertext768, ArrayLengthError> {
+        let array: Result<Array<U8, 1088>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(Ciphertext768(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// ML-KEM-768 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
+// the 32-byte seeds `d` and `z`.
+pub fn keygen_768(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair768, MlKemError> {
+    let made = keygen_internal(d.to_bytes(), z.to_bytes(), 3, 2)
+    let ek: Result<Array<U8, 1184>, ArrayLengthError> = Array.from_bytes(made.ek)
+    let dk: Result<Array<U8, 2400>, ArrayLengthError> = Array.from_bytes(made.dk)
+    match ek {
+        Ok(e) => match dk {
+            Ok(k) => Ok(KeyPair768(encapsulation: EncapsulationKey768(bytes: e), decapsulation: DecapsulationKey768(bytes: k)))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-768 `Encaps_internal` (FIPS 203, algorithm 17): the ciphertext and
+// shared secret for the 32 bytes `m`. It checks the key first (section 7.2).
+pub fn encapsulate_768(key: EncapsulationKey768, m: Array<U8, 32>) -> Result<Encapsulated768, MlKemError> {
+    let ek = key.bytes.to_bytes()
+    if !ek_is_valid(ek, 3) {
+        return Err(MlKemError.BadEncapsulationKey)
+    }
+    let out = encaps_internal(ek, m.to_bytes(), 3, 2, 2, 10, 4)
+    let ct: Result<Array<U8, 1088>, ArrayLengthError> = Array.from_bytes(out.ciphertext)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(out.shared_secret)
+    match ct {
+        Ok(c) => match ss {
+            Ok(s) => Ok(Encapsulated768(ciphertext: Ciphertext768(bytes: c), shared_secret: s))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-768 `Decaps_internal` (FIPS 203, algorithm 18): the shared secret
+// for a ciphertext. A ciphertext that was not made for this key gives a
+// pseudorandom secret, not an error (implicit rejection). It checks the key
+// first (section 7.3).
+pub fn decapsulate_768(key: DecapsulationKey768, ciphertext: Ciphertext768) -> Result<Array<U8, 32>, MlKemError> {
+    let dk = key.bytes.to_bytes()
+    let k = 3
+    let h = sha3.sha3_256(dk.slice(384 * k, 768 * k + 32))
+    if h.to_hex() != dk.slice(768 * k + 32, 768 * k + 64).to_hex() {
+        return Err(MlKemError.BadDecapsulationKey)
+    }
+    let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 3, 2, 2, 10, 4)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(shared)
+    match ss {
+        Ok(s) => Ok(s)
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ---- The ML-KEM-1024 types -------------------------------------------------
+
+// An ML-KEM-1024 encapsulation (public) key: 1568 bytes.
+pub struct EncapsulationKey1024 { bytes: Array<U8, 1568> }
+
+// An ML-KEM-1024 decapsulation (private) key: 3168 bytes.
+pub struct DecapsulationKey1024 { bytes: Array<U8, 3168> }
+
+// An ML-KEM-1024 ciphertext: 1568 bytes.
+pub struct Ciphertext1024 { bytes: Array<U8, 1568> }
+
+// A key pair.
+pub struct KeyPair1024 { pub encapsulation: EncapsulationKey1024, pub decapsulation: DecapsulationKey1024 }
+
+// The result of encapsulating: the ciphertext to send, and the 32-byte
+// shared secret to keep.
+pub struct Encapsulated1024 { pub ciphertext: Ciphertext1024, pub shared_secret: Array<U8, 32> }
+
+impl EncapsulationKey1024 {
+    // The key as 1568 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 1568 bytes. A wrong length is an error. The key is not
+    // checked for its coefficients here; `encapsulate_1024` does it.
+    pub fn from_bytes(bytes: Bytes) -> Result<EncapsulationKey1024, ArrayLengthError> {
+        let array: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(EncapsulationKey1024(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl DecapsulationKey1024 {
+    // The key as 3168 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 3168 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey1024, ArrayLengthError> {
+        let array: Result<Array<U8, 3168>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(DecapsulationKey1024(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl Ciphertext1024 {
+    // The ciphertext as 1568 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The ciphertext from 1568 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<Ciphertext1024, ArrayLengthError> {
+        let array: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(Ciphertext1024(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// ML-KEM-1024 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
+// the 32-byte seeds `d` and `z`.
+pub fn keygen_1024(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair1024, MlKemError> {
+    let made = keygen_internal(d.to_bytes(), z.to_bytes(), 4, 2)
+    let ek: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(made.ek)
+    let dk: Result<Array<U8, 3168>, ArrayLengthError> = Array.from_bytes(made.dk)
+    match ek {
+        Ok(e) => match dk {
+            Ok(k) => Ok(KeyPair1024(encapsulation: EncapsulationKey1024(bytes: e), decapsulation: DecapsulationKey1024(bytes: k)))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-1024 `Encaps_internal` (FIPS 203, algorithm 17): the ciphertext and
+// shared secret for the 32 bytes `m`. It checks the key first (section 7.2).
+pub fn encapsulate_1024(key: EncapsulationKey1024, m: Array<U8, 32>) -> Result<Encapsulated1024, MlKemError> {
+    let ek = key.bytes.to_bytes()
+    if !ek_is_valid(ek, 4) {
+        return Err(MlKemError.BadEncapsulationKey)
+    }
+    let out = encaps_internal(ek, m.to_bytes(), 4, 2, 2, 11, 5)
+    let ct: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(out.ciphertext)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(out.shared_secret)
+    match ct {
+        Ok(c) => match ss {
+            Ok(s) => Ok(Encapsulated1024(ciphertext: Ciphertext1024(bytes: c), shared_secret: s))
+            Err(_) => Err(MlKemError.Size)
+        }
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ML-KEM-1024 `Decaps_internal` (FIPS 203, algorithm 18): the shared secret
+// for a ciphertext. A ciphertext that was not made for this key gives a
+// pseudorandom secret, not an error (implicit rejection). It checks the key
+// first (section 7.3).
+pub fn decapsulate_1024(key: DecapsulationKey1024, ciphertext: Ciphertext1024) -> Result<Array<U8, 32>, MlKemError> {
+    let dk = key.bytes.to_bytes()
+    let k = 4
+    let h = sha3.sha3_256(dk.slice(384 * k, 768 * k + 32))
+    if h.to_hex() != dk.slice(768 * k + 32, 768 * k + 64).to_hex() {
+        return Err(MlKemError.BadDecapsulationKey)
+    }
+    let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 4, 2, 2, 11, 5)
+    let ss: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(shared)
+    match ss {
+        Ok(s) => Ok(s)
+        Err(_) => Err(MlKemError.Size)
+    }
+}
+
+// ---- The algorithms (FIPS 203, sections 4 to 6), for a parameter set given
+// by `k`, `eta1`, `eta2`, `du` and `dv` ------------------------------------
+
+struct Made { ek: Bytes, dk: Bytes }
+
+struct Out { ciphertext: Bytes, shared_secret: Bytes }
+
+// The modulus of the ring.
+fn q() -> Int {
+    3329
+}
+
+fn pow2() -> List<Int> {
+    var out: List<Int> = List.new()
+    var v = 1
+    for _ in 0..24 {
+        out.push(v)
+        v = v * 2
+    }
+    out
+}
+
+fn cat(a: Bytes, b: Bytes) -> Bytes {
+    var out = a
+    out.append(b)
+    out
+}
+
+// `base` to the power `exp`, modulo `q`.
+fn pow_mod(base: Int, exp: Int) -> Int {
+    var result = 1
+    for _ in 0..exp {
+        result = result * base % q()
+    }
+    result
+}
+
+// The 7-bit reversal of `i` below 128.
+fn bit_rev7(i: Int) -> Int {
+    var out = 0
+    var x = i
+    for _ in 0..7 {
+        out = out * 2 + x % 2
+        x = x / 2
+    }
+    out
+}
+
+// `zeta ^ BitRev7(i) mod q` for `i` below 128 (appendix A).
+fn zetas() -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..128 {
+        out.push(pow_mod(17, bit_rev7(i)))
+    }
+    out
+}
+
+// `zeta ^ (2 * BitRev7(i) + 1) mod q` for `i` below 128 (appendix A).
+fn gammas() -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..128 {
+        out.push(pow_mod(17, 2 * bit_rev7(i) + 1))
+    }
+    out
+}
+
+// Algorithm 9: the number-theoretic transform.
+fn ntt(f: List<Int>, zs: List<Int>) -> List<Int> {
+    var a = f
+    var i = 1
+    var len = 128
+    while len >= 2 {
+        var start = 0
+        while start < 256 {
+            let zeta = zs.at(i)
+            i = i + 1
+            for j in start..start + len {
+                let t = zeta * a.at(j + len) % q()
+                a.set(j + len, (a.at(j) - t + q()) % q())
+                a.set(j, (a.at(j) + t) % q())
+            }
+            start = start + 2 * len
+        }
+        len = len / 2
+    }
+    a
+}
+
+// Algorithm 10: the inverse transform.
+fn ntt_inverse(f: List<Int>, zs: List<Int>) -> List<Int> {
+    var a = f
+    var i = 127
+    var len = 2
+    while len <= 128 {
+        var start = 0
+        while start < 256 {
+            let zeta = zs.at(i)
+            i = i - 1
+            for j in start..start + len {
+                let t = a.at(j)
+                a.set(j, (t + a.at(j + len)) % q())
+                a.set(j + len, zeta * ((a.at(j + len) - t + q()) % q()) % q())
+            }
+            start = start + 2 * len
+        }
+        len = len * 2
+    }
+    var out: List<Int> = List.new()
+    for j in 0..256 {
+        out.push(a.at(j) * 3303 % q())
+    }
+    out
+}
+
+// Algorithm 11: the product of two polynomials in the transform domain.
+fn multiply_ntt(f: List<Int>, g: List<Int>, gs: List<Int>) -> List<Int> {
+    var h: List<Int> = List.new()
+    for i in 0..128 {
+        let a0 = f.at(2 * i)
+        let a1 = f.at(2 * i + 1)
+        let b0 = g.at(2 * i)
+        let b1 = g.at(2 * i + 1)
+        h.push((a0 * b0 + a1 * b1 % q() * gs.at(i)) % q())
+        h.push((a0 * b1 + a1 * b0) % q())
+    }
+    h
+}
+
+fn poly_add(a: List<Int>, b: List<Int>) -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..256 {
+        out.push((a.at(i) + b.at(i)) % q())
+    }
+    out
+}
+
+fn poly_sub(a: List<Int>, b: List<Int>) -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..256 {
+        out.push((a.at(i) - b.at(i) + q()) % q())
+    }
+    out
+}
+
+fn zero_poly() -> List<Int> {
+    var out: List<Int> = List.new()
+    for _ in 0..256 {
+        out.push(0)
+    }
+    out
+}
+
+// Algorithm 7: a polynomial in the transform domain from a SHAKE128 stream.
+fn sample_ntt(seed: Bytes) -> List<Int> {
+    var sponge = sha3.Shake.shake128()
+    sponge.absorb(seed)
+    var out: List<Int> = List.new()
+    while out.len() < 256 {
+        let c = sponge.squeeze(3)
+        let c0 = c.at(0).to_int()
+        let c1 = c.at(1).to_int()
+        let c2 = c.at(2).to_int()
+        let d1 = c0 + 256 * (c1 % 16)
+        let d2 = c1 / 16 + 16 * c2
+        if d1 < q() {
+            out.push(d1)
+        }
+        if d2 < q() && out.len() < 256 {
+            out.push(d2)
+        }
+    }
+    out
+}
+
+// The bits of `data`, least significant first in each byte.
+fn bits_of(data: Bytes) -> List<Int> {
+    let p = pow2()
+    var out: List<Int> = List.new()
+    for i in 0..data.len() {
+        let b = data.at(i).to_int()
+        for j in 0..8 {
+            out.push(b / p.at(j) % 2)
+        }
+    }
+    out
+}
+
+// Algorithm 8: a polynomial from a centered binomial distribution, from
+// `64 * eta` bytes.
+fn sample_cbd(data: Bytes, eta: Int) -> List<Int> {
+    let bits = bits_of(data)
+    var f: List<Int> = List.new()
+    for i in 0..256 {
+        var x = 0
+        var y = 0
+        for j in 0..eta {
+            x = x + bits.at(2 * i * eta + j)
+            y = y + bits.at(2 * i * eta + eta + j)
+        }
+        f.push((x - y + q()) % q())
+    }
+    f
+}
+
+// Algorithms 5 and 6, `ByteEncode_d`: 256 `d`-bit values into `32 * d` bytes.
+fn byte_encode(f: List<Int>, d: Int) -> Bytes {
+    let p = pow2()
+    var bits: List<Int> = List.new()
+    for i in 0..256 {
+        let v = f.at(i)
+        for b in 0..d {
+            bits.push(v / p.at(b) % 2)
+        }
+    }
+    var out = Bytes.new()
+    for i in 0..32 * d {
+        var byte = 0
+        for j in 0..8 {
+            byte = byte + bits.at(8 * i + j) * p.at(j)
+        }
+        out.push(byte.to_u8())
+    }
+    out
+}
+
+// `ByteDecode_d`: `32 * d` bytes into 256 values. For `d` of 12 the values
+// are reduced modulo `q`, as algorithm 6 says, so `ek_is_valid` can tell a
+// value that was not below `q` by encoding again.
+fn byte_decode(data: Bytes, d: Int) -> List<Int> {
+    let p = pow2()
+    let bits = bits_of(data)
+    var f: List<Int> = List.new()
+    for i in 0..256 {
+        var v = 0
+        for b in 0..d {
+            v = v + bits.at(i * d + b) * p.at(b)
+        }
+        f.push(if d == 12 { v % q() } else { v })
+    }
+    f
+}
+
+// `Compress_d` of one coefficient: the nearest integer to `2^d / q * x`,
+// modulo `2^d`.
+fn compress(x: Int, d: Int) -> Int {
+    let p = pow2()
+    (x * p.at(d + 1) + q()) / (2 * q()) % p.at(d)
+}
+
+// `Decompress_d` of one value: the nearest integer to `q / 2^d * y`.
+fn decompress(y: Int, d: Int) -> Int {
+    let p = pow2()
+    (2 * q() * y + p.at(d)) / p.at(d + 1)
+}
+
+fn compress_poly(f: List<Int>, d: Int) -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..256 {
+        out.push(compress(f.at(i), d))
+    }
+    out
+}
+
+fn decompress_poly(f: List<Int>, d: Int) -> List<Int> {
+    var out: List<Int> = List.new()
+    for i in 0..256 {
+        out.push(decompress(f.at(i), d))
+    }
+    out
+}
+
+// `G`, `H` and `J` of section 4.1.
+fn hash_g(data: Bytes) -> Bytes {
+    sha3.sha3_512(data)
+}
+
+fn hash_h(data: Bytes) -> Bytes {
+    sha3.sha3_256(data)
+}
+
+fn hash_j(data: Bytes) -> Bytes {
+    sha3.shake256(data, 32)
+}
+
+// `PRF_eta(s, b)` of equation 4.3.
+fn prf(eta: Int, s: Bytes, b: Int) -> Bytes {
+    var data = s
+    data.push(b.to_u8())
+    sha3.shake256(data, 64 * eta)
+}
+
+// A vector of `k` polynomials from `k` calls of the PRF, from counter `n`.
+fn sample_vector(k: Int, eta: Int, seed: Bytes, n: Int) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for i in 0..k {
+        out.push(sample_cbd(prf(eta, seed, n + i), eta))
+    }
+    out
+}
+
+fn ntt_vector(v: List<List<Int>>, zs: List<Int>) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for i in 0..v.len() {
+        out.push(ntt(v.at(i), zs))
+    }
+    out
+}
+
+// The matrix `A_hat` of `ExpandA`: entry `[i][j]` is `SampleNTT(rho || j || i)`.
+fn matrix(rho: Bytes, k: Int) -> List<List<List<Int>>> {
+    var a: List<List<List<Int>>> = List.new()
+    for i in 0..k {
+        var row: List<List<Int>> = List.new()
+        for j in 0..k {
+            var seed = rho
+            seed.push(j.to_u8())
+            seed.push(i.to_u8())
+            row.push(sample_ntt(seed))
+        }
+        a.push(row)
+    }
+    a
+}
+
+// The dot product of two vectors in the transform domain.
+fn dot(a: List<List<Int>>, b: List<List<Int>>, gs: List<Int>) -> List<Int> {
+    var acc = zero_poly()
+    for i in 0..a.len() {
+        acc = poly_add(acc, multiply_ntt(a.at(i), b.at(i), gs))
+    }
+    acc
+}
+
+// Whether every coefficient of the first `384 * k` bytes of `ek` is below `q`
+// (the check of section 7.2: decoding and encoding again gives the same bytes).
+fn ek_is_valid(ek: Bytes, k: Int) -> Bool {
+    for i in 0..k {
+        let part = ek.slice(384 * i, 384 * (i + 1))
+        if byte_encode(byte_decode(part, 12), 12).to_hex() != part.to_hex() {
+            return false
+        }
+    }
+    true
+}
+
+// Algorithm 13, `K-PKE.KeyGen`.
+fn kpke_keygen(d: Bytes, k: Int, eta1: Int) -> Made {
+    var gin = d
+    gin.push(k.to_u8())
+    let g = hash_g(gin)
+    let rho = g.slice(0, 32)
+    let sigma = g.slice(32, 64)
+    let zs = zetas()
+    let gs = gammas()
+    let a_hat = matrix(rho, k)
+    let s_hat = ntt_vector(sample_vector(k, eta1, sigma, 0), zs)
+    let e_hat = ntt_vector(sample_vector(k, eta1, sigma, k), zs)
+    var ek = Bytes.new()
+    var dk = Bytes.new()
+    for i in 0..k {
+        let t = poly_add(dot(a_hat.at(i), s_hat, gs), e_hat.at(i))
+        ek.append(byte_encode(t, 12))
+        dk.append(byte_encode(s_hat.at(i), 12))
+    }
+    ek.append(rho)
+    Made(ek: ek, dk: dk)
+}
+
+// Algorithm 14, `K-PKE.Encrypt`.
+fn kpke_encrypt(ek: Bytes, m: Bytes, r: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Bytes {
+    let zs = zetas()
+    let gs = gammas()
+    var t_hat: List<List<Int>> = List.new()
+    for i in 0..k {
+        t_hat.push(byte_decode(ek.slice(384 * i, 384 * (i + 1)), 12))
+    }
+    let rho = ek.slice(384 * k, 384 * k + 32)
+    let a_hat = matrix(rho, k)
+    let y = sample_vector(k, eta1, r, 0)
+    let e1 = sample_vector(k, eta2, r, k)
+    let e2 = sample_cbd(prf(eta2, r, 2 * k), eta2)
+    let y_hat = ntt_vector(y, zs)
+    var c = Bytes.new()
+    for i in 0..k {
+        // The i-th entry of the transpose of A times y: column i of A.
+        var column: List<List<Int>> = List.new()
+        for j in 0..k {
+            column.push(a_hat.at(j).at(i))
+        }
+        let u = poly_add(ntt_inverse(dot(column, y_hat, gs), zs), e1.at(i))
+        c.append(byte_encode(compress_poly(u, du), du))
+    }
+    let mu = decompress_poly(byte_decode(m, 1), 1)
+    let v = poly_add(poly_add(ntt_inverse(dot(t_hat, y_hat, gs), zs), e2), mu)
+    c.append(byte_encode(compress_poly(v, dv), dv))
+    c
+}
+
+// Algorithm 15, `K-PKE.Decrypt`.
+fn kpke_decrypt(dk: Bytes, c: Bytes, k: Int, du: Int, dv: Int) -> Bytes {
+    let zs = zetas()
+    let gs = gammas()
+    var u_hat: List<List<Int>> = List.new()
+    for i in 0..k {
+        let part = c.slice(32 * du * i, 32 * du * (i + 1))
+        u_hat.push(ntt(decompress_poly(byte_decode(part, du), du), zs))
+    }
+    let v = decompress_poly(byte_decode(c.slice(32 * du * k, 32 * (du * k + dv)), dv), dv)
+    var s_hat: List<List<Int>> = List.new()
+    for i in 0..k {
+        s_hat.push(byte_decode(dk.slice(384 * i, 384 * (i + 1)), 12))
+    }
+    let w = poly_sub(v, ntt_inverse(dot(s_hat, u_hat, gs), zs))
+    byte_encode(compress_poly(w, 1), 1)
+}
+
+// Algorithm 16, `ML-KEM.KeyGen_internal`.
+fn keygen_internal(d: Bytes, z: Bytes, k: Int, eta1: Int) -> Made {
+    let pke = kpke_keygen(d, k, eta1)
+    var dk = pke.dk
+    dk.append(pke.ek)
+    dk.append(hash_h(pke.ek))
+    dk.append(z)
+    Made(ek: pke.ek, dk: dk)
+}
+
+// Algorithm 17, `ML-KEM.Encaps_internal`.
+fn encaps_internal(ek: Bytes, m: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Out {
+    let g = hash_g(cat(m, hash_h(ek)))
+    let shared = g.slice(0, 32)
+    let r = g.slice(32, 64)
+    Out(ciphertext: kpke_encrypt(ek, m, r, k, eta1, eta2, du, dv), shared_secret: shared)
+}
+
+// Algorithm 18, `ML-KEM.Decaps_internal`.
+fn decaps_internal(dk: Bytes, c: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Bytes {
+    let dk_pke = dk.slice(0, 384 * k)
+    let ek_pke = dk.slice(384 * k, 768 * k + 32)
+    let h = dk.slice(768 * k + 32, 768 * k + 64)
+    let z = dk.slice(768 * k + 64, 768 * k + 96)
+    let m = kpke_decrypt(dk_pke, c, k, du, dv)
+    let g = hash_g(cat(m, h))
+    let r = g.slice(32, 64)
+    let rejected = hash_j(cat(z, c))
+    let again = kpke_encrypt(ek_pke, m, r, k, eta1, eta2, du, dv)
+    if again.to_hex() == c.to_hex() {
+        g.slice(0, 32)
+    } else {
+        rejected
+    }
+}

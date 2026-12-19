@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.mldsa` (ML-DSA-65) against an independent implementation of FIPS 204
+// (the Python package dilithium-py, which implements the algorithms of the
+// standard), on both backends. Each vector has a seed, a message, a context
+// and the signing randomness; the keys and the signature are checked by
+// their SHA3-256 digests (which also exercises `std.sha3`). A changed message
+// and a damaged signature must not verify.
+
+use std.mldsa
+use std.sha3
+
+fn hex(text: String) -> Bytes {
+    Bytes.from_hex(text).unwrap_or(Bytes.new())
+}
+
+fn arr32(text: String) -> Result<Array<U8, 32>, ArrayLengthError> {
+    Array.from_bytes(hex(text))
+}
+
+fn vector(seed: String, msg: String, ctx: String, rnd: String, pk_hash: String, sk_hash: String, sig_hash: String) -> String {
+    match arr32(seed) {
+        Err(_) => "bad seed"
+        Ok(s) => match arr32(rnd) {
+            Err(_) => "bad rnd"
+            Ok(r) => with_seed(s, r, msg, ctx, pk_hash, sk_hash, sig_hash)
+        }
+    }
+}
+
+fn with_seed(seed: Array<U8, 32>, rnd: Array<U8, 32>, msg: String, ctx: String, pk_hash: String, sk_hash: String, sig_hash: String) -> String {
+    match mldsa.keygen_65(seed) {
+        Err(_) => "keygen failed"
+        Ok(pair) => {
+            if sha3.sha3_256(pair.public_key.to_bytes()).to_hex() != pk_hash {
+                return "pk differs"
+            }
+            if sha3.sha3_256(pair.private_key.to_bytes()).to_hex() != sk_hash {
+                return "sk differs"
+            }
+            match mldsa.sign_65(pair.private_key, hex(msg), hex(ctx), rnd) {
+                Err(_) => "sign failed"
+                Ok(sig) => {
+                    if sha3.sha3_256(sig.to_bytes()).to_hex() != sig_hash {
+                        return "signature differs"
+                    }
+                    if !mldsa.verify_65(pair.public_key, hex(msg), hex(ctx), sig) {
+                        return "verify failed"
+                    }
+                    var other = hex(msg)
+                    other.push(1)
+                    if mldsa.verify_65(pair.public_key, other, hex(ctx), sig) {
+                        return "verified a different message"
+                    }
+                    var longer = hex(ctx)
+                    longer.push(1)
+                    if mldsa.verify_65(pair.public_key, hex(msg), longer, sig) {
+                        return "verified under a different context"
+                    }
+                    var damaged = sig.to_bytes()
+                    damaged.set(5, damaged.at(5) ^ 1)
+                    match mldsa.Signature65.from_bytes(damaged) {
+                        Err(_) => "damaged signature size"
+                        Ok(bad) => if mldsa.verify_65(pair.public_key, hex(msg), hex(ctx), bad) { "verified a damaged signature" } else { "ok" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "ml-dsa-65 vector 0" {
+    t.assert_eq(vector("b9b950b94edfc1d31fd4cffa50359311ae4d03bc7bed5aa47467f9b20a28beef", "acd03720d0c65c6926eb", "", "25306c0f22dac534cc24d08ed05e312a864f1e923618d885a1746beb0032869f", "342c3d119e32c6a9358a4fa2542d07d3bb91b3d956a404c9a72860427710373a", "2b91ccb33da19409ab8c06c10640783a71c74f84870677e2b98fc74c6c4684af", "47836a2585b8949d43e233af43cd0e4e08e575291ed013c4b6b7bb98b76926f7"), "ok")
+}
+
+test "ml-dsa-65 vector 1" {
+    t.assert_eq(vector("6649cd73bc73cba28c05fa762b6f95c94ea1f630651a2b51ae559deec00957d7", "494249d5d626bc1fd2151f05cc5a25dd3f", "6f736b61206374782031", "0000000000000000000000000000000000000000000000000000000000000000", "008c54d62c0e6232c869e5b8ccb11f920b0cfa7422d0c24eb625f6723ae8a277", "26f709f152c7878f9f9ed712b69c86015dae5e58d46d747885da140ac1cbdfd1", "526c766b2537adf19c9605c84bfd2ba1b2c687cbb1cf9cdcdd968ea541ad5c9b"), "ok")
+}
+
+test "ml-dsa-65 vector 2" {
+    t.assert_eq(vector("1eb9e62f65959eaf2d7e5e9164403aaf8f1fbb5a456bcc0b4390c47f8f337e66", "6e624e5386e7d0155ee8c23fa6abc1ac21b64ce9630f1fb4", "6f736b61206374782032", "5c0219c317b9be15d8d0642edc796805549ae45463d0861c7ba4e9372ace3755", "ef2f7a5700744752a599afb4549f44340517993e5c4318c2f022380dfc2ced20", "6eb4781919a998e33ff4ba38b667d04b4256a36d1b9d87513956c1a3bcd94bf7", "a8500d50bbdff77c0057f329996c15ac5c7439814122e855f528101ebc69915e"), "ok")
+}
+
+test "a context longer than 255 bytes is refused" {
+    match arr32("0000000000000000000000000000000000000000000000000000000000000000") {
+        Err(_) => t.assert(false)
+        Ok(s) => match mldsa.keygen_65(s) {
+            Err(_) => t.assert(false)
+            Ok(pair) => match mldsa.sign_65(pair.private_key, Bytes.new(), Bytes.zeroed(256), s) {
+                Ok(_) => t.assert(false)
+                Err(e) => match e {
+                    mldsa.MlDsaError.ContextTooLong => t.assert(true)
+                    _ => t.assert(false)
+                }
+            }
+        }
+    }
+}
