@@ -92,3 +92,13 @@ One new IR instruction, `StartThread`, and one new system call, `rt_sys_futex(ad
 A build for threads (tests only) starts one thread before `main` (`thread_selftest`): the thread allocates and frees in its own arena, adds 42 to a cell and wakes the parent, which waits on the futex. No program starts threads yet. The aarch64 form is run only by CI's arm64 job.
 
 Notes for the pool step: `worker_entry` does not run `frames_init`, so a worker that calls anything counted needs it first (3b note above); the stack must be sized like `_start`'s and have a guard page, because the thread is allowed `MAX_CALL_DEPTH` nested calls; stacks and blocks of ended threads are never freed yet; futex is tested through the one wait and wake pair only.
+
+### What step 5a did (2026-12-15)
+
+Step 5 is built in three parts: 5a the pool (here), 5b tasks use it (`spawn` submits, `join` claims by compare-and-swap or waits, panics cross threads), 5c the `native_parallel` differential suite.
+
+The pool is one page of words that every thread block names in its word 2 (`thread_start` makes it, `new_thread_block` copies the address): a futex mutex (0 free, 1 held, 2 held with waiters), a queue of items `[count][next][runner][argument]`, the count of workers started and the most allowed (0 now: no program starts a worker yet), the size of a worker's stack (`stack_new` records the main stack's size, so a worker's is the same with the same guard), the texts and depth a worker's call stack records start with (`frames_init` records them; every worker runs `frames_setup`, which is `frames_init`'s body, on its own arena), the count of sleeping workers, and their futex word (a count of submissions, so a worker that reads it under the lock and sleeps cannot miss one). `pool_submit` queues an item and wakes a sleeper, or starts a worker while fewer than the most exist; an item is freed by the worker, which is a remote free into the submitter's arena. A worker runs `runner(argument)` through the new `rt_mem_call` intrinsic (`Inst::CallIndirect`, the call a task's runner already uses) and loops; it never ends (the process's exit ends it). `rt_mem_thread_block` gives the thread block.
+
+A build for threads (tests only) runs `pool_selftest` after the stack is made: 200 items, 3 workers, each job allocates and frees in its own arena and adds one to a cell the main thread waits on.
+
+Notes for 5b: the most workers is still 0 (read the processor count with `sched_getaffinity`, keep one for the main thread); a futex word is 32 bits (its low half on both targets); `pool_submit` does one `futex` wake per submission when a worker sleeps; workers do not yet exit when idle.

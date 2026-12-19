@@ -439,6 +439,21 @@ impl Body<'_, '_> {
                 });
                 dst
             }
+            Runtime::ThreadBlock if !self.lowering.threads => self.constant(0),
+            Runtime::ThreadBlock => {
+                let dst = self.temp();
+                self.push(Inst::ThreadPointer { dst });
+                dst
+            }
+            Runtime::CallIndirect => {
+                let dst = self.temp();
+                self.push(Inst::CallIndirect {
+                    dst,
+                    target: arg(0),
+                    args: vec![arg(1)],
+                });
+                dst
+            }
             Runtime::StartThread if self.lowering.wasm => self.constant(-1),
             Runtime::StartThread => {
                 let origin = self.origin.unwrap_or(NOWHERE);
