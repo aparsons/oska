@@ -67,3 +67,21 @@ jobs:
               echo "| $b | $best ms |"
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Spec #577, ticket #582: how much of an interpreted run the musl build's
+  # `memcpy` and `memmove` take on aarch64, and how often they are called.
+  # One job on an Arm runner; the ratios come from the `bench` job above.
+  mem:
+    runs-on: ubuntu-24.04-arm
+    # callgrind of the interpreted site build takes about 10 minutes.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: rustup target add aarch64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y linux-tools-generic linux-tools-common valgrind bpftrace
+      - run: cargo build --profile dist --quiet -p oskac --target aarch64-unknown-linux-musl
+      - run: scripts/bench-mem.sh target/aarch64-unknown-linux-musl/dist/oskac | tee -a "$GITHUB_STEP_SUMMARY"
