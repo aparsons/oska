@@ -93,9 +93,9 @@ fn shown(result: Result<Option<Item>, store.StoreError>) -> Untrusted<String> {{
 }}
 
 /// `ok`, or the error's code and message.
-fn done(result: Result<(), store.StoreError>) -> Untrusted<String> {{
+fn done<T>(result: Result<T, store.StoreError>) -> Untrusted<String> {{
     match result {{
-        Ok(()) => "ok"
+        Ok(_) => "ok"
         Err(e) => failed(e)
     }}
 }}
@@ -903,5 +903,31 @@ fn an_entry_moved_to_another_subject_or_store_does_not_unwrap() {
     assert_eq!(
         run_on(&mut foreign, &reader(READ)),
         format!("{locked}\n{locked}\nnone\n")
+    );
+}
+
+/// An export has the plain records and not the subject's: its `omitted`
+/// counts the subject records under its scope that it left out, so a hash is
+/// never taken for a stamp of the whole store without saying so.
+#[test]
+fn an_export_counts_the_subject_records_it_leaves_out() {
+    let mut host = written_world();
+    let steps = r#"        for prefix in ["", "a", "b1", "p", "z"] {
+            let result = if prefix == "" { st.export() } else { st.export_scope(prefix) }
+            match result {
+                Ok(e) => {
+                    let has_a1 = if e.content.contains("a1") { "a1 in" } else { "a1 out" }
+                    lines.push("[{prefix}] records {e.records} omitted {e.omitted} {has_a1}")
+                }
+                Err(err) => lines.push(failed(err))
+            }
+        }"#;
+    assert_eq!(
+        run_on_both(&mut host, &writer(steps)),
+        "[] records 1 omitted 2 a1 out\n\
+         [a] records 0 omitted 1 a1 out\n\
+         [b1] records 0 omitted 1 a1 out\n\
+         [p] records 1 omitted 0 a1 out\n\
+         [z] records 0 omitted 0 a1 out\n"
     );
 }

@@ -410,6 +410,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A member name: an identifier, or the keyword `scope`, which is a
+    /// method name after `.` and in a method declaration. A bare `scope`
+    /// still opens a task scope (ADR 0046); every other keyword stays refused.
+    fn expect_member_name(&mut self, what: &str) -> Result<Ident, Diagnostic> {
+        if self.at_kw(Keyword::Scope) {
+            let span = self.peek_span();
+            self.bump();
+            return Ok(Ident {
+                name: "scope".to_string(),
+                span,
+            });
+        }
+        self.expect_ident(what)
+    }
+
     fn expect_end(&self) -> Result<(), Diagnostic> {
         match self.peek() {
             None => Ok(()),
@@ -918,7 +933,10 @@ impl<'a> Parser<'a> {
 
     fn fn_decl(&mut self, context: FnContext) -> Result<FnDecl, Diagnostic> {
         self.expect_kw(Keyword::Fn)?;
-        let name = self.expect_ident("a function name")?;
+        let name = match context {
+            FnContext::Free => self.expect_ident("a function name")?,
+            FnContext::Impl | FnContext::Trait => self.expect_member_name("a function name")?,
+        };
         let generics = self.generics()?;
         self.expect_punct(Punct::LParen)?;
         let receiver = self.receiver(context)?;
@@ -1636,7 +1654,7 @@ impl<'a> Parser<'a> {
                     span: self.span_from(start),
                 };
             } else if self.eat_punct(Punct::Dot) {
-                let name = self.expect_ident("a name after `.`")?;
+                let name = self.expect_member_name("a name after `.`")?;
                 expr = Expr {
                     kind: ExprKind::Field {
                         base: Box::new(expr),

@@ -352,7 +352,14 @@ fn the_label_of_a_record_a_wrong_key_cannot_open_is_not_shown() {
 #[test]
 fn the_label_code_adds_no_audit_site() {
     let source = include_str!("../../oska-check/src/std/store.osk");
-    assert!(!source.contains(".assume_trusted("));
+    // The one audit site is the approval summary of the agent tools (a key
+    // escaped and cut to 64 bytes, #1074); the label code has none.
+    let audits = source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//") && l.contains(".assume_trusted("))
+        .count();
+    assert_eq!(audits, 1);
+    assert!(source.contains("let safe = shown.assume_trusted()"));
     let exposures = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".expose("))
