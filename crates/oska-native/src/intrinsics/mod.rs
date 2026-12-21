@@ -66,6 +66,12 @@ pub enum Runtime {
     /// Compare and swap the word at an address (`Inst::AtomicCas`): the
     /// word it held.
     Cas,
+    /// This thread's block (`Inst::ThreadPointer`), or 0 in a program not
+    /// built for threads.
+    ThreadBlock,
+    /// Call the function at an address with one argument and give what it
+    /// returns (`Inst::CallIndirect`).
+    CallIndirect,
     /// Start a thread (`Inst::StartThread`) that runs `std.rt`'s
     /// `worker_entry` with the argument at the top of the stack it is
     /// given, and give its id or a negative error number. In a module
