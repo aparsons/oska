@@ -252,6 +252,14 @@ _Avoid_: sensitivity level, label, tainted, sensitive
 The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening, shown in the authority report as `HostConnect<Internal>`. Decided in ADR 0029.
 _Avoid_: clearance, limit
 
+**Control classification**:
+The highest classification of the conditions that decide whether a point in a function runs. A value written, and a sink called, at that point takes at least that classification, so a branch on classified data cannot leak through what it controls. Decided in ADR 0083; not built.
+_Avoid_: implicit flow, program counter, taint
+
+**Refined type**:
+A base type with a condition, such as an `Int` between 0 and 100, made only by a checked constructor. A guard on the same condition lets the checker skip the run-time check and report the construction as `statically checked`. Decided in ADR 0084; not built.
+_Avoid_: subset type, constrained type, newtype
+
 **Declassification**:
 Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and built.
 _Avoid_: downgrade, unclassify, redact
