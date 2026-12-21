@@ -139,6 +139,9 @@ store: migration refused: a migration names its actor
 S0031
 store: no index named by_name
 {"type":"urn:oska:store:S0031","title":"An index was not declared","detail":"store: no index named by_name","code":"S0031"}
+S0035
+store: projection: the record has no field named secret
+{"type":"urn:oska:store:S0035","title":"A projection names a field the record does not have","detail":"store: projection: the record has no field named secret","code":"S0035"}
 S0032
 store: corrupt snapshot: line 3: the hash does not match the snapshot
 {"type":"urn:oska:store:S0032","title":"A snapshot line is damaged","detail":"store: corrupt snapshot: line 3: the hash does not match the snapshot","code":"S0032","line":3}

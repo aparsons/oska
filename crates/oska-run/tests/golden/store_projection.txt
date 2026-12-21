@@ -1,0 +1,13 @@
+== secret removed
+{"name":"pen","qty":3} | public untrusted
+== two fields removed
+{"qty":3} | public untrusted
+== nothing removed
+{"name":"pen","qty":3,"secret":"TOPSECRETVALUE"} | public untrusted
+== scan
+a: {"name":"pen","qty":3} | public untrusted
+b: {"name":"ink","qty":5} | public untrusted
+== trusted record
+{"name":"pen","qty":3} | public trusted
+== unknown field
+S0035 store: projection: the record has no field named nope

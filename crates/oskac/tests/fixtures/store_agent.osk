@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+// A program that hands an agent a narrowed store handle, three ways: a
+// read-only handle, a handle restricted to a key prefix, and an inbox
+// (ADR 0081, #1138). Each is built into a `std.mcp` toolset over that one
+// handle, so the authority report lists the handle as less than the store.
+use std.ed25519
+use std.json
+use std.mcp
+use std.store
+
+struct Item { name: Untrusted<String>, qty: Int }
+
+fn to_value(item: Item) -> json.Value {
+    json.Value.Object(
+        [
+            json.Member(key: "name", value: json.Value.Text(item.name)),
+            json.Member(key: "qty", value: json.Value.Number(json.Number.from_int(item.qty))),
+        ],
+    )
+}
+
+fn from_value(v: json.Value) -> Option<Item> {
+    let name = v.text("name")?
+    let qty = v.int("qty")?
+    Some(Item(name: name, qty: qty))
+}
+
+fn schema() -> json.Schema {
+    json.Schema.object(
+        [
+            json.Field.required("name", json.Schema.string()),
+            json.Field.required("qty", json.Schema.integer()),
+        ],
+    )
+}
+
+fn readonly_tools(st: store.Store<Item>, codec: store.Codec<Item>) -> store.ReadTools<Item> {
+    let all: store.Query<Item> = store.Query.all()
+    store.ReadTools.new(st.read_only(), store.Projection.removing(codec, []), all)
+}
+
+fn prefix_tools(st: store.Store<Item>, codec: store.Codec<Item>) -> store.ScopedTools<Item> {
+    let all: store.Query<Item> = store.Query.all()
+    store.ScopedTools.new(st.scope("agent/"), codec, schema(), store.Projection.removing(codec, []), all)
+}
+
+fn inbox_tools(st: store.Store<Item>, codec: store.Codec<Item>) -> store.InboxTools<Item> {
+    store.InboxTools.new(st.inbox(), codec, schema())
+}
+
+// What an agent's loop holds: one toolset, so the report shows the least
+// authority that toolset reaches, not the store's.
+fn agent_reads(tools: store.ReadTools<Item>) -> Int {
+    0
+}
+
+fn agent_writes_under_a_prefix(tools: store.ScopedTools<Item>) -> Int {
+    0
+}
+
+fn agent_appends(tools: store.InboxTools<Item>) -> Int {
+    0
+}
+
+fn checkpoint(fs: Fs) -> Option<store.CheckpointCapability> {
+    let seed = Secret.new(Bytes.from_hex("0707070707070707070707070707070707070707070707070707070707070707").unwrap_or(Bytes.new()))
+    let signer = ed25519.SigningKey.from_seed(seed)?
+    Some(store.CheckpointCapability.new(fs.read_only().restrict_to("items-checkpoint"), fs.write_only().restrict_to("items-checkpoint"), signer))
+}
+
+fn main(io: Stdout, fs: Fs) -> Result<(), IoError> {
+    let read = fs.read_only().restrict_to("items")
+    let dir = fs.write_only().restrict_to("items")
+    let codec = store.Codec.new(to_value, from_value)
+    let cp = match checkpoint(fs) {
+        Some(c) => c
+        None => {
+            return Ok(())
+        }
+    }
+    let opened = store.open(read, dir, Secret.new("key".to_bytes()), codec, cp, |s: store.Store<Item>| {
+        let _ = readonly_tools(s, codec)
+        let _ = prefix_tools(s, codec)
+        let _ = inbox_tools(s, codec)
+        s.len()
+    })
+    match opened {
+        Ok(n) => io.println("{n}")?
+        Err(e) => io.println(e.message())?
+    }
+    Ok(())
+}
