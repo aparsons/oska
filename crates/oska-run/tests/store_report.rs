@@ -261,6 +261,7 @@ const EVERY_ERROR: &str = r#"    let errors = [
         store.StoreError.NoActor,
         store.StoreError.Migration("a migration names its actor"),
         store.StoreError.NoIndex("by_name"),
+        store.StoreError.NoField("secret"),
         store.StoreError.SnapshotLine(3, "the hash does not match the snapshot"),
     ]
     for e in errors {

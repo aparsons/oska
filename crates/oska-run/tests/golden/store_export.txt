@@ -1,0 +1,3 @@
+{"format":"oska.store.export.v1","records":[{"key":"a/1","label":{"classification":"public","trust":"untrusted"},"value":{"name":"one","qty":1}},{"key":"a/2","label":{"classification":"public","trust":"untrusted"},"value":{"name":"two \"q\"","qty":2}},{"key":"b/1","label":{"classification":"public","trust":"trusted"},"value":{"name":"three","qty":3}}],"scope":null}
+7fa19e518a885edfb097a7d5e2f4adbb9917fd68a2642321164f985192468b77
+3
