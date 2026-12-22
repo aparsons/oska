@@ -1,4 +1,4 @@
-function report (crates/oskac/tests/fixtures/context_at.osk, bytes 276..546)
+function report (crates/oskac/tests/fixtures/context_at.osk, bytes 276..561)
 signature: fn report(out: Stdout, read: FsRead, count: Int) -> Int
 at: crates/oskac/tests/fixtures/context_at.osk:16:22 (byte 481)
 
@@ -34,4 +34,4 @@ contracts:
   double (callee, runtime-checked): requires n >= 0
 
 holes:
-  bytes 495..501: expects (unknown); names of that type: none; capabilities: out: Stdout, read: FsRead, docs: DirRead
+  bytes 510..516: expects Int; names of that type: count, before, inner, marker; capabilities: out: Stdout, read: FsRead, docs: DirRead

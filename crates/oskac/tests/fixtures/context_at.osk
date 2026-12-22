@@ -14,7 +14,7 @@ fn report(out: Stdout, read: FsRead, count: Int) -> Int {
         let docs = read.restrict_to("docs")
         let inner = before + 1
         let marker = inner
-        todo()
+        let gap: Int = todo()
     }
     let after = before + 1
     after

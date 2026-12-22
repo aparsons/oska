@@ -3,7 +3,7 @@
   "function": "report",
   "path": "crates/oskac/tests/fixtures/context_at.osk",
   "at": {"offset":481,"line":16,"column":22},
-  "span": {"start":276,"end":546},
+  "span": {"start":276,"end":561},
   "signature": "fn report(out: Stdout, read: FsRead, count: Int) -> Int",
   "errors": 0,
   "parameters": [
@@ -80,6 +80,6 @@
     {"function":"double","applies":"callee","kind":"requires","text":"requires n >= 0","status":"runtime-checked"}
   ],
   "holes": [
-    {"span":{"start":495,"end":501},"expected":null,"names":[],"capabilities":["out: Stdout","read: FsRead","docs: DirRead"]}
+    {"span":{"start":510,"end":516},"expected":"Int","names":["count","before","inner","marker"],"capabilities":["out: Stdout","read: FsRead","docs: DirRead"]}
   ]
 }
