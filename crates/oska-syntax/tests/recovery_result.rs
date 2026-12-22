@@ -4,6 +4,11 @@
 //! no error node yet, so these tests pin the shape, the unchanged behavior
 //! of a syntax error, and a hand-made error node.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+
 use oska_syntax::ast::{Item, ItemKind, Visibility};
 use oska_syntax::{module_to_json, parse_module, parse_module_result, Span};
 
