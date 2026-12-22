@@ -133,6 +133,15 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> [--json]
+                                           List what is in scope in a function:
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -202,6 +211,8 @@ USAGE:
 | Flag | Used by | Effect |
 | --- | --- | --- |
 | `--format=json` | every command | Machine-readable output. See [output formats](#output-formats). |
+| `--json` | every command | The same as `--format=json`. |
+| `--function` | `context` | `--function <name>`: the function to describe, named as the authority report names it, or the end of that name when it is unambiguous (`main` for `pkg.main.main`). Also written `--function=<name>`. Required by `context`; any other command refuses it as a usage error. |
 | `--release` | `check`, `fix` | Run the release check: reject `dbg(...)` (`E0216`), `todo()` (`E0293`) and unused authority, a capability-bearing parameter its function never uses (`E0296`) or a capability-bearing `cap struct` field no code reads (`E0297`). `oskac fix --release` checks the same way, so it applies the release check's `machine` fixes too, such as removing an unused parameter of `main`. The other commands accept the flag and ignore it. |
 | `--baseline=<file>` | `check` | Compare the program's authority with the [authority baseline](#authority-baseline) in `<file>`, and exit with 3 when it widened. Any other command refuses it as a usage error. |
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
@@ -727,6 +738,16 @@ One object on standard output:
 ## Diagnostic codes
 
 Every code has an entry with its meaning, a program that fails with it, and the same program fixed. The entries are in the [syntax and checker notes](../checker.md#syntax-diagnostic-codes) (`E00xx` to `E03xx`) and the [runtime notes](../runtime.md) (`E037x`, `E038x`, and the `P` codes), and `oskac explain` prints them offline. The documentation site has a page for each at `/codes/E0300`, an index of them at `/codes/`, and all of them as data in `/codes.json`. For symptoms and their fixes, see [troubleshooting](troubleshooting.md).
+
+## `oskac context`
+
+`oskac context [path] --function <name> [--json]` lists what is in scope in one function, so you write against real names: its parameters and locals with their types, the items and imports of its module, the prelude and `std` names it can use, the capabilities it holds with their ceilings, the contracts that apply (its own and its callees'), and each `todo()` in it with the type it must give. `path` is a file or a package directory, as for `check`.
+
+```sh
+oskac context src/main.osk --function report --json
+```
+
+It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network. It works on a program with errors, and prints the same bytes on every run. `--json` is the same as `--format=json`. An unknown function exits with 2 and names the closest one. The shape is in the [checker reference](../checker.md#agent-queries).
 
 ## `oskac explain`
 

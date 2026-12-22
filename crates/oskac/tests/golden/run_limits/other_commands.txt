@@ -131,6 +131,15 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> [--json]
+                                           List what is in scope in a function:
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -318,6 +327,15 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> [--json]
+                                           List what is in scope in a function:
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -505,6 +523,15 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> [--json]
+                                           List what is in scope in a function:
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -692,6 +719,15 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> [--json]
+                                           List what is in scope in a function:
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
