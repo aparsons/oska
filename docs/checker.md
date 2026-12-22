@@ -146,6 +146,28 @@ A `test` body sees one built-in value, `t`, of the type `TestContext`, which is 
 
 Without `--json` the text has the heading `function <name> (<path>, bytes <a>..<b>)`, the `signature:` line, and the sections `parameters`, `locals`, `items`, `imports`, `prelude`, `std`, `capabilities`, `contracts` and `holes`, each with one indented line per entry, or `none`.
 
+### `oskac obligations [path] [--json]`
+
+What is still open before `oskac check --release` passes. It checks the program as `--release` does and turns each of its diagnostics into one entry, so the list is empty exactly when `oskac check --release` exits 0, and the two cannot disagree. It exits 0 either way. The shape:
+
+```json
+{
+"command":"obligations",
+"count":1,
+"obligations":[
+    {"kind":"todo","code":"E0293","path":"prog.osk","span":{"start":507,"end":513},"message":"`todo()` is not allowed in a release build; finish this code first","detail":"Int","next_step":"replace `todo()` with code that gives a value of type `Int`; ...","needs_human":false}
+  ]
+}
+```
+
+- `kind`: `todo` (`E0293`), `unused_capability` (`E0296`, `E0297`), `missing_match_arm` (`E0253`), `debug_call` (`E0216`), or `error` for any other diagnostic of the release check, so a program refused for another reason is never listed as done.
+- `code`, `path`, `span`, `message`: the diagnostic the release check reports.
+- `detail`: the type a `todo()` must give, the patterns a `match` leaves out, otherwise `null`.
+- `next_step`: what to do, one line. It never names `assume_trusted` or `Declassify` (ADR 0079).
+- `needs_human`: `true` when only a person may settle the entry and an agent must not apply a repair. `false` for every kind above.
+
+Entries are in source order. Without `--json` the text has one line per entry and a `next:` line under it, or `no open obligations`.
+
 ## The prelude
 
 The prelude is Oska source, `crates/oska-check/src/prelude.osk`, parsed with `parse_prelude`. It declares the built-in capabilities as `#[capability]` structs with private fields, the core types (`Option`, `Result`, `List`, `Range`, `Path`, `Args`, `IoError`) with the few methods the examples and tests use, structured concurrency (`Scope`, whose `spawn(task: cap fn() -> T)` returns a `Task<T>`, whose `join()` returns `T`; `scope |s| { ... }` binds `s: Scope`), the `dbg` and `todo` functions, and the core traits (`Eq`, `Ord`, `Hash`, `Display`, `From`) and the enum `Ordering` that `Ord.cmp` returns. The primitive types (`Int`, `I8` to `I64`, `U8` to `U64`, `Bool`, `String`) and `()` are built into the checker. The prelude implements `Display` for `String`, `Int`, and `IoError`, and `Ord` for the integer types, `Bool`, `String`, and `Option<T>` and `List<T>` when `T` is `Ord` (`None` before `Some`; lists lexicographic, a prefix first; `<`, `<=`, `>` and `>=` on them are `cmp` and a test of the `Ordering`) (ADR 0034; `Float` and `Secret<T>` are refused with a message that names `total_cmp` or `constant_time_eq`). `<`, `<=`, `>` and `>=` take integers, `Float`, `Bool`, `String`, and an `Option` or `List` of an `Ord` type; any other operand, a type of your own with `impl Ord` included, is `E0223`. It implements `Hash` for the integer types, `Bool`, `String`, `Path`, `Bytes`, and `Option<T>` and `List<T>` when `T` is `Hash`, and a struct or enum the program declares is `Hash` without an `impl` when all its fields are (a derived hash); an `impl Hash` the program writes is used instead. The hash is a fixed, unseeded 64-bit FNV-1a, the same on every platform and both backends (ADR 0028). A part that is not `Hash`, such as a `Result` or a capability, leaves the type without it (`E0265`). A type, enum or trait that a program declares wins over a prelude type of the same name in that program (ADR 0052); two declarations of one name in a program are `E0202`. `Budget`, `Reservation`, `Allowance`, `Spending`, `OverBudget`, `Sched`, `Spawn`, `TestContext`, `Approver`, `Approval`, `ApprovalRequest` and `ApprovalError` are not in the prelude: they are in `std.budget`, `std.sched`, `std.proc`, `std.test` and `std.approval`. The manifest's `edition` key versions the prelude. See the [prelude guide](guide/prelude.md).

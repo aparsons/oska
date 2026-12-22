@@ -51,6 +51,7 @@ mod lsp;
 mod native;
 mod native_test;
 mod new;
+mod obligations;
 mod package;
 mod package_cache;
 mod parse;
