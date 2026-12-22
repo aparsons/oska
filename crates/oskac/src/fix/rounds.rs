@@ -309,7 +309,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn a_tree_with_an_error_node_is_refused_though_a_fix_is_available_elsewhere() {
         let mut inner = semicolons(|at| (None, vec![replace(at, at + 1, "")]));
         let check = move |program: &Package| {
