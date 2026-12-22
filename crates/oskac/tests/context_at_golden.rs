@@ -111,7 +111,7 @@ fn a_position_outside_a_function_is_an_error_naming_the_functions() {
     let json = text(&output.stdout);
     assert!(json.contains("\"error\":\"not_in_function\""), "{json}");
     assert!(
-        json.contains("\"functions\":[\"double\",\"report\"]"),
+        json.contains("\"functions\":[\"double\",\"report\",\"main\"]"),
         "{json}"
     );
 }

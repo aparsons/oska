@@ -18,7 +18,8 @@
   ],
   "items": [
     {"name":"double","kind":"fn","type":"fn double(n: Int) -> Int"},
-    {"name":"report","kind":"fn","type":"fn report(out: Stdout, read: FsRead, count: Int) -> Int"}
+    {"name":"report","kind":"fn","type":"fn report(out: Stdout, read: FsRead, count: Int) -> Int"},
+    {"name":"main","kind":"fn","type":"fn main(out: Stdout, read: FsRead)"}
   ],
   "imports": [],
   "prelude": [

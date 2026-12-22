@@ -19,3 +19,7 @@ fn report(out: Stdout, read: FsRead, count: Int) -> Int {
     let after = before + 1
     after
 }
+
+fn main(out: Stdout, read: FsRead) {
+    let answer = report(out, read, 1)
+}

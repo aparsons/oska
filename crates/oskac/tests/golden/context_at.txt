@@ -15,6 +15,7 @@ locals:
 items:
   fn double: fn double(n: Int) -> Int
   fn report: fn report(out: Stdout, read: FsRead, count: Int) -> Int
+  fn main: fn main(out: Stdout, read: FsRead)
 
 imports:
   none
