@@ -78,9 +78,9 @@ pub(crate) fn run_source(
             ..oska_check::CheckOptions::default()
         },
     );
-    let program = match &checked.program {
-        Some(program) if checked.diagnostics.is_empty() => program,
-        _ => {
+    let program = match checked.runnable() {
+        Some(program) => program,
+        None => {
             let outcome = oska_run::RunOutcome {
                 stdout: String::new(),
                 stderr: String::new(),

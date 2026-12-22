@@ -203,7 +203,8 @@ pub fn module(src: &str, module: &Module, decls: &Decls, items: &Items, out: &mu
                 body.block(&test.body, None, false);
                 body.finish();
             }
-            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Use(_) => {}
+            // The checker says nothing about the text of an error node.
+            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Use(_) | ItemKind::Error => {}
         }
     }
 }

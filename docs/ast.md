@@ -179,6 +179,10 @@ Methods for a type: `impl<generics> Type { methods }` for inherent methods and a
 | `target` | type node | the type the methods belong to |
 | `methods` | array of `FnItem` | in source order |
 
+#### `error`
+
+Text the parser could not read (ADR 0066). The export refuses a file with a syntax error, and only an export that recovers from errors holds an `error` node, in the place the unreadable item would have stood; the node has `kind` `"error"` (lowercase, unlike the item kinds), the item fields `public` and `attributes`, and the `span` of the unreadable text. A consumer that does not know the kind ignores it, as the stability rules say. The parser makes none yet.
+
 ### Shared nodes
 
 #### `Ident`

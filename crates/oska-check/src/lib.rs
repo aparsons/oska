@@ -59,6 +59,8 @@ pub mod coverage;
 mod decl_rules;
 mod dependencies;
 mod dependency_authority;
+#[cfg(test)]
+mod error_node_tests;
 pub mod hashing;
 mod hoist;
 mod infer;
@@ -318,6 +320,25 @@ pub struct CheckReport {
     /// `None` only when a file did not parse, and for a report of a
     /// manifest or dependency error.
     pub index: Option<position::PositionIndex>,
+}
+
+impl CheckReport {
+    /// The program a backend may run: present only when the report has no
+    /// diagnostics. `oskac build`, `run` and `test` take their program
+    /// from here, so a tree with an error node (`E0171`, ADR 0066) never
+    /// reaches a backend.
+    pub fn runnable(&self) -> Option<&program::Program> {
+        self.program
+            .as_ref()
+            .filter(|_| self.diagnostics.is_empty())
+    }
+}
+
+/// Check a tree built by hand, or parsed elsewhere from `src`, as
+/// [`check_module`] checks a parsed file. The tree may hold an error node
+/// (`E0171`); the parser makes none yet, so tests build one.
+pub fn check_tree(src: &str, module: &Module, options: CheckOptions) -> CheckReport {
+    check_parsed(src, module, options, link::Modules::default(), false)
 }
 
 /// A call a reviewer must see: one that vouches for untrusted text, or
@@ -1031,6 +1052,20 @@ pub fn check_toolchain_rt() -> CheckReport {
     }
 }
 
+/// `E0171`: a tree that holds an error node is for reading only (ADR
+/// 0066). Reporting it leaves the report with a diagnostic, so it carries
+/// no checked program and `oskac build`, `run` and `test` refuse it. The
+/// parser makes no error node yet; this is the invariant's one door.
+fn refuse_error_nodes(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
+    for span in module.error_node_spans() {
+        diagnostics.push(Diagnostic::new(
+            "E0171",
+            "the syntax tree holds text the parser could not read, so it cannot be built or run",
+            span,
+        ));
+    }
+}
+
 fn check_source(
     src: &str,
     module: &Module,
@@ -1039,6 +1074,7 @@ fn check_source(
     toolchain_rt: bool,
 ) -> CheckReport {
     let mut diagnostics = Vec::new();
+    refuse_error_nodes(module, &mut diagnostics);
     if !toolchain_rt {
         toolchain::module(src, &mut diagnostics);
     }

@@ -215,7 +215,7 @@ fn declaration(src: &str, item: &ItemKind) -> Option<(DeclarationKind, String)> 
             let name = src.get(span.start..span.end).unwrap_or_default();
             Some((DeclarationKind::Impl, name.to_string()))
         }
-        ItemKind::Fn(_) | ItemKind::Use(_) | ItemKind::Test(_) => None,
+        ItemKind::Fn(_) | ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Error => None,
     }
 }
 

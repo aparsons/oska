@@ -159,12 +159,22 @@ pub fn file(
             ..oska_check::CheckOptions::default()
         },
     );
-    let places = Places::File { path, src: &src };
-    let Some(program) = report
-        .program
-        .as_ref()
-        .filter(|_| report.diagnostics.is_empty())
-    else {
+    build_report(report, path, &src, json, goal, &cached)
+}
+
+/// [`file`] after the check: build what `report` checked, or refuse it
+/// with the report's diagnostics and write nothing. A report with no
+/// program (an error node, ADR 0066, or any error) builds nothing.
+pub(crate) fn build_report(
+    report: oska_check::CheckReport,
+    path: &str,
+    src: &str,
+    json: bool,
+    goal: Goal,
+    cached: &Cached,
+) -> ExitCode {
+    let places = Places::File { path, src };
+    let Some(program) = report.runnable() else {
         let diagnostics: Vec<Diagnostic> = report
             .diagnostics
             .into_iter()
@@ -175,7 +185,7 @@ pub fn file(
     let stem = Path::new(path)
         .file_stem()
         .map_or_else(|| path.to_string(), |s| s.to_string_lossy().into_owned());
-    goal.make(program, &places, &stem, json, &cached)
+    goal.make(program, &places, &stem, json, cached)
 }
 
 /// `oskac build` or `oskac release` on the package in `dir`, which
@@ -588,4 +598,43 @@ fn unwritable(path: &str, err: &std::io::Error) -> Diagnostic {
         format!("cannot write the executable `{path}`: {reason}; name another path with `-o`"),
         Span { start: 0, end: 0 },
     )
+}
+
+/// ADR 0066: `oskac build` refuses a tree with an error node and writes
+/// nothing. The parser makes no error node yet, so the test makes one.
+#[cfg(test)]
+mod error_node_tests {
+    use super::{build_report, Goal, Options, TargetChoice};
+    use crate::cache::{self, Cached};
+    use oska_check::{check_tree, CheckOptions};
+    use oska_syntax::ast::{Item, ItemKind, Visibility};
+    use oska_syntax::{parse_module_result, Span};
+    use std::process::ExitCode;
+
+    #[test]
+    fn oskac_build_refuses_a_tree_with_an_error_node_and_writes_nothing() {
+        let src = "fn main() {\n}\n";
+        let mut module = parse_module_result(src).module;
+        module.items.push(Item {
+            visibility: Visibility::Private,
+            attributes: Vec::new(),
+            kind: ItemKind::Error,
+            span: Span { start: 0, end: 2 },
+        });
+        let report = check_tree(src, &module, CheckOptions::default());
+        assert!(report.program.is_none());
+        let out = std::env::temp_dir().join(format!("oska-1228-build-{}", std::process::id()));
+        let out_path = out.to_string_lossy().into_owned();
+        let embedding = crate::embed::Embedding::default();
+        let goal = Goal::Build(Options {
+            output: Some(&out_path),
+            target: TargetChoice::One(oska_native::Target::LinuxAarch64),
+            allow_variable_time: false,
+            embedding: &embedding,
+        });
+        let cached = Cached::new(None, cache::file_sources("a.osk", src));
+        let code = build_report(report, "a.osk", src, false, goal, &cached);
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(!out.exists(), "a refused build writes no file");
+    }
 }
