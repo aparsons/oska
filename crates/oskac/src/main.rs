@@ -30,6 +30,7 @@ mod build;
 mod cache;
 mod check;
 mod cli;
+mod context;
 mod coverage;
 mod crash;
 mod dependencies;

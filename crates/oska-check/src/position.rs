@@ -30,6 +30,7 @@ use oska_syntax::Span;
 
 use crate::authority::capability_bearing;
 use crate::collect::Decls;
+use crate::link::Modules;
 use crate::program::lower::{Resolution, Resolutions, Typing};
 use crate::ty::Ty;
 
@@ -109,6 +110,35 @@ pub struct PositionIndex {
     pub files: Vec<String>,
     /// Sorted by file, then start, then end.
     pub entries: Vec<Entry>,
+    /// Every `todo()` call, in source order: what the code there may use.
+    pub holes: Vec<Hole>,
+}
+
+/// A `todo()` call, and what is in scope at it: the facts of the hole
+/// note (`hole.rs`) and of `oskac context`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hole {
+    /// Index into [`PositionIndex::files`].
+    pub file: usize,
+    /// The whole call.
+    pub span: Span,
+    /// The type the call must give, written as in source, when inference
+    /// solved it.
+    pub expected: Option<String>,
+    /// The values in scope: parameters and locals, outermost first, with a
+    /// shadowed name left out, then the module's constants by name.
+    pub names: Vec<HoleName>,
+}
+
+/// A value in scope at a [`Hole`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoleName {
+    pub name: String,
+    pub kind: Kind,
+    /// The name's type, written as in source, when known.
+    pub ty: Option<String>,
+    /// The value holds authority: its type is capability-bearing.
+    pub authority: bool,
 }
 
 impl PositionIndex {
@@ -162,6 +192,11 @@ impl PositionIndex {
             }
             entry.initializer = entry.initializer.map(|span| locate(span).1);
         }
+        for hole in &mut self.holes {
+            let (file, span) = locate(hole.span);
+            hole.file = file;
+            hole.span = span;
+        }
         self.files = files;
         self.entries
             .sort_by_key(|e| (e.file, e.span.start, e.span.end));
@@ -175,8 +210,10 @@ pub(crate) fn build(
     resolutions: &Resolutions,
     typing: &Typing,
     decls: &Decls,
+    modules: &Modules,
 ) -> PositionIndex {
     let mut builder = Builder {
+        modules,
         globals: Globals::collect(module),
         resolutions,
         typing,
@@ -187,10 +224,12 @@ pub(crate) fn build(
         self_type: None,
         decls,
         holders: HashSet::new(),
+        holes: Vec::new(),
     };
     builder.module(module);
     let mut entries = builder.entries;
     let holders = builder.holders;
+    let holes = builder.holes;
     let initializers: HashMap<Span, Span> = entries
         .iter()
         .filter(|e| e.role == Role::Definition)
@@ -214,6 +253,7 @@ pub(crate) fn build(
     PositionIndex {
         files: vec![String::new()],
         entries,
+        holes,
     }
 }
 
@@ -388,7 +428,7 @@ pub fn type_text(ty: &ast::Type) -> String {
 }
 
 /// A function's signature, as it reads in source.
-fn fn_signature(f: &FnDecl) -> String {
+pub(crate) fn fn_signature(f: &FnDecl) -> String {
     let mut params: Vec<String> = Vec::new();
     if let Some(receiver) = &f.receiver {
         params.push(if receiver.mutable { "var self" } else { "self" }.to_string());
@@ -447,6 +487,9 @@ fn solved(ty: &Ty) -> Option<String> {
 }
 
 struct Builder<'a> {
+    /// Which module each part of the text is in, for the constants a hole
+    /// can name.
+    modules: &'a Modules,
     globals: Globals,
     resolutions: &'a Resolutions,
     typing: &'a Typing,
@@ -464,9 +507,61 @@ struct Builder<'a> {
     /// The definition spans of the locals and parameters whose value holds
     /// authority.
     holders: HashSet<Span>,
+    /// Every `todo()` call met so far.
+    holes: Vec<Hole>,
 }
 
 impl Builder<'_> {
+    /// Record the `todo()` call `call`: its expected type and the values
+    /// in scope at it.
+    fn hole(&mut self, call: &Expr) {
+        let mut names: Vec<HoleName> = Vec::new();
+        for (name, span, kind) in &self.scopes {
+            let ty = self
+                .entries
+                .iter()
+                .rev()
+                .find(|e| e.role == Role::Definition && e.span == *span)
+                .and_then(|e| e.ty.clone());
+            // An inner binding hides an outer one of its name.
+            names.retain(|n| n.name != *name);
+            names.push(HoleName {
+                name: name.clone(),
+                kind: *kind,
+                ty,
+                authority: self.holders.contains(span),
+            });
+        }
+        // The constants of the module the call is in, not another's.
+        let module = self.modules.at(call.span.start);
+        let mut consts: Vec<(&str, &Option<String>)> = self
+            .globals
+            .values
+            .iter()
+            .filter(|(_, (span, kind, _))| {
+                *kind == Kind::Const && self.modules.at(span.start) == module
+            })
+            .map(|(name, (_, _, ty))| (short(name), ty))
+            .collect();
+        consts.sort();
+        for (name, ty) in consts {
+            if !names.iter().any(|n| n.name == name) {
+                names.push(HoleName {
+                    name: name.to_string(),
+                    kind: Kind::Const,
+                    ty: ty.clone(),
+                    authority: false,
+                });
+            }
+        }
+        self.holes.push(Hole {
+            file: 0,
+            span: call.span,
+            expected: self.type_of(call.span),
+            names,
+        });
+    }
+
     /// The kind of a reference to the type or trait `name`.
     fn type_kind(&self, name: &str) -> Kind {
         if self.globals.traits.contains(name) {
@@ -895,6 +990,10 @@ impl Builder<'_> {
                 self.member(base, name, expr.span);
             }
             ExprKind::Call { callee, args } => {
+                if matches!(&callee.kind, ExprKind::Name(name) if name.name == crate::prelude::TODO)
+                {
+                    self.hole(expr);
+                }
                 self.expr(callee);
                 for arg in args {
                     self.expr(&arg.value);
