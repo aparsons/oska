@@ -4,7 +4,7 @@
 //! with no program refuses all three. The parser makes no error node yet,
 //! so these tests make one by hand.
 
-use crate::{check_module, check_parsed, link, CheckOptions};
+use crate::{check_module, check_parsed, check_tree, link, CheckOptions};
 use oska_syntax::ast::{Item, ItemKind, Visibility};
 use oska_syntax::{parse_module_result, Span};
 
@@ -67,4 +67,16 @@ fn an_error_node_among_methods_is_refused_too() {
     );
     assert!(report.program.is_none());
     assert!(report.diagnostics.iter().any(|d| d.code == "E0171"));
+}
+
+#[test]
+fn the_report_hands_build_run_and_test_no_program() {
+    // `oskac build`, `oskac run` and `oskac test` each take their program
+    // from `CheckReport::runnable`; their own refusals are tested at
+    // `oskac`'s `build_report` and `oska-run`'s `run_report` and
+    // `test_report`.
+    let (src, module) = with_error_node();
+    let report = check_tree(&src, &module, CheckOptions::default());
+    assert!(report.runnable().is_none());
+    assert!(check_module(GOOD).runnable().is_some());
 }

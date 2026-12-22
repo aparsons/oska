@@ -10,7 +10,9 @@
 )]
 
 use oska_syntax::ast::{Item, ItemKind, Visibility};
-use oska_syntax::{module_to_json, parse_module, parse_module_result, Span};
+use oska_syntax::{
+    format_module, module_to_json, parse_module, parse_module_result, FormatError, Span,
+};
 
 fn error_item(start: usize, end: usize) -> Item {
     Item {
@@ -69,5 +71,41 @@ fn the_export_names_an_error_node() {
     let mut module = parse_module_result("fn main() {}\n").module;
     module.items.push(error_item(13, 20));
     let json = module_to_json(&module, "a.osk");
-    assert!(json.contains("ErrorItem"), "{json}");
+    assert!(json.contains("\"kind\": \"error\""), "{json}");
+    assert!(!json.contains("ErrorItem"), "{json}");
+}
+
+#[test]
+fn the_formatter_refuses_a_tree_with_an_error_node() {
+    let src = "fn main() {}\nbroken\n";
+    let mut module = parse_module_result("fn main() {}\n").module;
+    module.items.push(error_item(13, 19));
+    assert_eq!(
+        format_module(src, &module),
+        Err(FormatError::ErrorNode {
+            span: Span { start: 13, end: 19 }
+        })
+    );
+    // A bad span prints nothing and still refuses.
+    let mut bad = parse_module_result("fn main() {}\n").module;
+    bad.items.push(error_item(500, 600));
+    assert!(matches!(
+        format_module("fn main() {}\n", &bad),
+        Err(FormatError::ErrorNode { .. })
+    ));
+}
+
+#[test]
+fn the_formatter_refuses_an_error_node_among_methods() {
+    let src = "struct S {}\nimpl S {\n    fn f() {\n    }\n}\n";
+    let mut module = parse_module_result(src).module;
+    for item in &mut module.items {
+        if let ItemKind::Impl(decl) = &mut item.kind {
+            decl.methods.push(error_item(0, 1));
+        }
+    }
+    assert!(matches!(
+        format_module(src, &module),
+        Err(FormatError::ErrorNode { .. })
+    ));
 }

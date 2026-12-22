@@ -334,19 +334,36 @@ pub struct Module {
 }
 
 impl Module {
-    /// Whether the tree holds an [error node](ItemKind::Error), at the top
-    /// level or among the methods of an `impl` or `trait`. A tree that does
-    /// is for reading only: build, run and test refuse it (ADR 0066).
+    /// Whether the tree holds an [error node](ItemKind::Error). A tree
+    /// that does is for reading only: build, run and test refuse it (ADR
+    /// 0066).
     pub fn has_error_node(&self) -> bool {
-        fn any(items: &[Item]) -> bool {
-            items.iter().any(|item| match &item.kind {
-                ItemKind::Error => true,
-                ItemKind::Impl(decl) => any(&decl.methods),
-                ItemKind::Trait(decl) => any(&decl.methods),
-                _ => false,
-            })
+        !self.error_node_spans().is_empty()
+    }
+
+    /// The span of every [error node](ItemKind::Error), in source order, at
+    /// the top level or among the methods of an `impl` or `trait`. This is
+    /// the one walk; the match names every kind, so a new kind that holds
+    /// items must say here whether it can hold an error node.
+    pub fn error_node_spans(&self) -> Vec<Span> {
+        fn visit(items: &[Item], spans: &mut Vec<Span>) {
+            for item in items {
+                match &item.kind {
+                    ItemKind::Error => spans.push(item.span),
+                    ItemKind::Impl(decl) => visit(&decl.methods, spans),
+                    ItemKind::Trait(decl) => visit(&decl.methods, spans),
+                    ItemKind::Fn(_)
+                    | ItemKind::Use(_)
+                    | ItemKind::Const(_)
+                    | ItemKind::Test(_)
+                    | ItemKind::Struct(_)
+                    | ItemKind::Enum(_) => {}
+                }
+            }
         }
-        any(&self.items)
+        let mut spans = Vec::new();
+        visit(&self.items, &mut spans);
+        spans
     }
 }
 

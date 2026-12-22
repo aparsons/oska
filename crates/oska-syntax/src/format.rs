@@ -53,6 +53,10 @@ pub enum FormatError {
     /// The formatted text parsed to a different tree. This is a bug in the
     /// formatter; the output is withheld.
     ChangedTree,
+    /// The tree holds an error node for text the parser could not read
+    /// (ADR 0066). Printing it would drop or invent text, so the tree is
+    /// for reading only. `span` covers the first error node.
+    ErrorNode { span: Span },
 }
 
 impl std::fmt::Display for FormatError {
@@ -63,6 +67,10 @@ impl std::fmt::Display for FormatError {
                 f,
                 "line {line}: cannot place this comment without changing which code it \
                  describes; move it above or to the end of a statement, item, argument or field"
+            ),
+            Self::ErrorNode { .. } => write!(
+                f,
+                "the syntax tree holds text the parser could not read, so it cannot be formatted"
             ),
             Self::ChangedTree => {
                 write!(
@@ -82,6 +90,16 @@ impl std::error::Error for FormatError {}
 /// formatting it again returns it unchanged.
 pub fn format_source(src: &str) -> Result<String, FormatError> {
     let module = parse_module(src).map_err(FormatError::Syntax)?;
+    format_module(src, &module)
+}
+
+/// Format `module`, parsed from `src`, in the canonical style. A tree with
+/// an error node is refused with [`FormatError::ErrorNode`] and nothing is
+/// printed (ADR 0066).
+pub fn format_module(src: &str, module: &Module) -> Result<String, FormatError> {
+    if let Some(span) = module.error_node_spans().first() {
+        return Err(FormatError::ErrorNode { span: *span });
+    }
     let (tokens, comments) = lex_with_comments(src).unwrap_or_default();
     let printer = Printer {
         src,
@@ -89,7 +107,7 @@ pub fn format_source(src: &str) -> Result<String, FormatError> {
         tokens,
         comments,
     };
-    let out = printer.module(&module);
+    let out = printer.module(module);
     if let Some(i) = printer.used.borrow().iter().position(|used| !used) {
         let span = printer.comments[i].span;
         let line = src[..span.start].matches('\n').count() + 1;
@@ -97,7 +115,7 @@ pub fn format_source(src: &str) -> Result<String, FormatError> {
     }
     match parse_module(&out) {
         Ok(again)
-            if tree_without_spans(&again) == tree_without_spans(&module)
+            if tree_without_spans(&again) == tree_without_spans(module)
                 && comment_texts(&out) == comment_texts(src) =>
         {
             Ok(out)
@@ -622,9 +640,9 @@ impl Printer<'_> {
             Visibility::Public => parts.push(text("pub ")),
         }
         parts.push(match &item.kind {
-            // The formatter refuses a file with an error node before it
-            // gets here (ADR 0066); keep the text as written if it does.
-            ItemKind::Error => text(self.src.get(item.span.start..item.span.end).unwrap_or("")),
+            // `format_module` refuses a tree with an error node before
+            // printing (ADR 0066), so this prints no text, never a guess.
+            ItemKind::Error => text(""),
             ItemKind::Fn(decl) => self.fn_decl(decl),
             ItemKind::Use(decl) => {
                 let path: Vec<&str> = decl.path.iter().map(|i| i.name.as_str()).collect();
