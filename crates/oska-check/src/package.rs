@@ -468,9 +468,11 @@ fn check_linked<'p>(
     for (module, start) in &joined.modules {
         let end = start + module.source.len();
         let attempt = if toolchain {
-            oska_syntax::parse_prelude_at(&joined.text[..end], *start)
+            oska_syntax::parse_prelude_at(&joined.text[..end], *start).map_err(|err| vec![err])
         } else {
-            oska_syntax::parse_module_at(&joined.text[..end], *start)
+            // The parser recovers per item, so a broken module lists
+            // every syntax error in it (spec #1222).
+            oska_syntax::parse_module_result_at(&joined.text[..end], *start).into_result_all()
         };
         match attempt {
             Ok(ast) => parsed.push(link::Parsed {
@@ -478,7 +480,7 @@ fn check_linked<'p>(
                 ast,
                 package: wiring.package_of(&module.module),
             }),
-            Err(err) => parse_errors.push(err),
+            Err(errors) => parse_errors.extend(errors),
         }
     }
     let mut layout = Vec::new();

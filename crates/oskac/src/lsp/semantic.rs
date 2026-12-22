@@ -211,7 +211,7 @@ fn pieces(text: &str, names: Names) -> Vec<Piece> {
                 None if word == oska_check::ARRAY_TYPE_NAME => (TYPE, 0),
                 None => continue,
             },
-            TokenKind::Punct(_) | TokenKind::Newline => continue,
+            TokenKind::Punct(_) | TokenKind::Newline | TokenKind::Error => continue,
         };
         pieces.push(Piece {
             span: token.span,

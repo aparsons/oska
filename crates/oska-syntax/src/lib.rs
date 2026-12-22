@@ -19,8 +19,8 @@ pub use export::{module_to_json, module_to_tree, AST_VERSION};
 pub use format::{format_module, format_source, FormatError};
 pub use json::{parse_json, parse_json_at, JsonError, JsonValue};
 pub use parser::{
-    parse_expr, parse_module, parse_module_at, parse_module_result, parse_prelude,
-    parse_prelude_at, parse_stmts, parse_type, ParseResult,
+    parse_expr, parse_module, parse_module_at, parse_module_result, parse_module_result_at,
+    parse_prelude, parse_prelude_at, parse_stmts, parse_type, ParseResult,
 };
 
 /// A half-open byte range `start..end` in the source text.
@@ -74,6 +74,10 @@ pub enum TokenKind {
         value: String,
     },
     Punct(Punct),
+    /// Text the lexer could not read (spec #1222). Only the recovering lexer
+    /// makes one; its span is the unread text, and the lexer's diagnostic
+    /// says why. [`lex`] stops at the first such text instead.
+    Error,
     /// A statement terminator, inserted for a significant newline. See
     /// [`lex`] for the rules.
     Newline,
@@ -711,6 +715,10 @@ pub(crate) fn resolve_escape(c: char) -> Option<char> {
 /// Errors produced by [`lex`].
 pub type LexError = Diagnostic;
 
+/// The most syntax errors one file lists (spec #1222): past it, the rest
+/// of the file is one error node, so a hostile file cannot flood output.
+pub(crate) const MAX_SYNTAX_ERRORS: usize = 100;
+
 impl Diagnostic {
     /// A diagnostic with no fix.
     pub fn new(code: &'static str, message: impl Into<String>, span: Span) -> Self {
@@ -987,6 +995,19 @@ pub(crate) fn lex_from(src: &str, start: usize) -> Result<Vec<Token>, LexError> 
 }
 
 fn lex_collecting(src: &str, start: usize) -> Result<(Vec<Token>, Vec<Comment>), LexError> {
+    let (tokens, comments, errors) = lex_recovering(src, start);
+    match errors.into_iter().next() {
+        Some(first) => Err(first),
+        None => Ok((tokens, comments)),
+    }
+}
+
+/// [`lex_from`] that does not stop at text it cannot read: each such text
+/// becomes a [`TokenKind::Error`] token, in the same order as the returned
+/// diagnostics, and lexing resumes after it (an unterminated string ends
+/// at its line). The error count is at most the number of bytes of `src`.
+pub(crate) fn lex_recovering(src: &str, start: usize) -> (Vec<Token>, Vec<Comment>, Vec<LexError>) {
+    let mut errors: Vec<LexError> = Vec::new();
     let mut lexer = Lexer {
         src,
         pos: start,
@@ -996,8 +1017,23 @@ fn lex_collecting(src: &str, start: usize) -> Result<(Vec<Token>, Vec<Comment>),
     let mut brackets: Vec<Punct> = Vec::new();
     loop {
         let newline_at = lexer.skip_trivia();
-        let Some(token) = lexer.next_token()? else {
-            break;
+        let token_start = lexer.pos;
+        let token = match lexer.next_token() {
+            Ok(Some(token)) => token,
+            Ok(None) => break,
+            Err(error) => {
+                lexer.recover(token_start, &error);
+                if errors.len() < MAX_SYNTAX_ERRORS {
+                    errors.push(error);
+                }
+                Token {
+                    kind: TokenKind::Error,
+                    span: Span {
+                        start: token_start,
+                        end: lexer.pos,
+                    },
+                }
+            }
         };
         if let Some(at) = newline_at {
             if is_terminator(tokens.last(), &token, brackets.last()) {
@@ -1022,7 +1058,7 @@ fn lex_collecting(src: &str, start: usize) -> Result<(Vec<Token>, Vec<Comment>),
         }
         tokens.push(token);
     }
-    Ok((tokens, lexer.comments))
+    (tokens, lexer.comments, errors)
 }
 
 /// Whether a line break between `prev` and `next` ends a statement.
@@ -1173,6 +1209,36 @@ impl Lexer<'_> {
         newline_at
     }
 
+    /// Move past text that `error` (found at `start`) says is unreadable, so
+    /// the next token starts clean: an unterminated string ends at its
+    /// line.
+    fn recover(&mut self, start: usize, error: &LexError) {
+        if error.code == "E0002" {
+            let line_end = self.src[start..]
+                .find('\n')
+                .map_or(self.src.len(), |at| start + at);
+            self.pos = line_end.max(start + 1).min(self.src.len());
+        }
+    }
+
+    /// After a bad escape or brace in a string: skip to just past its closing
+    /// quote, or to the end of the line.
+    fn skip_rest_of_string(&mut self) {
+        while let Some(c) = self.peek() {
+            if c == '\n' {
+                return;
+            }
+            self.bump();
+            match c {
+                '"' => return,
+                '\\' if self.peek().is_some_and(|n| n != '\n') => {
+                    self.bump();
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn next_token(&mut self) -> Result<Option<Token>, LexError> {
         let start = self.pos;
         let Some(c) = self.bump() else {
@@ -1276,24 +1342,28 @@ impl Lexer<'_> {
                             let other = next;
                             let shown =
                                 other.map_or_else(|| "end of input".into(), |c| format!("{c:?}"));
-                            return Err(self.error(
+                            let error = self.error(
                                 "E0003",
                                 format!("invalid escape sequence: \\ followed by {shown}"),
                                 escape_start,
-                            ));
+                            );
+                            self.skip_rest_of_string();
+                            return Err(error);
                         }
                     };
                     value.push(resolved);
                 }
                 Some(c @ ('{' | '}')) if kind == StrKind::Sink => {
-                    return Err(self.error(
+                    let error = self.error(
                         "E0004",
                         format!(
                             "sink literals cannot interpolate: found {c:?}; pass values as \
                              parameters (use \\{c} for a literal brace)"
                         ),
                         self.pos - 1,
-                    ));
+                    );
+                    self.skip_rest_of_string();
+                    return Err(error);
                 }
                 Some(c) => value.push(c),
             }
@@ -1713,6 +1783,7 @@ mod tests {
                 TokenKind::Keyword(kw) => format!("{kw:?}").to_lowercase(),
                 TokenKind::Punct(p) => format!("{p:?}"),
                 TokenKind::Newline => "NL".into(),
+                TokenKind::Error => "ERR".into(),
             })
             .collect::<Vec<_>>()
             .join(" ")

@@ -83,17 +83,18 @@ use crate::ast::{
     TestDecl, TraitDecl, Type, TypeKind, UnaryOp, UseDecl, Variant, Visibility,
 };
 use crate::{
-    join, lex_from, resolve_escape, Diagnostic, Edit, Keyword, Punct, Span, Token, TokenKind,
+    join, lex_from, lex_recovering, resolve_escape, Diagnostic, Edit, Keyword, Punct, Span, Token,
+    TokenKind, MAX_SYNTAX_ERRORS,
 };
 
 /// What the parser read from a source file: the tree and every syntax
 /// error (ADR 0066, spec #1222).
 ///
-/// The parser does not recover yet, so it stops at the first error: then
-/// `errors` holds that one error and `module` has no items. The tree
-/// holds no [error node](crate::ast::ItemKind::Error) either. Code that
-/// builds or runs a program takes the tree only when `errors` is empty
-/// and [`Module::has_error_node`] is false.
+/// The parser recovers at item level: it skips a broken item to the next
+/// top-level item at a line start, and the tree holds one [error
+/// node](crate::ast::ItemKind::Error) for the skipped text and one error
+/// for the break. Code that builds or runs a program takes the tree only
+/// when `errors` is empty and [`Module::has_error_node`] is false.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseResult {
     pub module: Module,
@@ -110,24 +111,174 @@ impl ParseResult {
     }
 }
 
+impl ParseResult {
+    /// The tree when the source has no syntax error, else every error.
+    pub fn into_result_all(self) -> Result<Module, Vec<Diagnostic>> {
+        if self.errors.is_empty() {
+            Ok(self.module)
+        } else {
+            Err(self.errors)
+        }
+    }
+}
+
 /// Parse a whole source file, as [`parse_module`] does, and return the
-/// tree together with all syntax errors.
+/// tree together with all syntax errors. At most `MAX_SYNTAX_ERRORS`
+/// (100) errors are listed; past that, the rest of the file is one error
+/// node.
 pub fn parse_module_result(src: &str) -> ParseResult {
-    match module(src, Mode::User) {
-        Ok(module) => ParseResult {
-            module,
-            errors: Vec::new(),
-        },
-        Err(error) => ParseResult {
-            module: Module {
-                items: Vec::new(),
-                span: Span {
-                    start: 0,
-                    end: src.len(),
-                },
+    recovering(src, 0, Mode::User)
+}
+
+/// [`parse_module_result`] for `src[start..]`, with every span an offset
+/// into all of `src`: one module of a text that joins a package's modules
+/// end to end.
+pub fn parse_module_result_at(src: &str, start: usize) -> ParseResult {
+    recovering(src, start, Mode::User)
+}
+
+/// The keywords and `#` that start an item.
+fn starts_item(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Keyword(
+            Keyword::Fn
+                | Keyword::Use
+                | Keyword::Const
+                | Keyword::Test
+                | Keyword::Struct
+                | Keyword::Enum
+                | Keyword::Impl
+                | Keyword::Trait
+                | Keyword::Pub
+                | Keyword::Cap
+        ) | TokenKind::Punct(Punct::Hash)
+    )
+}
+
+fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
+    let (tokens, _, lex_errors) = lex_recovering(src, start);
+    let mut lex_errors = lex_errors.into_iter();
+    let mut parser = Parser {
+        src,
+        tokens,
+        pos: 0,
+        prev_end: start,
+        mode,
+    };
+    let mut items = Vec::new();
+    let mut errors: Vec<Diagnostic> = Vec::new();
+    loop {
+        parser.skip_newlines();
+        if parser.peek().is_none() {
+            break;
+        }
+        let first = parser.pos;
+        let outcome = parser.item().and_then(|item| {
+            if parser.at_item_end(&item) {
+                Ok(item)
+            } else {
+                Err(parser.expected("a line break after the item"))
+            }
+        });
+        let unreadable = |tokens: &[Token]| {
+            tokens.iter().any(|t| {
+                matches!(
+                    t.kind,
+                    TokenKind::Error | TokenKind::Keyword(Keyword::Unsafe)
+                )
+            })
+        };
+        let parse_error = match outcome {
+            Ok(item) if !unreadable(&parser.tokens[first..parser.pos]) => {
+                items.push(item);
+                continue;
+            }
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        // Skip to the next item that starts at the beginning of a line.
+        let resume_from = if parse_error.is_some() {
+            first + 1
+        } else {
+            (first + 1).max(parser.pos)
+        };
+        let past_cap = errors.len() >= MAX_SYNTAX_ERRORS;
+        let target = if past_cap {
+            parser.tokens.len()
+        } else {
+            (resume_from..parser.tokens.len())
+                .find(|&i| {
+                    let token = &parser.tokens[i];
+                    let at_line_start = token.span.start == start
+                        || src.as_bytes().get(token.span.start.wrapping_sub(1)) == Some(&b'\n');
+                    at_line_start && starts_item(&token.kind)
+                })
+                .unwrap_or(parser.tokens.len())
+        };
+        let broken = &parser.tokens[first..target.max(first + 1).min(parser.tokens.len())];
+        let mut found: Vec<Diagnostic> = Vec::new();
+        for token in broken {
+            match token.kind {
+                TokenKind::Error => found.extend(lex_errors.next()),
+                TokenKind::Keyword(Keyword::Unsafe) => found.push(error(
+                    "E0133",
+                    "v0 has no `unsafe`: the safety baseline cannot be suspended; \
+                     remove `unsafe` and write the code with safe operations and \
+                     capabilities passed as parameters",
+                    token.span,
+                )),
+                _ => {}
+            }
+        }
+        // The parse error of an item that holds unreadable text is the
+        // follow-on of that text, unless it starts before it.
+        let first_found = broken
+            .iter()
+            .find(|t| {
+                matches!(
+                    t.kind,
+                    TokenKind::Error | TokenKind::Keyword(Keyword::Unsafe)
+                )
+            })
+            .map_or(usize::MAX, |t| t.span.start);
+        errors.extend(parse_error.filter(|e| e.span.start < first_found));
+        errors.extend(found);
+        let last = broken
+            .iter()
+            .rev()
+            .find(|t| t.kind != TokenKind::Newline)
+            .map_or(broken[0].span, |t| t.span);
+        items.push(Item {
+            visibility: Visibility::Private,
+            attributes: Vec::new(),
+            kind: ItemKind::Error,
+            span: Span {
+                start: broken[0].span.start,
+                end: last.end,
             },
-            errors: vec![error],
+        });
+        parser.pos = target;
+        parser.prev_end = last.end;
+        // A broken item can leave the lexer's bracket depth wrong, which
+        // decides where it puts line breaks: lex the rest again from here.
+        if let Some(next) = parser.tokens.get(target) {
+            let (tail, _, tail_errors) = lex_recovering(src, next.span.start);
+            parser.tokens.truncate(target);
+            parser.tokens.extend(tail);
+            lex_errors = tail_errors.into_iter();
+        }
+    }
+    errors.truncate(MAX_SYNTAX_ERRORS);
+    ParseResult {
+        module: Module {
+            items,
+            span: Span {
+                start,
+                end: src.len(),
+            },
         },
+        errors,
     }
 }
 
@@ -304,6 +455,7 @@ fn describe(kind: Option<&TokenKind>) -> String {
         Some(TokenKind::SinkStr { tag, .. }) => format!("a `{tag}` sink literal"),
         Some(TokenKind::Punct(p)) => format!("`{}`", p.text()),
         Some(TokenKind::Newline) => "a line break".into(),
+        Some(TokenKind::Error) => "text that cannot be read".into(),
     }
 }
 
