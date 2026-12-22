@@ -1,0 +1,95 @@
+{
+  "command": "context",
+  "function": "report",
+  "path": "crates/oskac/tests/fixtures/context.osk",
+  "span": {"start":413,"end":650},
+  "signature": "fn report(out: Stdout, read: FsRead, name: String, count: Int) -> Int",
+  "errors": 0,
+  "parameters": [
+    {"name":"out","type":"Stdout","span":{"start":423,"end":426}},
+    {"name":"read","type":"FsRead","span":{"start":436,"end":440}},
+    {"name":"name","type":"String","span":{"start":450,"end":454}},
+    {"name":"count","type":"Int","span":{"start":464,"end":469}}
+  ],
+  "locals": [
+    {"name":"docs","type":"DirRead","span":{"start":516,"end":520}},
+    {"name":"total","type":"Int","span":{"start":556,"end":561}},
+    {"name":"origin","type":"Point","span":{"start":586,"end":592}},
+    {"name":"label","type":"String","span":{"start":621,"end":626}}
+  ],
+  "items": [
+    {"name":"LIMIT","kind":"const","type":"Int"},
+    {"name":"Point","kind":"struct","type":null},
+    {"name":"double","kind":"fn","type":"fn double(n: Int) -> Int"},
+    {"name":"report","kind":"fn","type":"fn report(out: Stdout, read: FsRead, name: String, count: Int) -> Int"},
+    {"name":"main","kind":"fn","type":"fn main(out: Stdout, read: FsRead)"}
+  ],
+  "imports": [
+    {"path":"std.json","names":[]}
+  ],
+  "prelude": [
+    {"name":"Stdin","kind":"capability"},
+    {"name":"Stdout","kind":"capability"},
+    {"name":"Stderr","kind":"capability"},
+    {"name":"Fs","kind":"capability"},
+    {"name":"FsRead","kind":"capability"},
+    {"name":"FsWrite","kind":"capability"},
+    {"name":"Dir","kind":"capability"},
+    {"name":"DirRead","kind":"capability"},
+    {"name":"DirWrite","kind":"capability"},
+    {"name":"FileRead","kind":"capability"},
+    {"name":"FileWrite","kind":"capability"},
+    {"name":"FileKind","kind":"enum"},
+    {"name":"Metadata","kind":"struct"},
+    {"name":"Net","kind":"capability"},
+    {"name":"NetConnect","kind":"capability"},
+    {"name":"HostConnect","kind":"capability"},
+    {"name":"Connection","kind":"struct"},
+    {"name":"NetListen","kind":"capability"},
+    {"name":"LoopbackListen","kind":"capability"},
+    {"name":"Acme","kind":"capability"},
+    {"name":"AcmeDomain","kind":"capability"},
+    {"name":"Env","kind":"capability"},
+    {"name":"Secret","kind":"struct"},
+    {"name":"Clock","kind":"capability"},
+    {"name":"Random","kind":"capability"},
+    {"name":"ClassLevel","kind":"enum"},
+    {"name":"Declassify","kind":"capability"},
+    {"name":"Option","kind":"enum"},
+    {"name":"Result","kind":"enum"},
+    {"name":"Array","kind":"struct"},
+    {"name":"ArrayLengthError","kind":"struct"},
+    {"name":"List","kind":"struct"},
+    {"name":"Bytes","kind":"struct"},
+    {"name":"Range","kind":"struct"},
+    {"name":"Path","kind":"struct"},
+    {"name":"Args","kind":"struct"},
+    {"name":"IoError","kind":"struct"},
+    {"name":"Scope","kind":"struct"},
+    {"name":"Task","kind":"struct"},
+    {"name":"dbg","kind":"fn"},
+    {"name":"todo","kind":"fn"},
+    {"name":"Eq","kind":"trait"},
+    {"name":"Ordering","kind":"enum"},
+    {"name":"Ord","kind":"trait"},
+    {"name":"Hash","kind":"trait"},
+    {"name":"Display","kind":"trait"},
+    {"name":"From","kind":"trait"}
+  ],
+  "std": [
+    {"module":"std.json","names":[{"name":"Value","kind":"enum"},{"name":"Member","kind":"struct"},{"name":"Number","kind":"struct"},{"name":"Error","kind":"struct"},{"name":"Violation","kind":"struct"},{"name":"DecodeError","kind":"enum"},{"name":"parse","kind":"fn"},{"name":"encode","kind":"fn"},{"name":"decode","kind":"fn"},{"name":"Schema","kind":"struct"},{"name":"Field","kind":"struct"}]}
+  ],
+  "capabilities": [
+    {"name":"out","kind":"param","type":"Stdout","ceiling":null,"from":null},
+    {"name":"read","kind":"param","type":"FsRead","ceiling":null,"from":null},
+    {"name":"docs","kind":"local","type":"DirRead","ceiling":null,"from":"read.restrict_to(\"docs\")"}
+  ],
+  "contracts": [
+    {"function":"report","applies":"self","kind":"requires","text":"requires count > 0","status":"runtime-checked"},
+    {"function":"double","applies":"callee","kind":"requires","text":"requires n >= 0","status":"runtime-checked"},
+    {"function":"double","applies":"callee","kind":"ensures","text":"ensures |r| r >= n","status":"runtime-checked"}
+  ],
+  "holes": [
+    {"span":{"start":642,"end":648},"expected":"Int","names":["count","total","LIMIT"],"capabilities":["out: Stdout","read: FsRead","docs: DirRead"]}
+  ]
+}

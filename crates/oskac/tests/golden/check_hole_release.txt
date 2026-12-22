@@ -1,0 +1,3 @@
+crates/oskac/tests/fixtures/context.osk:21:11: error[E0296]: unused authority: `report` never uses its parameter `out`, so it declares authority it does not exercise; remove the parameter (bytes 423..434)
+    fix (maybe): remove the parameter `out`
+crates/oskac/tests/fixtures/context.osk:28:5: error[E0293]: `todo()` is not allowed in a release build; finish this code first (bytes 642..648)

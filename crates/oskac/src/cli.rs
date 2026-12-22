@@ -132,6 +132,15 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> [--json]
+                                           List what is in scope in a function:
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -294,6 +303,8 @@ pub(crate) struct CommandLine {
     /// `--filter <substring>`: `oskac test` runs only the tests whose
     /// names contain it.
     pub(crate) filter: Option<String>,
+    /// `--function <name>`: the function `oskac context` describes.
+    pub(crate) function: Option<String>,
     /// Why `--filter` is missing its substring, empty or repeated, or
     /// `--coverage-lcov=` has no path: a
     /// usage error.
@@ -399,6 +410,15 @@ impl CommandLine {
                         Ok(_) => line.refuse_usage("--workers is given more than once"),
                     }
                 }
+                // A flag after `--function` is not its name.
+                "--function" => match args.next_if(|next| !next.starts_with("--")) {
+                    Some(name) => line.function = Some(name),
+                    None => line.refuse_usage("--function needs a name after it"),
+                },
+                function if function.starts_with("--function=") => {
+                    line.function = Some(function["--function=".len()..].to_string());
+                }
+                "--json" => line.flags.json = true,
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
