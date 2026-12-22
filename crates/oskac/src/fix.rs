@@ -339,6 +339,10 @@ fn write(files: &Files, start: &Package, changed: &[Changed]) -> Result<(), Stri
 /// A refusal of the run, said with the rule it broke.
 fn describe(refusal: &rounds::Refusal, dir: Option<&str>) -> String {
     match refusal {
+        rounds::Refusal::ErrorNode(diagnostic) => format!(
+            "refusing to fix: the file holds text the parser could not read at {}",
+            located(diagnostic, dir)
+        ),
         rounds::Refusal::Outside { diagnostic, path } => format!(
             "refusing the fix for {} at {}: it edits `{path}`, which is not a file of the checked \
              program",

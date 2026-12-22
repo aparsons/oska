@@ -50,6 +50,9 @@ pub enum Stop {
 /// Why nothing may be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
+    /// The starting program's tree holds an error node (`E0171`, ADR
+    /// 0066): no fix is applied next to text the parser could not read.
+    ErrorNode(Diagnostic),
     /// The fix of this diagnostic edits a file that is not one of the
     /// checked program's: `path`.
     Outside {
@@ -89,6 +92,16 @@ pub fn fix(
     mut check: impl FnMut(&Package) -> CheckReport,
 ) -> Outcome {
     let start_report = check(&start);
+    if let Some(error_node) = start_report.diagnostics.iter().find(|d| d.code == "E0171") {
+        return Outcome {
+            applied: Vec::new(),
+            program: start.clone(),
+            report: start_report.clone(),
+            rounds: 0,
+            stop: None,
+            refusal: Some(Refusal::ErrorNode(error_node.clone())),
+        };
+    }
     // The authority the fixes are compared with: the report of the first
     // program in the run whose every module parses. A module that does not
     // parse reports no functions, and only its parse error, so the fixes
@@ -293,6 +306,26 @@ mod tests {
 
     fn program(source: &str) -> Package {
         Package::single_file("app.osk", source)
+    }
+
+    #[test]
+    #[test]
+    fn a_tree_with_an_error_node_is_refused_though_a_fix_is_available_elsewhere() {
+        let mut inner = semicolons(|at| (None, vec![replace(at, at + 1, "")]));
+        let check = move |program: &Package| {
+            let mut report = inner(program);
+            report.diagnostics.push(Diagnostic::new(
+                "E0171",
+                "error node",
+                Span { start: 0, end: 1 },
+            ));
+            report
+        };
+        let outcome = fix(program("a;b"), Options::default(), check);
+        assert!(matches!(outcome.refusal, Some(Refusal::ErrorNode(ref d)) if d.code == "E0171"));
+        assert!(outcome.applied.is_empty());
+        assert_eq!(outcome.rounds, 0);
+        assert_eq!(outcome.program.modules[0].source, "a;b");
     }
 
     #[test]
