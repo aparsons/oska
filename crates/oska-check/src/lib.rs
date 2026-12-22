@@ -60,6 +60,7 @@ pub mod coverage;
 mod decl_rules;
 mod dependencies;
 mod dependency_authority;
+mod effects;
 pub mod hashing;
 mod hoist;
 mod hole;
@@ -829,14 +830,11 @@ impl CheckReport {
             .map(|(key, value)| format!(",\n  \"{}\": {value}", json_escape(key)))
             .collect();
         let diagnostics: Vec<String> = self.diagnostics.iter().map(Diagnostic::to_json).collect();
-        let functions: Vec<String> = self
-            .functions
-            .iter()
-            .map(FunctionAuthority::to_json)
-            .collect();
-        let audit: Vec<String> = self.audit.iter().map(AuditSite::to_json).collect();
-        let attenuations: Vec<String> =
-            self.attenuations.iter().map(Attenuation::to_json).collect();
+        let authority = effects::section(
+            &self.functions.iter().collect::<Vec<_>>(),
+            &self.audit.iter().collect::<Vec<_>>(),
+            &self.attenuations.iter().collect::<Vec<_>>(),
+        );
         let contract_lines: Vec<String> = self
             .contracts
             .iter()
@@ -852,11 +850,8 @@ impl CheckReport {
         };
         let extra = format!("{notes}{extra}");
         format!(
-            "{{\n  \"diagnostics\": {},\n  \"functions\": {},\n  \"audit\": {},\n  \"attenuations\": {},\n  \"contracts\": {},\n  \"contract_counts\": {}{extra}\n}}\n",
+            "{{\n  \"diagnostics\": {},\n{authority},\n  \"contracts\": {},\n  \"contract_counts\": {}{extra}\n}}\n",
             json_lines(&diagnostics),
-            json_lines(&functions),
-            json_lines(&audit),
-            json_lines(&attenuations),
             json_lines(&contract_lines),
             contracts::counts_json(&self.contracts)
         )

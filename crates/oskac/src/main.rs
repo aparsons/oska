@@ -36,6 +36,7 @@ mod crash;
 mod dependencies;
 mod dispatch;
 mod doc;
+mod effects;
 mod embed;
 mod explain;
 mod fence;
@@ -70,6 +71,7 @@ mod target;
 mod test;
 mod update_checker;
 mod verdict;
+mod verify;
 
 fn main() -> ExitCode {
     crash::install();
