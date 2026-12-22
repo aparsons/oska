@@ -622,6 +622,9 @@ impl Printer<'_> {
             Visibility::Public => parts.push(text("pub ")),
         }
         parts.push(match &item.kind {
+            // The formatter refuses a file with an error node before it
+            // gets here (ADR 0066); keep the text as written if it does.
+            ItemKind::Error => text(self.src.get(item.span.start..item.span.end).unwrap_or("")),
             ItemKind::Fn(decl) => self.fn_decl(decl),
             ItemKind::Use(decl) => {
                 let path: Vec<&str> = decl.path.iter().map(|i| i.name.as_str()).collect();

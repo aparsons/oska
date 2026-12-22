@@ -211,10 +211,11 @@ The lexer and the parser report these. A syntax error is the only diagnostic of 
 | `E0164` | `pub use`. A re-export is not defined. | Remove `pub`. | machine |
 | `E0165` | `#[integration]` on an item other than a `test`. | None. | — |
 | `E0170` | `#[capability]` on an item other than a `struct`, in the prelude. In user code the attribute is `E0132` instead: no program can reach this code, so it has no example. | Remove the attribute. | machine |
+| `E0171` | A syntax tree that holds an error node: text the parser could not read. Such a tree is for reading only, so `oskac build`, `run` and `test` refuse it. The parser makes no error node yet (spec #1222): no program can reach this code, so it has no example. | Fix the syntax errors `oskac check` reports. | — |
 
 ### Syntax examples
 
-Each code has a program that fails with exactly that code and the same program fixed. `E0170` has no example: the checker reports it only for the prelude, and user code gets `E0132` instead, so no program can reach it.
+Each code has a program that fails with exactly that code and the same program fixed. `E0170` has no example: the checker reports it only for the prelude, and user code gets `E0132` instead, so no program can reach it. `E0171` has none either: the parser makes no error node yet.
 
 #### `E0001`
 

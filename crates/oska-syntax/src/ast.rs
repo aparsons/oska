@@ -333,6 +333,23 @@ pub struct Module {
     pub span: Span,
 }
 
+impl Module {
+    /// Whether the tree holds an [error node](ItemKind::Error), at the top
+    /// level or among the methods of an `impl` or `trait`. A tree that does
+    /// is for reading only: build, run and test refuse it (ADR 0066).
+    pub fn has_error_node(&self) -> bool {
+        fn any(items: &[Item]) -> bool {
+            items.iter().any(|item| match &item.kind {
+                ItemKind::Error => true,
+                ItemKind::Impl(decl) => any(&decl.methods),
+                ItemKind::Trait(decl) => any(&decl.methods),
+                _ => false,
+            })
+        }
+        any(&self.items)
+    }
+}
+
 /// A top-level declaration. Modules contain only items: there is no
 /// module-level code that runs on load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +391,11 @@ pub enum ItemKind {
     Enum(EnumDecl),
     Impl(ImplDecl),
     Trait(TraitDecl),
+    /// An **error node**: source text the parser could not read (ADR
+    /// 0066). The parser makes none yet. A tree that holds one is for
+    /// reading only: `oskac build`, `run` and `test` refuse it
+    /// (`E0171`). Its item's span covers the unread text.
+    Error,
 }
 
 /// `trait Name<generics> { methods }`. A method either ends after its

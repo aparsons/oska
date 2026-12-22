@@ -42,7 +42,7 @@
 //! which carry a machine-applicable fix is in `docs/checker.md`; a
 //! conformance test keeps it in step with `codes`.
 
-use oska_syntax::ast::Module;
+use oska_syntax::ast::{Item, ItemKind, Module};
 use oska_syntax::{json_escape, Diagnostic, Location, Span};
 
 pub mod api;
@@ -59,6 +59,8 @@ pub mod coverage;
 mod decl_rules;
 mod dependencies;
 mod dependency_authority;
+#[cfg(test)]
+mod error_node_tests;
 pub mod hashing;
 mod hoist;
 mod infer;
@@ -1031,6 +1033,30 @@ pub fn check_toolchain_rt() -> CheckReport {
     }
 }
 
+/// `E0171`: a tree that holds an error node is for reading only (ADR
+/// 0066). Reporting it leaves the report with a diagnostic, so it carries
+/// no checked program and `oskac build`, `run` and `test` refuse it. The
+/// parser makes no error node yet; this is the invariant's one door.
+fn refuse_error_nodes(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
+    fn visit(items: &[Item], diagnostics: &mut Vec<Diagnostic>) {
+        for item in items {
+            match &item.kind {
+                ItemKind::Error => diagnostics.push(Diagnostic::new(
+                    "E0171",
+                    "the syntax tree holds text the parser could not read, so it cannot be built or run",
+                    item.span,
+                )),
+                ItemKind::Impl(decl) => visit(&decl.methods, diagnostics),
+                ItemKind::Trait(decl) => visit(&decl.methods, diagnostics),
+                _ => {}
+            }
+        }
+    }
+    if module.has_error_node() {
+        visit(&module.items, diagnostics);
+    }
+}
+
 fn check_source(
     src: &str,
     module: &Module,
@@ -1039,6 +1065,7 @@ fn check_source(
     toolchain_rt: bool,
 ) -> CheckReport {
     let mut diagnostics = Vec::new();
+    refuse_error_nodes(module, &mut diagnostics);
     if !toolchain_rt {
         toolchain::module(src, &mut diagnostics);
     }

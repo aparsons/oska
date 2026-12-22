@@ -86,10 +86,55 @@ use crate::{
     join, lex_from, resolve_escape, Diagnostic, Edit, Keyword, Punct, Span, Token, TokenKind,
 };
 
+/// What the parser read from a source file: the tree and every syntax
+/// error (ADR 0066, spec #1222).
+///
+/// The parser does not recover yet, so it stops at the first error: then
+/// `errors` holds that one error and `module` has no items. The tree
+/// holds no [error node](crate::ast::ItemKind::Error) either. Code that
+/// builds or runs a program takes the tree only when `errors` is empty
+/// and [`Module::has_error_node`] is false.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseResult {
+    pub module: Module,
+    pub errors: Vec<Diagnostic>,
+}
+
+impl ParseResult {
+    /// The tree when the source has no syntax error, else the first error.
+    pub fn into_result(self) -> Result<Module, Diagnostic> {
+        match self.errors.into_iter().next() {
+            Some(first) => Err(first),
+            None => Ok(self.module),
+        }
+    }
+}
+
+/// Parse a whole source file, as [`parse_module`] does, and return the
+/// tree together with all syntax errors.
+pub fn parse_module_result(src: &str) -> ParseResult {
+    match module(src, Mode::User) {
+        Ok(module) => ParseResult {
+            module,
+            errors: Vec::new(),
+        },
+        Err(error) => ParseResult {
+            module: Module {
+                items: Vec::new(),
+                span: Span {
+                    start: 0,
+                    end: src.len(),
+                },
+            },
+            errors: vec![error],
+        },
+    }
+}
+
 /// Parse a whole source file: a sequence of items separated by line
 /// breaks. Stops at the first error.
 pub fn parse_module(src: &str) -> Result<Module, Diagnostic> {
-    module(src, Mode::User)
+    parse_module_result(src).into_result()
 }
 
 /// Parse the source of the **prelude**, which declares what user code

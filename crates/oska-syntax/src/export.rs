@@ -243,6 +243,7 @@ fn item(item: &Item) -> Json {
         ItemKind::Enum(decl) => enum_item(item, decl),
         ItemKind::Impl(decl) => impl_item(item, decl),
         ItemKind::Trait(decl) => trait_item(item, decl),
+        ItemKind::Error => item_node("ErrorItem", item).done(),
     }
 }
 

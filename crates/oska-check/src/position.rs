@@ -291,7 +291,7 @@ impl Globals {
                     }
                 }
             }
-            ItemKind::Use(_) | ItemKind::Test(_) => {}
+            ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Error => {}
         }
     }
 
@@ -542,6 +542,7 @@ impl Builder<'_> {
                 self.expr(&c.value);
             }
             ItemKind::Test(t) => self.block(&t.body),
+            ItemKind::Error => {}
             ItemKind::Struct(s) => {
                 self.define(s.name.span, Kind::Type, &s.name.name, None);
                 let mark = self.generic_params(&s.generics);

@@ -44,7 +44,7 @@ impl Walk<'_> {
             ItemKind::Test(t) => self.block(&t.body),
             ItemKind::Impl(imp) => imp.methods.iter().for_each(|m| self.item(m)),
             ItemKind::Trait(t) => t.methods.iter().for_each(|m| self.item(m)),
-            ItemKind::Use(_) | ItemKind::Struct(_) | ItemKind::Enum(_) => {}
+            ItemKind::Use(_) | ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Error => {}
         }
     }
 
