@@ -200,8 +200,8 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         oska_run::set_workers(count);
     }
     let filter = line.filter.as_deref();
-    // Only `context` takes a function.
-    if line.function.is_some() && positional.first() != Some(&"context") {
+    // Only `context` takes a function or a position.
+    if (line.function.is_some() || line.at.is_some()) && positional.first() != Some(&"context") {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -387,7 +387,12 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             fmt::command(rest.first().copied(), flags)
         }
         ["context", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
-            crate::context::command(rest.first().copied(), line.function.as_deref(), flags)
+            crate::context::command(
+                rest.first().copied(),
+                line.function.as_deref(),
+                line.at.as_deref(),
+                flags,
+            )
         }
         ["explain", code] => explain::command(code, flags),
         ["doc", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {

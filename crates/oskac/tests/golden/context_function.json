@@ -2,6 +2,7 @@
   "command": "context",
   "function": "report",
   "path": "crates/oskac/tests/fixtures/context.osk",
+  "at": null,
   "span": {"start":413,"end":650},
   "signature": "fn report(out: Stdout, read: FsRead, name: String, count: Int) -> Int",
   "errors": 0,

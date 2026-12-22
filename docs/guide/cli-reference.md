@@ -133,8 +133,10 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
-    oskac context [path] --function <name> [--json]
-                                           List what is in scope in a function:
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
                                            its parameters and locals with their
                                            types, the module's items and
                                            imports, the prelude and std names
@@ -745,6 +747,12 @@ Every code has an entry with its meaning, a program that fails with it, and the 
 
 ```sh
 oskac context src/main.osk --function report --json
+```
+
+`oskac context [path] --at [file:]<line>:<col> [--json]` gives the same for the function that holds a position (line and column count from 1; give the file for a package of several files), with only the names in scope there: a `let` below the position, or in a block that has closed, is not listed.
+
+```sh
+oskac context src/main.osk --at 16:22 --json
 ```
 
 It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network. It works on a program with errors, and prints the same bytes on every run. `--json` is the same as `--format=json`. An unknown function exits with 2 and names the closest one. The shape is in the [checker reference](../checker.md#agent-queries).

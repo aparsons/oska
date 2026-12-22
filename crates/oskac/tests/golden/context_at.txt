@@ -1,0 +1,37 @@
+function report (crates/oskac/tests/fixtures/context_at.osk, bytes 276..546)
+signature: fn report(out: Stdout, read: FsRead, count: Int) -> Int
+at: crates/oskac/tests/fixtures/context_at.osk:16:22 (byte 481)
+
+parameters:
+  out: Stdout
+  read: FsRead
+  count: Int
+
+locals:
+  before: Int
+  docs: DirRead
+  inner: Int
+
+items:
+  fn double: fn double(n: Int) -> Int
+  fn report: fn report(out: Stdout, read: FsRead, count: Int) -> Int
+
+imports:
+  none
+
+prelude:
+  Stdin, Stdout, Stderr, Fs, FsRead, FsWrite, Dir, DirRead, DirWrite, FileRead, FileWrite, FileKind, Metadata, Net, NetConnect, HostConnect, Connection, NetListen, LoopbackListen, Acme, AcmeDomain, Env, Secret, Clock, Random, ClassLevel, Declassify, Option, Result, Array, ArrayLengthError, List, Bytes, Range, Path, Args, IoError, Scope, Task, dbg, todo, Eq, Ordering, Ord, Hash, Display, From
+
+std:
+  none
+
+capabilities:
+  out: Stdout
+  read: FsRead
+  docs: DirRead from read.restrict_to("docs")
+
+contracts:
+  double (callee, runtime-checked): requires n >= 0
+
+holes:
+  bytes 495..501: expects (unknown); names of that type: none; capabilities: out: Stdout, read: FsRead, docs: DirRead

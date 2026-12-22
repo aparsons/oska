@@ -119,6 +119,7 @@ A `test` body sees one built-in value, `t`, of the type `TestContext`, which is 
   "command": "context",
   "function": "report",
   "path": "prog.osk",
+  "at": null,
   "span": {"start":413,"end":650},
   "signature": "fn report(out: Stdout, name: String, count: Int) -> Int",
   "errors": 0,
@@ -134,7 +135,7 @@ A `test` body sees one built-in value, `t`, of the type `TestContext`, which is 
 }
 ```
 
-- `function`, `path`, `span`, `signature`: the function, the file it is written in and its whole declaration.
+- `function`, `path`, `at`, `span`, `signature`: the function, the file it is written in, the position asked for (`null` for `--function`; see below) and the function's whole declaration.
 - `errors`: the number of diagnostics of the program.
 - `parameters`: the receiver and the parameters, in order, with their types as written. `locals`: every `let`, `for`, closure and pattern name in the body, in source order, with its solved type, or `null`; a name may be in scope in part of the body only.
 - `items`: the declarations of the function's module, in source order: `kind` is `fn`, `method`, `const`, `struct`, `enum` or `trait`, and `type` is a function's signature or a constant's type, `null` for a type. A function is named as the authority report names it.
@@ -145,6 +146,15 @@ A `test` body sees one built-in value, `t`, of the type `TestContext`, which is 
 - `holes`: each `todo()` in the function with the type it must give, the names of that type in scope and the capabilities in scope.
 
 Without `--json` the text has the heading `function <name> (<path>, bytes <a>..<b>)`, the `signature:` line, and the sections `parameters`, `locals`, `items`, `imports`, `prelude`, `std`, `capabilities`, `contracts` and `holes`, each with one indented line per entry, or `none`.
+
+### `oskac context [path] --at [file:]<line>:<column> [--json]`
+
+The same object as `--function`, for the function that holds the position, with the names narrowed to those in scope there. `line` and `column` count from 1, the column in characters, as `oskac check` prints a location. `file` names the file of a package (`src/main.osk`, as the diagnostics give it) and is needed only when the package has more than one; for a single file it may be left out. `--function` and `--at` together are a usage error (exit 2).
+
+- `at` is `{"offset":n,"line":l,"column":c}`: the position, with `offset` the byte offset into `path`. The text form adds an `at:` line after the heading.
+- `locals` and the local entries of `capabilities` list only the names usable at the position: a `let` is in scope from the end of its statement to the end of the block that holds it, a `for` or closure name inside its body, a `match` binding inside its arm. A name bound later in the block, or in a block that has closed, is left out, and a name that an inner `let` shadows is listed once for each binding that is in scope. `parameters`, `items`, `imports`, `prelude`, `std` and `contracts` are those of the function, whatever the position, and `holes` lists every `todo()` of the function (each hole's `names` are the names in scope at that hole).
+- Names are the authority report's, as for `--function`: `items`, `contracts[].function` and `function` join with `oskac check --format=json`.
+- A position that is in no function (an item's header, a comment between items) is `not_in_function`, with every function as `functions`. A file the package lacks is `unknown_file` with `files`; a line or column past the end of the file, or several files with no `file`, is `bad_position`. All exit with 2.
 
 ## The prelude
 

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// A small program for the golden test of `oskac context --at` (#1405): a
+// position inside a nested block, where some names are in scope and some
+// are not yet or no longer.
+fn double(n: Int) -> Int
+    requires n >= 0
+{
+    n + n
+}
+
+fn report(out: Stdout, read: FsRead, count: Int) -> Int {
+    let before = double(count)
+    if before > 1 {
+        let docs = read.restrict_to("docs")
+        let inner = before + 1
+        let marker = inner
+        todo()
+    }
+    let after = before + 1
+    after
+}

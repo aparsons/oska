@@ -132,8 +132,10 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
-    oskac context [path] --function <name> [--json]
-                                           List what is in scope in a function:
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
                                            its parameters and locals with their
                                            types, the module's items and
                                            imports, the prelude and std names
@@ -305,6 +307,8 @@ pub(crate) struct CommandLine {
     pub(crate) filter: Option<String>,
     /// `--function <name>`: the function `oskac context` describes.
     pub(crate) function: Option<String>,
+    /// `--at [file:]<line>:<column>`: the position `oskac context` describes.
+    pub(crate) at: Option<String>,
     /// Why `--filter` is missing its substring, empty or repeated, or
     /// `--coverage-lcov=` has no path: a
     /// usage error.
@@ -415,6 +419,14 @@ impl CommandLine {
                     Some(name) => line.function = Some(name),
                     None => line.refuse_usage("--function needs a name after it"),
                 },
+                // A flag after `--at` is not its position.
+                "--at" => match args.next_if(|next| !next.starts_with("--")) {
+                    Some(at) => line.at = Some(at),
+                    None => line.refuse_usage("--at needs a position after it"),
+                },
+                at if at.starts_with("--at=") => {
+                    line.at = Some(at["--at=".len()..].to_string());
+                }
                 function if function.starts_with("--function=") => {
                     line.function = Some(function["--function=".len()..].to_string());
                 }
