@@ -13,6 +13,7 @@ crates/oskac/tests/fixtures/classification_llm.osk E0323
 crates/oskac/tests/fixtures/classification_net.osk E0328
 crates/oskac/tests/fixtures/classification_sink.osk E0323
 crates/oskac/tests/fixtures/contract_placement.osk E0218
+crates/oskac/tests/fixtures/obligations.osk E0253
 crates/oskac/tests/fixtures/qualified_removed.osk E0273
 crates/oskac/tests/fixtures/store_queries_bad.osk E0227
 crates/oskac/tests/fixtures/unknown_method_closure.osk E0228
