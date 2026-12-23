@@ -168,7 +168,10 @@ fn a_backtick_that_is_not_a_whole_module_fence_gets_no_fix() {
         (
             "closed_inside",
             format!("```oska\n{UNFENCED}```\n{UNFENCED}```\n"),
-            vec![E, E, E],
+            // The second copy of the program is intact, and its names
+            // clash with the first (E0202): a type error outside every
+            // error node is listed too (#1230).
+            vec![E, E, "E0202", E],
         ),
         (
             "backtick_in_info",
