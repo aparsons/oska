@@ -141,6 +141,14 @@ USAGE:
                                            holds with their ceilings, and the
                                            contracts that apply; read-only,
                                            works on a program with errors
+    oskac explain-type <Type> [path] [--json]
+                                           Say what a type is: its definition,
+                                           fields or variants, methods and
+                                           traits, whether it is a capability,
+                                           and how trust and classification
+                                           flow through it; works on prelude,
+                                           std and your own types, and a typo
+                                           gives the closest names; read-only
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the

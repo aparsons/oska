@@ -1,0 +1,30 @@
+{
+  "command": "explain-type",
+  "type": "Note",
+  "origin": "user",
+  "module": "pkg.main",
+  "path": "crates/oskac/tests/fixtures/explain_type.osk",
+  "span": {"start":327,"end":414},
+  "kind": "struct",
+  "errors": 0,
+  "definition": "struct Note { pub title: String, pub body: Untrusted<String>, count: Int }",
+  "description": "",
+  "generics": [],
+  "fields": [
+    {"name":"title","type":"String","public":true},
+    {"name":"body","type":"Untrusted<String>","public":true},
+    {"name":"count","type":"Int","public":false}
+  ],
+  "variants": [],
+  "methods": [
+    {"name":"new","on":"Note","signature":"pub fn new(title: String, body: Untrusted<String>) -> Note","public":true},
+    {"name":"size","on":"Note","signature":"pub fn size(self) -> Int","public":true}
+  ],
+  "traits": [
+    {"name":"Describe","impl":"impl Describe for Note"}
+  ],
+  "implemented_by": [],
+  "capability": {"is_capability":false,"builtin":false,"holds":[]},
+  "trust": {"carries_flag":false,"through":["title","body"],"note":"the type is itself trusted; it holds values that carry the flag, and they keep it: title, body."},
+  "classification": {"carries_flag":false,"ceiling":false,"through":["title","body"],"note":"the type is itself `Public`; it holds values that carry a classification or a ceiling, and they keep it: title, body."}
+}

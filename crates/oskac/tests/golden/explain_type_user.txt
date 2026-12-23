@@ -1,0 +1,17 @@
+struct Note (user, pkg.main)
+file: crates/oskac/tests/fixtures/explain_type.osk, bytes 327..414
+definition: struct Note { pub title: String, pub body: Untrusted<String>, count: Int }
+fields:
+  pub title: String
+  pub body: Untrusted<String>
+  count: Int
+variants:
+  none
+methods:
+  pub fn new(title: String, body: Untrusted<String>) -> Note
+  pub fn size(self) -> Int
+traits:
+  impl Describe for Note
+capability: no
+trust: the type is itself trusted; it holds values that carry the flag, and they keep it: title, body.
+classification: the type is itself `Public`; it holds values that carry a classification or a ceiling, and they keep it: title, body.

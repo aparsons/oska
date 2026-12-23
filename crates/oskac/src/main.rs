@@ -38,6 +38,7 @@ mod dispatch;
 mod doc;
 mod embed;
 mod explain;
+mod explain_type;
 mod fence;
 mod fix;
 mod fmt;

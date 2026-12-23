@@ -389,6 +389,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         ["context", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             crate::context::command(rest.first().copied(), line.function.as_deref(), flags)
         }
+        ["explain-type", name, rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            crate::explain_type::command(name, rest.first().copied(), flags.json)
+        }
         ["explain", code] => explain::command(code, flags),
         ["doc", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             doc::command(rest.first().copied(), flags)

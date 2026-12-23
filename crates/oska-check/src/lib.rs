@@ -60,6 +60,7 @@ pub mod coverage;
 mod decl_rules;
 mod dependencies;
 mod dependency_authority;
+pub mod explain_type;
 pub mod hashing;
 mod hoist;
 mod hole;

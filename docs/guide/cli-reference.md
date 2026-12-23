@@ -142,6 +142,14 @@ USAGE:
                                            holds with their ceilings, and the
                                            contracts that apply; read-only,
                                            works on a program with errors
+    oskac explain-type <Type> [path] [--json]
+                                           Say what a type is: its definition,
+                                           fields or variants, methods and
+                                           traits, whether it is a capability,
+                                           and how trust and classification
+                                           flow through it; works on prelude,
+                                           std and your own types, and a typo
+                                           gives the closest names; read-only
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -748,6 +756,17 @@ oskac context src/main.osk --function report --json
 ```
 
 It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network. It works on a program with errors, and prints the same bytes on every run. `--json` is the same as `--format=json`. An unknown function exits with 2 and names the closest one. The shape is in the [checker reference](../checker.md#agent-queries).
+
+## `oskac explain-type`
+
+`oskac explain-type <Type> [path] [--json]` says what a type is, so you call a method that exists and use the type safely: its definition, its fields or variants, its methods and the traits it implements, whether it is a capability and which built-in capabilities it holds, and how trust and classification flow through it. It works on the prelude, on `std` and on the types of your program (`path` is a file or a package directory, as for `check`; with none, the package in the current directory, if there is one). A bare name finds a type of your program first, then the prelude, then the built-in primitives, then `std`; write the module for another (`std.sql.Db`). It is separate from `oskac explain`, which explains a diagnostic code.
+
+```sh
+oskac explain-type Note src/main.osk --json
+oskac explain-type std.sql.Db --json
+```
+
+A name that is no type exits with 2 and gives the closest names (`unknown_type`, with `suggestions`). It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network, and prints the same bytes on every run. The shape is in the [checker reference](../checker.md#agent-queries).
 
 ## `oskac explain`
 
