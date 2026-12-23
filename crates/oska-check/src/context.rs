@@ -638,13 +638,13 @@ fn resolve(known: &[String], name: &str) -> Result<String, ContextError> {
 
 /// A package of one module and no manifest is a single file, whose
 /// functions the report names plainly.
-fn is_single_file(package: &Package) -> bool {
+pub(crate) fn is_single_file(package: &Package) -> bool {
     package.modules.len() == 1 && package.manifest.is_none() && package.dependencies.is_empty()
 }
 
 /// The authority report's name of the function written `local` in the
 /// module `module`.
-fn authority_name(single: bool, module: &str, local: &str) -> String {
+pub(crate) fn authority_name(single: bool, module: &str, local: &str) -> String {
     if single {
         local.to_string()
     } else {

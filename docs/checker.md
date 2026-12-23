@@ -166,17 +166,22 @@ What is still open before `oskac check --release` passes. It checks the program 
 "count":1,
 "obligations":[
     {"kind":"todo","code":"E0293","path":"prog.osk","span":{"start":507,"end":513},"message":"`todo()` is not allowed in a release build; finish this code first","detail":"Int","next_step":"replace `todo()` with code that gives a value of type `Int`; ...","needs_human":false}
+  ],
+"requires":[
+    {"kind":"requires","callee":"step","requires":"requires n > 0","path":"prog.osk","span":{"start":688,"end":692},"next_step":"make `n > 0` hold at this call: establish it before the call, or check it where the call is"}
   ]
 }
 ```
 
-- `kind`: `todo` (`E0293`), `unused_capability` (`E0296`, `E0297`), `missing_match_arm` (`E0253`), `debug_call` (`E0216`), or `error` for any other diagnostic of the release check, so a program refused for another reason is never listed as done.
+- `kind`: `todo` (`E0293`), `unused_capability` (`E0296`, `E0297`), `missing_match_arm` (`E0253`), `debug_call` (`E0216`), `untrusted_value` (`E0300`), `needs_declassify` (`E0321`, `E0323`, `E0328`), or `error` for any other diagnostic of the release check, so a program refused for another reason is never listed as done.
 - `code`, `path`, `span`, `message`: the diagnostic the release check reports.
 - `detail`: the type a `todo()` must give, the patterns a `match` leaves out, otherwise `null`.
 - `next_step`: what to do, one line. It never names `assume_trusted` or `Declassify` (ADR 0079).
-- `needs_human`: `true` when only a person may settle the entry and an agent must not apply a repair. `false` for every kind above.
+- `needs_human`: `true` when only a person may settle the entry and an agent must not apply a repair. `true` for `needs_declassify` (a place that needs a lowered classification, ADR 0029) and `false` for every other kind. A `needs_declassify` entry is a request for a person and is never offered as a repair; its `message` and `next_step` never name `Declassify` and never offer a repair: the `message` is the diagnostic's statement of what is wrong, cut before its advice (a test fails if a diagnostic is reworded so that advice slips through, and the `message` then falls back to the code alone).
+- `untrusted_value`: untrusted text or bytes reaches a position that needs trusted ones. ADR 0079 has the fitting `std.validate` validator named first, but `std.validate` (spec #1308) is not built, so the entry has no suggested validator and its `next_step` says so. Once it exists the validator goes in `detail`. The `message` is the diagnostic's without its offer of a trust assertion: a new trust assertion is a widening that a person approves (ADR 0079).
+- `requires`: one entry for each `requires` clause of each function a call in the program meets: `kind` (always `requires`), the `callee` (named as in the authority report: `pkg.util.step` for a function of another module, `Type.method` for a method, resolved from the call's definition, so a same-named function in another module is not mistaken for it), the clause as written, the call's `path` and `span` (the callee's name), and a `next_step` (establish the clause before the call). It is kept apart from `obligations` because it is no open obligation. A `requires` is checked when the function runs, so it is not an open obligation: `oskac check --release` passes with it, and `count` and `obligations` stay empty exactly when it passes. `requires` is `[]` when no call has one.
 
-Entries are in source order. Without `--json` the text has one line per entry and a `next:` line under it, or `no open obligations`.
+Entries are in source order. Without `--json` the text has one line per entry and a `next:` line under it, or `no open obligations`; a `call NAME (bytes A..B) must meet: CLAUSE` line follows for each `requires` entry.
 
 ## The prelude
 
