@@ -220,6 +220,43 @@ Entries are in source order. Without `--json` the text has one line per entry an
 
 Without `--json` the text has the heading `<kind> <name> (<origin>, <module>)`, a `file:` line for a program's type, `definition:`, an optional `description:`, the sections `fields`, `variants`, `methods` and `traits` (and `implemented by` for a trait), and the `capability:`, `trust:` and `classification:` lines.
 
+### `oskac effects [path] [--function <name>]`
+
+Prints the authority section of `oskac check --format=json` as an object of its own: the keys `functions`, `audit` and `attenuations`, in that order, laid out as the check report lays them out. One function builds both (`CheckReport::effects_json` and `to_json`), so for the whole program the three keys' lines are the check report's bytes. With `--function <name>` (a name of the report or its end, as for `context`) the arrays hold that function's entry, the audit sites in it and its attenuations. A failed lookup is `unknown_function` or `ambiguous_function` as for `context`, exit code 2. `effects` always prints JSON, and works on a program with errors (the report then holds what the checker could solve).
+
+```json
+{
+  "functions": [
+    {"name":"report","authority":["Stdout","FsRead"],"via":[{"param":"out","capabilities":["Stdout"]}],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": []
+}
+```
+
+### `oskac verify [path] [--baseline=<file>] [--json]`
+
+One verdict on whether a program is ready. It runs what exists and adds no rule: the release check (`check --release`), the authority baseline when `--baseline` is given, the contract counts, and `oskac test` (as a child of the same binary, output discarded). The shape, one key per line:
+
+```json
+{
+  "command": "verify",
+  "path": "prog.osk",
+  "verdict": "incomplete",
+  "exit_code": 0,
+  "reason": "not established: guard, baseline",
+  "release": {"status":"pass","errors":0,"next":"none"},
+  "guard": {"status":"not-run","reason":"...","next":"..."},
+  "baseline": {"status":"not-run","file":null,"reason":"...","next":"..."},
+  "contracts": {"status":"reported","counts":{"runtime-checked":0,"proved":0,"counterexample":0},"next":"..."},
+  "tests": {"status":"pass","exit_code":0,"next":"none"}
+}
+```
+
+- `verdict` is `ok` (exit code 0: every part ran and passed), `incomplete` (exit code 0: nothing failed, but a part is `not-run` or `none-found`; the top-level `reason` names them), `failed` (1: a release diagnostic, a failed test, an unreadable baseline or a `counterexample` contract) or `widened` (3: the authority goes past the baseline, as `check --baseline`; 3 wins over 1, as in `check`). `ok` is never printed while a part did not run.
+- Every part has `status` and `next`, the command to run or `none`. `release` is `pass` or `fail` (`errors` counts diagnostics). `baseline` is `pass`, `widened`, `error` (`message` says why), `skipped` or `not-run`. `contracts` counts by status (ADR 0045): `reported`, or `counterexample` when the count of that status is not zero, which fails the verdict (`check --release` does not fail on it: nothing produces one yet and no diagnostic code exists, so `verify` is the gate). `tests` is `pass`, `none-found` (the program has no tests), `fail` (`exit_code` is the child's) or `skipped` when the release check failed. A `not-run` part has a `reason`.
+- `guard`: `oskac check --guard <base>` (ADR 0078) is not built yet, so this part is always `not-run`, and the verdict of a program that passes everything else is `incomplete`, never `ok`. When the guard exists it joins here, with exit code 3 for a weakening.
+
 ## The prelude
 
 The prelude is Oska source, `crates/oska-check/src/prelude.osk`, parsed with `parse_prelude`. It declares the built-in capabilities as `#[capability]` structs with private fields, the core types (`Option`, `Result`, `List`, `Range`, `Path`, `Args`, `IoError`) with the few methods the examples and tests use, structured concurrency (`Scope`, whose `spawn(task: cap fn() -> T)` returns a `Task<T>`, whose `join()` returns `T`; `scope |s| { ... }` binds `s: Scope`), the `dbg` and `todo` functions, and the core traits (`Eq`, `Ord`, `Hash`, `Display`, `From`) and the enum `Ordering` that `Ord.cmp` returns. The primitive types (`Int`, `I8` to `I64`, `U8` to `U64`, `Bool`, `String`) and `()` are built into the checker. The prelude implements `Display` for `String`, `Int`, and `IoError`, and `Ord` for the integer types, `Bool`, `String`, and `Option<T>` and `List<T>` when `T` is `Ord` (`None` before `Some`; lists lexicographic, a prefix first; `<`, `<=`, `>` and `>=` on them are `cmp` and a test of the `Ordering`) (ADR 0034; `Float` and `Secret<T>` are refused with a message that names `total_cmp` or `constant_time_eq`). `<`, `<=`, `>` and `>=` take integers, `Float`, `Bool`, `String`, and an `Option` or `List` of an `Ord` type; any other operand, a type of your own with `impl Ord` included, is `E0223`. It implements `Hash` for the integer types, `Bool`, `String`, `Path`, `Bytes`, and `Option<T>` and `List<T>` when `T` is `Hash`, and a struct or enum the program declares is `Hash` without an `impl` when all its fields are (a derived hash); an `impl Hash` the program writes is used instead. The hash is a fixed, unseeded 64-bit FNV-1a, the same on every platform and both backends (ADR 0028). A part that is not `Hash`, such as a `Result` or a capability, leaves the type without it (`E0265`). A type, enum or trait that a program declares wins over a prelude type of the same name in that program (ADR 0052); two declarations of one name in a program are `E0202`. `Budget`, `Reservation`, `Allowance`, `Spending`, `OverBudget`, `Sched`, `Spawn`, `TestContext`, `Approver`, `Approval`, `ApprovalRequest` and `ApprovalError` are not in the prelude: they are in `std.budget`, `std.sched`, `std.proc`, `std.test` and `std.approval`. The manifest's `edition` key versions the prelude. See the [prelude guide](guide/prelude.md).

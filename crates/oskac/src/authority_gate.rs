@@ -84,7 +84,11 @@ fn write(report: &CheckReport, file: &str) -> Result<(), String> {
 /// Compare `report`, which has no diagnostics, with the baseline or
 /// grant (`kind`) in `file`; an error when the file cannot be read or
 /// the diff cannot be made.
-fn compared(report: &CheckReport, kind: Against, file: &str) -> Result<AuthorityDiff, String> {
+pub(crate) fn compared(
+    report: &CheckReport,
+    kind: Against,
+    file: &str,
+) -> Result<AuthorityDiff, String> {
     let word = kind.word();
     std::fs::read_to_string(file)
         .map_err(|err| format!("cannot read the {word} {file}: {err}"))

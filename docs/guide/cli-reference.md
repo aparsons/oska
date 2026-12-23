@@ -158,6 +158,18 @@ USAGE:
                                            flow through it; works on prelude,
                                            std and your own types, and a typo
                                            gives the closest names; read-only
+    oskac effects [path] [--function <name>] [--json]
+                                           Print the authority of the program
+                                           or of one function: the same JSON
+                                           as the authority part of check
+                                           --format=json; read-only
+    oskac verify [path] [--baseline=<file>] [--json]
+                                           One verdict on whether this is ready:
+                                           the release check, the authority
+                                           baseline, the contract counts and
+                                           the tests, each with its status and
+                                           the next command; exit codes of
+                                           check (3 for a widening)
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -792,6 +804,14 @@ oskac explain-type std.sql.Db --json
 ```
 
 A name that is no type exits with 2 and gives the closest names (`unknown_type`, with `suggestions`). It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network, and prints the same bytes on every run. The shape is in the [checker reference](../checker.md#agent-queries).
+
+## `oskac effects`
+
+`oskac effects [path] [--function <name>]` prints the authority of the program, or of one function: the `functions`, `audit` and `attenuations` keys of `oskac check --format=json`, as an object of their own, byte for byte the lines the check report has (one code builds both). `--function` takes a name of the report or the end of one, as `context` does. It always prints JSON. It writes no file, runs nothing, uses no network, and works on a program with errors. See the [checker reference](../checker.md#agent-queries).
+
+## `oskac verify`
+
+`oskac verify [path] [--baseline=<file>] [--json]` answers "is this ready" in one object: the release check (`oskac check --release`), the authority baseline when you pass one, the contract counts by status, and the tests (`oskac test`). Each part has a `status` and the `next` command to run. It adds no rule and never says more than the checker established: a part that did not run says `not-run` with its `reason`, and then the verdict is `incomplete`, not `ok`, with exit code 0 when nothing failed. Today the guard (`oskac check --guard`) is not built, so a passing program is `incomplete`. The exit codes of failures are `oskac check`'s: 1 for a diagnostic, a failed test or a `counterexample` contract, 3 when the authority went past the baseline (3 wins over 1). It runs your tests, so it runs your program's test code; it writes no file and uses no network of its own. See the [checker reference](../checker.md#agent-queries).
 
 ## `oskac explain`
 

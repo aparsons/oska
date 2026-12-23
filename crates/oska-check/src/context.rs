@@ -609,7 +609,7 @@ fn enclosing_fn(module: &Module, offset: usize) -> Option<&FnDecl> {
 }
 
 /// The report's name for the function `name` asks for.
-fn resolve(known: &[String], name: &str) -> Result<String, ContextError> {
+pub(crate) fn resolve(known: &[String], name: &str) -> Result<String, ContextError> {
     if known.iter().any(|k| k == name) {
         return Ok(name.to_string());
     }
