@@ -231,9 +231,6 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
                 _ => {}
             }
         }
-        // One error for a broken item: the first unreadable text is its
-        // cause, and what follows in the item is a follow-on of it.
-        found.truncate(1);
         // The parse error of an item that holds unreadable text is the
         // follow-on of that text, unless it starts before it.
         let first_found = broken

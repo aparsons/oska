@@ -1023,6 +1023,20 @@ pub(crate) fn lex_recovering(src: &str, start: usize) -> (Vec<Token>, Vec<Commen
             Ok(None) => break,
             Err(error) => {
                 lexer.recover(token_start, &error);
+                // A run of one unreadable character (the backticks of a
+                // Markdown fence) is one error, on its first character.
+                let repeats = error.code == "E0001"
+                    && tokens.last().is_some_and(|t| {
+                        t.kind == TokenKind::Error
+                            && t.span.end == token_start
+                            && src[t.span.start..].starts_with(&src[token_start..lexer.pos])
+                    });
+                if repeats {
+                    if let Some(last) = tokens.last_mut() {
+                        last.span.end = lexer.pos;
+                    }
+                    continue;
+                }
                 if errors.len() < MAX_SYNTAX_ERRORS {
                     errors.push(error);
                 }
