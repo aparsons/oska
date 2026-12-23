@@ -37,6 +37,18 @@ pub enum ContextError {
     /// The checker found the function but not where it is written, as for
     /// a file that did not parse.
     NotLocated { name: String },
+    /// `--at` names a file the package does not have.
+    UnknownFile { path: String, files: Vec<String> },
+    /// `--at` names a line or column the file does not have.
+    BadPosition { message: String },
+    /// The position is not inside a function.
+    NotInFunction {
+        path: String,
+        line: usize,
+        column: usize,
+        /// Every function of the program, as the authority report names it.
+        known: Vec<String>,
+    },
 }
 
 impl ContextError {
@@ -56,6 +68,11 @@ impl ContextError {
             ContextError::NotLocated { name } => {
                 format!("`{name}` is in a file the checker could not read")
             }
+            ContextError::UnknownFile { path, .. } => format!("no file `{path}` in the package"),
+            ContextError::BadPosition { message } => message.clone(),
+            ContextError::NotInFunction {
+                path, line, column, ..
+            } => format!("{path}:{line}:{column} is not inside a function"),
         }
     }
 
@@ -80,6 +97,14 @@ impl ContextError {
                 format!(",\"functions\":{}", strings(matches)),
             ),
             ContextError::NotLocated { .. } => ("not_located", String::new()),
+            ContextError::UnknownFile { files, .. } => {
+                ("unknown_file", format!(",\"files\":{}", strings(files)))
+            }
+            ContextError::BadPosition { .. } => ("bad_position", String::new()),
+            ContextError::NotInFunction { known, .. } => (
+                "not_in_function",
+                format!(",\"functions\":{}", strings(known)),
+            ),
         };
         format!(
             "{{\"ok\":false,\"error\":\"{error}\",\"message\":{}{extra}}}\n",
@@ -172,6 +197,26 @@ pub struct HoleHere {
     pub capabilities: Vec<String>,
 }
 
+/// A place in a file, as `--at` gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct At {
+    /// Byte offset into the file.
+    pub offset: usize,
+    /// Counted from 1.
+    pub line: usize,
+    /// Counted from 1, in characters.
+    pub column: usize,
+}
+
+/// Where `--at` points: a file (none for a single-file program), and a
+/// line and column counted from 1, the column in characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position<'a> {
+    pub file: Option<&'a str>,
+    pub line: usize,
+    pub column: usize,
+}
+
 /// Everything the query finds about one function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context {
@@ -179,12 +224,15 @@ pub struct Context {
     pub function: String,
     /// The file the function is written in.
     pub path: String,
+    /// The position the query was asked at; none for `--function`.
+    pub at: Option<At>,
     /// The whole declaration.
     pub span: Span,
     pub signature: String,
     pub parameters: Vec<Binding>,
     /// The `let`, `for`, closure and pattern names in the body, in source
-    /// order. The name may be in scope only part of the body.
+    /// order. For a function, every one of them (a name may be in scope in
+    /// part of the body only); for a position, only those in scope there.
     pub locals: Vec<Binding>,
     pub items: Vec<ModuleItem>,
     pub imports: Vec<Import>,
@@ -208,6 +256,89 @@ pub fn function_context(
 ) -> Result<Context, ContextError> {
     let known: Vec<String> = report.functions.iter().map(|f| f.name.clone()).collect();
     let target = resolve(&known, name)?;
+    describe(package, report, &known, target, None)
+}
+
+/// The context at a position: that of the function the position is in,
+/// with the locals narrowed to the names in scope there.
+pub fn position_context(
+    package: &Package,
+    report: &CheckReport,
+    position: Position<'_>,
+) -> Result<Context, ContextError> {
+    let known: Vec<String> = report.functions.iter().map(|f| f.name.clone()).collect();
+    let files: Vec<String> = package.modules.iter().map(|m| m.path.clone()).collect();
+    let module_source = match position.file {
+        Some(file) => package
+            .modules
+            .iter()
+            .find(|m| m.path == file || m.path.ends_with(&format!("/{file}")))
+            .ok_or_else(|| ContextError::UnknownFile {
+                path: file.to_string(),
+                files: files.clone(),
+            })?,
+        None => match package.modules.as_slice() {
+            [only] => only,
+            _ => {
+                return Err(ContextError::BadPosition {
+                    message: "the package has several files: give `--at <file>:<line>:<column>`"
+                        .to_string(),
+                })
+            }
+        },
+    };
+    let offset =
+        offset_of(&module_source.source, position.line, position.column).ok_or_else(|| {
+            ContextError::BadPosition {
+                message: format!(
+                    "{}:{}:{} is outside the file",
+                    module_source.path, position.line, position.column
+                ),
+            }
+        })?;
+    let not_in_function = || ContextError::NotInFunction {
+        path: module_source.path.clone(),
+        line: position.line,
+        column: position.column,
+        known: known.clone(),
+    };
+    let module =
+        oska_syntax::parse_module(&module_source.source).map_err(|_| ContextError::NotLocated {
+            name: module_source.path.clone(),
+        })?;
+    let decl = enclosing_fn(&module, offset).ok_or_else(not_in_function)?;
+    let single = is_single_file(package);
+    let index = report
+        .index
+        .as_ref()
+        .ok_or_else(|| ContextError::NotLocated {
+            name: module_source.path.clone(),
+        })?;
+    let target = index
+        .entries
+        .iter()
+        .filter(|e| e.role == Role::Definition && matches!(e.kind, Kind::Function | Kind::Method))
+        .filter(|e| {
+            e.span == decl.name.span && index.path(e.file) == Some(module_source.path.as_str())
+        })
+        .map(|e| authority_name(single, &module_source.module, &e.name))
+        .find(|name| known.contains(name))
+        .ok_or_else(not_in_function)?;
+    let at = At {
+        offset,
+        line: position.line,
+        column: position.column,
+    };
+    describe(package, report, &known, target, Some(at))
+}
+
+fn describe(
+    package: &Package,
+    report: &CheckReport,
+    known: &[String],
+    target: String,
+    at: Option<At>,
+) -> Result<Context, ContextError> {
     let not_located = || ContextError::NotLocated {
         name: target.clone(),
     };
@@ -251,7 +382,16 @@ pub fn function_context(
         span: e.span,
     };
     let parameters: Vec<Binding> = defined(Kind::Param).map(binding).collect();
-    let locals: Vec<Binding> = defined(Kind::Local).map(binding).collect();
+    // A name is in scope from the end of its `let` to the end of the block
+    // that holds it: at a position, only those names are usable.
+    let usable = |e: &Entry| match (at, e.scope) {
+        (Some(at), Some(scope)) => scope.start <= at.offset && at.offset < scope.end,
+        _ => true,
+    };
+    let locals: Vec<Binding> = defined(Kind::Local)
+        .filter(|e| usable(e))
+        .map(binding)
+        .collect();
 
     // The module's items, in source order.
     let types = type_kinds(&module);
@@ -331,6 +471,7 @@ pub fn function_context(
                 && e.authority
                 && matches!(e.kind, Kind::Param | Kind::Local)
                 && within(e.span)
+                && usable(e)
         })
         .map(|e| HeldCapability {
             name: e.name.clone(),
@@ -405,6 +546,7 @@ pub fn function_context(
     Ok(Context {
         function: target,
         path: module_source.path.clone(),
+        at,
         span: extent,
         signature: crate::position::fn_signature(decl),
         parameters,
@@ -418,6 +560,52 @@ pub fn function_context(
         holes,
         errors: report.diagnostics.len(),
     })
+}
+
+/// The byte offset of the 1-based `line` and `column` (in characters) of
+/// `source`; a column one past the end of its line is the line's end.
+fn offset_of(source: &str, line: usize, column: usize) -> Option<usize> {
+    if line == 0 || column == 0 {
+        return None;
+    }
+    let mut start = 0;
+    for (n, text) in source.split_inclusive('\n').enumerate() {
+        if n + 1 == line {
+            let body = text.trim_end_matches(['\n', '\r']);
+            let mut chars = body.char_indices();
+            return match chars.nth(column - 1) {
+                Some((at, _)) => Some(start + at),
+                None if body.chars().count() + 1 == column => Some(start + body.len()),
+                None => None,
+            };
+        }
+        start += text.len();
+    }
+    (line == source.split_inclusive('\n').count() + 1 && column == 1).then_some(source.len())
+}
+
+/// The declaration of the narrowest function whose item holds `offset`.
+fn enclosing_fn(module: &Module, offset: usize) -> Option<&FnDecl> {
+    fn visit<'a>(item: &'a Item, offset: usize, best: &mut Option<(usize, &'a FnDecl)>) {
+        let holds = item.span.start <= offset && offset <= item.span.end;
+        match &item.kind {
+            ItemKind::Fn(f) if holds => {
+                let width = item.span.end - item.span.start;
+                if best.is_none_or(|(w, _)| width < w) {
+                    *best = Some((width, f));
+                }
+            }
+            ItemKind::Impl(i) => i.methods.iter().for_each(|m| visit(m, offset, best)),
+            ItemKind::Trait(t) => t.methods.iter().for_each(|m| visit(m, offset, best)),
+            _ => {}
+        }
+    }
+    let mut best = None;
+    module
+        .items
+        .iter()
+        .for_each(|i| visit(i, offset, &mut best));
+    best.map(|(_, f)| f)
 }
 
 /// The report's name for the function `name` asks for.
@@ -666,9 +854,16 @@ impl Context {
                 .collect(),
         );
         format!(
-            "{{\n  \"command\": \"context\",\n  \"function\": {},\n  \"path\": {},\n  \"span\": {},\n  \"signature\": {},\n  \"errors\": {},\n  \"parameters\": {parameters},\n  \"locals\": {locals},\n  \"items\": {items},\n  \"imports\": {imports},\n  \"prelude\": {prelude},\n  \"std\": {modules},\n  \"capabilities\": {capabilities},\n  \"contracts\": {contracts},\n  \"holes\": {holes}\n}}\n",
+            "{{\n  \"command\": \"context\",\n  \"function\": {},\n  \"path\": {},\n  \"at\": {},\n  \"span\": {},\n  \"signature\": {},\n  \"errors\": {},\n  \"parameters\": {parameters},\n  \"locals\": {locals},\n  \"items\": {items},\n  \"imports\": {imports},\n  \"prelude\": {prelude},\n  \"std\": {modules},\n  \"capabilities\": {capabilities},\n  \"contracts\": {contracts},\n  \"holes\": {holes}\n}}\n",
             quoted(&self.function),
             quoted(&self.path),
+            self.at.map_or_else(
+                || "null".to_string(),
+                |a| format!(
+                    "{{\"offset\":{},\"line\":{},\"column\":{}}}",
+                    a.offset, a.line, a.column
+                )
+            ),
             span_json(self.span),
             quoted(&self.signature),
             self.errors
@@ -682,6 +877,12 @@ impl Context {
             "function {} ({}, bytes {}..{})\nsignature: {}\n",
             self.function, self.path, self.span.start, self.span.end, self.signature
         );
+        if let Some(at) = self.at {
+            out.push_str(&format!(
+                "at: {}:{}:{} (byte {})\n",
+                self.path, at.line, at.column, at.offset
+            ));
+        }
         if self.errors > 0 {
             out.push_str(&format!(
                 "errors: {} (what the checker could solve is shown)\n",

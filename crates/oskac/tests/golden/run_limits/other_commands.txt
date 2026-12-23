@@ -131,8 +131,10 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
-    oskac context [path] --function <name> [--json]
-                                           List what is in scope in a function:
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
                                            its parameters and locals with their
                                            types, the module's items and
                                            imports, the prelude and std names
@@ -327,8 +329,10 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
-    oskac context [path] --function <name> [--json]
-                                           List what is in scope in a function:
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
                                            its parameters and locals with their
                                            types, the module's items and
                                            imports, the prelude and std names
@@ -523,8 +527,10 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
-    oskac context [path] --function <name> [--json]
-                                           List what is in scope in a function:
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
                                            its parameters and locals with their
                                            types, the module's items and
                                            imports, the prelude and std names
@@ -719,8 +725,10 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
-    oskac context [path] --function <name> [--json]
-                                           List what is in scope in a function:
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
                                            its parameters and locals with their
                                            types, the module's items and
                                            imports, the prelude and std names

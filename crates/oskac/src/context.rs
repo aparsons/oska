@@ -7,14 +7,37 @@
 use crate::cli::Flags;
 use crate::package;
 use crate::source::read_source;
-use oska_check::context::function_context;
+use oska_check::context::{function_context, position_context, Position};
 use oska_check::{CheckOptions, Package};
 use std::process::ExitCode;
 
 /// `oskac context [path] --function <name> [--json]`.
-pub(crate) fn command(path: Option<&str>, function: Option<&str>, flags: Flags) -> ExitCode {
-    let Some(function) = function else {
-        return usage("`oskac context` needs `--function <name>`", flags.json);
+pub(crate) fn command(
+    path: Option<&str>,
+    function: Option<&str>,
+    at: Option<&str>,
+    flags: Flags,
+) -> ExitCode {
+    let position = match (function, at) {
+        (Some(_), Some(_)) => {
+            return usage("give `--function` or `--at`, not both", flags.json);
+        }
+        (None, None) => {
+            return usage(
+                "`oskac context` needs `--function <name>` or `--at [file:]<line>:<col>`",
+                flags.json,
+            );
+        }
+        (None, Some(at)) => match parse_at(at) {
+            Some(position) => Some(position),
+            None => {
+                return usage(
+                    "`--at` takes `[file:]<line>:<column>`, both counted from 1",
+                    flags.json,
+                );
+            }
+        },
+        (Some(_), None) => None,
     };
     let (package, report) = match package::target(path) {
         package::Target::File(file) => {
@@ -42,7 +65,20 @@ pub(crate) fn command(path: Option<&str>, function: Option<&str>, flags: Flags) 
             }
         },
     };
-    match function_context(&package, &report, function) {
+    let result = match (&position, function) {
+        (Some((file, line, column)), _) => position_context(
+            &package,
+            &report,
+            Position {
+                file: file.as_deref(),
+                line: *line,
+                column: *column,
+            },
+        ),
+        (None, Some(function)) => function_context(&package, &report, function),
+        (None, None) => return ExitCode::from(2),
+    };
+    match result {
         Ok(context) => {
             if flags.json {
                 out!("{}", context.to_json());
@@ -60,6 +96,18 @@ pub(crate) fn command(path: Option<&str>, function: Option<&str>, flags: Flags) 
             ExitCode::from(2)
         }
     }
+}
+
+/// `[file:]<line>:<column>`: the file, when given, may hold colons itself.
+fn parse_at(at: &str) -> Option<(Option<String>, usize, usize)> {
+    let (rest, column) = at.rsplit_once(':')?;
+    let column: usize = column.parse().ok()?;
+    let (file, line) = match rest.rsplit_once(':') {
+        Some((file, line)) => (Some(file.to_string()), line),
+        None => (None, rest),
+    };
+    let line: usize = line.parse().ok()?;
+    (line > 0 && column > 0).then_some((file, line, column))
 }
 
 fn usage(message: &str, json: bool) -> ExitCode {

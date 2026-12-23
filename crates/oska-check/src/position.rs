@@ -100,6 +100,12 @@ pub struct Entry {
     /// use of one, from the checker's own types, never from the name's
     /// text; `false` where the type is unsolved.
     pub authority: bool,
+    /// For a local (a `let`, `for`, closure or pattern name, or the binding
+    /// of an `ensures`), the bytes where the name can be used: from the end
+    /// of its `let` statement, or of its own name, to the end of the block
+    /// or arm that holds it. `None` for anything else, a parameter included
+    /// (the whole function).
+    pub scope: Option<Span>,
 }
 
 /// Every name of a program, by file.
@@ -191,6 +197,15 @@ impl PositionIndex {
                 *place = Place { file, span };
             }
             entry.initializer = entry.initializer.map(|span| locate(span).1);
+            entry.scope = entry.scope.map(|scope| Span {
+                start: locate(scope).1.start,
+                end: locate(Span {
+                    start: scope.end.saturating_sub(1).max(scope.start),
+                    end: scope.end,
+                })
+                .1
+                .end,
+            });
         }
         for hole in &mut self.holes {
             let (file, span) = locate(hole.span);
@@ -603,7 +618,28 @@ impl Builder<'_> {
             definition: definition.map(|span| Place { file: 0, span }),
             initializer: None,
             authority: false,
+            scope: None,
         });
+    }
+
+    /// Drop the locals above `mark`, which are in scope up to byte `end`,
+    /// and record that on their definitions.
+    fn close(&mut self, mark: usize, end: usize) {
+        for (_, span, _) in &self.scopes[mark..] {
+            if let Some(entry) = self
+                .entries
+                .iter_mut()
+                .rev()
+                .find(|e| e.role == Role::Definition && e.span == *span)
+            {
+                let start = entry.initializer.map_or(span.end, |i| i.end.max(span.end));
+                entry.scope = Some(Span {
+                    start,
+                    end: end.max(start),
+                });
+            }
+        }
+        self.scopes.truncate(mark);
     }
 
     fn define(&mut self, span: Span, kind: Kind, name: &str, ty: Option<String>) {
@@ -799,7 +835,7 @@ impl Builder<'_> {
                 Kind::Local,
             ));
             self.expr(&ensures.cond);
-            self.scopes.truncate(mark);
+            self.close(mark, ensures.cond.span.end);
         }
         if let Some(body) = &f.body {
             self.block(body);
@@ -915,7 +951,7 @@ impl Builder<'_> {
                     self.scopes
                         .push((binding.name.clone(), binding.span, Kind::Local));
                     self.block(body);
-                    self.scopes.truncate(inner);
+                    self.close(inner, body.span.end);
                 }
                 StmtKind::While { cond, body } => {
                     self.expr(cond);
@@ -924,7 +960,7 @@ impl Builder<'_> {
                 StmtKind::Expr(expr) => self.expr(expr),
             }
         }
-        self.scopes.truncate(mark);
+        self.close(mark, block.span.end);
     }
 
     fn local(&self, name: &str) -> Option<(Span, Kind)> {
@@ -1029,7 +1065,7 @@ impl Builder<'_> {
                         .push((param.name.name.clone(), param.name.span, Kind::Local));
                 }
                 self.expr(body);
-                self.scopes.truncate(mark);
+                self.close(mark, body.span.end);
             }
             ExprKind::If {
                 cond,
@@ -1056,7 +1092,7 @@ impl Builder<'_> {
                 self.scopes
                     .push((handle.name.clone(), handle.span, Kind::Local));
                 self.block(body);
-                self.scopes.truncate(mark);
+                self.close(mark, body.span.end);
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
@@ -1067,7 +1103,7 @@ impl Builder<'_> {
                         self.expr(guard);
                     }
                     self.expr(&arm.body);
-                    self.scopes.truncate(mark);
+                    self.close(mark, arm.span.end);
                 }
             }
         }
