@@ -71,6 +71,7 @@ pub mod limits;
 mod link;
 mod lockfile;
 mod manifest;
+pub mod obligations;
 mod package;
 mod package_cache;
 mod parallel_sites;

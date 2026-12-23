@@ -39,31 +39,9 @@ pub(crate) fn command(
         },
         (Some(_), None) => None,
     };
-    let (package, report) = match package::target(path) {
-        package::Target::File(file) => {
-            let Some(src) = read_source(&file) else {
-                return ExitCode::FAILURE;
-            };
-            let package = Package::single_file(&file, &src);
-            let report = oska_check::check_package(&package, CheckOptions::default());
-            (package, report)
-        }
-        package::Target::Dir(dir) => match package::load(&dir, "context") {
-            package::Loaded::Package {
-                package, refused, ..
-            } => {
-                let report = package::check(&package, &refused, CheckOptions::default());
-                (package, report)
-            }
-            package::Loaded::Refused(diagnostics) => {
-                crate::check::print_diagnostics(&diagnostics);
-                return ExitCode::FAILURE;
-            }
-            package::Loaded::Unreadable(message) => {
-                eprintln!("error: {message}");
-                return ExitCode::FAILURE;
-            }
-        },
+    let (package, report) = match checked(path, "context", CheckOptions::default()) {
+        Ok(pair) => pair,
+        Err(code) => return code,
     };
     let result = match (&position, function) {
         (Some((file, line, column)), _) => position_context(
@@ -110,7 +88,44 @@ fn parse_at(at: &str) -> Option<(Option<String>, usize, usize)> {
     (line > 0 && column > 0).then_some((file, line, column))
 }
 
-fn usage(message: &str, json: bool) -> ExitCode {
+/// Read the program at `path` and check it with `options`, as
+/// `oskac check` does, writing nothing. `Err` holds the exit code after
+/// the refusal was printed. `command` names the command in a load error.
+pub(crate) fn checked(
+    path: Option<&str>,
+    command: &str,
+    options: CheckOptions,
+) -> Result<(Package, oska_check::CheckReport), ExitCode> {
+    let pair = match package::target(path) {
+        package::Target::File(file) => {
+            let Some(src) = read_source(&file) else {
+                return Err(ExitCode::FAILURE);
+            };
+            let package = Package::single_file(&file, &src);
+            let report = oska_check::check_package(&package, options);
+            (package, report)
+        }
+        package::Target::Dir(dir) => match package::load(&dir, command) {
+            package::Loaded::Package {
+                package, refused, ..
+            } => {
+                let report = package::check(&package, &refused, options);
+                (package, report)
+            }
+            package::Loaded::Refused(diagnostics) => {
+                crate::check::print_diagnostics(&diagnostics);
+                return Err(ExitCode::FAILURE);
+            }
+            package::Loaded::Unreadable(message) => {
+                eprintln!("error: {message}");
+                return Err(ExitCode::FAILURE);
+            }
+        },
+    };
+    Ok(pair)
+}
+
+pub(crate) fn usage(message: &str, json: bool) -> ExitCode {
     if json {
         outln!(
             "{{\"ok\":false,\"error\":\"usage\",\"message\":\"{}\"}}",

@@ -144,6 +144,12 @@ USAGE:
                                            holds with their ceilings, and the
                                            contracts that apply; read-only,
                                            works on a program with errors
+    oskac obligations [path] [--json]      List what is still open before
+                                           check --release passes: each todo()
+                                           with its type, each unused
+                                           capability, each missing match arm,
+                                           each with a span and a next step;
+                                           empty when the release check passes
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -757,6 +763,16 @@ oskac context src/main.osk --at 16:22 --json
 ```
 
 It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network. It works on a program with errors, and prints the same bytes on every run. `--json` is the same as `--format=json`. An unknown function exits with 2 and names the closest one. The shape is in the [checker reference](../checker.md#agent-queries).
+
+## `oskac obligations`
+
+`oskac obligations [path] [--json]` lists what is still open before `oskac check --release` passes: each `todo()` with the type it must give, each unused capability that `--release` refuses (`E0296`, `E0297`), each missing `match` arm, each `dbg(...)` call, and any other error of the release check. Each entry has a kind, a span and a next step. The list is empty exactly when `oskac check --release` passes on the same files. It exits 0 whether or not anything is open: read the list, and use `check --release` as the gate.
+
+```sh
+oskac obligations src/main.osk --json
+```
+
+It only reads, as `oskac context` does. A next step never suggests `assume_trusted` or `Declassify` (ADR 0079). The shape is in the [checker reference](../checker.md#oskac-obligations-path---json).
 
 ## `oskac explain`
 

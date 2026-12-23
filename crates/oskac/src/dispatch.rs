@@ -394,6 +394,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 flags,
             )
         }
+        ["obligations", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            crate::obligations::command(rest.first().copied(), flags)
+        }
         ["explain", code] => explain::command(code, flags),
         ["doc", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             doc::command(rest.first().copied(), flags)
