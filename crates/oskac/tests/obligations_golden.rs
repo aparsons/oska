@@ -85,7 +85,7 @@ fn every_entry_has_a_kind_a_span_and_a_next_step() {
 }
 
 /// Programs, and whether `check --release` passes on each.
-const TABLE: [(&str, &str, bool); 9] = [
+const TABLE: [(&str, &str, bool); 15] = [
     ("clean", "fn main(out: Stdout) -> Result<(), IoError> {\n    out.println(\"hi\")\n}\n", true),
     ("empty main", "fn main() {\n}\n", true),
     ("todo", "fn f() -> Int {\n    todo()\n}\nfn main() {\n    let a = f()\n}\n", false),
@@ -105,6 +105,36 @@ const TABLE: [(&str, &str, bool); 9] = [
         true,
     ),
     ("dbg", "fn main() {\n    let a = dbg(1)\n}\n", false),
+    (
+        "unused capability field",
+        "cap struct Holder {\n    read: FsRead\n}\nfn main(out: Stdout) -> Result<(), IoError> {\n    out.println(\"hi\")\n}\n",
+        false,
+    ),
+    (
+        "untrusted value",
+        "fn keep(s: String) -> Int {\n    s.len()\n}\nfn main(read: FsRead) -> Result<(), IoError> {\n    let raw = read.restrict_to_file(\"a\").read_to_string()?\n    let n = keep(raw)\n}\n",
+        false,
+    ),
+    (
+        "classified value",
+        "fn show(s: String) -> Int {\n    s.len()\n}\nfn main() {\n    let c: Classified<String, Internal> = \"x\"\n    let n = show(c)\n}\n",
+        false,
+    ),
+    (
+        "sink ceiling",
+        "fn main(out: Stdout) -> Result<(), IoError> {\n    let c: Classified<String, Internal> = \"x\"\n    out.println(c)\n}\n",
+        false,
+    ),
+    (
+        "requires met at run time",
+        "fn step(n: Int) -> Int\n    requires n > 0\n{\n    n\n}\nfn main() {\n    let a = step(1)\n}\n",
+        true,
+    ),
+    (
+        "requires and todo",
+        "fn step(n: Int) -> Int\n    requires n > 0\n{\n    todo()\n}\nfn main() {\n    let a = step(1)\n}\n",
+        false,
+    ),
     ("type error", "fn main() {\n    let a: Int = \"no\"\n}\n", false),
     (
         "several",

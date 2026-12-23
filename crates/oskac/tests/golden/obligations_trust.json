@@ -1,0 +1,11 @@
+{
+"command":"obligations",
+"count":2,
+"obligations":[
+    {"kind":"untrusted_value","code":"E0300","path":"crates/oskac/tests/fixtures/obligations_trust.osk","span":{"start":577,"end":580},"message":"expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required","detail":null,"next_step":"no `std.validate` validator exists yet to suggest: take the value in a position that accepts `Untrusted<...>`, or ask a person to settle how it is checked","needs_human":false},
+    {"kind":"needs_declassify","code":"E0321","path":"crates/oskac/tests/fixtures/obligations_trust.osk","span":{"start":668,"end":674},"message":"expected `String`, found `Classified<String, Confidential>`: `secret` is `Confidential` and cannot be used where `Public` is required; classification flows up, never down, so use it in a slot that is `Confidential` or higher","detail":null,"next_step":"a person must decide whether this value may leave its classification; do not apply a repair","needs_human":true}
+  ],
+"requires":[
+    {"callee":"step","requires":"requires n > 0","path":"crates/oskac/tests/fixtures/obligations_trust.osk","span":{"start":688,"end":692}}
+  ]
+}

@@ -6,7 +6,7 @@
 //! list is the answer; `oskac check --release` is the gate.
 
 use crate::cli::Flags;
-use oska_check::obligations::{obligations, to_human, to_json};
+use oska_check::obligations::{obligations, requirements, to_human, to_json};
 use oska_check::CheckOptions;
 use std::process::ExitCode;
 
@@ -21,10 +21,11 @@ pub(crate) fn command(path: Option<&str>, flags: Flags) -> ExitCode {
         Err(code) => return code,
     };
     let list = obligations(&package, &report);
+    let requires = requirements(&package, &report);
     if flags.json {
-        out!("{}", to_json(&list));
+        out!("{}", to_json(&list, &requires));
     } else {
-        out!("{}", to_human(&list));
+        out!("{}", to_human(&list, &requires));
     }
     ExitCode::SUCCESS
 }

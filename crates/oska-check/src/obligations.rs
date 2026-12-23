@@ -12,9 +12,13 @@
 //! another reason is never listed as done.
 //!
 //! A next step never loosens a boundary (ADR 0079): none of these kinds
-//! needs `assume_trusted` or `Declassify`, and the text says so for no
-//! kind. An obligation that only a person may settle is `needs_human`;
-//! the kinds here are all work an agent may do.
+//! needs `assume_trusted` or `Declassify`, and the text names neither. An
+//! obligation that only a person may settle is `needs_human`: the places
+//! that need a lowered classification (`needs_declassify`) are always that,
+//! and are never offered as a repair. `std.validate` (spec #1308) is not
+//! built, so an untrusted value is listed with no suggested validator.
+//! Each `requires` a call must meet is listed apart (`requirements`),
+//! because it is checked at run time and the release check passes with it.
 //!
 //! Lists are in source order and nothing depends on the clock, so two
 //! runs on the same files print the same bytes. `docs/checker.md`
@@ -36,6 +40,11 @@ pub enum Kind {
     MissingMatchArm,
     /// A `dbg(...)` call (`E0216`).
     DebugCall,
+    /// Untrusted text or bytes where trusted is required (`E0300`).
+    UntrustedValue,
+    /// A value whose classification would have to be lowered: one a
+    /// person must decide (`E0321`, `E0323`, `E0328`). Always `needs_human`.
+    NeedsDeclassify,
     /// Any other diagnostic of the release check.
     Error,
 }
@@ -48,6 +57,8 @@ impl Kind {
             Kind::UnusedCapability => "unused_capability",
             Kind::MissingMatchArm => "missing_match_arm",
             Kind::DebugCall => "debug_call",
+            Kind::UntrustedValue => "untrusted_value",
+            Kind::NeedsDeclassify => "needs_declassify",
             Kind::Error => "error",
         }
     }
@@ -137,6 +148,22 @@ fn of(d: &Diagnostic, report: &CheckReport, default_path: &str) -> Obligation {
             None,
             "remove the `dbg(...)` call, keeping its argument".to_string(),
         ),
+        codes::UNTRUSTED_TEXT => (
+            Kind::UntrustedValue,
+            None,
+            // `std.validate` (spec #1308) is not built, so no validator is
+            // suggested; ADR 0079 makes a new trust assertion a widening.
+            "no `std.validate` validator exists yet to suggest: take the value in a position \
+             that accepts `Untrusted<...>`, or ask a person to settle how it is checked"
+                .to_string(),
+        ),
+        codes::CLASSIFICATION_LOST | codes::SINK_CEILING | codes::HOST_CEILING => (
+            Kind::NeedsDeclassify,
+            None,
+            "a person must decide whether this value may leave its classification; \
+             do not apply a repair"
+                .to_string(),
+        ),
         code => (
             Kind::Error,
             None,
@@ -148,11 +175,101 @@ fn of(d: &Diagnostic, report: &CheckReport, default_path: &str) -> Obligation {
         code: d.code,
         path,
         span: d.span,
-        message: d.message.clone(),
+        message: plain_message(&d.message),
         detail,
         next_step,
-        needs_human: false,
+        needs_human: kind == Kind::NeedsDeclassify,
     }
+}
+
+/// The diagnostic's message without the part that offers a trust assertion
+/// or a declassification: an obligation never suggests loosening a boundary
+/// (ADR 0079, ADR 0029).
+fn plain_message(message: &str) -> String {
+    for cut in ["; check it with a validator", ", or lower this one"] {
+        if let Some((head, _)) = message.split_once(cut) {
+            return head.to_string();
+        }
+    }
+    message.to_string()
+}
+
+/// A `requires` that a call must meet. `requires` is checked when the
+/// function runs, so a call that has one is no open obligation: the
+/// release check passes without meeting it. It is listed apart from
+/// [`Obligation`]s, which keeps the list empty exactly when
+/// `check --release` passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requirement {
+    /// The called function, named as in the authority report.
+    pub callee: String,
+    /// The clause as written, keyword and condition.
+    pub clause: String,
+    /// The file the call is in.
+    pub path: String,
+    /// The callee's name at the call.
+    pub span: Span,
+}
+
+/// Each `requires` of each function the program calls, at each call, in
+/// source order.
+pub fn requirements(package: &Package, report: &CheckReport) -> Vec<Requirement> {
+    let Some(index) = report.index.as_ref() else {
+        return Vec::new();
+    };
+    let single = crate::context::is_single_file(package);
+    let mut out = Vec::new();
+    for e in &index.entries {
+        if e.role != crate::position::Role::Reference
+            || !matches!(
+                e.kind,
+                crate::position::Kind::Function | crate::position::Kind::Method
+            )
+        {
+            continue;
+        }
+        let Some(source) = index
+            .path(e.file)
+            .and_then(|p| package.modules.iter().find(|m| m.path == p))
+        else {
+            continue;
+        };
+        // Only a call: the name is followed by `(`.
+        let called = source
+            .source
+            .get(e.span.end..)
+            .is_some_and(|rest| rest.trim_start().starts_with('('));
+        if !called {
+            continue;
+        }
+        let callee = crate::context::authority_name(single, &source.module, &e.name);
+        let callee = if report.functions.iter().any(|f| f.name == e.name) {
+            e.name.clone()
+        } else {
+            callee
+        };
+        for c in report
+            .contracts
+            .iter()
+            .filter(|c| c.function == callee && c.kind == crate::contracts::ContractKind::Requires)
+        {
+            let clause = c
+                .location
+                .as_ref()
+                .and_then(|l| package.modules.iter().find(|m| m.path == l.path))
+                .and_then(|m| m.source.get(c.span.start..c.span.end))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            out.push(Requirement {
+                callee: callee.clone(),
+                clause,
+                path: source.path.clone(),
+                span: e.span,
+            });
+        }
+    }
+    out
 }
 
 // ---- JSON ----------------------------------------------------------------
@@ -162,9 +279,9 @@ fn quoted(text: &str) -> String {
 }
 
 /// The list as the JSON `docs/checker.md` documents: keys in this order,
-/// one obligation per line, a trailing newline. `errors` is how many
-/// diagnostics the program has under `--release`.
-pub fn to_json(list: &[Obligation]) -> String {
+/// one obligation per line, a trailing newline. `count` is the number of
+/// obligations; `requires` lists the calls' requirements apart from them.
+pub fn to_json(list: &[Obligation], requires: &[Requirement]) -> String {
     let lines: Vec<String> = list
         .iter()
         .map(|o| {
@@ -185,19 +302,34 @@ pub fn to_json(list: &[Obligation]) -> String {
             )
         })
         .collect();
+    let calls: Vec<String> = requires
+        .iter()
+        .map(|r| {
+            format!(
+                "{{\"callee\":{},\"requires\":{},\"path\":{},\"span\":{{\"start\":{},\"end\":{}}}}}",
+                quoted(&r.callee),
+                quoted(&r.clause),
+                quoted(&r.path),
+                r.span.start,
+                r.span.end
+            )
+        })
+        .collect();
     format!(
-        "{{\n\"command\":\"obligations\",\n\"count\":{},\n\"obligations\":{}\n}}\n",
+        "{{\n\"command\":\"obligations\",\n\"count\":{},\n\"obligations\":{},\n\"requires\":{}\n}}\n",
         list.len(),
-        crate::json_lines(&lines)
+        crate::json_lines(&lines),
+        crate::json_lines(&calls)
     )
 }
 
 /// The list as text: one line per obligation, then its next step.
-pub fn to_human(list: &[Obligation]) -> String {
-    if list.is_empty() {
-        return "no open obligations\n".to_string();
-    }
-    let mut text = format!("{} open obligation(s)\n", list.len());
+pub fn to_human(list: &[Obligation], requires: &[Requirement]) -> String {
+    let mut text = if list.is_empty() {
+        "no open obligations\n".to_string()
+    } else {
+        format!("{} open obligation(s)\n", list.len())
+    };
     for o in list {
         text.push_str(&format!(
             "{} {} {} (bytes {}..{}): {}\n  next: {}\n",
@@ -208,6 +340,15 @@ pub fn to_human(list: &[Obligation]) -> String {
             o.span.end,
             o.message,
             o.next_step
+        ));
+        if o.needs_human {
+            text.push_str("  needs a person\n");
+        }
+    }
+    for r in requires {
+        text.push_str(&format!(
+            "call {} (bytes {}..{}) must meet: {}\n",
+            r.callee, r.span.start, r.span.end, r.clause
         ));
     }
     text
