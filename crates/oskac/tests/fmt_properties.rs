@@ -171,6 +171,7 @@ fn every_repo_osk_file_keeps_the_three_properties() {
             "crates/oskac/tests/fixtures/error_nodes/main.osk",
             "crates/oskac/tests/fixtures/recovery_items/pkg/src/main.osk",
             "crates/oskac/tests/fixtures/recovery_items/pkg/src/util.osk",
+            "crates/oskac/tests/golden/ast_recover.osk",
         ],
         "the refused files changed; {formatted} of {} were formatted",
         files.len()

@@ -1,0 +1,68 @@
+{
+  "ast_version": 1,
+  "file": "ast_recover.osk",
+  "items": [
+    {
+      "kind": "FnItem",
+      "span": {"start": 0, "end": 27},
+      "public": false,
+      "attributes": [],
+      "name": {"kind": "Ident", "span": {"start": 3, "end": 8}, "name": "first"},
+      "generics": [],
+      "params": [],
+      "return_type": {
+        "kind": "PathType",
+        "span": {"start": 14, "end": 17},
+        "segments": [{"kind": "Ident", "span": {"start": 14, "end": 17}, "name": "Int"}],
+        "args": []
+      },
+      "requires": [],
+      "ensures": [],
+      "body": {
+        "kind": "Block",
+        "span": {"start": 18, "end": 27},
+        "stmts": [
+          {
+            "kind": "ExprStmt",
+            "span": {"start": 24, "end": 25},
+            "expr": {"kind": "IntExpr", "span": {"start": 24, "end": 25}, "value": "1"}
+          }
+        ]
+      }
+    },
+    {
+      "kind": "error",
+      "span": {"start": 29, "end": 71},
+      "public": false,
+      "attributes": []
+    },
+    {
+      "kind": "FnItem",
+      "span": {"start": 73, "end": 99},
+      "public": false,
+      "attributes": [],
+      "name": {"kind": "Ident", "span": {"start": 76, "end": 80}, "name": "last"},
+      "generics": [],
+      "params": [],
+      "return_type": {
+        "kind": "PathType",
+        "span": {"start": 86, "end": 89},
+        "segments": [{"kind": "Ident", "span": {"start": 86, "end": 89}, "name": "Int"}],
+        "args": []
+      },
+      "requires": [],
+      "ensures": [],
+      "body": {
+        "kind": "Block",
+        "span": {"start": 90, "end": 99},
+        "stmts": [
+          {
+            "kind": "ExprStmt",
+            "span": {"start": 96, "end": 97},
+            "expr": {"kind": "IntExpr", "span": {"start": 96, "end": 97}, "value": "2"}
+          }
+        ]
+      }
+    }
+  ]
+}

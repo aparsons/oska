@@ -1,0 +1,12 @@
+fn first() -> Int {
+    1
+}
+
+fn broken() -> Int {
+    let y = ;
+    y
+}
+
+fn last() -> Int {
+    2
+}
