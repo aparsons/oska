@@ -139,6 +139,9 @@ impl Body<'_, '_> {
                 );
                 let runner = self.function_address(runner);
                 let task = self.call_runtime("task_new", vec![scope, runner, code], NOWHERE)?;
+                if self.lowering.threads {
+                    self.call_runtime("task_dispatch", vec![task, runner], NOWHERE)?;
+                }
                 // The task takes over the function value's reference.
                 self.owned.remove(&code);
                 self.consume(scope)?;
@@ -166,20 +169,42 @@ impl Body<'_, '_> {
     /// queue's reference keeps alive until the end.
     pub(super) fn task_runner(&mut self, result: &Type, span: Span) -> Result<(), Diagnostic> {
         let task = self.temp();
-        let code = self.load(task, layout::TASK_CODE);
-        let value = self.invoke(code, &[], span)?;
-        self.store(task, layout::TASK_RESULT, value);
-        let done = self.constant(1);
-        self.store(task, layout::TASK_STATE, done);
-        let nothing = self.constant(0);
-        self.store(task, layout::TASK_CODE, nothing);
-        self.release(code, &code_type(result))?;
         let ty = Type::Named {
             name: layout::TASK.to_string(),
             args: vec![result.clone()],
         };
+        let nothing = self.constant(0);
+        let threads = self.lowering.threads;
+        let lost = self.label();
+        if threads {
+            // Whoever claims the task first runs it; the other lets go of
+            // the reference it was called with.
+            let claimed = self.call_runtime("task_claim", vec![task], NOWHERE)?;
+            self.push(Inst::JumpIfZero {
+                cond: claimed,
+                target: lost,
+            });
+        }
+        let code = self.load(task, layout::TASK_CODE);
+        let value = self.invoke(code, &[], span)?;
+        self.store(task, layout::TASK_RESULT, value);
+        if threads {
+            self.store(task, layout::TASK_CODE, nothing);
+            self.release(code, &code_type(result))?;
+            self.call_runtime("task_finish", vec![task], NOWHERE)?;
+        } else {
+            let done = self.constant(1);
+            self.store(task, layout::TASK_STATE, done);
+            self.store(task, layout::TASK_CODE, nothing);
+            self.release(code, &code_type(result))?;
+        }
         self.release(task, &ty)?;
         self.push(Inst::Return(nothing));
+        if threads {
+            self.push(Inst::Label(lost));
+            self.release(task, &ty)?;
+            self.push(Inst::Return(nothing));
+        }
         Ok(())
     }
 
@@ -188,6 +213,9 @@ impl Body<'_, '_> {
     pub(super) fn run_tasks_function(&mut self) -> Result<(), Diagnostic> {
         let scope = self.temp();
         let until = self.temp();
+        if self.lowering.threads {
+            return self.run_tasks_threaded(scope, until);
+        }
         let (next, pop, done) = (self.label(), self.label(), self.label());
         self.push(Inst::Label(next));
         self.push(Inst::JumpIfZero {
@@ -215,6 +243,40 @@ impl Body<'_, '_> {
             target: runner,
             args: vec![task],
         });
+        self.push(Inst::Jump(next));
+        self.push(Inst::Label(done));
+        let unit = self.constant(0);
+        self.push(Inst::Return(unit));
+        Ok(())
+    }
+
+    /// [`Self::run_tasks_function`] in a program built for threads: run the
+    /// queued tasks, and when the queue is empty sleep until the task
+    /// `until` (or, for 0, every task of the scope) has finished on
+    /// another thread.
+    fn run_tasks_threaded(&mut self, scope: Temp, until: Temp) -> Result<(), Diagnostic> {
+        let (next, sleep, done) = (self.label(), self.label(), self.label());
+        self.push(Inst::Label(next));
+        let seen = self.call_runtime("task_status", vec![scope, until], NOWHERE)?;
+        self.push(Inst::JumpIfZero {
+            cond: seen,
+            target: done,
+        });
+        let task = self.call_runtime("scope_pop", vec![scope], NOWHERE)?;
+        self.push(Inst::JumpIfZero {
+            cond: task,
+            target: sleep,
+        });
+        let runner = self.load(task, layout::TASK_RUNNER);
+        let dst = self.temp();
+        self.push(Inst::CallIndirect {
+            dst,
+            target: runner,
+            args: vec![task],
+        });
+        self.push(Inst::Jump(next));
+        self.push(Inst::Label(sleep));
+        self.call_runtime("task_sleep", vec![scope, until, seen], NOWHERE)?;
         self.push(Inst::Jump(next));
         self.push(Inst::Label(done));
         let unit = self.constant(0);

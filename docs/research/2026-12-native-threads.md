@@ -102,3 +102,14 @@ The pool is one page of words that every thread block names in its word 2 (`thre
 A build for threads (tests only) runs `pool_selftest` after the stack is made: 200 items, 3 workers, each job allocates and frees in its own arena and adds one to a cell the main thread waits on.
 
 Notes for 5b: the most workers is still 0 (read the processor count with `sched_getaffinity`, keep one for the main thread); a futex word is 32 bits (its low half on both targets); `pool_submit` does one `futex` wake per submission when a worker sleeps; workers do not yet exit when idle.
+
+### What step 5b did (2026-12-23)
+
+Tasks use the pool in a build for threads; a program not built for them keeps the one-at-a-time code it had (the new code is behind `Lowering.threads`, and the golden bytes change only through `std.rt`).
+
+- A task's state is 0 queued, 2 claimed, 1 finished. Its **runner** claims it by compare-and-swap (0 to 2); the thread that loses lets go of the reference it was called with and returns. The winner runs the code, keeps the result, and calls `task_finish`: state 2 to 1 by an atomic add (the release that publishes the result), a futex wake, and one off the scope's new `pending` word (scope object `[count][closed][head][tail][pending]`, 40 bytes) with a wake.
+- `spawn` still puts the task on the scope's queue (now under the pool's lock; the scope's count is changed atomically), counts it in `pending`, and, when the pool's most workers is above 0, calls `task_dispatch`: a second reference for the pool and `pool_submit(runner, task)`. So a task is run by the worker that takes it or by the thread that pops it off the queue first, never twice, and each caller of a runner owns one reference.
+- `join` and the end of a block run the queue as before; when it is empty they sleep on the joined task's state (or on the scope's `pending`) until it has finished. They read the word before they look at the queue, so a change in between makes the sleep return at once. A join runs queued tasks other than its own (as the interpreter's join does), and runs nothing that a worker has claimed.
+- Most workers stays 0 in every real program, so no task runs on a thread yet. Tests that build for threads get 3 from `pool_selftest`; `tasks_run_on_the_pool_and_give_the_same_output_as_in_order` runs 43 tasks that build texts, joins them out of order, leaves two unjoined, and compares with the plain build 20 times.
+
+Left for 5c: a panic in a worker reports from the worker's own call stack and ends the process (the interpreter returns the first panic in spawn order at `join`), the `native_parallel` differential suite against the interpreter, reading the processor count, and keeping a run under `--max-steps`, `--max-memory` or `--timeout` at 0 workers (ADR 0046); today nothing sets the most above 0 outside tests.

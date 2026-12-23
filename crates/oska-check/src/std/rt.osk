@@ -6076,19 +6076,24 @@ fn embedded_key(key_kind: Int, key_name: String) -> Option<Bytes> {
 
 // ---- Scopes and tasks ------------------------------------------------------
 //
-// A scope object is `[count][closed][head][tail]`, `closed` 0 while its
-// block runs; `head` and `tail` are the queue of the tasks spawned and not
-// yet started, oldest first, linked through their `next`. A task object is
+// A scope object is `[count][closed][head][tail][pending]`, `closed` 0
+// while its block runs; `head` and `tail` are the queue of the tasks
+// spawned and not yet started, oldest first, linked through their `next`;
+// `pending` counts the tasks spawned and not yet finished (used in a
+// program built for threads). A task object is
 // `[count][scope][runner][code][result][state][next]` (`lower/tasks.rs`):
 // `runner` is the address of the function that runs it, `code` the function
-// value to call (0 once it has run), `state` 0 until it has run.
+// value to call (0 once it has run), `state` 0 until it has run. In a
+// program built for threads `state` is 0 queued, 2 claimed (running) and 1
+// finished, and the queue is changed under the pool's lock.
 
 // A new scope, open, with no tasks: its address.
 pub fn scope_new() -> Int {
-    let object = alloc(32)
+    let object = alloc(40)
     rt_mem_store64(rt_mem_add(object, 8), 0)
     rt_mem_store64(rt_mem_add(object, 16), 0)
     rt_mem_store64(rt_mem_add(object, 24), 0)
+    rt_mem_store64(rt_mem_add(object, 32), 0)
     object
 }
 
@@ -6098,13 +6103,17 @@ pub fn scope_new() -> Int {
 pub fn task_new(queue: Int, runner: Int, code: Int) -> Int {
     let task = alloc(56)
     rt_mem_store64(task, 2)
-    rt_mem_store64(queue, rt_mem_add(rt_mem_load64(queue), 1))
+    let _ = rt_mem_count_add(queue, 1)
     rt_mem_store64(rt_mem_add(task, 8), queue)
     rt_mem_store64(rt_mem_add(task, 16), runner)
     rt_mem_store64(rt_mem_add(task, 24), code)
     rt_mem_store64(rt_mem_add(task, 32), 0)
     rt_mem_store64(rt_mem_add(task, 40), 0)
     rt_mem_store64(rt_mem_add(task, 48), 0)
+    if rt_mem_threads() != 0 {
+        let _ = rt_mem_count_add(rt_mem_add(queue, 32), 1)
+        mutex_lock(pool_word(0))
+    }
     let tail = rt_mem_load64(rt_mem_add(queue, 24))
     if tail == 0 {
         rt_mem_store64(rt_mem_add(queue, 16), task)
@@ -6112,22 +6121,88 @@ pub fn task_new(queue: Int, runner: Int, code: Int) -> Int {
         rt_mem_store64(rt_mem_add(tail, 48), task)
     }
     rt_mem_store64(rt_mem_add(queue, 24), task)
+    if rt_mem_threads() != 0 {
+        mutex_unlock(pool_word(0))
+    }
     task
 }
 
 // Take the oldest task of `queue` that has not started off its queue: its
 // address, with the queue's reference, or 0 when there is none.
 pub fn scope_pop(queue: Int) -> Int {
-    let head = rt_mem_load64(rt_mem_add(queue, 16))
-    if head == 0 {
-        return 0
+    if rt_mem_threads() != 0 {
+        mutex_lock(pool_word(0))
     }
-    let next = rt_mem_load64(rt_mem_add(head, 48))
-    rt_mem_store64(rt_mem_add(queue, 16), next)
-    if next == 0 {
-        rt_mem_store64(rt_mem_add(queue, 24), 0)
+    let head = rt_mem_load64(rt_mem_add(queue, 16))
+    if head != 0 {
+        let next = rt_mem_load64(rt_mem_add(head, 48))
+        rt_mem_store64(rt_mem_add(queue, 16), next)
+        if next == 0 {
+            rt_mem_store64(rt_mem_add(queue, 24), 0)
+        }
+    }
+    if rt_mem_threads() != 0 {
+        mutex_unlock(pool_word(0))
     }
     head
+}
+
+// A program built for threads, after `task_new`: give the task to the
+// worker pool, with a reference of its own for the pool, when the pool
+// may have workers. The task is also on its scope's queue, and whoever
+// claims it first runs it.
+pub fn task_dispatch(task: Int, runner: Int) {
+    if rt_mem_load64(pool_word(4)) != 0 {
+        let _ = rt_mem_count_add(task, 1)
+        pool_submit(runner, task)
+    }
+}
+
+// 1 when this thread has claimed the queued task `task` to run it, 0 when
+// another has.
+pub fn task_claim(task: Int) -> Int {
+    if rt_mem_cas(rt_mem_add(task, 40), 0, 2) == 0 {
+        return 1
+    }
+    0
+}
+
+// The task `task` has run: publish it, wake whoever waits for it, and count
+// it off its scope's pending tasks.
+pub fn task_finish(task: Int) {
+    let state = rt_mem_add(task, 40)
+    let _ = rt_mem_count_add(state, -1)
+    let _ = rt_sys_futex(state, futex_wake_op(), 2147483647)
+    let pending = rt_mem_add(rt_mem_load64(rt_mem_add(task, 8)), 32)
+    let _ = rt_mem_count_add(pending, -1)
+    let _ = rt_sys_futex(pending, futex_wake_op(), 2147483647)
+}
+
+// What a thread waits for, in a program built for threads: the task
+// `until`'s finishing, or (`until` 0) all of `scope`'s tasks. 0 when it
+// has happened, else the word waited on, plus one, as it is now.
+pub fn task_status(owner: Int, until: Int) -> Int {
+    if until != 0 {
+        let state = rt_mem_count_add(rt_mem_add(until, 40), 0)
+        if state == 1 {
+            return 0
+        }
+        return rt_mem_add(state, 1)
+    }
+    let pending = rt_mem_count_add(rt_mem_add(owner, 32), 0)
+    if pending == 0 {
+        return 0
+    }
+    rt_mem_add(pending, 1)
+}
+
+// Sleep until the word that `task_status` gave `seen` for changes.
+pub fn task_sleep(owner: Int, until: Int, seen: Int) {
+    var word = rt_mem_add(owner, 32)
+    if until != 0 {
+        word = rt_mem_add(until, 40)
+    }
+    let _ = rt_sys_futex(word, futex_wait_op(), rt_mem_sub(seen, 1))
 }
 
 // ---- Files -----------------------------------------------------------------
