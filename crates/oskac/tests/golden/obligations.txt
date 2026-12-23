@@ -1,0 +1,9 @@
+4 open obligation(s)
+missing_match_arm E0253 crates/oskac/tests/fixtures/obligations.osk (bytes 300..305): `match` is not exhaustive: missing `Light.Amber`
+  next: add a `match` arm for `Light.Amber`
+unused_capability E0296 crates/oskac/tests/fixtures/obligations.osk (bytes 397..409): unused authority: `count` never uses its parameter `read`, so it declares authority it does not exercise; remove the parameter
+  next: remove the parameter `read`, or use it
+debug_call E0216 crates/oskac/tests/fixtures/obligations.osk (bytes 465..471): `dbg(...)` is not allowed in a release build
+  next: remove the `dbg(...)` call, keeping its argument
+todo E0293 crates/oskac/tests/fixtures/obligations.osk (bytes 507..513): `todo()` is not allowed in a release build; finish this code first
+  next: replace `todo()` with code that gives a value of type `Int`; `oskac context --function <name>` lists the names and capabilities in scope

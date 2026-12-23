@@ -133,6 +133,43 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
+    oskac obligations [path] [--json]      List what is still open before
+                                           check --release passes: each todo()
+                                           with its type, each unused
+                                           capability, each missing match arm,
+                                           each with a span and a next step;
+                                           empty when the release check passes
+    oskac explain-type <Type> [path] [--json]
+                                           Say what a type is: its definition,
+                                           fields or variants, methods and
+                                           traits, whether it is a capability,
+                                           and how trust and classification
+                                           flow through it; works on prelude,
+                                           std and your own types, and a typo
+                                           gives the closest names; read-only
+    oskac effects [path] [--function <name>] [--json]
+                                           Print the authority of the program
+                                           or of one function: the same JSON
+                                           as the authority part of check
+                                           --format=json; read-only
+    oskac verify [path] [--baseline=<file>] [--json]
+                                           One verdict on whether this is ready:
+                                           the release check, the authority
+                                           baseline, the contract counts and
+                                           the tests, each with its status and
+                                           the next command; exit codes of
+                                           check (3 for a widening)
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -202,6 +239,9 @@ USAGE:
 | Flag | Used by | Effect |
 | --- | --- | --- |
 | `--format=json` | every command | Machine-readable output. See [output formats](#output-formats). |
+| `--json` | every command | The same as `--format=json`. |
+| `--function` | `context` | `--function <name>`: the function to describe, named as the authority report names it, or the end of that name when it is unambiguous (`main` for `pkg.main.main`). Also written `--function=<name>`. Required by `context` unless `--at` is given; any other command refuses it as a usage error. |
+| `--at` | `context` | `--at [file:]<line>:<column>`: the position to describe instead of a function, both counted from 1, the column in characters; `file` is needed only for a package of several files. Also written `--at=<position>`. `context` takes `--function` or `--at`, not both; any other command refuses it as a usage error. |
 | `--release` | `check`, `fix` | Run the release check: reject `dbg(...)` (`E0216`), `todo()` (`E0293`) and unused authority, a capability-bearing parameter its function never uses (`E0296`) or a capability-bearing `cap struct` field no code reads (`E0297`). `oskac fix --release` checks the same way, so it applies the release check's `machine` fixes too, such as removing an unused parameter of `main`. The other commands accept the flag and ignore it. |
 | `--baseline=<file>` | `check` | Compare the program's authority with the [authority baseline](#authority-baseline) in `<file>`, and exit with 3 when it widened. Any other command refuses it as a usage error. |
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
@@ -727,6 +767,51 @@ One object on standard output:
 ## Diagnostic codes
 
 Every code has an entry with its meaning, a program that fails with it, and the same program fixed. The entries are in the [syntax and checker notes](../checker.md#syntax-diagnostic-codes) (`E00xx` to `E03xx`) and the [runtime notes](../runtime.md) (`E037x`, `E038x`, and the `P` codes), and `oskac explain` prints them offline. The documentation site has a page for each at `/codes/E0300`, an index of them at `/codes/`, and all of them as data in `/codes.json`. For symptoms and their fixes, see [troubleshooting](troubleshooting.md).
+
+## `oskac context`
+
+`oskac context [path] --function <name> [--json]` lists what is in scope in one function, so you write against real names: its parameters and locals with their types, the items and imports of its module, the prelude and `std` names it can use, the capabilities it holds with their ceilings, the contracts that apply (its own and its callees'), and each `todo()` in it with the type it must give. `path` is a file or a package directory, as for `check`.
+
+```sh
+oskac context src/main.osk --function report --json
+```
+
+`oskac context [path] --at [file:]<line>:<col> [--json]` gives the same for the function that holds a position (line and column count from 1; give the file for a package of several files), with only the names in scope there: a `let` below the position, or in a block that has closed, is not listed.
+
+```sh
+oskac context src/main.osk --at 16:22 --json
+```
+
+It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network. It works on a program with errors, and prints the same bytes on every run. `--json` is the same as `--format=json`. An unknown function exits with 2 and names the closest one. The shape is in the [checker reference](../checker.md#agent-queries).
+
+## `oskac obligations`
+
+`oskac obligations [path] [--json]` lists what is still open before `oskac check --release` passes: each `todo()` with the type it must give, each unused capability that `--release` refuses (`E0296`, `E0297`), each missing `match` arm, each `dbg(...)` call, and any other error of the release check. Each entry has a kind, a span and a next step. The list is empty exactly when `oskac check --release` passes on the same files. It exits 0 whether or not anything is open: read the list, and use `check --release` as the gate.
+
+```sh
+oskac obligations src/main.osk --json
+```
+
+It only reads, as `oskac context` does. A next step never suggests `assume_trusted` or `Declassify` (ADR 0079). The shape is in the [checker reference](../checker.md#oskac-obligations-path---json).
+
+## `oskac explain-type`
+
+`oskac explain-type <Type> [path] [--json]` says what a type is, so you call a method that exists and use the type safely: its definition, its fields or variants, its methods and the traits it implements, whether it is a capability and which toolchain capabilities it holds, and how trust and classification flow through each of its fields and variants. It works on the prelude, on `std` and on the types of your program (`path` is a file or a package directory, as for `check`; with none, the package in the current directory, if there is one). A bare name finds a type of your program first, then the prelude, then the primitive types, then `std`; write the module for another (`std.sql.Db`). It is separate from `oskac explain`, which explains a diagnostic code.
+
+```sh
+oskac explain-type Note src/main.osk --json
+oskac explain-type std.sql.Db --json
+```
+
+A name that is no type exits with 2 and gives the closest names (`unknown_type`, with `suggestions`). It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network, and prints the same bytes on every run. The shape is in the [checker reference](../checker.md#agent-queries).
+
+## `oskac effects`
+
+`oskac effects [path] [--function <name>]` prints the authority of the program, or of one function: the `functions`, `audit` and `attenuations` keys of `oskac check --format=json`, as an object of their own, byte for byte the lines the check report has (one code builds both). `--function` takes a name of the report or the end of one, as `context` does. It always prints JSON. It writes no file, runs nothing, uses no network, and works on a program with errors. See the [checker reference](../checker.md#agent-queries).
+
+## `oskac verify`
+
+`oskac verify [path] [--baseline=<file>] [--json]` answers "is this ready" in one object: the release check (`oskac check --release`), the authority baseline when you pass one, the contract counts by status, and the tests (`oskac test`). Each part has a `status` and the `next` command to run. It adds no rule and never says more than the checker established: a part that did not run says `not-run` with its `reason`, and then the verdict is `incomplete`, not `ok`, with exit code 0 when nothing failed. Today the guard (`oskac check --guard`) is not built, so a passing program is `incomplete`. The exit codes of failures are `oskac check`'s: 1 for a diagnostic, a failed test or a `counterexample` contract, 3 when the authority went past the baseline (3 wins over 1). It runs your tests, so it runs your program's test code; it writes no file and uses no network of its own. See the [checker reference](../checker.md#agent-queries).
 
 ## `oskac explain`
 

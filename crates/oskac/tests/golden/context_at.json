@@ -1,0 +1,86 @@
+{
+  "command": "context",
+  "function": "report",
+  "path": "crates/oskac/tests/fixtures/context_at.osk",
+  "at": {"offset":481,"line":16,"column":22},
+  "span": {"start":276,"end":561},
+  "signature": "fn report(out: Stdout, read: FsRead, count: Int) -> Int",
+  "errors": 0,
+  "parameters": [
+    {"name":"out","type":"Stdout","span":{"start":286,"end":289}},
+    {"name":"read","type":"FsRead","span":{"start":299,"end":303}},
+    {"name":"count","type":"Int","span":{"start":313,"end":318}}
+  ],
+  "locals": [
+    {"name":"before","type":"Int","span":{"start":342,"end":348}},
+    {"name":"docs","type":"DirRead","span":{"start":397,"end":401}},
+    {"name":"inner","type":"Int","span":{"start":441,"end":446}}
+  ],
+  "items": [
+    {"name":"double","kind":"fn","type":"fn double(n: Int) -> Int"},
+    {"name":"report","kind":"fn","type":"fn report(out: Stdout, read: FsRead, count: Int) -> Int"},
+    {"name":"main","kind":"fn","type":"fn main(out: Stdout, read: FsRead)"}
+  ],
+  "imports": [],
+  "prelude": [
+    {"name":"Stdin","kind":"capability"},
+    {"name":"Stdout","kind":"capability"},
+    {"name":"Stderr","kind":"capability"},
+    {"name":"Fs","kind":"capability"},
+    {"name":"FsRead","kind":"capability"},
+    {"name":"FsWrite","kind":"capability"},
+    {"name":"Dir","kind":"capability"},
+    {"name":"DirRead","kind":"capability"},
+    {"name":"DirWrite","kind":"capability"},
+    {"name":"FileRead","kind":"capability"},
+    {"name":"FileWrite","kind":"capability"},
+    {"name":"FileKind","kind":"enum"},
+    {"name":"Metadata","kind":"struct"},
+    {"name":"Net","kind":"capability"},
+    {"name":"NetConnect","kind":"capability"},
+    {"name":"HostConnect","kind":"capability"},
+    {"name":"Connection","kind":"struct"},
+    {"name":"NetListen","kind":"capability"},
+    {"name":"LoopbackListen","kind":"capability"},
+    {"name":"Acme","kind":"capability"},
+    {"name":"AcmeDomain","kind":"capability"},
+    {"name":"Env","kind":"capability"},
+    {"name":"Secret","kind":"struct"},
+    {"name":"Clock","kind":"capability"},
+    {"name":"Random","kind":"capability"},
+    {"name":"ClassLevel","kind":"enum"},
+    {"name":"Declassify","kind":"capability"},
+    {"name":"Option","kind":"enum"},
+    {"name":"Result","kind":"enum"},
+    {"name":"Array","kind":"struct"},
+    {"name":"ArrayLengthError","kind":"struct"},
+    {"name":"List","kind":"struct"},
+    {"name":"Bytes","kind":"struct"},
+    {"name":"Range","kind":"struct"},
+    {"name":"Path","kind":"struct"},
+    {"name":"Args","kind":"struct"},
+    {"name":"IoError","kind":"struct"},
+    {"name":"Scope","kind":"struct"},
+    {"name":"Task","kind":"struct"},
+    {"name":"dbg","kind":"fn"},
+    {"name":"todo","kind":"fn"},
+    {"name":"Eq","kind":"trait"},
+    {"name":"Ordering","kind":"enum"},
+    {"name":"Ord","kind":"trait"},
+    {"name":"Hash","kind":"trait"},
+    {"name":"Display","kind":"trait"},
+    {"name":"From","kind":"trait"}
+  ],
+  "std": [],
+  "capabilities": [
+    {"name":"out","kind":"param","type":"Stdout","ceiling":null,"from":null},
+    {"name":"read","kind":"param","type":"FsRead","ceiling":null,"from":null},
+    {"name":"docs","kind":"local","type":"DirRead","ceiling":null,"from":"read.restrict_to(\"docs\")"}
+  ],
+  "contracts": [
+    {"function":"double","applies":"callee","kind":"requires","text":"requires n >= 0","status":"runtime-checked"}
+  ],
+  "holes": [
+    {"span":{"start":510,"end":516},"expected":"Int","names":["count","before","inner","marker"],"capabilities":["out: Stdout","read: FsRead","docs: DirRead"]}
+  ]
+}

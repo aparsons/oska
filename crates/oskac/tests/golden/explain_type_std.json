@@ -1,0 +1,23 @@
+{
+  "command": "explain-type",
+  "type": "Db",
+  "origin": "std",
+  "module": "std.sql",
+  "path": null,
+  "span": null,
+  "kind": "struct",
+  "errors": 0,
+  "definition": "pub cap struct Db",
+  "description": "A database connection. It reaches the database over the network, so it is capability-bearing, and its field is private, so it can't be forged.",
+  "generics": [],
+  "fields": [],
+  "variants": [],
+  "methods": [
+    {"name":"query","on":"Db","signature":"pub fn query(self, query: SqlLiteral, params: List<Untrusted<String>>) -> Result<List<Row>, SqlError>","public":true}
+  ],
+  "traits": [],
+  "implemented_by": [],
+  "capability": {"is_capability":true,"toolchain":false,"holds":["NetConnect"]},
+  "trust": {"carries_flag":false,"fields":[],"depends_on":[],"note":"no trust flag, and it holds no `String`, `Bytes` or `Untrusted` value: always trusted."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[],"depends_on":[],"note":"no classification, and it holds no `String`, `Bytes` or `Classified` value: always `Public`."}
+}
