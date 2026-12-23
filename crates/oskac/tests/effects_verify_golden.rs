@@ -129,14 +129,16 @@ fn listing(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn verify_passes_a_package_that_checks_and_whose_tests_pass() {
+fn verify_is_incomplete_not_ok_for_a_package_that_checks_and_whose_tests_pass() {
     let dir = scratch("pass", &[("prog.osk", PASSING)]);
     let output = oskac_in(dir.path(), &["verify", "prog.osk", "--json"]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let json = text(&output.stdout);
     assert_golden(&json, "verify_pass.json");
     // It claims no more than ran: the guard is built later, and a
-    // missing baseline is not a pass.
+    // missing baseline is not a pass, so the verdict is not `ok`.
+    assert!(json.contains("\"verdict\": \"incomplete\""), "{json}");
+    assert!(!json.contains("\"verdict\": \"ok\""), "{json}");
     assert!(
         json.contains("\"guard\": {\"status\":\"not-run\""),
         "{json}"
@@ -222,8 +224,82 @@ fn verify_prints_text_without_json() {
     assert_eq!(output.status.code(), Some(0));
     let shown = text(&output.stdout);
     assert!(
-        shown.starts_with("verify prog.osk: ok (exit code 0)\n"),
+        shown.starts_with("verify prog.osk: incomplete (exit code 0)\n"),
         "{shown}"
     );
+    assert!(shown.contains("reason: oskac check --guard"), "{shown}");
     assert!(shown.contains("  tests: pass; next: none\n"), "{shown}");
+}
+
+#[test]
+fn verify_never_says_ok_while_a_part_is_not_run() {
+    let dir = scratch("never-ok", &[("prog.osk", PASSING)]);
+    let written = oskac_in(
+        dir.path(),
+        &["check", "prog.osk", "--update-baseline=base.json"],
+    );
+    assert!(written.status.success(), "{}", text(&written.stderr));
+    for args in [
+        &["verify", "prog.osk", "--json"][..],
+        &["verify", "prog.osk", "--baseline=base.json", "--json"][..],
+        &["verify", "prog.osk"][..],
+    ] {
+        let shown = text(&oskac_in(dir.path(), args).stdout);
+        if shown.contains("not-run") {
+            assert!(!shown.contains("\"verdict\": \"ok\""), "{shown}");
+            assert!(!shown.contains(": ok (exit code"), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn verify_exits_3_not_1_when_the_baseline_widened_and_a_test_failed() {
+    let failing_widened = format!("{WIDENED}\ntest \"wrong\" {{\n    t.assert_eq(1, 2)\n}}\n");
+    let dir = scratch(
+        "widened-failing",
+        &[("before.osk", PURE), ("after.osk", &failing_widened)],
+    );
+    let written = oskac_in(
+        dir.path(),
+        &["check", "before.osk", "--update-baseline=base.json"],
+    );
+    assert!(written.status.success(), "{}", text(&written.stderr));
+    let output = oskac_in(
+        dir.path(),
+        &["verify", "after.osk", "--baseline=base.json", "--json"],
+    );
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stdout));
+    let json = text(&output.stdout);
+    assert!(json.contains("\"tests\": {\"status\":\"fail\""), "{json}");
+}
+
+#[test]
+fn verify_says_none_found_for_a_program_without_tests() {
+    let dir = scratch("no-tests", &[("prog.osk", PURE)]);
+    let output = oskac_in(dir.path(), &["verify", "prog.osk", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let json = text(&output.stdout);
+    assert!(
+        json.contains("\"tests\": {\"status\":\"none-found\""),
+        "{json}"
+    );
+    assert!(json.contains("\"verdict\": \"incomplete\""), "{json}");
+}
+
+#[test]
+fn effects_of_one_function_equals_its_entry_in_the_check_report() {
+    let check = text(&oskac(&["check", FIXTURE, "--format=json"]).stdout);
+    let entry = check
+        .lines()
+        .find(|l| l.trim_start().starts_with("{\"name\":\"report\""))
+        .expect("the check report has the entry")
+        .trim()
+        .trim_end_matches(',');
+    let effects = text(&oskac(&["effects", FIXTURE, "--function", "report", "--json"]).stdout);
+    assert!(
+        effects
+            .lines()
+            .any(|l| l.trim().trim_end_matches(',') == entry),
+        "{effects}\nlacks {entry}"
+    );
 }

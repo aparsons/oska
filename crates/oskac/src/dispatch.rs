@@ -44,7 +44,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // Only `check` takes a baseline; `check` and `run` take a grant.
+    // `check` and `verify` take a baseline; `check` and `run` take a grant.
     let takes_gate = match gate {
         None => true,
         Some(Gate::Grant(_)) => match positional.first() {

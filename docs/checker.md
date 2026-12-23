@@ -168,19 +168,20 @@ One verdict on whether a program is ready. It runs what exists and adds no rule:
 {
   "command": "verify",
   "path": "prog.osk",
-  "verdict": "ok",
+  "verdict": "incomplete",
   "exit_code": 0,
+  "reason": "not established: guard, baseline",
   "release": {"status":"pass","errors":0,"next":"none"},
   "guard": {"status":"not-run","reason":"...","next":"..."},
-  "baseline": {"status":"not-run","file":null,"next":"..."},
+  "baseline": {"status":"not-run","file":null,"reason":"...","next":"..."},
   "contracts": {"status":"reported","counts":{"runtime-checked":0,"proved":0,"counterexample":0},"next":"..."},
   "tests": {"status":"pass","exit_code":0,"next":"none"}
 }
 ```
 
-- `verdict` is `ok` (exit code 0), `failed` (1: a release diagnostic, a failed test or an unreadable baseline) or `widened` (3: the authority goes past the baseline, as `check --baseline`).
-- Every part has `status` and `next`, the command to run or `none`. `release` is `pass` or `fail` (`errors` counts diagnostics). `baseline` is `pass`, `widened`, `error` (`message` says why), `skipped` or `not-run`. `contracts` counts by status (ADR 0045) and fails nothing. `tests` is `pass`, `fail` (`exit_code` is the child's) or `skipped` when the release check failed.
-- `guard`: `oskac check --guard <base>` (ADR 0078) is not built yet, so this part is always `not-run`, and `ok` does not mean the guard passed. When the guard exists it joins here, with exit code 3 for a weakening.
+- `verdict` is `ok` (exit code 0: every part ran and passed), `incomplete` (exit code 0: nothing failed, but a part is `not-run` or `none-found`; the top-level `reason` names them), `failed` (1: a release diagnostic, a failed test, an unreadable baseline or a `counterexample` contract) or `widened` (3: the authority goes past the baseline, as `check --baseline`; 3 wins over 1, as in `check`). `ok` is never printed while a part did not run.
+- Every part has `status` and `next`, the command to run or `none`. `release` is `pass` or `fail` (`errors` counts diagnostics). `baseline` is `pass`, `widened`, `error` (`message` says why), `skipped` or `not-run`. `contracts` counts by status (ADR 0045): `reported`, or `counterexample` when the count of that status is not zero, which fails the verdict (`check --release` does not fail on it: nothing produces one yet and no diagnostic code exists, so `verify` is the gate). `tests` is `pass`, `none-found` (the program has no tests), `fail` (`exit_code` is the child's) or `skipped` when the release check failed. A `not-run` part has a `reason`.
+- `guard`: `oskac check --guard <base>` (ADR 0078) is not built yet, so this part is always `not-run`, and the verdict of a program that passes everything else is `incomplete`, never `ok`. When the guard exists it joins here, with exit code 3 for a weakening.
 
 ## The prelude
 

@@ -767,7 +767,7 @@ It only reads: it writes no file (not `oska.lock`), runs nothing and uses no net
 
 ## `oskac verify`
 
-`oskac verify [path] [--baseline=<file>] [--json]` answers "is this ready" in one object: the release check (`oskac check --release`), the authority baseline when you pass one, the contract counts by status, and the tests (`oskac test`). Each part has a `status` and the `next` command to run. It adds no rule and never says more than the checker established: a part that did not run says `not-run`. The exit code is `oskac check`'s: 0, 1 for a diagnostic or a failed test, 3 when the authority went past the baseline. It runs your tests, so it runs your program's test code; it writes no file and uses no network of its own. See the [checker reference](../checker.md#agent-queries).
+`oskac verify [path] [--baseline=<file>] [--json]` answers "is this ready" in one object: the release check (`oskac check --release`), the authority baseline when you pass one, the contract counts by status, and the tests (`oskac test`). Each part has a `status` and the `next` command to run. It adds no rule and never says more than the checker established: a part that did not run says `not-run` with its `reason`, and then the verdict is `incomplete`, not `ok`, with exit code 0 when nothing failed. Today the guard (`oskac check --guard`) is not built, so a passing program is `incomplete`. The exit codes of failures are `oskac check`'s: 1 for a diagnostic, a failed test or a `counterexample` contract, 3 when the authority went past the baseline (3 wins over 1). It runs your tests, so it runs your program's test code; it writes no file and uses no network of its own. See the [checker reference](../checker.md#agent-queries).
 
 ## `oskac explain`
 
