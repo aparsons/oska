@@ -23,8 +23,8 @@
 # no other shard names, so a new test file lands in `rest` with no change
 # here. native_tests/K is slice K of the CORPUS_SPLIT slices of the corpus
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
-# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows, `rest-4` on musl and Windows, `rest-5` on musl)
-# instead (rest_split_of of them: 5 on musl, 4 on Windows, 3 on Linux): each takes every N-th of
+# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows, `rest-4` on musl and Windows, `rest-5` and `rest-6` on musl)
+# instead (rest_split_of of them: 6 on musl, 4 on Windows, 3 on Linux): each takes every N-th of
 # those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
@@ -35,9 +35,9 @@ cd "$(dirname "$0")/.."
 
 SITE_SPLIT=3
 # The leftover targets of a set are split into this many `rest-K` shards:
-# 5 on musl, 4 on Windows, 3 on Linux, 2 elsewhere (rest_split_of).
+# 6 on musl, 4 on Windows, 3 on Linux, 2 elsewhere (rest_split_of).
 rest_split_of() { # SET
-  case $1 in musl) echo 5 ;; windows) echo 4 ;; linux | confinement) echo 3 ;; *) echo 2 ;; esac
+  case $1 in musl) echo 6 ;; windows) echo 4 ;; linux | confinement) echo 3 ;; *) echo 2 ;; esac
 }
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
@@ -45,7 +45,7 @@ CORPUS_SPLIT=3
 # The shards of each set, then each shard's heavy targets, "PACKAGE:NAME".
 shards_of() {
   case $1 in
-    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5 all" ;;
+    musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5 rest-6 all" ;;
     linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 all" ;;
     macos) echo "native-1 native-2 rest-1 rest-2 all" ;;
     windows) echo "native heavy rest-1 rest-2 rest-3 rest-4 all" ;;
@@ -92,11 +92,35 @@ heavy_of() { # SET SHARD
     # the five shards one each, from their musl seconds: store_authenticated to
     # rest-1, store_mode to rest-2, store_plain to rest-3, store_compress_snapshot to
     # rest-4 and store_compress_batch to rest-5, some 3 minutes more in each.
-    "musl rest-1") echo "oska-run:store_offset_index oska-run:store_segments oska-run:store_segment_merge_checkpoint oska-run:acme_eab oska-run:store_hint_sweeps oska-run:store_snapshot_checkpoint oska-run:http_post oska-run:core oska-run:store_format_version oska-run:set_core oska-run:data oska-run:store_upgrade oska-run:store_attacks oska-run:store_authenticated" ;;
-    "musl rest-2") echo "oska-run:store_segment_merge oska-run:store_query_paging oska-run:store_hint_merge oska-run:store_segment_merge_crash oska-run:text_toolkit oska-run:store_queries oska-run:store_key_replace oska-sys:wording oska-run:std_math_int oska-run:file_ops oska-sys:mem_symbols oska-run:store_hardening_sweeps oska-run:store_batch oska-run:store_mode" ;;
-    "musl rest-3") echo "oska-run:store_index_ordered oska-run:store_hint_attacks oska-run:store_merge_review oska-run:store_hint_files oska-run:store_snapshot_policy oska-run:std_math_exact oska-run:bytes_ops oska-run:postconditions oska-run:store_report oska-run:store_plain" ;;
-    "musl rest-4") echo "oska-run:store_streaming_replay oska-run:store_batch_segments oska-run:store_segments_crash oska-run:store_hint_crash oska-run:regex_limits oska-run:store_labels oska-sys:wording_by_code oska-run:std_math_float oska-run:oska_core_closures oska-run:errors oska-run:store_checkpoint oska-run:store_compress_snapshot" ;;
-    "musl rest-5") echo "oska-run:store_hint_writer oska-run:store_index_hash oska-run:store_hint_merge_crash oska-run:store_snapshot_crash_recover oska-run:x509_csr oska-run:scopes oska-run:float_text oska-run:store_hardening oska-run:store_snapshot_policy_crash oska-run:store_compress_batch" ;;
+    # 2026-12-21, from the CI logs of main run 50700300108 (musl seconds of
+    # test binaries per shard: rest-1 2129, rest-2 1000, rest-3 1806, rest-4
+    # 2150, rest-5 2309; the shards took 39, 19, 33, 39 and 42 minutes of the
+    # 45): every store test binary of 85 s or more that was left to the
+    # round-robin is pinned where it ran, and store_tools, store_changes and
+    # store_restore move to rest-2, which had room. Estimated afterwards: 1951,
+    # 1766, 1724, 1989 and 1956 s.
+    # 2026-12-21 (second re-pin): the first one did not hold. Main run
+    # 50729444754 took rest-1 45 (cancelled), rest-2 42, rest-5 35, rest-3 27
+    # and rest-4 24 minutes, although the estimate had them level: the same
+    # binary took 20 to 70 % longer on one runner than on another (store_mode
+    # 184 s, then 309 s). So this pins every binary of 60 s or more, 44 of
+    # them, largest first to the lightest shard by the mean of the two runs
+    # (about 9400 s of binaries in all). Balance cannot make a shard safe
+    # against a slow runner; that is a matter of the shard count and the
+    # timeout (ci.yml).
+    # 2026-12-22 (a sixth shard): Adam chose a sixth rest shard and a
+    # 60-minute limit for the musl job, because balance cannot make a shard
+    # safe against a slow runner (the same binary took 20 to 70 % longer on
+    # one runner than on another; rest-1 passed at 44 min 52 s of 45 and was
+    # cancelled at 45 on two other runs). The 44 binaries of 60 s or more are
+    # pinned again, largest first to the lightest of six shards, by the mean
+    # of two main runs (about 9500 s of binaries in all, some 1600 s a shard).
+    "musl rest-1") echo "oska-run:store_segments oska-run:store_segment_merge_checkpoint oska-run:store_hint_sweeps oska-run:http_post oska-run:core oska-run:store_format_version oska-run:set_core oska-run:data oska-run:store_upgrade oska-run:store_attacks oska-run:store_changes oska-run:store_revisions oska-run:x509_csr oska-run:store_mode_segments oska-run:store_subject_keys oska-run:text_toolkit oska-run:scopes" ;;
+    "musl rest-2") echo "oska-run:store_query_paging oska-run:store_hint_merge oska-run:store_queries oska-run:store_key_replace oska-sys:wording oska-run:std_math_int oska-run:file_ops oska-sys:mem_symbols oska-run:store_hardening_sweeps oska-run:store_batch oska-run:store_history_format oska-run:store_restore oska-run:store_handle_prefix oska-run:store_redaction oska-run:store_history oska-run:store_snapshot_checkpoint oska-run:store_segment_merge_crash" ;;
+    "musl rest-3") echo "oska-run:store_merge_review oska-run:store_hint_files oska-run:store_snapshot_policy oska-run:bytes_ops oska-run:postconditions oska-run:store_report oska-run:store_tools oska-run:store_compress_batch oska-run:store_batch_history oska-run:acme_eab oska-run:store_agent_subkeys oska-run:store_hint_writer oska-run:store_index_ordered" ;;
+    "musl rest-4") echo "oska-run:store_streaming_replay oska-run:store_batch_segments oska-run:store_segments_crash oska-sys:wording_by_code oska-run:std_math_float oska-run:oska_core_closures oska-run:errors oska-run:store_checkpoint oska-run:store_retention oska-run:store_mode oska-run:store_migrate oska-run:store_handle_inbox oska-run:store_hint_crash oska-run:store_export oska-run:float_text" ;;
+    "musl rest-5") echo "oska-run:store_index_hash oska-run:store_hardening oska-run:store_snapshot_policy_crash oska-run:store_plain oska-run:store_explain oska-run:store_tools_approval oska-run:store_snapshot_crash_recover oska-run:store_receipts oska-run:store_hint_attacks oska-run:store_segment_merge oska-run:store_labels" ;;
+    "musl rest-6") echo "oska-run:store_authenticated oska-run:store_compress_snapshot oska-run:store_projection oska-run:store_hint_merge_crash oska-run:store_schema oska-run:store_offset_index oska-run:regex_limits oska-run:std_math_exact" ;;
     # The ACME tests (spec #824) are some 10 minutes of test binaries, more
     # than the two `rest` shards could take on with their own 14 minutes.
     "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;

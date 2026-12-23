@@ -185,6 +185,8 @@ pub const RUNTIME: &[(&str, Runtime)] = &[
     ("rt_mem_cas", Runtime::Cas),
     ("rt_mem_threads", Runtime::Threads),
     ("rt_mem_start_thread", Runtime::StartThread),
+    ("rt_mem_thread_block", Runtime::ThreadBlock),
+    ("rt_mem_call", Runtime::CallIndirect),
     ("rt_mem_count_add", Runtime::CountAdd),
     ("rt_mem_embedded", Runtime::Embedded),
     ("rt_mem_embedded_end", Runtime::EmbeddedEnd),

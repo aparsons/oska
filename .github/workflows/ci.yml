@@ -223,20 +223,24 @@ jobs:
     # each shard builds `oskac` and its own test binaries, which trades
     # runner minutes for wall time. A new shard must be added to this matrix
     # and to the script (`scripts/test-shard.sh --sets` names them).
-    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5
+    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5 rest-6
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3, rest-4, rest-5]
+        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3, rest-4, rest-5, rest-6]
     name: musl (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # One shard: the build, then some 22 minutes of tests at most (the rest
-    # shards, scripts/test-shard.sh; a slow runner takes 1.4 times that).
-    # `rest-2` was cancelled at 30 minutes on main and on PR #1283 (2026-12-08),
-    # so it is 45, as the `test` job's.
-    timeout-minutes: 45
+    # One shard: the build, then some 27 minutes of tests at most (the rest
+    # shards, scripts/test-shard.sh; a slow runner takes 1.4 times that, and
+    # the same binary has taken 1.7 times as long on one runner as on another).
+    # The limit was 30, then 45 after `rest-2` was cancelled at 30 on main and
+    # on PR #1283 (2026-12-08); on 2026-12-21 `rest-1` was cancelled at 45 on
+    # main and on two pull requests, with five shards level, so the job has a
+    # sixth rest shard and 60 minutes, the workflow guard's ceiling (spec
+    # #208). A hung test then takes 60 minutes to turn this job red.
+    timeout-minutes: 60
     env:
       TARGET: x86_64-unknown-linux-musl
       # Panic locations (file and line) are all a CI log needs, so test builds
