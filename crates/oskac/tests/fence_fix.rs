@@ -102,13 +102,27 @@ fn a_fence_with_windows_line_endings_is_removed_by_its_machine_fix() {
     assert_fence_removed("crlf_bare", &bare, &unfenced);
 }
 
-/// The code and the fix of the one diagnostic `oskac check` reports on
-/// `source`.
+/// The code and the fix of the first `E0001` that `oskac check` reports on
+/// `source`. Item-level recovery (#1229) lists every syntax error: the
+/// closing fence of a source with text after it is a second `E0001`, and
+/// text before the fence is a parse error that comes first. None of the
+/// `E0001` has a fix.
 fn fix_of(name: &str, source: &str) -> (Json, Option<Json>) {
     let dir = Scratch::new("fence_fix", name);
-    let diagnostic = only_diagnostic(&dir, source);
-    let code = diagnostic.get("code").cloned().expect("a code");
-    (code, diagnostic.get("fix").cloned())
+    let (_, stdout) = check_json(&dir, source);
+    let Some(Json::Arr(list)) = Json::parse(&stdout).get("diagnostics").cloned() else {
+        panic!("{name}: diagnostics expected");
+    };
+    let e0001 = Json::Str("E0001".into());
+    let fences: Vec<&Json> = list
+        .iter()
+        .filter(|d| d.get("code") == Some(&e0001))
+        .collect();
+    assert!(!fences.is_empty(), "{name}: an E0001 expected: {list:?}");
+    for later in &fences[1..] {
+        assert_eq!(later.get("fix"), None, "{name}");
+    }
+    (e0001, fences[0].get("fix").cloned())
 }
 
 #[test]

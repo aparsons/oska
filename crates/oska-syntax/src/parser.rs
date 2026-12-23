@@ -231,6 +231,9 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
                 _ => {}
             }
         }
+        // One error for a broken item: the first unreadable text is its
+        // cause, and what follows in the item is a follow-on of it.
+        found.truncate(1);
         // The parse error of an item that holds unreadable text is the
         // follow-on of that text, unless it starts before it.
         let first_found = broken
@@ -269,6 +272,21 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
             lex_errors = tail_errors.into_iter();
         }
     }
+    // An error inside text that an earlier error's fix removes (the closing
+    // line of a Markdown fence) is that error's follow-on, not a second one.
+    let mut removed: Vec<Span> = Vec::new();
+    errors.retain(|e| {
+        if removed
+            .iter()
+            .any(|s| s.start <= e.span.start && e.span.end <= s.end)
+        {
+            return false;
+        }
+        if let Some(fix) = &e.fix {
+            removed.extend(fix.edits.iter().map(|edit| edit.span));
+        }
+        true
+    });
     errors.truncate(MAX_SYNTAX_ERRORS);
     ParseResult {
         module: Module {

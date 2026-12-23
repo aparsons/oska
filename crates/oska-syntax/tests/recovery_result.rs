@@ -37,7 +37,8 @@ fn a_syntax_error_is_in_the_result_and_still_the_error_of_parse_module() {
     let result = parse_module_result(src);
     let direct = parse_module(src).expect_err("a syntax error");
     assert_eq!(result.errors, vec![direct.clone()]);
-    assert!(!result.module.has_error_node());
+    // Item-level recovery (#1229): the broken item is one error node.
+    assert!(result.module.has_error_node());
     assert_eq!(result.into_result(), Err(direct));
 }
 
