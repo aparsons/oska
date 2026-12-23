@@ -1,7 +1,8 @@
 2 open obligation(s)
 untrusted_value E0300 crates/oskac/tests/fixtures/obligations_trust.osk (bytes 577..580): expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required
   next: no `std.validate` validator exists yet to suggest: take the value in a position that accepts `Untrusted<...>`, or ask a person to settle how it is checked
-needs_declassify E0321 crates/oskac/tests/fixtures/obligations_trust.osk (bytes 668..674): expected `String`, found `Classified<String, Confidential>`: `secret` is `Confidential` and cannot be used where `Public` is required; classification flows up, never down, so use it in a slot that is `Confidential` or higher
+needs_declassify E0321 crates/oskac/tests/fixtures/obligations_trust.osk (bytes 668..674): expected `String`, found `Classified<String, Confidential>`: `secret` is `Confidential` and cannot be used where `Public` is required; classification flows up, never down
   next: a person must decide whether this value may leave its classification; do not apply a repair
   needs a person
 call step (bytes 688..692) must meet: requires n > 0
+  next: make `n > 0` hold at this call: establish it before the call, or check it where the call is

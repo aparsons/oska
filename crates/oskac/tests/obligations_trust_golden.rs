@@ -12,7 +12,9 @@
     reason = "test code: a failed expect fails the test"
 )]
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::Path;
 use std::process::{Command, Output};
 
 const FIXTURE: &str = "crates/oskac/tests/fixtures/obligations_trust.osk";
@@ -32,18 +34,10 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn assert_golden(actual: &str, name: &str) {
-    let golden: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(name);
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&golden, actual).expect("should write the golden file");
-    }
-    let expected = std::fs::read_to_string(&golden).expect("golden file should exist");
-    assert!(
-        actual == expected,
-        "the output differs from {}; rerun with UPDATE_GOLDEN=1 if the change is intended\n{actual}",
-        golden.display()
-    );
+    common::golden::assert_golden_file(&golden, actual);
 }
 
 #[test]
@@ -63,7 +57,8 @@ fn trust_obligations_print_the_same_facts_as_text() {
 #[test]
 fn a_declassify_obligation_needs_a_person_and_is_never_a_repair() {
     let json = text(&oskac(&["obligations", FIXTURE, "--json"]).stdout);
-    let entries: Vec<&str> = json
+    let obligations = json.split("\"requires\":[").next().expect("a head");
+    let entries: Vec<&str> = obligations
         .lines()
         .filter(|l| l.trim_start().starts_with("{\"kind\""))
         .collect();
@@ -97,7 +92,7 @@ fn each_requires_a_call_must_meet_is_listed_apart_from_the_obligations() {
     let json = text(&oskac(&["obligations", FIXTURE, "--json"]).stdout);
     assert!(json.contains("\"count\":2,"), "{json}");
     assert!(
-        json.contains("\"callee\":\"step\",\"requires\":\"requires n > 0\""),
+        json.contains("\"kind\":\"requires\",\"callee\":\"step\",\"requires\":\"requires n > 0\""),
         "{json}"
     );
 }

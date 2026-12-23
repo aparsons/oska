@@ -175,23 +175,53 @@ fn of(d: &Diagnostic, report: &CheckReport, default_path: &str) -> Obligation {
         code: d.code,
         path,
         span: d.span,
-        message: plain_message(&d.message),
+        message: plain_message(d.code, &d.message),
         detail,
         next_step,
         needs_human: kind == Kind::NeedsDeclassify,
     }
 }
 
-/// The diagnostic's message without the part that offers a trust assertion
-/// or a declassification: an obligation never suggests loosening a boundary
-/// (ADR 0079, ADR 0029).
-fn plain_message(message: &str) -> String {
-    for cut in ["; check it with a validator", ", or lower this one"] {
-        if let Some((head, _)) = message.split_once(cut) {
-            return head.to_string();
-        }
+/// Phrases at which a diagnostic's message turns from what is wrong to what
+/// to do about it: an offer of a trust assertion, of a declassification, or
+/// of a repair for a place that only a person settles.
+const OFFER_STARTS: [&str; 6] = [
+    "; check it with a validator",
+    "; send a `",
+    "; print a `",
+    ", or lower this one",
+    ", so use it in a slot",
+    ", or vouch for it",
+];
+
+/// Words that must not survive in an obligation's message.
+const OFFER_WORDS: [&str; 6] = [
+    "assume_trusted",
+    "Declassify",
+    "validator",
+    "lower this",
+    "use it in a slot",
+    "vouch",
+];
+
+/// The diagnostic's message without the part that offers a trust assertion,
+/// a declassification or a repair: an obligation never suggests loosening a
+/// boundary (ADR 0079, ADR 0029). It fails safe: when the message still
+/// holds an offer after the known phrases are cut (the source was reworded),
+/// the plain message is the code alone, so nothing is offered.
+fn plain_message(code: &str, message: &str) -> String {
+    let end = OFFER_STARTS
+        .iter()
+        .filter_map(|cut| message.find(cut))
+        .min()
+        .unwrap_or(message.len());
+    let head = &message[..end];
+    if OFFER_WORDS.iter().any(|word| head.contains(word)) {
+        return format!(
+            "the release check reports {code}; `oskac explain {code}` says what it means"
+        );
     }
-    message.to_string()
+    head.to_string()
 }
 
 /// A `requires` that a call must meet. `requires` is checked when the
@@ -209,6 +239,8 @@ pub struct Requirement {
     pub path: String,
     /// The callee's name at the call.
     pub span: Span,
+    /// What to do next, one line.
+    pub next_step: String,
 }
 
 /// Each `requires` of each function the program calls, at each call, in
@@ -242,12 +274,26 @@ pub fn requirements(package: &Package, report: &CheckReport) -> Vec<Requirement>
         if !called {
             continue;
         }
-        let callee = crate::context::authority_name(single, &source.module, &e.name);
-        let callee = if report.functions.iter().any(|f| f.name == e.name) {
-            e.name.clone()
-        } else {
-            callee
-        };
+        // The name the authority report gives the function the call
+        // resolves to: its definition's name where the checker resolved it
+        // (a function of another module, a method), else the name written
+        // in this module.
+        let local = crate::context::authority_name(single, &source.module, &e.name);
+        let defined = e.definition.as_ref().and_then(|place| {
+            index.entries.iter().find(|d| {
+                d.role == crate::position::Role::Definition
+                    && d.file == place.file
+                    && d.span == place.span
+            })
+        });
+        let callee = defined
+            .map(|d| d.name.clone())
+            .filter(|name| report.functions.iter().any(|f| &f.name == name))
+            .or_else(|| {
+                let in_report = |name: &String| report.functions.iter().any(|f| &f.name == name);
+                [e.name.clone(), local.clone()].into_iter().find(in_report)
+            })
+            .unwrap_or(local);
         for c in report
             .contracts
             .iter()
@@ -263,6 +309,10 @@ pub fn requirements(package: &Package, report: &CheckReport) -> Vec<Requirement>
                 .to_string();
             out.push(Requirement {
                 callee: callee.clone(),
+                next_step: format!(
+                    "make `{}` hold at this call: establish it before the call, or check it where the call is",
+                    clause.trim_start_matches("requires").trim()
+                ),
                 clause,
                 path: source.path.clone(),
                 span: e.span,
@@ -306,12 +356,13 @@ pub fn to_json(list: &[Obligation], requires: &[Requirement]) -> String {
         .iter()
         .map(|r| {
             format!(
-                "{{\"callee\":{},\"requires\":{},\"path\":{},\"span\":{{\"start\":{},\"end\":{}}}}}",
+                "{{\"kind\":\"requires\",\"callee\":{},\"requires\":{},\"path\":{},\"span\":{{\"start\":{},\"end\":{}}},\"next_step\":{}}}",
                 quoted(&r.callee),
                 quoted(&r.clause),
                 quoted(&r.path),
                 r.span.start,
-                r.span.end
+                r.span.end,
+                quoted(&r.next_step)
             )
         })
         .collect();
@@ -347,9 +398,34 @@ pub fn to_human(list: &[Obligation], requires: &[Requirement]) -> String {
     }
     for r in requires {
         text.push_str(&format!(
-            "call {} (bytes {}..{}) must meet: {}\n",
-            r.callee, r.span.start, r.span.end, r.clause
+            "call {} (bytes {}..{}) must meet: {}\n  next: {}\n",
+            r.callee, r.span.start, r.span.end, r.clause, r.next_step
         ));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_message;
+
+    #[test]
+    fn a_reworded_offer_is_dropped_rather_than_passed_on() {
+        // A message whose offer is in words this file does not know.
+        let plain = plain_message(
+            "E0328",
+            "`x` is `Secret`; instead pass it to a `Declassify`",
+        );
+        assert!(!plain.contains("Declassify"), "{plain}");
+        assert!(plain.contains("E0328"), "{plain}");
+    }
+
+    #[test]
+    fn a_known_offer_is_cut_and_the_fact_kept() {
+        let plain = plain_message(
+            "E0300",
+            "expected `String`; check it with a validator, or x",
+        );
+        assert_eq!(plain, "expected `String`");
+    }
 }
