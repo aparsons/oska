@@ -43,7 +43,7 @@
 //! conformance test keeps it in step with `codes`.
 
 use oska_syntax::ast::Module;
-use oska_syntax::{json_escape, Diagnostic, Location, Span};
+use oska_syntax::{json_escape, Diagnostic, Location, ParseResult, Span};
 
 pub mod api;
 mod authority;
@@ -999,18 +999,56 @@ pub fn check_module(src: &str) -> CheckReport {
 /// Check `src` as a module. A parse error is reported as the only
 /// diagnostic, with no functions.
 pub fn check_module_with(src: &str, options: CheckOptions) -> CheckReport {
-    match oska_syntax::parse_module_result(src).into_result_all() {
-        // A `std` module written in Oska is checked with the file, as one
-        // more module of the program (`link.rs`).
-        Ok(module) if !prelude::oska_std_imports(&module, src).is_empty() => {
-            package::check_single_with_std(src, options)
-        }
-        Ok(module) => check_parsed(src, &module, options, link::Modules::default(), false),
-        Err(errors) => CheckReport {
-            diagnostics: errors,
-            ..CheckReport::default()
-        },
+    let ParseResult { module, errors } = oska_syntax::parse_module_result(src);
+    if !errors.is_empty() || module.has_error_node() {
+        return check_broken(src, module, errors, options);
     }
+    // A `std` module written in Oska is checked with the file, as one
+    // more module of the program (`link.rs`).
+    if !prelude::oska_std_imports(&module, src).is_empty() {
+        return package::check_single_with_std(src, options);
+    }
+    check_parsed(src, &module, options, link::Modules::default(), false)
+}
+
+/// Check a file with syntax errors: the syntax errors, with the type
+/// errors of the code that touches no error node (ADR 0066).
+fn check_broken(
+    src: &str,
+    module: Module,
+    errors: Vec<Diagnostic>,
+    options: CheckOptions,
+) -> CheckReport {
+    if !prelude::oska_std_imports(&module, src).is_empty() {
+        // A file that imports `std` modules is linked from its source,
+        // which parses it again and recovers the same way.
+        return package::check_single_with_std(src, options);
+    }
+    let report = check_parsed(src, &module, options, link::Modules::default(), false);
+    with_syntax_errors(report, &module, errors)
+}
+
+/// `report`, checked from a tree that holds error nodes, as the report of
+/// a broken file: the syntax errors and the diagnostics outside every
+/// error node, and no program (ADR 0066). The tree's own `E0171` is left
+/// out: the syntax error says it. The position index stays: it was built
+/// for the intact code.
+pub(crate) fn with_syntax_errors(
+    mut report: CheckReport,
+    module: &Module,
+    errors: Vec<Diagnostic>,
+) -> CheckReport {
+    let broken = module.error_node_spans();
+    report.diagnostics.retain(|d| {
+        d.code != "E0171"
+            && !broken
+                .iter()
+                .any(|b| d.span.start < b.end && b.start <= d.span.end)
+    });
+    report.diagnostics.extend(errors);
+    report.diagnostics.sort_by_key(|d| d.span.start);
+    report.program = None;
+    report
 }
 
 /// Check `module`, parsed from `src`, whose spans are offsets into `src`:
