@@ -320,6 +320,10 @@ pub struct CheckReport {
     /// `None` only when a file did not parse, and for a report of a
     /// manifest or dependency error.
     pub index: Option<position::PositionIndex>,
+    /// Whether the checked tree had syntax errors and was checked from its
+    /// recovered form (ADR 0066, spec #1222): the diagnostics hold them,
+    /// and `index` covers only the intact code.
+    pub recovered: bool,
 }
 
 impl CheckReport {
@@ -1048,6 +1052,7 @@ pub(crate) fn with_syntax_errors(
     report.diagnostics.extend(errors);
     report.diagnostics.sort_by_key(|d| d.span.start);
     report.program = None;
+    report.recovered = true;
     report
 }
 
@@ -1193,6 +1198,7 @@ fn check_source(
         contracts,
         program,
         index,
+        recovered: false,
     }
 }
 
