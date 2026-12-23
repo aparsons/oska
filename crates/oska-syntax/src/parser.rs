@@ -103,21 +103,38 @@ pub struct ParseResult {
 
 impl ParseResult {
     /// The tree when the source has no syntax error, else the first error.
+    /// A tree with an error node is refused even when `errors` is empty
+    /// (defence in depth, ADR 0066).
     pub fn into_result(self) -> Result<Module, Diagnostic> {
         match self.errors.into_iter().next() {
             Some(first) => Err(first),
-            None => Ok(self.module),
+            None => match self.module.error_node_spans().first() {
+                Some(&span) => Err(missing_error(span)),
+                None => Ok(self.module),
+            },
         }
     }
 }
 
+/// The error for an error node that has no error beside it.
+fn missing_error(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        "E0001",
+        "the tree holds an error node with no syntax error",
+        span,
+    )
+}
+
 impl ParseResult {
-    /// The tree when the source has no syntax error, else every error.
+    /// The tree when the source has no syntax error, else every error (an
+    /// error node with no error beside it counts, as in `into_result`).
     pub fn into_result_all(self) -> Result<Module, Vec<Diagnostic>> {
-        if self.errors.is_empty() {
-            Ok(self.module)
-        } else {
+        if !self.errors.is_empty() {
             Err(self.errors)
+        } else if let Some(&span) = self.module.error_node_spans().first() {
+            Err(vec![missing_error(span)])
+        } else {
+            Ok(self.module)
         }
     }
 }
@@ -2532,6 +2549,22 @@ fn hole_path(inner: &str, offset: usize) -> Option<Vec<Ident>> {
 #[expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 mod tests {
     use super::*;
+
+    /// A result whose tree holds an error node but whose error list is
+    /// empty: it cannot come from the parser, so a conversion that trusts
+    /// `errors` alone would let an error node through (ADR 0066).
+    fn error_node_without_errors() -> ParseResult {
+        let mut result = parse_module_result("fn main() {\n}\n@@@ broken\n");
+        assert!(result.module.has_error_node());
+        result.errors.clear();
+        result
+    }
+
+    #[test]
+    fn a_tree_with_an_error_node_is_refused_even_with_no_errors() {
+        assert!(error_node_without_errors().into_result().is_err());
+        assert!(error_node_without_errors().into_result_all().is_err());
+    }
 
     /// Render an expression as a compact S-expression.
     fn sexp(e: &Expr) -> String {

@@ -102,18 +102,25 @@ fn a_fence_with_windows_line_endings_is_removed_by_its_machine_fix() {
     assert_fence_removed("crlf_bare", &bare, &unfenced);
 }
 
-/// The code and the fix of the first `E0001` that `oskac check` reports on
-/// `source`. Item-level recovery (#1229) lists every syntax error: the
-/// closing fence of a source with text after it is a second `E0001`, and
-/// text before the fence is a parse error that comes first. None of the
-/// `E0001` has a fix.
-fn fix_of(name: &str, source: &str) -> (Json, Option<Json>) {
+/// Every diagnostic code `oskac check` reports on `source`, in order, and
+/// the fix of the first `E0001`. Item-level recovery (#1229) lists every
+/// syntax error: the closing fence of a source with text after it is a
+/// second `E0001`, and text before the fence is a parse error that comes
+/// first. No `E0001` after the first has a fix.
+fn codes_and_fix(name: &str, source: &str) -> (Vec<String>, Option<Json>) {
     let dir = Scratch::new("fence_fix", name);
     let (_, stdout) = check_json(&dir, source);
     let Some(Json::Arr(list)) = Json::parse(&stdout).get("diagnostics").cloned() else {
         panic!("{name}: diagnostics expected");
     };
     let e0001 = Json::Str("E0001".into());
+    let codes = list
+        .iter()
+        .map(|d| match d.get("code") {
+            Some(Json::Str(code)) => code.clone(),
+            other => panic!("{name}: a code expected: {other:?}"),
+        })
+        .collect();
     let fences: Vec<&Json> = list
         .iter()
         .filter(|d| d.get("code") == Some(&e0001))
@@ -122,45 +129,76 @@ fn fix_of(name: &str, source: &str) -> (Json, Option<Json>) {
     for later in &fences[1..] {
         assert_eq!(later.get("fix"), None, "{name}");
     }
-    (e0001, fences[0].get("fix").cloned())
+    (codes, fences[0].get("fix").cloned())
+}
+
+/// Assert that `source` reports exactly the codes `expected`, in order, and
+/// that its first `E0001` has no fix.
+fn assert_no_fix(name: &str, source: &str, expected: &[&str]) {
+    let (codes, fix) = codes_and_fix(name, source);
+    assert_eq!(codes, expected, "{name}");
+    assert_eq!(fix, None, "{name}");
 }
 
 #[test]
 fn a_backtick_that_is_not_a_whole_module_fence_gets_no_fix() {
-    let e0001 = Json::Str("E0001".into());
+    const E: &str = "E0001";
     let cases = [
-        ("stray", "fn main() {\n    let x = `1`\n}\n".to_string()),
-        ("unclosed", format!("```oska\n{UNFENCED}")),
-        ("short_close", format!("````oska\n{UNFENCED}```\n")),
+        (
+            "stray",
+            "fn main() {\n    let x = `1`\n}\n".to_string(),
+            vec![E, E],
+        ),
+        ("unclosed", format!("```oska\n{UNFENCED}"), vec![E]),
+        (
+            "short_close",
+            format!("````oska\n{UNFENCED}```\n"),
+            vec![E, E],
+        ),
         (
             "text_after",
             format!("```oska\n{UNFENCED}```\nRun it with oskac.\n"),
+            vec![E, E],
         ),
         (
             "text_before",
             format!("Here it is:\n```oska\n{UNFENCED}```\n"),
+            vec!["E0107", E, E],
         ),
         (
             "closed_inside",
             format!("```oska\n{UNFENCED}```\n{UNFENCED}```\n"),
+            vec![E, E, E],
         ),
-        ("backtick_in_info", format!("```os`ka\n{UNFENCED}```\n")),
-        ("two_backticks", format!("``\n{UNFENCED}``\n")),
-        ("one_line", "```oska```\n".to_string()),
+        (
+            "backtick_in_info",
+            format!("```os`ka\n{UNFENCED}```\n"),
+            vec![E, E, E],
+        ),
+        ("two_backticks", format!("``\n{UNFENCED}``\n"), vec![E, E]),
+        ("one_line", "```oska```\n".to_string(), vec![E, E]),
     ];
-    for (name, source) in cases {
-        assert_eq!(fix_of(name, &source), (e0001.clone(), None), "{name}");
+    for (name, source, codes) in cases {
+        assert_no_fix(name, &source, &codes);
     }
 }
 
 #[test]
 fn a_fence_that_does_not_start_the_module_gets_no_fix() {
-    let e0001 = Json::Str("E0001".into());
+    const E: &str = "E0001";
     let cases = [
-        ("bom", format!("\u{feff}```oska\n{UNFENCED}```\n")),
-        ("blank_line", format!("\n```oska\n{UNFENCED}```\n")),
+        (
+            "bom",
+            format!("\u{feff}```oska\n{UNFENCED}```\n"),
+            vec![E, E, E],
+        ),
+        (
+            "blank_line",
+            format!("\n```oska\n{UNFENCED}```\n"),
+            vec![E, E],
+        ),
     ];
-    for (name, source) in cases {
-        assert_eq!(fix_of(name, &source), (e0001.clone(), None), "{name}");
+    for (name, source, codes) in cases {
+        assert_no_fix(name, &source, &codes);
     }
 }
