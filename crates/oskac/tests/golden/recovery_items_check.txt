@@ -1,7 +1,12 @@
 $ oskac check crates/oskac/tests/fixtures/recovery_items/pkg
 exit: 1
 --- stdout
+fn pkg.main.main: Stdout (io)
+fn pkg.main.fine: pure
+fn pkg.util.double: pure
+fn pkg.util.triple: pure
 --- stderr
+crates/oskac/tests/fixtures/recovery_items/pkg/src/main.osk:7:16: error[E0220]: expected `Untrusted<String>`, found `Int` (bytes 187..202)
 crates/oskac/tests/fixtures/recovery_items/pkg/src/main.osk:11:13: error[E0005]: unexpected `;`: Oska has no semicolons, newlines end statements (bytes 250..251)
     fix: remove `;`
 crates/oskac/tests/fixtures/recovery_items/pkg/src/main.osk:19:17: error[E0101]: expected a parameter name, found `{` (bytes 315..316)
