@@ -317,8 +317,8 @@ pub struct CheckReport {
     pub program: Option<program::Program>,
     /// Every name in the source, with its type and where it is defined
     /// (spec #275): built whether or not the program has diagnostics.
-    /// `None` only when a file did not parse, and for a report of a
-    /// manifest or dependency error.
+    /// `None` for a report of a manifest or dependency error. A file with
+    /// syntax errors has one too, for its intact code (`recovered`).
     pub index: Option<position::PositionIndex>,
     /// Whether the checked tree had syntax errors and was checked from its
     /// recovered form (ADR 0066, spec #1222): the diagnostics hold them,
@@ -340,7 +340,8 @@ impl CheckReport {
 
 /// Check a tree built by hand, or parsed elsewhere from `src`, as
 /// [`check_module`] checks a parsed file. The tree may hold an error node
-/// (`E0171`); the parser makes none yet, so tests build one.
+/// (`E0171`): a tree the parser recovered from a syntax error holds
+/// one, and so does a tree a test builds.
 pub fn check_tree(src: &str, module: &Module, options: CheckOptions) -> CheckReport {
     check_parsed(src, module, options, link::Modules::default(), false)
 }
@@ -1000,8 +1001,9 @@ pub fn check_module(src: &str) -> CheckReport {
     check_module_with(src, CheckOptions::default())
 }
 
-/// Check `src` as a module. A parse error is reported as the only
-/// diagnostic, with no functions.
+/// Check `src` as a module. A file with syntax errors reports them with
+/// the diagnostics of the code outside every error node, and no program
+/// (`recovered`, ADR 0066).
 pub fn check_module_with(src: &str, options: CheckOptions) -> CheckReport {
     let ParseResult { module, errors } = oska_syntax::parse_module_result(src);
     if !errors.is_empty() || module.has_error_node() {
@@ -1098,7 +1100,8 @@ pub fn check_toolchain_rt() -> CheckReport {
 /// `E0171`: a tree that holds an error node is for reading only (ADR
 /// 0066). Reporting it leaves the report with a diagnostic, so it carries
 /// no checked program and `oskac build`, `run` and `test` refuse it. The
-/// parser makes no error node yet; this is the invariant's one door.
+/// checker never reports it for a recovered tree (the syntax error says
+/// it), so it fires for a tree that reaches `check_tree` with an error node.
 fn refuse_error_nodes(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
     for span in module.error_node_spans() {
         diagnostics.push(Diagnostic::new(

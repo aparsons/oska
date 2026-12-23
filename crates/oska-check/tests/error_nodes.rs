@@ -4,6 +4,12 @@
 //! with the syntax error, and nothing is reported inside a broken item.
 //! The position index is built for the intact code.
 
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is a failed assertion"
+)]
+
 mod common;
 
 use common::{check, check_modules};
@@ -50,13 +56,19 @@ fn a_type_error_outside_a_broken_item_is_reported_with_its_syntax_error() {
 #[test]
 fn no_error_is_reported_inside_a_broken_item() {
     let report = check(SRC);
-    let broken_end = SRC.find("fn typed").unwrap_or(0);
-    for d in &report.diagnostics {
-        if d.span.start < broken_end {
-            assert_eq!(d.code, "E0005", "{:?}", d);
-        }
-    }
-    assert_eq!(report.diagnostics.len(), 2, "{:#?}", report.diagnostics);
+    // The type error inside `broken` (`y + "no"`) is not reported: exactly
+    // the syntax error and the type error of `typed` are.
+    let found: Vec<(&str, &str)> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, &SRC[d.span.start..d.span.end]))
+        .collect();
+    assert_eq!(
+        found,
+        [("E0005", ";"), ("E0220", "\"text\"")],
+        "{:#?}",
+        report.diagnostics
+    );
 }
 
 #[test]
@@ -70,7 +82,27 @@ fn the_report_has_no_program_and_no_error_node_refusal() {
 #[test]
 fn the_position_index_is_built_for_the_intact_code() {
     let report = check(SRC);
-    assert!(report.index.is_some());
+    assert!(report.recovered);
+    let index = report
+        .index
+        .as_ref()
+        .expect("a recovered report has an index");
+    let at = |needle: &str| SRC.find(needle).expect("needle is in SRC");
+    // The intact items are indexed...
+    for (needle, name) in [("fn typed", "typed"), ("fn fine", "fine")] {
+        let entry = index
+            .at("", at(needle) + "fn ".len())
+            .unwrap_or_else(|| panic!("no entry for {name}"));
+        assert_eq!(entry.name, name);
+    }
+    // ...and nothing is indexed inside the broken item.
+    let broken_end = at("fn typed");
+    assert!(
+        index.entries.iter().all(|e| e.span.start >= broken_end),
+        "{:#?}",
+        index.entries
+    );
+    assert!(index.at("", at("y + ")).is_none());
 }
 
 #[test]
