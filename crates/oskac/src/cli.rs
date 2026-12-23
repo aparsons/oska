@@ -149,6 +149,14 @@ USAGE:
                                            capability, each missing match arm,
                                            each with a span and a next step;
                                            empty when the release check passes
+    oskac explain-type <Type> [path] [--json]
+                                           Say what a type is: its definition,
+                                           fields or variants, methods and
+                                           traits, whether it is a capability,
+                                           and how trust and classification
+                                           flow through it; works on prelude,
+                                           std and your own types, and a typo
+                                           gives the closest names; read-only
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the

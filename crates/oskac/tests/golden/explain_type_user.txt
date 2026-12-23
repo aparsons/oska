@@ -1,0 +1,17 @@
+struct Note (user, pkg.main)
+file: crates/oskac/tests/fixtures/explain_type.osk, bytes 327..414
+definition: struct Note { pub title: String, pub body: Untrusted<String>, count: Int }
+fields:
+  pub title: String
+  pub body: Untrusted<String>
+  count: Int
+variants:
+  none
+methods:
+  pub fn new(title: String, body: Untrusted<String>) -> Note
+  pub fn size(self) -> Int
+traits:
+  impl Describe for Note
+capability: no
+trust: untrusted text in `body` (untrusted): it needs a validator before it reaches a trusted slot (ADR 0006); trusted text in `title` (trusted).
+classification: classification in `title` (Public), `body` (Public); text with no level written is `Public`, and a value flows into the same or a higher level, never a lower one (ADR 0029).

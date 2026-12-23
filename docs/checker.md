@@ -183,6 +183,43 @@ What is still open before `oskac check --release` passes. It checks the program 
 
 Entries are in source order. Without `--json` the text has one line per entry and a `next:` line under it, or `no open obligations`; a `call NAME (bytes A..B) must meet: CLAUSE` line follows for each `requires` entry.
 
+### `oskac explain-type <Type> [path] [--json]`
+
+`Type` is a type's name: a type of the program, a prelude type, a primitive, or a `std` type. A bare name finds the program's type first, then the prelude's, then a primitive, then `std`'s; a name written with its module (`std.sql.Db`, `pkg.main.Note`) picks that module's. Two types of one module level with the same bare name are `ambiguous_type`, with every candidate, qualified, as `types`. A name that is no type is `unknown_type`, with up to five close names, nearest first, as `suggestions` (`[]` when none is close). With no `path` and no package in the current directory, the toolchain's types are still explained. The shape:
+
+```json
+{
+  "command": "explain-type",
+  "type": "Note",
+  "origin": "user",
+  "module": "pkg.main",
+  "path": "src/main.osk",
+  "span": {"start":327,"end":414},
+  "kind": "struct",
+  "errors": 0,
+  "definition": "struct Note { pub title: String, pub body: Untrusted<String>, count: Int }",
+  "description": "",
+  "generics": [],
+  "fields": [{"name":"title","type":"String","public":true}],
+  "variants": [{"name":"Some","fields":"(T)"}],
+  "methods": [{"name":"new","on":"Note","signature":"pub fn new(title: String) -> Note","public":true}],
+  "traits": [{"name":"Describe","impl":"impl Describe for Note"}],
+  "implemented_by": [],
+  "capability": {"is_capability":false,"toolchain":false,"holds":[]},
+  "trust": {"carries_flag":false,"fields":[{"name":"body","type":"Untrusted<String>","flow":"untrusted"}],"depends_on":[],"note":"..."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[{"name":"body","type":"Untrusted<String>","flow":"Public"}],"depends_on":[],"note":"..."}
+}
+```
+
+- `origin` is `user`, `prelude`, `primitive` (a primitive type, or the `Untrusted` and `Classified` syntax) or `std`. `module` is `pkg.<module>` for the program's, `prelude`, `primitive`, or the `std` module's path. `path` and `span` are set for a type of the program, `null` otherwise. `kind` is `struct`, `enum`, `trait`, `capability` (a prelude struct marked `#[capability]`), `primitive` or `marker`.
+- `definition`: the declaration as written, on one line. For a toolchain type it is the reference's signature, with its public fields only. `description`: the comment block above it, as `oskac doc` gives it.
+- `fields`: a struct's fields (a toolchain type's public ones only; `name` is `null` for a positional field). `variants`: an enum's, with `fields` as written, `null` for a unit variant. Each is `[]` for the other kind.
+- `methods`: the methods of the type's inherent `impl` blocks, in source order, with `on` the type the `impl` is written on (`Secret<U8>`); for a trait, its own methods. A toolchain type lists its `pub` methods. `traits`: each `impl Trait for Type`. `implemented_by`: for a trait, the types that implement it, as written; `[]` for any other type.
+- `capability`: `is_capability` is true for a toolchain capability, a `cap` type, and a type that holds a capability; `toolchain` for a toolchain one (the kind only `main` is given); `holds` lists the built-in capabilities a value holds, as the authority report counts them.
+- `trust` and `classification`: `carries_flag` is true for `String` and `Bytes`, the types that carry the flags. `fields` has one entry per field or enum variant payload the type shows (a toolchain type's public ones), `{name, type, flow}`, with `name` the field's name, its position for a positional field, or the variant's name. For `trust`, `flow` is `trusted`, `untrusted` (needs a validator to reach a trusted slot), `trusted and untrusted`, `no text`, or `depends on T` for a type parameter; a type is never called trusted while a field holds `Untrusted<..>`. For `classification`, `flow` is `Public` for text with no level written, `classified <Level>` for `Classified<String, Level>`, `ceiling <Level>` for a capability that carries a ceiling, `no text`, or `depends on T`. `depends_on` lists the type parameters a field mentions. `note` says in words how the flag flows (ADR 0006, ADR 0029, ADR 0079). `classification.ceiling` is true for a capability that carries a ceiling, such as `HostConnect<Confidential>`.
+
+Without `--json` the text has the heading `<kind> <name> (<origin>, <module>)`, a `file:` line for a program's type, `definition:`, an optional `description:`, the sections `fields`, `variants`, `methods` and `traits` (and `implemented by` for a trait), and the `capability:`, `trust:` and `classification:` lines.
+
 ## The prelude
 
 The prelude is Oska source, `crates/oska-check/src/prelude.osk`, parsed with `parse_prelude`. It declares the built-in capabilities as `#[capability]` structs with private fields, the core types (`Option`, `Result`, `List`, `Range`, `Path`, `Args`, `IoError`) with the few methods the examples and tests use, structured concurrency (`Scope`, whose `spawn(task: cap fn() -> T)` returns a `Task<T>`, whose `join()` returns `T`; `scope |s| { ... }` binds `s: Scope`), the `dbg` and `todo` functions, and the core traits (`Eq`, `Ord`, `Hash`, `Display`, `From`) and the enum `Ordering` that `Ord.cmp` returns. The primitive types (`Int`, `I8` to `I64`, `U8` to `U64`, `Bool`, `String`) and `()` are built into the checker. The prelude implements `Display` for `String`, `Int`, and `IoError`, and `Ord` for the integer types, `Bool`, `String`, and `Option<T>` and `List<T>` when `T` is `Ord` (`None` before `Some`; lists lexicographic, a prefix first; `<`, `<=`, `>` and `>=` on them are `cmp` and a test of the `Ordering`) (ADR 0034; `Float` and `Secret<T>` are refused with a message that names `total_cmp` or `constant_time_eq`). `<`, `<=`, `>` and `>=` take integers, `Float`, `Bool`, `String`, and an `Option` or `List` of an `Ord` type; any other operand, a type of your own with `impl Ord` included, is `E0223`. It implements `Hash` for the integer types, `Bool`, `String`, `Path`, `Bytes`, and `Option<T>` and `List<T>` when `T` is `Hash`, and a struct or enum the program declares is `Hash` without an `impl` when all its fields are (a derived hash); an `impl Hash` the program writes is used instead. The hash is a fixed, unseeded 64-bit FNV-1a, the same on every platform and both backends (ADR 0028). A part that is not `Hash`, such as a `Result` or a capability, leaves the type without it (`E0265`). A type, enum or trait that a program declares wins over a prelude type of the same name in that program (ADR 0052); two declarations of one name in a program are `E0202`. `Budget`, `Reservation`, `Allowance`, `Spending`, `OverBudget`, `Sched`, `Spawn`, `TestContext`, `Approver`, `Approval`, `ApprovalRequest` and `ApprovalError` are not in the prelude: they are in `std.budget`, `std.sched`, `std.proc`, `std.test` and `std.approval`. The manifest's `edition` key versions the prelude. See the [prelude guide](guide/prelude.md).

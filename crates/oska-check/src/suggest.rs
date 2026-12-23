@@ -151,6 +151,22 @@ pub(crate) fn closest<'c>(name: &str, candidates: &[&'c str]) -> Option<&'c str>
     }
 }
 
+/// Up to `max` candidates close to `name`, nearest first, then in
+/// alphabetical order: the same closeness as [`closest`], but every name
+/// within the limit rather than a single one, and a tie is kept.
+pub(crate) fn closest_many<'c>(name: &str, candidates: &[&'c str], max: usize) -> Vec<&'c str> {
+    let limit = (name.chars().count() / 3).max(1);
+    let lowered = name.to_lowercase();
+    let mut near: Vec<(usize, &str)> = candidates
+        .iter()
+        .map(|&c| (distance(&lowered, &c.to_lowercase()), c))
+        .filter(|(d, _)| *d <= limit)
+        .collect();
+    near.sort_unstable();
+    near.dedup();
+    near.into_iter().take(max).map(|(_, c)| c).collect()
+}
+
 /// Edit distance, counting an adjacent transposition as one edit.
 fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();

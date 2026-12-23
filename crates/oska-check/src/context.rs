@@ -732,21 +732,21 @@ fn applied(package: &Package, contract: &Contract, applies: &'static str) -> App
 
 // ---- JSON ----------------------------------------------------------------
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     format!("\"{}\"", json_escape(text))
 }
 
-fn strings(items: &[String]) -> String {
+pub(crate) fn strings(items: &[String]) -> String {
     let quoted: Vec<String> = items.iter().map(|s| quoted(s)).collect();
     format!("[{}]", quoted.join(","))
 }
 
-fn optional(text: &Option<String>) -> String {
+pub(crate) fn optional(text: &Option<String>) -> String {
     text.as_ref()
         .map_or_else(|| "null".to_string(), |t| quoted(t))
 }
 
-fn span_json(span: Span) -> String {
+pub(crate) fn span_json(span: Span) -> String {
     format!("{{\"start\":{},\"end\":{}}}", span.start, span.end)
 }
 
