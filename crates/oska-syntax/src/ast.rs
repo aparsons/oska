@@ -455,12 +455,24 @@ pub struct FnDecl {
     pub body: Option<Block>,
 }
 
-/// A method's receiver: `self`, or `var self` for a mutating method.
+/// A method's receiver: `self`, `var self` for a mutating method, or
+/// `own self` for a method that consumes the value (ADR 0082).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfParam {
     /// `true` for `var self`.
     pub mutable: bool,
+    /// `true` for `own self`.
+    pub consuming: bool,
     pub span: Span,
+}
+
+/// The use-once marker of a type declaration (ADR 0082).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UseOnce {
+    /// `affine`: the value may be dropped, and its `drop` then runs.
+    Affine,
+    /// `linear`: the value must be consumed on every path.
+    Linear,
 }
 
 /// A generic parameter with its inline bounds: `T: Eq + Hash`.
@@ -494,6 +506,8 @@ pub struct Ensures {
 /// parameters, so a function's authority can be read from these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
+    /// `ref name: T`: a read-only borrow for the length of the call.
+    pub by_ref: bool,
     pub name: Ident,
     pub ty: Type,
     pub span: Span,
@@ -504,6 +518,8 @@ pub struct Param {
 pub struct StructDecl {
     /// Declared `cap struct`: the type may hold capabilities.
     pub cap: bool,
+    /// `affine` or `linear` before `struct` (ADR 0082).
+    pub use_once: Option<UseOnce>,
     pub name: Ident,
     /// Empty when the type is not generic.
     pub generics: Vec<GenericParam>,
@@ -538,6 +554,8 @@ pub struct Field {
 pub struct EnumDecl {
     /// Declared `cap enum`: the type may hold capabilities.
     pub cap: bool,
+    /// `affine` or `linear` before `enum` (ADR 0082).
+    pub use_once: Option<UseOnce>,
     pub name: Ident,
     /// Empty when the type is not generic.
     pub generics: Vec<GenericParam>,

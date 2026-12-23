@@ -647,6 +647,7 @@ impl Printer<'_> {
             ]),
             ItemKind::Struct(decl) => {
                 let mut parts = vec![
+                    text(use_once_prefix(decl.use_once)),
                     text(if decl.cap { "cap struct " } else { "struct " }),
                     text(&decl.name.name),
                     self.generics(&decl.generics),
@@ -663,6 +664,7 @@ impl Printer<'_> {
             }
             ItemKind::Enum(decl) => {
                 let mut parts = vec![
+                    text(use_once_prefix(decl.use_once)),
                     text(if decl.cap { "cap enum " } else { "enum " }),
                     text(&decl.name.name),
                     self.generics(&decl.generics),
@@ -796,14 +798,24 @@ impl Printer<'_> {
         if let Some(receiver) = &decl.receiver {
             items.push((
                 receiver.span,
-                text(if receiver.mutable { "var self" } else { "self" }),
+                text(if receiver.consuming {
+                    "own self"
+                } else if receiver.mutable {
+                    "var self"
+                } else {
+                    "self"
+                }),
             ));
         }
         for param in &decl.params {
             items.push((
                 param.span,
                 cat(vec![
-                    text(format!("{}: ", param.name.name)),
+                    text(format!(
+                        "{}{}: ",
+                        if param.by_ref { "ref " } else { "" },
+                        param.name.name
+                    )),
                     self.ty(&param.ty),
                 ]),
             ));
@@ -1268,5 +1280,14 @@ fn length_precedence(op: BinaryOp) -> u8 {
     match op {
         BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 2,
         _ => 1,
+    }
+}
+
+/// The text that starts a declaration with a use-once marker (ADR 0082).
+fn use_once_prefix(marker: Option<crate::ast::UseOnce>) -> &'static str {
+    match marker {
+        Some(crate::ast::UseOnce::Affine) => "affine ",
+        Some(crate::ast::UseOnce::Linear) => "linear ",
+        None => "",
     }
 }
