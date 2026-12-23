@@ -43,15 +43,7 @@ fn assert_golden(actual: &str, name: &str) {
     let golden: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(name);
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&golden, actual).expect("should write the golden file");
-    }
-    let expected = std::fs::read_to_string(&golden).expect("golden file should exist");
-    assert!(
-        actual == expected,
-        "the output differs from {}; rerun with UPDATE_GOLDEN=1 if the change is intended\n{actual}",
-        golden.display()
-    );
+    common::golden::assert_golden_file(&golden, actual);
 }
 
 fn golden_of(type_name: &str, golden: &str) {
@@ -82,22 +74,29 @@ fn a_user_trait_names_the_types_that_implement_it() {
 
 #[test]
 fn a_user_capability_holder_names_what_it_holds() {
-    let output = oskac(&["explain-type", "Logger", FIXTURE, "--json"]);
-    let json = text(&output.stdout);
-    assert!(
-        json.contains(
-            "\"capability\": {\"is_capability\":true,\"builtin\":false,\"holds\":[\"Stdout\"]}"
-        ),
-        "{json}"
-    );
+    golden_of("Logger", "explain_type_capability.json");
 }
 
 #[test]
-fn a_builtin_capability_and_a_ceiling_are_named() {
+fn a_toolchain_capability_and_a_ceiling_are_named() {
     let output = oskac(&["explain-type", "HostConnect", FIXTURE, "--json"]);
     let json = text(&output.stdout);
-    assert!(json.contains("\"builtin\":true"), "{json}");
+    assert!(json.contains("\"toolchain\":true"), "{json}");
     assert!(json.contains("\"ceiling\":true"), "{json}");
+}
+
+#[test]
+fn trust_and_classification_flow_per_field_and_variant() {
+    let json = text(&oskac(&["explain-type", "Shape", FIXTURE, "--json"]).stdout);
+    assert!(json.contains("\"flow\":\"no text\""), "{json}");
+    let json = text(&oskac(&["explain-type", "Note", FIXTURE, "--json"]).stdout);
+    assert!(
+        json.contains("{\"name\":\"body\",\"type\":\"Untrusted<String>\",\"flow\":\"untrusted\"}"),
+        "{json}"
+    );
+    assert!(!json.contains("itself trusted"), "{json}");
+    let json = text(&oskac(&["explain-type", "Option", FIXTURE, "--json"]).stdout);
+    assert!(json.contains("\"depends_on\":[\"T\"]"), "{json}");
 }
 
 #[test]

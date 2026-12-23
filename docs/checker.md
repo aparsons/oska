@@ -168,18 +168,18 @@ Without `--json` the text has the heading `function <name> (<path>, bytes <a>..<
   "methods": [{"name":"new","on":"Note","signature":"pub fn new(title: String) -> Note","public":true}],
   "traits": [{"name":"Describe","impl":"impl Describe for Note"}],
   "implemented_by": [],
-  "capability": {"is_capability":false,"builtin":false,"holds":[]},
-  "trust": {"carries_flag":false,"through":["title","body"],"note":"..."},
-  "classification": {"carries_flag":false,"ceiling":false,"through":["title","body"],"note":"..."}
+  "capability": {"is_capability":false,"toolchain":false,"holds":[]},
+  "trust": {"carries_flag":false,"fields":[{"name":"body","type":"Untrusted<String>","flow":"untrusted"}],"depends_on":[],"note":"..."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[{"name":"body","type":"Untrusted<String>","flow":"Public"}],"depends_on":[],"note":"..."}
 }
 ```
 
-- `origin` is `user`, `prelude`, `builtin` (a primitive or the `Untrusted` and `Classified` syntax) or `std`. `module` is `pkg.<module>` for the program's, `prelude`, `builtin`, or the `std` module's path. `path` and `span` are set for a type of the program, `null` otherwise. `kind` is `struct`, `enum`, `trait`, `capability` (a prelude struct marked `#[capability]`), `primitive` or `marker`.
+- `origin` is `user`, `prelude`, `primitive` (a primitive type, or the `Untrusted` and `Classified` syntax) or `std`. `module` is `pkg.<module>` for the program's, `prelude`, `primitive`, or the `std` module's path. `path` and `span` are set for a type of the program, `null` otherwise. `kind` is `struct`, `enum`, `trait`, `capability` (a prelude struct marked `#[capability]`), `primitive` or `marker`.
 - `definition`: the declaration as written, on one line. For a toolchain type it is the reference's signature, with its public fields only. `description`: the comment block above it, as `oskac doc` gives it.
 - `fields`: a struct's fields (a toolchain type's public ones only; `name` is `null` for a positional field). `variants`: an enum's, with `fields` as written, `null` for a unit variant. Each is `[]` for the other kind.
 - `methods`: the methods of the type's inherent `impl` blocks, in source order, with `on` the type the `impl` is written on (`Secret<U8>`); for a trait, its own methods. A toolchain type lists its `pub` methods. `traits`: each `impl Trait for Type`. `implemented_by`: for a trait, the types that implement it, as written; `[]` for any other type.
-- `capability`: `is_capability` is true for a built-in capability, a `cap` type, and a type that holds a capability; `builtin` for a built-in one; `holds` lists the built-in capabilities a value holds, as the authority report counts them.
-- `trust` and `classification`: `carries_flag` is true for `String` and `Bytes`, the types that carry the flags; `through` lists the public fields, variants and type arguments of the type that hold a flagged value (or, for `classification`, a ceiling), where the flag shows; `note` says in words how the flag flows (ADR 0006, ADR 0029, ADR 0079). `classification.ceiling` is true for a capability that carries a ceiling, such as `HostConnect<Confidential>`.
+- `capability`: `is_capability` is true for a toolchain capability, a `cap` type, and a type that holds a capability; `toolchain` for a toolchain one (the kind only `main` is given); `holds` lists the built-in capabilities a value holds, as the authority report counts them.
+- `trust` and `classification`: `carries_flag` is true for `String` and `Bytes`, the types that carry the flags. `fields` has one entry per field or enum variant payload the type shows (a toolchain type's public ones), `{name, type, flow}`, with `name` the field's name, its position for a positional field, or the variant's name. For `trust`, `flow` is `trusted`, `untrusted` (needs a validator to reach a trusted slot), `trusted and untrusted`, `no text`, or `depends on T` for a type parameter; a type is never called trusted while a field holds `Untrusted<..>`. For `classification`, `flow` is `Public` for text with no level written, `classified <Level>` for `Classified<String, Level>`, `ceiling <Level>` for a capability that carries a ceiling, `no text`, or `depends on T`. `depends_on` lists the type parameters a field mentions. `note` says in words how the flag flows (ADR 0006, ADR 0029, ADR 0079). `classification.ceiling` is true for a capability that carries a ceiling, such as `HostConnect<Confidential>`.
 
 Without `--json` the text has the heading `<kind> <name> (<origin>, <module>)`, a `file:` line for a program's type, `definition:`, an optional `description:`, the sections `fields`, `variants`, `methods` and `traits` (and `implemented by` for a trait), and the `capability:`, `trust:` and `classification:` lines.
 

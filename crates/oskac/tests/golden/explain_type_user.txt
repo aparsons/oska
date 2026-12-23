@@ -13,5 +13,5 @@ methods:
 traits:
   impl Describe for Note
 capability: no
-trust: the type is itself trusted; it holds values that carry the flag, and they keep it: title, body.
-classification: the type is itself `Public`; it holds values that carry a classification or a ceiling, and they keep it: title, body.
+trust: untrusted text in `body` (untrusted): it needs a validator before it reaches a trusted slot (ADR 0006); trusted text in `title` (trusted).
+classification: classification in `title` (Public), `body` (Public); text with no level written is `Public`, and a value flows into the same or a higher level, never a lower one (ADR 0029).

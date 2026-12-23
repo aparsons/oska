@@ -12,7 +12,7 @@
 //!
 //! A bare name is looked up in the program first (a type of the program
 //! wins over a toolchain type of the same name, ADR 0052), then the
-//! prelude, then the built-in primitives, then the `std` modules. A name
+//! prelude, then the primitives, then the `std` modules. A name
 //! written with its module (`std.sql.Db`, `pkg.main.Item`) picks that
 //! module's. Every list is in source order, and nothing depends on the
 //! clock, so two runs on the same files print the same bytes.
@@ -131,12 +131,26 @@ pub struct TraitImpl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityInfo {
     pub is_capability: bool,
-    /// A built-in capability, one the toolchain makes: only `main` can be
-    /// given one.
-    pub builtin: bool,
-    /// The built-in capabilities a value of the type holds, in the
+    /// A capability the toolchain makes: only `main` can be given one.
+    pub toolchain: bool,
+    /// The toolchain's capabilities a value of the type holds, in the
     /// authority report's order.
     pub holds: Vec<String>,
+}
+
+/// One field or variant payload, and how the flag shows in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowField {
+    /// The field's name, its position for a positional field, or the
+    /// variant's name.
+    pub name: String,
+    /// The type as written; for a variant, its payload as written.
+    pub ty: String,
+    /// For trust: `trusted`, `untrusted`, `trusted and untrusted`, `no
+    /// text`, or `depends on T`. For classification: the level, `Public`
+    /// or one written as `Classified<String, Confidential>`, as `classified
+    /// Confidential`; `ceiling Confidential` for a capability's ceiling.
+    pub flow: String,
 }
 
 /// How a flag (trust or classification) flows through the type.
@@ -144,9 +158,10 @@ pub struct CapabilityInfo {
 pub struct Flow {
     /// The type itself carries the flag: only `String` and `Bytes` do.
     pub carries: bool,
-    /// Where the flag of a held value shows: the fields, variants and type
-    /// arguments of the type that hold a flagged type.
-    pub through: Vec<String>,
+    /// Each field or variant payload the type shows, and its flow.
+    pub fields: Vec<FlowField>,
+    /// The generic parameters whose arguments decide the flow.
+    pub depends_on: Vec<String>,
     pub note: String,
 }
 
@@ -155,9 +170,9 @@ pub struct Flow {
 pub struct TypeInfo {
     /// The type's own name, without its module.
     pub name: String,
-    /// `user`, `prelude`, `builtin` or `std`.
+    /// `user`, `prelude`, `primitive` or `std`.
     pub origin: &'static str,
-    /// `pkg.<module>` for the program's, `prelude`, `builtin`, or the
+    /// `pkg.<module>` for the program's, `prelude`, `primitive`, or the
     /// `std` module's path.
     pub module: String,
     /// The file, for a type of the program.
@@ -185,94 +200,94 @@ pub struct TypeInfo {
     pub errors: usize,
 }
 
-/// A type the checker builds in, which no source declares.
-struct Builtin {
+/// A type the checker knows without a declaration.
+struct Primitive {
     name: &'static str,
     kind: &'static str,
     definition: &'static str,
     description: &'static str,
 }
 
-const BUILTINS: &[Builtin] = &[
-    Builtin {
+const PRIMITIVES: &[Primitive] = &[
+    Primitive {
         name: "Int",
         kind: "primitive",
         definition: "Int",
         description: "The default integer, a signed 64-bit value that stops the program on overflow.",
     },
-    Builtin {
+    Primitive {
         name: "I8",
         kind: "primitive",
         definition: "I8",
         description: "A signed 8-bit integer.",
     },
-    Builtin {
+    Primitive {
         name: "I16",
         kind: "primitive",
         definition: "I16",
         description: "A signed 16-bit integer.",
     },
-    Builtin {
+    Primitive {
         name: "I32",
         kind: "primitive",
         definition: "I32",
         description: "A signed 32-bit integer.",
     },
-    Builtin {
+    Primitive {
         name: "I64",
         kind: "primitive",
         definition: "I64",
         description: "A signed 64-bit integer.",
     },
-    Builtin {
+    Primitive {
         name: "U8",
         kind: "primitive",
         definition: "U8",
         description: "An unsigned 8-bit integer.",
     },
-    Builtin {
+    Primitive {
         name: "U16",
         kind: "primitive",
         definition: "U16",
         description: "An unsigned 16-bit integer.",
     },
-    Builtin {
+    Primitive {
         name: "U32",
         kind: "primitive",
         definition: "U32",
         description: "An unsigned 32-bit integer.",
     },
-    Builtin {
+    Primitive {
         name: "U64",
         kind: "primitive",
         definition: "U64",
         description: "An unsigned 64-bit integer.",
     },
-    Builtin {
+    Primitive {
         name: "Float",
         kind: "primitive",
         definition: "Float",
         description: "An IEEE 754 binary64 number.",
     },
-    Builtin {
+    Primitive {
         name: "Bool",
         kind: "primitive",
         definition: "Bool",
         description: "`true` or `false`.",
     },
-    Builtin {
+    Primitive {
         name: "String",
         kind: "primitive",
         definition: "String",
         description: "Text. A `String` is trusted text; `Untrusted<String>` is untrusted text.",
     },
-    Builtin {
+    Primitive {
         name: "Untrusted",
         kind: "marker",
         definition: "Untrusted<T>",
         description: "Marks a `String` or `Bytes` as coming from outside the program. It is written syntax for the flag, not a generic type.",
     },
-    Builtin {
+    Primitive {
         name: "Classified",
         kind: "marker",
         definition: "Classified<T, Level>",
@@ -299,7 +314,7 @@ struct Def<'a> {
 /// The declaration a name resolves to.
 enum Found<'a> {
     Def(&'a Def<'a>),
-    Builtin(&'static Builtin),
+    Primitive(&'static Primitive),
 }
 
 /// The description of the type `name`, in the program `package` whose
@@ -361,7 +376,7 @@ fn explain(package: &Package, errors: usize, name: &str) -> Result<TypeInfo, Typ
     let found = resolve(&sources, &defs, name)?;
     let mut info = match found {
         Found::Def(def) => describe_def(&sources, user_count, def),
-        Found::Builtin(builtin) => describe_builtin(&sources, builtin),
+        Found::Primitive(primitive) => describe_primitive(&sources, primitive),
     };
     info.errors = errors;
     Ok(info)
@@ -421,12 +436,12 @@ fn resolve<'a>(
             ));
         }
     }
-    for builtin in BUILTINS.iter().filter(|b| b.name == base) {
-        if wanted("builtin") {
+    for primitive in PRIMITIVES.iter().filter(|b| b.name == base) {
+        if wanted("primitive") {
             matches.push((
                 2,
-                format!("builtin.{}", builtin.name),
-                Found::Builtin(builtin),
+                format!("primitive.{}", primitive.name),
+                Found::Primitive(primitive),
             ));
         }
     }
@@ -448,7 +463,7 @@ fn resolve<'a>(
     }
     // No type: the closest names, over every type there is.
     let mut known: Vec<&str> = defs.iter().map(|d| d.name).collect();
-    known.extend(BUILTINS.iter().map(|b| b.name));
+    known.extend(PRIMITIVES.iter().map(|b| b.name));
     known.sort_unstable();
     known.dedup();
     let suggestions = crate::suggest::closest_many(base, &known, SUGGESTIONS)
@@ -461,21 +476,21 @@ fn resolve<'a>(
     })
 }
 
-fn describe_builtin(sources: &[Source<'_>], builtin: &'static Builtin) -> TypeInfo {
+fn describe_primitive(sources: &[Source<'_>], primitive: &'static Primitive) -> TypeInfo {
     // The methods and traits a primitive has are `impl` blocks of the
     // prelude.
     let scope: Vec<&Source<'_>> = sources.iter().filter(|s| s.origin == "prelude").collect();
-    let (methods, traits) = impls_of(&scope, builtin.name);
-    let (trust, classification) = flows(builtin.name, &[], &[]);
+    let (methods, traits) = impls_of(&scope, primitive.name);
+    let (trust, classification) = flows(primitive.name, &[], &[]);
     TypeInfo {
-        name: builtin.name.to_string(),
-        origin: "builtin",
-        module: "builtin".to_string(),
+        name: primitive.name.to_string(),
+        origin: "primitive",
+        module: "primitive".to_string(),
         path: None,
         span: None,
-        kind: builtin.kind,
-        definition: builtin.definition.to_string(),
-        description: builtin.description.to_string(),
+        kind: primitive.kind,
+        definition: primitive.definition.to_string(),
+        description: primitive.description.to_string(),
         generics: Vec::new(),
         fields: Vec::new(),
         variants: Vec::new(),
@@ -484,7 +499,7 @@ fn describe_builtin(sources: &[Source<'_>], builtin: &'static Builtin) -> TypeIn
         implemented_by: Vec::new(),
         capability: CapabilityInfo {
             is_capability: false,
-            builtin: false,
+            toolchain: false,
             holds: Vec::new(),
         },
         trust,
@@ -639,17 +654,17 @@ fn describe_def(sources: &[Source<'_>], user_count: usize, def: &Def<'_>) -> Typ
     };
     let capability = CapabilityInfo {
         is_capability: builtin_capability || declared_cap || !holds.is_empty(),
-        builtin: builtin_capability,
+        toolchain: builtin_capability,
         holds,
     };
 
     let field_texts: Vec<(&str, &str)> =
         held.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
     let (trust, classification) = flows(def.name, &field_texts, &generic_names);
-    let ceiling = builtins_ceiling(def.name)
+    let ceiling = crate::ty::carries_ceiling(def.name)
         || held
             .iter()
-            .any(|(_, text)| words(text).any(|w| CEILING_WORDS.contains(&w)));
+            .any(|(_, text)| words(text).any(crate::ty::carries_ceiling));
 
     TypeInfo {
         name: def.name.to_string(),
@@ -750,15 +765,8 @@ fn implementors(sources: &[Source<'_>], name: &str) -> Vec<String> {
 
 // ---- Trust and classification ---------------------------------------------
 
-/// The types whose values carry a trust flag and a classification flag, or
-/// are the syntax for one.
-const FLAG_WORDS: &[&str] = &["String", "Bytes", "Untrusted", "Classified"];
-/// The capability types that carry a classification ceiling.
-const CEILING_WORDS: &[&str] = &["HostConnect", "Connection"];
-
-fn builtins_ceiling(name: &str) -> bool {
-    crate::ty::carries_ceiling(name)
-}
+/// The classification levels, as written in `Classified<String, Level>`.
+const LEVELS: &[&str] = &["Public", "Internal", "Confidential", "Restricted"];
 
 /// The identifiers in `text`.
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -766,34 +774,121 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
-/// Where in a type a word of `flagged` shows: the names of the fields and
-/// variants whose type mentions one, then the generic parameters that a
-/// field mentions.
-fn through(held: &[(&str, &str)], generics: &[String], flagged: &[&str]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for (name, text) in held {
-        if !name.is_empty() && words(text).any(|w| flagged.contains(&w)) {
-            out.push((*name).to_string());
+/// The flagged text types in `text`: `String` and `Bytes` (the types that
+/// carry the flags, `ty::carries_trust_flag`).
+fn text_count(words: &[&str]) -> usize {
+    words
+        .iter()
+        .filter(|w| crate::ty::carries_trust_flag(w))
+        .count()
+}
+
+/// The generic parameters of `generics` that `text` mentions.
+fn mentioned(text: &str, generics: &[String]) -> Vec<String> {
+    generics
+        .iter()
+        .filter(|g| words(text).any(|w| w == g.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn depends(base: &str, deps: &[String]) -> String {
+    match (base, deps.is_empty()) {
+        (_, true) => base.to_string(),
+        ("no text", false) => format!("depends on {}", deps.join(", ")),
+        (_, false) => format!("{base}, depends on {}", deps.join(", ")),
+    }
+}
+
+/// How the trust flag shows in a field of type `text`.
+fn trust_flow(text: &str, generics: &[String]) -> String {
+    let ws: Vec<&str> = words(text).collect();
+    let untrusted = ws.iter().filter(|w| **w == "Untrusted").count();
+    let trusted = text_count(&ws).saturating_sub(untrusted);
+    let base = match (trusted > 0, untrusted > 0) {
+        (true, true) => "trusted and untrusted",
+        (true, false) => "trusted",
+        (false, true) => "untrusted",
+        (false, false) => "no text",
+    };
+    depends(base, &mentioned(text, generics))
+}
+
+/// The level written after the word at `at`, `Public` when none is.
+fn level_after(ws: &[&str], at: usize) -> String {
+    ws[at + 1..]
+        .iter()
+        .find(|w| LEVELS.contains(w))
+        .map_or("Public", |w| *w)
+        .to_string()
+}
+
+/// How the classification flag shows in a field of type `text`: the level
+/// of each `Classified<_, Level>`, `Public` for text with no level written,
+/// and the ceiling of a capability that carries one.
+fn class_flow(text: &str, generics: &[String]) -> String {
+    let ws: Vec<&str> = words(text).collect();
+    let mut parts: Vec<String> = Vec::new();
+    let mut classified = 0;
+    for (at, w) in ws.iter().enumerate() {
+        if *w == "Classified" {
+            classified += 1;
+            parts.push(format!("classified {}", level_after(&ws, at)));
+        } else if crate::ty::carries_ceiling(w) {
+            parts.push(format!("ceiling {}", level_after(&ws, at)));
         }
     }
-    for generic in generics {
-        let mentioned = held
-            .iter()
-            .any(|(_, text)| words(text).any(|w| w == generic));
-        if mentioned && !out.contains(generic) {
-            out.push(generic.clone());
-        }
+    if text_count(&ws) > classified {
+        parts.push("Public".to_string());
     }
-    out
+    parts.dedup();
+    let base = if parts.is_empty() {
+        "no text".to_string()
+    } else {
+        parts.join(", ")
+    };
+    depends(&base, &mentioned(text, generics))
+}
+
+/// The names in `fields` whose flow satisfies `keep`, as a list.
+fn names_where(fields: &[FlowField], keep: impl Fn(&str) -> bool) -> String {
+    fields
+        .iter()
+        .filter(|f| keep(&f.flow))
+        .map(|f| format!("`{}` ({})", f.name, f.flow))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The trust and the classification flows of the type `name`.
 fn flows(name: &str, held: &[(&str, &str)], generics: &[String]) -> (Flow, Flow) {
     let carries = crate::ty::carries_trust_flag(name);
     let marker = matches!(name, "Untrusted" | "Classified");
-    let flowing = through(held, generics, FLAG_WORDS);
-    let ceiling = through(held, generics, CEILING_WORDS);
-    let where_text = |list: &[String]| list.join(", ");
+    let shown: Vec<&(&str, &str)> = held.iter().filter(|(n, _)| !n.is_empty()).collect();
+    let field_list = |flow: &dyn Fn(&str) -> String| -> Vec<FlowField> {
+        shown
+            .iter()
+            .map(|(n, t)| FlowField {
+                name: (*n).to_string(),
+                ty: (*t).to_string(),
+                flow: flow(t),
+            })
+            .collect()
+    };
+    let trust_fields = field_list(&|t| trust_flow(t, generics));
+    let class_fields = field_list(&|t| class_flow(t, generics));
+    // Every parameter a field mentions, hidden fields included.
+    let depends_on: Vec<String> = generics
+        .iter()
+        .filter(|g| held.iter().any(|(_, t)| words(t).any(|w| w == g.as_str())))
+        .cloned()
+        .collect();
+    let dependence = if depends_on.is_empty() {
+        String::new()
+    } else {
+        format!("; it depends on {}", depends_on.join(", "))
+    };
+
     let trust_note = match name {
         "String" | "Bytes" => format!(
             "carries a trust flag: a `{name}` is trusted, an `Untrusted<{name}>` comes from outside the program. Trusted flows into an untrusted slot, never the other way; a validator turns untrusted into trusted (ADR 0006, ADR 0079)."
@@ -801,12 +896,27 @@ fn flows(name: &str, held: &[(&str, &str)], generics: &[String]) -> (Flow, Flow)
         "Untrusted" => "the syntax for the untrusted flag on a `String` or `Bytes`, written `Untrusted<String>`. Untrusted never flows into a trusted slot; a validator makes it trusted, and `assume_trusted` is a human's decision, never a repair (ADR 0006, ADR 0079).".to_string(),
         "Classified" => "does not change trust: `Classified<String, Level>` is as trusted as the `String` it wraps.".to_string(),
         "Secret" => "a secret value is not text: it has no `Display`, `Eq` or `Hash` and cannot be interpolated, so it never reaches a trusted or an untrusted text slot except through `expose`, which is an audit site.".to_string(),
-        _ if !flowing.is_empty() => format!(
-            "the type is itself trusted; it holds values that carry the flag, and they keep it: {}.",
-            where_text(&flowing)
-        ),
         _ if marker => String::new(),
-        _ => "no trust flag, and it holds no `String`, `Bytes` or `Untrusted` value: always trusted.".to_string(),
+        _ => {
+            let untrusted = names_where(&trust_fields, |f| f.contains("untrusted"));
+            let trusted = names_where(&trust_fields, |f| f.starts_with("trusted"));
+            let mut parts = Vec::new();
+            if !untrusted.is_empty() {
+                parts.push(format!(
+                    "untrusted text in {untrusted}: it needs a validator before it reaches a trusted slot (ADR 0006)"
+                ));
+            }
+            if !trusted.is_empty() {
+                parts.push(format!("trusted text in {trusted}"));
+            }
+            if parts.is_empty() && depends_on.is_empty() {
+                "no trust flag, and it holds no `String`, `Bytes` or `Untrusted` value: always trusted.".to_string()
+            } else if parts.is_empty() {
+                format!("it holds no text of its own{dependence}.")
+            } else {
+                format!("{}{dependence}.", parts.join("; "))
+            }
+        }
     };
     let class_note = match name {
         "String" | "Bytes" => format!(
@@ -817,46 +927,38 @@ fn flows(name: &str, held: &[(&str, &str)], generics: &[String]) -> (Flow, Flow)
         "HostConnect" | "Connection" => "a capability that carries a ceiling, `HostConnect<Confidential>`: the highest classification a send through it accepts, `Public` when not written. A capability flows into a slot of the same or a lower ceiling, never a higher one (ADR 0029).".to_string(),
         "Declassify" => "the capability that lowers a classification, one audit site per call. A request for one is for a human to grant (ADR 0029, ADR 0079).".to_string(),
         "Secret" => "a secret is not classified text; it never prints, so no classification flows out of it.".to_string(),
-        _ if !flowing.is_empty() || !ceiling.is_empty() => {
-            let mut all = flowing.clone();
-            for c in &ceiling {
-                if !all.contains(c) {
-                    all.push(c.clone());
-                }
-            }
-            format!(
-                "the type is itself `Public`; it holds values that carry a classification or a ceiling, and they keep it: {}.",
-                where_text(&all)
-            )
-        }
         _ if marker => String::new(),
-        _ => "no classification, and it holds no `String`, `Bytes` or `Classified` value: always `Public`.".to_string(),
-    };
-    let trust_through = if matches!(name, "Secret" | "Classified") {
-        Vec::new()
-    } else {
-        flowing.clone()
-    };
-    let class_through = if name == "Secret" {
-        Vec::new()
-    } else {
-        let mut all = flowing;
-        for c in ceiling {
-            if !all.contains(&c) {
-                all.push(c);
+        _ => {
+            let flowing = names_where(&class_fields, |f| f != "no text" && !f.starts_with("depends"));
+            if flowing.is_empty() && depends_on.is_empty() {
+                "no classification, and it holds no `String`, `Bytes` or `Classified` value: always `Public`.".to_string()
+            } else if flowing.is_empty() {
+                format!("it holds no text of its own{dependence}.")
+            } else {
+                format!("classification in {flowing}; text with no level written is `Public`, and a value flows into the same or a higher level, never a lower one (ADR 0029){dependence}.")
             }
         }
-        all
     };
+    let own = matches!(name, "Secret" | "Classified");
     (
         Flow {
             carries,
-            through: trust_through,
+            fields: if own { Vec::new() } else { trust_fields },
+            depends_on: if own { Vec::new() } else { depends_on.clone() },
             note: trust_note,
         },
         Flow {
             carries,
-            through: class_through,
+            fields: if name == "Secret" {
+                Vec::new()
+            } else {
+                class_fields
+            },
+            depends_on: if name == "Secret" {
+                Vec::new()
+            } else {
+                depends_on
+            },
             note: class_note,
         },
     )
@@ -883,10 +985,23 @@ impl HeldCapabilities for Decls<'_> {
 
 fn flow_json(flow: &Flow, ceiling: Option<bool>) -> String {
     let ceiling = ceiling.map_or(String::new(), |c| format!(",\"ceiling\":{c}"));
+    let fields: Vec<String> = flow
+        .fields
+        .iter()
+        .map(|f| {
+            format!(
+                "{{\"name\":{},\"type\":{},\"flow\":{}}}",
+                quoted(&f.name),
+                quoted(&f.ty),
+                quoted(&f.flow)
+            )
+        })
+        .collect();
     format!(
-        "{{\"carries_flag\":{}{ceiling},\"through\":{},\"note\":{}}}",
+        "{{\"carries_flag\":{}{ceiling},\"fields\":[{}],\"depends_on\":{},\"note\":{}}}",
         flow.carries,
-        strings(&flow.through),
+        fields.join(","),
+        strings(&flow.depends_on),
         quoted(&flow.note)
     )
 }
@@ -948,7 +1063,7 @@ impl TypeInfo {
                 .collect(),
         );
         format!(
-            "{{\n  \"command\": \"explain-type\",\n  \"type\": {},\n  \"origin\": \"{}\",\n  \"module\": {},\n  \"path\": {},\n  \"span\": {},\n  \"kind\": \"{}\",\n  \"errors\": {},\n  \"definition\": {},\n  \"description\": {},\n  \"generics\": {},\n  \"fields\": {fields},\n  \"variants\": {variants},\n  \"methods\": {methods},\n  \"traits\": {traits},\n  \"implemented_by\": {},\n  \"capability\": {{\"is_capability\":{},\"builtin\":{},\"holds\":{}}},\n  \"trust\": {},\n  \"classification\": {}\n}}\n",
+            "{{\n  \"command\": \"explain-type\",\n  \"type\": {},\n  \"origin\": \"{}\",\n  \"module\": {},\n  \"path\": {},\n  \"span\": {},\n  \"kind\": \"{}\",\n  \"errors\": {},\n  \"definition\": {},\n  \"description\": {},\n  \"generics\": {},\n  \"fields\": {fields},\n  \"variants\": {variants},\n  \"methods\": {methods},\n  \"traits\": {traits},\n  \"implemented_by\": {},\n  \"capability\": {{\"is_capability\":{},\"toolchain\":{},\"holds\":{}}},\n  \"trust\": {},\n  \"classification\": {}\n}}\n",
             quoted(&self.name),
             self.origin,
             quoted(&self.module),
@@ -961,7 +1076,7 @@ impl TypeInfo {
             strings(&self.generics),
             strings(&self.implemented_by),
             self.capability.is_capability,
-            self.capability.builtin,
+            self.capability.toolchain,
             strings(&self.capability.holds),
             flow_json(&self.trust, None),
             flow_json(&self.classification, Some(self.ceiling)),
@@ -1029,8 +1144,8 @@ impl TypeInfo {
         out.push_str(&format!(
             "capability: {}{}\n",
             if self.capability.is_capability {
-                if self.capability.builtin {
-                    "yes, built in"
+                if self.capability.toolchain {
+                    "yes, made by the toolchain"
                 } else {
                     "yes"
                 }
@@ -1052,5 +1167,32 @@ impl TypeInfo {
             ));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_written_level_shows_in_the_classification_flow() {
+        assert_eq!(
+            class_flow("Classified<String, Confidential>", &[]),
+            "classified Confidential"
+        );
+        assert_eq!(
+            class_flow("HostConnect<Restricted>", &[]),
+            "ceiling Restricted"
+        );
+        assert_eq!(class_flow("Option<T>", &["T".to_string()]), "depends on T");
+    }
+
+    #[test]
+    fn untrusted_text_is_never_called_trusted() {
+        assert_eq!(trust_flow("Untrusted<String>", &[]), "untrusted");
+        assert_eq!(
+            trust_flow("(String, Untrusted<Bytes>)", &[]),
+            "trusted and untrusted"
+        );
     }
 }

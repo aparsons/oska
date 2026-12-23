@@ -24,7 +24,7 @@
     {"name":"Describe","impl":"impl Describe for Note"}
   ],
   "implemented_by": [],
-  "capability": {"is_capability":false,"builtin":false,"holds":[]},
-  "trust": {"carries_flag":false,"through":["title","body"],"note":"the type is itself trusted; it holds values that carry the flag, and they keep it: title, body."},
-  "classification": {"carries_flag":false,"ceiling":false,"through":["title","body"],"note":"the type is itself `Public`; it holds values that carry a classification or a ceiling, and they keep it: title, body."}
+  "capability": {"is_capability":false,"toolchain":false,"holds":[]},
+  "trust": {"carries_flag":false,"fields":[{"name":"title","type":"String","flow":"trusted"},{"name":"body","type":"Untrusted<String>","flow":"untrusted"},{"name":"count","type":"Int","flow":"no text"}],"depends_on":[],"note":"untrusted text in `body` (untrusted): it needs a validator before it reaches a trusted slot (ADR 0006); trusted text in `title` (trusted)."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[{"name":"title","type":"String","flow":"Public"},{"name":"body","type":"Untrusted<String>","flow":"Public"},{"name":"count","type":"Int","flow":"no text"}],"depends_on":[],"note":"classification in `title` (Public), `body` (Public); text with no level written is `Public`, and a value flows into the same or a higher level, never a lower one (ADR 0029)."}
 }

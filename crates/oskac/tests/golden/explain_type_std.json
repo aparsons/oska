@@ -17,7 +17,7 @@
   ],
   "traits": [],
   "implemented_by": [],
-  "capability": {"is_capability":true,"builtin":false,"holds":["NetConnect"]},
-  "trust": {"carries_flag":false,"through":[],"note":"no trust flag, and it holds no `String`, `Bytes` or `Untrusted` value: always trusted."},
-  "classification": {"carries_flag":false,"ceiling":false,"through":[],"note":"no classification, and it holds no `String`, `Bytes` or `Classified` value: always `Public`."}
+  "capability": {"is_capability":true,"toolchain":false,"holds":["NetConnect"]},
+  "trust": {"carries_flag":false,"fields":[],"depends_on":[],"note":"no trust flag, and it holds no `String`, `Bytes` or `Untrusted` value: always trusted."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[],"depends_on":[],"note":"no classification, and it holds no `String`, `Bytes` or `Classified` value: always `Public`."}
 }

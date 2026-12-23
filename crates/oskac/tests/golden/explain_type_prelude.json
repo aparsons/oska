@@ -31,7 +31,7 @@
     {"name":"Hash","impl":"impl<T: Hash> Hash for Option<T>"}
   ],
   "implemented_by": [],
-  "capability": {"is_capability":false,"builtin":false,"holds":[]},
-  "trust": {"carries_flag":false,"through":["T"],"note":"the type is itself trusted; it holds values that carry the flag, and they keep it: T."},
-  "classification": {"carries_flag":false,"ceiling":false,"through":["T"],"note":"the type is itself `Public`; it holds values that carry a classification or a ceiling, and they keep it: T."}
+  "capability": {"is_capability":false,"toolchain":false,"holds":[]},
+  "trust": {"carries_flag":false,"fields":[{"name":"Some","type":"(T)","flow":"depends on T"},{"name":"None","type":"","flow":"no text"}],"depends_on":["T"],"note":"it holds no text of its own; it depends on T."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[{"name":"Some","type":"(T)","flow":"depends on T"},{"name":"None","type":"","flow":"no text"}],"depends_on":["T"],"note":"it holds no text of its own; it depends on T."}
 }

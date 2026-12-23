@@ -759,7 +759,7 @@ It only reads: it writes no file (not `oska.lock`), runs nothing and uses no net
 
 ## `oskac explain-type`
 
-`oskac explain-type <Type> [path] [--json]` says what a type is, so you call a method that exists and use the type safely: its definition, its fields or variants, its methods and the traits it implements, whether it is a capability and which built-in capabilities it holds, and how trust and classification flow through it. It works on the prelude, on `std` and on the types of your program (`path` is a file or a package directory, as for `check`; with none, the package in the current directory, if there is one). A bare name finds a type of your program first, then the prelude, then the built-in primitives, then `std`; write the module for another (`std.sql.Db`). It is separate from `oskac explain`, which explains a diagnostic code.
+`oskac explain-type <Type> [path] [--json]` says what a type is, so you call a method that exists and use the type safely: its definition, its fields or variants, its methods and the traits it implements, whether it is a capability and which toolchain capabilities it holds, and how trust and classification flow through each of its fields and variants. It works on the prelude, on `std` and on the types of your program (`path` is a file or a package directory, as for `check`; with none, the package in the current directory, if there is one). A bare name finds a type of your program first, then the prelude, then the primitive types, then `std`; write the module for another (`std.sql.Db`). It is separate from `oskac explain`, which explains a diagnostic code.
 
 ```sh
 oskac explain-type Note src/main.osk --json
