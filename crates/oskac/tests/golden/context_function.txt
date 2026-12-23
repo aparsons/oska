@@ -1,0 +1,43 @@
+function report (crates/oskac/tests/fixtures/context.osk, bytes 413..650)
+signature: fn report(out: Stdout, read: FsRead, name: String, count: Int) -> Int
+
+parameters:
+  out: Stdout
+  read: FsRead
+  name: String
+  count: Int
+
+locals:
+  docs: DirRead
+  total: Int
+  origin: Point
+  label: String
+
+items:
+  const LIMIT: Int
+  struct Point
+  fn double: fn double(n: Int) -> Int
+  fn report: fn report(out: Stdout, read: FsRead, name: String, count: Int) -> Int
+  fn main: fn main(out: Stdout, read: FsRead)
+
+imports:
+  std.json
+
+prelude:
+  Stdin, Stdout, Stderr, Fs, FsRead, FsWrite, Dir, DirRead, DirWrite, FileRead, FileWrite, FileKind, Metadata, Net, NetConnect, HostConnect, Connection, NetListen, LoopbackListen, Acme, AcmeDomain, Env, Secret, Clock, Random, ClassLevel, Declassify, Option, Result, Array, ArrayLengthError, List, Bytes, Range, Path, Args, IoError, Scope, Task, dbg, todo, Eq, Ordering, Ord, Hash, Display, From
+
+std:
+  std.json: Value, Member, Number, Error, Violation, DecodeError, parse, encode, decode, Schema, Field
+
+capabilities:
+  out: Stdout
+  read: FsRead
+  docs: DirRead from read.restrict_to("docs")
+
+contracts:
+  report (self, runtime-checked): requires count > 0
+  double (callee, runtime-checked): requires n >= 0
+  double (callee, runtime-checked): ensures |r| r >= n
+
+holes:
+  bytes 642..648: expects Int; names of that type: count, total, LIMIT; capabilities: out: Stdout, read: FsRead, docs: DirRead

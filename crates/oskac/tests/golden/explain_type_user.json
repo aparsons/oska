@@ -1,0 +1,30 @@
+{
+  "command": "explain-type",
+  "type": "Note",
+  "origin": "user",
+  "module": "pkg.main",
+  "path": "crates/oskac/tests/fixtures/explain_type.osk",
+  "span": {"start":327,"end":414},
+  "kind": "struct",
+  "errors": 0,
+  "definition": "struct Note { pub title: String, pub body: Untrusted<String>, count: Int }",
+  "description": "",
+  "generics": [],
+  "fields": [
+    {"name":"title","type":"String","public":true},
+    {"name":"body","type":"Untrusted<String>","public":true},
+    {"name":"count","type":"Int","public":false}
+  ],
+  "variants": [],
+  "methods": [
+    {"name":"new","on":"Note","signature":"pub fn new(title: String, body: Untrusted<String>) -> Note","public":true},
+    {"name":"size","on":"Note","signature":"pub fn size(self) -> Int","public":true}
+  ],
+  "traits": [
+    {"name":"Describe","impl":"impl Describe for Note"}
+  ],
+  "implemented_by": [],
+  "capability": {"is_capability":false,"toolchain":false,"holds":[]},
+  "trust": {"carries_flag":false,"fields":[{"name":"title","type":"String","flow":"trusted"},{"name":"body","type":"Untrusted<String>","flow":"untrusted"},{"name":"count","type":"Int","flow":"no text"}],"depends_on":[],"note":"untrusted text in `body` (untrusted): it needs a validator before it reaches a trusted slot (ADR 0006); trusted text in `title` (trusted)."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[{"name":"title","type":"String","flow":"Public"},{"name":"body","type":"Untrusted<String>","flow":"Public"},{"name":"count","type":"Int","flow":"no text"}],"depends_on":[],"note":"classification in `title` (Public), `body` (Public); text with no level written is `Public`, and a value flows into the same or a higher level, never a lower one (ADR 0029)."}
+}

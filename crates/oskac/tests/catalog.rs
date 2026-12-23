@@ -26,7 +26,8 @@
 //! toolchain.
 //!
 //! A block may add the word `release` (checked as `oskac check --release`),
-//! `tests` (run as `oskac test`, for the `P001x` codes that only a
+//! `note` (the codes of the report's informational notes count, which
+//! are no diagnostics), `tests` (run as `oskac test`, for the `P001x` codes that only a
 //! `test` block reaches), or a run limit such as `max-output=16`,
 //! `max-steps=1000`, `timeout=50` or `max-memory=1048576` (run as `oskac
 //! run` with that flag, for the limits' panics).
@@ -306,6 +307,10 @@ fn codes_of(code: &str, example: &Example) -> BTreeSet<String> {
             },
         );
         found.extend(report.diagnostics.iter().map(|d| d.code.to_string()));
+        // A block marked `note` is about a note, which is no diagnostic.
+        if example.words.iter().any(|w| w == "note") {
+            found.extend(report.notes.iter().map(|d| d.code.to_string()));
+        }
     }
     found
 }

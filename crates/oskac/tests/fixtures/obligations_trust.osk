@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// A program for the golden test of `oskac obligations` (#1407): untrusted
+// text that reaches a trusted position, classified text that would have to
+// be lowered by a person, and a function whose `requires` each call must
+// meet.
+
+fn remember(key: String) -> Int {
+    key.len()
+}
+
+fn show(line: String) -> Int {
+    line.len()
+}
+
+fn step(n: Int) -> Int
+    requires n > 0
+{
+    n - 1
+}
+
+fn main(out: Stdout, read: FsRead) -> Result<(), IoError> {
+    let raw = read.restrict_to_file("key.txt").read_to_string()?
+    let n = remember(raw)
+    let secret: Classified<String, Confidential> = "ada@example.com"
+    let m = show(secret)
+    let k = step(n + m)
+    out.println("{k}")
+}

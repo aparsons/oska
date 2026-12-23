@@ -134,6 +134,11 @@ pub(crate) fn report_from_here(
         .into_iter()
         .map(|d| from_here(dir, d))
         .collect();
+    report.notes = report
+        .notes
+        .into_iter()
+        .map(|d| from_here(dir, d))
+        .collect();
     for site in &mut report.audit {
         if let Some(location) = &mut site.location {
             location.path = package::from_here(dir, &location.path);
