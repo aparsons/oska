@@ -6128,7 +6128,8 @@ pub fn task_new(queue: Int, runner: Int, code: Int) -> Int {
 }
 
 // Take the oldest task of `queue` that has not started off its queue: its
-// address, with the queue's reference, or 0 when there is none.
+// address, with the queue's reference (which the caller passes to the
+// task's runner, or lets go of), or 0 when there is none.
 pub fn scope_pop(queue: Int) -> Int {
     if rt_mem_threads() != 0 {
         mutex_lock(pool_word(0))
@@ -6156,6 +6157,11 @@ pub fn task_dispatch(task: Int, runner: Int) {
         let _ = rt_mem_count_add(task, 1)
         pool_submit(runner, task)
     }
+}
+
+// One more reference to `task`, for a runner that is called by hand.
+pub fn task_retain(task: Int) {
+    let _ = rt_mem_count_add(task, 1)
 }
 
 // 1 when this thread has claimed the queued task `task` to run it, 0 when

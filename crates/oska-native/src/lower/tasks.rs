@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Scopes and tasks, in the interpreter's one-at-a-time order
-//! (`oska-run`'s `tasks.rs` is the model).
+//! (`oska-run`'s `tasks.rs` is the model). A program built for threads
+//! also runs tasks on the worker pool (see `std.rt`, "Scopes and tasks":
+//! the task's state is claimed by compare-and-swap, and a scope counts
+//! its unfinished tasks in `pending`).
 //!
 //! # Representation
 //!
-//! A scope is an object `[count][closed][head][tail]` (`layout.rs`): the
+//! A scope is an object `[count][closed][head][tail][pending]` (`layout.rs`): the
 //! queue of the tasks spawned and not yet started, oldest first. A task is
 //! `[count][scope][runner][code][result][state][next]`: the scope it was
 //! spawned on (a reference), the address of its runner, the function value
@@ -250,18 +253,38 @@ impl Body<'_, '_> {
         Ok(())
     }
 
-    /// [`Self::run_tasks_function`] in a program built for threads: run the
-    /// queued tasks, and when the queue is empty sleep until the task
-    /// `until` (or, for 0, every task of the scope) has finished on
-    /// another thread.
+    /// [`Self::run_tasks_function`] in a program built for threads. A join
+    /// (`until` is a task) runs the joined task itself if nobody has
+    /// claimed it, and no other (ADR 0046), then sleeps until it has
+    /// finished. The end of a block (`until` is 0) runs the queued tasks,
+    /// then sleeps until every task of the scope has finished.
     fn run_tasks_threaded(&mut self, scope: Temp, until: Temp) -> Result<(), Diagnostic> {
-        let (next, sleep, done) = (self.label(), self.label(), self.label());
+        let (next, sleep, done, drain) = (self.label(), self.label(), self.label(), self.label());
         self.push(Inst::Label(next));
+        self.push(Inst::JumpIfZero {
+            cond: until,
+            target: drain,
+        });
         let seen = self.call_runtime("task_status", vec![scope, until], NOWHERE)?;
         self.push(Inst::JumpIfZero {
             cond: seen,
             target: done,
         });
+        // The queue still holds its own reference to the task, so the
+        // runner gets one of its own to let go of.
+        self.call_runtime("task_retain", vec![until], NOWHERE)?;
+        let runner = self.load(until, layout::TASK_RUNNER);
+        let dst = self.temp();
+        self.push(Inst::CallIndirect {
+            dst,
+            target: runner,
+            args: vec![until],
+        });
+        self.push(Inst::Jump(sleep));
+        // The end of a block empties the queue first, also of the tasks
+        // that have finished (a worker, or a join, ran them), whose
+        // entries hold references.
+        self.push(Inst::Label(drain));
         let task = self.call_runtime("scope_pop", vec![scope], NOWHERE)?;
         self.push(Inst::JumpIfZero {
             cond: task,
@@ -274,8 +297,13 @@ impl Body<'_, '_> {
             target: runner,
             args: vec![task],
         });
-        self.push(Inst::Jump(next));
+        self.push(Inst::Jump(drain));
         self.push(Inst::Label(sleep));
+        let seen = self.call_runtime("task_status", vec![scope, until], NOWHERE)?;
+        self.push(Inst::JumpIfZero {
+            cond: seen,
+            target: done,
+        });
         self.call_runtime("task_sleep", vec![scope, until, seen], NOWHERE)?;
         self.push(Inst::Jump(next));
         self.push(Inst::Label(done));
