@@ -126,3 +126,11 @@ fn a_struct_that_holds_a_use_once_field_is_use_once() {
 fn an_ordinary_value_can_be_used_twice() {
     assert_ok("fn f() -> Int {\n    let a = 1\n    let b = a\n    a + b\n}\n\nfn main() {}\n");
 }
+
+#[test]
+fn a_list_literal_cannot_hold_a_use_once_value() {
+    assert_eq!(
+        codes("    let a = Token(id: 1)\n    let xs = [a]\n    0"),
+        ["E0447"]
+    );
+}

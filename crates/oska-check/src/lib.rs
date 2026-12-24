@@ -290,6 +290,7 @@ pub(crate) mod codes {
     pub const EMBEDDED_ASSET_UNKNOWN: &str = "E0441";
     pub const ARRAY_TYPE: &str = "E0443";
     pub const LENGTH_EXPRESSION: &str = "E0446";
+    pub const USE_ONCE_COPIED: &str = "E0447";
     pub const USED_AFTER_MOVE: &str = "E0448";
     pub const USE_ONCE_CAPTURED: &str = "E0449";
     pub const REF_PARAMETER_MOVED: &str = "E0453";

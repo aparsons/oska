@@ -1075,6 +1075,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0441` | `std.embedded.asset`'s literal argument names no asset the build embeds: no `--embed` flag and no `[[embed]]` entry in `oska.toml` gives that name (ADR 0060, ticket #1172). The message names the unknown asset. It needs `--embed`, so it has no example. | None: add a `--embed` flag or a `[[embed]]` entry with that name, or fix the typo. | — |
 | `E0443` | An `Array` type that is not `Array<T, N>`: not exactly two type arguments, a number as the item type (`Array<3, Int>`), a type as the length (`Array<Int, String>`), a length that is not a decimal integer (`0x10`) or does not fit an `Int`, or a number as a type argument of any other type (`List<3>`). Also a length parameter used as a type (`fn f<const N: Int>(a: N)`) and a type parameter used as a length (`fn f<N>(a: Array<U8, N>)`). A length is a decimal integer literal, a length parameter, or a sum or product of those (`2 * K + 1`); a module `const` is not a length (`Array<U8, K>` is refused), and a type with a length parameter takes the same lengths. The length of an `Array` is part of its type (ADR 0071). The message says which rule failed. Spans the type. | None: write `Array<T, N>` with a type `T` and a length `N`: a decimal integer from 0 to 9223372036854775807, a `const N: Int` parameter, or a sum or product of them. | — |
 | `E0446` | A length that is not an integer literal, a length parameter (`const N: Int`), or a sum or product of those: `Array<U8, N - 1>`, `N / 2`, `N % 2`, a name that is not a length parameter (a module `const` included). A length is written with `+` and `*` only (ADR 0071). The message names the operator or name that is refused. Spans the length. | None: write the length with integers, length parameters, `+` and `*`, or name a length parameter. | — |
+| `E0447` | A value of a use-once type placed where a copy would happen without a word: a list literal item. The message says why. Spans the item (ADR 0082). | None: keep the value in a variable, or in a struct that is moved. | — |
 | `E0448` | A value of a use-once type (`affine` or `linear`, or a struct or enum that holds one) used after it moved: it was bound to another name, passed as an argument, returned, or consumed by an `own self` method, and then named again. The message gives the byte where it moved. A move inside a branch counts after the branch, and a move inside a loop body counts on the next round. Spans the later use (ADR 0082). | None: use the value once, borrow it (a method with `self`, or a `ref` parameter), or bind a new value. | — |
 | `E0449` | A closure that mentions a local of a use-once type, which would capture it. Spans the name inside the closure (ADR 0082). | None: pass the value to the closure as a parameter. | — |
 | `E0453` | A `ref` parameter that is moved: passed on as an ordinary argument, bound to another name, or returned. A `ref` parameter is read in place for the length of the call (ADR 0082). Spans the use. | None: read it in place, pass it on as another `ref` argument, or take the parameter by value. | — |
@@ -3400,6 +3401,28 @@ fn look(ref t: Token) -> Int {
 }
 
 fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+#### `E0447`
+
+```oska error=E0447
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let items = [a]
+    let _ = io
+}
+```
+
+```oska fixed=E0447
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let _ = a
     let _ = io
 }
 ```

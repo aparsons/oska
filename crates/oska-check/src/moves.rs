@@ -250,6 +250,21 @@ impl Pass<'_> {
             }
             ExprKind::List(items) => {
                 for item in items {
+                    let held = self
+                        .typing
+                        .types
+                        .get(&item.span)
+                        .is_some_and(|t| self.tracks(t));
+                    if held {
+                        self.report(
+                            codes::USE_ONCE_COPIED,
+                            "a list item would be copied with its list, and a value that can be \
+                             used only once is never copied; keep it in a struct that is moved, \
+                             or in a variable"
+                                .to_string(),
+                            item.span,
+                        );
+                    }
                     self.expr(item, Use::Move);
                 }
             }
