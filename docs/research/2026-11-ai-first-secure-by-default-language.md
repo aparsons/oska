@@ -769,10 +769,10 @@ These protect an agent that runs tools. They do not show that the code an agent 
 
 ### What this evidence suggests a language should do, strongest first
 
-All Inference. "Strongest" means how directly the evidence bears, and it is all unread (see the limit above).
+All Inference. The order is a judgement, and the evidence is all unread (see the limit above). Several items go further than the cited study tested.
 
 1. Do not rely on the model or on prompts for security. Make unsafe forms unavailable by default and enforce it in the checker (SusVibes, BaxBench).
-2. Treat deleting or weakening as a separate outcome, never as a fix: removed code, contracts, tests, checks or policy (Fixed or Deleted, VerifyThisBench). This supports rank 3, the weakening guard.
+2. Treat deleting or weakening as a separate outcome, never as a fix: removed code, contracts, tests, checks or policy (Fixed or Deleted, VerifyThisBench). This supports the weakening guard (ADR 0078).
 3. Give feedback that carries a concrete failing case, such as the input, flow path or authority that breaks a rule. Keep checker alerts precise, since agents obey wrong ones (FALCON, analysis guidance).
 4. Require a security check on every agent round, not only at the end (degradation study).
 5. Ship a short syntax card and diagnostics for foreign constructs, and measure both in the G-10 batch (CangjieBench, compact documentation).
@@ -813,10 +813,10 @@ Repo state read on 2026-12-24 at `cfde52a`, and GitHub issues of `aparsons/oska`
 
 The practices this question asks for are mostly decided already: capabilities with no ambient authority (ADR 0002), labelled untrusted text (ADR 0006), signed authority and a weakening guard (ADR 0078), a fail-closed agent profile with replay (ADR 0080). The gap is between decided and built or measured.
 
-1. **Run the first eval batch (#217, #376).** `docs/evaluation.md` still says no batch has been run. Only the maintainer can start it. Report security and function apart, count deleted code, and allow more than one repair round.
-2. **Finish the signed policy and weakening guard (#1307).** Today an agent that widens authority can edit the file that approves it (ADR 0078, context). The branch `ticket/1310-policy-signing` has two commits, both dated 2026-12-11, and #1310 to #1318 are open. A build of #1307 started on 2026-12-24. `oskac verify` cannot answer `ok` until the guard exists (`docs/guide/cli-reference.md`).
+1. **Run the first eval batch (#217; #376 is a later, separate batch).** `docs/evaluation.md` still says no batch has been run. Only the maintainer can start it. Report security and function apart, count deleted code, and allow more than one repair round.
+2. **Finish the signed policy and weakening guard (#1307).** Today an agent that widens authority can edit the file that approves it (ADR 0078, "Why"). The branch `ticket/1310-policy-signing` has two commits, both dated 2026-12-11, and #1310 to #1318 are open. The maintainer's project had a build of #1307 in progress on 2026-12-24, with no newer commit on GitHub yet. `oskac verify` cannot answer `ok` until the guard exists (`docs/guide/cli-reference.md`).
 3. **Make `std.sql` and `std.proc` run (#661).** They check but do not run (`docs/guide/what-works-today.md`). The evaluation page lists SQL injection, command injection and SSRF as not measured, and injection is where Oska's typed sinks should show their value.
 4. **Cheap agent feedback, measured in the batch.** A short syntax card, diagnostics that name the Oska form for a foreign construct, and a concrete failing case (input, flow path or authority) in each security diagnostic.
 5. **Contract lints before more contract power.** A vacuous or result-free `ensures` should be a diagnostic. I found no ticket for it. This fits ahead of refined types (#1388).
 
-Lower: any prover, more cryptography or platforms. None of the evidence read here bears on them.
+Lower: any prover, more cryptography or platforms. None of the leads gathered here bears on them.
