@@ -4,62 +4,66 @@
   "items": [
     {
       "kind": "FnItem",
-      "span": {"start": 0, "end": 27},
+      "span": {"start": 39, "end": 66},
       "public": false,
       "attributes": [],
-      "name": {"kind": "Ident", "span": {"start": 3, "end": 8}, "name": "first"},
+      "name": {"kind": "Ident", "span": {"start": 42, "end": 47}, "name": "first"},
       "generics": [],
       "params": [],
       "return_type": {
         "kind": "PathType",
-        "span": {"start": 14, "end": 17},
-        "segments": [{"kind": "Ident", "span": {"start": 14, "end": 17}, "name": "Int"}],
+        "span": {"start": 53, "end": 56},
+        "segments": [{"kind": "Ident", "span": {"start": 53, "end": 56}, "name": "Int"}],
         "args": []
       },
       "requires": [],
       "ensures": [],
       "body": {
         "kind": "Block",
-        "span": {"start": 18, "end": 27},
+        "span": {"start": 57, "end": 66},
         "stmts": [
           {
             "kind": "ExprStmt",
-            "span": {"start": 24, "end": 25},
-            "expr": {"kind": "IntExpr", "span": {"start": 24, "end": 25}, "value": "1"}
+            "span": {"start": 63, "end": 64},
+            "expr": {"kind": "IntExpr", "span": {"start": 63, "end": 64}, "value": "1"}
           }
         ]
       }
     },
     {
       "kind": "error",
-      "span": {"start": 29, "end": 71},
+      "span": {"start": 68, "end": 110},
       "public": false,
       "attributes": []
     },
     {
       "kind": "FnItem",
-      "span": {"start": 73, "end": 99},
+      "span": {"start": 112, "end": 138},
       "public": false,
       "attributes": [],
-      "name": {"kind": "Ident", "span": {"start": 76, "end": 80}, "name": "last"},
+      "name": {"kind": "Ident", "span": {"start": 115, "end": 119}, "name": "last"},
       "generics": [],
       "params": [],
       "return_type": {
         "kind": "PathType",
-        "span": {"start": 86, "end": 89},
-        "segments": [{"kind": "Ident", "span": {"start": 86, "end": 89}, "name": "Int"}],
+        "span": {"start": 125, "end": 128},
+        "segments": [{"kind": "Ident", "span": {"start": 125, "end": 128}, "name": "Int"}],
         "args": []
       },
       "requires": [],
       "ensures": [],
       "body": {
         "kind": "Block",
-        "span": {"start": 90, "end": 99},
+        "span": {"start": 129, "end": 138},
         "stmts": [
           {
             "kind": "ExprStmt",
-            "span": {"start": 96, "end": 97},
-            "expr": {"kind": "IntExpr", "span": {"start": 96, "end": 97}, "value": "2"}
+            "span": {"start": 135, "end": 136},
+            "expr": {
+              "kind": "IntExpr",
+              "span": {"start": 135, "end": 136},
+              "value": "2"
+            }
           }
         ]
       }
