@@ -1440,6 +1440,11 @@ impl Rewriter<'_> {
                     }
                 }
                 StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Error { binds } => {
+                    if let Some(name) = binds {
+                        self.locals.push(name.name.clone());
+                    }
+                }
                 StmtKind::For {
                     binding,
                     iter,

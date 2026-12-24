@@ -73,7 +73,7 @@ impl Walk<'_> {
                         self.expr(value);
                     }
                 }
-                StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
                 StmtKind::For { iter, body, .. } => {
                     self.expr(iter);
                     self.block(body);

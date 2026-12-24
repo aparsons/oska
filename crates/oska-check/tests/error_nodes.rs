@@ -95,10 +95,15 @@ fn the_position_index_is_built_for_the_intact_code() {
             .unwrap_or_else(|| panic!("no entry for {name}"));
         assert_eq!(entry.name, name);
     }
-    // ...and nothing is indexed inside the broken item.
-    let broken_end = at("fn typed");
+    // ...the broken function is indexed too (its other statements stay,
+    // #1232), but nothing is indexed inside its broken statement.
+    assert!(index.at("", at("fn broken") + "fn ".len()).is_some());
+    let (from, to) = (at("let y"), at("y + ") + 4);
     assert!(
-        index.entries.iter().all(|e| e.span.start >= broken_end),
+        index
+            .entries
+            .iter()
+            .all(|e| e.span.end <= from || e.span.start >= to),
         "{:#?}",
         index.entries
     );

@@ -1,6 +1,7 @@
 $ oskac check crates/oskac/tests/fixtures/error_nodes/main.osk
 exit: 1
 --- stdout
+fn broken: pure
 fn typed: pure
 fn main: pure
 --- stderr

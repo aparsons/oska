@@ -2455,6 +2455,12 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 self.loop_body(body);
             }
             StmtKind::Expr(expr) => self.expr_stmt(expr),
+            // Nothing inside an error node is checked (ADR 0066).
+            StmtKind::Error { binds } => {
+                if let Some(name) = binds {
+                    self.bind(&name.name, Ty::Error, Binding::Var);
+                }
+            }
         }
     }
 

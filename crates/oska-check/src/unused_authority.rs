@@ -285,7 +285,7 @@ impl<'a> Uses<'a> {
                     self.expr(value);
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
             StmtKind::For {
                 binding,
                 iter,

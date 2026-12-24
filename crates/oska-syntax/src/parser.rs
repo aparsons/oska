@@ -175,16 +175,18 @@ fn starts_item(kind: &TokenKind) -> bool {
 
 fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
     let (tokens, _, lex_errors) = lex_recovering(src, start);
-    let mut lex_errors = lex_errors.into_iter();
     let mut parser = Parser {
         src,
         tokens,
         pos: 0,
         prev_end: start,
         mode,
+        recover: true,
+        errors: Vec::new(),
+        lex_errors,
+        handled: Vec::new(),
     };
     let mut items = Vec::new();
-    let mut errors: Vec<Diagnostic> = Vec::new();
     loop {
         parser.skip_newlines();
         if parser.peek().is_none() {
@@ -198,16 +200,9 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
                 Err(parser.expected("a line break after the item"))
             }
         });
-        let unreadable = |tokens: &[Token]| {
-            tokens.iter().any(|t| {
-                matches!(
-                    t.kind,
-                    TokenKind::Error | TokenKind::Keyword(Keyword::Unsafe)
-                )
-            })
-        };
         let parse_error = match outcome {
-            Ok(item) if !unreadable(&parser.tokens[first..parser.pos]) => {
+            Ok(item) if !parser.any_unreadable(first..parser.pos) => {
+                parser.handled.clear();
                 items.push(item);
                 continue;
             }
@@ -220,7 +215,7 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
         } else {
             (first + 1).max(parser.pos)
         };
-        let past_cap = errors.len() >= MAX_SYNTAX_ERRORS;
+        let past_cap = parser.errors.len() >= MAX_SYNTAX_ERRORS;
         let target = if past_cap {
             parser.tokens.len()
         } else {
@@ -233,34 +228,10 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
                 })
                 .unwrap_or(parser.tokens.len())
         };
-        let broken = &parser.tokens[first..target.max(first + 1).min(parser.tokens.len())];
-        let mut found: Vec<Diagnostic> = Vec::new();
-        for token in broken {
-            match token.kind {
-                TokenKind::Error => found.extend(lex_errors.next()),
-                TokenKind::Keyword(Keyword::Unsafe) => found.push(error(
-                    "E0133",
-                    "v0 has no `unsafe`: the safety baseline cannot be suspended; \
-                     remove `unsafe` and write the code with safe operations and \
-                     capabilities passed as parameters",
-                    token.span,
-                )),
-                _ => {}
-            }
-        }
-        // The parse error of an item that holds unreadable text is the
-        // follow-on of that text, unless it starts before it.
-        let first_found = broken
-            .iter()
-            .find(|t| {
-                matches!(
-                    t.kind,
-                    TokenKind::Error | TokenKind::Keyword(Keyword::Unsafe)
-                )
-            })
-            .map_or(usize::MAX, |t| t.span.start);
-        errors.extend(parse_error.filter(|e| e.span.start < first_found));
-        errors.extend(found);
+        let end = target.max(first + 1).min(parser.tokens.len());
+        let found = parser.broken_errors(first..end, parse_error);
+        parser.errors.extend(found);
+        let broken = &parser.tokens[first..end];
         let last = broken
             .iter()
             .rev()
@@ -277,15 +248,12 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
         });
         parser.pos = target;
         parser.prev_end = last.end;
+        parser.handled.clear();
         // A broken item can leave the lexer's bracket depth wrong, which
         // decides where it puts line breaks: lex the rest again from here.
-        if let Some(next) = parser.tokens.get(target) {
-            let (tail, _, tail_errors) = lex_recovering(src, next.span.start);
-            parser.tokens.truncate(target);
-            parser.tokens.extend(tail);
-            lex_errors = tail_errors.into_iter();
-        }
+        parser.relex_from(target);
     }
+    let mut errors = std::mem::take(&mut parser.errors);
     // An error inside text that an earlier error's fix removes (the closing
     // line of a Markdown fence) is that error's follow-on, not a second one.
     let mut removed: Vec<Span> = Vec::new();
@@ -462,6 +430,16 @@ struct Parser<'a> {
     /// End of the most recently consumed token.
     prev_end: usize,
     mode: Mode,
+    /// Recover inside bodies (`recovering` only): a broken statement
+    /// becomes an error node and its error goes to `errors`.
+    recover: bool,
+    /// Every syntax error recovered so far, of the whole parse.
+    errors: Vec<Diagnostic>,
+    /// The lexer's errors, one for each [`TokenKind::Error`] token.
+    lex_errors: Vec<Diagnostic>,
+    /// Token ranges already turned into statement error nodes, whose
+    /// unreadable tokens already have their errors.
+    handled: Vec<(usize, usize)>,
 }
 
 fn error(code: &'static str, message: impl Into<String>, span: Span) -> Diagnostic {
@@ -540,6 +518,10 @@ impl<'a> Parser<'a> {
             pos: 0,
             prev_end: start,
             mode: Mode::User,
+            recover: false,
+            errors: Vec::new(),
+            lex_errors: Vec::new(),
+            handled: Vec::new(),
         })
     }
 
@@ -680,6 +662,220 @@ impl<'a> Parser<'a> {
         Span {
             start: start.start,
             end: self.prev_end,
+        }
+    }
+
+    // ----- recovery -----
+
+    /// Whether token `i` is text the lexer or the rules cannot accept and
+    /// no statement error node has taken yet.
+    fn unreadable_at(&self, i: usize) -> bool {
+        matches!(
+            self.tokens[i].kind,
+            TokenKind::Error | TokenKind::Keyword(Keyword::Unsafe)
+        ) && !self.handled.iter().any(|&(a, b)| a <= i && i < b)
+    }
+
+    fn any_unreadable(&self, range: std::ops::Range<usize>) -> bool {
+        range.into_iter().any(|i| self.unreadable_at(i))
+    }
+
+    /// The errors of the broken token range: the error of each unreadable
+    /// token, then the parse error unless it is the follow-on of one.
+    fn broken_errors(
+        &self,
+        range: std::ops::Range<usize>,
+        parse_error: Option<Diagnostic>,
+    ) -> Vec<Diagnostic> {
+        let mut found: Vec<Diagnostic> = Vec::new();
+        let mut first_found = usize::MAX;
+        for i in range {
+            if !self.unreadable_at(i) {
+                continue;
+            }
+            let token = &self.tokens[i];
+            first_found = first_found.min(token.span.start);
+            match token.kind {
+                TokenKind::Error => found.extend(
+                    self.lex_errors
+                        .iter()
+                        .find(|e| {
+                            e.span.start >= token.span.start
+                                && e.span.start < token.span.end.max(token.span.start + 1)
+                        })
+                        .cloned(),
+                ),
+                _ => found.push(error(
+                    "E0133",
+                    "v0 has no `unsafe`: the safety baseline cannot be suspended; \
+                     remove `unsafe` and write the code with safe operations and \
+                     capabilities passed as parameters",
+                    token.span,
+                )),
+            }
+        }
+        // The parse error of text that holds unreadable text is the
+        // follow-on of that text, unless it starts before it.
+        let mut out: Vec<Diagnostic> = parse_error
+            .filter(|e| e.span.start < first_found)
+            .into_iter()
+            .collect();
+        out.extend(found);
+        out
+    }
+
+    /// Lex `src` again from token `target` on: a broken region can leave
+    /// the lexer's bracket depth wrong, which decides where it puts line
+    /// breaks.
+    fn relex_from(&mut self, target: usize) {
+        if let Some(next) = self.tokens.get(target) {
+            let at = next.span.start;
+            let (tail, _, tail_errors) = lex_recovering(self.src, at);
+            self.tokens.truncate(target);
+            self.tokens.extend(tail);
+            self.lex_errors.retain(|e| e.span.start < at);
+            self.lex_errors.extend(tail_errors);
+        }
+    }
+
+    /// Where to resume after the statement that starts at token `first`
+    /// failed with its error at byte `error_at`: the closing `}` of the
+    /// block (`close`), or the next token that starts a line after the
+    /// error's line (or is the error's own token, when that starts a line),
+    /// outside any `{ }` the statement opened. Always after `first`.
+    fn resume_after_statement(&self, first: usize, error_at: usize, close: Option<Punct>) -> usize {
+        let bytes = self.src.as_bytes();
+        let error_at = error_at.min(bytes.len());
+        let line_end = bytes[error_at..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |n| error_at + n);
+        let mut depth = 0usize;
+        for i in first..self.tokens.len() {
+            let token = &self.tokens[i];
+            match token.kind {
+                TokenKind::Punct(Punct::LBrace) => depth += 1,
+                TokenKind::Punct(Punct::RBrace) => {
+                    if depth > 0 {
+                        depth -= 1;
+                    } else if i > first && close == Some(Punct::RBrace) {
+                        return i;
+                    }
+                }
+                _ => {}
+            }
+            if i == first || depth > 0 || !self.starts_line(i) {
+                continue;
+            }
+            let continues = matches!(
+                token.kind,
+                TokenKind::Newline
+                    | TokenKind::Punct(
+                        Punct::LBrace | Punct::RBrace | Punct::RParen | Punct::RBracket
+                    )
+                    | TokenKind::Keyword(Keyword::Else | Keyword::Requires | Keyword::Ensures)
+            );
+            if !continues && (token.span.start > line_end || token.span.start >= error_at) {
+                return i;
+            }
+        }
+        self.tokens.len()
+    }
+
+    /// Whether `token` is a line break, not a token whose kind was moved
+    /// out and replaced by `Newline` (`Parser::bump_kind`).
+    fn is_line_break(&self, token: &Token) -> bool {
+        token.kind == TokenKind::Newline
+            && matches!(
+                self.src.as_bytes().get(token.span.start),
+                Some(b'\n' | b'\r')
+            )
+    }
+
+    /// Whether token `i` is the first on its source line. Read from the
+    /// source: a consumed token's kind is gone (`Parser::bump_kind`).
+    fn starts_line(&self, i: usize) -> bool {
+        let before = &self.src.as_bytes()[..self.tokens[i].span.start.min(self.src.len())];
+        match before
+            .iter()
+            .rev()
+            .find(|b| !matches!(**b, b' ' | b'\t' | b'\r'))
+        {
+            None => true,
+            Some(b) => *b == b'\n',
+        }
+    }
+
+    /// The statement that starts at token `first` is broken: record its
+    /// errors and return the error node, with the parser at the resume
+    /// point. `parse_error` is `None` when the statement parsed but holds
+    /// unreadable text.
+    fn recover_statement(
+        &mut self,
+        first: usize,
+        parse_error: Option<Diagnostic>,
+        close: Option<Punct>,
+    ) -> Stmt {
+        let target = match &parse_error {
+            None => self.pos.max(first + 1),
+            Some(e) => self
+                .resume_after_statement(first, e.span.start, close)
+                .max(first + 1),
+        }
+        .min(self.tokens.len());
+        let found = self.broken_errors(first..target, parse_error);
+        self.errors.extend(found);
+        let last = self.tokens[first..target]
+            .iter()
+            .rev()
+            .find(|t| !self.is_line_break(t))
+            .map_or(self.tokens[first].span, |t| t.span);
+        let span = Span {
+            start: self.tokens[first].span.start,
+            end: last.end,
+        };
+        let balance = self.tokens[first..target]
+            .iter()
+            .fold(0i64, |n, t| match t.kind {
+                TokenKind::Punct(Punct::LParen | Punct::LBracket | Punct::LBrace) => n + 1,
+                TokenKind::Punct(Punct::RParen | Punct::RBracket | Punct::RBrace) => n - 1,
+                _ => n,
+            });
+        // A failed `let` or `var` still names its variable, so later uses
+        // of it are not reported as unknown.
+        // (A consumed identifier's kind was moved out, `Parser::bump_kind`,
+        // so read its text from the source.)
+        let binds = self
+            .tokens
+            .get(first + 1)
+            .filter(|_| first + 1 < target)
+            .and_then(|t| {
+                let name = self.src.get(t.span.start..t.span.end)?;
+                let mut chars = name.chars();
+                let plain = chars
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && Keyword::lookup(name).is_none();
+                (plain
+                    && matches!(
+                        self.tokens[first].kind,
+                        TokenKind::Keyword(Keyword::Let | Keyword::Var)
+                    ))
+                .then(|| Ident {
+                    name: name.to_string(),
+                    span: t.span,
+                })
+            });
+        self.handled.push((first, target));
+        self.pos = target;
+        self.prev_end = last.end;
+        if balance != 0 {
+            self.relex_from(target);
+        }
+        Stmt {
+            kind: StmtKind::Error { binds },
+            span,
         }
     }
 
@@ -1486,6 +1682,8 @@ impl<'a> Parser<'a> {
     // ----- statements -----
 
     /// Statements separated by newlines, up to `close` (or end of input).
+    /// In a recovering parse, a broken statement becomes an error node and
+    /// the parse resumes at the next statement line.
     fn stmts_until(&mut self, close: Option<Punct>) -> Result<Vec<Stmt>, Diagnostic> {
         let mut stmts = Vec::new();
         loop {
@@ -1499,24 +1697,47 @@ impl<'a> Parser<'a> {
             if at_close {
                 return Ok(stmts);
             }
-            stmts.push(self.stmt()?);
-            match self.peek() {
-                Some(TokenKind::Newline) => {
-                    self.bump();
+            let first = self.pos;
+            let outcome = self.stmt_line(close);
+            let recovering = self.recover && self.errors.len() < MAX_SYNTAX_ERRORS;
+            match outcome {
+                Ok(stmt) if !(recovering && self.any_unreadable(first..self.pos)) => {
+                    stmts.push(stmt);
                 }
-                None => {}
-                Some(TokenKind::Punct(p)) if Some(*p) == close => {}
-                // A `{` at the start of a line continues the previous line,
-                // so a bare block written on its own line lands here.
-                Some(TokenKind::Punct(Punct::LBrace)) => return Err(bare_block(self.peek_span())),
-                Some(_) => {
-                    return Err(self.expected(match close {
-                        Some(_) => "a line break or `}` after the statement",
-                        None => "a line break after the statement",
-                    }))
+                Ok(_) => {
+                    let node = self.recover_statement(first, None, close);
+                    stmts.push(node);
                 }
+                Err(error) if recovering => {
+                    let node = self.recover_statement(first, Some(error), close);
+                    stmts.push(node);
+                }
+                Err(error) => return Err(error),
             }
         }
+    }
+
+    /// One statement and the line break, `}` or end of input after it. A
+    /// line break is consumed.
+    fn stmt_line(&mut self, close: Option<Punct>) -> Result<Stmt, Diagnostic> {
+        let stmt = self.stmt()?;
+        match self.peek() {
+            Some(TokenKind::Newline) => {
+                self.bump();
+            }
+            None => {}
+            Some(TokenKind::Punct(p)) if Some(*p) == close => {}
+            // A `{` at the start of a line continues the previous line,
+            // so a bare block written on its own line lands here.
+            Some(TokenKind::Punct(Punct::LBrace)) => return Err(bare_block(self.peek_span())),
+            Some(_) => {
+                return Err(self.expected(match close {
+                    Some(_) => "a line break or `}` after the statement",
+                    None => "a line break after the statement",
+                }))
+            }
+        }
+        Ok(stmt)
     }
 
     fn stmt(&mut self) -> Result<Stmt, Diagnostic> {
@@ -2720,6 +2941,7 @@ mod tests {
                 format!("(while {} {})", sexp(cond), block_str(body))
             }
             StmtKind::Expr(e) => sexp(e),
+            StmtKind::Error { .. } => "(error)".into(),
         }
     }
 

@@ -378,7 +378,7 @@ impl Uses<'_, '_> {
                     self.expr(value, out);
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
             StmtKind::For { iter, body, .. } => {
                 self.expr(iter, out);
                 self.block(body, out);

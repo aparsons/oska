@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! ADR 0066, ticket #1228: a tree with an error node is for reading only.
 //! `oskac run` and `oskac test` take the interpreter's entry points from
-//! here, so a report made from such a tree runs nothing. The parser makes
-//! no error node yet, so the tests make one by hand.
+//! here, so a report made from such a tree runs nothing. The tests make the
+//! error node by hand, so they do not depend on what the parser recovers.
 
 use oska_check::{check_tree, CheckOptions, CheckReport};
 use oska_run::{FakeHost, Limits, TestOptions};

@@ -601,7 +601,7 @@ fn unwritable(path: &str, err: &std::io::Error) -> Diagnostic {
 }
 
 /// ADR 0066: `oskac build` refuses a tree with an error node and writes
-/// nothing. The parser makes no error node yet, so the test makes one.
+/// nothing. The test makes the error node by hand.
 #[cfg(test)]
 mod error_node_tests {
     use super::{build_report, Goal, Options, TargetChoice};

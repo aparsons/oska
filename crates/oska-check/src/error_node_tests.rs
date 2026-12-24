@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! ADR 0066: a tree with an error node is for reading only. `oskac build`,
 //! `run` and `test` take the checked program from the report, so a report
-//! with no program refuses all three. The parser makes no error node yet,
-//! so these tests make one by hand.
+//! with no program refuses all three. These tests make the
+//! error node by hand.
 
 use crate::{check_module, check_parsed, check_tree, link, CheckOptions};
 use oska_syntax::ast::{Item, ItemKind, Visibility};

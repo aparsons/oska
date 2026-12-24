@@ -3,9 +3,9 @@
 //! the syntax errors and leave a broken file byte-identical, and write no
 //! file. The real binary runs on fixture files.
 //!
-//! The parser makes no error node yet, so the files here fail to parse; a
-//! tree with an error node is refused by `fix` in `fix/rounds.rs`'s tests
-//! and by `format_module` in `oska-syntax`'s.
+//! The files here parse to a tree with an error node; a hand-made one is
+//! also refused by `fix` in `fix/rounds.rs`'s tests and by `format_module`
+//! in `oska-syntax`'s.
 #![expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"

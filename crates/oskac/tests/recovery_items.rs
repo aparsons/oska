@@ -75,25 +75,25 @@ fn first() -> Int {
     1
 }
 
-fn stray() -> Int {
-    $
+fn $stray() -> Int {
+    1
 }
 
 fn second() -> Int {
     2
 }
 
-fn half(x: Int) -> Int {
-    let y = ;
-    y
+fn half(x: Int) -> ; {
+    x
 }
 
 fn third() -> Int {
     3
 }
 
-fn open() -> Text {
-    \"never closed
+fn open() -> \"never closed
+{
+    1
 }
 
 fn last() -> Int {
@@ -128,9 +128,9 @@ fn each_error_node_covers_its_broken_item_and_no_intact_one() {
     assert_eq!(
         nodes,
         vec![
-            "fn stray() -> Int {\n    $\n}",
-            "fn half(x: Int) -> Int {\n    let y = ;\n    y\n}",
-            "fn open() -> Text {\n    \"never closed\n}",
+            "fn $stray() -> Int {\n    1\n}",
+            "fn half(x: Int) -> ; {\n    x\n}",
+            "fn open() -> \"never closed\n{\n    1\n}",
         ]
     );
 }
@@ -193,7 +193,9 @@ fn an_unterminated_string_ends_at_its_line_and_the_next_items_parse() {
     assert_sane(src, &result);
     assert_eq!(result.errors.len(), 1);
     assert_eq!(result.errors[0].code, "E0002");
-    assert_eq!(shape(&result), vec!["?", "b"]);
+    // A break inside a body is a broken statement (#1232): the item stays.
+    assert_eq!(shape(&result), vec!["a", "b"]);
+    assert_eq!(result.module.error_node_spans().len(), 1);
 }
 
 #[test]
@@ -203,7 +205,9 @@ fn a_bad_escape_does_not_open_a_second_string() {
     assert_sane(src, &result);
     let codes: Vec<&str> = result.errors.iter().map(|e| e.code).collect();
     assert_eq!(codes, vec!["E0003"]);
-    assert_eq!(shape(&result), vec!["?", "b"]);
+    // A break inside a body is a broken statement (#1232): the item stays.
+    assert_eq!(shape(&result), vec!["a", "b"]);
+    assert_eq!(result.module.error_node_spans().len(), 1);
 }
 
 #[test]
@@ -213,7 +217,9 @@ fn unsafe_is_an_error_for_its_item_only() {
     assert_sane(src, &result);
     let codes: Vec<&str> = result.errors.iter().map(|e| e.code).collect();
     assert_eq!(codes, vec!["E0133"]);
-    assert_eq!(shape(&result), vec!["?", "b"]);
+    // A break inside a body is a broken statement (#1232): the item stays.
+    assert_eq!(shape(&result), vec!["a", "b"]);
+    assert_eq!(result.module.error_node_spans().len(), 1);
 }
 
 /// Every `examples/*.osk`, broken in turn by cutting at each line and by

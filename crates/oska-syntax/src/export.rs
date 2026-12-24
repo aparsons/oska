@@ -446,6 +446,7 @@ fn stmt(stmt: &Stmt) -> Json {
             .field("cond", expr(cond))
             .field("body", block(body)),
         StmtKind::Expr(e) => Node::new("ExprStmt", span).field("expr", expr(e)),
+        StmtKind::Error { .. } => Node::new("error", span),
     }
     .done()
 }

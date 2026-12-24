@@ -660,6 +660,13 @@ impl Lowering<'_> {
                 value: value.as_ref().map(|v| self.expr(v)),
                 span: stmt.span,
             },
+            // A tree with an error node is never lowered (ADR 0066); if it
+            // were, the statement refuses to run.
+            StmtKind::Error { .. } => Stmt::Expr(Expr {
+                kind: ExprKind::Unsupported("text the parser could not read".to_string()),
+                ty: Type::Never,
+                span: stmt.span,
+            }),
             StmtKind::Break => Stmt::Break(stmt.span),
             StmtKind::Continue => Stmt::Continue(stmt.span),
             StmtKind::While { cond, body } => Stmt::While {

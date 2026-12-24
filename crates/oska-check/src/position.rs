@@ -807,7 +807,7 @@ impl Builder<'_> {
                         self.expr(value);
                     }
                 }
-                StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
                 StmtKind::For {
                     binding,
                     iter,

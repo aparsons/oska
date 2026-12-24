@@ -35,10 +35,11 @@ A comment in any other position is **refused**: the formatter prints its line nu
 - `scripts/x509-roots/fixture/`: the golden output of a generator (`scripts/x509-roots/generate.py`), compared byte for byte.
 - `crates/*/tests/`: inputs of the test suites. Many are broken on purpose, are cryptographic test vectors, or are read by tests that name their line numbers, so they are not rewritten. The property tests still run the formatter over every one of them, and require that it keeps the three properties (same text twice, same tree, same comments).
 
-Six files in the repo are refused by `oskac fmt`; the property test names the first five (it skips symlinks). None holds a comment it cannot place; each is a test input that is meant not to be formatted:
+Seven files in the repo are refused by `oskac fmt`; the property test names the first six (it skips symlinks). None holds a comment it cannot place; each is a test input that is meant not to be formatted:
 
 - `crates/oska-eval/tests/fixtures/validate/failing/broken-start/start/src/page.osk`: does not parse, on purpose (the evaluation harness's `validate` must reject it).
 - `crates/oskac/tests/fixtures/check_verdict/parse_error.osk`: does not parse, on purpose (the `oskac check` verdict test).
 - `crates/oskac/tests/fixtures/error_nodes/main.osk`: does not parse, on purpose (the checker's error-node tests).
 - `crates/oskac/tests/fixtures/recovery_items/pkg/src/main.osk` and `util.osk`: do not parse, on purpose (the item-level recovery tests).
+- `crates/oskac/tests/fixtures/recovery_statements/main.osk`: does not parse, on purpose (the statement-level recovery test).
 - `crates/oskac/tests/fixtures/packages/symlink/src/alias.osk`: a symlink, which `oskac fmt` never writes through.

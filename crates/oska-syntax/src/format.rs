@@ -992,6 +992,8 @@ impl Printer<'_> {
                 self.block(body, true),
             ]),
             StmtKind::Expr(expr) => self.expr(expr),
+            // `format_module` refuses a tree with an error node (ADR 0066).
+            StmtKind::Error { .. } => text(""),
         }
     }
 

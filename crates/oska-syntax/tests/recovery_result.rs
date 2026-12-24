@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The parser's result carries the tree and every syntax error, and the
-//! tree can hold an error node (spec #1222, ticket #1228). The parser makes
-//! no error node yet, so these tests pin the shape, the unchanged behavior
-//! of a syntax error, and a hand-made error node.
+//! tree can hold an error node (spec #1222, ticket #1228). These tests pin
+//! the shape, the unchanged behavior of a syntax error, and a hand-made
+//! error node.
 
 #![expect(
     clippy::expect_used,
