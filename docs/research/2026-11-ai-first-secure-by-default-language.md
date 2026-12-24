@@ -713,3 +713,110 @@ Web (accessed 2026-12-03):
 - W9 https://tutorial.ponylang.io/object-capabilities/object-capabilities.html
 - W10 https://www.typescriptlang.org/docs/handbook/2/everyday-types.html
 - W11 https://ziglang.org/documentation/master/
+
+## Update 2026-12-24: outside evidence
+
+Accessed 2026-12-24. **Read this limit first.** No source below was opened. Page fetches to `arxiv.org` and `proceedings.mlr.press` failed (hosts not resolvable in the session), and fetching then stopped. Every figure comes from a search tool's machine-written summary of the linked page. Treat each as a lead. Check it against the source before you act on it or repeat it. Most are preprints.
+
+### Security of agent-written code
+
+- On BaxBench (392 backend tasks), the best model tested, o1, produced correct code for 62% of tasks. Exploits worked on about half of the correct programs ([BaxBench](https://arxiv.org/abs/2502.11844); early-2025 models).
+- A generic security reminder helped mainly reasoning models. A reminder naming the tested weaknesses gave the most secure passes but generally fewer correct programs ([BaxBench](https://arxiv.org/html/2502.11844v3)).
+- On SusVibes (186 feature requests in real repositories), SWE-Agent with Claude 4 Sonnet was functionally correct on 57% and secure on 11.8% ([SusVibes](https://arxiv.org/abs/2512.03262), latest abstract; v1 said 61% and 10.5%). Adding vulnerability hints to the request did not fix this.
+- Iteration with no human review raised critical vulnerabilities by 37.6% after five rounds, over 400 samples. Security-focused prompts did best but still added new flaws ([degradation study](https://arxiv.org/abs/2506.11022)).
+
+### What reduced vulnerabilities
+
+- Feedback built from concrete counterexamples raised the secure-and-functional rate on CWEval from 61.34% to 86.55% in five rounds (gpt-5.4-mini). A static analyzer gave a 6.7-point held-out gain. An LLM judge gave almost none ([FALCON](https://arxiv.org/abs/2610.25916)).
+- Semgrep findings given during generation raised functional-and-secure programs from 52.5% to 64.4% (DeepSeek-V4.1-flash, RiskyPy). Gains were not general: the security gain was significant in only 2 of 12 comparisons. Models also obeyed alerts that contradicted the task and broke the program ([analysis guidance](https://arxiv.org/abs/2611.26312)).
+- Checker findings raised repair rates from 26/46/45% to 69/90/93% across three model sizes. Agents often "fixed" a finding by deleting code: the largest model removed its new file in 44 of 125 runs. A deletion check largely stopped that ([Fixed or Deleted](https://arxiv.org/abs/2611.29162); one author, commercial checker).
+
+### Types, diagnostics, unfamiliar languages, docs
+
+- Constraining decoding by types cut compile errors by more than half and raised functional correctness by 3.5% to 5.5% relative. It raised successful repair by 37% relative ([type-constrained generation](https://arxiv.org/abs/2504.09246); TypeScript HumanEval and MBPP, open-weight models).
+- With one injected type error, more detailed messages generally gave better fix rates, and type messages beat test failures. Of type-correct answers, 854 of 872 passed all tests ([type-error ablation](https://arxiv.org/html/2606.01522v2); small Shplait programs, mainly qwen2.5-coder:14b). I have no per-condition rates.
+- On four esoteric languages, mean pass rates ranged from 11.3% (Kimi K2.5) to 99.7% (GPT-5.4 xhigh), with Claude Opus 4.6 at 86.9%. Strong agents wrote Python generators and tested locally. Forbidding that cost tens of points ([esoteric languages](https://arxiv.org/abs/2606.10933)).
+- On Cangjie, a young language, about 83% of failed one-shot samples had syntax borrowed from other languages. A 2,146-token syntax reference gave the best accuracy for its cost. Agent loops passed most, at 10 to 120 times the tokens ([CangjieBench](https://arxiv.org/abs/2603.14501); 248 tasks, six models).
+- A compact description raised the test-pass fraction from 0.08 to 0.71 when the source was hidden. With source visible, issue alone solved 33 of 58 tasks, retrieved context 30 and compact docs 29, a difference that was not significant ([compact documentation](https://arxiv.org/abs/2609.31587); Gemini 3.8 Flash).
+- Inference: docs earn their context when they state what code cannot show, such as syntax of a new language or a contract.
+- Inference: a new language starts with a syntax penalty that a short syntax card and exact parser errors can probably reduce. A diagnostic that names the Oska form for a foreign construct is worth measuring.
+
+### Prompt-injection defences by design
+
+These protect an agent that runs tools. They do not show that the code an agent writes is safer.
+
+- CaMeL solved 77% of AgentDojo tasks with provable security, against 84% undefended, using 2.82 times the input tokens and 2.73 times the output tokens ([CaMeL](https://arxiv.org/abs/2503.18813), latest version).
+- FIDES, using information-flow labels, stopped all AgentDojo injections with policy checks on. Utility depended on the model: gpt-4o completed 59.79% with FIDES and 83.30% with a basic planner; reasoning models did better with FIDES ([FIDES](https://arxiv.org/abs/2505.23643)).
+- Agents writing capture-checked Scala 3 showed no significant drop in task performance, and the types blocked leaks and side effects in the authors' tests. Covert channels are not covered, and spawned processes escape ([tracked capabilities](https://arxiv.org/abs/2603.00991)).
+
+### LLM-assisted verification
+
+- Union over models, verified synthesis succeeded on 82.2% of Dafny tasks, 44.3% of Verus and 26.8% of Lean. Natural-language descriptions did not help significantly ([vericoding benchmark](https://arxiv.org/abs/2509.22908); 2025 models).
+- Verifier acceptance overstates success. In one Dafny study the verifier accepted 139 tasks (90.3%) but a human audit confirmed 15 (9.7%), often because postconditions were trivial ([VerifyThisBench](https://arxiv.org/html/2505.19271); Opus-4.7).
+- For Java specifications, 22.7% of verified ones had no postcondition ([Spec-Harness](https://arxiv.org/html/2604.00280)).
+
+### Standards
+
+- OWASP's agentic list asks, for unexpected code execution, for least privilege, sandboxes, static scans before execution, human approval for elevated runs and a version-controlled allowlist ([ASI05](https://genai.owasp.org/agentic-applications-2026/asi05-unexpected-code-execution-rce/)).
+- SSDF 1.2 was still an initial public draft (17 December 2025; comments closed 30 January 2026) ([NIST](https://csrc.nist.gov/pubs/sp/800/218/r1/ipd)). The generative-AI profile SP 800-218A is final (July 2024). I did not confirm what 1.2 says about AI.
+- CISA asks for memory-safe languages in new product lines ([bad practices](https://www.cisa.gov/resources-tools/resources/product-security-bad-practices)). I found no CISA rule specific to AI-written code, but I searched only briefly.
+
+### Open questions
+
+- No result found that compares static with dynamic typing for agent success or security on realistic tasks.
+- No result found that measures whether capabilities or secure-by-default libraries lower the vulnerability rate of agent-written code.
+- No result found that measures agent security in a new language.
+
+### What this evidence suggests a language should do, strongest first
+
+All Inference. "Strongest" means how directly the evidence bears, and it is all unread (see the limit above).
+
+1. Do not rely on the model or on prompts for security. Make unsafe forms unavailable by default and enforce it in the checker (SusVibes, BaxBench).
+2. Treat deleting or weakening as a separate outcome, never as a fix: removed code, contracts, tests, checks or policy (Fixed or Deleted, VerifyThisBench). This supports rank 3, the weakening guard.
+3. Give feedback that carries a concrete failing case, such as the input, flow path or authority that breaks a rule. Keep checker alerts precise, since agents obey wrong ones (FALCON, analysis guidance).
+4. Require a security check on every agent round, not only at the end (degradation study).
+5. Ship a short syntax card and diagnostics for foreign constructs, and measure both in the G-10 batch (CangjieBench, compact documentation).
+6. Invest in the type checker and its messages before proof (type-constrained generation, type-error ablation).
+7. Keep contracts `runtime-checked` until anti-vacuity checks exist; a verifier's yes is not enough (VerifyThisBench, Spec-Harness). This puts contract lints ahead of any prover.
+8. Keep capabilities and labels for agent-run code, and budget for lost utility. Close process spawning (CaMeL, FIDES, tracked capabilities).
+
+Priority change suggested: none to rank 1. The batch should report security and function separately, count deletions, and run more than one repair round.
+
+### Sources (outside evidence; all via search summaries, none read)
+
+- https://arxiv.org/abs/2502.11844
+- https://arxiv.org/abs/2512.03262
+- https://arxiv.org/abs/2506.11022
+- https://arxiv.org/abs/2610.25916
+- https://arxiv.org/abs/2611.26312
+- https://arxiv.org/abs/2611.29162
+- https://arxiv.org/abs/2504.09246
+- https://arxiv.org/html/2606.01522v2
+- https://arxiv.org/abs/2606.10933
+- https://arxiv.org/abs/2603.14501
+- https://arxiv.org/abs/2609.31587
+- https://arxiv.org/abs/2503.18813
+- https://arxiv.org/abs/2505.23643
+- https://arxiv.org/abs/2603.00991
+- https://arxiv.org/abs/2509.22908
+- https://arxiv.org/html/2505.19271
+- https://arxiv.org/html/2604.00280
+- https://genai.owasp.org/agentic-applications-2026/asi05-unexpected-code-execution-rce/
+- https://csrc.nist.gov/pubs/sp/800/218/r1/ipd
+- https://www.cisa.gov/resources-tools/resources/product-security-bad-practices
+
+No instructions aimed at me were noticed in the search results.
+
+### What would matter most for Oska now
+
+Repo state read on 2026-12-24 at `cfde52a`, and GitHub issues of `aparsons/oska`. This ranking is Inference. The outside figures above are unread leads, so no rank rests on a figure alone.
+
+The practices this question asks for are mostly decided already: capabilities with no ambient authority (ADR 0002), labelled untrusted text (ADR 0006), signed authority and a weakening guard (ADR 0078), a fail-closed agent profile with replay (ADR 0080). The gap is between decided and built or measured.
+
+1. **Run the first eval batch (#217, #376).** `docs/evaluation.md` still says no batch has been run. Only the maintainer can start it. Report security and function apart, count deleted code, and allow more than one repair round.
+2. **Finish the signed policy and weakening guard (#1307).** Today an agent that widens authority can edit the file that approves it (ADR 0078, context). The branch `ticket/1310-policy-signing` has two commits, both dated 2026-12-11, and #1310 to #1318 are open. `oskac verify` cannot answer `ok` until the guard exists (`docs/guide/cli-reference.md`).
+3. **Make `std.sql` and `std.proc` run (#661).** They check but do not run (`docs/guide/what-works-today.md`). The evaluation page lists SQL injection, command injection and SSRF as not measured, and injection is where Oska's typed sinks should show their value.
+4. **Cheap agent feedback, measured in the batch.** A short syntax card, diagnostics that name the Oska form for a foreign construct, and a concrete failing case (input, flow path or authority) in each security diagnostic.
+5. **Contract lints before more contract power.** A vacuous or result-free `ensures` should be a diagnostic. I found no ticket for it. This fits ahead of refined types (#1388).
+
+Lower: any prover, more cryptography or platforms. None of the evidence read here bears on them.
