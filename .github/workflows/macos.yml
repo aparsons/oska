@@ -68,7 +68,7 @@ jobs:
     # workflow guard's ceiling (spec #208), so the fix is a smaller shard (#716).
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       # Each runner runs its own processor's executables: a label that
       # moves to the other processor must fail, not run the wrong ones.
@@ -80,7 +80,7 @@ jobs:
       # request reads main's cache and adds none of its own, which keeps
       # the repository under GitHub's 10 GB cache limit.
       - id: cargo-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
@@ -96,7 +96,7 @@ jobs:
           scripts/cargo-cache/mtimes.sh verify
           rm -rf target/tmp
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.shard == 'all')
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
