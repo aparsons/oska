@@ -1,0 +1,23 @@
+{
+  "command": "explain-type",
+  "type": "Logger",
+  "origin": "user",
+  "module": "pkg.main",
+  "path": "crates/oskac/tests/fixtures/explain_type.osk",
+  "span": {"start":695,"end":733},
+  "kind": "struct",
+  "errors": 0,
+  "definition": "cap struct Logger { out: Stdout }",
+  "description": "",
+  "generics": [],
+  "fields": [
+    {"name":"out","type":"Stdout","public":false}
+  ],
+  "variants": [],
+  "methods": [],
+  "traits": [],
+  "implemented_by": [],
+  "capability": {"is_capability":true,"toolchain":false,"holds":["Stdout"]},
+  "trust": {"carries_flag":false,"fields":[{"name":"out","type":"Stdout","flow":"no text"}],"depends_on":[],"note":"no trust flag, and it holds no `String`, `Bytes` or `Untrusted` value: always trusted."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[{"name":"out","type":"Stdout","flow":"no text"}],"depends_on":[],"note":"no classification, and it holds no `String`, `Bytes` or `Classified` value: always `Public`."}
+}

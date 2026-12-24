@@ -132,6 +132,43 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
+    oskac obligations [path] [--json]      List what is still open before
+                                           check --release passes: each todo()
+                                           with its type, each unused
+                                           capability, each missing match arm,
+                                           each with a span and a next step;
+                                           empty when the release check passes
+    oskac explain-type <Type> [path] [--json]
+                                           Say what a type is: its definition,
+                                           fields or variants, methods and
+                                           traits, whether it is a capability,
+                                           and how trust and classification
+                                           flow through it; works on prelude,
+                                           std and your own types, and a typo
+                                           gives the closest names; read-only
+    oskac effects [path] [--function <name>] [--json]
+                                           Print the authority of the program
+                                           or of one function: the same JSON
+                                           as the authority part of check
+                                           --format=json; read-only
+    oskac verify [path] [--baseline=<file>] [--json]
+                                           One verdict on whether this is ready:
+                                           the release check, the authority
+                                           baseline, the contract counts and
+                                           the tests, each with its status and
+                                           the next command; exit codes of
+                                           check (3 for a widening)
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -294,6 +331,10 @@ pub(crate) struct CommandLine {
     /// `--filter <substring>`: `oskac test` runs only the tests whose
     /// names contain it.
     pub(crate) filter: Option<String>,
+    /// `--function <name>`: the function `oskac context` describes.
+    pub(crate) function: Option<String>,
+    /// `--at [file:]<line>:<column>`: the position `oskac context` describes.
+    pub(crate) at: Option<String>,
     /// Why `--filter` is missing its substring, empty or repeated, or
     /// `--coverage-lcov=` has no path: a
     /// usage error.
@@ -399,6 +440,23 @@ impl CommandLine {
                         Ok(_) => line.refuse_usage("--workers is given more than once"),
                     }
                 }
+                // A flag after `--function` is not its name.
+                "--function" => match args.next_if(|next| !next.starts_with("--")) {
+                    Some(name) => line.function = Some(name),
+                    None => line.refuse_usage("--function needs a name after it"),
+                },
+                // A flag after `--at` is not its position.
+                "--at" => match args.next_if(|next| !next.starts_with("--")) {
+                    Some(at) => line.at = Some(at),
+                    None => line.refuse_usage("--at needs a position after it"),
+                },
+                at if at.starts_with("--at=") => {
+                    line.at = Some(at["--at=".len()..].to_string());
+                }
+                function if function.starts_with("--function=") => {
+                    line.function = Some(function["--function=".len()..].to_string());
+                }
+                "--json" => line.flags.json = true,
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,

@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// A small program for the golden tests of `oskac context` and the hole
+// note (#1404): a module constant, a struct, a function with contracts, a
+// function that holds capabilities and has a hole, and a caller.
+use std.json
+
+const LIMIT: Int = 3
+
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn double(n: Int) -> Int
+    requires n >= 0
+    ensures |r| r >= n
+{
+    n + n
+}
+
+fn report(out: Stdout, read: FsRead, name: String, count: Int) -> Int
+    requires count > 0
+{
+    let docs = read.restrict_to("docs")
+    let total = double(count)
+    let origin = Point(x: 0, y: 0)
+    let label = "{name}"
+    todo()
+}
+
+fn main(out: Stdout, read: FsRead) {
+    let answer = report(out, read, "a", LIMIT)
+}

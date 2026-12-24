@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// A program with a user struct, a user enum, a user trait and a capability
+// holder, for the `oskac explain-type` goldens.
+
+// Something that can say what it is.
+trait Describe {
+    fn describe(self) -> String
+}
+
+enum Shape {
+    Circle { radius: Int },
+    Square(Int),
+    Empty,
+}
+
+struct Note {
+    pub title: String,
+    pub body: Untrusted<String>,
+    count: Int,
+}
+
+impl Note {
+    pub fn new(title: String, body: Untrusted<String>) -> Note {
+        Note(title: title, body: body, count: 0)
+    }
+
+    pub fn size(self) -> Int {
+        self.count
+    }
+}
+
+impl Describe for Note {
+    fn describe(self) -> String {
+        self.title
+    }
+}
+
+cap struct Logger {
+    out: Stdout,
+}
+
+fn main(out: Stdout) {
+    let note = Note.new("a", "b")
+}

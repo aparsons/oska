@@ -1,0 +1,22 @@
+{
+  "diagnostics": [],
+  "functions": [
+    {"name":"double","authority":[],"via":[],"pure":true},
+    {"name":"report","authority":["Stdout","FsRead"],"via":[{"param":"out","capabilities":["Stdout"]},{"param":"read","capabilities":["FsRead"]}],"pure":false},
+    {"name":"main","authority":["Stdout","FsRead"],"via":[{"param":"out","capabilities":["Stdout"]},{"param":"read","capabilities":["FsRead"]}],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": [
+    {"function":"report","method":"restrict_to","path":"crates/oskac/tests/fixtures/context.osk","span":{"start":523,"end":547},"source":"FsRead","result":"DirRead","root":"docs"}
+  ],
+  "contracts": [
+    {"function":"double","kind":"requires","path":"crates/oskac/tests/fixtures/context.osk","span":{"start":359,"end":374},"status":"runtime-checked"},
+    {"function":"double","kind":"ensures","path":"crates/oskac/tests/fixtures/context.osk","span":{"start":379,"end":397},"status":"runtime-checked"},
+    {"function":"report","kind":"requires","path":"crates/oskac/tests/fixtures/context.osk","span":{"start":487,"end":505},"status":"runtime-checked"}
+  ],
+  "contract_counts": {"runtime-checked":3,"proved":0,"counterexample":0},
+  "notes": [
+    {"code":"E0298","message":"`todo()` is not written yet; it must give a value of type `Int`. Names of that type in scope: `count`, `total`, `LIMIT`. Capabilities available here: `out: Stdout`, `read: FsRead`, `docs: DirRead`.","path":"crates/oskac/tests/fixtures/context.osk","span":{"start":642,"end":648},"line":28,"column":5,"end_line":28,"end_column":11,"severity":"note","url":"https://oskalang.dev/codes/E0298","related":[],"suggestions":[]}
+  ],
+  "verdict": "ok"
+}

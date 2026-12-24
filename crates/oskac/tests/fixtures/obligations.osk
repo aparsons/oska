@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// A small program for the golden test of `oskac obligations` (#1406): a
+// `todo()`, an unused capability, a `match` that leaves a variant out and
+// a `dbg(...)` call.
+enum Light {
+    Red,
+    Amber,
+    Green,
+}
+
+fn name(light: Light) -> String {
+    match light {
+        Light.Red => "red"
+        Light.Green => "green"
+    }
+}
+
+fn count(out: Stdout, read: FsRead, n: Int) -> Int {
+    let shown = out.println("n")
+    dbg(n)
+}
+
+fn pending(n: Int) -> Int {
+    todo()
+}
+
+fn main(out: Stdout, read: FsRead) {
+    let a = count(out, read, 1)
+    let b = pending(a)
+}
