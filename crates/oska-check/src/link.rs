@@ -1472,6 +1472,7 @@ impl Rewriter<'_> {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::SelfValue => {}
             ExprKind::Name(ident) => {
                 if !self.is_local(&ident.name) {

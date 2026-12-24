@@ -715,6 +715,10 @@ impl Lowering<'_> {
     fn expr(&self, expr: &ast::Expr) -> Expr {
         let kind = match &expr.kind {
             ast::ExprKind::Unit => ExprKind::Unit,
+            // A tree with an error node is never lowered (ADR 0066).
+            ast::ExprKind::Error => {
+                ExprKind::Unsupported("text the parser could not read".to_string())
+            }
             ast::ExprKind::Bool(b) => ExprKind::Bool(*b),
             ast::ExprKind::Int(text) => self.int_literal(text, false, expr.span),
             ast::ExprKind::Float(text) => self.float_literal(text, false, expr.span),

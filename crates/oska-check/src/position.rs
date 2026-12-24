@@ -867,6 +867,7 @@ impl Builder<'_> {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::SinkStr { .. } => {}
             ExprKind::Str(parts) => {
                 for part in parts {

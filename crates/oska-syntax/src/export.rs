@@ -468,6 +468,7 @@ fn expr(e: &Expr) -> Json {
             .field("value", str_json(value)),
         ExprKind::Bool(b) => Node::new("BoolExpr", span).field("value", Json::Bool(*b)),
         ExprKind::Unit => Node::new("UnitExpr", span),
+        ExprKind::Error => Node::new("error", span),
         // A name's span is the expression's span, so the name is a plain
         // string rather than an `Ident` node.
         ExprKind::Name(name) => Node::new("NameExpr", span).field("name", str_json(&name.name)),

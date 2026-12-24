@@ -350,6 +350,7 @@ fn expr(e: &Expr, hole: Span, reorders: bool) -> Walk {
         | ExprKind::SinkStr { .. }
         | ExprKind::Bool(_)
         | ExprKind::Unit
+        | ExprKind::Error
         | ExprKind::Name(_)
         | ExprKind::SelfValue => Walk::Missing,
     }
@@ -386,6 +387,7 @@ fn leaves(e: &Expr) -> bool {
         | ExprKind::SinkStr { .. }
         | ExprKind::Bool(_)
         | ExprKind::Unit
+        | ExprKind::Error
         | ExprKind::Name(_)
         | ExprKind::SelfValue => false,
     }

@@ -95,6 +95,11 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    /// An **error node** for an expression: an operand the parser found
+    /// missing, or a bracket it closed itself (ADR 0066, spec #1222). It
+    /// has the same rules as [`ItemKind::Error`]; its span is the token the
+    /// parser could not use, or the operator that lacks its operand.
+    Error,
 }
 
 /// One `match` arm: `pattern if guard => body`.
@@ -414,6 +419,7 @@ impl Module {
                 | ExprKind::Unit
                 | ExprKind::Name(_)
                 | ExprKind::SelfValue => {}
+                ExprKind::Error => spans.push(e.span),
                 ExprKind::Field { base, .. } => expr(base, spans),
                 ExprKind::Call { callee, args } => {
                     expr(callee, spans);

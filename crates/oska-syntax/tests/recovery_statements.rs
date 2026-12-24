@@ -111,7 +111,8 @@ fn every_broken_statement_is_listed_and_the_others_stay() {
     let result = parse_module_result(src);
     assert_sane(src, &result);
     assert_eq!(result.errors.len(), 2);
-    assert_eq!(shape(body(&result.module)), "L?L?LE");
+    // `let d = (` keeps its statement; only its operand is an error node (#1233).
+    assert_eq!(shape(body(&result.module)), "L?LLLE");
 }
 
 #[test]

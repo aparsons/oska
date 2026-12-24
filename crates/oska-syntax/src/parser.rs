@@ -185,6 +185,10 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
         errors: Vec::new(),
         lex_errors,
         handled: Vec::new(),
+        in_body: 0,
+        stmt_start: 0,
+        repaired: None,
+        virtual_break: None,
     };
     let mut items = Vec::new();
     loop {
@@ -440,6 +444,18 @@ struct Parser<'a> {
     /// Token ranges already turned into statement error nodes, whose
     /// unreadable tokens already have their errors.
     handled: Vec<(usize, usize)>,
+    /// How many bodies the parser is inside: expression repairs apply
+    /// only there, where a statement can take their place on failure.
+    in_body: usize,
+    /// Token index where the statement being parsed starts.
+    stmt_start: usize,
+    /// The last expression repair: the statement it is in and the token
+    /// index it happened at. A statement gets one repair (so one break
+    /// gives one error); a second break in it fails the whole statement.
+    repaired: Option<(usize, usize)>,
+    /// Token index where a bracket was closed by the parser: a statement
+    /// may end there with no line break, because the lexer hid it.
+    virtual_break: Option<usize>,
 }
 
 fn error(code: &'static str, message: impl Into<String>, span: Span) -> Diagnostic {
@@ -522,6 +538,10 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             lex_errors: Vec::new(),
             handled: Vec::new(),
+            in_body: 0,
+            stmt_start: 0,
+            repaired: None,
+            virtual_break: None,
         })
     }
 
@@ -666,6 +686,110 @@ impl<'a> Parser<'a> {
     }
 
     // ----- recovery -----
+
+    /// Whether an expression repair is allowed here: in a recovering
+    /// parse, inside a body, after the statement's first token, under the
+    /// error cap.
+    fn can_repair(&self) -> bool {
+        self.recover
+            && self.in_body > 0
+            && self.pos > self.stmt_start
+            && self.errors.len() < MAX_SYNTAX_ERRORS
+    }
+
+    /// Whether the statement already holds a repair, other than one at
+    /// the current token.
+    fn repair_taken(&self) -> bool {
+        matches!(self.repaired, Some((stmt, at)) if stmt == self.stmt_start && at != self.pos)
+    }
+
+    /// Whether the next token ends the statement that holds an unclosed
+    /// bracket: the end of input, a `}`, or a statement keyword that
+    /// starts its line.
+    fn closes_statement(&self) -> bool {
+        match self.peek() {
+            None | Some(TokenKind::Punct(Punct::RBrace)) => true,
+            Some(TokenKind::Keyword(
+                Keyword::Let
+                | Keyword::Var
+                | Keyword::Return
+                | Keyword::For
+                | Keyword::While
+                | Keyword::Break
+                | Keyword::Continue,
+            )) => self.starts_line(self.pos),
+            _ => false,
+        }
+    }
+
+    /// Whether a bracketed list stops here with its closer missing, so
+    /// the parser reads no further element.
+    fn can_close_early(&self) -> bool {
+        self.can_repair() && !self.repair_taken() && self.closes_statement()
+    }
+
+    /// The span of the last token before the parser, not a line break.
+    fn last_token_span(&self) -> Span {
+        self.tokens[..self.pos]
+            .iter()
+            .rev()
+            .find(|t| !self.is_line_break(t))
+            .map_or(Span { start: 0, end: 0 }, |t| t.span)
+    }
+
+    /// The missing operand at the next token: record the error and
+    /// return an error node on the token before it (the operator that
+    /// lacks its operand). Consumes nothing; the caller's own token
+    /// handling makes progress.
+    fn missing_operand(&mut self, err: &Diagnostic) -> Option<Expr> {
+        if !self.can_repair()
+            || self.repair_taken()
+            || self
+                .tokens
+                .get(self.pos)
+                .is_some_and(|_| self.unreadable_at(self.pos))
+        {
+            return None;
+        }
+        let span = self.last_token_span();
+        if span.start >= span.end {
+            return None;
+        }
+        if self.repaired != Some((self.stmt_start, self.pos)) {
+            self.errors.push(err.clone());
+        }
+        self.repaired = Some((self.stmt_start, self.pos));
+        if self.closes_statement() {
+            // The lexer ends no statement after an operator.
+            self.virtual_break = Some(self.pos);
+        }
+        Some(Expr {
+            kind: ExprKind::Error,
+            span,
+        })
+    }
+
+    /// Expect the closer `close` of a bracket. When it is missing where
+    /// the statement ends, close the bracket here, record the error and
+    /// return `Ok(false)`: the holder of the bracket is then an error
+    /// node.
+    fn close_bracket(&mut self, close: Punct) -> Result<bool, Diagnostic> {
+        if self.eat_punct(close) {
+            return Ok(true);
+        }
+        let err = self.expected(&format!("`{}`", close.text()));
+        if !(self.can_repair() && self.closes_statement()) || self.repair_taken() {
+            return Err(err);
+        }
+        if self.repaired != Some((self.stmt_start, self.pos)) {
+            self.errors.push(err);
+        }
+        self.repaired = Some((self.stmt_start, self.pos));
+        self.virtual_break = Some(self.pos);
+        // The lexer hid the line breaks after the open bracket.
+        self.relex_from(self.pos);
+        Ok(false)
+    }
 
     /// Whether token `i` is text the lexer or the rules cannot accept and
     /// no statement error node has taken yet.
@@ -1128,7 +1252,7 @@ impl<'a> Parser<'a> {
             ));
         }
         let args = if self.at_punct(Punct::LParen) {
-            self.args()?
+            self.args()?.0
         } else {
             Vec::new()
         };
@@ -1685,6 +1809,15 @@ impl<'a> Parser<'a> {
     /// In a recovering parse, a broken statement becomes an error node and
     /// the parse resumes at the next statement line.
     fn stmts_until(&mut self, close: Option<Punct>) -> Result<Vec<Stmt>, Diagnostic> {
+        let outer_start = self.stmt_start;
+        self.in_body += 1;
+        let result = self.stmts_until_inner(close);
+        self.in_body -= 1;
+        self.stmt_start = outer_start;
+        result
+    }
+
+    fn stmts_until_inner(&mut self, close: Option<Punct>) -> Result<Vec<Stmt>, Diagnostic> {
         let mut stmts = Vec::new();
         loop {
             while self.peek() == Some(&TokenKind::Newline) {
@@ -1698,6 +1831,8 @@ impl<'a> Parser<'a> {
                 return Ok(stmts);
             }
             let first = self.pos;
+            self.stmt_start = first;
+            let marked = self.errors.len();
             let outcome = self.stmt_line(close);
             let recovering = self.recover && self.errors.len() < MAX_SYNTAX_ERRORS;
             match outcome {
@@ -1705,11 +1840,25 @@ impl<'a> Parser<'a> {
                     stmts.push(stmt);
                 }
                 Ok(_) => {
+                    // The statement becomes one error node, so the errors
+                    // of the repairs inside it go.
+                    self.errors.truncate(marked);
                     let node = self.recover_statement(first, None, close);
                     stmts.push(node);
                 }
                 Err(error) if recovering => {
+                    // The statement becomes one error node. The errors of
+                    // repairs inside it stay, and the parse error that
+                    // follows them goes: it is their follow-on.
+                    let repairs = self.errors.split_off(marked);
+                    let (code, span) = (error.code, error.span);
                     let node = self.recover_statement(first, Some(error), close);
+                    if !repairs.is_empty() {
+                        let mut found = self.errors.split_off(marked);
+                        found.retain(|e| !(e.code == code && e.span == span));
+                        self.errors.extend(repairs);
+                        self.errors.extend(found);
+                    }
                     stmts.push(node);
                 }
                 Err(error) => return Err(error),
@@ -1730,6 +1879,9 @@ impl<'a> Parser<'a> {
             // A `{` at the start of a line continues the previous line,
             // so a bare block written on its own line lands here.
             Some(TokenKind::Punct(Punct::LBrace)) => return Err(bare_block(self.peek_span())),
+            // The parser closed a bracket here; the lexer had hidden the
+            // line break.
+            Some(_) if self.virtual_break == Some(self.pos) => {}
             Some(_) => {
                 return Err(self.expected(match close {
                     Some(_) => "a line break or `}` after the statement",
@@ -2095,11 +2247,15 @@ impl<'a> Parser<'a> {
         loop {
             let start = expr.span;
             if self.at_punct(Punct::LParen) {
-                let args = self.args()?;
+                let (args, closed) = self.args()?;
                 expr = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(expr),
-                        args,
+                    kind: if closed {
+                        ExprKind::Call {
+                            callee: Box::new(expr),
+                            args,
+                        }
+                    } else {
+                        ExprKind::Error
                     },
                     span: self.span_from(start),
                 };
@@ -2123,10 +2279,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn args(&mut self) -> Result<Vec<Arg>, Diagnostic> {
+    /// The arguments of a call, and whether its `)` was there.
+    fn args(&mut self) -> Result<(Vec<Arg>, bool), Diagnostic> {
         self.expect_punct(Punct::LParen)?;
         let mut args = Vec::new();
-        while !self.at_punct(Punct::RParen) {
+        while !self.at_punct(Punct::RParen) && !self.can_close_early() {
             let label = match (self.peek(), self.peek_at(1)) {
                 (Some(TokenKind::Ident(_)), Some(TokenKind::Punct(Punct::Colon))) => {
                     let label = self.expect_ident("an argument label")?;
@@ -2141,8 +2298,8 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.expect_punct(Punct::RParen)?;
-        Ok(args)
+        let closed = self.close_bracket(Punct::RParen)?;
+        Ok((args, closed))
     }
 
     fn primary(&mut self) -> Result<Expr, Diagnostic> {
@@ -2188,11 +2345,11 @@ impl<'a> Parser<'a> {
                     ExprKind::Unit
                 } else {
                     let inner = self.expr()?;
-                    self.expect_punct(Punct::RParen)?;
+                    let closed = self.close_bracket(Punct::RParen)?;
                     // Parentheses only group; keep the inner node but widen
                     // its span to include them.
                     return Ok(Expr {
-                        kind: inner.kind,
+                        kind: if closed { inner.kind } else { ExprKind::Error },
                         span: self.span_from(start),
                     });
                 }
@@ -2200,14 +2357,17 @@ impl<'a> Parser<'a> {
             Some(TokenKind::Punct(Punct::LBracket)) => {
                 self.bump();
                 let mut items = Vec::new();
-                while !self.at_punct(Punct::RBracket) {
+                while !self.at_punct(Punct::RBracket) && !self.can_close_early() {
                     items.push(self.expr()?);
                     if !self.eat_punct(Punct::Comma) {
                         break;
                     }
                 }
-                self.expect_punct(Punct::RBracket)?;
-                ExprKind::List(items)
+                if self.close_bracket(Punct::RBracket)? {
+                    ExprKind::List(items)
+                } else {
+                    ExprKind::Error
+                }
             }
             Some(TokenKind::Punct(Punct::LBrace)) => ExprKind::Block(self.block()?),
             Some(TokenKind::Punct(Punct::Pipe | Punct::OrOr)) => self.closure()?,
@@ -2233,11 +2393,15 @@ impl<'a> Parser<'a> {
                 }
             }
             other => {
-                return Err(error(
+                let err = error(
                     "E0100",
                     format!("expected an expression, found {}", describe(other)),
                     start,
-                ));
+                );
+                return match self.missing_operand(&err) {
+                    Some(operand) => Ok(operand),
+                    None => Err(err),
+                };
             }
         };
         Ok(Expr {
@@ -2790,6 +2954,7 @@ mod tests {
     /// Render an expression as a compact S-expression.
     fn sexp(e: &Expr) -> String {
         match &e.kind {
+            ExprKind::Error => "<error>".into(),
             ExprKind::Int(d) | ExprKind::Float(d) => d.clone(),
             ExprKind::Str(parts) => {
                 let inner: Vec<String> = parts

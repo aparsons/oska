@@ -324,6 +324,7 @@ impl<'a> Uses<'a> {
             | ExprKind::SinkStr { .. }
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::SelfValue => {}
             ExprKind::Name(name) => self.read(&name.name),
             ExprKind::Str(parts) => {

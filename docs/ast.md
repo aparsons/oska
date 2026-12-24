@@ -181,7 +181,7 @@ Methods for a type: `impl<generics> Type { methods }` for inherent methods and a
 
 #### `error`
 
-Text the parser could not read (ADR 0066). The export refuses a file with a syntax error, and only an export that recovers from errors holds an `error` node, in the place the unreadable item or statement would have stood; the node has `kind` `"error"` (lowercase, unlike the item kinds), the item fields `public` and `attributes`, and the `span` of the unreadable text. A statement that could not be read is the same node, in a block's `stmts`; it has `kind` `"error"` and a `span`. A consumer that does not know the kind ignores it, as the stability rules say.
+Text the parser could not read (ADR 0066). The export refuses a file with a syntax error, and only an export that recovers from errors holds an `error` node, in the place the unreadable item or statement would have stood; the node has `kind` `"error"` (lowercase, unlike the item kinds), the item fields `public` and `attributes`, and the `span` of the unreadable text. A statement that could not be read is the same node, in a block's `stmts`; it has `kind` `"error"` and a `span`. A missing operand or a bracket the parser closed itself is the same node in an expression position, with the `span` of the operator that lacks its operand or of the unclosed bracket's text. A consumer that does not know the kind ignores it, as the stability rules say.
 
 ### Shared nodes
 

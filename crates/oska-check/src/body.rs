@@ -1017,6 +1017,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// [`Body::expr`], before its type is recorded.
     fn expr_kind(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
         match &expr.kind {
+            // Nothing inside an error node is checked (ADR 0066).
+            ExprKind::Error => Ty::Error,
             ExprKind::Int(text) => {
                 let ty = self.literal_type(expected);
                 self.range_check(text, false, &ty, expr.span);

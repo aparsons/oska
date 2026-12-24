@@ -95,6 +95,7 @@ impl Walk<'_> {
             | ExprKind::SinkStr { .. }
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::Name(_)
             | ExprKind::SelfValue => {}
             ExprKind::Field { base, .. } => self.expr(base),

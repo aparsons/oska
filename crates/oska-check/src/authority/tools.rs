@@ -398,6 +398,7 @@ impl Uses<'_, '_> {
             | ExprKind::SinkStr { .. }
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::Name(_) => {}
             ExprKind::Str(parts) => {
                 for part in parts {

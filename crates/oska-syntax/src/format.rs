@@ -1050,6 +1050,8 @@ impl Printer<'_> {
             ExprKind::Str(_) | ExprKind::SinkStr { .. } => text(self.literal(expr)),
             ExprKind::Bool(value) => text(if *value { "true" } else { "false" }),
             ExprKind::Unit => text("()"),
+            // `format_module` refuses a tree with an error node (ADR 0066).
+            ExprKind::Error => text(""),
             ExprKind::Name(name) => text(&name.name),
             ExprKind::SelfValue => text("self"),
             ExprKind::Field { base, name } => {
