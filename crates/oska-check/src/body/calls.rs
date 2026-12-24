@@ -621,7 +621,7 @@ impl Body<'_, '_, '_> {
                 codes::MUTATING_CALL_ON_LET,
                 &format!("call the mutating method `{}` on", name.name),
             ),
-            Receiver::Self_ => {}
+            Receiver::Self_ | Receiver::Own => {}
         }
         self.audit_call(&type_name, &name.name, span);
         self.constant_array_index(&receiver, &name.name, args);

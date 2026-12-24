@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Use-once values: where one moves, and what cannot touch it afterwards
+//! (ADR 0082).
+//!
+//! A value of a use-once type (a struct or enum declared `affine` or
+//! `linear`, or one that holds such a field) has one owner. Using a local
+//! of such a type as a value **moves** it: the name cannot be used again
+//! (`E0448`). A closure that mentions one captures it, which is refused
+//! (`E0449`). A method that takes `self` or `var self`, a field read, an
+//! operand and an argument for a `ref` parameter only borrow it.
+//!
+//! This pass runs over a function body once its types are solved. It
+//! follows `if`, `match` and loops: a value moved on one path is moved
+//! after the join, and a value moved in a loop body is moved on the next
+//! round.
+
+use std::collections::HashSet;
+
+use oska_syntax::ast::{Block, Expr, ExprKind, FnDecl, Pattern, PatternKind, Stmt, StmtKind};
+use oska_syntax::{Diagnostic, Span};
+
+use crate::codes;
+use crate::items::{Items, Receiver};
+use crate::program::lower::Typing;
+use crate::ty::Ty;
+
+/// A tracked local: a name that holds a use-once value.
+#[derive(Clone)]
+struct Tracked {
+    name: String,
+    /// Where it moved, once it has.
+    moved: Option<Span>,
+    /// A `ref` parameter, which cannot be moved at all.
+    borrowed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// The value is moved by this use.
+    Move,
+    /// The value is only read in place.
+    Borrow,
+}
+
+struct Pass<'a> {
+    items: &'a Items,
+    typing: &'a Typing,
+    /// Every local in scope, innermost last. An untracked local is `None`
+    /// and still hides an outer name.
+    locals: Vec<(String, Option<Tracked>)>,
+    /// How many closures enclose the code being walked.
+    closure_depth: usize,
+    out: Vec<Diagnostic>,
+    seen: HashSet<(&'static str, Span)>,
+}
+
+/// Check `f`, whose types are in `typing`.
+pub(crate) fn check(items: &Items, f: &FnDecl, typing: &Typing) -> Vec<Diagnostic> {
+    let Some(block) = &f.body else {
+        return Vec::new();
+    };
+    let mut pass = Pass {
+        items,
+        typing,
+        locals: Vec::new(),
+        closure_depth: 0,
+        out: Vec::new(),
+        seen: HashSet::new(),
+    };
+    if let Some(sig) = typing.signatures.get(&f.name.span) {
+        for (param, ty) in f.params.iter().zip(&sig.params) {
+            let tracked = pass.tracks(ty).then(|| Tracked {
+                name: param.name.name.clone(),
+                moved: None,
+                borrowed: param.by_ref,
+            });
+            pass.locals.push((param.name.name.clone(), tracked));
+        }
+    }
+    pass.block(block, Use::Move);
+    pass.out
+}
+
+impl Pass<'_> {
+    fn tracks(&self, ty: &Ty) -> bool {
+        self.items.use_once_of(ty).is_some()
+    }
+
+    fn report(&mut self, code: &'static str, message: String, span: Span) {
+        if self.seen.insert((code, span)) {
+            self.out.push(Diagnostic::new(code, message, span));
+        }
+    }
+
+    fn block(&mut self, block: &Block, tail: Use) {
+        let height = self.locals.len();
+        let last = block.stmts.len().saturating_sub(1);
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            self.stmt(stmt, if i == last { tail } else { Use::Borrow });
+        }
+        self.locals.truncate(height);
+    }
+
+    fn stmt(&mut self, stmt: &Stmt, tail: Use) {
+        match &stmt.kind {
+            StmtKind::Let { name, value, .. } => {
+                self.expr(value, Use::Move);
+                let tracked = self
+                    .typing
+                    .types
+                    .get(&name.span)
+                    .filter(|ty| self.tracks(ty))
+                    .map(|_| Tracked {
+                        name: name.name.clone(),
+                        moved: None,
+                        borrowed: false,
+                    });
+                self.locals.push((name.name.clone(), tracked));
+            }
+            StmtKind::Assign { target, value } => {
+                self.expr(value, Use::Move);
+                // Writing a whole local gives it a value again.
+                if let ExprKind::Name(id) = &target.kind {
+                    if let Some((_, Some(t))) =
+                        self.locals.iter_mut().rev().find(|(n, _)| *n == id.name)
+                    {
+                        t.moved = None;
+                    }
+                } else {
+                    self.expr(target, Use::Borrow);
+                }
+            }
+            StmtKind::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(value, Use::Move);
+                }
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::For {
+                binding,
+                iter,
+                body,
+            } => {
+                self.expr(iter, Use::Move);
+                self.looped(|pass| {
+                    let height = pass.locals.len();
+                    pass.locals.push((binding.name.clone(), None));
+                    pass.block(body, Use::Borrow);
+                    pass.locals.truncate(height);
+                });
+            }
+            StmtKind::While { cond, body } => {
+                self.looped(|pass| {
+                    pass.expr(cond, Use::Borrow);
+                    pass.block(body, Use::Borrow);
+                });
+            }
+            StmtKind::Expr(expr) => self.expr(expr, tail),
+        }
+    }
+
+    /// Walk a loop body twice, so that a move in the first round is seen
+    /// by the second.
+    fn looped(&mut self, mut body: impl FnMut(&mut Self)) {
+        body(self);
+        body(self);
+    }
+
+    /// The state of every tracked local, to restore or join.
+    fn snapshot(&self) -> Vec<Option<Span>> {
+        self.locals
+            .iter()
+            .map(|(_, t)| t.as_ref().and_then(|t| t.moved))
+            .collect()
+    }
+
+    fn restore(&mut self, state: &[Option<Span>]) {
+        for ((_, t), moved) in self.locals.iter_mut().zip(state) {
+            if let Some(t) = t {
+                t.moved = *moved;
+            }
+        }
+    }
+
+    /// Mark moved whatever either state has moved.
+    fn join(&mut self, other: &[Option<Span>]) {
+        for ((_, t), moved) in self.locals.iter_mut().zip(other) {
+            if let Some(t) = t {
+                t.moved = t.moved.or(*moved);
+            }
+        }
+    }
+
+    /// Run each branch from the same start, and leave the join.
+    fn branches(&mut self, branches: &[&dyn Fn(&mut Self)]) {
+        let start = self.snapshot();
+        let height = self.locals.len();
+        let mut joined = start.clone();
+        for branch in branches {
+            self.restore(&start);
+            branch(self);
+            self.locals.truncate(height);
+            for (slot, now) in joined.iter_mut().zip(self.snapshot()) {
+                *slot = slot.or(now);
+            }
+        }
+        self.restore(&joined);
+    }
+
+    fn name(&mut self, expr: &Expr, name: &str, how: Use) {
+        let closure_depth = self.closure_depth;
+        let Some((_, Some(t))) = self.locals.iter_mut().rev().find(|(n, _)| n == name) else {
+            return;
+        };
+        if closure_depth > 0 && t.moved.is_none() {
+            let message = format!(
+                "a closure cannot capture `{name}`, which can be used only once; \
+                 pass it to the closure as a parameter, or call the closure with it"
+            );
+            self.report(codes::USE_ONCE_CAPTURED, message, expr.span);
+            return;
+        }
+        if let Some(at) = t.moved {
+            let message = format!(
+                "`{name}` was moved earlier (at byte {}) and cannot be used again; \
+                 a value that can be used only once has one owner",
+                at.start
+            );
+            self.report(codes::USED_AFTER_MOVE, message, expr.span);
+            return;
+        }
+        if how == Use::Move {
+            if t.borrowed {
+                let message = format!(
+                    "`{name}` is a `ref` parameter and cannot be moved; \
+                     read it in place, or take it by value instead"
+                );
+                self.report(codes::REF_PARAMETER_MOVED, message, expr.span);
+                return;
+            }
+            t.moved = Some(expr.span);
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr, how: Use) {
+        match &expr.kind {
+            ExprKind::Name(id) => self.name(expr, &id.name, how),
+            ExprKind::Field { base, .. } => self.expr(base, Use::Borrow),
+            ExprKind::Call { callee, args } => self.call(callee, args),
+            ExprKind::Unary { operand, .. } => self.expr(operand, Use::Borrow),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(lhs, Use::Borrow);
+                self.expr(rhs, Use::Borrow);
+            }
+            ExprKind::Try(inner) => self.expr(inner, how),
+            ExprKind::Range { start, end } => {
+                self.expr(start, Use::Borrow);
+                self.expr(end, Use::Borrow);
+            }
+            ExprKind::List(items) => {
+                for item in items {
+                    self.expr(item, Use::Move);
+                }
+            }
+            ExprKind::Closure { body, .. } => {
+                self.closure_depth += 1;
+                self.expr(body, Use::Borrow);
+                self.closure_depth -= 1;
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.expr(cond, Use::Borrow);
+                let then = |p: &mut Self| p.block(then_block, how);
+                match else_branch {
+                    Some(other) => {
+                        let other = |p: &mut Self| p.expr(other, how);
+                        self.branches(&[&then, &other]);
+                    }
+                    None => self.branches(&[&then, &|_: &mut Self| {}]),
+                }
+            }
+            ExprKind::Block(block) => self.block(block, how),
+            ExprKind::Scope {
+                sched,
+                handle,
+                body,
+            } => {
+                if let Some(sched) = sched {
+                    self.expr(sched, Use::Borrow);
+                }
+                let height = self.locals.len();
+                self.locals.push((handle.name.clone(), None));
+                self.block(body, how);
+                self.locals.truncate(height);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr(scrutinee, Use::Borrow);
+                let arms: Vec<Box<dyn Fn(&mut Self) + '_>> = arms
+                    .iter()
+                    .map(|arm| {
+                        Box::new(move |p: &mut Self| {
+                            let height = p.locals.len();
+                            bind_pattern(p, &arm.pattern);
+                            if let Some(guard) = &arm.guard {
+                                p.expr(guard, Use::Borrow);
+                            }
+                            p.expr(&arm.body, how);
+                            p.locals.truncate(height);
+                        }) as Box<dyn Fn(&mut Self) + '_>
+                    })
+                    .collect();
+                let refs: Vec<&dyn Fn(&mut Self)> = arms.iter().map(|b| b.as_ref()).collect();
+                self.branches(&refs);
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::SinkStr { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::SelfValue => {}
+        }
+    }
+
+    /// A call: a method borrows or consumes its receiver, and each
+    /// argument is moved unless its parameter is a `ref`.
+    fn call(&mut self, callee: &Expr, args: &[oska_syntax::ast::Arg]) {
+        let mut by_ref: Vec<bool> = Vec::new();
+        match &callee.kind {
+            ExprKind::Field { base, name } => {
+                let sig = self
+                    .typing
+                    .types
+                    .get(&base.span)
+                    .and_then(Ty::head)
+                    .and_then(|head| self.items.inherent.get(head))
+                    .and_then(|sigs| sigs.iter().find(|s| s.name == name.name));
+                let consumes = sig.is_some_and(|s| s.receiver == Receiver::Own);
+                by_ref = sig.map(|s| s.by_ref.clone()).unwrap_or_default();
+                self.expr(base, if consumes { Use::Move } else { Use::Borrow });
+            }
+            ExprKind::Name(id) => {
+                if let Some(sig) = self.items.fns.get(&id.name) {
+                    by_ref = sig.by_ref.clone();
+                }
+            }
+            _ => self.expr(callee, Use::Borrow),
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let borrowed = by_ref.get(i).copied().unwrap_or(false);
+            self.expr(&arg.value, if borrowed { Use::Borrow } else { Use::Move });
+        }
+    }
+}
+
+/// A `match` pattern's bindings hide outer names and are not tracked.
+fn bind_pattern(pass: &mut Pass<'_>, pattern: &Pattern) {
+    match &pattern.kind {
+        PatternKind::Binding(id) => pass.locals.push((id.name.clone(), None)),
+        PatternKind::Constructor { args, .. } => {
+            for arg in args {
+                bind_pattern(pass, &arg.pattern);
+            }
+        }
+        PatternKind::Wildcard | PatternKind::Literal(_) => {}
+    }
+}
