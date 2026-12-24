@@ -371,11 +371,11 @@ The lexer and the parser report these. A file with a syntax error is still check
 | `E0164` | `pub use`. A re-export is not defined. | Remove `pub`. | machine |
 | `E0165` | `#[integration]` on an item other than a `test`. | None. | — |
 | `E0170` | `#[capability]` on an item other than a `struct`, in the prelude. In user code the attribute is `E0132` instead: no program can reach this code, so it has no example. | Remove the attribute. | machine |
-| `E0171` | A syntax tree that holds an error node: text the parser could not read. Such a tree is for reading only, so `oskac build`, `run` and `test` refuse it. The parser makes an error node when it recovers from a syntax error, but then the report holds the syntax error instead and `E0171` is left out, so no program reaches this code, so it has no example. | None. | — |
+| `E0171` | A syntax tree that holds an error node: text the parser could not read. Such a tree is for reading only, so `oskac build`, `run` and `test` refuse it. The parser makes an error node when it recovers from a syntax error, but then the report holds the syntax error instead and `E0171` is left out. Only a tree that reaches `check_tree` with an error node and no syntax error beside it reports `E0171`, and a source file cannot make one, so it has no example. | None. | — |
 
 ### Syntax examples
 
-Each code has a program that fails with exactly that code and the same program fixed. `E0170` has no example: the checker reports it only for the prelude, and user code gets `E0132` instead, so no program can reach it. `E0171` has no example: a file with a syntax error reports that error instead, so no program can reach it.
+Each code has a program that fails with exactly that code and the same program fixed. `E0170` has no example: the checker reports it only for the prelude, and user code gets `E0132` instead, so no program can reach it. `E0171` has no example: a file with a syntax error reports that error instead, so only a hand-built tree given to `check_tree` reaches it.
 
 #### `E0001`
 

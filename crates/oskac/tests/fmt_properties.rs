@@ -160,7 +160,7 @@ fn every_repo_osk_file_keeps_the_three_properties() {
             refused.push(label);
         }
     }
-    // Five files are refused (the walk skips symlinks), each a test input that is meant not to be
+    // Seven files are refused (the walk skips symlinks), each a test input that is meant not to be
     // formatted (docs/guide/style.md lists them). A new refusal, whether a
     // parse failure or a comment the formatter will not place, fails here.
     assert_eq!(

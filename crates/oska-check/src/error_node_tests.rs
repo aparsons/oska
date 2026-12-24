@@ -80,3 +80,15 @@ fn the_report_hands_build_run_and_test_no_program() {
     assert!(report.runnable().is_none());
     assert!(check_module(GOOD).runnable().is_some());
 }
+
+#[test]
+fn a_broken_report_with_no_syntax_error_keeps_e0171() {
+    // An error node with no syntax error beside it: nothing else says the
+    // file is broken, so the report must not come out empty.
+    let (src, module) = with_error_node();
+    let report = crate::check_broken(&src, module, Vec::new(), CheckOptions::default());
+    let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, vec!["E0171"]);
+    assert!(report.recovered);
+    assert!(report.runnable().is_none());
+}

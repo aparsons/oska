@@ -155,7 +155,7 @@ pub(crate) fn on_package(
     } else {
         package::check(&package, &refused, options)
     };
-    let Some(program) = &report.program else {
+    let Some(program) = report.runnable() else {
         return refuse(command, report.diagnostics, json, dir);
     };
     if let Err(d) = lock::settle(dir, &package, &locking, &report) {

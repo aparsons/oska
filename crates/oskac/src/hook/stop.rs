@@ -214,13 +214,12 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
             Ok(Outcome::tested(report))
         }
         Checked::Package { package, report } => {
-            let program = match report.program {
-                Some(program) if report.diagnostics.is_empty() => program,
-                _ => return Ok(Outcome::checked(report.diagnostics)),
+            let Some(program) = report.runnable() else {
+                return Ok(Outcome::checked(report.diagnostics));
             };
             let locator = Locator::new(&package);
             let locate = |d| crate::places::from_here(&shown.name, locator.locate(d));
-            let mut report = oska_run::test_program(&program, &mut host, tests);
+            let mut report = oska_run::test_program(program, &mut host, tests);
             let file_of = |span| crate::test::package_test_file(&locator, span);
             crate::test::settle_in(&mut report, path_of(shown), &file_of, false);
             for test in &mut report.tests {

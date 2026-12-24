@@ -14,8 +14,8 @@
 //!
 //! A bounded deterministic sample runs by default (pull requests). With
 //! `OSKA_RECOVERY_SWEEP=full` in the environment, the sample is twenty
-//! times denser (main's CI job; every mutation of every file would be about
-//! a million copies).
+//! times denser (set by hand until a workflow edit sets it in `main`'s CI
+//! job; every mutation of every file would be about a million copies).
 
 #![expect(
     clippy::expect_used,

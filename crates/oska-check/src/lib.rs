@@ -1052,7 +1052,8 @@ fn check_broken(
 /// `report`, checked from a tree that holds error nodes, as the report of
 /// a broken file: the syntax errors and the diagnostics outside every
 /// error node, and no program (ADR 0066). The tree's own `E0171` is left
-/// out: the syntax error says it. The position index stays: it was built
+/// out when a syntax error says it, and kept when `errors` is empty, so
+/// the report is never silent. The position index stays: it was built
 /// for the intact code.
 pub(crate) fn with_syntax_errors(
     mut report: CheckReport,
@@ -1060,11 +1061,14 @@ pub(crate) fn with_syntax_errors(
     errors: Vec<Diagnostic>,
 ) -> CheckReport {
     let broken = module.error_node_spans();
+    let says_it = !errors.is_empty();
     report.diagnostics.retain(|d| {
-        d.code != "E0171"
-            && !broken
-                .iter()
-                .any(|b| d.span.start < b.end && b.start <= d.span.end)
+        if d.code == "E0171" {
+            return !says_it;
+        }
+        !broken
+            .iter()
+            .any(|b| d.span.start < b.end && b.start <= d.span.end)
     });
     report.diagnostics.extend(errors);
     report.diagnostics.sort_by_key(|d| d.span.start);

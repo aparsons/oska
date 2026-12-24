@@ -287,7 +287,9 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
 }
 
 /// Parse a whole source file: a sequence of items separated by line
-/// breaks. Stops at the first error.
+/// breaks. The error is the first syntax error of the file (the parser
+/// recovers past it, as [`parse_module_result`] does, and the rest are
+/// dropped).
 pub fn parse_module(src: &str) -> Result<Module, Diagnostic> {
     parse_module_result(src).into_result()
 }
