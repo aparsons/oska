@@ -32,36 +32,36 @@
     },
     {
       "kind": "error",
-      "span": {"start": 68, "end": 110},
+      "span": {"start": 68, "end": 101},
       "public": false,
       "attributes": []
     },
     {
       "kind": "FnItem",
-      "span": {"start": 112, "end": 138},
+      "span": {"start": 103, "end": 129},
       "public": false,
       "attributes": [],
-      "name": {"kind": "Ident", "span": {"start": 115, "end": 119}, "name": "last"},
+      "name": {"kind": "Ident", "span": {"start": 106, "end": 110}, "name": "last"},
       "generics": [],
       "params": [],
       "return_type": {
         "kind": "PathType",
-        "span": {"start": 125, "end": 128},
-        "segments": [{"kind": "Ident", "span": {"start": 125, "end": 128}, "name": "Int"}],
+        "span": {"start": 116, "end": 119},
+        "segments": [{"kind": "Ident", "span": {"start": 116, "end": 119}, "name": "Int"}],
         "args": []
       },
       "requires": [],
       "ensures": [],
       "body": {
         "kind": "Block",
-        "span": {"start": 129, "end": 138},
+        "span": {"start": 120, "end": 129},
         "stmts": [
           {
             "kind": "ExprStmt",
-            "span": {"start": 135, "end": 136},
+            "span": {"start": 126, "end": 127},
             "expr": {
               "kind": "IntExpr",
-              "span": {"start": 135, "end": 136},
+              "span": {"start": 126, "end": 127},
               "value": "2"
             }
           }
