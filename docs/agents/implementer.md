@@ -93,7 +93,7 @@ Any test that builds paths, puts a path in JSON, or sets a home uses `crates/osk
 
 ## CI on ticket branches
 
-A push to `ticket/**` or `review-fixes-*` runs the Linux jobs of `ci.yml` and `confinement.yml` (spec #711); its pull request is skipped, because the push run of the same commit is its check. macOS and Windows run on a push to `main` or `spec/**` and on dispatch (`gh workflow run ci.yml --ref <branch>`, `windows.yml` likewise), so a ticket's platform-specific code is verified when it merges into the spec branch, before the spec's pull request. Name ticket branches `ticket/<number>-<slug>`.
+A push to `ticket/**` or `review-fixes-*` runs the Linux jobs of `ci.yml` and `confinement.yml` (spec #711); its pull request is skipped, because the push run of the same commit is its check. macOS and Windows run on a push to `main` or `spec/**` and on dispatch (`gh workflow run macos.yml --ref <branch>`, `windows.yml` likewise); a push run of `macos.yml` waits behind one that runs and replaces an older waiting run, so a Mac tests the newest commit, so a ticket's platform-specific code is verified when it merges into the spec branch, before the spec's pull request. Name ticket branches `ticket/<number>-<slug>`.
 
 ## Review findings
 

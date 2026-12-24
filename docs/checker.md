@@ -95,7 +95,167 @@ A `test` body sees one built-in value, `t`, of the type `TestContext`, which is 
   - `source` and `result`: the capability kinds before and after, such as `FsRead` and `DirRead`.
   - `root`: the root as a string when it is a literal or a module constant, and `null` when it is computed at runtime or the method takes none (`read_only`, `write_only`). The human report tells the two apart.
   - `span`: the whole call expression, such as `read.restrict_to("docs")`.
+- **`notes`**: informational notes, in source order, each the same object as a diagnostic with `"severity":"note"`. The key is present only when there is a note, so a report without one is unchanged. A note refuses nothing: it is no diagnostic, so it never changes the exit code or the `verdict`. Today the only note is `E0298`, the hole note of a `todo()` in a normal check; a check with `--release` makes none. The human report prints each after the diagnostics, on standard error, as `path:line:col: note[E0298]: ...`.
 - **`verdict`**: always the last key, and the same answer as the exit code: `ok` (0), `diagnostics` (1), or `widened` (3), when the program checks but its authority goes past the baseline given with `--baseline` or the grant given with `--grant` (a function widened or became impure, a new audit site, or a new kind). With `--baseline` or `--grant` the `authority_diff` comes just before it. See the [CLI reference](guide/cli-reference.md#authority-baseline).
+
+## Agent queries
+
+`oskac context`, and the four commands that follow it (`obligations`, `effects`, `explain-type`, `verify`), answer what an author or an agent needs to know without writing code and reading the errors (spec #1389). They share these conventions, which a parser can rely on:
+
+- **Read-only.** A query changes no file (not `oska.lock` either), runs no program and uses no network. It checks the program as `oskac check` does and reads the result.
+- **`--json`** prints the shape documented here; it means the same as `--format=json`. Without it the same facts print as text. A query works on a program that has errors, and reports what the checker could solve; its `errors` key says how many diagnostics the program has.
+- **Fixed key order.** Keys come in the order the shape below lists them, and every key is always present, `null` or `[]` when it has nothing. Lists are in source order, or in the reference's order for `std` names, never in the order of a hash table.
+- **No timestamps**, no absolute paths that the command line did not give, and nothing from the clock, the host or the run: two runs on the same files print the same bytes.
+- **Layout.** One top-level object, one key per line; an array has one element per line, each element on a single line; a trailing newline. A span is `{"start":n,"end":m}`, byte offsets into the file `path` names.
+- **Names** are the authority report's: `main`, `Type.method`, `pkg.util.text.shout`, so the outputs join on `name`.
+- **A failed query** prints `{"ok":false,"error":"<kind>","message":"..."}` with exit code 2, plus the names the author may have meant.
+
+### `oskac context --function <name> [path] [--json]`
+
+`name` is a function's name as the authority report gives it, or the end of it when that is unambiguous (`main` for `pkg.main.main`). An unknown name is `unknown_function`, with the closest name as `suggestion` and every function as `functions`; an ambiguous one is `ambiguous_function`. The shape:
+
+```json
+{
+  "command": "context",
+  "function": "report",
+  "path": "prog.osk",
+  "at": null,
+  "span": {"start":413,"end":650},
+  "signature": "fn report(out: Stdout, name: String, count: Int) -> Int",
+  "errors": 0,
+  "parameters": [{"name":"count","type":"Int","span":{"start":464,"end":469}}],
+  "locals": [{"name":"total","type":"Int","span":{"start":556,"end":561}}],
+  "items": [{"name":"double","kind":"fn","type":"fn double(n: Int) -> Int"}],
+  "imports": [{"path":"std.json","names":[]}],
+  "prelude": [{"name":"Stdout","kind":"capability"}],
+  "std": [{"module":"std.json","names":[{"name":"Value","kind":"enum"}]}],
+  "capabilities": [{"name":"out","kind":"param","type":"Stdout","ceiling":null,"from":null}],
+  "contracts": [{"function":"double","applies":"callee","kind":"requires","text":"requires n >= 0","status":"runtime-checked"}],
+  "holes": [{"span":{"start":642,"end":648},"expected":"Int","names":["count","total"],"capabilities":["out: Stdout"]}]
+}
+```
+
+- `function`, `path`, `at`, `span`, `signature`: the function, the file it is written in, the position asked for (`null` for `--function`; see below) and the function's whole declaration.
+- `errors`: the number of diagnostics of the program.
+- `parameters`: the receiver and the parameters, in order, with their types as written. `locals`: every `let`, `for`, closure and pattern name in the body, in source order, with its solved type, or `null`; a name may be in scope in part of the body only.
+- `items`: the declarations of the function's module, in source order: `kind` is `fn`, `method`, `const`, `struct`, `enum` or `trait`, and `type` is a function's signature or a constant's type, `null` for a type. A function is named as the authority report names it.
+- `imports`: each `use` of the module, with the names of its brace group.
+- `prelude`: the functions, types, traits and capabilities every program can use. `std`: the same for each `std` module the module imports, as the API reference (`oskac doc`) names them.
+- `capabilities`: each parameter or local that holds authority. `ceiling` is the classification ceiling the type carries: `Public` for a `HostConnect`, the level for `HostConnect<Internal>`, `null` for a type with none. `from` is the expression a local was made from, as written, such as `read.restrict_to("docs")`.
+- `contracts`: the function's own `requires` and `ensures` (`applies` is `self`), then those of each function it calls, in the order of the first call (`callee`), with the clause as written and its status (ADR 0045).
+- `holes`: each `todo()` in the function with the type it must give, the names of that type in scope and the capabilities in scope.
+
+Without `--json` the text has the heading `function <name> (<path>, bytes <a>..<b>)`, the `signature:` line, and the sections `parameters`, `locals`, `items`, `imports`, `prelude`, `std`, `capabilities`, `contracts` and `holes`, each with one indented line per entry, or `none`.
+
+### `oskac context [path] --at [file:]<line>:<column> [--json]`
+
+The same object as `--function`, for the function that holds the position, with the names narrowed to those in scope there. `line` and `column` count from 1, the column in characters, as `oskac check` prints a location. `file` names the file of a package (`src/main.osk`, as the diagnostics give it) and is needed only when the package has more than one; for a single file it may be left out. `--function` and `--at` together are a usage error (exit 2).
+
+- `at` is `{"offset":n,"line":l,"column":c}`: the position, with `offset` the byte offset into `path`. The text form adds an `at:` line after the heading.
+- `locals` and the local entries of `capabilities` list only the names usable at the position: a `let` is in scope from the end of its statement to the end of the block that holds it, a `for` or closure name inside its body, a `match` binding inside its arm. A name bound later in the block, or in a block that has closed, is left out, and a name that an inner `let` shadows is listed once for each binding that is in scope. `parameters`, `items`, `imports`, `prelude`, `std` and `contracts` are those of the function, whatever the position, and `holes` lists every `todo()` of the function (each hole's `names` are the names in scope at that hole).
+- Names are the authority report's, as for `--function`: `items`, `contracts[].function` and `function` join with `oskac check --format=json`.
+- A position that is in no function (an item's header, a comment between items) is `not_in_function`, with every function as `functions`. A file the package lacks is `unknown_file` with `files`; a line or column past the end of the file, or several files with no `file`, is `bad_position`. All exit with 2.
+
+### `oskac obligations [path] [--json]`
+
+What is still open before `oskac check --release` passes. It checks the program as `--release` does and turns each of its diagnostics into one entry, so the list is empty exactly when `oskac check --release` exits 0, and the two cannot disagree. It exits 0 either way. The shape:
+
+```json
+{
+"command":"obligations",
+"count":1,
+"obligations":[
+    {"kind":"todo","code":"E0293","path":"prog.osk","span":{"start":507,"end":513},"message":"`todo()` is not allowed in a release build; finish this code first","detail":"Int","next_step":"replace `todo()` with code that gives a value of type `Int`; ...","needs_human":false}
+  ],
+"requires":[
+    {"kind":"requires","callee":"step","requires":"requires n > 0","path":"prog.osk","span":{"start":688,"end":692},"next_step":"make `n > 0` hold at this call: establish it before the call, or check it where the call is"}
+  ]
+}
+```
+
+- `kind`: `todo` (`E0293`), `unused_capability` (`E0296`, `E0297`), `missing_match_arm` (`E0253`), `debug_call` (`E0216`), `untrusted_value` (`E0300`), `needs_declassify` (`E0321`, `E0323`, `E0328`), or `error` for any other diagnostic of the release check, so a program refused for another reason is never listed as done.
+- `code`, `path`, `span`, `message`: the diagnostic the release check reports.
+- `detail`: the type a `todo()` must give, the patterns a `match` leaves out, otherwise `null`.
+- `next_step`: what to do, one line. It never names `assume_trusted` or `Declassify` (ADR 0079).
+- `needs_human`: `true` when only a person may settle the entry and an agent must not apply a repair. `true` for `needs_declassify` (a place that needs a lowered classification, ADR 0029) and `false` for every other kind. A `needs_declassify` entry is a request for a person and is never offered as a repair; its `message` and `next_step` never name `Declassify` and never offer a repair: the `message` is the diagnostic's statement of what is wrong, cut before its advice (a test fails if a diagnostic is reworded so that advice slips through, and the `message` then falls back to the code alone).
+- `untrusted_value`: untrusted text or bytes reaches a position that needs trusted ones. ADR 0079 has the fitting `std.validate` validator named first, but `std.validate` (spec #1308) is not built, so the entry has no suggested validator and its `next_step` says so. Once it exists the validator goes in `detail`. The `message` is the diagnostic's without its offer of a trust assertion: a new trust assertion is a widening that a person approves (ADR 0079).
+- `requires`: one entry for each `requires` clause of each function a call in the program meets: `kind` (always `requires`), the `callee` (named as in the authority report: `pkg.util.step` for a function of another module, `Type.method` for a method, resolved from the call's definition, so a same-named function in another module is not mistaken for it), the clause as written, the call's `path` and `span` (the callee's name), and a `next_step` (establish the clause before the call). It is kept apart from `obligations` because it is no open obligation. A `requires` is checked when the function runs, so it is not an open obligation: `oskac check --release` passes with it, and `count` and `obligations` stay empty exactly when it passes. `requires` is `[]` when no call has one.
+
+Entries are in source order. Without `--json` the text has one line per entry and a `next:` line under it, or `no open obligations`; a `call NAME (bytes A..B) must meet: CLAUSE` line follows for each `requires` entry.
+
+### `oskac explain-type <Type> [path] [--json]`
+
+`Type` is a type's name: a type of the program, a prelude type, a primitive, or a `std` type. A bare name finds the program's type first, then the prelude's, then a primitive, then `std`'s; a name written with its module (`std.sql.Db`, `pkg.main.Note`) picks that module's. Two types of one module level with the same bare name are `ambiguous_type`, with every candidate, qualified, as `types`. A name that is no type is `unknown_type`, with up to five close names, nearest first, as `suggestions` (`[]` when none is close). With no `path` and no package in the current directory, the toolchain's types are still explained. The shape:
+
+```json
+{
+  "command": "explain-type",
+  "type": "Note",
+  "origin": "user",
+  "module": "pkg.main",
+  "path": "src/main.osk",
+  "span": {"start":327,"end":414},
+  "kind": "struct",
+  "errors": 0,
+  "definition": "struct Note { pub title: String, pub body: Untrusted<String>, count: Int }",
+  "description": "",
+  "generics": [],
+  "fields": [{"name":"title","type":"String","public":true}],
+  "variants": [{"name":"Some","fields":"(T)"}],
+  "methods": [{"name":"new","on":"Note","signature":"pub fn new(title: String) -> Note","public":true}],
+  "traits": [{"name":"Describe","impl":"impl Describe for Note"}],
+  "implemented_by": [],
+  "capability": {"is_capability":false,"toolchain":false,"holds":[]},
+  "trust": {"carries_flag":false,"fields":[{"name":"body","type":"Untrusted<String>","flow":"untrusted"}],"depends_on":[],"note":"..."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[{"name":"body","type":"Untrusted<String>","flow":"Public"}],"depends_on":[],"note":"..."}
+}
+```
+
+- `origin` is `user`, `prelude`, `primitive` (a primitive type, or the `Untrusted` and `Classified` syntax) or `std`. `module` is `pkg.<module>` for the program's, `prelude`, `primitive`, or the `std` module's path. `path` and `span` are set for a type of the program, `null` otherwise. `kind` is `struct`, `enum`, `trait`, `capability` (a prelude struct marked `#[capability]`), `primitive` or `marker`.
+- `definition`: the declaration as written, on one line. For a toolchain type it is the reference's signature, with its public fields only. `description`: the comment block above it, as `oskac doc` gives it.
+- `fields`: a struct's fields (a toolchain type's public ones only; `name` is `null` for a positional field). `variants`: an enum's, with `fields` as written, `null` for a unit variant. Each is `[]` for the other kind.
+- `methods`: the methods of the type's inherent `impl` blocks, in source order, with `on` the type the `impl` is written on (`Secret<U8>`); for a trait, its own methods. A toolchain type lists its `pub` methods. `traits`: each `impl Trait for Type`. `implemented_by`: for a trait, the types that implement it, as written; `[]` for any other type.
+- `capability`: `is_capability` is true for a toolchain capability, a `cap` type, and a type that holds a capability; `toolchain` for a toolchain one (the kind only `main` is given); `holds` lists the built-in capabilities a value holds, as the authority report counts them.
+- `trust` and `classification`: `carries_flag` is true for `String` and `Bytes`, the types that carry the flags. `fields` has one entry per field or enum variant payload the type shows (a toolchain type's public ones), `{name, type, flow}`, with `name` the field's name, its position for a positional field, or the variant's name. For `trust`, `flow` is `trusted`, `untrusted` (needs a validator to reach a trusted slot), `trusted and untrusted`, `no text`, or `depends on T` for a type parameter; a type is never called trusted while a field holds `Untrusted<..>`. For `classification`, `flow` is `Public` for text with no level written, `classified <Level>` for `Classified<String, Level>`, `ceiling <Level>` for a capability that carries a ceiling, `no text`, or `depends on T`. `depends_on` lists the type parameters a field mentions. `note` says in words how the flag flows (ADR 0006, ADR 0029, ADR 0079). `classification.ceiling` is true for a capability that carries a ceiling, such as `HostConnect<Confidential>`.
+
+Without `--json` the text has the heading `<kind> <name> (<origin>, <module>)`, a `file:` line for a program's type, `definition:`, an optional `description:`, the sections `fields`, `variants`, `methods` and `traits` (and `implemented by` for a trait), and the `capability:`, `trust:` and `classification:` lines.
+
+### `oskac effects [path] [--function <name>]`
+
+Prints the authority section of `oskac check --format=json` as an object of its own: the keys `functions`, `audit` and `attenuations`, in that order, laid out as the check report lays them out. One function builds both (`CheckReport::effects_json` and `to_json`), so for the whole program the three keys' lines are the check report's bytes. With `--function <name>` (a name of the report or its end, as for `context`) the arrays hold that function's entry, the audit sites in it and its attenuations. A failed lookup is `unknown_function` or `ambiguous_function` as for `context`, exit code 2. `effects` always prints JSON, and works on a program with errors (the report then holds what the checker could solve).
+
+```json
+{
+  "functions": [
+    {"name":"report","authority":["Stdout","FsRead"],"via":[{"param":"out","capabilities":["Stdout"]}],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": []
+}
+```
+
+### `oskac verify [path] [--baseline=<file>] [--json]`
+
+One verdict on whether a program is ready. It runs what exists and adds no rule: the release check (`check --release`), the authority baseline when `--baseline` is given, the contract counts, and `oskac test` (as a child of the same binary, output discarded). The shape, one key per line:
+
+```json
+{
+  "command": "verify",
+  "path": "prog.osk",
+  "verdict": "incomplete",
+  "exit_code": 0,
+  "reason": "not established: guard, baseline",
+  "release": {"status":"pass","errors":0,"next":"none"},
+  "guard": {"status":"not-run","reason":"...","next":"..."},
+  "baseline": {"status":"not-run","file":null,"reason":"...","next":"..."},
+  "contracts": {"status":"reported","counts":{"runtime-checked":0,"proved":0,"counterexample":0},"next":"..."},
+  "tests": {"status":"pass","exit_code":0,"next":"none"}
+}
+```
+
+- `verdict` is `ok` (exit code 0: every part ran and passed), `incomplete` (exit code 0: nothing failed, but a part is `not-run` or `none-found`; the top-level `reason` names them), `failed` (1: a release diagnostic, a failed test, an unreadable baseline or a `counterexample` contract) or `widened` (3: the authority goes past the baseline, as `check --baseline`; 3 wins over 1, as in `check`). `ok` is never printed while a part did not run.
+- Every part has `status` and `next`, the command to run or `none`. `release` is `pass` or `fail` (`errors` counts diagnostics). `baseline` is `pass`, `widened`, `error` (`message` says why), `skipped` or `not-run`. `contracts` counts by status (ADR 0045): `reported`, or `counterexample` when the count of that status is not zero, which fails the verdict (`check --release` does not fail on it: nothing produces one yet and no diagnostic code exists, so `verify` is the gate). `tests` is `pass`, `none-found` (the program has no tests), `fail` (`exit_code` is the child's) or `skipped` when the release check failed. A `not-run` part has a `reason`.
+- `guard`: `oskac check --guard <base>` (ADR 0078) is not built yet, so this part is always `not-run`, and the verdict of a program that passes everything else is `incomplete`, never `ok`. When the guard exists it joins here, with exit code 3 for a weakening.
 
 ## The prelude
 
@@ -820,6 +980,8 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0235` | `for` over a value that is not a `List` or a range of integers. | None. | — |
 | `E0236` | A module constant whose initializer names itself, directly (`const A: Int = A`) or through other constants (`A` names `B`, and `B` names `A`). A constant lowers to a function its uses call, so the cycle would call itself until the stack overflowed. The message names the cycle from the constant (`A -> B -> A`). Each constant on a cycle is reported, at its initializer. | None. | — |
 | `E0237` | An integer where a `Float` is required: an `Int` or sized integer returned as, passed as, assigned to or combined with a `Float`, as in `x + 1` or `let y: Float = 1`. There is no implicit conversion from an integer to a `Float`, because one above 2^53 would round silently (ADR 0027). Spans the integer. A `Float` where an integer is required stays `E0220`. | None: write the literal with a decimal point, as `1.0`, or convert a value with `.to_float()` (it panics above 2^53, `P0049`) or `.to_float_rounded()`. | — |
+| `E0238` | An array of one length where another is required: `Array<U8, 4>` given for `Array<U8, 3>`, or a list literal whose item count is not the length of the array type it is checked against. The length is part of the type (ADR 0071). The message names both lengths. Spans the value. | None: give the value exactly the required number of items, or change the length where the type is written. | — |
+| `E0239` | A constant index out of range: `at` or `set` on an `Array` with an integer literal at or past its length. Only an integer literal index is checked at compile time; any other index (`a.at(i)`, `a.at(1 + 2)`, a `const`) stops at run time with `P0002` when out of range. Spans the index. | None: use an index from 0 to the length minus 1, or give the array a longer length. | — |
 | `E0240` | An expression statement whose `Result` value is dropped. Discard one deliberately with `let _ = f()`. Spans the expression. | None. | — |
 | `E0241` | `?` on a value that is neither a `Result` nor an `Option`. Spans the `?` expression. | None. | — |
 | `E0242` | `?` on a `Result` whose error type is not the enclosing function's error type, with no `impl From` to convert it. Spans the `?` expression. | None. | — |
@@ -852,6 +1014,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0295` | A `use std.*` of a module that does not exist. Spans the module path. | Replace the path with the single closest module, when one is close enough. | maybe |
 | `E0296` | **Unused authority**, when checking with `--release`: a capability-bearing parameter (one the authority report lists under `via`: a capability, a `cap` type, a `cap fn`, a type that carries a capability through a type argument such as `List<Stdout>`, or a parameter of a bounded type parameter) that its function or inherent method never uses. Any read of the parameter counts as a use: a method call on it, passing it on, attenuating it, storing it, returning it, capturing it in a closure, or reading it in a contract. A read of a `let`, `for`, closure parameter, match binding or `scope` handle that shadows it is not a read of it, and neither is `let _ = name`, which only discards it. A method whose signature a trait fixes, in an `impl Trait for Type` or as a trait's default method, is exempt; a receiver is not judged. A leading `_` does not silence it (ADR 0016). Spans the parameter. | Remove the parameter. `machine` on `main`, which nothing calls; `maybe` on any other function, whose callers must change too. | machine on main, maybe elsewhere |
 | `E0297` | **Unused authority** in a `cap struct`, when checking with `--release`: a capability-bearing field (one whose type is a capability, a `cap` type, a `cap fn`, or a type that carries a capability through a type argument) that no code in the program reads. Any read counts, in any function, method or module: a field access, which covers calling a method on the field and passing it on, or a `match` pattern that matches the field against a nested pattern, or binds it to a name that is then read. `let _ = value.field` is not a read, and neither is a pattern that discards the field with `_` or binds it to a name nothing reads. A field typed by one of the struct's own type parameters is judged only when that parameter has a bound, as ADR 0002 says. Reported only when the program has no other error but the release check's own (`E0216`, `E0293`, `E0296`), since a body that failed to check may read a field. A leading `_` does not silence it (ADR 0016). Spans the field. | Remove the field. `maybe`: every construction and pattern of the struct changes too. | maybe |
+| `E0298` | **Hole note**: a call to `todo()` in a normal check. It is a note, not an error: it refuses nothing, changes no exit code, and appears in the report's `notes` array, not in `diagnostics`. The message names the type the call must give, the names of that type in scope, and the capabilities available there, so code can fill the hole in one step. A release check makes no note: there the same call is `E0293`. Spans the call. | None. | — |
 | `E0300` | Untrusted text in a structural position: an `Untrusted<String>` used where trusted `String` is required, such as a `String` parameter, field, or return type, or an `Untrusted<Bytes>` where trusted `Bytes` is. Reported instead of `E0220` when trust is the only difference. Like `E0270`, the rule is part of type compatibility, so it holds on every route, including inside type arguments such as `Option<Untrusted<String>>`. Trusted `String` may always be used as `Untrusted<String>`. The message suggests a validator or `.assume_trusted()`. Spans the expression. | None. | — |
 | `E0310` | A sink literal, such as `sql"..."`, whose module is not imported. Spans the tag. | Insert `use std.<module>` at the start of the file. | machine |
 | `E0311` | A sink literal whose tag no `std.*` module provides, such as `sqll"..."`. Spans the tag. | Replace the tag with the single closest known tag, when one is close enough. | maybe |
@@ -907,6 +1070,8 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0439` | `edition` in `[package]` is not an edition `oskac` knows (ADR 0052): it is not a four-digit year in a string, or it is a year that has no edition. Spans the value. The message names the editions this `oskac` knows and says that leaving `edition` out means the current one. An `edition` written as an array is `E0405`, and one written twice is `E0406`. A lockfile that names an unknown edition for a package is `E0426`. | None: use a known edition, or leave `edition` out. | — |
 | `E0440` | `std.embedded.asset`'s argument is not a literal string with no interpolation hole (ADR 0060). The name of an embedded asset is a build-time constant, never computed at run time, so a variable, an expression, or a string with a `{hole}` fails here, even one built from trusted text. It needs `--embed`, so it has no example. | None: write the asset's name as a plain string literal. | — |
 | `E0441` | `std.embedded.asset`'s literal argument names no asset the build embeds: no `--embed` flag and no `[[embed]]` entry in `oska.toml` gives that name (ADR 0060, ticket #1172). The message names the unknown asset. It needs `--embed`, so it has no example. | None: add a `--embed` flag or a `[[embed]]` entry with that name, or fix the typo. | — |
+| `E0443` | An `Array` type that is not `Array<T, N>`: not exactly two type arguments, a number as the item type (`Array<3, Int>`), a type as the length (`Array<Int, String>`), a length that is not a decimal integer (`0x10`) or does not fit an `Int`, or a number as a type argument of any other type (`List<3>`). Also a length parameter used as a type (`fn f<const N: Int>(a: N)`) and a type parameter used as a length (`fn f<N>(a: Array<U8, N>)`). A length is a decimal integer literal, a length parameter, or a sum or product of those (`2 * K + 1`); a module `const` is not a length (`Array<U8, K>` is refused), and a type with a length parameter takes the same lengths. The length of an `Array` is part of its type (ADR 0071). The message says which rule failed. Spans the type. | None: write `Array<T, N>` with a type `T` and a length `N`: a decimal integer from 0 to 9223372036854775807, a `const N: Int` parameter, or a sum or product of them. | — |
+| `E0446` | A length that is not an integer literal, a length parameter (`const N: Int`), or a sum or product of those: `Array<U8, N - 1>`, `N / 2`, `N % 2`, a name that is not a length parameter (a module `const` included). A length is written with `+` and `*` only (ADR 0071). The message names the operator or name that is refused. Spans the length. | None: write the length with integers, length parameters, `+` and `*`, or name a length parameter. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -1607,6 +1772,42 @@ fn mean(total: Float, count: Int) -> Float {
 ```oska fixed=E0237
 fn mean(total: Float, count: Float) -> Float {
     total / count
+}
+```
+
+#### `E0238`
+
+```oska error=E0238
+fn main(io: Stdout) {
+    let key: Array<U8, 4> = [1, 2, 3]
+    let n = key.len()
+    let _ = io.println("{n}")
+}
+```
+
+```oska fixed=E0238
+fn main(io: Stdout) {
+    let key: Array<U8, 3> = [1, 2, 3]
+    let n = key.len()
+    let _ = io.println("{n}")
+}
+```
+
+#### `E0239`
+
+```oska error=E0239
+fn main(io: Stdout) {
+    let a: Array<Int, 3> = [10, 20, 30]
+    let x = a.at(3)
+    let _ = io.println("{x}")
+}
+```
+
+```oska fixed=E0239
+fn main(io: Stdout) {
+    let a: Array<Int, 3> = [10, 20, 30]
+    let x = a.at(2)
+    let _ = io.println("{x}")
 }
 ```
 
@@ -2342,6 +2543,20 @@ fn main(out: Stdout) {
 }
 ```
 
+#### `E0298`
+
+```oska error=E0298 note
+fn main(out: Stdout) {
+    let n: Int = todo()
+}
+```
+
+```oska fixed=E0298 note
+fn main(out: Stdout) {
+    let n: Int = 1
+}
+```
+
 #### `E0300`
 
 ```oska error=E0300
@@ -3057,4 +3272,44 @@ version = "0.1.0"
 edition = "2026"
 ==> src/main.osk <==
 fn main() {}
+```
+
+#### `E0443`
+
+```oska error=E0443
+fn main(io: Stdout) {
+    let key: Array<U8, String> = [1, 2, 3]
+    let n = key.len()
+    let _ = io.println("{n}")
+}
+```
+
+```oska fixed=E0443
+fn main(io: Stdout) {
+    let key: Array<U8, 3> = [1, 2, 3]
+    let n = key.len()
+    let _ = io.println("{n}")
+}
+```
+
+#### `E0446`
+
+```oska error=E0446
+fn first<const N: Int>(a: Array<U8, N - 1>) -> U8 {
+    a.at(0)
+}
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+```oska fixed=E0446
+fn first<const N: Int>(a: Array<U8, N + 1>) -> U8 {
+    a.at(0)
+}
+
+fn main(io: Stdout) {
+    let _ = io
+}
 ```

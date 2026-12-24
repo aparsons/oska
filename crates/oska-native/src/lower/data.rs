@@ -32,7 +32,7 @@ use oska_syntax::{Diagnostic, Span};
 
 use super::{constant_word, Body, Instance, Receiver};
 use crate::intrinsics::{self, Prelude};
-use crate::ir::{BinOp, Cond, Inst, Temp, Width};
+use crate::ir::{Cond, Inst, Temp, Width};
 use crate::layout::{self, Fields};
 use crate::NOWHERE;
 
@@ -553,9 +553,8 @@ impl Body<'_, '_> {
             rhs: zero,
             target: done,
         });
-        let one = self.constant(1);
-        let less = self.binary_op(BinOp::Sub, count, one);
-        self.store(old, 0, less);
+        let minus_one = self.constant(-1);
+        self.count_add(old, minus_one);
         self.push(Inst::Label(done));
         self.push(Inst::Return(new));
         Ok(())

@@ -60,22 +60,22 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # The tests run as five parallel shards (scripts/test-shard.sh windows), so
+  # The tests run as six parallel shards (scripts/test-shard.sh windows), so
   # the job stays well inside its limit: native_tests, the slowest test binary,
   # is one shard, four other slow binaries are another (`heavy`), and every
-  # other test is split in three (`rest-1`, `rest-2`, `rest-3`; `rest-2` ran
-  # into its 30-minute limit). A dispatch of every
+  # other test is split in four (`rest-1` to `rest-4`; `rest-2` ran
+  # into its 30-minute limit with three). A dispatch of every
   # crate with no test or filter runs the same shards (one job holding every
   # test passes the 30-minute limit); a dispatch that selects a crate, a test
   # or a filter runs one job with the inputs below.
-  # shards windows: native heavy rest-1 rest-2 rest-3
+  # shards windows: native heavy rest-1 rest-2 rest-3 rest-4
   test:
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ github.event_name == 'workflow_dispatch' && (inputs.crate != 'all' || inputs.test != '' || inputs.filter != '') && fromJSON('["dispatch"]') || fromJSON('["native","heavy","rest-1","rest-2","rest-3"]') }}
+        shard: ${{ github.event_name == 'workflow_dispatch' && (inputs.crate != 'all' || inputs.test != '' || inputs.filter != '') && fromJSON('["dispatch"]') || fromJSON('["native","heavy","rest-1","rest-2","rest-3","rest-4"]') }}
     name: test (${{ matrix.shard }})
     steps:
       # The golden files are compared byte for byte, so check them out

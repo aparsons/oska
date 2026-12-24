@@ -291,14 +291,14 @@ fn a_snapshot_in_a_format_this_build_does_not_read_is_refused_with_s0009() {
     let header = format!("{{\"seq\":1,\"prev\":\"{id}\",\"kind\":\"snapshot\"}}");
     let show = "    match store.read(read, key, codec) {\n        Ok(st) => io.println(st.opened())?\n        Err(e) => {\n            let code = e.code()\n            let message = e.message()\n            io.println(\"{code} {message}\")?\n        }\n    }\n";
     let refused = |version: &str| {
-        format!("S0009 store: corrupt log: the snapshot is in format version {version}, this version reads 1 to 3 and 6\n")
+        format!("S0009 store: corrupt log: the snapshot is in format version {version}, this version reads 1 to 6\n")
     };
     for (version, expected) in [
         ("2", "snapshot\n".to_string()),
         ("3", "snapshot\n".to_string()),
+        ("4", "snapshot\n".to_string()),
+        ("5", "snapshot\n".to_string()),
         ("6", "snapshot\n".to_string()),
-        ("4", refused("4")),
-        ("5", refused("5")),
         ("7", refused("7")),
         ("0", refused("0")),
     ] {

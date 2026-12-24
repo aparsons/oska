@@ -1,0 +1,9 @@
+{
+  "functions": [
+    {"name":"report","authority":["Stdout","FsRead"],"via":[{"param":"out","capabilities":["Stdout"]},{"param":"read","capabilities":["FsRead"]}],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": [
+    {"function":"report","method":"restrict_to","path":"crates/oskac/tests/fixtures/context.osk","span":{"start":523,"end":547},"source":"FsRead","result":"DirRead","root":"docs"}
+  ]
+}

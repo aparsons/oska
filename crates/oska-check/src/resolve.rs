@@ -82,6 +82,154 @@ fn classified_misuse(ty: &Type) -> Option<Diagnostic> {
     }
 }
 
+/// What the resolver knows about names, for the length rules.
+struct Kinds<'x> {
+    /// Names a length parameter (`const N: Int`).
+    is_const: &'x dyn Fn(&str) -> bool,
+    /// Names a generic parameter that is not one.
+    is_type_param: &'x dyn Fn(&str) -> bool,
+    /// Whether argument `i` of the type is a length.
+    const_position: &'x dyn Fn(usize) -> bool,
+}
+
+fn is_length_syntax(ty: &Type) -> bool {
+    matches!(ty.kind, TypeKind::Length(_) | TypeKind::LengthExpr { .. })
+}
+
+/// `E0443` for `ty` when it is an `Array` that is not `Array<T, N>` with
+/// `T` a type and `N` a length, or when a length is written where the type
+/// takes a type, or a type where it takes a length (ADR 0071). The length's
+/// own rules are `length_misuse`.
+fn array_misuse(ty: &Type, kinds: &Kinds) -> Option<Diagnostic> {
+    let TypeKind::Path { segments, args } = &ty.kind else {
+        return None;
+    };
+    let fail = |message: String| Some(Diagnostic::new(codes::ARRAY_TYPE, message, ty.span));
+    if !matches!(segments.as_slice(), [only] if only.name == ty::ARRAY) {
+        let misplaced = args
+            .iter()
+            .enumerate()
+            .any(|(i, a)| is_length_syntax(a) && !(kinds.const_position)(i));
+        return misplaced.then(|| {
+            Diagnostic::new(
+                codes::ARRAY_TYPE,
+                "a number is a type argument only as the length of an `Array` or of a \
+                 type with a length parameter, as in `Array<U8, 32>`; write a type here",
+                ty.span,
+            )
+        });
+    }
+    let [element, length] = args.as_slice() else {
+        return fail(format!(
+            "`Array` takes two type arguments, a type and a length, as in \
+             `Array<U8, 32>`; this has {}",
+            args.len()
+        ));
+    };
+    if is_length_syntax(element) {
+        return fail(
+            "the first argument of `Array` is the type of its items, as in \
+             `Array<U8, 32>`; a number goes second"
+                .into(),
+        );
+    }
+    if let TypeKind::Path { segments, args } = &length.kind {
+        if let ([only], true) = (segments.as_slice(), args.is_empty()) {
+            if (kinds.is_const)(&only.name) {
+                return None;
+            }
+            if (kinds.is_type_param)(&only.name) {
+                return fail(format!(
+                    "`{0}` is a type parameter, and the length of an `Array` is an integer \
+                     or a length parameter; declare it `const {0}: Int`",
+                    only.name
+                ));
+            }
+        }
+        return fail(
+            "the second argument of `Array` is its length, an integer, as in \
+             `Array<U8, 32>`; a type cannot be the length"
+                .into(),
+        );
+    }
+    None
+}
+
+/// `E0443` for a length written as digits that is not a decimal integer
+/// that fits an `Int`.
+fn literal_misuse(digits: &str, span: oska_syntax::Span) -> Option<Diagnostic> {
+    let plain: String = digits.chars().filter(|c| *c != '_').collect();
+    let decimal = !plain.is_empty() && plain.chars().all(|c| c.is_ascii_digit());
+    if !decimal {
+        return Some(Diagnostic::new(
+            codes::ARRAY_TYPE,
+            format!(
+                "the length of an `Array` is a decimal integer, as in `Array<U8, 32>`; \
+                 `{digits}` is not one"
+            ),
+            span,
+        ));
+    }
+    if plain.parse::<i64>().is_err() {
+        return Some(Diagnostic::new(
+            codes::ARRAY_TYPE,
+            format!(
+                "the length `{digits}` of an `Array` is too large: it must fit an `Int`, \
+                 at most {}",
+                i64::MAX
+            ),
+            span,
+        ));
+    }
+    None
+}
+
+/// The diagnostics for a length written as arithmetic or as digits: a
+/// literal that is not a decimal `Int`, and (`E0446`) anything but integers,
+/// length parameters, `+` and `*` (ADR 0071).
+fn length_misuse(ty: &Type, kinds: &Kinds, out: &mut Vec<Diagnostic>) {
+    match &ty.kind {
+        TypeKind::Length(digits) => out.extend(literal_misuse(digits, ty.span)),
+        TypeKind::LengthExpr { op, lhs, rhs } => {
+            if !matches!(
+                op,
+                oska_syntax::ast::BinaryOp::Add | oska_syntax::ast::BinaryOp::Mul
+            ) {
+                out.push(Diagnostic::new(
+                    codes::LENGTH_EXPRESSION,
+                    format!(
+                        "`{}` is not allowed in a length: a length is an integer, a length \
+                         parameter, or a sum or product of those, written with `+` and `*` \
+                         (ADR 0071)",
+                        op.text()
+                    ),
+                    ty.span,
+                ));
+            }
+            length_misuse(lhs, kinds, out);
+            length_misuse(rhs, kinds, out);
+        }
+        TypeKind::Path { segments, args } => {
+            let named = matches!(segments.as_slice(), [only] if args.is_empty() && (kinds.is_const)(&only.name));
+            if !named {
+                out.push(Diagnostic::new(
+                    codes::LENGTH_EXPRESSION,
+                    "a length is an integer, a length parameter, or a sum or product of \
+                     those, written with `+` and `*`; this is neither, so name a length \
+                     parameter (`const N: Int`) or write an integer"
+                        .to_string(),
+                    ty.span,
+                ));
+            }
+        }
+        TypeKind::Unit | TypeKind::Fn { .. } => out.push(Diagnostic::new(
+            codes::LENGTH_EXPRESSION,
+            "a length is an integer, a length parameter, or a sum or product of those".to_string(),
+            ty.span,
+        )),
+    }
+}
+
 /// `E0322` for `ty` when it is a capability with a ceiling, as
 /// `HostConnect<L>`, and `L` is not one of the four levels. The ceiling is
 /// written as a level and nothing else (ADR 0029).
@@ -147,6 +295,7 @@ pub fn written_type(
     ty: &Type,
     decls: &Decls,
     generics: &[String],
+    const_generics: &[String],
     self_in_scope: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -154,6 +303,7 @@ pub fn written_type(
         decls,
         diagnostics,
         generics: generics.to_vec(),
+        const_generics: const_generics.to_vec(),
         self_in_scope,
         see_all: false,
     };
@@ -165,6 +315,7 @@ fn resolve(module: &Module, decls: &Decls, see_all: bool, diagnostics: &mut Vec<
         decls,
         diagnostics,
         generics: Vec::new(),
+        const_generics: Vec::new(),
         self_in_scope: false,
         see_all,
     };
@@ -214,6 +365,8 @@ struct Resolver<'d, 'a> {
     diagnostics: &'d mut Vec<Diagnostic>,
     /// Generic parameters in scope, innermost last.
     generics: Vec<String>,
+    /// The length parameters (`const N: Int`) among `generics`.
+    const_generics: Vec<String>,
     /// Inside a `trait` or `impl`, where `Self` names the type.
     self_in_scope: bool,
     /// Resolving the prelude or a `std` module: every declared name is in
@@ -233,6 +386,12 @@ impl Resolver<'_, '_> {
     fn enter(&mut self, generics: &[GenericParam], self_in_scope: bool) {
         self.generics
             .extend(generics.iter().map(|g| g.name.name.clone()));
+        self.const_generics.extend(
+            generics
+                .iter()
+                .filter(|g| g.is_const)
+                .map(|g| g.name.name.clone()),
+        );
         self.self_in_scope = self_in_scope;
         for g in generics {
             for bound in &g.bounds {
@@ -243,6 +402,9 @@ impl Resolver<'_, '_> {
 
     fn exit(&mut self, generics: &[GenericParam]) {
         self.generics.truncate(self.generics.len() - generics.len());
+        let consts = generics.iter().filter(|g| g.is_const).count();
+        self.const_generics
+            .truncate(self.const_generics.len() - consts);
         self.self_in_scope = false;
     }
 
@@ -270,7 +432,7 @@ impl Resolver<'_, '_> {
     /// Resolve a type written where a type is expected.
     fn ty(&mut self, ty: &Type) {
         match &ty.kind {
-            TypeKind::Unit => {}
+            TypeKind::Unit | TypeKind::Length(_) | TypeKind::LengthExpr { .. } => {}
             TypeKind::Fn {
                 params,
                 return_type,
@@ -308,8 +470,32 @@ impl Resolver<'_, '_> {
                     }
                     return;
                 }
-                for arg in args.iter().take(if classified { 1 } else { usize::MAX }) {
-                    self.ty(arg);
+                if let [only] = segments.as_slice() {
+                    if args.is_empty() && self.const_generics.contains(&only.name) {
+                        self.diagnostics.push(Diagnostic::new(
+                            codes::ARRAY_TYPE,
+                            format!(
+                                "`{}` is a length parameter, not a type: it goes where a \
+                                 length does, as in `Array<U8, {}>`",
+                                only.name, only.name
+                            ),
+                            ty.span,
+                        ));
+                    }
+                }
+                if !classified {
+                    self.length_arguments(ty);
+                }
+                for (i, arg) in
+                    args.iter()
+                        .enumerate()
+                        .take(if classified { 1 } else { usize::MAX })
+                {
+                    if self.const_position(segments, i) {
+                        self.length_argument(arg);
+                    } else {
+                        self.ty(arg);
+                    }
                 }
                 if classified {
                     if let Some(diagnostic) = classified_misuse(ty) {
@@ -326,12 +512,20 @@ impl Resolver<'_, '_> {
         match &ty.kind {
             TypeKind::Path { segments, args } => {
                 self.path(segments, Expect::Trait);
-                for arg in args {
-                    self.ty(arg);
+                self.length_arguments(ty);
+                for (i, arg) in args.iter().enumerate() {
+                    if self.const_position(segments, i) {
+                        self.length_argument(arg);
+                    } else {
+                        self.ty(arg);
+                    }
                 }
             }
             // The parser only produces paths in trait position.
-            TypeKind::Unit | TypeKind::Fn { .. } => {}
+            TypeKind::Unit
+            | TypeKind::Length(_)
+            | TypeKind::LengthExpr { .. }
+            | TypeKind::Fn { .. } => {}
         }
     }
 
@@ -393,6 +587,77 @@ impl Resolver<'_, '_> {
                 ident.span,
             )),
             None => self.unknown(ident, expect),
+        }
+    }
+
+    /// Whether argument `i` of the type written as `segments` is a length:
+    /// the second of `Array`, or a length parameter of a declaration.
+    fn const_position(&self, segments: &[Ident], i: usize) -> bool {
+        match self.decls.path_name(segments, self.see_all) {
+            Some(name) if name == ty::ARRAY => i == 1,
+            Some(name) => self
+                .decls
+                .get(name)
+                .is_some_and(|d| d.const_params.get(i).copied().unwrap_or(false)),
+            None => false,
+        }
+    }
+
+    /// The length rules for the arguments of `ty`.
+    fn length_arguments(&mut self, ty: &Type) {
+        let TypeKind::Path { segments, args } = &ty.kind else {
+            return;
+        };
+        let const_position = |i: usize| self.const_position(segments, i);
+        let is_const = |n: &str| self.const_generics.iter().any(|g| g == n);
+        let is_type_param = |n: &str| self.is_type_variable(n) && !is_const(n);
+        let kinds = Kinds {
+            is_const: &is_const,
+            is_type_param: &is_type_param,
+            const_position: &const_position,
+        };
+        let mut found = Vec::new();
+        found.extend(array_misuse(ty, &kinds));
+        for (i, arg) in args.iter().enumerate() {
+            if const_position(i) {
+                if let TypeKind::Path { .. } = &arg.kind {
+                    // A bare name in a length position: a length parameter,
+                    // or (for `Array`, reported above) not a length.
+                    let array = matches!(segments.as_slice(), [only] if only.name == ty::ARRAY);
+                    if !array && !is_length_syntax(arg) {
+                        if let TypeKind::Path { segments: s, .. } = &arg.kind {
+                            if !matches!(s.as_slice(), [only] if is_const(&only.name)) {
+                                found.push(Diagnostic::new(
+                                    codes::ARRAY_TYPE,
+                                    "this argument is a length: write an integer or a \
+                                     length parameter, not a type"
+                                        .to_string(),
+                                    arg.span,
+                                ));
+                            }
+                        }
+                    }
+                }
+                if is_length_syntax(arg) {
+                    length_misuse(arg, &kinds, &mut found);
+                }
+            }
+        }
+        self.diagnostics.extend(found);
+    }
+
+    /// An argument in a length position: a length is not resolved as a type.
+    fn length_argument(&mut self, arg: &Type) {
+        if !is_length_syntax(arg) {
+            if let TypeKind::Path { segments, args } = &arg.kind {
+                if segments.len() == 1
+                    && args.is_empty()
+                    && self.const_generics.contains(&segments[0].name)
+                {
+                    return;
+                }
+            }
+            self.ty(arg);
         }
     }
 

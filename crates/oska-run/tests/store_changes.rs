@@ -306,7 +306,9 @@ fn a_limit_of_zero_or_less_is_an_empty_page_never_more_than_was_asked_for() {
 #[test]
 fn a_huge_limit_is_capped_and_a_page_holds_at_most_a_thousand() {
     let mut host = world();
-    let steps = r#"        var n = 0
+    // No snapshot by policy (every 1,000 records): the history this test reads starts at the first write.
+    let steps = r#"        st.snapshot_after(0, 0)
+        var n = 0
         while n < 1005 {
             let _ = st.put("k{n}", item(n))
             n = n + 1

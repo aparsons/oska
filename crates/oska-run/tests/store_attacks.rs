@@ -339,7 +339,9 @@ const SWAP: &str = "store: corrupt log: line 3: the sequence number is not the n
 const SPLICE: &str = "store: corrupt log: line 2: the record does not follow the one before";
 const LABEL: &str = "store: corrupt log: line 4: the record does not open: the key is wrong or the seal was changed";
 const KEY_WRONG: &str = "store: corrupt log: line 1: the record does not open: the key is wrong or the seal was changed";
-const SNAP_DAMAGED: &str = "store: corrupt log: line 1: the log starts at record 3 and the snapshot is damaged: the hash does not match the snapshot";
+/// The snapshot is many lines; the last of its four (a first line, then
+/// one for each of three records) is the one that is damaged.
+const SNAP_DAMAGED: &str = "store: corrupt snapshot: line 4: the hash does not match the snapshot";
 const SNAP_OTHER: &str =
     "store: corrupt log: line 1: the record is not the one the snapshot ends at";
 const SNAP_OLD: &str = "store: corrupt log: line 1: the log starts at record 4, after the record 3 that the snapshot ends at";

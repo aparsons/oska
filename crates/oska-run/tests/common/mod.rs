@@ -32,6 +32,7 @@ pub mod process;
 pub mod site;
 pub mod skips;
 
+use oska_check::program::Program;
 use oska_run::{
     codes, run, run_with_limits, test, FakeHost, FakeWorld, Limits, RunOutcome, TestOptions,
     TestReport, UNSUPPORTED_EXIT_CODE,
@@ -138,36 +139,77 @@ pub fn without_signer(source: &str) -> String {
     kept.join("\n\n")
 }
 
-thread_local! {
-    /// The checked programs this thread has run, by source.
-    static CHECKED: std::cell::RefCell<
-        std::collections::HashMap<String, std::rc::Rc<oska_check::program::Program>>,
-    > = std::cell::RefCell::new(std::collections::HashMap::new());
-}
+/// The checked programs this process has run, by source: a test binary runs
+/// its tests on threads of their own, and the store tests run the same few
+/// large programs in each. A cell is filled by the first test to want its
+/// program, and the others wait for it rather than check it again.
+type CheckedCell = std::sync::Arc<std::sync::OnceLock<Option<std::sync::Arc<Program>>>>;
+static CHECKED: std::sync::Mutex<Option<std::collections::HashMap<String, CheckedCell>>> =
+    std::sync::Mutex::new(None);
 
 /// Run `src` on `host` on the interpreter alone, with `args` after the
 /// program path. The checked program is kept for the next run of the same
-/// source on this thread, so a sweep that runs one program on many worlds
+/// source in this process, so a sweep that runs one program on many worlds
 /// checks it once. A source that does not check runs through [`run`], for its
 /// diagnostics.
 pub fn run_interpreted(host: &mut dyn oska_run::Host, src: &str, args: &[&str]) -> RunOutcome {
+    run_interpreted_with_limits(host, src, args, Limits::NONE)
+}
+
+/// [`run_interpreted`] under the run `limits`, as [`run_with_limits`] runs it:
+/// a search for the limit a program fits runs it many times, and checks it
+/// once.
+pub fn run_interpreted_with_limits(
+    host: &mut dyn oska_run::Host,
+    src: &str,
+    args: &[&str],
+    limits: Limits,
+) -> RunOutcome {
     let args: Vec<String> = std::iter::once(PROGRAM_PATH)
         .chain(args.iter().copied())
         .map(str::to_string)
         .collect();
-    let program = CHECKED.with(|checked| {
-        let mut checked = checked.borrow_mut();
-        if let Some(program) = checked.get(src) {
-            return Some(program.clone());
-        }
-        let program = std::rc::Rc::new(oska_check::check_module(src).program?);
-        checked.insert(src.to_string(), program.clone());
-        Some(program)
-    });
+    let cell = CHECKED
+        .lock()
+        .expect("the checked programs")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(src.to_string())
+        .or_default()
+        .clone();
+    let program = cell
+        .get_or_init(|| {
+            oska_check::check_module(src)
+                .program
+                .map(std::sync::Arc::new)
+        })
+        .clone();
     match program {
-        Some(program) => oska_run::run_program(&program, host, &args),
-        None => run(src, host, &args),
+        Some(program) => oska_run::run_program_with_limits(&program, host, &args, limits),
+        None => run_with_limits(src, host, &args, limits),
     }
+}
+
+/// Run `work` on each of `items`, on as many threads as the machine has cores
+/// (at most one for each item), and wait for all of them: a crash sweep
+/// recovers each distinct state of the files on its own world, so the states
+/// are independent. A panic in `work` fails the test.
+pub fn for_each_parallel<T: Send>(items: Vec<T>, work: impl Fn(T) + Sync) {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(items.len())
+        .max(1);
+    let queue = std::sync::Mutex::new(items.into_iter());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let next = queue.lock().expect("the queue").next();
+                match next {
+                    Some(item) => work(item),
+                    None => break,
+                }
+            });
+        }
+    });
 }
 
 /// The program path every helper passes as `args[0]`.

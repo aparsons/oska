@@ -370,7 +370,9 @@ fn following_the_cursor_visits_every_version_once() {
 #[test]
 fn a_huge_limit_is_capped_and_a_key_written_over_and_over_keeps_its_newest_thousand() {
     let mut host = world();
-    let steps = r#"        var n = 0
+    // No snapshot by policy (every 1,000 records): it would drop the older versions this test counts.
+    let steps = r#"        st.snapshot_after(0, 0)
+        var n = 0
         while n < 1003 {
             let _ = st.put("a", item(n))
             n = n + 1

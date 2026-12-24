@@ -206,6 +206,9 @@ fn pieces(text: &str, names: Names) -> Vec<Piece> {
                 // The prelude's own capability types have no entry in the
                 // package's index; the checker's table of them names them.
                 None if oska_check::builtins::is_capability(word) => (CAPABILITY, AUTHORITY),
+                // `Array` is the prelude's own type (ADR 0071), with no
+                // entry in the package's index.
+                None if word == oska_check::ARRAY_TYPE_NAME => (TYPE, 0),
                 None => continue,
             },
             TokenKind::Punct(_) | TokenKind::Newline => continue,

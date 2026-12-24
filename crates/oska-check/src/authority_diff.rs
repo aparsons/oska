@@ -453,6 +453,20 @@ fn coverage() -> &'static BTreeMap<String, BTreeSet<String>> {
                 }
             }
         }
+        // A `Store` holds `DirRead` and `DirWrite`; a handle narrowed from it
+        // for an agent (ADR 0081) is within them. A `Scoped` handle reads and
+        // writes, an `Inbox` only writes.
+        let narrowed = [
+            ("DirRead", "Scoped"),
+            ("DirWrite", "Scoped"),
+            ("DirWrite", "Inbox"),
+        ];
+        for (source, result) in narrowed {
+            direct
+                .entry(source.to_string())
+                .or_default()
+                .insert(result.to_string());
+        }
         let mut closed = direct.clone();
         loop {
             let mut grew = false;
