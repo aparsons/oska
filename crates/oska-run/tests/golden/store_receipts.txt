@@ -1,0 +1,8 @@
+== every write
+put a: seq=1 head=531450c6bf2e68aa17d0b64a803af52e7a4e10d3cbb88cf9aa21233c2cc167e5 matches the log
+put a again: seq=2 head=a3a63425e9c2a1560a6d872197f101f9d4ba0ade76f65a08a86b4abf7af57c5b matches the log
+delete a: seq=3 head=d3b5ba19b6a66b6575cc9dc5a0440f87cf377090e8774d33bef6c487cd01fcef matches the log
+batch: seq=4 head=cbc1835556b48298d757f49759519ffae2a923b3c773cad136c723e5cd608e06 matches the log
+put_if c: seq=5 head=12c9cc7be6f84504f92ca55b1d99110458991b5ce6087aace71fa32504e40b18 matches the log
+delete_if c: seq=6 head=c753a0a1d03bcbf66ea1660e0857c33d7ae812c310540717839ab1c5c71492a3 matches the log
+put_if new: seq=7 head=c6b56e164d7bd2205f6f873b84afcc6b26399df05ee4294fd03f823525cbbd43 matches the log

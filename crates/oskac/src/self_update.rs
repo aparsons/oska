@@ -483,21 +483,33 @@ fn ready(staged: &Path, live: &Path) -> Result<(), Failed> {
 /// What the staged binary says `--version` is: its first line. It runs only
 /// after the update checker has verified its signature chain and checksum.
 fn reported_version(staged: &Path) -> Result<String, Failed> {
-    let mut child = Command::new(staged)
-        .arg("--version")
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
-            failed(
-                "version_mismatch",
-                format!(
-                    "the new binary cannot be run to read its version: {e}; nothing was changed"
-                ),
-            )
-        })?;
+    // A file just written can still be open for writing in a child that
+    // another thread forked at that moment, and running it then fails with
+    // "Text file busy" (ETXTBSY) until that child execs: try again for a
+    // moment.
+    let mut tries = 0;
+    let mut child = loop {
+        let spawned = Command::new(staged)
+            .arg("--version")
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => break result,
+        }
+    }
+    .map_err(|e| {
+        failed(
+            "version_mismatch",
+            format!("the new binary cannot be run to read its version: {e}; nothing was changed"),
+        )
+    })?;
     let stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();

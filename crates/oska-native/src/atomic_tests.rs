@@ -19,11 +19,11 @@ use crate::ir::{Cond, Function, Inst, Module, Symbol, Width};
 use crate::target::{Code, Target};
 use std::os::unix::fs::PermissionsExt;
 
-/// The Linux system call `exit` for this machine.
+/// The Linux system call `exit_group` for this machine (`exit` would end only the calling thread).
 #[cfg(target_arch = "x86_64")]
-const EXIT: u16 = 60;
+const EXIT: u16 = 231;
 #[cfg(target_arch = "aarch64")]
-const EXIT: u16 = 93;
+const EXIT: u16 = 94;
 
 /// A `main` that runs the operations on the data word at offset 0 and exits
 /// with a bit set for each result that was as expected, `CHECKS` in all.
@@ -206,7 +206,7 @@ fn run(name: &str, text: &dyn Code, module: &Module) -> i32 {
     // run, and `cp`, a process of its own, writes the executable (as in
     // crates/oska-run/tests/common/native.rs).
     let scratch = dir.join("bytes");
-    std::fs::write(&scratch, bytes).expect("the executable's bytes are written");
+    retry_busy(|| std::fs::write(&scratch, &bytes));
     let copied = std::process::Command::new("cp")
         .arg(&scratch)
         .arg(&path)
@@ -318,6 +318,114 @@ fn the_thread_pointer_reads_back_what_was_set() {
     assert_eq!(run("thread-pointer", &*text, &module), 3);
 }
 
+/// `StartThread` starts a thread on a stack the program made, which calls
+/// its function with the word at the top of that stack and stores the
+/// result where the first thread, which waits for it, reads it: the exit
+/// status is that result, 21 + 21.
+#[test]
+fn a_started_thread_runs_its_function_with_its_argument() {
+    let main = vec![
+        // t0 = &result; t1 = the new thread's block, its own address in its
+        // first word; t2 = the new stack's top, 16-aligned, whose first
+        // word is the argument 21.
+        Inst::Addr {
+            dst: 0,
+            symbol: Symbol::Data(0),
+        },
+        Inst::Addr {
+            dst: 1,
+            symbol: Symbol::Data(64),
+        },
+        Inst::Store {
+            width: Width::W64,
+            base: 1,
+            offset: 0,
+            src: 1,
+        },
+        Inst::Addr {
+            dst: 2,
+            symbol: Symbol::Data(8176),
+        },
+        Inst::Const { dst: 3, value: 21 },
+        Inst::Store {
+            width: Width::W64,
+            base: 2,
+            offset: 0,
+            src: 3,
+        },
+        Inst::StartThread {
+            dst: 4,
+            stack: 2,
+            block: 1,
+            callee: 1,
+            depth: 100,
+        },
+        // Wait for the result word to become non-zero.
+        Inst::Label(0),
+        Inst::Load {
+            width: Width::W64,
+            dst: 5,
+            base: 0,
+            offset: 0,
+        },
+        Inst::JumpIfZero { cond: 5, target: 0 },
+        Inst::Syscall {
+            dst: 6,
+            number: EXIT,
+            args: vec![5],
+        },
+        Inst::Return(6),
+    ];
+    let child = vec![
+        // t0 = the argument; the result = argument + 21.
+        Inst::Const { dst: 1, value: 21 },
+        Inst::Binary {
+            op: crate::ir::BinOp::Add,
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        },
+        Inst::Addr {
+            dst: 3,
+            symbol: Symbol::Data(0),
+        },
+        Inst::Store {
+            width: Width::W64,
+            base: 3,
+            offset: 0,
+            src: 2,
+        },
+        Inst::Return(2),
+    ];
+    let function = |name: &str, params: u32, temps: u32, labels: u32, insts: Vec<Inst>| {
+        let cold = insts.len();
+        Function {
+            name: name.to_string(),
+            params,
+            temps,
+            labels,
+            insts,
+            cold,
+        }
+    };
+    let module = Module {
+        functions: vec![
+            function("main", 0, 8, 1, main),
+            function("child", 1, 4, 0, child),
+        ],
+        entry: 0,
+        rodata: Vec::new(),
+        data_size: 8192,
+        extra_args: 0,
+        callback: None,
+        stack: 0,
+        secret_users: Vec::new(),
+    };
+    let target = Target::host().expect("a Linux host with a target");
+    let text = target.emit(&module).expect("the module is emitted");
+    assert_eq!(run("start-thread", &*text, &module), 42);
+}
+
 /// A program that allocates: a list that grows, texts built and dropped,
 /// and a large text, so every size class and a large mapping are used.
 const ALLOCATING: &str = "fn main(io: Stdout) -> Result<(), IoError> {
@@ -340,6 +448,12 @@ const ALLOCATING: &str = "fn main(io: Stdout) -> Result<(), IoError> {
 ";
 
 fn build_run(src: &str, threads: bool) -> (i32, String) {
+    let (code, out, _) = build_run_all(src, threads);
+    (code, out)
+}
+
+/// [`build_run`], and what the program wrote to standard error.
+fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
     let report = oska_check::check_module(src);
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let program = report.program.expect("the program checks");
@@ -377,14 +491,18 @@ fn build_run(src: &str, threads: bool) -> (i32, String) {
         None,
         None,
     );
+    // One directory for each call: two tests of this process build in
+    // parallel, and one's cleanup must not remove the other's file.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "oska-threaded-{}-{}",
+        "oska-threaded-{}-{}-{}",
         std::process::id(),
-        if threads { "on" } else { "off" }
+        if threads { "on" } else { "off" },
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     let path = dir.join("main");
-    std::fs::write(&path, bytes).expect("the executable is written");
+    retry_busy(|| std::fs::write(&path, &bytes));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
     let out = retry_busy(|| std::process::Command::new(&path).output());
@@ -392,6 +510,7 @@ fn build_run(src: &str, threads: bool) -> (i32, String) {
     (
         out.status.code().expect("the executable exits"),
         String::from_utf8(out.stdout).expect("UTF-8 output"),
+        String::from_utf8(out.stderr).expect("UTF-8 output"),
     )
 }
 
@@ -445,4 +564,78 @@ fn a_program_not_built_for_threads_never_reads_the_thread_pointer() {
     };
     assert_eq!(reads(&plain), 0);
     assert!(reads(&threaded) > 0);
+}
+
+/// Reference counts are atomic in a program built for threads (an object
+/// may be reachable from two threads) and plain loads and stores in one
+/// that is not, which is the code it always was.
+#[test]
+fn reference_counts_are_atomic_only_in_a_program_built_for_threads() {
+    let report = oska_check::check_module(ALLOCATING);
+    let program = report.program.expect("the program checks");
+    let rt = oska_check::check_toolchain_rt()
+        .program
+        .expect("std.rt checks");
+    let target = Target::host().expect("a Linux host with a target");
+    let plain = crate::lower::program(
+        &program,
+        &rt,
+        &crate::Unplaced,
+        crate::lower::Entry::Main,
+        target,
+        oska_check::limits::Limits::NONE,
+        false,
+    )
+    .expect("the program lowers");
+    let threaded = crate::lower::program_threaded(
+        &program,
+        &rt,
+        &crate::Unplaced,
+        crate::lower::Entry::Main,
+        target,
+    )
+    .expect("the program lowers");
+    let adds = |m: &Module| {
+        m.functions
+            .iter()
+            .flat_map(|f| &f.insts)
+            .filter(|i| matches!(i, Inst::AtomicAdd { .. }))
+            .count()
+    };
+    assert_eq!(adds(&plain), 0);
+    assert!(adds(&threaded) > 0);
+}
+
+/// A panic three calls deep reports the same frames when the thread's
+/// call stack (word 50), the deferred drops (24 to 27) and the rest of its
+/// words are the thread's own, found from its block.
+const PANICKING: &str = "fn third(items: List<Int>, at: Int) -> Int {
+    items.at(at)
+}
+
+fn second(items: List<Int>, at: Int) -> Int {
+    third(items, at) + 1
+}
+
+fn first(items: List<Int>, at: Int) -> Int {
+    second(items, at) + 1
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let f = |x: Int| x + 1
+    let items = [1, 2, 3]
+    let good = f(first(items, 1))
+    io.println(\"{good}\")?
+    let bad = first(items, 9)
+    io.println(\"{bad}\")
+}
+";
+
+#[test]
+fn a_panic_reports_the_same_frames_from_the_threads_own_call_stack() {
+    let plain = build_run_all(PANICKING, false);
+    assert_eq!(plain.0, 101, "{plain:?}");
+    assert!(plain.1.starts_with("5\n"), "{plain:?}");
+    assert!(plain.2.contains("third"), "{plain:?}");
+    assert_eq!(build_run_all(PANICKING, true), plain);
 }

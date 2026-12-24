@@ -1,0 +1,11 @@
+{
+"command":"obligations",
+"count":4,
+"obligations":[
+    {"kind":"missing_match_arm","code":"E0253","path":"crates/oskac/tests/fixtures/obligations.osk","span":{"start":300,"end":305},"message":"`match` is not exhaustive: missing `Light.Amber`","detail":"`Light.Amber`","next_step":"add a `match` arm for `Light.Amber`","needs_human":false},
+    {"kind":"unused_capability","code":"E0296","path":"crates/oskac/tests/fixtures/obligations.osk","span":{"start":397,"end":409},"message":"unused authority: `count` never uses its parameter `read`, so it declares authority it does not exercise; remove the parameter","detail":null,"next_step":"remove the parameter `read`, or use it","needs_human":false},
+    {"kind":"debug_call","code":"E0216","path":"crates/oskac/tests/fixtures/obligations.osk","span":{"start":465,"end":471},"message":"`dbg(...)` is not allowed in a release build","detail":null,"next_step":"remove the `dbg(...)` call, keeping its argument","needs_human":false},
+    {"kind":"todo","code":"E0293","path":"crates/oskac/tests/fixtures/obligations.osk","span":{"start":507,"end":513},"message":"`todo()` is not allowed in a release build; finish this code first","detail":"Int","next_step":"replace `todo()` with code that gives a value of type `Int`; `oskac context --function <name>` lists the names and capabilities in scope","needs_human":false}
+  ],
+"requires":[]
+}

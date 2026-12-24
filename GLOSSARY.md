@@ -103,7 +103,7 @@ One operation that an agent, such as an MCP client or a model, may call by name,
 _Avoid_: function, command, action (for this concept)
 
 **Toolset**:
-A value that describes a set of tools and runs them: a `cap struct` holding only the narrowed capabilities its tools need, implementing `std.mcp`'s `Toolset` trait.
+A value that describes a set of tools and runs them: a `cap struct` holding only the attenuated capabilities its tools need, implementing `std.mcp`'s `Toolset` trait.
 _Avoid_: server, tool registry (for the value itself)
 
 **MCP server**:
@@ -171,6 +171,14 @@ _Avoid_: tainted, dirty, unsafe input
 **Bytes**:
 The prelude's buffer of raw bytes, for binary data that is not text. It is a value, like every Oska value, and it carries the same trust flag as text.
 _Avoid_: byte array, blob, binary string
+
+**Array**:
+`Array<T, N>`: a value of exactly `N` items of type `T`, where the length `N` is part of the type, so `Array<U8, 32>` and `Array<U8, 64>` are different types and assigning one to the other is a compile error. It is copied on write like a `List` and its items keep their trust flag. Unlike a `List`, its length never changes. Arrays are outside Oska Core (ADR 0071).
+_Avoid_: fixed list, vector, buffer
+
+**Length parameter**:
+A generic parameter that stands for an array length, declared `const N: Int` beside type parameters. A length is an integer literal, a length parameter, or a sum or product of those (ADR 0071); a module `const` is not a length yet. The checker solves it at each call.
+_Avoid_: const generic, size parameter, dimension
 
 **Map**:
 `Map<K, V>`, in the prelude (no `use`): a value that holds entries and finds one by its key. Keys need `Eq` and `Hash`; ADR 0028 refuses `Float` and secret values as keys: a secret key is refused now (`E0351`, `E0354`), a `Float` key once `Float` exists. Like a list, it is copied on write. It has an entry limit (`P0044`), and keys that collide under every hash it tries panic with `P0045`.
@@ -244,6 +252,14 @@ _Avoid_: sensitivity level, label, tainted, sensitive
 The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening, shown in the authority report as `HostConnect<Internal>`. Decided in ADR 0029.
 _Avoid_: clearance, limit
 
+**Control classification**:
+The highest classification of the conditions that decide whether a point in a function runs. A value written, and a sink called, at that point takes at least that classification, so a branch on classified data cannot leak through what it controls. Decided in ADR 0083; not built.
+_Avoid_: implicit flow, program counter, taint
+
+**Refined type**:
+A base type with a condition, such as an `Int` between 0 and 100, made only by a checked constructor. A guard on the same condition lets the checker skip the run-time check and report the construction as `statically checked`. Decided in ADR 0084; not built.
+_Avoid_: subset type, constrained type, newtype
+
 **Declassification**:
 Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and built.
 _Avoid_: downgrade, unclassify, redact
@@ -264,6 +280,38 @@ _Avoid_: save point, backup, anchor
 The capability that holds the checkpoint key and the place of a store's checkpoint, kept apart from the directory capability so that a copy of the store directory alone cannot be rolled back unseen. A new store needs one to be created and opened. Decided in ADR 0053.
 _Avoid_: signing key, anchor
 
+**Store segment**:
+One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built, and neither is the hint file; the merge is built (ticket #1097). A segment is read on demand by the offset index.
+_Avoid_: shard, chunk, log file (alone)
+
+**Read chunk**:
+The run of bytes of one store file (the log or the snapshot) that open reads at one time, 32 KiB, cut at its last line break so that it holds whole lines. Open replays a chunk's lines and drops the chunk before it reads the next, so its memory is a few chunks and the live records, not the file; a line longer than a chunk is read whole. It is a way of reading, not a part of the store on disk, and it is not a store segment. Built in ticket #1089 (ADR 0054's streaming replay). A read on demand of one record is a ranged read of one line, not a chunk.
+_Avoid_: segment, block, page
+
+**Offset index**:
+The in-memory map from each key of a store to where its record's line is (file, byte offset, length, sequence number, line hash) and its label, so that a value is read from disk when asked for and not held in memory, and checked against that hash and label when it is read. It is rebuilt on every open: from the records, or, for a closed segment that has a hint file that opens under the key and agrees with the segment's size and its first and last record, from the hint, which is checked and never decides what a read returns. Built as an opt-in (`store.open_large`, `read_large`) in ticket #1096, ADR 0054. A hint file lets open skip a closed segment.
+_Avoid_: key directory, persisted index
+
+**Active segment**:
+The one store segment the writer appends to. It is closed, and the next one started, when it passes the segment size limit (4 MiB by default, set per open by the writer). A merge never takes it. Decided in ADR 0054.
+_Avoid_: current file, head file
+
+**Merge**:
+The writer's replacement of a run of adjacent closed segments by one segment, which drops dead records and keeps each live record's sealed line unchanged. It runs with the store key and never moves a checkpoint down. `Store.merge()` takes all the closed segments (and does nothing when the active segment is empty); a merge that a crash cut short leaves merged-away segments that open does not read. Decided in ADR 0054, built in ticket #1097.
+_Avoid_: compaction, vacuum, snapshot (a snapshot is the store's own compact copy of its records)
+
+**Skip line**:
+A sealed line in a merged segment that stands for a run of dropped records: the first and last sequence number of the run and the record hash at its end, and nothing about what the records held. It keeps the hash chain checkable across the gap. Decided in ADR 0054, built in ticket #1097.
+_Avoid_: tombstone, gap marker
+
+**Hint file**:
+A cache beside a closed segment, `hint.<first record>`, that lists for each key the segment touched where its record's line is, its hash and its label, sealed under the store key (no value, no key or label in the clear), so that open on demand can skip reading the segment. It is used only if it opens and agrees with the segment's first and last record, and a missing or bad one costs time and never changes what the store holds. Built in ticket #1098, ADR 0054.
+_Avoid_: index file, annotation
+
+**Block**:
+A run of consecutive live records in a merged segment that share one label and one writer, ended whenever either changes and at a skip line. It is the only unit that compression or export may take. A record carries no writer in this build, so a block is a run of one label; `Merged.blocks` lists them. Decided in ADR 0054, built in ticket #1097.
+_Avoid_: chunk, page
+
 **Checkpoint key**:
 The Ed25519 key that signs a store's checkpoint. It is held by the checkpoint capability and its public half is named in the store's marker. It is replaced on purpose with `store.replace_key`, or with a key recovery when it is lost.
 _Avoid_: signing key, store key (that is the key that seals records)
@@ -273,7 +321,7 @@ The `KeyRecovery` capability: it names a lost checkpoint key by its public half 
 _Avoid_: recovery key, signing key, admin key
 
 **Batch**:
-Several writes of a store as one record: one append and one sync, so a crash keeps all of them or none. Written with `Store.batch`.
+Several writes of a store as one record: one append and one sync, so a crash keeps all of them or none. Written with `Store.batch`, in format version 3. A merge keeps a batch's line whole, and an offset index gives all its keys the one place.
 _Avoid_: transaction, group commit
 
 **Store mode**:
@@ -359,6 +407,30 @@ _Avoid_: scrub, wipe
 **Record label**:
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag and the classification (ADR 0029).
 _Avoid_: row security, policy, tag
+
+**Scoped handle**:
+A store handle made by attenuation from a `Store`, which holds a subset of its authority (ADR 0008, ADR 0081). There are three: `st.read_only()` (a `Reader`, which reads and cannot write), `st.scope(prefix)` (a `Scoped`, which reads and writes only keys that start with the prefix) and `st.inbox()` (an `Inbox`). None can be turned back into a `Store`. A program gives one to an agent, here the program or model that holds the handle, not the MCP client that a toolset serves.
+_Avoid_: sub-store, namespace, view
+
+**Inbox**:
+The scoped handle that only appends: `st.inbox()` gives an `Inbox<T>` with `append(key, value)`, which never replaces a record. It reads nothing, so a holder can report to a store and not read it. Decided in ADR 0081.
+_Avoid_: mailbox, queue, drop box
+
+**Projection**:
+A read of a store record for a model with named fields removed before anything is built for it. It is attenuation of a read: it carries the label of the whole record and its trust flag unchanged and never lowers them. A name that is not a field of the record is refused. Decided in ADR 0081.
+_Avoid_: view, mask, redacted read
+
+**Write receipt**:
+What a store write returns, `store.Receipt(seq, head)`: the sequence number of the record the write appended and the hash of its line, the head of the log right after it. A reviewer finds the log's line at `seq` and checks it against `head`. A failed write returns its typed error and no receipt.
+_Avoid_: acknowledgement, transaction id
+
+**Query plan**:
+What `explain` returns for a query, a `Plan`: the access (a scan or an index), the index, the conditions, an estimate of the records the run would read, the budget and the error the run would give. It is a fixed size, holds no key, value or label, and runs nothing.
+_Avoid_: query text, execution plan (a store runs no optimiser)
+
+**Export**:
+The live records of a store, or of the keys under a prefix, as one canonical JSON text with each record's label and the SHA-256 of that text (`export`, `export_scope`). Two exports of one state are byte-equal. It is the state, not the log, and a record sealed under a subject key is not in it.
+_Avoid_: dump, backup (an export is not a copy of the store)
 
 **Approval**:
 A person's yes to one consequential action, such as a tool deleting a file, recorded with the action's summary and details. Only an approver makes one, and it is single use: the tool it is given to consumes it, and the runtime refuses a second use. It is not the approval of a widening, which is a change to an authority baseline that a reviewer makes before a build.
@@ -658,6 +730,14 @@ _Avoid_: crypto inventory, CBOM (for the report as a whole)
 **Crypto baseline**:
 A saved crypto report that later reports are compared with. It is committed with the program, and updating it is how a new or changed algorithm is approved. Decided in ADR 0062 and not built yet.
 _Avoid_: crypto snapshot, authority baseline (a different file)
+
+**Flaky test**:
+A test that passes and fails on the same code. It is fixed at its cause: a rerun, a skip and a quarantine are not allowed, and no check reruns a failed test by itself.
+_Avoid_: intermittent failure, random failure, retry
+
+**Merge gate**:
+The one required CI check that passes only when every check a change needs has passed or was correctly skipped. It is not the **Parity gate**, which is a rule about features, nor the authority gate, which refuses an unapproved widening.
+_Avoid_: gate (alone), required check
 
 ## Compliance
 

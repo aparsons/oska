@@ -1,0 +1,37 @@
+{
+  "command": "explain-type",
+  "type": "Option",
+  "origin": "prelude",
+  "module": "prelude",
+  "path": null,
+  "span": null,
+  "kind": "enum",
+  "errors": 0,
+  "definition": "pub enum Option<T> { Some(T), None }",
+  "description": "A value that may be missing: `Some(value)`, or `None`.",
+  "generics": ["T"],
+  "fields": [],
+  "variants": [
+    {"name":"Some","fields":"(T)"},
+    {"name":"None","fields":null}
+  ],
+  "methods": [
+    {"name":"ok_or","on":"Option<T>","signature":"pub fn ok_or<E>(self, err: E) -> Result<T, E>","public":true},
+    {"name":"is_some","on":"Option<T>","signature":"pub fn is_some(self) -> Bool","public":true},
+    {"name":"unwrap_or","on":"Option<T>","signature":"pub fn unwrap_or(self, default: T) -> T","public":true},
+    {"name":"is_none","on":"Option<T>","signature":"pub fn is_none(self) -> Bool","public":true},
+    {"name":"map","on":"Option<T>","signature":"pub fn map<U>(self, f: fn(T) -> U) -> Option<U>","public":true},
+    {"name":"and_then","on":"Option<T>","signature":"pub fn and_then<U>(self, f: fn(T) -> Option<U>) -> Option<U>","public":true},
+    {"name":"unwrap_or_else","on":"Option<T>","signature":"pub fn unwrap_or_else(self, f: fn() -> T) -> T","public":true},
+    {"name":"filter","on":"Option<T>","signature":"pub fn filter(self, keep: fn(T) -> Bool) -> Option<T>","public":true}
+  ],
+  "traits": [
+    {"name":"Eq","impl":"impl<T: Eq> Eq for Option<T>"},
+    {"name":"Ord","impl":"impl<T: Ord> Ord for Option<T>"},
+    {"name":"Hash","impl":"impl<T: Hash> Hash for Option<T>"}
+  ],
+  "implemented_by": [],
+  "capability": {"is_capability":false,"toolchain":false,"holds":[]},
+  "trust": {"carries_flag":false,"fields":[{"name":"Some","type":"(T)","flow":"depends on T"},{"name":"None","type":"","flow":"no text"}],"depends_on":["T"],"note":"it holds no text of its own; it depends on T."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[{"name":"Some","type":"(T)","flow":"depends on T"},{"name":"None","type":"","flow":"no text"}],"depends_on":["T"],"note":"it holds no text of its own; it depends on T."}
+}

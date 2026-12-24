@@ -76,7 +76,7 @@ fn capability_entry(ty: &Ty) -> String {
 /// name the checker gives them in a package or in a single file, and the line
 /// each shows. A type has its line because of what it is, not because of how
 /// a program got it: a `History` made with `narrow` is the same line.
-const STORE_LINES: [(&str, &str, &str); 3] = [
+const STORE_LINES: [(&str, &str, &str); 5] = [
     (
         "pkg.std.store.CheckpointCapability",
         "store.CheckpointCapability",
@@ -84,6 +84,12 @@ const STORE_LINES: [(&str, &str, &str); 3] = [
     ),
     ("pkg.std.store.History", "store.History", "History"),
     ("pkg.std.store.Erasure", "store.Erasure", "Erasure"),
+    // A store handle narrowed to a key prefix, or to appending (ADR 0081):
+    // less than the `Store` it came from, so `authority_diff::covers` lets a
+    // `Store` become either and never the other way round. A `Reader` needs
+    // no line, it reaches `DirRead` alone.
+    ("pkg.std.store.Scoped", "store.Scoped", "Scoped"),
+    ("pkg.std.store.Inbox", "store.Inbox", "Inbox"),
 ];
 
 /// The report line of a `std.store` type that has one of its own.
@@ -387,6 +393,8 @@ pub(crate) fn type_name(ty: &Type) -> String {
             segments.last().map(|s| s.name.clone()).unwrap_or_default()
         }
         TypeKind::Unit => "()".to_string(),
+        TypeKind::Length(digits) => digits.clone(),
+        TypeKind::LengthExpr { .. } => crate::position::type_text(ty),
         TypeKind::Fn { .. } => "fn".to_string(),
     }
 }

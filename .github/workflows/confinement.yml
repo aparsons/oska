@@ -47,12 +47,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spec/')))) && '[{"runner":"ubuntu-latest","machine":"x86_64"},{"runner":"ubuntu-24.04-arm","machine":"aarch64"},{"runner":"macos-latest","machine":"arm64"},{"runner":"macos-15-intel","machine":"x86_64"},{"runner":"windows-latest","machine":"x86_64"}]' || '[{"runner":"ubuntu-latest","machine":"x86_64"},{"runner":"ubuntu-24.04-arm","machine":"aarch64"}]') }}
+        # shards confinement: acme rest-1 rest-2 rest-3
+        shard: [acme, rest-1, rest-2, rest-3]
+        config: ${{ fromJSON((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spec/')))) && '[{"runner":"ubuntu-latest","machine":"x86_64"},{"runner":"ubuntu-24.04-arm","machine":"aarch64"},{"runner":"macos-latest","machine":"arm64"},{"runner":"macos-15-intel","machine":"x86_64"},{"runner":"windows-latest","machine":"x86_64"}]' || '[{"runner":"ubuntu-latest","machine":"x86_64"},{"runner":"ubuntu-24.04-arm","machine":"aarch64"}]') }}
     if: github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/'))
-    runs-on: ${{ matrix.runner }}
+    name: test (${{ matrix.config.runner }}, ${{ matrix.config.machine }}, ${{ matrix.shard }})
+    runs-on: ${{ matrix.config.runner }}
     # A wrong O_NONBLOCK would hang the FIFO test rather than fail it. The
-    # job runs every oska-run test, the ACME ones (spec #824) among them,
-    # which take 30 minutes on an Arm or an Intel runner.
+    # tests of oska-sys and oska-run run as four shards (scripts/test-shard.sh
+    # confinement): the ACME ones (spec #824), which take 30 minutes on an Arm
+    # or an Intel runner, and the rest in three. As one job they took 47 to
+    # 58 of the 60 minutes the workflow guard allows, and ran out of time once
+    # the store tests of spec #1045 were added.
     timeout-minutes: 60
     steps:
       # Tests compare golden files and read sources byte for byte, so check
@@ -63,6 +69,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       # A runner label that moves to other hardware must fail, not test
       # some other target under this one's name.
-      - run: test "$(uname -m)" = "${{ matrix.machine }}"
+      - run: test "$(uname -m)" = "${{ matrix.config.machine }}"
         shell: bash
-      - run: cargo test --locked -p oska-sys -p oska-run
+      - run: scripts/test-shard.sh confinement "${{ matrix.shard }}"
+        shell: bash

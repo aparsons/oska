@@ -129,7 +129,8 @@ fn wasm32_call(call: Sys) -> OsCall {
         | Sys::Getcwd
         | Sys::Fcntl
         | Sys::Flock
-        | Sys::Fsync => return OsCall::Absent,
+        | Sys::Fsync
+        | Sys::Futex => return OsCall::Absent,
         _ => return linux_x86_64_call(call),
     };
     OsCall::Trap {

@@ -66,8 +66,22 @@ pub enum Runtime {
     /// Compare and swap the word at an address (`Inst::AtomicCas`): the
     /// word it held.
     Cas,
+    /// This thread's block (`Inst::ThreadPointer`), or 0 in a program not
+    /// built for threads.
+    ThreadBlock,
+    /// Call the function at an address with one argument and give what it
+    /// returns (`Inst::CallIndirect`).
+    CallIndirect,
+    /// Start a thread (`Inst::StartThread`) that runs `std.rt`'s
+    /// `worker_entry` with the argument at the top of the stack it is
+    /// given, and give its id or a negative error number. In a module
+    /// (one thread, ADR 0047) it gives -1 and starts nothing.
+    StartThread,
     /// Whether the program is built for threads: a constant, 1 or 0.
     Threads,
+    /// Add to a reference count in place and give the old count: one
+    /// atomic add in a program built for threads, else a load and a store.
+    CountAdd,
     /// The address of the embedded-asset manifest ([`crate::ir::Symbol::Embedded`],
     /// ADR 0060, ticket #1178): right after `rodata`, the file format's
     /// own writer appends it. 0 when the build embeds nothing, which
@@ -133,6 +147,10 @@ pub enum Sys {
     // drive's platters where its `fsync` stops at the cache. Windows uses
     // `FlushFileBuffers`.
     Fsync,
+    // `futex(address, operation, value, 0, 0, 0)`: Linux's wait and wake
+    // on a word (spec #963). The other platforms have their own (`ulock`,
+    // `WaitOnAddress`) and no row until spec #971.
+    Futex,
     Mmap,
     Munmap,
     ClockGettime,

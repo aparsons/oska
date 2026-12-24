@@ -711,6 +711,10 @@ fn locate(mut report: CheckReport, joined: &Joined) -> CheckReport {
     // Stable: source order stays within each module.
     diagnostics.sort_by_key(|(index, _)| *index);
     report.diagnostics = diagnostics.into_iter().map(|(_, d)| d).collect();
+    let mut notes: Vec<(usize, Diagnostic)> =
+        report.notes.into_iter().map(|d| joined.locate(d)).collect();
+    notes.sort_by_key(|(index, _)| *index);
+    report.notes = notes.into_iter().map(|(_, d)| d).collect();
     let mut audit: Vec<(usize, AuditSite)> = report
         .audit
         .into_iter()

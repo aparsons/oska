@@ -352,10 +352,70 @@ fn the_label_of_a_record_a_wrong_key_cannot_open_is_not_shown() {
 #[test]
 fn the_label_code_adds_no_audit_site() {
     let source = include_str!("../../oska-check/src/std/store.osk");
-    assert!(!source.contains(".assume_trusted("));
+    // The one audit site is the approval summary of the agent tools (a key
+    // escaped and cut to 64 bytes, #1074); the label code has none.
+    let audits = source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//") && l.contains(".assume_trusted("))
+        .count();
+    assert_eq!(audits, 1);
+    assert!(source.contains("let safe = shown.assume_trusted()"));
     let exposures = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".expose("))
         .count();
     assert_eq!(exposures, 1);
+}
+
+// ---- reads on demand (#1096) ---------------------------------------------------------
+
+#[test]
+fn a_store_read_on_demand_gives_the_labels_the_records_were_written_with() {
+    // The label comes from the index built at open, and a value read later is
+    // checked against it: the answers are the in-memory reader's.
+    let mut host = written();
+    let eager = run_with(&mut host, SHOW_ALL);
+    let large = SHOW_ALL.replace("read_protected", "read_large_protected");
+    assert_ne!(large, SHOW_ALL);
+    assert_eq!(run_with(&mut host, &large), eager);
+    assert_eq!(
+        eager,
+        "alpha: public untrusted\nbeta: public trusted\ngamma: none\n"
+    );
+    // A scan reads each value on demand and gives each row its label.
+    let scan = r#"    match store.read_large_protected(read, key, codec, cp) {
+        Ok(rd) => {
+            match rd.scan(store.Query.all(), 10) {
+                Ok(rows) => {
+                    for row in rows {
+                        let l = label_text(Some(row.label))
+                        io.println("{row.key} {l}")?
+                    }
+                }
+                Err(e) => io.println(e.message())?
+            }
+        }
+        Err(e) => io.println(e.message())?
+    }"#;
+    assert_eq!(
+        run_with(&mut host, scan),
+        "alpha: public untrusted\nbeta: public trusted\n".replace(": ", " ")
+    );
+}
+
+#[test]
+fn a_label_edited_in_the_log_is_refused_on_open_in_the_on_demand_mode_too() {
+    let host = written();
+    let mut lines = log(&host);
+    // Alpha's class changed to a name of the same length, with the hash made
+    // to match: the header is authenticated, so the record does not open.
+    let body = body_of(&lines[0]).replace("\"class\":\"public\"", "\"class\":\"Public\"");
+    lines[0] = rehash(&body);
+    let mut edited = FakeHost::new()
+        .with_dir("data")
+        .with_dir("cp")
+        .with_file("data/log", &format!("{}\n", lines.join("\n")));
+    let large = SHOW_ALL.replace("read_protected", "read_large_protected");
+    let out = run_with(&mut edited, &large);
+    assert!(out.starts_with("store: corrupt log: line 1"), "{out}");
 }

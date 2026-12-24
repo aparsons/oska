@@ -53,6 +53,8 @@ pub fn rt_sys_flock(fd: Int, operation: Int) -> Int
 // `fsync(fd)`: Linux's call. macOS uses `fcntl(F_FULLFSYNC)` instead, and
 // Windows `FlushFileBuffers`.
 pub fn rt_sys_fsync(fd: Int) -> Int
+// `futex(address, operation, value)`: Linux's wait and wake on a word.
+pub fn rt_sys_futex(address: Int, operation: Int, value: Int) -> Int
 pub fn rt_sys_mmap(addr: Int, length: Int, prot: Int, flags: Int, fd: Int, offset: Int) -> Int
 pub fn rt_sys_munmap(addr: Int, length: Int) -> Int
 pub fn rt_sys_clock_gettime(clock: Int, tp: Int) -> Int
@@ -336,6 +338,20 @@ pub fn rt_mem_set_thread_pointer(block: Int) -> Int
 pub fn rt_mem_cas(address: Int, expected: Int, new: Int) -> Int
 // 1 in a program built for threads, else 0: a constant.
 pub fn rt_mem_threads() -> Int
+// Start a thread that runs `worker_entry` with the word at the top of
+// `stack` (16-aligned, 16 bytes below the end of its memory) as its
+// argument, and `block` as its thread pointer. Gives the thread's id, or
+// a negative error number (-1 in a module, which has one thread). The
+// thread may nest `MAX_CALL_DEPTH` counted calls, so the stack must be
+// sized as `_start`'s is (`size_stack`), with a guard page below it.
+pub fn rt_mem_start_thread(stack: Int, block: Int) -> Int
+// This thread's block, or 0 in a program not built for threads.
+pub fn rt_mem_thread_block() -> Int
+// Call the function at `target` with `argument`: what it returns.
+pub fn rt_mem_call(target: Int, argument: Int) -> Int
+// Add `delta` to the reference count at `address` and give the old count:
+// one atomic add in a program built for threads, else a load and a store.
+pub fn rt_mem_count_add(address: Int, delta: Int) -> Int
 // The address of the embedded-asset manifest the build's file format
 // appends right after the read-only data, as `embedded_read` scans it
 // (ADR 0060, ticket #1178): its first byte is the little-endian asset
@@ -919,8 +935,10 @@ fn global(index: Int) -> Int {
 
 // The address of the word `index` of this thread's allocator arena: the
 // free lists (0 to 7 and 40 to 44), the chunk blocks are carved from (8 and
-// 9) and the large mapping kept for reuse (22 and 23). A program not built
-// for threads has one arena, the runtime's own words, so this is `global`.
+// 9), the large mapping kept for reuse (22 and 23), the remote-free stack
+// (54), and the words only the thread itself touches: the deferred drops
+// (24 to 27) and the call stack (50). A program not built for threads has
+// one arena, the runtime's own words, so this is `global`.
 fn arena(index: Int) -> Int {
     rt_mem_add(rt_mem_arena(), rt_mem_shl(index, 3))
 }
@@ -931,7 +949,13 @@ fn arena(index: Int) -> Int {
 fn thread_start(words: Int) {
     let block = map(0, 4096, 3, private_anonymous())
     rt_mem_store64(rt_mem_add(block, 8), words)
+    // The pool's page, which every thread block names (word 2).
+    rt_mem_store64(rt_mem_add(block, 16), map(0, 4096, 3, private_anonymous()))
     let _ = rt_mem_set_thread_pointer(block)
+    // Words that are made on first use and then shared by every thread
+    // (the one-byte texts, word 28) are made now, before a second thread
+    // can race to make them.
+    let _ = ascii_table()
 }
 
 // The largest block, header included, a size class holds: 64 KiB, so
@@ -1165,7 +1189,184 @@ fn new_thread_block() -> Int {
     let block = map(0, 4096, 3, private_anonymous())
     let words = map(0, 4096, 3, private_anonymous())
     rt_mem_store64(rt_mem_add(block, 8), words)
+    rt_mem_store64(rt_mem_add(block, 16), pool())
     block
+}
+
+// ---- The worker pool --------------------------------------------------------
+//
+// A program built for threads has one pool of worker threads, made on
+// demand. Its state is one page of words, whose address every thread block
+// holds in its word 2 (`thread_start` makes it, `new_thread_block` copies
+// it):
+//   0 lock (a futex mutex: 0 free, 1 held, 2 held with waiters)
+//   1 head, 2 tail of the queue of items `[count][next][runner][argument]`
+//   3 workers started, 4 most workers, 5 the size of a worker's stack
+//   6 7 8 9 12 what a worker's call stack records start with
+//   10 workers asleep, 11 the sleepers' futex word (a count of submissions)
+// A worker takes an item off the queue and calls `runner(argument)`.
+
+// The futex operations: wait and wake with the private flag, which a
+// process's own threads need no more than.
+fn futex_wait_op() -> Int {
+    128
+}
+
+fn futex_wake_op() -> Int {
+    129
+}
+
+// The address of the pool's page.
+fn pool() -> Int {
+    rt_mem_load64(rt_mem_add(rt_mem_thread_block(), 16))
+}
+
+// The address of word `index` of the pool's page.
+fn pool_word(index: Int) -> Int {
+    rt_mem_add(pool(), rt_mem_shl(index, 3))
+}
+
+// Take the mutex at `m` (a futex word).
+fn mutex_lock(m: Int) {
+    var c = rt_mem_cas(m, 0, 1)
+    while c != 0 {
+        // Say there are waiters (2), then sleep while that stays so.
+        if c == 2 || rt_mem_cas(m, 1, 2) != 0 {
+            let _ = rt_sys_futex(m, futex_wait_op(), 2)
+        }
+        c = rt_mem_cas(m, 0, 2)
+    }
+}
+
+// Let go of the mutex at `m`, waking a waiter if there is one.
+fn mutex_unlock(m: Int) {
+    if rt_mem_count_add(m, -1) != 1 {
+        rt_mem_store64(m, 0)
+        let _ = rt_sys_futex(m, futex_wake_op(), 1)
+    }
+}
+
+// Queue `runner(argument)` for a worker; start another worker, up to the
+// most, when none is asleep to take it.
+fn pool_submit(runner: Int, argument: Int) {
+    let item = alloc(32)
+    rt_mem_store64(rt_mem_add(item, 8), 0)
+    rt_mem_store64(rt_mem_add(item, 16), runner)
+    rt_mem_store64(rt_mem_add(item, 24), argument)
+    let lock = pool_word(0)
+    mutex_lock(lock)
+    let tail = rt_mem_load64(pool_word(2))
+    if tail == 0 {
+        rt_mem_store64(pool_word(1), item)
+    } else {
+        rt_mem_store64(rt_mem_add(tail, 8), item)
+    }
+    rt_mem_store64(pool_word(2), item)
+    rt_mem_store64(pool_word(11), rt_mem_add(rt_mem_load64(pool_word(11)), 1))
+    var start = 0
+    if rt_mem_load64(pool_word(10)) == 0 {
+        let started = rt_mem_load64(pool_word(3))
+        if started < rt_mem_load64(pool_word(4)) {
+            rt_mem_store64(pool_word(3), rt_mem_add(started, 1))
+            start = 1
+        }
+    }
+    mutex_unlock(lock)
+    if start != 0 {
+        if pool_start_worker() <= 0 {
+            // No thread: the item stays queued, for a worker that exists
+            // or the thread that waits for it.
+            mutex_lock(lock)
+            rt_mem_store64(pool_word(3), rt_mem_add(rt_mem_load64(pool_word(3)), -1))
+            mutex_unlock(lock)
+        }
+    } else {
+        let _ = rt_sys_futex(pool_word(11), futex_wake_op(), 1)
+    }
+}
+
+// Start one worker thread: its own stack (as the program's), block and
+// arena. Its thread id, or a negative error number.
+fn pool_start_worker() -> Int {
+    let top = stack_map(rt_mem_load64(pool_word(5)))
+    rt_mem_store64(rt_mem_add(top, -16), 0)
+    rt_mem_start_thread(rt_mem_add(top, -16), new_thread_block())
+}
+
+// A worker thread: take items off the queue and run them, for ever (the
+// process's exit ends it).
+fn worker_entry(argument: Int) {
+    frames_setup(
+        rt_mem_load64(pool_word(12)),
+        rt_mem_load64(pool_word(6)),
+        rt_mem_load64(pool_word(7)),
+        rt_mem_load64(pool_word(8)),
+        rt_mem_load64(pool_word(9)),
+    )
+    let lock = pool_word(0)
+    mutex_lock(lock)
+    while true {
+        let item = rt_mem_load64(pool_word(1))
+        if item == 0 {
+            let seen = rt_mem_load64(pool_word(11))
+            rt_mem_store64(pool_word(10), rt_mem_add(rt_mem_load64(pool_word(10)), 1))
+            mutex_unlock(lock)
+            let _ = rt_sys_futex(pool_word(11), futex_wait_op(), seen)
+            mutex_lock(lock)
+            rt_mem_store64(pool_word(10), rt_mem_add(rt_mem_load64(pool_word(10)), -1))
+        } else {
+            let next = rt_mem_load64(rt_mem_add(item, 8))
+            rt_mem_store64(pool_word(1), next)
+            if next == 0 {
+                rt_mem_store64(pool_word(2), 0)
+            }
+            var more = 0
+            if next != 0 && rt_mem_load64(pool_word(10)) != 0 {
+                more = 1
+            }
+            mutex_unlock(lock)
+            if more != 0 {
+                let _ = rt_sys_futex(pool_word(11), futex_wake_op(), 1)
+            }
+            let runner = rt_mem_load64(rt_mem_add(item, 16))
+            let work = rt_mem_load64(rt_mem_add(item, 24))
+            free(item)
+            let _ = rt_mem_call(runner, work)
+            mutex_lock(lock)
+        }
+    }
+}
+
+// What a build for threads checks before `main` (tests only): 200 items
+// run by at most 3 workers, each adding one to a cell; the jobs allocate
+// and free in their own arenas.
+fn pool_selftest(job: Int) {
+    let cell = map(0, 4096, 3, private_anonymous())
+    rt_mem_store64(pool_word(4), 3)
+    var i = 0
+    while i < 200 {
+        pool_submit(job, cell)
+        i = rt_mem_add(i, 1)
+    }
+    var seen = rt_mem_count_add(cell, 0)
+    while seen < 200 {
+        let _ = rt_sys_futex(cell, futex_wait_op(), seen)
+        seen = rt_mem_count_add(cell, 0)
+    }
+    if rt_mem_load64(pool_word(3)) == 0 {
+        exit(75)
+    }
+    let p = alloc(32)
+    free(p)
+}
+
+// The selftest's job: allocate and free, count one in the cell, wake.
+fn pool_selftest_job(cell: Int) -> Int {
+    let p = alloc(24)
+    free(p)
+    let _ = rt_mem_count_add(cell, 1)
+    let _ = rt_sys_futex(cell, futex_wake_op(), 1)
+    0
 }
 
 // What a build for threads checks before `main` (tests only, until the
@@ -1277,7 +1478,7 @@ fn bytes_equal(a: Int, b: Int, count: Int) -> Bool {
 fn retain(object: Int) {
     let count = rt_mem_load64(object)
     if count >= 0 {
-        rt_mem_store64(object, rt_mem_add(count, 1))
+        let _ = rt_mem_count_add(object, 1)
     }
 }
 
@@ -1292,9 +1493,9 @@ fn retain(object: Int) {
 
 // Put the drop of `object` by the code at `code` on the pending list.
 pub fn drop_later(object: Int, code: Int) {
-    let count = rt_mem_load64(global(25))
-    let capacity = rt_mem_load64(global(26))
-    var pending = rt_mem_load64(global(24))
+    let count = rt_mem_load64(arena(25))
+    let capacity = rt_mem_load64(arena(26))
+    var pending = rt_mem_load64(arena(24))
     if count == capacity {
         var bigger = 4096
         if capacity != 0 {
@@ -1310,22 +1511,22 @@ pub fn drop_later(object: Int, code: Int) {
             }
         }
         pending = fresh
-        rt_mem_store64(global(24), fresh)
-        rt_mem_store64(global(26), bigger)
+        rt_mem_store64(arena(24), fresh)
+        rt_mem_store64(arena(26), bigger)
     }
     let at = rt_mem_add(pending, rt_mem_shl(count, 4))
     rt_mem_store64(at, object)
     rt_mem_store64(rt_mem_add(at, 8), code)
-    rt_mem_store64(global(25), rt_mem_add(count, 1))
+    rt_mem_store64(arena(25), rt_mem_add(count, 1))
 }
 
 // Whether the caller, a drop function that has done its own part, is the
 // outermost and must run the pending drops (`drop_next` until 0).
 pub fn drops_begin() -> Bool {
-    if rt_mem_load64(global(27)) != 0 || rt_mem_load64(global(25)) == 0 {
+    if rt_mem_load64(arena(27)) != 0 || rt_mem_load64(arena(25)) == 0 {
         return false
     }
-    rt_mem_store64(global(27), 1)
+    rt_mem_store64(arena(27), 1)
     true
 }
 
@@ -1333,14 +1534,14 @@ pub fn drops_begin() -> Bool {
 // (object, code), good until the next `drop_later`; or 0 when none is
 // left, which ends the outermost drop's run.
 pub fn drop_next() -> Int {
-    let count = rt_mem_load64(global(25))
+    let count = rt_mem_load64(arena(25))
     if count == 0 {
-        rt_mem_store64(global(27), 0)
+        rt_mem_store64(arena(27), 0)
         return 0
     }
     let last = rt_mem_sub(count, 1)
-    rt_mem_store64(global(25), last)
-    rt_mem_add(rt_mem_load64(global(24)), rt_mem_shl(last, 4))
+    rt_mem_store64(arena(25), last)
+    rt_mem_add(rt_mem_load64(arena(24)), rt_mem_shl(last, 4))
 }
 
 // ---- Text ------------------------------------------------------------------
@@ -2236,7 +2437,7 @@ pub fn list_reserve(list: Int, counted: Bool) -> Int {
         }
     }
     if count > 0 {
-        rt_mem_store64(list, rt_mem_sub(count, 1))
+        let _ = rt_mem_count_add(list, -1)
     }
     copy
 }
@@ -2262,7 +2463,7 @@ pub fn list_unshare(list: Int, counted: Bool) -> Int {
         }
     }
     if count > 0 {
-        rt_mem_store64(list, rt_mem_sub(count, 1))
+        let _ = rt_mem_count_add(list, -1)
     }
     copy
 }
@@ -2959,7 +3160,7 @@ fn bytes_reserve(object: Int, extra: Int) -> Int {
     if count == 1 {
         free(object)
     } else if count > 0 {
-        rt_mem_store64(object, rt_mem_sub(count, 1))
+        let _ = rt_mem_count_add(object, -1)
     }
     copy
 }
@@ -3398,24 +3599,41 @@ pub fn panic(report: String) {
 // texts a report's frames end with (`end`, `more_before`, `more_after`)
 // and the most records it lists, `most`.
 pub fn frames_init(depth: Int, end: String, more_before: String, more_after: String, most: Int) {
+    let end_text = rt_mem_text(end)
+    let before_text = rt_mem_text(more_before)
+    let after_text = rt_mem_text(more_after)
+    // A worker thread starts its own records the same way.
+    if rt_mem_threads() != 0 {
+        rt_mem_store64(pool_word(12), depth)
+        rt_mem_store64(pool_word(6), end_text)
+        rt_mem_store64(pool_word(7), before_text)
+        rt_mem_store64(pool_word(8), after_text)
+        rt_mem_store64(pool_word(9), most)
+    }
+    frames_setup(depth, end_text, before_text, after_text, most)
+}
+
+// The call stack's records of this thread, `depth` of them, and the
+// addresses of the texts its report's frames end with.
+fn frames_setup(depth: Int, end: Int, more_before: Int, more_after: Int, most: Int) {
     let flags = rt_mem_or(private_anonymous(), no_reserve())
     let stack = map(0, rt_mem_shl(depth + 8, 3), 3, flags)
-    rt_mem_store64(stack, rt_mem_text(end))
-    rt_mem_store64(rt_mem_add(stack, 8), rt_mem_text(more_before))
-    rt_mem_store64(rt_mem_add(stack, 16), rt_mem_text(more_after))
+    rt_mem_store64(stack, end)
+    rt_mem_store64(rt_mem_add(stack, 8), more_before)
+    rt_mem_store64(rt_mem_add(stack, 16), more_after)
     rt_mem_store64(rt_mem_add(stack, 24), most)
-    rt_mem_store64(global(50), stack)
+    rt_mem_store64(arena(50), stack)
 }
 
 // The address of word `index` of the call stack.
 fn frames_word(index: Int) -> Int {
-    rt_mem_add(rt_mem_load64(global(50)), rt_mem_shl(index, 3))
+    rt_mem_add(rt_mem_load64(arena(50)), rt_mem_shl(index, 3))
 }
 
 // End a panic's report: the frames of the running calls, as many as it
 // lists and a count of the rest, then the end; and exit with 101.
 fn panic_end() {
-    if rt_mem_load64(global(50)) != 0 {
+    if rt_mem_load64(arena(50)) != 0 {
         let fd = report_fd()
         write_frames(fd)
         let _ = write_text(fd, rt_mem_as_text(rt_mem_load64(frames_word(0))))
@@ -3451,7 +3669,7 @@ fn write_frames(fd: Int) {
 // End a report whose static text names its one frame, and exit with 101:
 // the memory limit's, which no call can be blamed for.
 fn panic_end_alone() {
-    if rt_mem_load64(global(50)) != 0 {
+    if rt_mem_load64(arena(50)) != 0 {
         let _ = write_text(report_fd(), rt_mem_as_text(rt_mem_load64(frames_word(0))))
     }
     exit(101)
@@ -3520,6 +3738,15 @@ pub fn message_message(head: String, message: String) -> String {
 // below it that no access may touch: its top. The generated code counts
 // calls, so recursion panics (`P0021`) before it reaches the guard.
 pub fn stack_new(size: Int) -> Int {
+    // A worker thread's stack is this size too.
+    if rt_mem_threads() != 0 {
+        rt_mem_store64(pool_word(5), size)
+    }
+    stack_map(size)
+}
+
+// The memory of a stack of `size` bytes: its top.
+fn stack_map(size: Int) -> Int {
     let guard = 1048576
     let flags = rt_mem_or(private_anonymous(), no_reserve())
     let base = map(0, guard + size, 0, flags)
@@ -8150,6 +8377,130 @@ fn dir_read_raw(root: Root, path: Path, bytes: Bool) -> Result<Int, IoError> {
     read_raw_beneath(root.handle, names, bytes)
 }
 
+// `DirRead.read_bytes_at(path, position, length)`: exactly `length` bytes
+// of the file, from byte `position`; a range not wholly inside the file,
+// or a negative `position` or `length`, is an `IoError`.
+pub fn dir_read_bytes_at(root: Root, path: Path, position: Int, length: Int) -> Result<Bytes, IoError> {
+    usable(root)?
+    if position < 0 || length < 0 {
+        return Err(io_error_text("position and length must not be negative"))
+    }
+    let raw = path_text(path)
+    let names = confine_names(raw)?
+    if names.len() == 0 {
+        return Err(io_error_text("`{raw}` names the directory capability's root itself, not a file"))
+    }
+    if faking() {
+        let object = fake_read(fake_walk(root.path, names)?, true)?
+        return Ok(rt_mem_as_bytes(range_of(object, position, length)?))
+    }
+    win_check_names(names)?
+    let fd = open_file(root.handle, names, file_read_flags())?
+    let object = read_range(fd, position, length)
+    close(fd)
+    Ok(rt_mem_as_bytes(object?))
+}
+
+// A new bytes object holding the `length` bytes of the bytes object
+// `object` from `position`, which is freed; or the error of a range that
+// is not wholly inside it.
+fn range_of(object: Int, position: Int, length: Int) -> Result<Int, IoError> {
+    let size = bytes_length(object)
+    if position > size || length > size - position {
+        free(object)
+        return Err(io_error_text("unexpected end of file"))
+    }
+    let copy = raw_try_new(length, true)
+    if copy == 0 {
+        free(object)
+        return Err(io_error_text("out of memory"))
+    }
+    copy_bytes(bytes_data(copy), rt_mem_add(bytes_data(object), position), length)
+    rt_mem_store64(rt_mem_add(copy, 8), length)
+    free(object)
+    Ok(copy)
+}
+
+// The size of the file open at `fd`, or -1 when it is not known.
+fn file_size(fd: Int) -> Int {
+    if on_windows() {
+        return win_file_size(fd)
+    }
+    let platform = rt_mem_platform()
+    let buffer = alloc(rt_mem_add(platform.stat_bytes, 8))
+    var size = -1
+    if sys_fstat(fd, rt_mem_add(buffer, 8)) >= 0 {
+        size = rt_mem_load64(rt_mem_add(buffer, rt_mem_add(platform.stat_size, 8)))
+    }
+    free(buffer)
+    size
+}
+
+// Read up to `count` bytes from `fd` into `into`, as often as it takes:
+// how many it got (fewer only at the end of the file), or the negated
+// error number.
+fn read_some(fd: Int, into: Int, count: Int) -> Int {
+    var length = 0
+    while length < count {
+        let at = rt_mem_add(into, length)
+        let got = if on_windows() { win_read(fd, at, io_count(count - length)) } else { rt_sys_read(fd, at, io_count(count - length)) }
+        if interrupted(got) {
+            continue
+        }
+        if got < 0 {
+            return got
+        }
+        if got == 0 {
+            break
+        }
+        length = length + got
+    }
+    length
+}
+
+// A new bytes object holding the `length` bytes from `position` of the
+// file open at `fd`: its address. The bytes before `position` are read
+// and dropped a chunk at a time, so the memory held is `length` and one
+// chunk, never the file.
+fn read_range(fd: Int, position: Int, length: Int) -> Result<Int, IoError> {
+    let size = file_size(fd)
+    if size >= 0 && (position > size || length > size - position) {
+        return Err(io_error_text("unexpected end of file"))
+    }
+    let chunk = 65536
+    let scratch = alloc(chunk)
+    var skipped = 0
+    while skipped < position {
+        let want = if position - skipped < chunk { position - skipped } else { chunk }
+        let got = read_some(fd, scratch, want)
+        if got < 0 {
+            free(scratch)
+            return Err(io_error(0 - got))
+        }
+        if got < want {
+            free(scratch)
+            return Err(io_error_text("unexpected end of file"))
+        }
+        skipped = skipped + got
+    }
+    free(scratch)
+    let object = raw_try_new(length, true)
+    if object == 0 {
+        return Err(io_error_text("out of memory"))
+    }
+    let got = read_some(fd, bytes_data(object), length)
+    if got < 0 {
+        free(object)
+        return Err(io_error(0 - got))
+    }
+    if got < length {
+        free(object)
+        return Err(io_error_text("unexpected end of file"))
+    }
+    rt_mem_store64(rt_mem_add(object, 8), length)
+    Ok(object)
+}
+
 // `DirRead.list_dir(path)`: `.` lists the root.
 pub fn dir_list_dir(root: Root, path: Path) -> Result<List<String>, IoError> {
     usable(root)?
@@ -10017,7 +10368,7 @@ pub fn test_snapshot(head: String, value: String, site: String) {
     let _ = write_text(1, "{head}{length}\n")
     let _ = write_text(1, value)
     let _ = write_text(1, site)
-    if rt_mem_load64(global(50)) != 0 {
+    if rt_mem_load64(arena(50)) != 0 {
         write_frames(1)
     }
     let _ = write_text(1, "\n")

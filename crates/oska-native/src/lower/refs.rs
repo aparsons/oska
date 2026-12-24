@@ -24,14 +24,50 @@ impl Body<'_, '_> {
             target: done,
         });
         let one = self.constant(1);
-        let more = self.binary_op(BinOp::Add, count, one);
-        self.push(Inst::Store {
-            width: Width::W64,
-            base: value,
-            offset: 0,
-            src: more,
-        });
+        if self.lowering.threads {
+            // The object may be reachable from two threads: one atomic
+            // add, whose old value nobody needs.
+            let old = self.temp();
+            self.push(Inst::AtomicAdd {
+                dst: old,
+                base: value,
+                src: one,
+            });
+        } else {
+            let more = self.binary_op(BinOp::Add, count, one);
+            self.push(Inst::Store {
+                width: Width::W64,
+                base: value,
+                offset: 0,
+                src: more,
+            });
+        }
         self.push(Inst::Label(done));
+    }
+
+    /// Add `delta` to the count of the object at `address` and give the
+    /// old count: one atomic add in a program built for threads (another
+    /// thread may change it at the same time), else a load and a store.
+    pub(super) fn count_add(&mut self, address: Temp, delta: Temp) -> Temp {
+        if self.lowering.threads {
+            let old = self.temp();
+            self.push(Inst::AtomicAdd {
+                dst: old,
+                base: address,
+                src: delta,
+            });
+            old
+        } else {
+            let old = self.load(address, 0);
+            let new = self.binary_op(BinOp::Add, old, delta);
+            self.push(Inst::Store {
+                width: Width::W64,
+                base: address,
+                offset: 0,
+                src: new,
+            });
+            old
+        }
     }
 
     /// Drop one reference to the object `value`, of the concrete type
@@ -48,12 +84,30 @@ impl Body<'_, '_> {
             rhs: zero,
             target: done,
         });
-        self.push(Inst::Branch {
-            cond: Cond::Ne,
-            lhs: count,
-            rhs: one,
-            target: shared,
-        });
+        if self.lowering.threads {
+            // One atomic subtract decides who drops the last reference:
+            // the thread that saw the old count 1 owns the object alone.
+            let minus_one = self.constant(-1);
+            let old = self.temp();
+            self.push(Inst::AtomicAdd {
+                dst: old,
+                base: value,
+                src: minus_one,
+            });
+            self.push(Inst::Branch {
+                cond: Cond::Ne,
+                lhs: old,
+                rhs: one,
+                target: done,
+            });
+        } else {
+            self.push(Inst::Branch {
+                cond: Cond::Ne,
+                lhs: count,
+                rhs: one,
+                target: shared,
+            });
+        }
         if layout::is_directory(ty) {
             self.call_runtime("root_drop", vec![value], NOWHERE)?;
         } else if layout::is_socket(ty) {
@@ -79,14 +133,16 @@ impl Body<'_, '_> {
             self.call_runtime("free", vec![value], NOWHERE)?;
         }
         self.push(Inst::Jump(done));
-        self.push(Inst::Label(shared));
-        let less = self.binary_op(BinOp::Sub, count, one);
-        self.push(Inst::Store {
-            width: Width::W64,
-            base: value,
-            offset: 0,
-            src: less,
-        });
+        if !self.lowering.threads {
+            self.push(Inst::Label(shared));
+            let less = self.binary_op(BinOp::Sub, count, one);
+            self.push(Inst::Store {
+                width: Width::W64,
+                base: value,
+                offset: 0,
+                src: less,
+            });
+        }
         self.push(Inst::Label(done));
         Ok(())
     }

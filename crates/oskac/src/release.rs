@@ -48,7 +48,7 @@ pub struct Options<'a> {
 /// reads: OpenSSH's own format (`-----BEGIN OPENSSH PRIVATE KEY-----`),
 /// or PEM's (`-----BEGIN RSA PRIVATE KEY-----`, `... EC PRIVATE KEY`,
 /// `... PRIVATE KEY`).
-fn is_private_key(bytes: &[u8]) -> bool {
+pub(crate) fn is_private_key(bytes: &[u8]) -> bool {
     let first = bytes.split(|b| *b == b'\n').next().unwrap_or(&[]);
     let first = first.strip_suffix(b"\r").unwrap_or(first);
     first.starts_with(b"-----BEGIN ") && first.ends_with(b"PRIVATE KEY-----")

@@ -314,7 +314,7 @@ fn items_of(path: &str, src: &str, module: &Module, decls: &Decls, items: &Items
 
 /// The kind and the one-line signature of a public `struct`: its public
 /// fields are listed when they are named.
-fn struct_signature(src: &str, it: &Item, s: &StructDecl) -> (Kind, String) {
+pub(crate) fn struct_signature(src: &str, it: &Item, s: &StructDecl) -> (Kind, String) {
     let capability = it.attributes.iter().any(|a| a.name.name == "capability");
     let kind = if capability {
         Kind::Capability
@@ -341,7 +341,7 @@ fn struct_signature(src: &str, it: &Item, s: &StructDecl) -> (Kind, String) {
 }
 
 /// The signature of a public `enum`, with its variants as written.
-fn enum_signature(src: &str, e: &EnumDecl) -> String {
+pub(crate) fn enum_signature(src: &str, e: &EnumDecl) -> String {
     let variants: Vec<&str> = e
         .variants
         .iter()
@@ -443,26 +443,26 @@ fn type_reach(decls: &Decls, name: &str, params: &[GenericParam]) -> Reach {
 
 /// A function's signature: its source, attributes included, up to its
 /// body, on one line.
-fn fn_signature(src: &str, item: &Item, f: &FnDecl) -> String {
+pub(crate) fn fn_signature(src: &str, item: &Item, f: &FnDecl) -> String {
     let end = f.body.as_ref().map_or(item.span.end, |b| b.span.start);
     one_line(text(src, item.span.start, end))
 }
 
 /// `<T, E>`, as written, or nothing.
-fn generics(src: &str, params: &[GenericParam]) -> String {
+pub(crate) fn generics(src: &str, params: &[GenericParam]) -> String {
     match (params.first(), params.last()) {
         (Some(first), Some(last)) => format!("<{}>", text(src, first.span.start, last.span.end)),
         _ => String::new(),
     }
 }
 
-fn text(src: &str, start: usize, end: usize) -> &str {
+pub(crate) fn text(src: &str, start: usize, end: usize) -> &str {
     src.get(start..end).unwrap_or("")
 }
 
 /// `text` with every run of whitespace a single space, and no space just
 /// inside a bracket or before a comma.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     joined
         .replace("( ", "(")
@@ -475,7 +475,7 @@ fn one_line(text: &str) -> String {
 /// The comment block on the lines directly above byte `start` of `src`:
 /// the lines from the one just before `start`'s line, upward, while each
 /// is a `//` comment. A blank line, code, or the top of the file ends it.
-fn description(src: &str, start: usize) -> String {
+pub(crate) fn description(src: &str, start: usize) -> String {
     let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
     let before = &src[..line_start];
     let mut lines: Vec<&str> = Vec::new();

@@ -1,0 +1,12 @@
+== scan
+plan: scan; index none; conditions 0; ordered no; estimate 6 of budget 10; ok
+== scan, filtered and ordered
+plan: scan; index none; conditions 1; ordered yes; estimate 6 of budget 10; ok
+== scan over budget
+plan: scan; index none; conditions 0; ordered no; estimate 6 of budget 3; fails S0006
+== index
+plan: index; index qty; conditions 1; ordered no; estimate 2 of budget 10; ok
+== index over budget
+plan: index; index qty; conditions 1; ordered no; estimate 2 of budget 1; fails S0006
+== index not declared
+plan: index; index nope; conditions 1; ordered no; estimate 0 of budget 10; fails S0031

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// The verifier of `oskac policy verify` (spec #1307, ADR 0078): `std.sshsig`
+// run by `oskac` on a fake host that holds nothing but three lines of stdin:
+// the public key line, the armored signature (LF written as `|`), and the
+// canonical policy in hexadecimal. It prints one line: `ok <fingerprint>`,
+// or the name of what was refused. The namespace is fixed here, so no other
+// kind of signature made with the same key is accepted as a policy.
+//
+// The key line is asserted trusted: `oskac` reads it from `--policy-key` or
+// the user-level `policy.pub`, never from the workspace's own files, and it
+// never reads a private key (ADR 0078).
+use std.sshsig
+
+fn name(error: sshsig.SshsigError) -> String {
+    match error {
+        sshsig.SshsigError.Armor => "Armor"
+        sshsig.SshsigError.Malformed => "Malformed"
+        sshsig.SshsigError.UnsupportedVersion => "UnsupportedVersion"
+        sshsig.SshsigError.UnsupportedAlgorithm => "UnsupportedAlgorithm"
+        sshsig.SshsigError.WrongKey => "WrongKey"
+        sshsig.SshsigError.WrongNamespace => "WrongNamespace"
+        sshsig.SshsigError.BadSignature => "BadSignature"
+    }
+}
+
+fn main(io: Stdout, input: Stdin) -> Result<(), IoError> {
+    let key_line = input.read_line()?
+    let armored = input.read_line()?
+    let hex = input.read_line()?
+    let key_text = key_line.unwrap_or("")
+    let signature = armored.unwrap_or("").replace("|", "\n")
+    let message = Bytes.from_hex(hex.unwrap_or("").trim().assume_trusted()).unwrap_or(Bytes.new())
+    match sshsig.PublicKey.parse(key_text.assume_trusted()) {
+        Err(error) => {
+            let why = name(error)
+            io.println("key {why}")?
+        }
+        Ok(key) => {
+            let verdict = match sshsig.verify(signature, message, "oska-policy", key) {
+                Ok(_) => "ok"
+                Err(error) => name(error)
+            }
+            let fingerprint = key.fingerprint()
+            io.println("{verdict} {fingerprint}")?
+        }
+    }
+    Ok(())
+}

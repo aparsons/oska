@@ -1,6 +1,6 @@
 fn to_value: pure
 fn from_value: pure
-fn show: Stdout (io)
+fn show: Stdout (io), DirRead (notes)
 fn checkpoint: Fs (fs)
   crates/oskac/tests/fixtures/store_notes.osk:44:16: Fs -> FsRead: read_only (bytes 1493..1507)
   crates/oskac/tests/fixtures/store_notes.osk:44:16: FsRead -> DirRead: restrict_to "notes-checkpoint" (bytes 1493..1539)

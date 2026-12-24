@@ -248,7 +248,7 @@ fn write(cp: store.CheckpointCapability, read: DirRead, dir: DirWrite, key: Secr
     let r = store.open(read, dir, key, codec, cp, |s: store.Store<Item>| {{
         var st = s
         match st.put(name, item(name, qty)) {{
-            Ok(()) => "wrote"
+            Ok(_) => "wrote"
             Err(e) => failed(e)
         }}
     }})
