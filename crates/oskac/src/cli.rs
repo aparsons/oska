@@ -8,7 +8,12 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac lex --tables                     Print the lexer's keyword, operator
                                            and literal tables as JSON
-    oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
+    oskac parse <file.osk> [--format=json] [--recover]
+                                           Print the syntax tree of a source
+                                           file; --recover also prints the
+                                           tree of a file with syntax errors,
+                                           with an error node for each broken
+                                           item
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
@@ -239,6 +244,10 @@ pub(crate) struct Flags {
     /// `--tables`: `oskac lex` prints the lexer's keyword, operator and
     /// literal tables as JSON instead of a file's tokens.
     pub(crate) tables: bool,
+    /// `--recover`: `oskac parse` prints the tree of a file with syntax
+    /// errors, with an `error` node for each broken item (ADR 0066), and
+    /// lists the errors on stderr.
+    pub(crate) recover: bool,
     /// `--allow-downgrade`: `oskac self update --version X` may install an
     /// older release.
     pub(crate) allow_downgrade: bool,
@@ -424,6 +433,7 @@ impl CommandLine {
                 "--update" => line.flags.update = true,
                 "--no-identify" => line.flags.no_identify = true,
                 "--tables" => line.flags.tables = true,
+                "--recover" => line.flags.recover = true,
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
@@ -546,6 +556,7 @@ mod tests {
                 update: false,
                 no_identify: false,
                 tables: false,
+                recover: false,
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,

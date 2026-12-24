@@ -9,7 +9,12 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac lex --tables                     Print the lexer's keyword, operator
                                            and literal tables as JSON
-    oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
+    oskac parse <file.osk> [--format=json] [--recover]
+                                           Print the syntax tree of a source
+                                           file; --recover also prints the
+                                           tree of a file with syntax errors,
+                                           with an error node for each broken
+                                           item
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
@@ -237,6 +242,7 @@ USAGE:
 | `--main` | `profile` | Profile `main` with its real capabilities, within the `--grant` and run limits, instead of the tests. Not with `--filter`. Any other command given it is a usage error (exit code 2). See [`oskac profile`](#oskac-profile). |
 | `--compare` | `profile` | `oskac profile --compare <before> <after>` lists what changed between two saved profiles. See [`oskac profile`](#oskac-profile). |
 | `--tables` | `lex` | `oskac lex --tables` prints the lexer's keyword, operator and literal tables as JSON and takes no file. See [`oskac lex`](#oskac-lex). |
+| `--recover` | `parse` | Print the tree of a file with syntax errors too, with an `error` node for each broken item, the errors on standard error and exit code 0. See [`oskac parse`](#oskac-parse). Any other command given it is a usage error (exit code 2). |
 | `--lib` | `new` | Lay out a library: `src/lib.osk` and no `main`. Any other command given it is a usage error (exit code 2). |
 | `--no-agent-files` | `new` | Leave out `AGENTS.md` and `CLAUDE.md`. Any other command given it is a usage error (exit code 2). |
 | `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. Any other command refuses the flag as a usage error (exit code 2). |
@@ -251,7 +257,7 @@ USAGE:
 
 ## `oskac parse`
 
-`oskac parse <file.osk>` prints the syntax tree as indented text. With `--format=json` it prints the documented AST export, described in the [AST reference](../ast.md). A parse error is printed as one diagnostic object on standard output with `--format=json`, or as text on standard error. Exit code 0 on success, 1 on a parse error.
+`oskac parse <file.osk>` prints the syntax tree as indented text. With `--format=json` it prints the documented AST export, described in the [AST reference](../ast.md). A parse error is printed as one diagnostic object on standard output with `--format=json`, or as text on standard error. Exit code 0 on success, 1 on a parse error. With `--recover` a file with syntax errors is printed too: each broken top-level item is an `error` node with its `span`, each syntax error is a line on standard error, and the exit code is 0 (see [Recovering from syntax errors](../ast.md#recovering-from-syntax-errors)).
 
 ## `oskac check`
 
