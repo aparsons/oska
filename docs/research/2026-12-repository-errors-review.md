@@ -7,7 +7,7 @@ Accessed 2026-12-24, at commit `cfde52a`. Every citation is a path and line in t
 About 70 findings. Almost none are typos. Most are text that was true once and was not updated when the code moved on. Inference: the ones to fix first are these.
 
 - The `## Unreleased` section of `CHANGELOG.md` repeats several entries, and some copies contradict each other. The release body is made from it.
-- Windows is left out of the native platforms in `oskac --help`, `llms.txt`, the plugin skill, the `AGENTS.md` template and `docs/runtime.md`.
+- Windows is left out of the native platforms in `oskac --help`, `llms.txt`, the plugin skill and the `AGENTS.md` template.
 - The documents say networking does not run. It does.
 - The two SSRF evaluation tasks are still deferred for a reason that no longer holds, so the published evaluation does not measure SSRF.
 - The compliance FAQ says releases get no provenance and no SBOM. The release workflow now makes both.
@@ -76,7 +76,7 @@ All 595 relative links and anchors in scope resolve. No doubled-word typos found
     `BigInt` → E0200 unknown type; `Int.saturating_add` → E0228. Fix: remove or mark planned.
 
 18. docs/design.md:33 "**Built-in derivations:** the compiler can generate implementations for a fixed set of traits (equality, hashing, serialization)."
-    No derivation exists: `==` on a plain struct is E0265 "does not implement `Eq`"; `#[derive(Eq)]` is E0132. Fix: remove or mark planned.
+    Equality and serialization are not derived (a hash is, `docs/checker.md:262`): `==` on a plain struct is E0265 "does not implement `Eq`"; `#[derive(Eq)]` is E0132. Fix: keep hashing, and remove or mark planned the other two.
 
 19. docs/design.md:106 "Conversions are explicit calls, such as `I32.from(x)`."
     E0228 "`I32` has no variant or function `from`". Fix: use `x.to_u8()` (language-tour.md:45).
@@ -122,7 +122,7 @@ All 595 relative links and anchors in scope resolve. No doubled-word typos found
     There are no channels or `select` (std/sched.osk: `Sched` has no methods; design.md:534 "come later"). Fix: "Running capability-holding tasks in parallel (`scope(sched)`); channels later".
 
 33. docs/checker.md (section on attenuations, and the Report `method`/`kind` fields) and cli-reference.md:726-727
-    "a call of one of the prelude's attenuation methods (`restrict_to`, `restrict_to_file`, `read_only`, `write_only`)": the report also emits `listen_only`, `restrict_to_loopback` (ran; capabilities.md output), etc. Audit `kind`: checker.md names only `assume_trusted` and `expose`, cli-reference.md:726 omits `lower`; lib.rs:386-390 has assume_trusted, expose, lower, scope_sched, scope_in_order.
+    "a call of one of the prelude's attenuation methods (`restrict_to`, `restrict_to_file`, `read_only`, `write_only`)": the report also emits `listen_only`, `restrict_to_loopback` (ran; capabilities.md output), etc. Audit `kind`: checker.md names only `assume_trusted` and `expose`, cli-reference.md:726 omits `lower`; `AuditKind::as_str` in `crates/oska-check/src/lib.rs` has assume_trusted, expose, lower, scope_sched, scope_in_order, store_mode_sealed, store_mode_authenticated, store_mode_plain and store_mode_computed.
 
 34. GLOSSARY.md: unbuilt things defined as if they exist, though the file elsewhere marks "not built": Authority policy (:75), Weakening guard (:79), Agent profile (:83), Security manifest (:87), Trace (:91), Pre-state value (:130), Target incl. `android-aarch64` (:574), Android binding (:586), Obfuscation pass (:634).
     `--guard`, `--profile=agent`, `replay`, `--obfuscate` print usage; `--target android-aarch64` → E0393; `old(x)` → E0221. Fix: add "Not built yet."
@@ -150,7 +150,7 @@ All items checked against the working tree (GitHub checks by `gh api`, REST). No
 
 1. **CHANGELOG.md, `## Unreleased` has duplicated bullets** (likely from the union merge driver)
    - L56 and L91: `std.block` (byte-identical).
-   - L48 and L80: `Store.batch` (two versions; L48 mentions `open_large`, L80 cites #1082).
+   - L48 and L80: `Store.batch` (two versions; only L48 has the `open_large` sentence).
    - L110 and L113: "Text and bytes can carry a classification".
    - L174 and L176: `Map<K, V>`.
    - L187, L199, L200: `std.dns` (three times).
@@ -195,7 +195,7 @@ All items checked against the working tree (GitHub checks by `gh api`, REST). No
    - Fix: "in the `assemble` job".
 
 10. **docs/agents/rust.md:13** "regenerates the two tables ... in `rt.osk` (`escaped_table` ... and `lowercase_table`)"
-    - `scripts/bump-rust.sh:79-87` splices three tables in rt.osk (also `uppercase_table`) and six in `std/regex.osk`. rust.md:17 also mentions only `rt.osk` unchanged.
+    - `scripts/bump-rust.sh:79-87` splices three tables in rt.osk (also `uppercase_table`) and six in `std/regex.osk`. rust.md:15 also mentions only `rt.osk` unchanged.
     - Fix: list all of them.
 
 11. **scripts/bump-rust/tables.rs:2** "Prints one of the two Unicode tables in ... rt.osk"
