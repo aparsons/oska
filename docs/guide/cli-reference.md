@@ -558,6 +558,7 @@ With `--format=json` it prints one JSON object on one line, `{"dependencies": [.
 The fixes are made in memory. At the end, each changed file is written once, replacing the old file in one step. Nothing is written, and the command says which rule refused it in an `error:` line on standard error, when:
 
 - a fix edits a file that is not one of the checked program's, the file itself or the package's modules and manifest, or its edits overlap or fall outside the file;
+- the fixed program would still hold text the parser cannot read (a syntax error, ADR 0066): a fix is written only if the file parses clean after it, so a file that stays broken, with a fix available elsewhere in it, is left byte-identical;
 - a file is a symlink, or is reached through one: no file is read or written through a symlink;
 - a file changed on disk while `oskac fix` ran;
 - the fixed program's authority is wider than the starting program's, by the rules of the [authority baseline](#authority-baseline): a function gained a capability, a function stopped being pure, a new function reaches a capability no function did, or an audit site was added. The starting program is compared once every module parses, since a module that does not parse has no authority report. So a fix applied before every module parses is never checked for widening, by this rule or any other: only the fixes after that point, and the program they leave, are compared with the starting authority.

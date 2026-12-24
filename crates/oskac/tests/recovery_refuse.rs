@@ -73,3 +73,36 @@ fn fix_leaves_a_broken_file_byte_identical() {
     assert!(!text(&out.stderr).is_empty() || !text(&out.stdout).is_empty());
     assert_untouched(&dir);
 }
+
+/// A broken function, and a sound one with a stray `;`, which has a
+/// `machine` fix of its own. Applying it would leave the broken text, so
+/// `fix` refuses the file and writes nothing.
+const BROKEN_WITH_FIXABLE: &str = "fn broken( {\n}\n\nfn main(out: Stdout) -> Result<(), IoError> {\n    out.println(\"hi\");\n}\n";
+
+#[test]
+fn fix_leaves_a_broken_file_with_a_fixable_diagnostic_byte_identical() {
+    let dir = Scratch::new("recovery_refuse", "fix_fixable");
+    std::fs::write(dir.join("app.osk"), BROKEN_WITH_FIXABLE).expect("write");
+    let out = oskac(&dir, &["fix", "app.osk"]);
+    assert_ne!(out.status.code(), Some(0));
+    assert!(
+        text(&out.stderr).contains("refusing to fix"),
+        "{}",
+        text(&out.stderr)
+    );
+    let bytes = std::fs::read(dir.join("app.osk")).expect("read");
+    assert_eq!(bytes, BROKEN_WITH_FIXABLE.as_bytes());
+}
+
+/// The same stray `;` in a file with nothing else wrong: the fix leaves a
+/// file that parses clean, so it is applied.
+#[test]
+fn fix_still_applies_a_syntax_fix_whose_result_parses_clean() {
+    let dir = Scratch::new("recovery_refuse", "fix_clean");
+    let source = "fn main(out: Stdout) -> Result<(), IoError> {\n    out.println(\"hi\");\n}\n";
+    std::fs::write(dir.join("app.osk"), source).expect("write");
+    let out = oskac(&dir, &["fix", "app.osk"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let bytes = std::fs::read_to_string(dir.join("app.osk")).expect("read");
+    assert_eq!(bytes, source.replace("\");", "\")"));
+}

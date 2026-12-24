@@ -51,7 +51,9 @@ pub enum Stop {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The starting program's tree holds an error node (`E0171`, ADR
-    /// 0066): no fix is applied next to text the parser could not read.
+    /// 0066), or a fix would leave text the parser cannot read: no fix is
+    /// applied next to it, and the program is a result only if it parses
+    /// clean.
     ErrorNode(Diagnostic),
     /// The fix of this diagnostic edits a file that is not one of the
     /// checked program's: `path`.
@@ -180,6 +182,14 @@ pub fn fix(
             baseline = Some(report.clone());
         }
     }
+    // The fixes are written only if what they leave parses clean: a syntax
+    // fix may need several rounds to get there, but none is written next
+    // to text the parser still cannot read (ADR 0066, spec #1222).
+    if !applied.is_empty() {
+        if let Some(broken) = remaining_syntax_error(&report) {
+            return refused(Refusal::ErrorNode(broken), rounds);
+        }
+    }
     if let Some(baseline) = &baseline {
         // Two functions of one name could hide a widening: that refuses
         // the run too.
@@ -202,6 +212,34 @@ pub fn fix(
         stop,
         refusal: None,
     }
+}
+
+/// A diagnostic that says the checked tree still holds broken text: the
+/// tree's `E0171`, or the first diagnostic of a report that was `recovered`
+/// from a syntax error (`E01xx` syntax errors come first in its order).
+fn remaining_syntax_error(report: &CheckReport) -> Option<Diagnostic> {
+    report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E0171")
+        .or_else(|| {
+            report
+                .recovered
+                .then(|| {
+                    report
+                        .diagnostics
+                        .iter()
+                        .find(|d| d.code.starts_with("E01"))
+                })
+                .flatten()
+        })
+        .or_else(|| {
+            report
+                .recovered
+                .then(|| report.diagnostics.first())
+                .flatten()
+        })
+        .cloned()
 }
 
 /// The first diagnostic, in the order the check reports them, whose fix
