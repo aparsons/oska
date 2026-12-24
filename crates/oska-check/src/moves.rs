@@ -27,7 +27,6 @@ use crate::ty::Ty;
 /// A tracked local: a name that holds a use-once value.
 #[derive(Clone)]
 struct Tracked {
-    name: String,
     /// Where it moved, once it has.
     moved: Option<Span>,
     /// A `ref` parameter, which cannot be moved at all.
@@ -41,6 +40,9 @@ enum Use {
     /// The value is only read in place.
     Borrow,
 }
+
+/// One branch of an `if` or `match`, run from the same start as the others.
+type BranchFn<'b, 'p> = Box<dyn Fn(&mut Pass<'p>) + 'b>;
 
 struct Pass<'a> {
     items: &'a Items,
@@ -69,8 +71,7 @@ pub(crate) fn check(items: &Items, f: &FnDecl, typing: &Typing) -> Vec<Diagnosti
     };
     if let Some(sig) = typing.signatures.get(&f.name.span) {
         for (param, ty) in f.params.iter().zip(&sig.params) {
-            let tracked = pass.tracks(ty).then(|| Tracked {
-                name: param.name.name.clone(),
+            let tracked = pass.tracks(ty).then_some(Tracked {
                 moved: None,
                 borrowed: param.by_ref,
             });
@@ -111,7 +112,6 @@ impl Pass<'_> {
                     .get(&name.span)
                     .filter(|ty| self.tracks(ty))
                     .map(|_| Tracked {
-                        name: name.name.clone(),
                         moved: None,
                         borrowed: false,
                     });
@@ -178,15 +178,6 @@ impl Pass<'_> {
         for ((_, t), moved) in self.locals.iter_mut().zip(state) {
             if let Some(t) = t {
                 t.moved = *moved;
-            }
-        }
-    }
-
-    /// Mark moved whatever either state has moved.
-    fn join(&mut self, other: &[Option<Span>]) {
-        for ((_, t), moved) in self.locals.iter_mut().zip(other) {
-            if let Some(t) = t {
-                t.moved = t.moved.or(*moved);
             }
         }
     }
@@ -298,7 +289,7 @@ impl Pass<'_> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee, Use::Borrow);
-                let arms: Vec<Box<dyn Fn(&mut Self) + '_>> = arms
+                let arms: Vec<BranchFn<'_, '_>> = arms
                     .iter()
                     .map(|arm| {
                         Box::new(move |p: &mut Self| {
@@ -309,7 +300,7 @@ impl Pass<'_> {
                             }
                             p.expr(&arm.body, how);
                             p.locals.truncate(height);
-                        }) as Box<dyn Fn(&mut Self) + '_>
+                        }) as BranchFn<'_, '_>
                     })
                     .collect();
                 let refs: Vec<&dyn Fn(&mut Self)> = arms.iter().map(|b| b.as_ref()).collect();

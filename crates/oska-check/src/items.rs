@@ -326,13 +326,13 @@ impl Items {
         if seen.iter().any(|n| n == name) {
             return None;
         }
-        let (declared, fields): (Option<UseOnce>, Vec<&Ty>) =
-            if let Some(info) = self.structs.get(name) {
-                (
-                    info.use_once,
-                    info.fields.fields.iter().map(|(_, t)| t).collect(),
-                )
-            } else if let Some(info) = self.enums.get(name) {
+        let (declared, fields): (Option<UseOnce>, Vec<&Ty>) = match self.structs.get(name) {
+            Some(info) => (
+                info.use_once,
+                info.fields.fields.iter().map(|(_, t)| t).collect(),
+            ),
+            None => {
+                let info = self.enums.get(name)?;
                 (
                     info.use_once,
                     info.variants
@@ -340,9 +340,8 @@ impl Items {
                         .flat_map(|(_, f)| f.fields.iter().map(|(_, t)| t))
                         .collect(),
                 )
-            } else {
-                return None;
-            };
+            }
+        };
         if declared.is_some() {
             return declared;
         }
