@@ -302,7 +302,7 @@ USAGE:
 
 `oskac check [path | -] [--format=json] [--release] [--baseline=<file> | --update-baseline=<file> | --grant=<file> | --guard <base>]` parses and type-checks one file, every module of a package, or one module read from [standard input](#source-from-standard-input), against the prelude and reports each function's authority. Exit code 0 when there are no diagnostics, otherwise 1; with `--baseline` or `--grant`, 3 when the program checks but its authority widened or goes past the grant; with `--guard`, 3 when the program checks but the [weakening guard](#weakening-guard) reports something.
 
-With `--format=json` the check object ends with `verdict`, which says what the exit code says, so a caller branches on one value: `ok` (exit code 0), `diagnostics` (1) `widened` (3, every way the [authority baseline](#authority-baseline) or [authority grant](#authority-grant) comparison fails) or `weakened` (3, the [weakening guard](#weakening-guard) reports something). See [output formats](#output-formats).
+With `--format=json` the check object ends with `verdict`, which says what the exit code says, so a caller branches on one value: `ok` (exit code 0), `diagnostics` (1), `widened` (3, every way the [authority baseline](#authority-baseline) or [authority grant](#authority-grant) comparison fails) or `weakened` (3, the [weakening guard](#weakening-guard) reports something). See [output formats](#output-formats).
 
 Human-readable output:
 
@@ -380,10 +380,11 @@ With `--format=json`, the check object gains `authority_diff`, just before `verd
 | `test_removed` | A `test` of the base has no test of the same name, and no test with the same body, in the tree. |
 | `test_renamed` | The same body is now a test of another name (`new_name`). |
 | `assertions_lost` | A test has fewer calls of `t.assert`, `t.assert_eq`, `t.assert_ne`, `t.assert_snapshot` and `t.fail` in its body than in the base (`before` and `after`). |
+| `test_marked_integration` | A test is newly marked `#[integration]`, so `oskac test` skips it unless given `--integration`. |
 
 A test that moved to another module of the package is no weakening. With `--format=json` the check object has a `weakening` array before `verdict`, empty when there is nothing to report; each entry has `kind`, the test's `name` and its `path` in the base. The human report ends with a `weakening against <base>:` section.
 
-The check is syntactic. It does not see an assertion that was made weaker in place, such as `t.assert(true)`, or one that no longer runs, such as a test newly marked `#[integration]`. An assertion moved into a helper function counts as lost. A base that cannot be compared (no such revision, no `.osk` file at the path, a file that does not parse) is an `error:` and exit code 1. With diagnostics, nothing is compared. There is no flag that lets a weakening pass.
+The check is syntactic: it counts assertion calls, and does not judge what they check or whether they run. It does not report an assertion made weaker in place, such as `t.assert(true)`, one inside a branch that is never taken, such as `if false { ... }`, or one after an early `return`. An assertion moved into a helper function counts as lost. A base that cannot be compared (no such revision, no `.osk` file at the path, a file that does not parse) is an `error:` and exit code 1. With diagnostics, nothing is compared. There is no flag that lets a weakening pass.
 
 ### Authority grant
 

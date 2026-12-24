@@ -124,6 +124,12 @@ fn a_test_with_fewer_assertions_is_a_weakening() {
 }
 
 #[test]
+fn a_test_newly_marked_integration_is_a_weakening() {
+    // `oskac test` skips it, so it no longer checks anything by default.
+    assert_eq!(golden_case("integration", "main.osk"), Some(3));
+}
+
+#[test]
 fn a_clean_change_reports_no_weakening_and_exits_0() {
     assert_eq!(golden_case("clean", "main.osk"), Some(0));
 }
@@ -183,6 +189,37 @@ fn a_base_that_cannot_be_compared_is_an_error() {
     git(&dir, &["rm", "--quiet", "--cached", "main.osk"]);
     git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "gone"]);
     assert_not_compared(&dir, "HEAD", "no `.osk` file");
+}
+
+/// `git replace` can make git read another commit in place of the base.
+/// The guard ignores it, so the removed test is still found.
+#[test]
+fn a_replace_ref_cannot_stand_in_for_the_base() {
+    let dir = repository("removed", "replace");
+    let rev_parse = |revision: &str| {
+        let output = Command::new("git")
+            .args(["rev-parse", revision])
+            .current_dir(&*dir)
+            .output()
+            .expect("git should run");
+        text(&output.stdout).trim().to_string()
+    };
+    let base = rev_parse("HEAD");
+    git(&dir, &["commit", "--quiet", "-am", "weakened"]);
+    let weakened = rev_parse("HEAD");
+    git(&dir, &["replace", &base, &weakened]);
+    let output = oskac(&dir, &["check", "main.osk", "--guard", &base]);
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
+}
+
+/// A file replaced by a symlink is not read through it.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_file_is_not_compared() {
+    let dir = repository("clean", "symlink");
+    std::fs::rename(dir.join("main.osk"), dir.join("other.osk")).expect("renamed");
+    std::os::unix::fs::symlink("other.osk", dir.join("main.osk")).expect("a symlink");
+    assert_not_compared(&dir, "HEAD", "main.osk");
 }
 
 #[test]

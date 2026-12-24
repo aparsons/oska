@@ -53,25 +53,24 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, base: &str) ->
 
 /// The findings for `path`, a package directory or a single file.
 fn compare(path: &str, base: &str) -> Result<Vec<Weakening>, String> {
-    let (dir, spec) = if Path::new(path).is_dir() {
-        (path, "src")
+    let (dir, spec, head) = if Path::new(path).is_dir() {
+        let package::Loaded::Package { package, .. } = package::load(path, "check") else {
+            return Err("the package cannot be read".to_string());
+        };
+        let head = package
+            .modules
+            .into_iter()
+            .map(|module| (module.path, module.source))
+            .collect();
+        (path, "src", head)
     } else {
         let (parent, name) = package::parent_and_name(path).map_err(|e| e.to_string())?;
         let parent = parent.to_str().ok_or("the path is not UTF-8")?;
-        (if parent.is_empty() { "." } else { parent }, name)
-    };
-    let head = if Path::new(path).is_dir() {
-        match package::load(path, "check") {
-            package::Loaded::Package { package, .. } => package
-                .modules
-                .into_iter()
-                .map(|module| (module.path, module.source))
-                .collect(),
-            _ => return Err("the package cannot be read".to_string()),
-        }
-    } else {
-        let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        vec![(spec.to_string(), source)]
+        // Never through a symlink, as the base has only regular files.
+        let (_, source) =
+            package::read_alone(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let dir = if parent.is_empty() { "." } else { parent };
+        (dir, name, vec![(name.to_string(), source)])
     };
     let old = base_sources(dir, spec, base)?;
     let read = |sources: Vec<(String, String)>| {

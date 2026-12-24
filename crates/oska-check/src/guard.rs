@@ -3,8 +3,8 @@
 //! between a base and the tree, without widening its authority. It is
 //! syntactic and pure: it reads the two sets of sources and nothing else.
 //!
-//! It finds tests that were removed or renamed, and tests that lost
-//! assertions. A test is matched by its name in the same file, else by its
+//! It finds tests that were removed or renamed, tests that lost
+//! assertions, and tests newly marked `#[integration]`. A test is matched by its name in the same file, else by its
 //! name in another file (it moved, and still runs), else by an identical
 //! body under another name (renamed). An assertion is a call of an
 //! asserting method of `t` written in the test's own body, so one moved
@@ -31,6 +31,8 @@ pub enum WeakeningKind {
     TestRenamed { new_name: String },
     /// It has fewer assertions than it had.
     AssertionsLost { before: usize, after: usize },
+    /// It is newly `#[integration]`, so `oskac test` skips it.
+    TestMarkedIntegration,
 }
 
 /// One entry of the guard's report.
@@ -56,6 +58,7 @@ impl Weakening {
                 "assertions_lost",
                 format!(",\"before\":{before},\"after\":{after}"),
             ),
+            WeakeningKind::TestMarkedIntegration => ("test_marked_integration", String::new()),
         };
         format!(
             "{{\"kind\":\"{kind}\",\"name\":\"{}\",\"path\":\"{}\"{detail}}}",
@@ -72,6 +75,7 @@ impl Weakening {
             WeakeningKind::AssertionsLost { before, after } => {
                 format!("lost assertions: {before} before, {after} now")
             }
+            WeakeningKind::TestMarkedIntegration => "marked #[integration]".to_string(),
         };
         format!("{}: test {:?} {what}", self.path, self.name)
     }
@@ -88,6 +92,7 @@ struct Test {
     /// The body's tokens without line breaks, so layout does not matter.
     body: Vec<TokenKind>,
     assertions: usize,
+    integration: bool,
 }
 
 impl Tests {
@@ -126,6 +131,7 @@ impl Tests {
                 name,
                 body,
                 assertions,
+                integration: item.attributes.iter().any(|a| a.name.name == "integration"),
             })
         });
         Ok(Tests(tests.collect()))
@@ -175,19 +181,25 @@ pub fn weakening(base: &[Tests], head: &[Tests]) -> Vec<Weakening> {
     }
     base.iter()
         .zip(matched)
-        .filter_map(|(old, found)| {
-            let kind = match found.and_then(|index| head.get(index)) {
-                None => WeakeningKind::TestRemoved,
-                Some(new) if new.name != old.name => WeakeningKind::TestRenamed {
+        .flat_map(|(old, found)| {
+            let new = found.and_then(|index| head.get(index));
+            let changed = match new {
+                None => Some(WeakeningKind::TestRemoved),
+                Some(new) if new.name != old.name => Some(WeakeningKind::TestRenamed {
                     new_name: new.name.clone(),
-                },
-                Some(new) if new.assertions < old.assertions => WeakeningKind::AssertionsLost {
-                    before: old.assertions,
-                    after: new.assertions,
-                },
-                Some(_) => return None,
+                }),
+                Some(new) if new.assertions < old.assertions => {
+                    Some(WeakeningKind::AssertionsLost {
+                        before: old.assertions,
+                        after: new.assertions,
+                    })
+                }
+                Some(_) => None,
             };
-            Some(Weakening {
+            let skipped = new
+                .filter(|new| new.integration && !old.integration)
+                .map(|_| WeakeningKind::TestMarkedIntegration);
+            changed.into_iter().chain(skipped).map(|kind| Weakening {
                 kind,
                 name: old.name.clone(),
                 path: old.path.clone(),
