@@ -293,6 +293,8 @@ pub(crate) mod codes {
     pub const USE_ONCE_COPIED: &str = "E0447";
     pub const USED_AFTER_MOVE: &str = "E0448";
     pub const USE_ONCE_CAPTURED: &str = "E0449";
+    pub const LINEAR_NOT_CONSUMED: &str = "E0451";
+    pub const MARKER_TOO_WEAK: &str = "E0452";
     pub const REF_PARAMETER_MOVED: &str = "E0453";
 }
 

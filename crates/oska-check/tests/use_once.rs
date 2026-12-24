@@ -134,3 +134,74 @@ fn a_list_literal_cannot_hold_a_use_once_value() {
         ["E0447"]
     );
 }
+
+const TICKET: &str = r#"linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int { self.id }
+    pub fn peek(self) -> Int { self.id }
+}
+
+"#;
+
+fn ticket_codes(body: &str) -> Vec<String> {
+    let src = format!("{TICKET}fn f(flag: Bool) -> Int {{\n{body}\n}}\n\nfn main() {{}}\n");
+    check(&src)
+        .diagnostics
+        .iter()
+        .map(|d| d.code.to_string())
+        .collect()
+}
+
+#[test]
+fn a_linear_value_that_is_consumed_is_fine() {
+    assert!(ticket_codes("    let t = Ticket(id: 1)\n    t.redeem()").is_empty());
+}
+
+#[test]
+fn a_linear_value_that_is_never_used_is_refused() {
+    assert_eq!(ticket_codes("    let t = Ticket(id: 1)\n    0"), ["E0451"]);
+}
+
+#[test]
+fn a_borrow_does_not_consume_a_linear_value() {
+    assert_eq!(
+        ticket_codes("    let t = Ticket(id: 1)\n    t.peek()"),
+        ["E0451"]
+    );
+}
+
+#[test]
+fn a_linear_value_consumed_on_one_branch_only_is_refused() {
+    assert_eq!(
+        ticket_codes("    let t = Ticket(id: 1)\n    if flag { t.redeem() } else { 0 }"),
+        ["E0451"]
+    );
+}
+
+#[test]
+fn a_linear_value_consumed_on_both_branches_is_fine() {
+    assert!(ticket_codes(
+        "    let t = Ticket(id: 1)\n    if flag { t.redeem() } else { t.redeem() + 1 }"
+    )
+    .is_empty());
+}
+
+#[test]
+fn an_early_return_must_consume_a_linear_value_too() {
+    assert_eq!(
+        ticket_codes("    let t = Ticket(id: 1)\n    if flag { return 0 }\n    t.redeem()"),
+        ["E0451"]
+    );
+}
+
+#[test]
+fn an_affine_type_may_not_hold_a_linear_field() {
+    let src = format!("{TICKET}affine struct Wallet {{ ticket: Ticket }}\n\nfn main() {{}}\n");
+    let found: Vec<String> = check(&src)
+        .diagnostics
+        .iter()
+        .map(|d| d.code.to_string())
+        .collect();
+    assert_eq!(found, ["E0452"]);
+}

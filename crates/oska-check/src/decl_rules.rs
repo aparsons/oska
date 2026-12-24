@@ -21,6 +21,7 @@ pub fn module(src: &str, module: &Module, decls: &Decls, diagnostics: &mut Vec<D
         cap_required(src, item, decls, diagnostics);
         capitalization(item, diagnostics);
         scope_confined(item, diagnostics);
+        marker_strength(item, module, diagnostics);
         if let ItemKind::Fn(f) = &item.kind {
             if f.name.name == "main" {
                 main(src, module, f, decls, diagnostics);
@@ -439,4 +440,67 @@ fn cap_required(src: &str, item: &Item, decls: &Decls, diagnostics: &mut Vec<Dia
         );
     }
     diagnostics.push(diagnostic);
+}
+
+/// A declared `affine` type may not hold a `linear` field of a type this
+/// module declares: the marker would let a value that must be consumed be
+/// dropped (`E0452`, ADR 0082).
+fn marker_strength(item: &Item, module: &Module, diagnostics: &mut Vec<Diagnostic>) {
+    use oska_syntax::ast::UseOnce;
+    let (marker, name, fields): (_, &Ident, Vec<&Type>) = match &item.kind {
+        ItemKind::Struct(s) => (s.use_once, &s.name, field_ast_types(&s.fields)),
+        ItemKind::Enum(e) => (
+            e.use_once,
+            &e.name,
+            e.variants
+                .iter()
+                .flat_map(|v| field_ast_types(&v.fields))
+                .collect(),
+        ),
+        _ => return,
+    };
+    if marker != Some(UseOnce::Affine) {
+        return;
+    }
+    let linear = |ty: &Type| -> bool {
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            if let TypeKind::Path { segments, args } = &ty.kind {
+                if let Some(last) = segments.last() {
+                    let declared_linear = module.items.iter().any(|it| match &it.kind {
+                        ItemKind::Struct(s) => {
+                            s.name.name == last.name && s.use_once == Some(UseOnce::Linear)
+                        }
+                        ItemKind::Enum(e) => {
+                            e.name.name == last.name && e.use_once == Some(UseOnce::Linear)
+                        }
+                        _ => false,
+                    });
+                    if declared_linear {
+                        return true;
+                    }
+                }
+                stack.extend(args.iter());
+            }
+        }
+        false
+    };
+    if let Some(field) = fields.into_iter().find(|t| linear(t)) {
+        diagnostics.push(Diagnostic::new(
+            codes::MARKER_TOO_WEAK,
+            format!(
+                "`{}` is declared `affine`, but this field is `linear`, so a value of `{}` \
+                 must be consumed too; declare it `linear`",
+                name.name, name.name
+            ),
+            field.span,
+        ));
+    }
+}
+
+fn field_ast_types(fields: &Fields) -> Vec<&Type> {
+    match fields {
+        Fields::Named(list) | Fields::Positional(list) => list.iter().map(|f| &f.ty).collect(),
+        Fields::Unit => Vec::new(),
+    }
 }

@@ -16,7 +16,9 @@
 
 use std::collections::HashSet;
 
-use oska_syntax::ast::{Block, Expr, ExprKind, FnDecl, Pattern, PatternKind, Stmt, StmtKind};
+use oska_syntax::ast::{
+    Block, Expr, ExprKind, FnDecl, Pattern, PatternKind, Stmt, StmtKind, UseOnce,
+};
 use oska_syntax::{Diagnostic, Span};
 
 use crate::codes;
@@ -31,6 +33,10 @@ struct Tracked {
     moved: Option<Span>,
     /// A `ref` parameter, which cannot be moved at all.
     borrowed: bool,
+    /// A `linear` value, which must be consumed on every path (`E0451`).
+    linear: bool,
+    /// Where the local is declared.
+    decl: Span,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,11 +80,14 @@ pub(crate) fn check(items: &Items, f: &FnDecl, typing: &Typing) -> Vec<Diagnosti
             let tracked = pass.tracks(ty).then_some(Tracked {
                 moved: None,
                 borrowed: param.by_ref,
+                linear: pass.items.use_once_of(ty) == Some(UseOnce::Linear),
+                decl: param.name.span,
             });
             pass.locals.push((param.name.name.clone(), tracked));
         }
     }
     pass.block(block, Use::Move);
+    pass.unconsumed(0);
     pass.out
 }
 
@@ -99,7 +108,31 @@ impl Pass<'_> {
         for (i, stmt) in block.stmts.iter().enumerate() {
             self.stmt(stmt, if i == last { tail } else { Use::Borrow });
         }
+        self.unconsumed(height);
         self.locals.truncate(height);
+    }
+
+    /// Report each `linear` local from index `from` on that no path has
+    /// consumed (`E0451`).
+    fn unconsumed(&mut self, from: usize) {
+        let found: Vec<(String, Span)> = self.locals[from..]
+            .iter()
+            .filter_map(|(name, t)| {
+                let t = t.as_ref()?;
+                (t.linear && !t.borrowed && t.moved.is_none()).then(|| (name.clone(), t.decl))
+            })
+            .collect();
+        for (name, decl) in found {
+            self.report(
+                codes::LINEAR_NOT_CONSUMED,
+                format!(
+                    "`{name}` is a `linear` value and must be consumed on every path, \
+                     but this path ends without using it; pass it on, return it, or call a \
+                     method that takes `own self`"
+                ),
+                decl,
+            );
+        }
     }
 
     fn stmt(&mut self, stmt: &Stmt, tail: Use) {
@@ -111,9 +144,11 @@ impl Pass<'_> {
                     .types
                     .get(&name.span)
                     .filter(|ty| self.tracks(ty))
-                    .map(|_| Tracked {
+                    .map(|ty| Tracked {
                         moved: None,
                         borrowed: false,
+                        linear: self.items.use_once_of(ty) == Some(UseOnce::Linear),
+                        decl: name.span,
                     });
                 self.locals.push((name.name.clone(), tracked));
             }
@@ -134,6 +169,7 @@ impl Pass<'_> {
                 if let Some(value) = value {
                     self.expr(value, Use::Move);
                 }
+                self.unconsumed(0);
             }
             StmtKind::Break | StmtKind::Continue => {}
             StmtKind::For {
@@ -187,13 +223,41 @@ impl Pass<'_> {
         let start = self.snapshot();
         let height = self.locals.len();
         let mut joined = start.clone();
+        let mut moved_in = vec![0usize; start.len()];
         for branch in branches {
             self.restore(&start);
             branch(self);
             self.locals.truncate(height);
-            for (slot, now) in joined.iter_mut().zip(self.snapshot()) {
-                *slot = slot.or(now);
+            for (i, now) in self.snapshot().into_iter().enumerate().take(start.len()) {
+                if start[i].is_none() && now.is_some() {
+                    moved_in[i] += 1;
+                }
+                joined[i] = joined[i].or(now);
             }
+        }
+        // A `linear` value consumed on some paths but not others.
+        let split: Vec<(String, Span)> = self
+            .locals
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (name, t))| {
+                let t = t.as_ref()?;
+                (t.linear
+                    && moved_in
+                        .get(i)
+                        .is_some_and(|n| *n > 0 && *n < branches.len()))
+                .then(|| (name.clone(), t.decl))
+            })
+            .collect();
+        for (name, decl) in split {
+            self.report(
+                codes::LINEAR_NOT_CONSUMED,
+                format!(
+                    "`{name}` is a `linear` value and must be consumed on every path, \
+                     but only some branches consume it"
+                ),
+                decl,
+            );
         }
         self.restore(&joined);
     }

@@ -1078,6 +1078,8 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0447` | A value of a use-once type placed where a copy would happen without a word: a list literal item. The message says why. Spans the item (ADR 0082). | None: keep the value in a variable, or in a struct that is moved. | — |
 | `E0448` | A value of a use-once type (`affine` or `linear`, or a struct or enum that holds one) used after it moved: it was bound to another name, passed as an argument, returned, or consumed by an `own self` method, and then named again. The message gives the byte where it moved. A move inside a branch counts after the branch, and a move inside a loop body counts on the next round. Spans the later use (ADR 0082). | None: use the value once, borrow it (a method with `self`, or a `ref` parameter), or bind a new value. | — |
 | `E0449` | A closure that mentions a local of a use-once type, which would capture it. Spans the name inside the closure (ADR 0082). | None: pass the value to the closure as a parameter. | — |
+| `E0451` | A value of a `linear` type that a path ends without consuming: a `linear` local, parameter or struct that is never moved on some path, a `return` before it is used, or an `if` or `match` where only some branches consume it. To consume it, pass it on, return it, or call an `own self` method. The message names the value. Spans the declaration of the value (ADR 0082). | None: consume the value on every path. | — |
+| `E0452` | A struct or enum declared `affine` that has a field of a `linear` type declared in the same module, which would let a value that must be consumed be dropped. Spans the field type (ADR 0082). | None: declare the type `linear`. | — |
 | `E0453` | A `ref` parameter that is moved: passed on as an ordinary argument, bound to another name, or returned. A `ref` parameter is read in place for the length of the call (ADR 0082). Spans the use. | None: read it in place, pass it on as another `ref` argument, or take the parameter by value. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
@@ -3423,6 +3425,73 @@ affine struct Token { id: Int }
 fn main(io: Stdout) {
     let a = Token(id: 1)
     let _ = a
+    let _ = io
+}
+```
+
+#### `E0451`
+
+```oska error=E0451
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+fn main(io: Stdout) {
+    let t = Ticket(id: 1)
+    let _ = io
+}
+```
+
+```oska fixed=E0451
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+fn main(io: Stdout) {
+    let t = Ticket(id: 1)
+    let _ = t.redeem()
+    let _ = io
+}
+```
+
+#### `E0452`
+
+```oska error=E0452
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+affine struct Wallet { ticket: Ticket }
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+```oska fixed=E0452
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+linear struct Wallet { ticket: Ticket }
+
+fn main(io: Stdout) {
     let _ = io
 }
 ```
