@@ -1,0 +1,18 @@
+fn double(n: Int) -> Int {
+    n + n
+}
+
+test "double doubles" {
+    // Reordered, with one assertion more.
+    t.assert_eq(double(0), 0)
+    t.assert_eq(double(2), 4)
+    t.assert_ne(double(2), 2)
+}
+
+test "double keeps the sign" {
+    t.assert(double(-1) < 0)
+}
+
+test "a new test" {
+    t.assert(true)
+}

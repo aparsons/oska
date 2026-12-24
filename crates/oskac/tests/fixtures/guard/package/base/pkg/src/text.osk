@@ -1,0 +1,7 @@
+test "moves to another module" {
+    t.assert(true)
+}
+
+test "goes away" {
+    t.fail("no")
+}
