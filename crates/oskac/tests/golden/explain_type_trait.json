@@ -1,0 +1,23 @@
+{
+  "command": "explain-type",
+  "type": "Describe",
+  "origin": "user",
+  "module": "pkg.main",
+  "path": "crates/oskac/tests/fixtures/explain_type.osk",
+  "span": {"start":203,"end":253},
+  "kind": "trait",
+  "errors": 0,
+  "definition": "trait Describe",
+  "description": "Something that can say what it is.",
+  "generics": [],
+  "fields": [],
+  "variants": [],
+  "methods": [
+    {"name":"describe","on":"Describe","signature":"fn describe(self) -> String","public":true}
+  ],
+  "traits": [],
+  "implemented_by": ["Note"],
+  "capability": {"is_capability":false,"toolchain":false,"holds":[]},
+  "trust": {"carries_flag":false,"fields":[],"depends_on":[],"note":"no trust flag, and it holds no `String`, `Bytes` or `Untrusted` value: always trusted."},
+  "classification": {"carries_flag":false,"ceiling":false,"fields":[],"depends_on":[],"note":"no classification, and it holds no `String`, `Bytes` or `Classified` value: always `Public`."}
+}

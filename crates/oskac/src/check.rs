@@ -96,7 +96,11 @@ pub(crate) fn render_report(
     } else {
         (
             report.authority_to_human(path),
-            diagnostics_text(&report.diagnostics),
+            format!(
+                "{}{}",
+                diagnostics_text(&report.diagnostics),
+                notes_text(&report.notes)
+            ),
         )
     };
     cache::Printed {
@@ -104,6 +108,21 @@ pub(crate) fn render_report(
         stderr,
         code: verdict.exit_code(),
     }
+}
+
+/// What `oskac check` prints after the diagnostics for each note, such as
+/// a `todo()`'s hole note: `path:line:col: note[E0298]: ...`. A note
+/// refuses nothing, so it has no fix and changes no exit code.
+pub(crate) fn notes_text(notes: &[Diagnostic]) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for note in notes {
+        let _ = match &note.location {
+            Some(location) => writeln!(text, "{location}: note[{}]: {}", note.code, note.message),
+            None => writeln!(text, "note[{}]: {}", note.code, note.message),
+        };
+    }
+    text
 }
 
 /// Print diagnostics to stderr, each after its location,

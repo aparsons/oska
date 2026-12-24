@@ -53,16 +53,20 @@ pub mod builtins;
 mod coherence;
 mod collect;
 mod const_cycles;
+pub mod context;
 pub mod contracts;
 pub mod core_ir;
 pub mod coverage;
 mod decl_rules;
 mod dependencies;
 mod dependency_authority;
+mod effects;
 #[cfg(test)]
 mod error_node_tests;
+pub mod explain_type;
 pub mod hashing;
 mod hoist;
+mod hole;
 mod infer;
 mod instantiation;
 mod items;
@@ -71,6 +75,7 @@ pub mod limits;
 mod link;
 mod lockfile;
 mod manifest;
+pub mod obligations;
 mod package;
 mod package_cache;
 mod parallel_sites;
@@ -228,6 +233,7 @@ pub(crate) mod codes {
     pub const UNKNOWN_MODULE: &str = "E0295";
     pub const UNUSED_AUTHORITY: &str = "E0296";
     pub const UNUSED_FIELD_AUTHORITY: &str = "E0297";
+    pub const HOLE: &str = "E0298";
     pub const UNTRUSTED_TEXT: &str = "E0300";
     pub const SINK_NOT_IMPORTED: &str = "E0310";
     pub const UNKNOWN_SINK_TAG: &str = "E0311";
@@ -303,6 +309,12 @@ pub struct CheckOptions {
 pub struct CheckReport {
     /// Every diagnostic, in source order.
     pub diagnostics: Vec<Diagnostic>,
+    /// Informational notes, in source order: the hole note of each
+    /// `todo()` in a normal check (`hole.rs`). A note refuses nothing, so
+    /// it is no diagnostic: the exit code, the checked program and every
+    /// caller that tests `diagnostics` are as they were without it. Empty
+    /// under `--release`.
+    pub notes: Vec<Diagnostic>,
     /// One entry per function and `impl` method, in source order.
     pub functions: Vec<FunctionAuthority>,
     /// Every audit site, in source order.
@@ -846,25 +858,28 @@ impl CheckReport {
             .map(|(key, value)| format!(",\n  \"{}\": {value}", json_escape(key)))
             .collect();
         let diagnostics: Vec<String> = self.diagnostics.iter().map(Diagnostic::to_json).collect();
-        let functions: Vec<String> = self
-            .functions
-            .iter()
-            .map(FunctionAuthority::to_json)
-            .collect();
-        let audit: Vec<String> = self.audit.iter().map(AuditSite::to_json).collect();
-        let attenuations: Vec<String> =
-            self.attenuations.iter().map(Attenuation::to_json).collect();
+        let authority = effects::section(
+            &self.functions.iter().collect::<Vec<_>>(),
+            &self.audit.iter().collect::<Vec<_>>(),
+            &self.attenuations.iter().collect::<Vec<_>>(),
+        );
         let contract_lines: Vec<String> = self
             .contracts
             .iter()
             .map(contracts::Contract::to_json)
             .collect();
+        // Present only when a note exists, so a report without one is as
+        // it always was.
+        let notes = if self.notes.is_empty() {
+            String::new()
+        } else {
+            let notes: Vec<String> = self.notes.iter().map(Diagnostic::to_json).collect();
+            format!(",\n  \"notes\": {}", json_lines(&notes))
+        };
+        let extra = format!("{notes}{extra}");
         format!(
-            "{{\n  \"diagnostics\": {},\n  \"functions\": {},\n  \"audit\": {},\n  \"attenuations\": {},\n  \"contracts\": {},\n  \"contract_counts\": {}{extra}\n}}\n",
+            "{{\n  \"diagnostics\": {},\n{authority},\n  \"contracts\": {},\n  \"contract_counts\": {}{extra}\n}}\n",
             json_lines(&diagnostics),
-            json_lines(&functions),
-            json_lines(&audit),
-            json_lines(&attenuations),
             json_lines(&contract_lines),
             contracts::counts_json(&self.contracts)
         )
@@ -1164,7 +1179,13 @@ fn check_source(
         unused_authority::fields(src, module, &decls, &field_reads, &mut diagnostics);
     }
     let contracts = contracts::report(module, &items, &modules);
-    let index = Some(position::build(module, &resolutions, &typing, &decls));
+    let index = position::build(module, &resolutions, &typing, &decls, &modules);
+    let notes = if options.release {
+        Vec::new()
+    } else {
+        hole::notes(&index, &modules)
+    };
+    let index = Some(index);
     let program = diagnostics
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));
@@ -1195,6 +1216,7 @@ fn check_source(
     attenuations.sort_by_key(|a| (a.span.start, a.span.end));
     CheckReport {
         diagnostics,
+        notes,
         functions,
         audit,
         attenuations,
