@@ -12,7 +12,8 @@ USAGE:
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
-                [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--baseline=<file> | --update-baseline=<file> | --grant=<file>
+                | --guard <base>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -20,7 +21,10 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline;
+                                           or report the tests removed,
+                                           renamed or weakened since a git
+                                           revision (--guard, exit code 3)
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -246,7 +250,7 @@ USAGE:
 | `--baseline=<file>` | `check` | Compare the program's authority with the [authority baseline](#authority-baseline) in `<file>`, and exit with 3 when it widened. Any other command refuses it as a usage error. |
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
 | `--grant=<file>` | `check`, `run`, `profile --main` | Compare the program's authority with the [authority grant](#authority-grant) in `<file>`, and exit with 3 when it goes past it; `run` then runs nothing. Not with `--baseline` or `--update-baseline`; a repeated flag, an empty file name, or the flag on any other command is a usage error (exit code 2). |
-| `--guard <base>` | `check` | Report what is [less checked](#weakening-guard) than the git revision `<base>`, and exit with 3 when anything is. Also written `--guard=<base>`. Not with `--baseline`, `--update-baseline`, `--grant` or standard input; a missing or repeated value, or the flag on any other command, is a usage error (exit code 2). |
+| `--guard=<base>` | `check` | Report what is [less checked](#weakening-guard) than the git revision `<base>`, and exit with 3 when anything is. Also written `--guard <base>`. Not with `--baseline`, `--update-baseline`, `--grant` or standard input; a missing or repeated value, or the flag on any other command, is a usage error (exit code 2). |
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
 | `--workers=<n>` | `run`, `test` | The most worker threads for tasks, a positive whole number. It beats `OSKA_WORKERS`, which beats the number of cores; `--workers=1` runs every task in order. A zero, a value that is not a whole number or a repeated flag is a usage error (exit code 2); the flag on any other command prints the usage text. |
 | `--seed=<n>` | `test` | The seed of every test's `t.sched`, a whole number. It chooses the order of the tasks of a `scope(t.sched)`, so the same seed gives the same order; the default is a fixed value. A test that used `t.sched` reports its seed: a line `seed: n (run again with --seed n)` under its failure, and `"seed":n` after `failure` in the JSON report. A seed that is not a whole number or is given twice is a usage error (exit code 2); the flag on any other command prints the usage text. |
