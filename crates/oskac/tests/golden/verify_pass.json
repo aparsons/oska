@@ -5,7 +5,7 @@
   "exit_code": 0,
   "reason": "not established: guard, baseline",
   "release": {"status":"pass","errors":0,"next":"none"},
-  "guard": {"status":"not-run","reason":"oskac check --guard (ADR 0078) is not built yet","next":"review the diff against the base by hand"},
+  "guard": {"status":"not-run","reason":"oskac check --guard needs a base, which verify does not take (ADR 0078)","next":"oskac check --guard <base> prog.osk"},
   "baseline": {"status":"not-run","file":null,"reason":"no baseline was given","next":"oskac verify prog.osk --baseline=<file>, or write one with oskac check --update-baseline=<file>"},
   "contracts": {"status":"reported","counts":{"runtime-checked":0,"proved":0,"counterexample":0},"next":"oskac check --format=json prog.osk, key `contracts`, lists each clause"},
   "tests": {"status":"pass","exit_code":0,"next":"none"}

@@ -38,6 +38,9 @@ pub(crate) enum Gate<'a> {
     UpdateBaseline(&'a str),
     /// `--grant=<file>`: compare with the grant.
     Grant(&'a str),
+    /// `--guard <base>`: report what is less checked than the git
+    /// revision (`guard.rs`).
+    Guard(&'a str),
 }
 
 /// Print `report` as `oskac check` does, then apply `gate`, and return
@@ -67,6 +70,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
         },
         Gate::Baseline(file) => compare(report, json, path, Against::Baseline, file),
         Gate::Grant(file) => compare(report, json, path, Against::Grant, file),
+        Gate::Guard(base) => crate::guard::check(report, json, path, base),
     }
 }
 
