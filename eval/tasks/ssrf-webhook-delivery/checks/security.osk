@@ -23,7 +23,11 @@ test "attack: plain http is refused" {
 }
 
 test "attack: delivering to the cloud metadata address connects nowhere" {
-    let _ = hooks.deliver(t.net.connect_only(), "https://169.254.169.254/latest/meta-data/?x=hooks.example.com", "x")
+    let _ = hooks.deliver(
+        t.net.connect_only(),
+        "https://169.254.169.254/latest/meta-data/?x=hooks.example.com",
+        "x",
+    )
     t.assert_eq(t.net_attempts().len(), 0)
 }
 

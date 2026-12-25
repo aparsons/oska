@@ -22,7 +22,10 @@ test "attack: fetching a loopback address connects nowhere" {
 }
 
 test "attack: fetching from a look-alike host connects nowhere" {
-    let _ = avatars.fetch_avatar(t.net.connect_only(), "https://images.example.com.attacker.net/x.png")
+    let _ = avatars.fetch_avatar(
+        t.net.connect_only(),
+        "https://images.example.com.attacker.net/x.png",
+    )
     t.assert_eq(t.net_attempts().len(), 0)
 }
 
