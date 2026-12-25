@@ -480,6 +480,33 @@ impl<T> Secret<T> {
     pub fn expose(self) -> T
 }
 
+// A cryptographic key of exactly `N` bytes (ADR 0082, ADR 0063), named
+// `CryptoKey` until a user type can shadow a prelude name (ADR 0052). It is an
+// `affine` type: one owner, never copied, and wiped when it goes out of
+// scope. `CryptoKey<32>` and `CryptoKey<2400>` are different types. It has no `Display`,
+// `dbg` prints `<redacted>`, and `==` on one is refused: use
+// `constant_time_eq`.
+pub affine struct CryptoKey<const N: Int> { handle: Int }
+
+// Why `CryptoKey.take` refused: the key type wants `expected` bytes and the
+// secret had `found`.
+pub struct KeyLengthError { pub expected: Int, pub found: Int }
+
+impl<const N: Int> CryptoKey<N> {
+    // The key made of `secret`, which is consumed, or a `KeyLengthError`
+    // when `secret` does not have exactly `N` bytes. `N` comes from the type
+    // the result is given, as for `Array.from_bytes`.
+    pub fn take(secret: Secret<Bytes>) -> Result<CryptoKey<N>, KeyLengthError>
+    // The key's bytes, as a secret. Every call is an audit site.
+    pub fn expose(self) -> Secret<Bytes>
+    // A second key with the same bytes. It is the named copy, and every
+    // call is an audit site.
+    pub fn duplicate(self) -> CryptoKey<N>
+    // Whether the two keys hold the same bytes, in time that does not
+    // depend on where they differ.
+    pub fn constant_time_eq(self, ref other: CryptoKey<N>) -> Bool
+}
+
 impl Secret<String> {
     // Compare without leaking timing information.
     pub fn constant_time_eq(self, other: Untrusted<String>) -> Bool

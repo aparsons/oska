@@ -55,6 +55,7 @@ mod html;
 mod int_methods;
 mod interp;
 mod intrinsics;
+mod keys;
 mod memory;
 mod net;
 mod ops;

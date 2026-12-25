@@ -909,10 +909,46 @@ impl Lowering<'_> {
         })
     }
 
+    /// A call of `CryptoKey.take`, which takes the length the result's type holds
+    /// as a last argument, because a key's length exists only in its type
+    /// (ADR 0082). `None` for any other call.
+    fn key_take(&self, span: Span, args: &[ast::Arg]) -> Option<ExprKind> {
+        let Some(Resolution::Call(callee @ Callee::Intrinsic(name))) = self.resolutions.get(&span)
+        else {
+            return None;
+        };
+        if name.as_str() != "CryptoKey.take" {
+            return None;
+        }
+        let key = self
+            .typing
+            .types
+            .get(&span)
+            .and_then(|result| result.args_of(ty::RESULT, 2))
+            .and_then(|a| a.first()?.args_of("CryptoKey", 1));
+        let Some(length) = key.and_then(|a| a.first()?.length_value()) else {
+            return Some(self.unsupported(span, "a key whose length is not known"));
+        };
+        let mut lowered: Vec<Expr> = args.iter().map(|a| self.expr(&a.value)).collect();
+        lowered.push(Expr {
+            kind: ExprKind::Int(i128::from(length), IntType::Int),
+            ty: Type::Int(IntType::Int),
+            span,
+        });
+        Some(ExprKind::Call {
+            callee: callee.clone(),
+            type_args: Vec::new(),
+            args: lowered,
+        })
+    }
+
     /// A call, as the checker resolved it: a function, a method (a mutating
     /// one writes its receiver back), a closure value, or a constructor.
     fn call(&self, span: Span, callee: &ast::Expr, args: &[ast::Arg]) -> ExprKind {
         if let Some(call) = self.array_conversion(span, callee, args) {
+            return call;
+        }
+        if let Some(call) = self.key_take(span, args) {
             return call;
         }
         let args = args.iter().map(|a| self.expr(&a.value));

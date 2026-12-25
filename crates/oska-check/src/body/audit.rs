@@ -37,6 +37,16 @@ const AUDITED: &[Audited] = &[
         kind: AuditKind::SecretExposure,
     },
     Audited {
+        type_name: "CryptoKey",
+        method: "expose",
+        kind: AuditKind::SecretExposure,
+    },
+    Audited {
+        type_name: "CryptoKey",
+        method: "duplicate",
+        kind: AuditKind::SecretExposure,
+    },
+    Audited {
         type_name: crate::builtins::DECLASSIFY,
         method: "lower",
         kind: AuditKind::Declassification,
