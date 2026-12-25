@@ -52,6 +52,8 @@
     {"name":"AcmeDomain","kind":"capability"},
     {"name":"Env","kind":"capability"},
     {"name":"Secret","kind":"struct"},
+    {"name":"CryptoKey","kind":"struct"},
+    {"name":"KeyLengthError","kind":"struct"},
     {"name":"Clock","kind":"capability"},
     {"name":"Random","kind":"capability"},
     {"name":"ClassLevel","kind":"enum"},
