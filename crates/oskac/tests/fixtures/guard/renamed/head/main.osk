@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+fn double(n: Int) -> Int {
+    n * 2
+}
+
+test "double doubles" {
+    t.assert_eq(double(2), 4)
+    t.assert_eq(double(0), 0)
+}
+
+test "the sign stays" {
+    t.assert(double(-1) < 0)
+}

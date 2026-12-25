@@ -33,11 +33,13 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         line.baseline.as_deref(),
         line.update_baseline.as_deref(),
         line.grant.as_deref(),
+        line.guard.as_deref(),
     ) {
-        (None, None, None) => None,
-        (Some(file), None, None) if !file.is_empty() => Some(Gate::Baseline(file)),
-        (None, Some(file), None) if !file.is_empty() => Some(Gate::UpdateBaseline(file)),
-        (None, None, Some(file)) if !file.is_empty() => Some(Gate::Grant(file)),
+        (None, None, None, None) => None,
+        (None, None, None, Some(base)) if !base.is_empty() => Some(Gate::Guard(base)),
+        (Some(file), None, None, None) if !file.is_empty() => Some(Gate::Baseline(file)),
+        (None, Some(file), None, None) if !file.is_empty() => Some(Gate::UpdateBaseline(file)),
+        (None, None, Some(file), None) if !file.is_empty() => Some(Gate::Grant(file)),
         // More than one, or an empty file name.
         _ => {
             eprint!("{USAGE}");
@@ -55,6 +57,10 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         },
         // `verify` compares with a baseline, and writes none.
         Some(Gate::Baseline(_)) => matches!(positional.first(), Some(&("check" | "verify"))),
+        // A module on standard input has no base.
+        Some(Gate::Guard(_)) => {
+            positional.first() == Some(&"check") && positional.get(1) != Some(&stdin::DASH)
+        }
         Some(_) => positional.first() == Some(&"check"),
     };
     if !takes_gate {
@@ -100,9 +106,10 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     }
     crate::dependencies::configure(line.package_cache.as_deref(), flags.locked);
     let updating = positional.as_slice() == ["self", "update"];
-    // Only `release` has a version and a key.
-    if (line.key.is_some() || (line.version.is_some() && !updating))
-        && positional.first() != Some(&"release")
+    // Only `release` has a version; only `release` and `policy` have a key.
+    if (line.key.is_some() && !matches!(positional.first(), Some(&("release" | "policy"))))
+        || (line.version.is_some() && !updating && positional.first() != Some(&"release"))
+        || (line.policy_key.is_some() && positional.first() != Some(&"policy"))
     {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -381,6 +388,14 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 Err((refusal, code)) => return release::refuse(&[refusal], flags.json, code),
             };
             on_target(Command::Release(options), rest.first(), flags, &[])
+        }
+        ["policy", rest @ ..] if line.program_args.is_empty() => {
+            crate::policy::command(&crate::policy::Request {
+                args: rest,
+                key: line.key.as_deref(),
+                policy_key: line.policy_key.as_deref(),
+                json: flags.json,
+            })
         }
         ["audit", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             crate::audit::command(rest.first().copied(), flags.json)

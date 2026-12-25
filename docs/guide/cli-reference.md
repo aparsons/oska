@@ -12,7 +12,8 @@ USAGE:
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
-                [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--baseline=<file> | --update-baseline=<file> | --grant=<file>
+                | --guard <base>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -20,7 +21,10 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline;
+                                           or report the tests removed,
+                                           renamed or weakened since a git
+                                           revision (--guard, exit code 3)
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -116,6 +120,18 @@ USAGE:
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac policy sign [file] --key <ssh-key> [--format=json]
+                                           Sign the canonical form of an
+                                           authority policy (default
+                                           oska-policy.json) with the SSH
+                                           Ed25519 key; writes <file>.sig
+    oskac policy verify [file] [--policy-key <public-key>] [--format=json]
+                                           Verify the policy's signature with
+                                           the public key (default policy.pub
+                                           in the Oska home), and refuse a
+                                           version lower than the last accepted
+    oskac policy canonical [file]          Print the canonical form that is
+                                           signed
     oskac audit [path] [--format=json]     List each dependency of a package
                                            with its version, its authority and
                                            the approval that covers it
@@ -246,6 +262,7 @@ USAGE:
 | `--baseline=<file>` | `check` | Compare the program's authority with the [authority baseline](#authority-baseline) in `<file>`, and exit with 3 when it widened. Any other command refuses it as a usage error. |
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
 | `--grant=<file>` | `check`, `run`, `profile --main` | Compare the program's authority with the [authority grant](#authority-grant) in `<file>`, and exit with 3 when it goes past it; `run` then runs nothing. Not with `--baseline` or `--update-baseline`; a repeated flag, an empty file name, or the flag on any other command is a usage error (exit code 2). |
+| `--guard=<base>` | `check` | Report what is [less checked](#weakening-guard) than the git revision `<base>`, and exit with 3 when anything is. Also written `--guard <base>`. Not with `--baseline`, `--update-baseline`, `--grant` or standard input; a missing or repeated value, or the flag on any other command, is a usage error (exit code 2). |
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
 | `--workers=<n>` | `run`, `test` | The most worker threads for tasks, a positive whole number. It beats `OSKA_WORKERS`, which beats the number of cores; `--workers=1` runs every task in order. A zero, a value that is not a whole number or a repeated flag is a usage error (exit code 2); the flag on any other command prints the usage text. |
 | `--seed=<n>` | `test` | The seed of every test's `t.sched`, a whole number. It chooses the order of the tasks of a `scope(t.sched)`, so the same seed gives the same order; the default is a fixed value. A test that used `t.sched` reports its seed: a line `seed: n (run again with --seed n)` under its failure, and `"seed":n` after `failure` in the JSON report. A seed that is not a whole number or is given twice is a usage error (exit code 2); the flag on any other command prints the usage text. |
@@ -266,7 +283,8 @@ USAGE:
 | `--embed-encrypt=<key-source>` | `build` | Encrypt every embedded asset in the build, with a key read once from `<key-source>`: `env:<VAR>` (that one environment variable) or `file:<path>` (that one file). Required when the flag is given; a missing or malformed key source is a build error. Any other command given it is a usage error (exit code 2). |
 | `--embed-obscure` | `build` | Obscure every embedded asset in the build with a key compiled into the binary; raises the cost of a casual scan, never a substitute for `--embed-encrypt`'s externally supplied key. The two flags compose. Any other command given it is a usage error (exit code 2). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
-| `--key=<file>` | `release` | The SSH private key that signs the release's `SHA256SUMS`. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--key=<file>` | `release`, `policy` | The SSH private key that signs the release's `SHA256SUMS`, or, for `policy sign`, the authority policy. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--policy-key=<file>` | `policy` | The public key `oskac policy verify` checks a policy's signature with, instead of `policy.pub` in the Oska home. Also written `--policy-key <file>`. Any other command given it is a usage error (exit code 2). |
 | `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |
 | `--dry-run` | `fix` | Print the diff the fixes would make, and write nothing. The other commands accept the flag and ignore it. |
 | `--placeholders` | `fix` | Also apply fixes whose applicability is `placeholders`, such as `E0253`'s `todo()` arms. The other commands accept the flag and ignore it. |
@@ -295,9 +313,9 @@ USAGE:
 
 ## `oskac check`
 
-`oskac check [path | -] [--format=json] [--release] [--baseline=<file> | --update-baseline=<file> | --grant=<file>]` parses and type-checks one file, every module of a package, or one module read from [standard input](#source-from-standard-input), against the prelude and reports each function's authority. Exit code 0 when there are no diagnostics, otherwise 1; with `--baseline` or `--grant`, 3 when the program checks but its authority widened or goes past the grant.
+`oskac check [path | -] [--format=json] [--release] [--baseline=<file> | --update-baseline=<file> | --grant=<file> | --guard <base>]` parses and type-checks one file, every module of a package, or one module read from [standard input](#source-from-standard-input), against the prelude and reports each function's authority. Exit code 0 when there are no diagnostics, otherwise 1; with `--baseline` or `--grant`, 3 when the program checks but its authority widened or goes past the grant; with `--guard`, 3 when the program checks but the [weakening guard](#weakening-guard) reports something.
 
-With `--format=json` the check object ends with `verdict`, which says what the exit code says, so a caller branches on one value: `ok` (exit code 0), `diagnostics` (1) or `widened` (3, every way the [authority baseline](#authority-baseline) or [authority grant](#authority-grant) comparison fails). See [output formats](#output-formats).
+With `--format=json` the check object ends with `verdict`, which says what the exit code says, so a caller branches on one value: `ok` (exit code 0), `diagnostics` (1), `widened` (3, every way the [authority baseline](#authority-baseline) or [authority grant](#authority-grant) comparison fails) or `weakened` (3, the [weakening guard](#weakening-guard) reports something). See [output formats](#output-formats).
 
 Human-readable output:
 
@@ -365,6 +383,21 @@ With `--format=json`, the check object gains `authority_diff`, just before `verd
 `verdict` is `widened` exactly when `fails` is `true`.
 
 `baseline_oskac` is the version that wrote the baseline, or `null` for a saved report; when it differs from the running `oskac`, the human output says so, since a new release can change what the report records. `added` lists, in `new_kinds`, the entries no baseline function covers. Each `count` is how many sites were added or removed.
+
+### Weakening guard
+
+`oskac check --guard <base> [path]` compares the file or package with the same path in the git revision `<base>`, such as `main` or `HEAD`, and reports the tests that make it less checked. It needs `git` on `PATH`. It reads the sources as they are committed in `<base>` and as they are in the working tree, and compares:
+
+| `kind` | Meaning |
+| --- | --- |
+| `test_removed` | A `test` of the base has no test of the same name, and no test with the same body, in the tree. |
+| `test_renamed` | The same body is now a test of another name (`new_name`). |
+| `assertions_lost` | A test has fewer calls of `t.assert`, `t.assert_eq`, `t.assert_ne`, `t.assert_snapshot` and `t.fail` in its body than in the base (`before` and `after`). |
+| `test_marked_integration` | A test is newly marked `#[integration]`, so `oskac test` skips it unless given `--integration`. |
+
+A test that moved to another module of the package is no weakening. With `--format=json` the check object has a `weakening` array before `verdict`, empty when there is nothing to report; each entry has `kind`, the test's `name` and its `path` in the base. The human report ends with a `weakening against <base>:` section.
+
+The check is syntactic: it counts assertion calls, and does not judge what they check or whether they run. It does not report an assertion made weaker in place, such as `t.assert(true)`, one inside a branch that is never taken, such as `if false { ... }`, or one after an early `return`. An assertion moved into a helper function counts as lost. A base that cannot be compared (no such revision, no `.osk` file at the path, a file that does not parse) is an `error:` and exit code 1. With diagnostics, nothing is compared. There is no flag that lets a weakening pass.
 
 ### Authority grant
 
@@ -519,6 +552,17 @@ The first line puts the name and the version under the signature, so a signed re
 | `0` | The release was written and signed. |
 | `1` | The checker refused the program, the directory could not be written or already exists (`E0391`), the key is missing, is not an SSH signing key, or could not sign (`E0396`), or the program's name cannot name a release (`E0397`). |
 | `2` | The version is missing or is not `X.Y.Z` (`E0395`), or the program uses something the native backend cannot compile yet (`E0371`, `E0390`), or the backend's code would depend on a secret (`E0398`, a bug in `oskac`). |
+
+## `oskac policy`
+
+`oskac policy sign [file] --key <ssh-key>`, `oskac policy verify [file] [--policy-key <public-key>]` and `oskac policy canonical [file]` sign and check an **authority policy** ([ADR 0078](../adr/0078-authority-policy-is-signed-by-a-human-key-and-a-guard-reports-weakening.md)). `file` is `oska-policy.json` in the current directory unless named. A project with no policy key is advisory: nothing here is needed to run `check`, `run` or `build` as before.
+
+- A policy is a JSON object with a `version`, a whole number from 0 up, and whole numbers (no fractions, exponents or signs) everywhere else. Its **canonical form** is compact JSON in UTF-8 with object keys in byte order and one final line feed, so line ends, indentation and key order do not matter and every platform signs the same bytes. `policy canonical` prints it.
+- `policy sign` signs the canonical form with your Ed25519 key by running your `ssh-keygen` (so a key with a passphrase asks for it), in the namespace `oska-policy`, and writes `<file>.sig`. It is the only command that reads a private key (to check it is one, then hands the path to `ssh-keygen`). The signature is written to a temporary file and renamed, so an existing `<file>.sig` is replaced whole. A file that is not a valid policy, a key that is missing or is not a private key, or a failed signing writes nothing and exits with 1.
+- `policy verify` checks `<file>.sig` with `std.sshsig`, run by `oskac` itself, against a public key from `--policy-key` or `policy.pub` in the Oska home (`OSKA_HOME`, else `.oska` in the user's home). The default location is outside the workspace, so an agent that writes files cannot swap it; `--policy-key` accepts any path you give it, so give one outside the workspace. It never reads a private key. The last accepted version is remembered per verifying key (its fingerprint), not per file path, so an old signed policy copied elsewhere is refused too. It exits with 1 and says why when the key is missing, the policy is unsigned, the file or the signature changed, or the key is not the one that signed.
+- The version only goes up: the Oska home remembers the highest version accepted for each policy file (`policy/<hash of the file's path>.version`), and a signed policy with a lower version is refused. The same version and a higher one are accepted; accepting a higher one raises the record. Delete that file to forget it.
+
+With `--format=json`, a refusal is `{"ok":false,"error":"<kind>","message":"..."}` on standard output (kinds: `unreadable`, `invalid_policy`, `key_missing`, `not_a_private_key`, `not_a_public_key`, `unsigned`, `bad_signature`, `wrong_key`, `rollback`, `ssh_keygen`, `unwritable`, `no_home`, `state`, `internal`), and a success is `{"ok":true,"policy":...,"version":N,...}`. A wrong command line exits with 2.
 
 ## `oskac audit`
 
@@ -725,7 +769,7 @@ One object on standard output, produced even when there are diagnostics:
 - `functions`: one entry per function and method, in source order. `name` is the function's name, `Type.method` for a method of an inherent `impl`, or `<Type as Trait>.method` for one of `impl Trait for Type`, with a generic trait's arguments, as in `<AppError as From<IoError>>.from`, and a generic type's arguments, as in `<Pair<Int> as Show>.show`; in a package `pkg.` and the module path come first, as in `pkg.util.text.shout` or `pkg.main.main`, and a method is named by its type's module. No two entries share a name. `"pub":true` marks a function declared `pub`. `authority` lists the built-in capabilities it can reach, in order of first appearance. `via` lists each capability-bearing parameter and what it supplies, with a method's receiver as `self`; a parameter whose type is or holds a bounded type parameter is listed too, naming it in `generics`. `pure` is `true` when `via` is empty.
 - `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion, `expose` for a secret exposure, `scope_sched` for a `scope(sched)`, or `scope_in_order` for a `scope` with no `Sched` that spawns a task that captures a capability, and `span` covers the whole call (the whole block, for a scope). `scope_in_order` is a note, not an error: that task runs in spawn order, and holding a `Sched` (`scope(sched)`) is what lets it run in parallel (ADR 0046). A scope of tasks that capture no capability has no site.
 - `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `read_only` or `write_only`, `source` and `result` are the capability kinds before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.
-- `verdict`: always the last key. `ok` with exit code 0, `diagnostics` with exit code 1, or `widened` with exit code 3 when the program checks but a comparison of its authority with `--baseline` or `--grant` fails (a function widened or became impure, a new audit site, or a new kind). With `--baseline` or `--grant`, `authority_diff` comes just before it. An `error:` that stops the check, such as an unreadable file, baseline or grant, prints no check object.
+- `verdict`: always the last key. `ok` with exit code 0, `diagnostics` with exit code 1, `widened` with exit code 3 when the program checks but a comparison of its authority with `--baseline` or `--grant` fails (a function widened or became impure, a new audit site, or a new kind), or `weakened` with exit code 3 when the [weakening guard](#weakening-guard) reports something, with its `weakening` array just before it. With `--baseline` or `--grant`, `authority_diff` comes just before it. An `error:` that stops the check, such as an unreadable file, baseline or grant, prints no check object.
 
 A parse error is reported alone, with empty `functions`, `audit` and `attenuations`.
 
@@ -811,7 +855,7 @@ A name that is no type exits with 2 and gives the closest names (`unknown_type`,
 
 ## `oskac verify`
 
-`oskac verify [path] [--baseline=<file>] [--json]` answers "is this ready" in one object: the release check (`oskac check --release`), the authority baseline when you pass one, the contract counts by status, and the tests (`oskac test`). Each part has a `status` and the `next` command to run. It adds no rule and never says more than the checker established: a part that did not run says `not-run` with its `reason`, and then the verdict is `incomplete`, not `ok`, with exit code 0 when nothing failed. Today the guard (`oskac check --guard`) is not built, so a passing program is `incomplete`. The exit codes of failures are `oskac check`'s: 1 for a diagnostic, a failed test or a `counterexample` contract, 3 when the authority went past the baseline (3 wins over 1). It runs your tests, so it runs your program's test code; it writes no file and uses no network of its own. See the [checker reference](../checker.md#agent-queries).
+`oskac verify [path] [--baseline=<file>] [--json]` answers "is this ready" in one object: the release check (`oskac check --release`), the authority baseline when you pass one, the contract counts by status, and the tests (`oskac test`). Each part has a `status` and the `next` command to run. It adds no rule and never says more than the checker established: a part that did not run says `not-run` with its `reason`, and then the verdict is `incomplete`, not `ok`, with exit code 0 when nothing failed. It takes no base for the [weakening guard](#weakening-guard) (run `oskac check --guard <base>` for that), so a passing program is `incomplete`. The exit codes of failures are `oskac check`'s: 1 for a diagnostic, a failed test or a `counterexample` contract, 3 when the authority went past the baseline (3 wins over 1). It runs your tests, so it runs your program's test code; it writes no file and uses no network of its own. See the [checker reference](../checker.md#agent-queries).
 
 ## `oskac explain`
 
