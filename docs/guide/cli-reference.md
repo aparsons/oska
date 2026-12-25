@@ -23,8 +23,8 @@ USAGE:
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline;
-                                           or report the tests removed,
-                                           renamed or weakened since a git
+                                           or report what is less
+                                           checked than a git
                                            revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
@@ -393,7 +393,7 @@ With `--format=json`, the check object gains `authority_diff`, just before `verd
 
 ### Weakening guard
 
-`oskac check --guard <base> [path]` compares the file or package with the same path in the git revision `<base>`, such as `main` or `HEAD`, and reports the tests that make it less checked. It needs `git` on `PATH`. It reads the sources as they are committed in `<base>` and as they are in the working tree, and compares:
+`oskac check --guard <base> [path]` compares the file or package with the same path in the git revision `<base>`, such as `main` or `HEAD`, and reports what makes it less checked. It needs `git` on `PATH`. It reads the sources as they are committed in `<base>` and as they are in the working tree, and compares:
 
 | `kind` | Meaning |
 | --- | --- |
@@ -401,12 +401,28 @@ With `--format=json`, the check object gains `authority_diff`, just before `verd
 | `test_renamed` | The same body is now a test of another name (`new_name`). |
 | `assertions_lost` | A test has fewer calls of `t.assert`, `t.assert_eq`, `t.assert_ne`, `t.assert_snapshot` and `t.fail` in its body than in the base (`before` and `after`). |
 | `test_marked_integration` | A test is newly marked `#[integration]`, so `oskac test` skips it unless given `--integration`. |
+| `contract_removed` | A `requires` or `ensures` condition of a function, method or trait method of the base is gone or was rewritten (`clause`, `text`). |
+| `contract_trivial` | The condition is gone and the function now has a `true` one. |
+| `contract_disjunct` | The condition is now one side of an `\|\|` (`now`). |
+| `contract_count_lower` | The tree has fewer `requires` and `ensures` clauses than the base (`before`, `after`). |
+| `new_audit_site` | An item calls `assume_trusted`, `expose`, `lower` or a store opened by mode (`call`) more often than the item of that name did in the base. |
+| `approved_grown` | An entry of `oska.toml [approved]` is new or gained a kind (`gained`). Package directories only. |
 
-A test that moved to another module of the package is no weakening. With `--format=json` the check object has a `weakening` array before `verdict`, empty when there is nothing to report; each entry has `kind`, the test's `name` and its `path` in the base. The human report ends with a `weakening against <base>:` section.
+A test that moved to another module of the package is no weakening. A contract condition is split at its `&&`s and compared as tokens, so adding a condition, splitting a clause in two and renaming the result of `ensures` are no weakening; a function renamed with the same contracts is matched. Any other rewrite of a condition is flagged, also a stronger one. With `--format=json` the check object has a `weakening` array before `verdict`, empty when there is nothing to report; each entry has `kind`, the `name` of the test, function or `[approved]` alias, and its `path` in the base (for `new_audit_site`, the path that calls it now; both are empty for `contract_count_lower`). The human report ends with a `weakening against <base>:` section.
 
-The check is syntactic: it counts assertion calls, and does not judge what they check or whether they run. It does not report an assertion made weaker in place, such as `t.assert(true)`, one inside a branch that is never taken, such as `if false { ... }`, or one after an early `return`. An assertion moved into a helper function counts as lost. A base that cannot be compared (no such revision, no `.osk` file at the path, a file that does not parse) is an `error:` and exit code 1. With diagnostics, nothing is compared. There is no flag that lets a weakening pass.
+The check is syntactic: it counts assertion calls, and does not judge what they check or whether they run. It does not follow a condition into the function it calls, and it finds audited calls by method name without type-checking, so your own method named `expose` or `lower` is counted too. It does not report an assertion made weaker in place, such as `t.assert(true)`, one inside a branch that is never taken, such as `if false { ... }`, or one after an early `return`. An assertion moved into a helper function counts as lost. A base that cannot be compared (no such revision, no `.osk` file at the path, a file that does not parse) is an `error:` and exit code 1. With diagnostics, nothing is compared. There is no flag that lets a weakening pass; only a [signed policy](#approving-a-flagged-change) does.
 
-With a [policy key](#policy-enforcement) configured, `--guard` runs beside the policy, never instead of it. The report has the `weakening` array and the `policy` object, and both `error:` lines when both fail; the exit code is 3 if either does, with `verdict` `unauthorized` when the policy refuses the program and `weakened` when only the guard reports. The signed policy cannot permit a weakening yet. A base that cannot be compared is exit code 1, or 3 and `unauthorized`, with no `weakening` array, when the policy also refuses the program.
+With a [policy key](#policy-enforcement) configured, `--guard` runs beside the policy, never instead of it. The report has the `weakening` array and the `policy` object, and both `error:` lines when both fail; the exit code is 3 if either does, with `verdict` `unauthorized` when the policy refuses the program and `weakened` when only the guard reports. A base that cannot be compared is exit code 1, or 3 and `unauthorized`, with no `weakening` array, when the policy also refuses the program.
+
+#### Approving a flagged change
+
+A legitimate refactor can be flagged. A person approves it in the signed policy, so this needs a [policy key](#policy-enforcement) and a package directory:
+
+1. Run `oskac check --guard <base> --format=json .` and read the change. With a policy configured, each `weakening` entry ends with an `id`, a hash of the entry and of the code before and after.
+2. Copy each entry you approve, the whole object, into the `permit_weakening` array of `oska-policy.json`.
+3. Raise `version` and run `oskac policy sign oska-policy.json --key <key>`.
+
+A permitted entry stays in the report, marked `"permitted":true`, and the exit code is 0 when every entry is permitted and the policy covers the program. A further edit of the same test or function changes the `id`, so the approval does not cover it. A policy that does not verify permits nothing. A `new_audit_site` needs no entry: the policy's `baseline` must already cover the site, or the result is `unauthorized`. Remove the entries in the next version you sign after the change merges: until then they would also permit the identical change made again.
 
 ### Authority grant
 

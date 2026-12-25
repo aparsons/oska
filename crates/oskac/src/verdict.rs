@@ -102,11 +102,10 @@ pub(crate) fn check_json(
 /// then the verdict.
 pub(crate) fn guard_json(
     report: &CheckReport,
-    found: &[Weakening],
+    entries: &[String],
     policy: Option<&str>,
     verdict: Verdict,
 ) -> String {
-    let entries: Vec<String> = found.iter().map(Weakening::to_json).collect();
     let weakening = if entries.is_empty() {
         "[]".to_string()
     } else {

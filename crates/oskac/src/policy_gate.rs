@@ -28,7 +28,9 @@
 //!
 //! `--guard <base>` runs beside the policy, never instead of it: the
 //! report carries both, `unauthorized` wins over `weakened`, and either
-//! one is exit code 3. A signed policy permits no weakening yet (#1316).
+//! one is exit code 3. A verified policy permits a weakening that its
+//! `permit_weakening` array lists as the report writes it, `id` included,
+//! and every new audit site, which its `baseline` already had to cover.
 //!
 //! With no key, `check` is as before, and every authority report is
 //! labelled advisory.
@@ -38,12 +40,13 @@ use std::process::ExitCode;
 use std::sync::OnceLock;
 
 use oska_check::authority_diff::{diff_against, Against, AuthorityDiff, AuthorityRecord};
+use oska_check::guard::{Weakening, WeakeningKind};
 use oska_check::CheckReport;
 
 use crate::authority_gate::{self, Gate};
 use crate::json::{quote, Json};
 use crate::verdict::{check_json, guard_json, Verdict};
-use crate::{policy, self_cmd};
+use crate::{policy, self_cmd, sha256};
 
 /// The policy file looked for when `--policy` names none.
 const DEFAULT_POLICY: &str = "oska-policy.json";
@@ -174,9 +177,20 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         .as_ref()
         .and_then(|(base, found)| Some((*base, found.as_ref().ok()?.as_slice())));
     let baseline_verdict = Verdict::of(report, compared.as_ref().map(|(_, _, d)| d));
+    let permitted = Permitted::of(outcome.as_ref().ok());
+    let entries: Vec<(&Weakening, String, bool)> = found
+        .iter()
+        .flat_map(|(_, found)| *found)
+        .map(|entry| permitted.judge(entry))
+        .collect();
+    let refused: Vec<Weakening> = entries
+        .iter()
+        .filter(|(_, _, permitted)| !permitted)
+        .map(|(entry, _, _)| (*entry).clone())
+        .collect();
     let verdict = match (&outcome, found) {
         (Err(_), _) => Verdict::Unauthorized,
-        (Ok(_), Some((_, found))) => Verdict::guarded(found),
+        (Ok(_), Some(_)) => Verdict::guarded(&refused),
         (Ok(_), None) => baseline_verdict,
     };
     let shown = compared
@@ -184,8 +198,9 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         .map(|(kind, f, d)| authority_gate::shown_diff(d, json, *kind, f));
     if json {
         let section = policy_json(&file, &outcome);
+        let written: Vec<String> = entries.iter().map(|(_, json, _)| json.clone()).collect();
         let object = match found {
-            Some((_, found)) => guard_json(report, found, Some(&section), verdict),
+            Some(_) => guard_json(report, &written, Some(&section), verdict),
             None => check_json(report, shown.as_deref(), Some(&section), verdict),
         };
         out!("{object}");
@@ -194,8 +209,19 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         if let Some(shown) = &shown {
             out!("{shown}");
         }
-        if let Some((base, found)) = found {
-            crate::guard::print_section(base, found);
+        if let Some((base, _)) = found {
+            let lines: Vec<String> = entries
+                .iter()
+                .map(|(entry, _, permitted)| {
+                    let note = if *permitted {
+                        " (permitted by the signed policy)"
+                    } else {
+                        ""
+                    };
+                    format!("{}{note}", entry.to_human())
+                })
+                .collect();
+            crate::guard::print_section(base, &lines);
         }
         match &outcome {
             Ok(verified) => outln!(
@@ -218,8 +244,15 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
             eprintln!("error: {}", authority_gate::widened_message(*kind, f));
         }
     }
-    if let Some((base, found)) = found {
-        crate::guard::explain(base, found);
+    if let Some((base, _)) = found {
+        crate::guard::explain(base, !refused.is_empty());
+        if !refused.is_empty() && outcome.is_ok() {
+            eprintln!(
+                "error: a person approves a flagged change by copying its `weakening` entry \
+                 (`--format=json`) into `permit_weakening` of {file}, raising its `version`, and \
+                 running `oskac policy sign {file} --key <key>`"
+            );
+        }
     }
     if let Err(denial) = &outcome {
         eprintln!(
@@ -230,6 +263,50 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         );
     }
     ExitCode::from(verdict.exit_code())
+}
+
+/// What a verified policy permits of the guard's findings; nothing without
+/// one.
+struct Permitted {
+    verified: bool,
+    entries: Vec<Json>,
+}
+
+impl Permitted {
+    fn of(verified: Option<&policy::Verified>) -> Permitted {
+        let entries = verified
+            .and_then(|v| Json::parse(&v.canonical).ok())
+            .and_then(|policy| match policy.get("permit_weakening") {
+                Some(Json::Arr(entries)) => Some(entries.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        Permitted {
+            verified: verified.is_some(),
+            entries,
+        }
+    }
+
+    /// The entry, its JSON with the `id` of the change and, when the
+    /// policy permits it, `"permitted":true`, and whether it does.
+    fn judge<'a>(&self, entry: &'a Weakening) -> (&'a Weakening, String, bool) {
+        let mut json = entry.to_json();
+        json.pop();
+        let digest = sha256::digest(format!("{json}\n{}", entry.subject).as_bytes());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        json.push_str(&format!(",\"id\":\"sha256:{hex}\"}}"));
+        // The policy is canonical: its keys are sorted.
+        let listed = Json::parse(&json)
+            .and_then(|value| policy::sorted(&value))
+            .is_ok_and(|value| self.entries.contains(&value));
+        let audit = matches!(entry.kind, WeakeningKind::NewAuditSite { .. });
+        let permitted = self.verified && (audit || listed);
+        if permitted {
+            json.pop();
+            json.push_str(",\"permitted\":true}");
+        }
+        (entry, json, permitted)
+    }
 }
 
 fn policy_file(path: &str) -> String {
