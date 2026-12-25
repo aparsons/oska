@@ -66,6 +66,10 @@ const EXEMPT: &[(&str, &str)] = &[
     ("TestContext.net_attempts", NATIVE_NET_ATTEMPTS),
     ("Spawn", "process spawning has no runtime yet"),
     ("Sched", "scheduling has no runtime yet"),
+    (
+        "CryptoKey",
+        "gap: the native backends do not implement `CryptoKey` yet (ticket #1361)",
+    ),
 ];
 
 /// How a [`CALLS`] program is run.
