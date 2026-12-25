@@ -181,7 +181,9 @@ impl Body<'_, '_> {
         };
         match args.get(1).map(|code| self.ty(&code.ty)) {
             Some(Type::Fn { cap, .. }) => !cap,
-            _ => true,
+            // An unknown closure is treated as one that holds a capability,
+            // as the interpreter does.
+            _ => false,
         }
     }
 

@@ -767,10 +767,58 @@ fn main(io: Stdout) -> Result<(), IoError> {
 #[test]
 fn a_panic_in_a_task_ends_the_program_the_same_way_on_a_threaded_build() {
     let plain = build_run_all(PANICKING_TASK, false);
-    eprintln!("{plain:?}");
+    assert_eq!(plain.0, 101, "{plain:?}");
+    assert!(plain.2.contains("boom"), "{plain:?}");
     for _ in 0..10 {
-        let threaded = build_run_all(PANICKING_TASK, true);
-        eprintln!("{threaded:?}");
-        assert_eq!(threaded, plain);
+        assert_eq!(build_run_all(PANICKING_TASK, true), plain);
+    }
+}
+
+/// A run under a limit sends no task to the pool: the lowering never
+/// calls `task_dispatch` (ADR 0046), so it is not in the module; without a
+/// limit it is.
+#[test]
+fn a_run_under_a_limit_never_dispatches_a_task() {
+    let program = oska_check::check_module(TASKS)
+        .program
+        .expect("the program checks");
+    let rt = oska_check::check_toolchain_rt()
+        .program
+        .expect("std.rt checks");
+    let target = Target::host().expect("a Linux host with a target");
+    let dispatches = |limits: oska_check::limits::Limits| {
+        crate::lower::program_threaded_under(
+            &program,
+            &rt,
+            &crate::Unplaced,
+            crate::lower::Entry::Main,
+            target,
+            limits,
+        )
+        .expect("the program lowers")
+        .functions
+        .iter()
+        .any(|function| function.name.ends_with("task_dispatch"))
+    };
+    assert!(dispatches(oska_check::limits::Limits::NONE));
+    for limits in [
+        oska_check::limits::Limits {
+            max_steps: Some(1 << 40),
+            ..oska_check::limits::Limits::NONE
+        },
+        oska_check::limits::Limits {
+            max_memory: Some(1 << 40),
+            ..oska_check::limits::Limits::NONE
+        },
+        oska_check::limits::Limits {
+            timeout: Some(1 << 30),
+            ..oska_check::limits::Limits::NONE
+        },
+        oska_check::limits::Limits {
+            max_output: Some(1 << 40),
+            ..oska_check::limits::Limits::NONE
+        },
+    ] {
+        assert!(!dispatches(limits), "{limits:?}");
     }
 }

@@ -352,17 +352,20 @@ pub(crate) fn program_threaded(
     kind: Entry,
     target: Target,
 ) -> Result<ir::Module, Diagnostic> {
-    program_for(
-        user,
-        rt,
-        locate,
-        kind,
-        target,
-        Limits::NONE,
-        false,
-        false,
-        true,
-    )
+    program_threaded_under(user, rt, locate, kind, target, Limits::NONE)
+}
+
+/// [`program_threaded`] for a run under `limits`.
+#[cfg(test)]
+pub(crate) fn program_threaded_under(
+    user: &Program,
+    rt: &Program,
+    locate: &dyn Locate,
+    kind: Entry,
+    target: Target,
+    limits: Limits,
+) -> Result<ir::Module, Diagnostic> {
+    program_for(user, rt, locate, kind, target, limits, false, false, true)
 }
 
 /// [`program`] for `wasm32` (ADR 0047): the IR is lowered as for Linux on
