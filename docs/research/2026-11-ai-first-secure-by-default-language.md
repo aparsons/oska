@@ -819,4 +819,4 @@ The practices this question asks for are mostly decided already: capabilities wi
 4. **Cheap agent feedback, measured in the batch.** A short syntax card, diagnostics that name the Oska form for a foreign construct, and a concrete failing case (input, flow path or authority) in each security diagnostic.
 5. **Contract lints before more contract power.** A vacuous or result-free `ensures` should be a diagnostic. I found no ticket for it. This fits ahead of refined types (#1388).
 
-Lower: any prover, more cryptography or platforms. None of the evidence gathered here bears on them.
+Lower: any prover, more cryptography or platforms. Nothing gathered here argues for raising them.
