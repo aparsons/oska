@@ -28,8 +28,12 @@ USAGE:
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover, with --guard too
+                                           does not cover, with --guard too.
+                                           run, build, release, profile --main
+                                           and test --integration do the same
+                                           and take --policy and --policy-key
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--policy=<file>] [--policy-key=<public-key>]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
@@ -274,8 +278,12 @@ USAGE:
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover, with --guard too
+                                           does not cover, with --guard too.
+                                           run, build, release, profile --main
+                                           and test --integration do the same
+                                           and take --policy and --policy-key
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--policy=<file>] [--policy-key=<public-key>]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
@@ -520,8 +528,12 @@ USAGE:
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover, with --guard too
+                                           does not cover, with --guard too.
+                                           run, build, release, profile --main
+                                           and test --integration do the same
+                                           and take --policy and --policy-key
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--policy=<file>] [--policy-key=<public-key>]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
@@ -766,8 +778,12 @@ USAGE:
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover, with --guard too
+                                           does not cover, with --guard too.
+                                           run, build, release, profile --main
+                                           and test --integration do the same
+                                           and take --policy and --policy-key
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--policy=<file>] [--policy-key=<public-key>]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
