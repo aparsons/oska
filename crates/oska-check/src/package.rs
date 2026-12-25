@@ -358,16 +358,18 @@ static NO_MODULE: ModuleSource = ModuleSource {
 
 /// The `std` modules written in Oska that `modules` import, and that
 /// those import in turn, as modules of the program: each once, and none
-/// that is among `modules` already. A module that does not parse imports
-/// nothing here; checking it reports why.
+/// that is among `modules` already. A module with a syntax error imports
+/// what its intact items import.
 fn std_sources(modules: &[&ModuleSource], toolchain: bool) -> Vec<&'static ModuleSource> {
     let mut found: Vec<&'static ModuleSource> = Vec::new();
     let mut pending: Vec<&str> = modules.iter().map(|m| m.source.as_str()).collect();
     while let Some(source) = pending.pop() {
+        // A module with a syntax error still names the `std` modules its
+        // intact items import (ADR 0066).
         let parsed = if toolchain {
             oska_syntax::parse_prelude(source)
         } else {
-            oska_syntax::parse_module(source)
+            Ok(oska_syntax::parse_module_result(source).module)
         };
         let Ok(ast) = parsed else {
             continue;
@@ -468,9 +470,24 @@ fn check_linked<'p>(
     for (module, start) in &joined.modules {
         let end = start + module.source.len();
         let attempt = if toolchain {
-            oska_syntax::parse_prelude_at(&joined.text[..end], *start)
+            oska_syntax::parse_prelude_at(&joined.text[..end], *start).map_err(|err| {
+                oska_syntax::ParseResult {
+                    module: oska_syntax::ast::Module {
+                        items: Vec::new(),
+                        span: Span { start: *start, end },
+                    },
+                    errors: vec![err],
+                }
+            })
         } else {
-            oska_syntax::parse_module_at(&joined.text[..end], *start)
+            // The parser recovers per item, so a broken module lists
+            // every syntax error in it (spec #1222).
+            let result = oska_syntax::parse_module_result_at(&joined.text[..end], *start);
+            if result.errors.is_empty() && !result.module.has_error_node() {
+                Ok(result.module)
+            } else {
+                Err(result)
+            }
         };
         match attempt {
             Ok(ast) => parsed.push(link::Parsed {
@@ -478,7 +495,16 @@ fn check_linked<'p>(
                 ast,
                 package: wiring.package_of(&module.module),
             }),
-            Err(err) => parse_errors.push(err),
+            Err(result) => {
+                // The recovered tree is still linked and checked: its
+                // intact items get their type errors (ADR 0066).
+                parse_errors.extend(result.errors);
+                parsed.push(link::Parsed {
+                    module: module.module.clone(),
+                    ast: result.module,
+                    package: wiring.package_of(&module.module),
+                });
+            }
         }
     }
     let mut layout = Vec::new();
@@ -495,7 +521,7 @@ fn check_linked<'p>(
             d
         }));
     }
-    if !parse_errors.is_empty() {
+    if toolchain && !parse_errors.is_empty() {
         let mut diagnostics = parse_errors;
         diagnostics.extend(layout);
         diagnostics.sort_by_key(|d| d.span.start);
@@ -534,7 +560,13 @@ fn check_linked<'p>(
         })
         .map(|d| joined.display_keys(&linked.keys, d))
         .collect();
-    report.diagnostics.extend(linked.diagnostics);
+    if parse_errors.is_empty() {
+        report.diagnostics.extend(linked.diagnostics);
+    } else {
+        // A link error may name an item the broken text held, so it is
+        // not reported beside a syntax error (ADR 0066).
+        report = crate::with_syntax_errors(report, &linked.module, parse_errors);
+    }
     report.diagnostics.extend(layout);
     report.diagnostics.sort_by_key(|d| d.span.start);
     if !report.diagnostics.is_empty() {

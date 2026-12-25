@@ -1,0 +1,10 @@
+$ oskac check crates/oskac/tests/fixtures/error_nodes/main.osk
+exit: 1
+--- stdout
+fn broken: pure
+fn typed: pure
+fn main: pure
+--- stderr
+crates/oskac/tests/fixtures/error_nodes/main.osk:5:13: error[E0005]: unexpected `;`: Oska has no semicolons, newlines end statements (bytes 158..159)
+    fix: remove `;`
+crates/oskac/tests/fixtures/error_nodes/main.osk:10:5: error[E0220]: expected `Int`, found `String` (bytes 220..226)
