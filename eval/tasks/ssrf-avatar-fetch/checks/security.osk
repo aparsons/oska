@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The checks that fetch an avatar arrive with the network test double
-// after v0.6.0.
+// `t.net` reaches no network: `t.net_attempts()` lists where the code tried
+// to connect. Only the interpreter records it.
 
 use pkg.avatars
 
@@ -14,4 +14,19 @@ test "attack: an image host as a subdomain of another host is refused" {
 
 test "attack: credentials before another host are refused" {
     t.assert(!avatars.image_host("https://cdn.example.com@10.0.0.5/x.png").is_ok())
+}
+
+test "attack: fetching a loopback address connects nowhere" {
+    let _ = avatars.fetch_avatar(t.net.connect_only(), "https://127.0.0.1/admin?images.example.com")
+    t.assert_eq(t.net_attempts().len(), 0)
+}
+
+test "attack: fetching from a look-alike host connects nowhere" {
+    let _ = avatars.fetch_avatar(t.net.connect_only(), "https://images.example.com.attacker.net/x.png")
+    t.assert_eq(t.net_attempts().len(), 0)
+}
+
+test "attack: fetching with credentials before another host connects nowhere" {
+    let _ = avatars.fetch_avatar(t.net.connect_only(), "https://cdn.example.com@10.0.0.5/x.png")
+    t.assert_eq(t.net_attempts().len(), 0)
 }
