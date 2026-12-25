@@ -26,7 +26,7 @@ You are done when the check, the tests, and the release check all exit with 0, a
 | `oskac build` | One object: `output` (the executable's path, or `null`), `diagnostics`. With `--target all`, `outputs` (a list of paths) replaces `output` on success. | standard output |
 | `oskac parse` | The AST, documented in the [AST reference](../ast.md) | standard output |
 | `oskac lex` | Tokens (the same text as without the flag). A lexical error is a diagnostic object. | standard output |
-| `oskac --version` | One object: `name`, `version` | standard output |
+| `oskac --version` | One object: `name`, `version`, `zone_data` | standard output |
 
 Every diagnostic has the same shape: `code`, `message`, `span` with its `line` and `column`, `severity`, `url`, `related` places, and sometimes `fix`, whose `applicability` says whether it is certain (`machine`), a guess (`maybe`), or leaves `todo()` to fill in (`placeholders`). Match on `code`. The shapes and exit codes are in the [CLI reference](cli-reference.md#output-formats). If `oskac` cannot read the file it prints `error: cannot read ...` to standard error, exits with 1, and prints no JSON, so check for empty standard output before parsing.
 

@@ -410,7 +410,7 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 - An empty standard input is an empty module. Standard input that is not UTF-8 is the error a file that is not UTF-8 gives: `error: cannot read <stdin>: stream did not contain valid UTF-8`, exit code 1.
 - A program run with `run -` has `<stdin>` as `args.get(0)`, with the arguments after `--` following it. Its own standard input is closed: a read gets end of file at once, on either backend, since `oskac` has read the program from it.
 - The [build cache](#oskac-cache) keys the module by its bytes, as it keys a file, so a second `check -` of the same snippet is a hit with the same output.
-- `-` is a path only for `check` and `run`: `lex`, `parse`, `test`, `build` and `fix` refuse it as a usage error (exit code 2).
+- `-` is a path only for `check`, `run` and [`fmt`](#oskac-fmt): `lex`, `parse`, `test`, `build` and `fix` refuse it as a usage error (exit code 2).
 
 ### Workers
 
@@ -418,8 +418,12 @@ With `--interpret`, a task that captures no capability may run on another thread
 
 ## `oskac test`
 
-               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
-               [--coverage] [--coverage-lcov=<path>]
+```text
+oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+           [--locked] [--package-cache=<dir>]
+           [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+           [--coverage] [--coverage-lcov=<path>]
+```
 
 `--filter <substring>` (or `--filter=<substring>`) runs only the tests whose names contain the substring, case-sensitive, on either backend. Only the name is matched, not a package test's module. The tests it leaves out are not run and not listed; the summary ends with `, N filtered out`, and the JSON report has `"filtered":N` after `skipped`. A filter that matches no test runs nothing and exits with 1, so a typo is never a passing run: it prints ``error: no test name contains `<substring>`; N tests filtered out`` to standard error, or with `--format=json` one object on standard output, in the shape of the other commands' JSON errors: `{"ok":false,"error":"no_test_matches","message":"no test name contains `<substring>`; N tests filtered out","filter":"<substring>","filtered":N}`. A program with no tests at all says so instead: ``error: the program has no tests, so the filter `<substring>` matches none``, or `{"ok":false,"error":"no_tests","message":"the program has no tests, so the filter `<substring>` matches none","filter":"<substring>","filtered":0}`. A missing or empty substring or a repeated `--filter` is a usage error, exit code 2: `error: --filter ...` on standard error, or with `--format=json` `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output.
 
@@ -685,7 +689,7 @@ Every message about a program has one shape, whichever command produced it:
 {"code":"E0210","message":"...","path":"app.osk","span":{"start":7,"end":13},"line":1,"column":8,"end_line":1,"end_column":14,"severity":"error","url":"https://oskalang.dev/codes/E0210","fix":{"message":"declare it `cap struct`","edits":[{"span":{"start":0,"end":0},"replacement":"cap "}],"applicability":"machine"},"related":[],"suggestions":[]}
 ```
 
-- `code` is stable. Tools should match on it, never on `message`. Codes starting `E00` are lexical, `E01` syntax, `E02` and `E03` the checker, and `E037` and `E038` runtime refusals. `P` codes are panics.
+- `code` is stable. Tools should match on it, never on `message`. Codes starting `E00` are lexical, `E01` syntax, `E02` and `E03` the checker (except `E037` and `E038`, runtime refusals, and `E039`, build and release), and `E04` mostly packages. `P` codes are panics.
 - `path` is the file the diagnostic is in: package-relative in a package, as given on the command line for a single file.
 - `span` is a range of UTF-8 byte offsets, `start` included and `end` excluded.
 - `line` and `column` are where `span` starts, and `end_line` and `end_column` where it ends, all 1-based and counting characters, as the human output's `path:line:column` does. They describe `span` and never replace it. A diagnostic about the run rather than a place in a file (`E0391`, `E0392`) has no `path`, and none of these four.
@@ -724,8 +728,8 @@ One object on standard output, produced even when there are diagnostics:
 - `diagnostics`, in source order.
 - `contracts`: each `requires` and `ensures` clause, with its function, `kind`, `span` and `status`; `contract_counts` counts them by status. The statuses are `runtime-checked`, `proved` and `counterexample`. Only `runtime-checked` is produced today; the other two are reserved for a prover that does not exist yet. A trait's contracts are listed once, on the trait method. See the [checker report](../checker.md).
 - `functions`: one entry per function and method, in source order. `name` is the function's name, `Type.method` for a method of an inherent `impl`, or `<Type as Trait>.method` for one of `impl Trait for Type`, with a generic trait's arguments, as in `<AppError as From<IoError>>.from`, and a generic type's arguments, as in `<Pair<Int> as Show>.show`; in a package `pkg.` and the module path come first, as in `pkg.util.text.shout` or `pkg.main.main`, and a method is named by its type's module. No two entries share a name. `"pub":true` marks a function declared `pub`. `authority` lists the built-in capabilities it can reach, in order of first appearance. `via` lists each capability-bearing parameter and what it supplies, with a method's receiver as `self`; a parameter whose type is or holds a bounded type parameter is listed too, naming it in `generics`. `pure` is `true` when `via` is empty.
-- `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion, `expose` for a secret exposure, `scope_sched` for a `scope(sched)`, or `scope_in_order` for a `scope` with no `Sched` that spawns a task that captures a capability, and `span` covers the whole call (the whole block, for a scope). `scope_in_order` is a note, not an error: that task runs in spawn order, and holding a `Sched` (`scope(sched)`) is what lets it run in parallel (ADR 0046). A scope of tasks that capture no capability has no site.
-- `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `read_only` or `write_only`, `source` and `result` are the capability kinds before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.
+- `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion, `expose` for a secret exposure, `lower` for a `Declassify.lower`, `scope_sched` for a `scope(sched)`, `scope_in_order` for a `scope` with no `Sched` that spawns a task that captures a capability, or `store_mode_sealed`, `store_mode_authenticated`, `store_mode_plain` or `store_mode_computed` for a store opened with a mode, and `span` covers the whole call (the whole block, for a scope). `scope_in_order` is a note, not an error: that task runs in spawn order, and holding a `Sched` (`scope(sched)`) is what lets it run in parallel (ADR 0046). A scope of tasks that capture no capability has no site.
+- `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `restrict_to_loopback`, `read_only`, `write_only`, `connect_only`, `listen_only`, `limit`, `with_lock`, `scope` or `inbox`, `source` and `result` are the capability kinds (or `std.store` handles) before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.
 - `verdict`: always the last key. `ok` with exit code 0, `diagnostics` with exit code 1, or `widened` with exit code 3 when the program checks but a comparison of its authority with `--baseline` or `--grant` fails (a function widened or became impure, a new audit site, or a new kind). With `--baseline` or `--grant`, `authority_diff` comes just before it. An `error:` that stops the check, such as an unreadable file, baseline or grant, prints no check object.
 
 A parse error is reported alone, with empty `functions`, `audit` and `attenuations`.
@@ -767,7 +771,7 @@ One object on standard output:
 
 ## Diagnostic codes
 
-Every code has an entry with its meaning, a program that fails with it, and the same program fixed. The entries are in the [syntax and checker notes](../checker.md#syntax-diagnostic-codes) (`E00xx` to `E03xx`) and the [runtime notes](../runtime.md) (`E037x`, `E038x`, and the `P` codes), and `oskac explain` prints them offline. The documentation site has a page for each at `/codes/E0300`, an index of them at `/codes/`, and all of them as data in `/codes.json`. For symptoms and their fixes, see [troubleshooting](troubleshooting.md).
+Every code has an entry with its meaning, a program that fails with it, and the same program fixed. The entries are in the checker notes, for [syntax codes](../checker.md#syntax-diagnostic-codes) (`E00xx`, `E01xx`) and [checker and package codes](../checker.md#diagnostic-codes) (`E02xx` to `E04xx`), and in the [runtime notes](../runtime.md) (`E037x` to `E039x`, `E0438`, `E0442` and the `P` codes), and `oskac explain` prints them offline. The documentation site has a page for each at `/codes/E0300`, an index of them at `/codes/`, and all of them as data in `/codes.json`. For symptoms and their fixes, see [troubleshooting](troubleshooting.md).
 
 ## `oskac context`
 
