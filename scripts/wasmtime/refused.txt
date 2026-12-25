@@ -39,6 +39,7 @@ crates/oskac/tests/fixtures/sha2_cavp.osk E0390
 crates/oskac/tests/fixtures/sha2_fips.osk E0390
 crates/oskac/tests/fixtures/sha384_fips.osk E0390
 crates/oskac/tests/fixtures/sha3_fips.osk E0390
+crates/oskac/tests/fixtures/sha3_secret.osk E0390
 crates/oskac/tests/fixtures/store_agent.osk E0438
 crates/oskac/tests/fixtures/store_notes.osk E0438
 crates/oskac/tests/fixtures/test_durations.osk E0390

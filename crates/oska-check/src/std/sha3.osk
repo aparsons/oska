@@ -6,7 +6,11 @@
 // a time as the caller needs (`Shake`), as ML-KEM and ML-DSA read them. A
 // module sees them only after `use std.sha3`.
 //
-// A digest is trusted `Bytes`, whatever the trust of the data hashed.
+// A digest is trusted `Bytes`, whatever the trust of the data hashed. The
+// `_secret` functions take a `Secret<Bytes>` and give a `Secret<Bytes>`: the
+// permutation runs on secret lanes, so no branch or index depends on the
+// data, and the compiler's constant-time check holds it. Only the length of
+// the data, which is not secret, can show in the time.
 //
 // Every function here is a pure function, and the module has no audit
 // site: no `expose()` and no `.assume_trusted()`.
@@ -231,6 +235,118 @@ fn keccak_f(state: List<U64>) -> List<U64> {
             }
         }
         // iota (section 3.2.5)
+        a.set(0, a.at(0) ^ constants.at(round))
+    }
+    a
+}
+
+// ---- The same functions on secret data -------------------------------------
+
+// The SHA3-256 digest of the secret `data`: 32 secret bytes.
+pub fn sha3_256_secret(data: Secret<Bytes>) -> Secret<Bytes> {
+    sponge_secret(data, 136, 6, 32)
+}
+
+// The SHA3-512 digest of the secret `data`: 64 secret bytes.
+pub fn sha3_512_secret(data: Secret<Bytes>) -> Secret<Bytes> {
+    sponge_secret(data, 72, 6, 64)
+}
+
+// The first `length` bytes of the SHAKE256 output for the secret `data`, as
+// secret bytes. `length` is not negative.
+pub fn shake256_secret(data: Secret<Bytes>, length: Int) -> Secret<Bytes> {
+    sponge_secret(data, 136, 31, length)
+}
+
+// A sponge of `rate` bytes with the domain suffix `suffix` over secret
+// data, to `length` bytes of output. The lengths are public.
+fn sponge_secret(data: Secret<Bytes>, rate: Int, suffix: U8, length: Int) -> Secret<Bytes> {
+    var state = zero_secret_state()
+    var at = 0
+    while at + rate <= data.len() {
+        state = absorb_secret_block(state, data.slice(at, at + rate), rate)
+        at = at + rate
+    }
+    // The last block: what is left, the suffix, zeros, and the final bit.
+    var last = data.slice(at, data.len())
+    let padding = rate - last.len()
+    if padding == 1 {
+        last.push(Secret.new(suffix | 128))
+    } else {
+        last.push(Secret.new(suffix))
+        for _ in 0..padding - 2 {
+            last.push(Secret.new(0))
+        }
+        last.push(Secret.new(128))
+    }
+    state = absorb_secret_block(state, last, rate)
+    var out = Secret.new(Bytes.new())
+    while true {
+        let block = secret_state_bytes(state, rate)
+        if out.len() + rate >= length {
+            out.append(block.slice(0, length - out.len()))
+            return out
+        }
+        out.append(block)
+        state = keccak_f_secret(state)
+    }
+    out
+}
+
+// A state of 25 secret lanes, all zero.
+fn zero_secret_state() -> List<Secret<U64>> {
+    var state: List<Secret<U64>> = List.new()
+    for _ in 0..25 {
+        state.push(Secret.new(0))
+    }
+    state
+}
+
+// The secret state with one block of `rate` bytes xored in, then permuted.
+fn absorb_secret_block(state: List<Secret<U64>>, block: Secret<Bytes>, rate: Int) -> List<Secret<U64>> {
+    var next = state
+    for lane in 0..rate / 8 {
+        next.set(lane, next.at(lane) ^ block.read_u64_le(lane * 8))
+    }
+    keccak_f_secret(next)
+}
+
+// The first `rate` bytes of the secret state, little-endian.
+fn secret_state_bytes(state: List<Secret<U64>>, rate: Int) -> Secret<Bytes> {
+    var out = Secret.new(Bytes.new())
+    for lane in 0..rate / 8 {
+        out.push_u64_le(state.at(lane))
+    }
+    out
+}
+
+// `keccak_f` on secret lanes: the same steps, with no choice that depends on a lane.
+fn keccak_f_secret(state: List<Secret<U64>>) -> List<Secret<U64>> {
+    var a = state
+    let constants = round_constants()
+    let rho = rotations()
+    for round in 0..24 {
+        var parity: List<Secret<U64>> = List.new()
+        for x in 0..5 {
+            parity.push(a.at(x) ^ a.at(x + 5) ^ a.at(x + 10) ^ a.at(x + 15) ^ a.at(x + 20))
+        }
+        for x in 0..5 {
+            let d = parity.at((x + 4) % 5) ^ parity.at((x + 1) % 5).rotl(1)
+            for y in 0..5 {
+                a.set(x + 5 * y, a.at(x + 5 * y) ^ d)
+            }
+        }
+        var b = a
+        for x in 0..5 {
+            for y in 0..5 {
+                b.set(y + 5 * ((2 * x + 3 * y) % 5), a.at(x + 5 * y).rotl(rho.at(x + 5 * y)))
+            }
+        }
+        for y in 0..5 {
+            for x in 0..5 {
+                a.set(x + 5 * y, b.at(x + 5 * y) ^ (~b.at((x + 1) % 5 + 5 * y) & b.at((x + 2) % 5 + 5 * y)))
+            }
+        }
         a.set(0, a.at(0) ^ constants.at(round))
     }
     a
