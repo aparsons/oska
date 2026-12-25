@@ -43,11 +43,11 @@ oskac build app.osk --target linux-x86_64 -o app-x86_64
 oskac build app.osk --target all -o dist --format=json
 ```
 
-The second prints `{"outputs":["dist/app-linux-aarch64","dist/app-linux-x86_64"],"diagnostics":[]}`. The same program built by the same `oskac` gives the same bytes on every host.
+The second prints `{"outputs":["dist/app-linux-aarch64","dist/app-linux-x86_64","dist/app-macos-aarch64","dist/app-macos-x86_64","dist/app-windows-x86_64.exe"],"diagnostics":[]}`. The same program built by the same `oskac` gives the same bytes on every host.
 
 `--target` is refused, with exit code 2 and nothing written, in two cases. Match on the `code`:
 
-- `E0393`: the name is not a platform. The message lists the valid names (`linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64`, `windows-x86_64`, and `all`). Fix the typo.
+- `E0393`: the name is not a platform. The message lists the valid names (`linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64`, `windows-x86_64`, `all` and `wasm32`). Fix the typo.
 - `E0394`: the platform is supported but has no native backend yet. Every supported platform has one now, so this is not reported; the code is reserved for a platform added later.
 
 Only `oskac build` takes `--target`: `run` and `test` always use the host's platform. See the [CLI reference](cli-reference.md#oskac-build).
@@ -178,7 +178,7 @@ In an existing project, put the loop in the project's instructions file, such as
 ## Working with Oska
 
 - Check: `oskac check <file.osk> --format=json`. Apply the certain fixes with `oskac fix <file.osk>` (`--dry-run` shows the diff first), and the rest by hand.
-- Run: `oskac run <file.osk> -- args`. Test: `oskac test <file.osk>`. Build an executable: `oskac build <file.osk>`, and for another platform `--target linux-x86_64` or `--target linux-aarch64` (`--target all` for both).
+- Run: `oskac run <file.osk> -- args`. Test: `oskac test <file.osk>`. Build an executable: `oskac build <file.osk>`, and for another platform `--target` with `linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` or `windows-x86_64` (`--target all` for all five).
 - Before finishing: `oskac check <file.osk> --release` must pass, and `oskac check <file.osk> --baseline=authority.json` must not widen authority (exit code 3). Do not widen `main`'s capabilities or add `.assume_trusted()` or `.expose()` without saying why, and do not refresh `authority.json` to make the gate pass without telling the user why.
 - Match on the diagnostic `code`, not the message. `oskac explain <code>` explains a code offline, with an example and its fix. The same entries are at `https://oskalang.dev/codes/<code>` and in `https://oskalang.dev/codes.json`.
 ```
