@@ -14,7 +14,7 @@ This is a working draft. Decisions that are hard to reverse are recorded in [`ad
 - **Memory safety** comes from value semantics and reference counting. There are no raw pointers, lifetimes, or shared mutable references ([ADR 0001](adr/0001-value-semantics-with-reference-counting.md)).
 - **No null:** absent values are `Option<T>`.
 - **Errors as values:** functions return `Result<T, E>`. Panics are not catchable.
-- **Checked integers:** `Int` is a 64-bit signed integer, and overflow panics. Sized types (`I32`, `U8`, …) convert only explicitly (`to_u8()` checked, `wrapping_to_u8()` keeping the low bits, between `Int`, `U8`, `U16`, `U32` and `U64`), wrapping and saturating arithmetic are explicit operations (`wrapping_add`, `wrapping_sub` and `wrapping_mul` on `U8`, `U32` and `U64`), and arbitrary-precision numbers use `BigInt`. The unsigned types `U8`, `U32` and `U64` have the bitwise operators `^ & | ~ << >>` and the rotations `rotl` and `rotr`; a shift or rotation by the type's width or more, or a rotation by a negative amount, panics (`P0008`). `Int` has none ([ADR 0012](adr/0012-tls-git-and-crypto-are-written-in-oska.md)).
+- **Checked integers:** `Int` is a 64-bit signed integer, and overflow panics. Sized types (`I32`, `U8`, …) convert only explicitly (`to_u8()` checked, `wrapping_to_u8()` keeping the low bits, between `Int`, `U8`, `U16`, `U32` and `U64`), and wrapping arithmetic is an explicit operation (`wrapping_add`, `wrapping_sub` and `wrapping_mul` on `U8`, `U32` and `U64`). Saturating arithmetic, and `BigInt` for arbitrary-precision numbers, are Not built yet. The unsigned types `U8`, `U32` and `U64` have the bitwise operators `^ & | ~ << >>` and the rotations `rotl` and `rotr`; a shift or rotation by the type's width or more, or a rotation by a negative amount, panics (`P0008`). `Int` has none ([ADR 0012](adr/0012-tls-git-and-crypto-are-written-in-oska.md)).
 - **No implicit conversions,** with one exception: `?` converts an error type through an explicitly written `impl From<E1> for E2`.
 - **Immutable by default:** bindings are immutable (`let`) unless declared `var`.
 - **No global mutable state.** At module level you can only declare constants, functions, and types.
@@ -30,7 +30,7 @@ This is a working draft. Decisions that are hard to reverse are recorded in [`ad
   - **Orphan rule:** `impl Trait for Type` is allowed only in the package that defines `Trait` or the package that defines `Type`.
 - **Mutation:** a mutating method declares `var self` and can only be called on a `var` binding. No other parameter can be mutated, so everything else flows out through return values.
 - **Not included:** inheritance, overloading, higher-kinded types, and user-defined macros.
-- **Built-in derivations:** the compiler can generate implementations for a fixed set of traits (equality, hashing, serialization).
+- **Built-in derivations:** the compiler can generate implementations for a fixed set of traits. A hash is derived. Derived equality and serialization are Not built yet.
 - **Modules:** one file is one module. Items are private unless marked `pub(pkg)` (visible across the package) or `pub` (the package's API). Imports are explicit `use` paths, and glob imports are not allowed. The first segment says where a name comes from: `pkg` is this package, `std` the standard library, and any other name a dependency's alias ([ADR 0010](adr/0010-packages-are-git-urls-resolved-by-minimal-version-selection.md)).
 
 ## Syntax
@@ -38,7 +38,12 @@ This is a working draft. Decisions that are hard to reverse are recorded in [`ad
 The syntax is close to Rust's, and departs from it only where Rust's rules depend on context (principle 3). The AST export is described in [`ast.md`](ast.md).
 
 ```oska
-use std.sql.{Db, query}
+use std.sql.{Db}
+
+enum Shape {
+    Circle { radius: Int },
+    Square { side: Int },
+}
 
 pub struct Account { pub id: Int, balance: Int }
 
@@ -103,7 +108,7 @@ test "deposit adds to the balance" {
 - **Conditionals and matching:** `if cond { } else { }`, and `match x { pattern => expr }` with one arm per line and no commas.
 - **Loops:** `for x in xs { }`, `while cond { }`, `break`, and `continue`. There is no `loop` keyword; write `while true` instead.
 - **Ranges:** `a..b` is the only range syntax, and it excludes `b`.
-- **No `as` casts.** Conversions are explicit calls, such as `I32.from(x)`.
+- **No `as` casts.** Conversions are explicit calls, such as `x.to_u8()`.
 - **Patterns:** `_`, literals, bindings, constructor patterns, and `if` guards. There are no or-patterns, range patterns, or `@` bindings in v0. A string pattern must be a plain literal, with no `{...}` interpolation.
 - **Constants:** module-level constants are declared with `const NAME: T = expr`. A constant is in scope in every function, method, test and later constant of its module, with its declared type; a body can name it like a local, and a local of the same name shadows it.
 
@@ -147,7 +152,7 @@ The checker is `oskac check`, built as its own crate, `oska-check`, on top of th
 ### Method calls
 
 - Methods are looked up on the type's own `impl` first, then in traits implemented for the type. In a single file, every trait is visible.
-- If two traits provide a method with the same name, the call is an error. The fix is to call it qualified: `Display.fmt(x)`.
+- If two traits provide a method with the same name, the call is an error. The fix is to call it qualified: `Display.to_string(x)`.
 
 ### The prelude
 
@@ -368,7 +373,7 @@ fn withdraw(acct: Account, amount: Int) -> Result<Account, Error>
   - `ensures` is evaluated whenever the function returns, on every path (falling off the end, an early `return`, and `?`), with `r` bound to the value being returned. A false one panics with `P0007`, "postcondition violated", at the **clause**, and the message names the return that broke it: the function broke its promise.
   - Both are ordinary panics (exit code 101, the usual JSON shape). A panic while a clause is evaluated is reported unchanged. A function a clause calls keeps its own contract.
 - A trait method's contract is declared on the trait and binds every impl, however the call reaches it: through the trait, a qualified call, or a direct method call. A method of `impl Trait for Type` declares no contract of its own, because the trait is the one place a method's contract lives. `main` declares none either: nothing calls it, so there is no caller to blame. Both are compile errors.
-- **Pre-state values (planned, #92).** In the `ensures` of a mutating method, `old(expr)` is the value of `expr` when the function was entered: `ensures self.balance == old(self.balance) - amount`.
+- **Pre-state values (Not built yet, #92).** In the `ensures` of a mutating method, `old(expr)` is the value of `expr` when the function was entered: `ensures self.balance == old(self.balance) - amount`.
   - `expr` must mention `self` and follows the same purity rules as any clause.
   - It is evaluated after `requires` and before the body, and it costs only what it names. `old(self)` keeps a snapshot, which may cost a copy when the body first writes.
   - A panic during capture is reported unchanged, at entry.

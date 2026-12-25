@@ -72,23 +72,23 @@ A saved record of a program's authority report that later reports are compared w
 _Avoid_: authority snapshot, authority lockfile
 
 **Authority policy**:
-A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings and protected paths. A person signs it with a key that the agent's tools cannot reach, and `check`, `run` and `build` verify it. A project with no policy key is advisory. Decided in ADR 0078.
+A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings and protected paths. A person signs it with a key that the agent's tools cannot reach, and `check`, `run` and `build` verify it. A project with no policy key is advisory. Decided in ADR 0078. Not built yet.
 _Avoid_: permission file, manifest (a manifest is the security manifest)
 
 **Weakening guard**:
-`oskac check --guard <base>`: a syntactic report of changes that make a program less checked without widening its authority, such as removed tests, removed or weakened contracts, or a larger `[approved]` list. It exits 3 unless the authority policy permits the change. Decided in ADR 0078.
+`oskac check --guard <base>`: a syntactic report of changes that make a program less checked without widening its authority, such as removed tests, removed or weakened contracts, or a larger `[approved]` list. It exits 3 unless the authority policy permits the change. Decided in ADR 0078. Not built yet.
 _Avoid_: test protection, anti-cheat
 
 **Agent profile**:
-`oskac run --profile=agent`: a fail-closed bundle of a signed authority policy, the grant, default run limits, no subprocesses and a trusted approver. It never falls back to a weaker mode. Decided in ADR 0080.
+`oskac run --profile=agent`: a fail-closed bundle of a signed authority policy, the grant, default run limits, no subprocesses and a trusted approver. It never falls back to a weaker mode. Decided in ADR 0080. Not built yet.
 _Avoid_: sandbox (it adds no OS isolation)
 
 **Security manifest**:
-A signed, machine-readable statement bound to a compiled artifact. It says which properties the checker established, which the runtime enforces and which are only assumed. The `proven` tier stays empty. Decided in ADR 0080.
+A signed, machine-readable statement bound to a compiled artifact. It says which properties the checker established, which the runtime enforces and which are only assumed. The `proven` tier stays empty. Decided in ADR 0080. Not built yet.
 _Avoid_: SBOM, proof
 
 **Trace**:
-A record of every capability result of one run, made with `--record` and fed back by `oskac replay`. Values above Public are encrypted, and each task has its own log. Decided in ADR 0080.
+A record of every capability result of one run, made with `--record` and fed back by `oskac replay`. Values above Public are encrypted, and each task has its own log. Decided in ADR 0080. Not built yet.
 _Avoid_: log, recording
 
 **Authority grant**:
@@ -127,7 +127,7 @@ The authority report's entry for one tool of a toolset: the capabilities the cod
 _Avoid_: tool permissions, tool annotations (for this concept)
 
 **Pre-state value**:
-A value in a postcondition captured with `old(...)` when the function is entered, before a mutating method changes its receiver.
+A value in a postcondition captured with `old(...)` when the function is entered, before a mutating method changes its receiver. Not built yet.
 _Avoid_: previous value
 
 **Program input**:
@@ -281,7 +281,7 @@ The capability that holds the checkpoint key and the place of a store's checkpoi
 _Avoid_: signing key, anchor
 
 **Store segment**:
-One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built, and neither is the hint file; the merge is built (ticket #1097). A segment is read on demand by the offset index.
+One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built; the merge is built (ticket #1097). A segment is read on demand by the offset index.
 _Avoid_: shard, chunk, log file (alone)
 
 **Read chunk**:
@@ -571,7 +571,7 @@ A program outside Oska that runs code a model wrote, in a sandbox it controls, a
 _Avoid_: host, code-mode host, MCP host (for this concept), agent harness
 
 **Target**:
-What `oskac build --target` writes for: a supported platform, `wasm32`, a WebAssembly module with WASI 0.1, or `android-aarch64` or `android-x86_64` (ADR 0072). `wasm32` and the Android targets are not supported platforms, are never in `--target all`, and have a refused set (ADR 0047, ADR 0072).
+What `oskac build --target` writes for: a supported platform, `wasm32`, a WebAssembly module with WASI 0.1, or `android-aarch64` or `android-x86_64` (ADR 0072; both Android targets are Not built yet). `wasm32` and the Android targets are not supported platforms, are never in `--target all`, and have a refused set (ADR 0047, ADR 0072).
 _Avoid_: triple, architecture, backend (for the thing chosen with `--target`)
 
 **Refused set**:
@@ -583,7 +583,7 @@ The supported platform an executable is built for. Any host can build for any ta
 _Avoid_: triple, arch
 
 **Android binding**:
-A function that a program calls to reach one Android framework API. It is generated from a pinned description of the API, so its name and signature are checked at build time, and its JNI call lives only in the runtime. The build output lists every binding that a program can reach (ADR 0072).
+A function that a program calls to reach one Android framework API. It is generated from a pinned description of the API, so its name and signature are checked at build time, and its JNI call lives only in the runtime. The build output lists every binding that a program can reach (ADR 0072). Not built yet.
 _Avoid_: JNI call (for what a program writes), native method, wrapper
 
 **Runtime**:
@@ -631,7 +631,7 @@ The two cases in which a civil date-time in a zone is not one instant. A gap is 
 _Avoid_: ambiguous time, invalid time, DST bug
 
 **Obfuscation pass**:
-A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on.
+A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on. Not built yet.
 _Avoid_: packer, protector (for this concept; "stack protector" is a different, always-on mitigation)
 
 **Embedded asset**:
