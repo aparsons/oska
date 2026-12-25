@@ -20,15 +20,17 @@ Oska's compiler has 7 crates, and no crate from outside the repo. These are the 
 | `oska-sys` | nothing |
 | `oska-check` | `oska-syntax` |
 | `oska-eval` | `oska-syntax` |
-| `oska-native` | `oska-check`, `oska-syntax` |
-| `oska-run` | `oska-check`, `oska-native`, `oska-syntax`, `oska-sys` |
+| `oska-native` | `oska-check`, `oska-syntax`, `oska-run` (dev only) |
+| `oska-run` | `oska-check`, `oska-native` (dev only), `oska-syntax`, `oska-sys` |
 | `oskac` | `oska-check`, `oska-native`, `oska-run`, `oska-syntax`, `oska-sys` |
+
+A "dev only" edge is in `[dev-dependencies]`. It is listed like each other edge, but it does not count toward a cycle.
 
 `oska-sys` is the only crate with `unsafe` code (ADR 0009). The `scripts/check.sh` step "unsafe only in oska-sys" enforces that. An edge to `oska-sys` gives a crate access to system calls. So a new edge to `oska-sys` needs an explicit reason, and the user must accept it.
 
 ## The script
 
-`scripts/check-graph.sh` in this skill folder reads each `crates/*/Cargo.toml`. It reads the package name and the path dependencies in `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]`, also in `[target.….dependencies]`. A dev-dependency is an edge too.
+`scripts/check-graph.sh` in this skill folder reads each `crates/*/Cargo.toml`. It reads the package name and the path dependencies in `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]`, also in `[target.….dependencies]`. A dev-dependency is an edge too, so it must be listed. The cycle check counts only normal and build dependencies, as Cargo does.
 
 - `check-graph.sh --show` prints the current graph, one `crate: dep dep` line for each crate.
 - `check-graph.sh` compares the graph with `scripts/crate-graph/allowed.txt`. That file has the same form.
