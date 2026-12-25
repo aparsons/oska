@@ -75,9 +75,14 @@ impl Oskac<'_> {
         })
     }
 
-    /// Runs the package's tests and reads the hidden checks' outcomes.
-    pub fn test(&self, dir: &Path) -> Result<TestRun, String> {
-        let report = self.json(dir, &["test", ".", "--format=json"])?;
+    /// Runs the package's tests, natively or with `--interpret`, and reads
+    /// the hidden checks' outcomes.
+    pub fn test(&self, dir: &Path, interpret: bool) -> Result<TestRun, String> {
+        let mut args = vec!["test", ".", "--format=json"];
+        if interpret {
+            args.push("--interpret");
+        }
+        let report = self.json(dir, &args)?;
         let malformed = || "`oskac test` printed a report this harness cannot read".to_string();
         let mut tests = Vec::new();
         for test in report

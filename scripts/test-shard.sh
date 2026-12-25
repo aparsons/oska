@@ -15,6 +15,7 @@
 #   linux  every test of the workspace, for the host (the Linux test jobs)
 #   macos  the tests of oskac (the macOS jobs)
 #   windows  every test of oska-run and oskac (the Windows job)
+#   confinement  oska-sys and oska-run, for the host (confinement.yml)
 #
 # A plan is one line a target: "PACKAGE lib", "PACKAGE bins", "PACKAGE doc",
 # "PACKAGE test NAME", "PACKAGE test site/K" or "oskac test native_tests/K" (K of the SITE_SPLIT slices of
