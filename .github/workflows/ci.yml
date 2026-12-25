@@ -69,7 +69,7 @@ jobs:
     # must do what the interpreter does.
     #
     # The job runs as parallel parts, so a pull request waits for the
-    # slowest, not for all (spec #631, #712): three x86_64 parts run every
+    # slowest, not for all (spec #631, #712): four x86_64 parts run every
     # step of check.sh but the cargo tests, one per group (`--group formal`:
     # Lean and TLC; `--group lint`: the static checks; `--group scripts`: the
     # script suites; `--group editors`: the editor grammars, the one part that
