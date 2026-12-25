@@ -7,4 +7,5 @@ baseline: <baseline>
   became impure fn run
   note: the baseline was written by oskac 0.0.1 and this is oskac <version>; a change in the authority report between releases shows here too (see the release notes)
 --- stderr
+warning: `--baseline` without `--policy`: this result is advisory, since whoever can write the baseline file can approve a widening; sign an authority policy (`oskac policy sign`) to enforce it
 error: authority widened against the baseline <baseline>: a function gained authority or became impure, an audit site was added, or the program reaches a new kind; approving this means updating the baseline, a change for the user to review

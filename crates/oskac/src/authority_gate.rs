@@ -56,7 +56,17 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
     }
     match gate {
         Gate::UpdateBaseline(file) => match write(report, file) {
-            Ok(()) => crate::check::print_report(report, json, path),
+            Ok(()) => {
+                crate::policy_gate::warn_advisory(gate);
+                let verdict = Verdict::of(report, None);
+                if json {
+                    let policy = Some(crate::policy_gate::ADVISORY);
+                    out!("{}", check_json(report, None, policy, verdict));
+                } else {
+                    let _ = crate::check::print_report(report, json, path);
+                }
+                ExitCode::from(verdict.exit_code())
+            }
             Err(message) => {
                 // As for a baseline that cannot be read: the error
                 // decides, so `--format=json` prints no check object,
@@ -68,8 +78,8 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
                 ExitCode::FAILURE
             }
         },
-        Gate::Baseline(file) => compare(report, json, path, Against::Baseline, file),
-        Gate::Grant(file) => compare(report, json, path, Against::Grant, file),
+        Gate::Baseline(file) => compare(report, json, path, gate, Against::Baseline, file),
+        Gate::Grant(file) => compare(report, json, path, gate, Against::Grant, file),
         Gate::Guard(base) => crate::guard::check(report, json, path, base),
     }
 }
@@ -78,7 +88,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
 /// to a new file beside it, which then replaces it in one step, so a
 /// reader never sees half a baseline; and never through a symlink at
 /// `file`. The directories on the way are the user's choice, and followed.
-fn write(report: &CheckReport, file: &str) -> Result<(), String> {
+pub(crate) fn write(report: &CheckReport, file: &str) -> Result<(), String> {
     let text = AuthorityRecord::of(report).to_baseline(env!("CARGO_PKG_VERSION"))?;
     package::parent_and_name(file)
         .and_then(|(parent, name)| Files::open(parent)?.replace(&[name], text.as_bytes()))
@@ -104,7 +114,7 @@ pub(crate) fn compared(
 
 /// Why a program whose authority goes past the baseline or grant (`kind`)
 /// in `file` fails the gate, without `error: `.
-fn widened_message(kind: Against, file: &str) -> String {
+pub(crate) fn widened_message(kind: Against, file: &str) -> String {
     let what = "a function gained authority or became impure, an audit site was added, or \
                 the program reaches a new kind";
     match kind {
@@ -122,7 +132,12 @@ fn widened_message(kind: Against, file: &str) -> String {
 /// The diff, as `oskac` shows it for the baseline or grant (`kind`) in
 /// `file`: the JSON value of `authority_diff` with `json`, else the
 /// human report's `baseline:` or `grant:` section.
-fn shown_diff(difference: &AuthorityDiff, json: bool, kind: Against, file: &str) -> String {
+pub(crate) fn shown_diff(
+    difference: &AuthorityDiff,
+    json: bool,
+    kind: Against,
+    file: &str,
+) -> String {
     if json {
         difference.to_json(kind, file)
     } else {
@@ -176,7 +191,14 @@ pub(crate) fn refuse_run(report: &CheckReport, json: bool, file: &str) -> Option
 
 /// Compare `report` with the baseline or grant (`kind`) in `file`: the
 /// report gains the diff, and the exit code is 3 when the gate fails.
-fn compare(report: &CheckReport, json: bool, path: &str, kind: Against, file: &str) -> ExitCode {
+fn compare(
+    report: &CheckReport,
+    json: bool,
+    path: &str,
+    gate: Gate,
+    kind: Against,
+    file: &str,
+) -> ExitCode {
     let difference = match compared(report, kind, file) {
         Ok(difference) => difference,
         Err(message) => {
@@ -192,8 +214,20 @@ fn compare(report: &CheckReport, json: bool, path: &str, kind: Against, file: &s
     };
     let verdict = Verdict::of(report, Some(&difference));
     let shown = shown_diff(&difference, json, kind, file);
+    // No policy key is configured here (`policy_gate` takes the check
+    // otherwise), so the result approves nothing. `verify` does not come
+    // this way.
+    crate::policy_gate::warn_advisory(gate);
     if json {
-        out!("{}", check_json(report, Some(&shown), verdict));
+        out!(
+            "{}",
+            check_json(
+                report,
+                Some(&shown),
+                Some(crate::policy_gate::ADVISORY),
+                verdict
+            )
+        );
     } else {
         let _ = crate::check::print_report(report, json, path);
         out!("{shown}");

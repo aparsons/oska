@@ -35,6 +35,8 @@ exit: 0
     ],
     "fails": false
   },
+  "policy": {"status":"advisory"},
   "verdict": "ok"
 }
 --- stderr
+warning: `--baseline` without `--policy`: this result is advisory, since whoever can write the baseline file can approve a widening; sign an authority policy (`oskac policy sign`) to enforce it

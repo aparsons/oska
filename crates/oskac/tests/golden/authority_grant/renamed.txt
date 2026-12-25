@@ -8,3 +8,4 @@ grant: <grant>
   added fn read_notes: DirRead
   removed fn load: DirRead
 --- stderr
+warning: `--grant` without `--policy`: this result is advisory, since whoever can write the grant file or this command can widen it; sign an authority policy (`oskac policy sign`) to enforce it

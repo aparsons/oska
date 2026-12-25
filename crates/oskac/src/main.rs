@@ -60,6 +60,7 @@ mod package_cache;
 mod parse;
 mod places;
 mod policy;
+mod policy_gate;
 mod profile;
 mod profile_compare;
 mod release;

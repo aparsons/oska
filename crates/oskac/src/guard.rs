@@ -16,39 +16,56 @@ use crate::verdict::{guard_json, Verdict};
 
 /// Print `report`, which has no diagnostics, with its `weakening` section
 /// against `base`; exit code 3 when the guard reports anything. `path` is
-/// the file or package directory that was checked.
+/// the file or package directory that was checked. With a policy key
+/// configured, `policy_gate` prints the check instead, with these findings.
 pub(crate) fn check(report: &CheckReport, json: bool, path: &str, base: &str) -> ExitCode {
-    let found = match compare(path, base) {
+    let found = match findings(path, base) {
         Ok(found) => found,
         Err(message) => {
             if !json {
                 let _ = crate::check::print_report(report, json, path);
             }
-            eprintln!("error: cannot guard against {base}: {message}");
+            eprintln!("error: {message}");
             return ExitCode::FAILURE;
         }
     };
     let verdict = Verdict::guarded(&found);
     if json {
-        out!("{}", guard_json(report, &found, verdict));
+        out!("{}", guard_json(report, &found, None, verdict));
     } else {
         let _ = crate::check::print_report(report, json, path);
-        if found.is_empty() {
-            outln!("weakening against {base}: none");
-        } else {
-            outln!("weakening against {base}:");
-            for entry in &found {
-                outln!("  {}", entry.to_human());
-            }
+        print_section(base, &found);
+    }
+    explain(base, &found);
+    ExitCode::from(verdict.exit_code())
+}
+
+/// The human report's `weakening` section.
+pub(crate) fn print_section(base: &str, found: &[Weakening]) {
+    if found.is_empty() {
+        outln!("weakening against {base}: none");
+    } else {
+        outln!("weakening against {base}:");
+        for entry in found {
+            outln!("  {}", entry.to_human());
         }
     }
-    if verdict == Verdict::Weakened {
+}
+
+/// The `error:` line for findings, on standard error.
+pub(crate) fn explain(base: &str, found: &[Weakening]) {
+    if !found.is_empty() {
         eprintln!(
             "error: the tree is less checked than {base}; restore what was removed, or ask a \
              person to review the change"
         );
     }
-    ExitCode::from(verdict.exit_code())
+}
+
+/// What the guard reports for `path` against `base`, or why it could not
+/// compare them.
+pub(crate) fn findings(path: &str, base: &str) -> Result<Vec<Weakening>, String> {
+    compare(path, base).map_err(|why| format!("cannot guard against {base}: {why}"))
 }
 
 /// The findings for `path`, a package directory or a single file.

@@ -138,6 +138,7 @@ pub(crate) fn on_package(
         };
         return match gate {
             Some(_) => finish_check(&check(), json, dir, gate),
+            None if crate::policy_gate::enforced() => finish_check(&check(), json, dir, gate),
             None if !package.dependencies.is_empty() => render_report(&check(), json, dir).emit(),
             None => cached
                 .check(&check_flags(json, flags.release), || {
