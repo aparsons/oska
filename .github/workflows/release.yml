@@ -14,7 +14,9 @@
 #      its image index, oskac-image-digest, in SHA256SUMS, so the release
 #      signature covers the image. It lists the SPDX SBOM too
 #      (oskac.spdx.json, scripts/release/sbom.sh, from the tag's
-#      Cargo.lock), so the signature covers that. It writes the release notes, the
+#      Cargo.lock), so the signature covers that. It builds the VS Code
+#      extension, oska-vscode.vsix (scripts/release/build-vsix.sh), and lists
+#      it in SHA256SUMS too. It writes the release notes, the
 #      version's CHANGELOG.md section and a footer (scripts/release/notes.sh),
 #      and fails if the version has none. smoke-image then runs both musl
 #      builds in alpine and in that image, on x86_64 and aarch64;
