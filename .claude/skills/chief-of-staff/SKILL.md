@@ -32,7 +32,7 @@ Where the harness allows it, propose recurring schedules that serve the goal. Ex
 
 The wiki is long-term memory. It is a folder of linked Markdown pages that outlives the session.
 
-- In Oska, the wiki is `docs/wiki/`. Read `docs/wiki/index.md` first, and follow its conventions. The index has four categories: Goals, Research, Decisions, and Recurring problems. Page names start with `goal-`, `research-`, `decision-`, or `problem-`. A goal page keeps a dated queue and a ledger of dispatched items.
+- In Oska, the wiki is `docs/wiki/`. Read `docs/wiki/index.md` first, and follow its conventions. The index has five categories: Goals, Forecasts, Research, Decisions, and Recurring problems. Page names start with `goal-`, `forecast-`, `research-`, `decision-`, or `problem-`. A `handoff-` page is listed under Goals. A goal page keeps a dated queue and a ledger of dispatched items.
 - In another repo, use an existing shared wiki. If none exists, agree a location with the user.
 - `index.md` lists every page, by category, with a one-line summary.
 - Each page has one subject.
