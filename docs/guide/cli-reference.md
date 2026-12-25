@@ -396,7 +396,7 @@ The output is the baseline's, with `grant` in place of `baseline`: a `grant:` se
 | --- | --- |
 | `0` | `main` returned `Ok` or `()`, or the reader of the program's standard output went away (a closed pipe, as in `oskac run app.osk \| head -1`): the program ends quietly at the write that finds out. On standard error, or with any other failure, such as a full disk, the write is an `IoError`. `oskac`'s own output ends the same way. |
 | `1` | The checker refused the program, or `main` returned `Err`. The runtime prints `e.to_string()` to standard error. |
-| `2` | The program uses something the interpreter cannot run yet (`E0370`, `E0371`, `E0380`). Nothing ran. |
+| `2` | The program uses something that cannot run yet: `E0370`, `E0371`, `E0380`, or natively `E0390` (`--interpret` runs it). Nothing ran. |
 | `3` | The program's authority goes past its [authority grant](#authority-grant) (`--grant`). Nothing ran. |
 | `101` | The program panicked. |
 | `128 + n` | A native program was killed by signal `n`, as a shell reports it, such as `143` for `SIGTERM`. A signal only a fault raises, such as `SIGSEGV`, is also reported as `E0392`. A closed pipe is not a signal on either backend: see exit code `0`. |
@@ -414,7 +414,7 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 
 ### Workers
 
-A task that captures no capability may run on another thread (ADR 0046). A run starts at most `--workers=<n>` worker threads, else `OSKA_WORKERS` when it is a positive whole number, else one per core; one worker runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
+With `--interpret`, a task that captures no capability may run on another thread (ADR 0046). A native run, the default, starts no worker threads and runs every task in spawn order: parallel tasks on the native backend are Not built yet. An interpreted run starts at most `--workers=<n>` worker threads, else `OSKA_WORKERS` when it is a positive whole number, else one per core; one worker runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
 
 ## `oskac test`
 
@@ -429,7 +429,7 @@ A task that captures no capability may run on another thread (ADR 0046). A run s
 | --- | --- |
 | `0` | No test failed. Skipped tests do not count. |
 | `1` | A test failed, the checker refused the file, or `--filter` matched no test. |
-| `2` | A usage error, such as a `--filter` with no substring, or the file uses something the interpreter cannot run yet. No test ran. |
+| `2` | A usage error, such as a `--filter` with no substring, or the file uses something that cannot run yet (`E0371`, `E0380`, or natively `E0390`). No test ran. |
 
 ## `oskac profile`
 
@@ -456,7 +456,7 @@ A task that captures no capability may run on another thread (ADR 0046). A run s
 - `--target all` writes one executable for each platform with a backend (never `wasm32`), named `<name>-<platform>` (such as `hello-linux-aarch64`), into the directory `-o` names, or the current one.
 - Success prints nothing, or `{"output":"<path>","diagnostics":[]}` with `--format=json` (`{"outputs":["<path>",...],"diagnostics":[]}` with `--target all`).
 - A refused program's diagnostics go to standard error as `check` prints them, or to standard output as `{"output":null,"diagnostics":[...]}` with `--format=json`.
-- The native backend compiles only part of the language so far. Anything else is refused with `E0390` before a file is written, never compiled wrongly; `oskac run` and `oskac test` refuse it the same way, and `--interpret` runs it on the interpreter.
+- The native backend has a few [known gaps](../runtime.md#native-builds). A program that reaches one is refused with `E0390` before a file is written, never compiled wrongly; `oskac run` and `oskac test` refuse it the same way, and `--interpret` runs it on the interpreter.
 - The executable needs nothing else to run: no `oskac`, and on Linux no C library (a macOS executable uses only `libSystem`, which every Mac has). Run directly, it reports a panic as `oskac run` does (human-readable only), and `args.get(0)` is the path it was run as, such as `./hello`, where `oskac run` reports the source file's path.
 
 | Exit code | Meaning |
@@ -842,7 +842,7 @@ Unlike the other commands, `explain` takes a code and not a file. A code that do
 
 ## `oskac doc`
 
-`oskac doc [module | item] [--format=json]` prints the API reference: every public item of the prelude, `std.html`, `std.json`, `std.mcp`, `std.sql` and `std.proc`, in that order. It is the same reference as the `/api/` pages of the documentation site, but offline. It reads only the toolchain's own sources, built into `oskac`, and writes only to standard output. `std.rt`, the runtime's system-call layer, is not user API and is left out.
+`oskac doc [module | item] [--format=json]` prints the API reference: every public item of the prelude and of the `std` modules it lists (`std.math` and `std.embedded` are not in it yet). It is the same reference as the `/api/` pages of the documentation site, but offline. It reads only the toolchain's own sources, built into `oskac`, and writes only to standard output. `std.rt`, the runtime's system-call layer, is not user API and is left out.
 
 ```sh
 oskac doc                      # everything
@@ -856,7 +856,7 @@ An item is a function, a struct, an enum, a trait, a built-in capability, a meth
 
 - its signature, as the source declares it, on one line, without private fields;
 - its authority, in the authority report's words: `pure`, or each capability-bearing parameter with what it supplies, as `FsRead (self)`. A type names the capabilities a value of it carries;
-- whether it runs: an item of `std.sql` or `std.proc`, or one that needs a capability with no runtime yet, such as `NetConnect`, checks but does not run (see [What works today](what-works-today.md));
+- whether it runs: an item of `std.sql`, `std.proc` or `std.llm` checks but does not run (see [What works today](what-works-today.md));
 - its description: the block of `//` comment lines directly above it in the source, with no blank line between. This is a reading convention of the toolchain's sources, not syntax.
 
 A module or item the reference does not have is an error with exit code 2: ``error: the reference has no module or item named `<name>`; ...`` on standard error, or with `--format=json` the object `{"error":"unknown item","item":"<name>"}` on standard output.

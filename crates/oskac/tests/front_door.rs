@@ -358,6 +358,10 @@ const PROBES: &[(&str, Probe)] = &[
         ),
     ),
     (
+        "`std.llm`",
+        Probe::Program("use std.llm\n\nfn main() {}\n"),
+    ),
+    (
         "`std.sql`",
         Probe::Program(
             "use std.sql\n\n\
@@ -646,7 +650,7 @@ fn every_probe_is_a_row_of_the_table() {
 #[test]
 fn the_table_says_which_sinks_and_capabilities_check_but_do_not_run() {
     let rows = table_rows();
-    for feature in ["`std.sql`", "`std.proc` and `Spawn`"] {
+    for feature in ["`std.sql`", "`std.proc` and `Spawn`", "`std.llm`"] {
         let row = rows
             .iter()
             .find(|row| row.feature == feature)

@@ -218,7 +218,7 @@ fn main(fs: Fs, net: Net, args: Args) -> Result<(), AppError> {
 | `Env` | Environment variables. These can hold secrets. |
 | `Budget` | Spending model tokens and calls, counted by the runtime. Attenuates to a smaller `Budget` with `limit(tokens, calls)`. |
 | `Clock`, `Random` | Nondeterministic inputs |
-| `Sched` | Channels and `select` |
+| `Sched` | Parallel tasks that hold capabilities (`scope(sched)`); channels and `select` (both Not built yet) |
 | `Spawn` | Starting OS processes |
 
 ### Rules
@@ -345,7 +345,7 @@ pub fn parse(s: Untrusted<String>) -> Result<Email, ParseError> {
 - Tasks can share immutable values freely, and they receive capabilities as arguments like any function.
 - **Deterministic parallelism** needs no capability, so pure code can use it. `par_map` and `join` are library functions built on scopes.
 - **Which tasks run in parallel** ([ADR 0046](adr/0046-tasks-run-in-parallel-and-a-capability-holding-task-needs-sched.md)). A task whose closure captures no capability, a plain `fn`, may run on a worker thread in any scope, because it can only compute. A task that captures a capability (a `cap fn`) runs in parallel only in a scope that holds `Sched`, written `scope(sched) |s| { ... }`; in any other scope it runs in spawn order, so no program gains nondeterminism it did not name.
-- **Channels and `select`** are nondeterministic, so they require `Sched`.
+- **Channels and `select`** (Not built yet) are nondeterministic, so they will require `Sched`.
 
 ## Contracts
 
