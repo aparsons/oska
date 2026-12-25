@@ -30,6 +30,9 @@
 //! report carries both, `unauthorized` wins over `weakened`, and either
 //! one is exit code 3. A signed policy permits no weakening yet (#1316).
 //!
+//! Beside the `baseline`, the policy signs `[approved]`, the grant,
+//! classification ceilings and protected files (`policy_scope.rs`).
+//!
 //! With no key, `check` is as before, and every authority report is
 //! labelled advisory.
 
@@ -43,7 +46,7 @@ use oska_check::CheckReport;
 use crate::authority_gate::{self, Gate};
 use crate::json::{quote, Json};
 use crate::verdict::{check_json, guard_json, Verdict};
-use crate::{policy, self_cmd};
+use crate::{policy, policy_scope, self_cmd};
 
 /// The policy file looked for when `--policy` names none.
 const DEFAULT_POLICY: &str = "oska-policy.json";
@@ -154,7 +157,11 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
     }
 
     let file = policy_file(path);
-    let outcome = assess(report, path, &file);
+    let grant_file = match gate {
+        Some(Gate::Grant(file)) => Some(file),
+        _ => None,
+    };
+    let outcome = assess(report, path, &file, grant_file);
     let guard = match gate {
         Some(Gate::Guard(base)) => Some((base, crate::guard::findings(path, base))),
         _ => None,
@@ -244,7 +251,12 @@ fn policy_file(path: &str) -> String {
 }
 
 /// Verify the policy `file` and compare the program with what it approves.
-fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verified, Denial> {
+fn assess(
+    report: &CheckReport,
+    path: &str,
+    file: &str,
+    grant_file: Option<&str>,
+) -> Result<policy::Verified, Denial> {
     let current = AuthorityRecord::of(report);
     // Against nothing: what a person has to sign when no policy verifies.
     let nothing = |reason: String| Denial {
@@ -292,11 +304,16 @@ fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verifi
     let approved = approved(&verified.canonical)
         .map_err(|why| nothing(format!("the `baseline` of {file}: {why}")))?;
     let diff = diff_against(Against::Baseline, &approved, &current).map_err(&nothing)?;
-    if diff.fails() {
+    let mut past = diff.widenings();
+    past.extend(
+        policy_scope::violations(&verified.canonical, path, &current, grant_file)
+            .map_err(|why| nothing(format!("{file}: {why}")))?,
+    );
+    if !past.is_empty() {
         return Err(Denial {
             reason: format!(
                 "the signed policy {file} does not cover this change: {}",
-                diff.widenings().join("; ")
+                past.join("; ")
             ),
             diff: Some(Box::new(diff)),
         });

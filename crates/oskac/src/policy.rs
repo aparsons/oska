@@ -270,7 +270,7 @@ fn sign(file: &str, key: &str, json: bool) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
