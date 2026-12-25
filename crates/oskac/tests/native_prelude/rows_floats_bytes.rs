@@ -922,4 +922,55 @@ fn main(io: Stdout) -> Result<(), IoError> {
     io.println(html.text("x").render())
 }"#,
     ),
+    (
+        "CryptoKey.take",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    let made: Result<CryptoKey<4>, KeyLengthError> = CryptoKey.take(Secret.new(Bytes.from_hex("01020304").unwrap_or(Bytes.new())))
+    match made {
+        Ok(_) => io.println("made")
+        Err(_) => io.println("refused")
+    }
+}"#,
+    ),
+    (
+        "CryptoKey.expose",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    let made: Result<CryptoKey<4>, KeyLengthError> = CryptoKey.take(Secret.new(Bytes.from_hex("01020304").unwrap_or(Bytes.new())))
+    match made {
+        Ok(k) => io.println(k.expose().expose().to_hex())
+        Err(_) => io.println("refused")
+    }
+}"#,
+    ),
+    (
+        "CryptoKey.duplicate",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    let made: Result<CryptoKey<4>, KeyLengthError> = CryptoKey.take(Secret.new(Bytes.from_hex("01020304").unwrap_or(Bytes.new())))
+    match made {
+        Ok(k) => {
+            let j = k.duplicate()
+            io.println(j.expose().expose().to_hex())
+        }
+        Err(_) => io.println("refused")
+    }
+}"#,
+    ),
+    (
+        "CryptoKey.constant_time_eq",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    let made: Result<CryptoKey<4>, KeyLengthError> = CryptoKey.take(Secret.new(Bytes.from_hex("01020304").unwrap_or(Bytes.new())))
+    let other: Result<CryptoKey<4>, KeyLengthError> = CryptoKey.take(Secret.new(Bytes.from_hex("01020305").unwrap_or(Bytes.new())))
+    match made {
+        Ok(a) => match other {
+            Ok(b) => io.println(shown(a.constant_time_eq(b)))
+            Err(_) => io.println("refused")
+        }
+        Err(_) => io.println("refused")
+    }
+}"#,
+    ),
 ];

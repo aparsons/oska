@@ -317,6 +317,14 @@ pub const PRELUDE: &[(&str, Prelude)] = &[
     ),
     ("Connection.host", Prelude::Runtime("connection_host")),
     ("Connection.close", Prelude::Runtime("connection_close")),
+    // A `CryptoKey` is a bytes object, wiped as it is freed (`std.rt`).
+    ("CryptoKey.take", Prelude::Runtime("key_take")),
+    ("CryptoKey.expose", Prelude::Runtime("key_expose")),
+    ("CryptoKey.duplicate", Prelude::Runtime("key_duplicate")),
+    (
+        "CryptoKey.constant_time_eq",
+        Prelude::Runtime("key_constant_time_eq"),
+    ),
     ("Bytes.new", Prelude::Runtime("bytes_new")),
     (
         "Bytes.zeroed",

@@ -296,6 +296,14 @@ pub fn rt_mem_secret(secret: Secret<String>) -> Int
 pub fn rt_mem_as_secret(object: Int) -> Secret<String>
 // The `Secret<Bytes>` whose object is at `object`.
 pub fn rt_mem_as_secret_bytes(object: Int) -> Secret<Bytes>
+// The address of the object of a `Secret<Bytes>` (the wrapper that holds the
+// bytes), and of a `CryptoKey`; the
+// `CryptoKey` whose object is at `object`. A key is a bytes object, so that
+// the object of a `CryptoKey` and of its `Secret<Bytes>` are laid out alike
+// (the length of a `CryptoKey<N>` is not part of its representation).
+pub fn rt_mem_secret_bytes(secret: Secret<Bytes>) -> Int
+pub fn rt_mem_key(key: CryptoKey<32>) -> Int
+pub fn rt_mem_as_key(object: Int) -> CryptoKey<32>
 pub fn rt_mem_as_io_error(object: Int) -> IoError
 pub fn rt_mem_path(path: Path) -> Int
 pub fn rt_mem_as_path(object: Int) -> Path
@@ -2819,6 +2827,63 @@ pub fn bytes_from_hex(text: String) -> Option<Bytes> {
 // `Bytes.len`.
 pub fn bytes_len(bytes: Bytes) -> Int {
     bytes_length(rt_mem_bytes(bytes))
+}
+
+// ---- `CryptoKey` (ADR 0082) --------------------------------------------------
+//
+// A key is a bytes object holding the key's bytes. Every function here that
+// makes a key copies the bytes, so that no other reference reaches them, and
+// the one function that lets a key go, `key_drop`, overwrites them first.
+// The optimizer removes no store (`optimize.rs` only drops instructions with
+// no effect), so the overwrite stays.
+
+// `CryptoKey.take`: the key made of the bytes of `secret`, which must have
+// `length` of them (`length` is the `N` of the key's type, which the checker
+// passes as the last argument).
+pub fn key_take(secret: Secret<Bytes>, length: Int) -> Result<CryptoKey<32>, KeyLengthError> {
+    // A `Secret<Bytes>` is an object of a count and its one field, the bytes.
+    let from = rt_mem_load64(rt_mem_add(rt_mem_secret_bytes(secret), 8))
+    let found = bytes_length(from)
+    if found != length {
+        return Err(KeyLengthError(expected: length, found: found))
+    }
+    Ok(rt_mem_as_key(bytes_copy_of(bytes_data(from), found)))
+}
+
+// `CryptoKey.expose`: the key's bytes, in a new `Secret<Bytes>`.
+pub fn key_expose(key: CryptoKey<32>) -> Secret<Bytes> {
+    let from = rt_mem_key(key)
+    let object = alloc(16)
+    rt_mem_store64(rt_mem_add(object, 8), bytes_copy_of(bytes_data(from), bytes_length(from)))
+    rt_mem_as_secret_bytes(object)
+}
+
+// `CryptoKey.duplicate`: a second key of the same bytes.
+pub fn key_duplicate(key: CryptoKey<32>) -> CryptoKey<32> {
+    let from = rt_mem_key(key)
+    rt_mem_as_key(bytes_copy_of(bytes_data(from), bytes_length(from)))
+}
+
+// `CryptoKey.constant_time_eq`: whether the bytes are equal, compared in
+// time that depends on their lengths only.
+pub fn key_constant_time_eq(a: CryptoKey<32>, b: CryptoKey<32>) -> Bool {
+    let left = rt_mem_key(a)
+    let right = rt_mem_key(b)
+    equal_constant(bytes_data(left), bytes_length(left), bytes_data(right), bytes_length(right))
+}
+
+// The last reference to the key at `object` is gone: its bytes are
+// overwritten with zeros, to the end of the room the object has, and then
+// the object is freed.
+pub fn key_drop(object: Int) {
+    let data = bytes_data(object)
+    let room = rt_mem_load64(rt_mem_add(object, 16))
+    var at = 0
+    while at < room {
+        rt_mem_store64(rt_mem_add(data, at), 0)
+        at = at + 8
+    }
+    free(object)
 }
 
 // `Bytes.get`: the byte at `index` (an `Option<U8>`, which is laid out as

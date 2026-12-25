@@ -78,8 +78,4 @@ pub const SKIPS: &[(&str, &str)] = &[
         FAKE_WORDING,
     ),
     ("native_corpus::guide-capabilities-0", REAL_CLOCK),
-    (
-        "keys::keys_work_on_the_interpreter",
-        "gap: the native backends do not implement `Key` yet (ticket #1361)",
-    ),
 ];
