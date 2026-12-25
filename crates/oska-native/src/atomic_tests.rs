@@ -457,9 +457,9 @@ fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
     let report = oska_check::check_module(src);
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let program = report.program.expect("the program checks");
-    let rt = oska_check::check_toolchain_rt()
-        .program
-        .expect("std.rt checks");
+    let rt = oska_check::check_toolchain_rt();
+    assert!(rt.diagnostics.is_empty(), "{:?}", rt.diagnostics);
+    let rt = rt.program.expect("std.rt checks");
     let target = Target::host().expect("a Linux host with a target");
     let module = if threads {
         crate::lower::program_threaded(
@@ -638,4 +638,51 @@ fn a_panic_reports_the_same_frames_from_the_threads_own_call_stack() {
     assert!(plain.1.starts_with("5\n"), "{plain:?}");
     assert!(plain.2.contains("third"), "{plain:?}");
     assert_eq!(build_run_all(PANICKING, true), plain);
+}
+
+/// Tasks that allocate, joined in an order other than the one they were
+/// spawned in, and tasks never joined: the end of the scope waits for them.
+const TASKS: &str = "fn build(n: Int) -> String {
+    var text = \"\"
+    var i = 0
+    while i < 200 {
+        text = \"{text}{n}\"
+        i = i + 1
+    }
+    text
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let total = scope |s| {
+        var handles: List<Task<String>> = []
+        var k = 0
+        while k < 40 {
+            handles.push(s.spawn(|| build(k)))
+            k = k + 1
+        }
+        let last = s.spawn(|| build(99))
+        var sum = last.join().len()
+        for h in handles {
+            sum = sum + h.join().len()
+        }
+        let _ = s.spawn(|| build(7))
+        let _ = s.spawn(|| build(8))
+        sum
+    }
+    io.println(\"{total}\")
+}
+";
+
+/// A program built for threads runs its tasks on the pool's workers and
+/// prints what the plain build prints.
+#[test]
+fn tasks_run_on_the_pool_and_give_the_same_output_as_in_order() {
+    let plain = build_run(TASKS, false);
+    assert_eq!(plain.0, 0, "{plain:?}");
+    // Task n gives 200 copies of n's digits: 200 characters for n < 10,
+    // 400 for the other 30 and for 99.
+    assert_eq!(plain.1, "14400\n");
+    for _ in 0..20 {
+        assert_eq!(build_run(TASKS, true), plain);
+    }
 }
