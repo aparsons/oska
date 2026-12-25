@@ -462,7 +462,7 @@ impl Shape for Square {
 
 ## Concurrency
 
-Tasks run inside a `scope |s| { ... }` block. `s.spawn(|| work())` starts a task and returns a handle, and `join()` returns its result. A scope does not end until all its tasks have finished, and the scope handle cannot escape the block. A task that captures no capability may run on another core, so `xs.par_map(|x| work(x))` gives the list `xs.map(|x| work(x))` gives, in the same order, faster. `OSKA_WORKERS=1` runs everything in order. A scope that holds a `Sched`, `scope(sched) |s| { ... }`, is where tasks that use capabilities may one day run in parallel; today it checks and runs its tasks in order. There is no `async` or `await`.
+Tasks run inside a `scope |s| { ... }` block. `s.spawn(|| work())` starts a task and returns a handle, and `join()` returns its result. A scope does not end until all its tasks have finished, and the scope handle cannot escape the block. `xs.par_map(|x| work(x))` gives the list `xs.map(|x| work(x))` gives, in the same order. Under `oskac run --interpret`, a task that captures no capability may run on another core, and `OSKA_WORKERS=1` runs everything in order. A native run, the default, runs every task in order: parallel tasks on the native backend are Not built yet. A scope that holds a `Sched`, `scope(t.sched) |s| { ... }`, exists only in tests: the interpreter runs its tasks in an order that the test's seed chooses ([testing](testing.md)), and the native backend refuses it (`E0390`). Running tasks that use capabilities in parallel is Not built yet. There is no `async` or `await`.
 
 ```oska
 fn main(io: Stdout) -> Result<(), IoError> {
@@ -480,11 +480,11 @@ fn main(io: Stdout) -> Result<(), IoError> {
 42
 ```
 
-In this release, tasks run one at a time in the order they were spawned, so every run gives the same result.
+Apart from a `scope(t.sched)` in a test, every run gives the result of running the tasks one at a time in the order they were spawned.
 
 ## Modules and `std`
 
-One file is one module, and items are private unless marked `pub`. `use` names a path with `.` as the separator, and only `std.*` modules can be imported so far. There are no glob imports. The modules are `std.sql`, `std.proc`, and `std.html`. Only `std.html` can run so far: the interpreter cannot run `std.sql` or `std.proc` yet, so `oskac run` refuses a program that imports one (`E0371`).
+One file is one module, and items are private unless marked `pub(pkg)` or `pub`. `use` names a path with `.` as the separator, and its first segment says where a name comes from: `pkg` is this package, `std` the standard library, and any other name a dependency's alias ([packages and modules](packages.md)). There are no glob imports. Most `std` modules run, `std.html`, `std.json`, `std.regex` and `std.store` among them; `std.sql`, `std.proc` and `std.llm` check but do not run yet, so `oskac run` refuses a program that imports one (`E0371`). `oskac doc` lists what they hold, except `std.math` and `std.embedded`.
 
 ## Tests
 
@@ -494,6 +494,6 @@ A `test "name" { ... }` item is a top-level test with the built-in value `t`. Se
 
 These are gaps in this release, so do not write programs that depend on them:
 
-- `std.sql` and `std.proc` check but do not run (`E0371`). `Net` runs on both backends; a host is an IP address or a DNS name, which both backends resolve with `std.dns`.
-- Packages have no dependencies yet, no re-exports and no renaming of imports. See [packages and modules](packages.md).
+- `std.sql`, `std.proc` and `std.llm` check but do not run (`E0371`). `Net` runs on both backends; a host is an IP address or a DNS name, which both backends resolve with `std.dns`.
+- Dependencies work offline only: fetching them from git is Not built yet. Re-exports and renaming of imports are Not built yet. See [packages and modules](packages.md).
 - No package manager. `oskac fmt` is the formatter: see the [style guide](style.md).

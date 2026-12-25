@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// Prints one of the two Unicode tables in crates/oska-check/src/std/rt.osk,
-// as the Rust that compiles this file knows Unicode. scripts/bump-rust.sh
-// builds it with `rustc +<version>` and splices the output into rt.osk.
+// Prints one of the Unicode tables in crates/oska-check/src/std/rt.osk and
+// regex.osk, as the Rust that compiles this file knows Unicode.
+// scripts/bump-rust.sh builds it with `rustc +<version>` and splices the
+// output into those files.
 //
 //   tables escaped     dbg's `escaped_table`: ranges of 12 hex digits
 //   tables lowercase   `lowercase_table`: records of 13 hex digits

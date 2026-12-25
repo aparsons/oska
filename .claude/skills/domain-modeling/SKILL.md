@@ -26,7 +26,7 @@ This skill changes the domain model of a project. It is an active discipline. To
 
 The repo is Oska when `crates/oskac/` and `scripts/check.sh` exist. In another repo, use the default layout in step 1.
 
-- **Glossary.** `GLOSSARY.md` at the root is the one glossary. It defines the security model and the toolchain words. Its clusters are `##` sections: Authority, Untrusted data, Packages, Execution, Installation, Diagnostics, Tooling. Put a new term in the cluster it belongs to.
+- **Glossary.** `GLOSSARY.md` at the root is the one glossary. It defines the security model and the toolchain words. Its clusters are `##` sections: Authority, Untrusted data, Knowledge graphs, Packages, Execution, Installation, Diagnostics, Tooling, Compliance. Put a new term in the cluster it belongs to.
 - **Avoid words.** Challenge each word that a glossary `_Avoid_:` line lists. Examples: "permission" or "token" for a capability, "escalation" for a widening, "snapshot" for an authority baseline.
 - **ADRs.** `docs/adr/` holds ADRs 0001 to 0016 and up. Follow the Oska style in `ADR-FORMAT.md`.
 - **Code to compare with.** In step 5, search `crates/` (the checker is `oska-check`, the runtime is `oska-run`), `docs/guide/`, and the `.osk` examples in `examples/`.

@@ -11,7 +11,7 @@
 #   lcov.info    the lcov file of the run
 #   summary.md   a table a crate and a table a file (a full run only)
 # With --shard NAME it runs one linux shard of scripts/test-shard.sh (site,
-# native or rest), or, when OSKA_SHARD_LINES holds a plan, just that plan
+# native-1, native-2, acme, rest-1, rest-2, rest-3 or all), or, when OSKA_SHARD_LINES holds a plan, just that plan
 # (scripts/coverage-plan.py cuts the shards finer), and writes only
 # lcov.info: the Coverage workflow runs the pieces in parallel jobs, because
 # instrumented one shard takes longer than GitHub allows, and
