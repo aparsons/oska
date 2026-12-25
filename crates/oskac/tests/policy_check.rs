@@ -452,9 +452,9 @@ fn a_baseline_without_a_policy_warns_and_is_labelled_advisory() {
 }
 
 #[test]
-fn the_policy_flags_belong_to_check() {
+fn the_policy_flags_belong_to_gated_commands() {
     let p = project!(try_bare, "usage");
-    let out = p.oskac(&["run", "main.osk", "--policy=oska-policy.json"]);
+    let out = p.oskac(&["fmt", ".", "--policy=oska-policy.json"]);
     assert_eq!(code(&out), 2, "{}", shown(&out));
     let out = p.oskac(&["check", ".", "--policy="]);
     assert_eq!(code(&out), 2, "{}", shown(&out));

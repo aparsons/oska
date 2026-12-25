@@ -6,6 +6,7 @@ use crate::cache;
 use crate::check::print_diagnostics;
 use crate::cli::Flags;
 use crate::places::Places;
+use crate::policy_gate::{self, Stopped};
 use crate::source::read_source;
 use crate::test::finish_test;
 use crate::{native, DNS_TEST_HOOKS};
@@ -91,6 +92,9 @@ pub(crate) fn run_source(
             return finish_run(outcome, json, &places);
         }
     };
+    if let Some(code) = policy_gate::refuse(&checked, json, path, grant, Stopped::Run) {
+        return code;
+    }
     if let Some(code) = grant.and_then(|file| authority_gate::refuse_run(&checked, json, file)) {
         return code;
     }

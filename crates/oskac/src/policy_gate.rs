@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The policy gate of `oskac check` (spec #1307, ticket #1311, ADR 0078).
+//! The policy gate (spec #1307, tickets #1311 and #1313, ADR 0078) of
+//! `oskac check`, and of every command that runs a program on the real OS
+//! or makes an executable of it: `run`, `build`, `release`, `profile
+//! --main` and `test --integration` ([`refuse`]; `dispatch` turns it on for
+//! them). Plain `test` and `profile` reach only stand-ins and are not gated.
 //!
 //! A policy key is **configured** when `--policy-key` or `--policy` is
 //! given, or `policy.pub` is in the Oska home. Then every check compares
@@ -30,8 +34,10 @@
 //! report carries both, `unauthorized` wins over `weakened`, and either
 //! one is exit code 3. A signed policy permits no weakening yet (#1316).
 //!
-//! With no key, `check` is as before, and every authority report is
-//! labelled advisory.
+//! With `--grant`, the grant must be within the policy too.
+//!
+//! With no key, these commands are as before, and every authority report
+//! is labelled advisory.
 
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -57,7 +63,7 @@ struct Flags {
 
 static FLAGS: OnceLock<Flags> = OnceLock::new();
 
-/// Turn the gate on for this run of `oskac check`.
+/// Turn the gate on for this run of `oskac`.
 pub(crate) fn configure(policy: Option<&str>, key: Option<&str>) {
     let _ = FLAGS.set(Flags {
         policy: policy.map(str::to_string),
@@ -65,7 +71,7 @@ pub(crate) fn configure(policy: Option<&str>, key: Option<&str>) {
     });
 }
 
-/// Whether this run is an `oskac check` with a policy key configured. A
+/// Whether this run is a gated command with a policy key configured. A
 /// `policy.pub` that cannot be looked at counts as configured.
 pub(crate) fn enforced() -> bool {
     let Some(flags) = FLAGS.get() else {
@@ -154,7 +160,11 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
     }
 
     let file = policy_file(path);
-    let outcome = assess(report, path, &file);
+    let grant = match gate {
+        Some(Gate::Grant(grant)) => Some(grant),
+        _ => None,
+    };
+    let outcome = assess(report, path, &file, grant);
     let guard = match gate {
         Some(Gate::Guard(base)) => Some((base, crate::guard::findings(path, base))),
         _ => None,
@@ -222,14 +232,87 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         crate::guard::explain(base, found);
     }
     if let Err(denial) = &outcome {
-        eprintln!(
-            "error: unauthorized: {}; a person approves this by putting the program's baseline \
-             (`oskac check --update-baseline=<file>`) under `baseline` in {file}, raising its \
-             `version`, and running `oskac policy sign {file} --key <key>`",
-            denial.reason
-        );
+        eprintln!("error: {}", unauthorized_message(denial, &file));
     }
     ExitCode::from(verdict.exit_code())
+}
+
+/// Why the policy refuses, and how a person approves it, without `error: `.
+fn unauthorized_message(denial: &Denial, file: &str) -> String {
+    format!(
+        "unauthorized: {}; a person approves this by putting the program's baseline \
+         (`oskac check --update-baseline=<file>`) under `baseline` in {file}, raising its \
+         `version`, and running `oskac policy sign {file} --key <key>`",
+        denial.reason
+    )
+}
+
+/// What a command the policy refuses would have done.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Stopped {
+    /// `run`, `test --integration` or `profile --main`.
+    Run,
+    Build,
+    Release,
+}
+
+/// Ask the policy before a program is run or an executable written.
+/// `report` is the one check of that program, with no diagnostics (the
+/// caller reports those first), and `grant` the run's `--grant` file.
+/// `None` when the command may go on: the gate is off, or the policy covers
+/// the program and the grant. Otherwise the exit code that ends the command,
+/// 3 as for `check`, with the diff to sign and why on standard error, and
+/// with `--format=json` one object with `policy` and `verdict`: on standard
+/// error for a run, as its refusals are, and on standard output for a build
+/// or release.
+pub(crate) fn refuse(
+    report: &CheckReport,
+    json: bool,
+    path: &str,
+    grant: Option<&str>,
+    stopped: Stopped,
+) -> Option<ExitCode> {
+    if !enforced() {
+        return None;
+    }
+    // Fail closed: a refused program's authority is incomplete.
+    if !report.diagnostics.is_empty() {
+        return Some(ExitCode::FAILURE);
+    }
+    let file = policy_file(path);
+    let outcome = assess(report, path, &file, grant);
+    let Err(denial) = &outcome else {
+        return None;
+    };
+    let done = match stopped {
+        Stopped::Run => "the program was not run",
+        Stopped::Build => "nothing was built",
+        Stopped::Release => "nothing was released",
+    };
+    let message = format!("{}; {done}", unauthorized_message(denial, &file));
+    let verdict = Verdict::Unauthorized;
+    if json {
+        // One object on one line: the diff's strings escape line breaks.
+        let section: String = policy_json(&file, &outcome)
+            .lines()
+            .map(str::trim_start)
+            .collect();
+        let fields = format!("\"policy\":{section},\"verdict\":\"{}\"", verdict.name());
+        match stopped {
+            Stopped::Run => eprintln!("{{{fields},\"error\":{}}}", quote(&message)),
+            Stopped::Build => outln!("{{\"output\":null,\"diagnostics\":[],{fields}}}"),
+            Stopped::Release => outln!("{{\"directory\":null,\"diagnostics\":[],{fields}}}"),
+        }
+    } else if let Some(diff) = &denial.diff {
+        eprint!(
+            "{}",
+            authority_gate::shown_diff(diff, false, Against::Baseline, &file)
+        );
+    }
+    if !json || !matches!(stopped, Stopped::Run) {
+        eprintln!("error: {message}");
+    }
+    Some(ExitCode::from(verdict.exit_code()))
 }
 
 fn policy_file(path: &str) -> String {
@@ -243,8 +326,14 @@ fn policy_file(path: &str) -> String {
     }
 }
 
-/// Verify the policy `file` and compare the program with what it approves.
-fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verified, Denial> {
+/// Verify the policy `file` and compare the program, and the `grant` file
+/// if any, with what it approves.
+fn assess(
+    report: &CheckReport,
+    path: &str,
+    file: &str,
+    grant: Option<&str>,
+) -> Result<policy::Verified, Denial> {
     let current = AuthorityRecord::of(report);
     // Against nothing: what a person has to sign when no policy verifies.
     let nothing = |reason: String| Denial {
@@ -301,7 +390,31 @@ fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verifi
             diff: Some(Box::new(diff)),
         });
     }
+    if let Some(grant) = grant {
+        within(&approved, grant, file)?;
+    }
     Ok(verified)
+}
+
+/// Refuse a grant file that allows more than the signed policy approves.
+fn within(approved: &AuthorityRecord, grant: &str, file: &str) -> Result<(), Denial> {
+    let unread = |why: String| Denial {
+        reason: format!("the grant {grant} cannot be compared with the signed policy: {why}"),
+        diff: None,
+    };
+    let text = std::fs::read_to_string(grant).map_err(|err| unread(err.to_string()))?;
+    let granted = AuthorityRecord::read(&text).map_err(&unread)?;
+    let diff = diff_against(Against::Baseline, approved, &granted).map_err(&unread)?;
+    if diff.fails() {
+        return Err(Denial {
+            reason: format!(
+                "the grant {grant} is wider than the signed policy {file}: {}",
+                diff.widenings().join("; ")
+            ),
+            diff: Some(Box::new(diff)),
+        });
+    }
+    Ok(())
 }
 
 /// The project a policy must name: the package name of the checked

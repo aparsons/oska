@@ -45,6 +45,15 @@ pub(crate) fn profile_file(path: &str, flags: Flags, options: Options) -> ExitCo
         Some(program) if checked.diagnostics.is_empty() => program,
         _ => return finish_refused(checked.diagnostics, flags, &places),
     };
+    if let Some(code) = crate::policy_gate::refuse(
+        &checked,
+        flags.json,
+        path,
+        options.grant,
+        crate::policy_gate::Stopped::Run,
+    ) {
+        return code;
+    }
     profile_checked(&checked, program, path, &places, flags, options)
 }
 
