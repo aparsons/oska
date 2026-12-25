@@ -43,6 +43,7 @@ crates/oskac/tests/fixtures/test_filter.osk E0390
 crates/oskac/tests/fixtures/test_filter_none.osk E0390
 crates/oskac/tests/fixtures/tested.osk E0390
 crates/oskac/tests/fixtures/tls_engine.osk E0390
+crates/oskac/tests/fixtures/use_once.osk E0390
 crates/oskac/tests/fixtures/x25519_rfc7748.osk E0390
 crates/oskac/tests/fixtures/x25519_wycheproof.osk E0390
 crates/oskac/tests/fixtures/x509_cases.osk E0390

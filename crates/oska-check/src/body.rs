@@ -250,8 +250,9 @@ fn function(src: &str, f: &FnDecl, lower: Lower, items: &Items, out: &mut Findin
         body.block(block, Some(&ret), true);
     }
     body.finish();
-    let moves = crate::moves::check(items, f, &out.typing);
-    out.diagnostics.extend(moves);
+    let found = crate::moves::check(items, f, &out.typing);
+    out.diagnostics.extend(found.diagnostics);
+    out.typing.moves.extend(found.moves);
 }
 
 /// How a local was introduced, which decides whether it can be mutated.

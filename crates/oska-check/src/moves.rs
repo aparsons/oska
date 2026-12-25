@@ -59,13 +59,26 @@ struct Pass<'a> {
     /// How many closures enclose the code being walked.
     closure_depth: usize,
     out: Vec<Diagnostic>,
+    /// The spans of the names that move a value, for the backends: a
+    /// move takes the value out of its slot, so no second owner is left.
+    moves: Vec<Span>,
     seen: HashSet<(&'static str, Span)>,
 }
 
+/// What the pass found in one function.
+pub(crate) struct Moves {
+    pub diagnostics: Vec<Diagnostic>,
+    /// The span of each name that moves a value.
+    pub moves: Vec<Span>,
+}
+
 /// Check `f`, whose types are in `typing`.
-pub(crate) fn check(items: &Items, f: &FnDecl, typing: &Typing) -> Vec<Diagnostic> {
+pub(crate) fn check(items: &Items, f: &FnDecl, typing: &Typing) -> Moves {
     let Some(block) = &f.body else {
-        return Vec::new();
+        return Moves {
+            diagnostics: Vec::new(),
+            moves: Vec::new(),
+        };
     };
     let mut pass = Pass {
         items,
@@ -73,6 +86,7 @@ pub(crate) fn check(items: &Items, f: &FnDecl, typing: &Typing) -> Vec<Diagnosti
         locals: Vec::new(),
         closure_depth: 0,
         out: Vec::new(),
+        moves: Vec::new(),
         seen: HashSet::new(),
     };
     if let Some(sig) = typing.signatures.get(&f.name.span) {
@@ -88,7 +102,10 @@ pub(crate) fn check(items: &Items, f: &FnDecl, typing: &Typing) -> Vec<Diagnosti
     }
     pass.block(block, Use::Move);
     pass.unconsumed(0);
-    pass.out
+    Moves {
+        diagnostics: pass.out,
+        moves: pass.moves,
+    }
 }
 
 impl Pass<'_> {
@@ -294,6 +311,7 @@ impl Pass<'_> {
                 return;
             }
             t.moved = Some(expr.span);
+            self.moves.push(expr.span);
         }
     }
 

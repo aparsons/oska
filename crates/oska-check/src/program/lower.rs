@@ -117,6 +117,9 @@ pub struct Typing {
     /// The signature of each function, method, and trait method checked,
     /// keyed by the span of its name.
     pub signatures: HashMap<Span, Signature>,
+    /// The names that move a use-once value out of its local (ADR 0082),
+    /// by span.
+    pub moves: std::collections::HashSet<Span>,
 }
 
 /// A function's signature as its body was checked against it: generic
@@ -253,6 +256,7 @@ pub fn module(
             .flat_map(|(at, c)| at + 1..at + c.len_utf8())
             .collect(),
         types: type_decls(items),
+        moves: typing.moves.clone(),
         ..Program::default()
     };
     // Each trait the module declares, by name, for its default methods:
