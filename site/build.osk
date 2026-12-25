@@ -7,10 +7,11 @@
 // it reads or writes anything: reading to `docs/` and to the files the
 // site needs beside it (the security policy, the changelog, the glossary,
 // `Cargo.toml` for the version, the stylesheet, the search script, the
-// favicon, `site/agent-setup/`, and the two files the Pages workflow
-// writes just before the build: the generator's authority report and the
-// API reference, `site/api.json`), each restricted to on its own, and
-// writing to `_site/`, which it creates.
+// favicon, `site/agent-setup/`, and the four files the Pages workflow
+// writes just before the build: the generator's authority report
+// (`site/authority.txt`), the API reference (`site/api.json`), the source
+// dates (`site/lastmod.txt`) and the coverage table (`site/coverage.md`)),
+// each restricted to on its own, and writing to `_site/`, which it creates.
 // The home page is `docs/index.md`; the README is the repository's front
 // page, for contributors, and the site does not read it.
 //
@@ -482,7 +483,6 @@ fn section_title(dir: Untrusted<String>) -> Untrusted<String> {
 // ---- Pages -------------------------------------------------------------------
 
 // One HTML page of the site: where it goes under `_site/`, its title,
-// and what its `<main>` holds.
 // and what its `<main>` holds. `md` is the same page as Markdown, which
 // is written beside it: every page has a copy for agents to read.
 struct Page {
@@ -551,7 +551,7 @@ fn has_section(all: Site, dir: String) -> Bool {
 
 // A page of the compliance section, with a "Download PDF" link to the
 // same path with `.pdf`. The Pages workflow prints the PDF from the built
-// page (`scripts/site/compliance-pdf.sh`). Any other page is returned as
+// page (`scripts/site/make-pdfs.sh`). Any other page is returned as
 // it is.
 fn with_pdf(page: Page) -> Page {
     if !page.path.starts_with("compliance/") { return page }
@@ -820,8 +820,8 @@ fn llms_full_omits(all: Site, pages: List<Page>) -> Untrusted<String> {
 }
 
 // The pages an agent should read first, in order: the setup prompt, the
-// quickstart, the tour, the capabilities and untrusted-data guides, the
-// agent guide, the error codes, and what works today. A page the site does
+// quickstart, the tour, the capabilities, untrusted-data and threat-model
+// guides, the agent guide, the error codes, and what works today. A page the site does
 // not have is left out. `codes.json` is the error codes, all in one file.
 fn start_pages() -> List<String> {
     [
