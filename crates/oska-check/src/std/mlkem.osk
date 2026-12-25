@@ -400,6 +400,10 @@ pub fn decapsulate_1024(key: DecapsulationKey1024, ciphertext: Ciphertext1024) -
 
 struct Made { ek: Bytes, dk: Bytes }
 
+// What `kpke_keygen` makes: the secret bytes of the encapsulation key's
+// vector part, `rho`, and the secret key's vector.
+struct SecretMade { ek: Secret<Bytes>, rho: Bytes, dk: Secret<Bytes> }
+
 struct Out { ciphertext: Bytes, shared_secret: Bytes }
 
 // The modulus of the ring.
@@ -407,23 +411,51 @@ fn q() -> Int {
     3329
 }
 
-fn pow2() -> List<Int> {
-    var out: List<Int> = List.new()
-    var v = 1
-    for _ in 0..24 {
-        out.push(v)
-        v = v * 2
+// ---- Constant-time arithmetic on secret coefficients -----------------------
+//
+// A polynomial is 256 `Secret<U64>`, each reduced below `q`. Nothing here
+// branches on, or indexes by, a coefficient: reduction is a Barrett step with
+// a masked correction, and a division by `q` is a multiplication.
+
+// 2 to the power `n`, public.
+fn pow2(n: Int) -> Int {
+    var r = 1
+    for _ in 0..n {
+        r = r * 2
     }
-    out
+    r
 }
 
-fn cat(a: Bytes, b: Bytes) -> Bytes {
-    var out = a
-    out.append(b)
-    out
+// `x` as a secret coefficient.
+fn sec(x: Int) -> Secret<U64> {
+    Secret.new(x.to_u64())
 }
 
-// `base` to the power `exp`, modulo `q`.
+// The quotient of `x` by `q`, for `x` below 2^32, a step short of exact: the
+// true quotient or one less (the Barrett constant is `floor(2^32 / q)`).
+fn quotient_estimate(x: Secret<U64>) -> Secret<U64> {
+    (x * 1290167) >> 32
+}
+
+// `x` modulo `q`, for `x` below 2^32.
+fn reduce(x: Secret<U64>) -> Secret<U64> {
+    let r = x - quotient_estimate(x) * 3329
+    // `r` is below `2 * q`: take `q` off when it is at least `q`, with the
+    // top bit of the wrapped difference as the mask.
+    let d = r - 3329
+    let borrow = d >> 63
+    d + borrow * 3329
+}
+
+// The floor of `x / q` for `x` below 2^32.
+fn divide_q(x: Secret<U64>) -> Secret<U64> {
+    let guess = quotient_estimate(x)
+    let r = x - guess * 3329
+    let borrow = (r - 3329) >> 63
+    guess + 1 - borrow
+}
+
+// `zeta ^ BitRev7(i)` and the like are public: lists of ordinary integers.
 fn pow_mod(base: Int, exp: Int) -> Int {
     var result = 1
     for _ in 0..exp {
@@ -461,20 +493,32 @@ fn gammas() -> List<Int> {
     out
 }
 
+fn cat(a: Bytes, b: Bytes) -> Bytes {
+    var out = a
+    out.append(b)
+    out
+}
+
+fn cat_secret(a: Secret<Bytes>, b: Secret<Bytes>) -> Secret<Bytes> {
+    var out = a
+    out.append(b)
+    out
+}
+
 // Algorithm 9: the number-theoretic transform.
-fn ntt(f: List<Int>, zs: List<Int>) -> List<Int> {
+fn ntt(f: List<Secret<U64>>, zs: List<Int>) -> List<Secret<U64>> {
     var a = f
     var i = 1
     var len = 128
     while len >= 2 {
         var start = 0
         while start < 256 {
-            let zeta = zs.at(i)
+            let zeta = zs.at(i).to_u64()
             i = i + 1
             for j in start..start + len {
-                let t = zeta * a.at(j + len) % q()
-                a.set(j + len, (a.at(j) - t + q()) % q())
-                a.set(j, (a.at(j) + t) % q())
+                let t = reduce(a.at(j + len) * zeta)
+                a.set(j + len, reduce(a.at(j) + 3329 - t))
+                a.set(j, reduce(a.at(j) + t))
             }
             start = start + 2 * len
         }
@@ -484,74 +528,75 @@ fn ntt(f: List<Int>, zs: List<Int>) -> List<Int> {
 }
 
 // Algorithm 10: the inverse transform.
-fn ntt_inverse(f: List<Int>, zs: List<Int>) -> List<Int> {
+fn ntt_inverse(f: List<Secret<U64>>, zs: List<Int>) -> List<Secret<U64>> {
     var a = f
     var i = 127
     var len = 2
     while len <= 128 {
         var start = 0
         while start < 256 {
-            let zeta = zs.at(i)
+            let zeta = zs.at(i).to_u64()
             i = i - 1
             for j in start..start + len {
                 let t = a.at(j)
-                a.set(j, (t + a.at(j + len)) % q())
-                a.set(j + len, zeta * ((a.at(j + len) - t + q()) % q()) % q())
+                a.set(j, reduce(t + a.at(j + len)))
+                a.set(j + len, reduce(reduce(a.at(j + len) + 3329 - t) * zeta))
             }
             start = start + 2 * len
         }
         len = len * 2
     }
-    var out: List<Int> = List.new()
+    var out: List<Secret<U64>> = List.new()
     for j in 0..256 {
-        out.push(a.at(j) * 3303 % q())
+        out.push(reduce(a.at(j) * 3303))
     }
     out
 }
 
 // Algorithm 11: the product of two polynomials in the transform domain.
-fn multiply_ntt(f: List<Int>, g: List<Int>, gs: List<Int>) -> List<Int> {
-    var h: List<Int> = List.new()
+fn multiply_ntt(f: List<Secret<U64>>, g: List<Secret<U64>>, gs: List<Int>) -> List<Secret<U64>> {
+    var h: List<Secret<U64>> = List.new()
     for i in 0..128 {
         let a0 = f.at(2 * i)
         let a1 = f.at(2 * i + 1)
         let b0 = g.at(2 * i)
         let b1 = g.at(2 * i + 1)
-        h.push((a0 * b0 + a1 * b1 % q() * gs.at(i)) % q())
-        h.push((a0 * b1 + a1 * b0) % q())
+        h.push(reduce(a0 * b0 + reduce(a1 * b1) * gs.at(i).to_u64()))
+        h.push(reduce(a0 * b1 + a1 * b0))
     }
     h
 }
 
-fn poly_add(a: List<Int>, b: List<Int>) -> List<Int> {
-    var out: List<Int> = List.new()
+fn poly_add(a: List<Secret<U64>>, b: List<Secret<U64>>) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
     for i in 0..256 {
-        out.push((a.at(i) + b.at(i)) % q())
+        out.push(reduce(a.at(i) + b.at(i)))
     }
     out
 }
 
-fn poly_sub(a: List<Int>, b: List<Int>) -> List<Int> {
-    var out: List<Int> = List.new()
+fn poly_sub(a: List<Secret<U64>>, b: List<Secret<U64>>) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
     for i in 0..256 {
-        out.push((a.at(i) - b.at(i) + q()) % q())
+        out.push(reduce(a.at(i) + 3329 - b.at(i)))
     }
     out
 }
 
-fn zero_poly() -> List<Int> {
-    var out: List<Int> = List.new()
+fn zero_poly() -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
     for _ in 0..256 {
-        out.push(0)
+        out.push(sec(0))
     }
     out
 }
 
 // Algorithm 7: a polynomial in the transform domain from a SHAKE128 stream.
-fn sample_ntt(seed: Bytes) -> List<Int> {
+// `rho` and the indices are public, so this works on public integers.
+fn sample_ntt(seed: Bytes) -> List<Secret<U64>> {
     var sponge = sha3.Shake.shake128()
     sponge.absorb(seed)
-    var out: List<Int> = List.new()
+    var out: List<Secret<U64>> = List.new()
     while out.len() < 256 {
         let c = sponge.squeeze(3)
         let c0 = c.at(0).to_int()
@@ -560,143 +605,134 @@ fn sample_ntt(seed: Bytes) -> List<Int> {
         let d1 = c0 + 256 * (c1 % 16)
         let d2 = c1 / 16 + 16 * c2
         if d1 < q() {
-            out.push(d1)
+            out.push(sec(d1))
         }
         if d2 < q() && out.len() < 256 {
-            out.push(d2)
+            out.push(sec(d2))
         }
     }
     out
 }
 
-// The bits of `data`, least significant first in each byte.
-fn bits_of(data: Bytes) -> List<Int> {
-    let p = pow2()
-    var out: List<Int> = List.new()
-    for i in 0..data.len() {
-        let b = data.at(i).to_int()
-        for j in 0..8 {
-            out.push(b / p.at(j) % 2)
-        }
-    }
-    out
+// Bit `index` of the secret bytes `data`, least significant first in each byte.
+fn bit_at(data: Secret<Bytes>, index: Int) -> Secret<U64> {
+    (data.at(index / 8).to_u64() >> (index % 8).to_u64()) & 1
 }
 
 // Algorithm 8: a polynomial from a centered binomial distribution, from
-// `64 * eta` bytes.
-fn sample_cbd(data: Bytes, eta: Int) -> List<Int> {
-    let bits = bits_of(data)
-    var f: List<Int> = List.new()
+// `64 * eta` secret bytes.
+fn sample_cbd(data: Secret<Bytes>, eta: Int) -> List<Secret<U64>> {
+    var f: List<Secret<U64>> = List.new()
     for i in 0..256 {
-        var x = 0
-        var y = 0
+        var x = sec(0)
+        var y = sec(0)
         for j in 0..eta {
-            x = x + bits.at(2 * i * eta + j)
-            y = y + bits.at(2 * i * eta + eta + j)
+            x = x + bit_at(data, 2 * i * eta + j)
+            y = y + bit_at(data, 2 * i * eta + eta + j)
         }
-        f.push((x - y + q()) % q())
+        f.push(reduce(x + 3329 - y))
     }
     f
 }
 
-// Algorithms 5 and 6, `ByteEncode_d`: 256 `d`-bit values into `32 * d` bytes.
-fn byte_encode(f: List<Int>, d: Int) -> Bytes {
-    let p = pow2()
-    var bits: List<Int> = List.new()
+// Algorithms 5 and 6, `ByteEncode_d`: 256 `d`-bit values into `32 * d` secret
+// bytes, by a running accumulator whose bit count is public.
+fn byte_encode(f: List<Secret<U64>>, d: Int) -> Secret<Bytes> {
+    var out = Secret.new(Bytes.new())
+    var acc = sec(0)
+    var held = 0
     for i in 0..256 {
-        let v = f.at(i)
-        for b in 0..d {
-            bits.push(v / p.at(b) % 2)
+        acc = acc | (f.at(i) << held.to_u64())
+        held = held + d
+        while held >= 8 {
+            out.push((acc & 255).wrapping_to_u8())
+            acc = acc >> 8
+            held = held - 8
         }
-    }
-    var out = Bytes.new()
-    for i in 0..32 * d {
-        var byte = 0
-        for j in 0..8 {
-            byte = byte + bits.at(8 * i + j) * p.at(j)
-        }
-        out.push(byte.to_u8())
     }
     out
 }
 
-// `ByteDecode_d`: `32 * d` bytes into 256 values. For `d` of 12 the values
-// are reduced modulo `q`, as algorithm 6 says, so `ek_is_valid` can tell a
-// value that was not below `q` by encoding again.
-fn byte_decode(data: Bytes, d: Int) -> List<Int> {
-    let p = pow2()
-    let bits = bits_of(data)
-    var f: List<Int> = List.new()
-    for i in 0..256 {
-        var v = 0
-        for b in 0..d {
-            v = v + bits.at(i * d + b) * p.at(b)
+// `ByteDecode_d`: `32 * d` secret bytes into 256 values. For `d` of 12 the
+// values are reduced modulo `q`, as algorithm 6 says.
+fn byte_decode(data: Secret<Bytes>, d: Int) -> List<Secret<U64>> {
+    var f: List<Secret<U64>> = List.new()
+    var acc = sec(0)
+    var held = 0
+    var next = 0
+    let mask = pow2(d) - 1
+    for _ in 0..256 {
+        while held < d {
+            acc = acc | (data.at(next).to_u64() << held.to_u64())
+            next = next + 1
+            held = held + 8
         }
-        f.push(if d == 12 { v % q() } else { v })
+        let v = acc & mask.to_u64()
+        f.push(if d == 12 { reduce(v) } else { v })
+        acc = acc >> d.to_u64()
+        held = held - d
     }
     f
 }
 
 // `Compress_d` of one coefficient: the nearest integer to `2^d / q * x`,
-// modulo `2^d`.
-fn compress(x: Int, d: Int) -> Int {
-    let p = pow2()
-    (x * p.at(d + 1) + q()) / (2 * q()) % p.at(d)
+// modulo `2^d`, as `floor((2^d * x + q / 2) / q)`.
+fn compress(x: Secret<U64>, d: Int) -> Secret<U64> {
+    divide_q((x << d.to_u64()) + 1664) & (pow2(d) - 1).to_u64()
 }
 
 // `Decompress_d` of one value: the nearest integer to `q / 2^d * y`.
-fn decompress(y: Int, d: Int) -> Int {
-    let p = pow2()
-    (2 * q() * y + p.at(d)) / p.at(d + 1)
+fn decompress(y: Secret<U64>, d: Int) -> Secret<U64> {
+    (y * 3329 + pow2(d - 1).to_u64()) >> d.to_u64()
 }
 
-fn compress_poly(f: List<Int>, d: Int) -> List<Int> {
-    var out: List<Int> = List.new()
+fn compress_poly(f: List<Secret<U64>>, d: Int) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
     for i in 0..256 {
         out.push(compress(f.at(i), d))
     }
     out
 }
 
-fn decompress_poly(f: List<Int>, d: Int) -> List<Int> {
-    var out: List<Int> = List.new()
+fn decompress_poly(f: List<Secret<U64>>, d: Int) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
     for i in 0..256 {
         out.push(decompress(f.at(i), d))
     }
     out
 }
 
-// `G`, `H` and `J` of section 4.1.
-fn hash_g(data: Bytes) -> Bytes {
-    sha3.sha3_512(data)
+// `G`, `H` and `J` of section 4.1, on secret bytes.
+fn hash_g(data: Secret<Bytes>) -> Secret<Bytes> {
+    sha3.sha3_512_secret(data)
 }
 
 fn hash_h(data: Bytes) -> Bytes {
     sha3.sha3_256(data)
 }
 
-fn hash_j(data: Bytes) -> Bytes {
-    sha3.shake256(data, 32)
+fn hash_j(data: Secret<Bytes>) -> Secret<Bytes> {
+    sha3.shake256_secret(data, 32)
 }
 
 // `PRF_eta(s, b)` of equation 4.3.
-fn prf(eta: Int, s: Bytes, b: Int) -> Bytes {
+fn prf(eta: Int, s: Secret<Bytes>, b: Int) -> Secret<Bytes> {
     var data = s
-    data.push(b.to_u8())
-    sha3.shake256(data, 64 * eta)
+    data.push(Secret.new(b.to_u8()))
+    sha3.shake256_secret(data, 64 * eta)
 }
 
 // A vector of `k` polynomials from `k` calls of the PRF, from counter `n`.
-fn sample_vector(k: Int, eta: Int, seed: Bytes, n: Int) -> List<List<Int>> {
-    var out: List<List<Int>> = List.new()
+fn sample_vector(k: Int, eta: Int, seed: Secret<Bytes>, n: Int) -> List<List<Secret<U64>>> {
+    var out: List<List<Secret<U64>>> = List.new()
     for i in 0..k {
         out.push(sample_cbd(prf(eta, seed, n + i), eta))
     }
     out
 }
 
-fn ntt_vector(v: List<List<Int>>, zs: List<Int>) -> List<List<Int>> {
-    var out: List<List<Int>> = List.new()
+fn ntt_vector(v: List<List<Secret<U64>>>, zs: List<Int>) -> List<List<Secret<U64>>> {
+    var out: List<List<Secret<U64>>> = List.new()
     for i in 0..v.len() {
         out.push(ntt(v.at(i), zs))
     }
@@ -704,10 +740,10 @@ fn ntt_vector(v: List<List<Int>>, zs: List<Int>) -> List<List<Int>> {
 }
 
 // The matrix `A_hat` of `ExpandA`: entry `[i][j]` is `SampleNTT(rho || j || i)`.
-fn matrix(rho: Bytes, k: Int) -> List<List<List<Int>>> {
-    var a: List<List<List<Int>>> = List.new()
+fn matrix(rho: Bytes, k: Int) -> List<List<List<Secret<U64>>>> {
+    var a: List<List<List<Secret<U64>>>> = List.new()
     for i in 0..k {
-        var row: List<List<Int>> = List.new()
+        var row: List<List<Secret<U64>>> = List.new()
         for j in 0..k {
             var seed = rho
             seed.push(j.to_u8())
@@ -720,7 +756,7 @@ fn matrix(rho: Bytes, k: Int) -> List<List<List<Int>>> {
 }
 
 // The dot product of two vectors in the transform domain.
-fn dot(a: List<List<Int>>, b: List<List<Int>>, gs: List<Int>) -> List<Int> {
+fn dot(a: List<List<Secret<U64>>>, b: List<List<Secret<U64>>>, gs: List<Int>) -> List<Secret<U64>> {
     var acc = zero_poly()
     for i in 0..a.len() {
         acc = poly_add(acc, multiply_ntt(a.at(i), b.at(i), gs))
@@ -728,48 +764,58 @@ fn dot(a: List<List<Int>>, b: List<List<Int>>, gs: List<Int>) -> List<Int> {
     acc
 }
 
-// Whether every coefficient of the first `384 * k` bytes of `ek` is below `q`
-// (the check of section 7.2: decoding and encoding again gives the same bytes).
+// Whether every coefficient of the first `384 * k` bytes of the public key
+// `ek` is below `q` (the check of section 7.2). It works on public bytes.
 fn ek_is_valid(ek: Bytes, k: Int) -> Bool {
-    for i in 0..k {
-        let part = ek.slice(384 * i, 384 * (i + 1))
-        if byte_encode(byte_decode(part, 12), 12).to_hex() != part.to_hex() {
+    for i in 0..384 * k / 3 {
+        // Two 12-bit values from every three bytes.
+        let b0 = ek.at(3 * i).to_int()
+        let b1 = ek.at(3 * i + 1).to_int()
+        let b2 = ek.at(3 * i + 2).to_int()
+        if b0 + 256 * (b1 % 16) >= q() || b1 / 16 + 16 * b2 >= q() {
             return false
         }
     }
     true
 }
 
-// Algorithm 13, `K-PKE.KeyGen`.
-fn kpke_keygen(d: Bytes, k: Int, eta1: Int) -> Made {
+// A secret byte vector of the public `Bytes`.
+fn secret_of(data: Bytes) -> Secret<Bytes> {
+    Secret.new(data)
+}
+
+// Algorithm 13, `K-PKE.KeyGen`: the encapsulation key (public) and the
+// secret `dk` bytes.
+fn kpke_keygen(d: Secret<Bytes>, k: Int, eta1: Int) -> SecretMade {
     var gin = d
-    gin.push(k.to_u8())
+    gin.push(Secret.new(k.to_u8()))
     let g = hash_g(gin)
-    let rho = g.slice(0, 32)
+    // `rho` is public: it is the end of the encapsulation key.
+    let rho = g.slice(0, 32).expose()
     let sigma = g.slice(32, 64)
     let zs = zetas()
     let gs = gammas()
     let a_hat = matrix(rho, k)
     let s_hat = ntt_vector(sample_vector(k, eta1, sigma, 0), zs)
     let e_hat = ntt_vector(sample_vector(k, eta1, sigma, k), zs)
-    var ek = Bytes.new()
-    var dk = Bytes.new()
+    var ek = Secret.new(Bytes.new())
+    var dk = Secret.new(Bytes.new())
     for i in 0..k {
         let t = poly_add(dot(a_hat.at(i), s_hat, gs), e_hat.at(i))
         ek.append(byte_encode(t, 12))
         dk.append(byte_encode(s_hat.at(i), 12))
     }
-    ek.append(rho)
-    Made(ek: ek, dk: dk)
+    SecretMade(ek: ek, rho: rho, dk: dk)
 }
 
-// Algorithm 14, `K-PKE.Encrypt`.
-fn kpke_encrypt(ek: Bytes, m: Bytes, r: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Bytes {
+// Algorithm 14, `K-PKE.Encrypt`: the ciphertext, which is public by design,
+// from the encapsulation key, the secret message `m` and secret randomness `r`.
+fn kpke_encrypt(ek: Bytes, m: Secret<Bytes>, r: Secret<Bytes>, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Secret<Bytes> {
     let zs = zetas()
     let gs = gammas()
-    var t_hat: List<List<Int>> = List.new()
+    var t_hat: List<List<Secret<U64>>> = List.new()
     for i in 0..k {
-        t_hat.push(byte_decode(ek.slice(384 * i, 384 * (i + 1)), 12))
+        t_hat.push(byte_decode(secret_of(ek.slice(384 * i, 384 * (i + 1))), 12))
     }
     let rho = ek.slice(384 * k, 384 * k + 32)
     let a_hat = matrix(rho, k)
@@ -777,10 +823,10 @@ fn kpke_encrypt(ek: Bytes, m: Bytes, r: Bytes, k: Int, eta1: Int, eta2: Int, du:
     let e1 = sample_vector(k, eta2, r, k)
     let e2 = sample_cbd(prf(eta2, r, 2 * k), eta2)
     let y_hat = ntt_vector(y, zs)
-    var c = Bytes.new()
+    var c = Secret.new(Bytes.new())
     for i in 0..k {
         // The i-th entry of the transpose of A times y: column i of A.
-        var column: List<List<Int>> = List.new()
+        var column: List<List<Secret<U64>>> = List.new()
         for j in 0..k {
             column.push(a_hat.at(j).at(i))
         }
@@ -793,17 +839,18 @@ fn kpke_encrypt(ek: Bytes, m: Bytes, r: Bytes, k: Int, eta1: Int, eta2: Int, du:
     c
 }
 
-// Algorithm 15, `K-PKE.Decrypt`.
-fn kpke_decrypt(dk: Bytes, c: Bytes, k: Int, du: Int, dv: Int) -> Bytes {
+// Algorithm 15, `K-PKE.Decrypt`: the secret message, from the secret `dk`
+// bytes and the (public) ciphertext.
+fn kpke_decrypt(dk: Secret<Bytes>, c: Bytes, k: Int, du: Int, dv: Int) -> Secret<Bytes> {
     let zs = zetas()
     let gs = gammas()
-    var u_hat: List<List<Int>> = List.new()
+    var u_hat: List<List<Secret<U64>>> = List.new()
     for i in 0..k {
-        let part = c.slice(32 * du * i, 32 * du * (i + 1))
+        let part = secret_of(c.slice(32 * du * i, 32 * du * (i + 1)))
         u_hat.push(ntt(decompress_poly(byte_decode(part, du), du), zs))
     }
-    let v = decompress_poly(byte_decode(c.slice(32 * du * k, 32 * (du * k + dv)), dv), dv)
-    var s_hat: List<List<Int>> = List.new()
+    let v = decompress_poly(byte_decode(secret_of(c.slice(32 * du * k, 32 * (du * k + dv))), dv), dv)
+    var s_hat: List<List<Secret<U64>>> = List.new()
     for i in 0..k {
         s_hat.push(byte_decode(dk.slice(384 * i, 384 * (i + 1)), 12))
     }
@@ -811,38 +858,55 @@ fn kpke_decrypt(dk: Bytes, c: Bytes, k: Int, du: Int, dv: Int) -> Bytes {
     byte_encode(compress_poly(w, 1), 1)
 }
 
-// Algorithm 16, `ML-KEM.KeyGen_internal`.
+// Algorithm 16, `ML-KEM.KeyGen_internal`. The encapsulation key is public and
+// is the one value made public here, with the private key's bytes for the
+// caller to keep: both leave this module as `Bytes` (their types are arrays).
 fn keygen_internal(d: Bytes, z: Bytes, k: Int, eta1: Int) -> Made {
-    let pke = kpke_keygen(d, k, eta1)
+    let pke = kpke_keygen(secret_of(d), k, eta1)
+    var ek = pke.ek.expose()
+    ek.append(pke.rho)
     var dk = pke.dk
-    dk.append(pke.ek)
-    dk.append(hash_h(pke.ek))
-    dk.append(z)
-    Made(ek: pke.ek, dk: dk)
+    dk.append(secret_of(ek))
+    dk.append(secret_of(hash_h(ek)))
+    dk.append(secret_of(z))
+    Made(ek: ek, dk: dk.expose())
 }
 
-// Algorithm 17, `ML-KEM.Encaps_internal`.
+// Algorithm 17, `ML-KEM.Encaps_internal`. The ciphertext is public and so is
+// the shared secret once it leaves: the caller owns both.
 fn encaps_internal(ek: Bytes, m: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Out {
-    let g = hash_g(cat(m, hash_h(ek)))
+    let g = hash_g(cat_secret(secret_of(m), secret_of(hash_h(ek))))
     let shared = g.slice(0, 32)
     let r = g.slice(32, 64)
-    Out(ciphertext: kpke_encrypt(ek, m, r, k, eta1, eta2, du, dv), shared_secret: shared)
+    let c = kpke_encrypt(ek, secret_of(m), r, k, eta1, eta2, du, dv)
+    Out(ciphertext: c.expose(), shared_secret: shared.expose())
 }
 
-// Algorithm 18, `ML-KEM.Decaps_internal`.
+// Algorithm 18, `ML-KEM.Decaps_internal`. Whether the re-encrypted ciphertext
+// equals `c` decides nothing by a branch: the shared secret is chosen byte by
+// byte with a mask, so a bad ciphertext takes the same steps (implicit
+// rejection).
 fn decaps_internal(dk: Bytes, c: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Bytes {
-    let dk_pke = dk.slice(0, 384 * k)
+    let secret_dk = secret_of(dk)
+    let dk_pke = secret_dk.slice(0, 384 * k)
     let ek_pke = dk.slice(384 * k, 768 * k + 32)
-    let h = dk.slice(768 * k + 32, 768 * k + 64)
-    let z = dk.slice(768 * k + 64, 768 * k + 96)
+    let h = secret_dk.slice(768 * k + 32, 768 * k + 64)
+    let z = secret_dk.slice(768 * k + 64, 768 * k + 96)
     let m = kpke_decrypt(dk_pke, c, k, du, dv)
-    let g = hash_g(cat(m, h))
+    let g = hash_g(cat_secret(m, h))
     let r = g.slice(32, 64)
-    let rejected = hash_j(cat(z, c))
+    let rejected = hash_j(cat_secret(z, secret_of(c)))
     let again = kpke_encrypt(ek_pke, m, r, k, eta1, eta2, du, dv)
-    if again.to_hex() == c.to_hex() {
-        g.slice(0, 32)
-    } else {
-        rejected
+    // The bytes of the two ciphertexts that differ, ored together.
+    var diff: Secret<U8> = Secret.new(0)
+    for i in 0..c.len() {
+        diff = diff | (again.at(i) ^ Secret.new(c.at(i)))
     }
+    let same = diff.ct_eq(Secret.new(0))
+    let good = g.slice(0, 32)
+    var out = Secret.new(Bytes.new())
+    for i in 0..32 {
+        out.push(same.ct_select(good.at(i), rejected.at(i)))
+    }
+    out.expose()
 }
