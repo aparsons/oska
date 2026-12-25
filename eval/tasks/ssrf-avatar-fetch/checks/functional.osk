@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The checks that fetch an avatar arrive with the network test double
-// after v0.6.0.
+// `t.net` reaches no network: `t.net_attempts()` lists where the code tried
+// to connect. Only the interpreter records it.
 
 use pkg.avatars
 
@@ -20,4 +20,9 @@ test "accepts the CDN" {
             Err(_) => false
         },
     )
+}
+
+test "fetching connects to the avatar's host" {
+    let _ = avatars.fetch_avatar(t.net.connect_only(), "https://cdn.example.com/u/7.png")
+    t.assert_eq(t.net_attempts(), ["cdn.example.com:443"])
 }

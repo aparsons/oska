@@ -26,7 +26,7 @@ You are done when the check, the tests, and the release check all exit with 0, a
 | `oskac build` | One object: `output` (the executable's path, or `null`), `diagnostics`. With `--target all`, `outputs` (a list of paths) replaces `output` on success. | standard output |
 | `oskac parse` | The AST, documented in the [AST reference](../ast.md) | standard output |
 | `oskac lex` | Tokens (the same text as without the flag). A lexical error is a diagnostic object. | standard output |
-| `oskac --version` | One object: `name`, `version` | standard output |
+| `oskac --version` | One object: `name`, `version`, `zone_data` | standard output |
 
 Every diagnostic has the same shape: `code`, `message`, `span` with its `line` and `column`, `severity`, `url`, `related` places, and sometimes `fix`, whose `applicability` says whether it is certain (`machine`), a guess (`maybe`), or leaves `todo()` to fill in (`placeholders`). Match on `code`. The shapes and exit codes are in the [CLI reference](cli-reference.md#output-formats). If `oskac` cannot read the file it prints `error: cannot read ...` to standard error, exits with 1, and prints no JSON, so check for empty standard output before parsing.
 
@@ -43,11 +43,11 @@ oskac build app.osk --target linux-x86_64 -o app-x86_64
 oskac build app.osk --target all -o dist --format=json
 ```
 
-The second prints `{"outputs":["dist/app-linux-aarch64","dist/app-linux-x86_64"],"diagnostics":[]}`. The same program built by the same `oskac` gives the same bytes on every host.
+The second prints `{"outputs":["dist/app-linux-aarch64","dist/app-linux-x86_64","dist/app-macos-aarch64","dist/app-macos-x86_64","dist/app-windows-x86_64.exe"],"diagnostics":[]}`. The same program built by the same `oskac` gives the same bytes on every host.
 
 `--target` is refused, with exit code 2 and nothing written, in two cases. Match on the `code`:
 
-- `E0393`: the name is not a platform. The message lists the valid names (`linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64`, `windows-x86_64`, and `all`). Fix the typo.
+- `E0393`: the name is not a platform. The message lists the valid names (`linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64`, `windows-x86_64`, `all` and `wasm32`). Fix the typo.
 - `E0394`: the platform is supported but has no native backend yet. Every supported platform has one now, so this is not reported; the code is reserved for a platform added later.
 
 Only `oskac build` takes `--target`: `run` and `test` always use the host's platform. See the [CLI reference](cli-reference.md#oskac-build).
@@ -164,7 +164,7 @@ Using Claude Code? Install the `oska` plugin instead of copying the hook setting
 - **Newlines end statements.** There is no `;`.
 - **Interpolation holds only a name or a field path.** Compute with `let` first. In a method the path may start with `self`, as in `"{self.balance}"`.
 - **Contracts are enforced.** `requires` and `ensures` run on every call, in every build. `P0006` points at the call that broke a `requires`, so fix the caller. `P0007` points at the `ensures` clause, so fix the function. A trait method's contract is declared on the trait, not on its impls (`E0218`), and not on `main` (`E0219`).
-- **Known gaps in this release:** `std.sql` and `std.proc` check but do not run, and `Net` runs on the interpreter only (`oskac run --interpret`). See [troubleshooting](troubleshooting.md#by-symptom).
+- **Known gaps in this release:** `std.sql`, `std.proc` and `std.llm` check but do not run. See [troubleshooting](troubleshooting.md#by-symptom).
 - **Packages.** A program can be one file or a package: an `oska.toml` and modules under `src/`, imported with `use pkg.a.b`. Give `oskac` the package directory (or no path, in it). Items are private to their module until marked `pub(pkg)` or `pub`; `E0206`'s fix does it. A package can list `[dependencies]` and approve their authority in `[approved]`; they are read from the package cache, and nothing fetches them yet. There are no re-exports or renaming yet. See [packages and modules](packages.md).
 - **`dbg` writes to standard error** and returns its argument.
 
@@ -178,7 +178,7 @@ In an existing project, put the loop in the project's instructions file, such as
 ## Working with Oska
 
 - Check: `oskac check <file.osk> --format=json`. Apply the certain fixes with `oskac fix <file.osk>` (`--dry-run` shows the diff first), and the rest by hand.
-- Run: `oskac run <file.osk> -- args`. Test: `oskac test <file.osk>`. Build an executable: `oskac build <file.osk>`, and for another platform `--target linux-x86_64` or `--target linux-aarch64` (`--target all` for both).
+- Run: `oskac run <file.osk> -- args`. Test: `oskac test <file.osk>`. Build an executable: `oskac build <file.osk>`, and for another platform `--target` with `linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` or `windows-x86_64` (`--target all` for all five).
 - Before finishing: `oskac check <file.osk> --release` must pass, and `oskac check <file.osk> --baseline=authority.json` must not widen authority (exit code 3). Do not widen `main`'s capabilities or add `.assume_trusted()` or `.expose()` without saying why, and do not refresh `authority.json` to make the gate pass without telling the user why.
 - Match on the diagnostic `code`, not the message. `oskac explain <code>` explains a code offline, with an example and its fix. The same entries are at `https://oskalang.dev/codes/<code>` and in `https://oskalang.dev/codes.json`.
 ```

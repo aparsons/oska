@@ -9,8 +9,8 @@ regular-expression alternations the grammars embed) and fills the TextMate
 template into `vscode/syntaxes/oska.tmLanguage.json`, and fills the tree-sitter template into
 `tree-sitter/grammar.js`. All four outputs are committed.
 
-    editors/generate-tables.py            write the two files
-    editors/generate-tables.py --check    change nothing; exit 1 if either file
+    editors/generate-tables.py            write the four files
+    editors/generate-tables.py --check    change nothing; exit 1 if any of them
                                           differs from a fresh run
     editors/generate-tables.py --from F   read the lexer's tables from the file
                                           F instead of running `oskac` (tests)

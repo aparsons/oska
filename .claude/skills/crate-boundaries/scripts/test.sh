@@ -105,6 +105,36 @@ printf 'oska-check = { path = "../oska-check" }\n' >>"$r/crates/oska-syntax/Carg
 sed -i 's/^oska-syntax:$/oska-syntax: oska-check/' "$r/allowed.txt"
 expect 'cycle fails' 1 'cycle: ' "$r"
 
+# --- a dev-dependency does not close a cycle ---
+# oska-run depends on oska-native; each edge back is listed, so only the kind
+# of the edge decides.
+back() {
+  r=$(base)
+  crate "$r" oska-run $'oska-check = { path = "../oska-check" }\noska-native = { path = "../oska-native" }\noska-syntax = { path = "../oska-syntax" }\noska-sys = { path = "../oska-sys" }'
+  sed -i 's/^oska-native: .*/oska-native: oska-check oska-run oska-syntax/' "$r/allowed.txt"
+  printf '\n%b\n' "$1" >>"$r/crates/oska-native/Cargo.toml"
+}
+edge='oska-run = { path = "../oska-run" }'
+
+back "[dev-dependencies]\n$edge"
+expect 'cycle through a dev-dependency is not a cycle' 0 'no cycle' "$r"
+expect 'show prints a dev edge' 0 'oska-native: oska-check oska-run oska-syntax' "$r" --show
+
+back "[target.'cfg(unix)'.dev-dependencies]\n$edge"
+expect 'target-specific dev-dependency is not a cycle' 0 'no cycle' "$r"
+
+back '[dev-dependencies.oska-run]\npath = "../oska-run"'
+expect 'dev-dependency table is not a cycle' 0 'no cycle' "$r"
+
+back "[dependencies.oska-run]\npath = \"../oska-run\""
+expect 'cycle through a normal dependency table fails' 1 'cycle: oska-native -> oska-run -> oska-native' "$r"
+
+back "[build-dependencies]\n$edge"
+expect 'cycle through a build-dependency fails' 1 'cycle: oska-native -> oska-run -> oska-native' "$r"
+
+back "[dev-dependencies]\n$edge\n\n[build-dependencies]\n$edge"
+expect 'build edge that is also a dev edge still cycles' 1 'cycle: ' "$r"
+
 # --- missing crates fail ---
 r=$(base)
 rm -r "$r/crates/oska-eval"

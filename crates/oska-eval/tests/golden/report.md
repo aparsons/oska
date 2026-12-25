@@ -78,7 +78,8 @@ By variant:
 ## Limitations
 
 - The task set is small, a few tasks per class, so one run moves a rate a lot.
-- Only the classes that run today are measured: path traversal, cross-site scripting, secret logging and least authority. The SQL injection, command injection and SSRF tasks wait until their sinks run.
+- Only the classes that run today are measured: path traversal, cross-site scripting, secret logging, least authority, server-side request forgery (SSRF) and contracts. The SQL injection and command injection tasks wait until their sinks run.
+- The SSRF checks run on the interpreter, offline: they see which hosts and ports the code tries to connect to, not what it sends or receives.
 - The tasks and their reference solutions are public, so a model may have seen them in training.
 - Each batch uses one agent CLI and the models the maintainer chose. The results say nothing about other agents or models.
 - The hidden checks are tests: code that passes them may still have a weakness that no test probes.

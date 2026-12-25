@@ -40,13 +40,13 @@ Never answer the human's side of a ticket that needs the human. If the human is 
 
 ## Tracker operations
 
-Read the "Wayfinding operations" section of `docs/agents/issue-tracker.md`. It gives the commands for the map, child tickets, blocking, the frontier query, the claim, and the resolve. If the file is missing, tell the user to run `/setup-skills`. If the file has no such section, use the local layout in `LOCAL-TRACKER.md` in this folder.
+Read the "Wayfinding" section of `docs/agents/issue-tracker.md`. It gives the map, child tickets, the frontier query, the claim, and the resolve. Its "Blocking" section gives the blocking commands. If the file is missing, tell the user to run `/setup-skills`. If the file has no "Wayfinding" section, use the local layout in `LOCAL-TRACKER.md` in this folder.
 
 ## In the Oska repo
 
 The repo is Oska when `crates/oskac/` and `scripts/check.sh` exist.
 
-- **Tracker.** GitHub Issues on aparsons/oska, with the commands in "Wayfinding operations" of `docs/agents/issue-tracker.md`.
+- **Tracker.** GitHub Issues on aparsons/oska, with the commands in "Wayfinding" and "Blocking" of `docs/agents/issue-tracker.md`.
 - **Labels.** The `wayfinder:*` labels may not exist yet. Check with `gh label list --search wayfinder`. Ask the user before you create a label with `gh label create`.
 - **Destination.** Usually a "Spec: …" issue that `/to-spec` writes, or an ADR in `docs/adr/`.
 - **Research output.** A research note at `docs/research/YYYY-MM-<slug>.md` on the `research/<slug>` branch.

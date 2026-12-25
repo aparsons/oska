@@ -1,6 +1,6 @@
 # Local markdown tracker for wayfinder
 
-Read this file only when `docs/agents/issue-tracker.md` has no "Wayfinding operations" section.
+Read this file only when `docs/agents/issue-tracker.md` has no "Wayfinding" section.
 
 ## Layout
 
