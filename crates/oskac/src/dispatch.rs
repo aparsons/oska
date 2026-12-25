@@ -103,7 +103,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     // Only `release` has a version; only `release` and `policy` have a key.
     if (line.key.is_some() && !matches!(positional.first(), Some(&("release" | "policy"))))
         || (line.version.is_some() && !updating && positional.first() != Some(&"release"))
-        || (line.policy_key.is_some() && positional.first() != Some(&"policy"))
+        || (line.policy_key.is_some() && !matches!(positional.first(), Some(&("policy" | "check"))))
+        || (line.policy.is_some() && positional.first() != Some(&"check"))
+        || line.policy.as_deref() == Some("")
     {
         eprint!("{USAGE}");
         return ExitCode::from(2);
@@ -201,6 +203,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             return ExitCode::from(2);
         }
         oska_run::set_workers(count);
+    }
+    if positional.first() == Some(&"check") {
+        crate::policy_gate::configure(line.policy.as_deref(), line.policy_key.as_deref());
     }
     let filter = line.filter.as_deref();
     // Only `context` and `effects` take a function; only `context` takes a position.

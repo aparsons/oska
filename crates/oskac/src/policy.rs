@@ -45,9 +45,9 @@ pub(crate) struct Request<'a> {
 }
 
 /// A refusal: a short kind for the JSON report, and the message.
-struct Refusal {
-    kind: &'static str,
-    message: String,
+pub(crate) struct Refusal {
+    pub(crate) kind: &'static str,
+    pub(crate) message: String,
 }
 
 fn refuse(kind: &'static str, message: impl Into<String>) -> Refusal {
@@ -426,6 +426,11 @@ fn accept(state: &Path, version: u64) -> Result<(), Refusal> {
             ),
         )
     };
+    // Nothing to record: no write, so an Oska home that the running tools
+    // cannot write still verifies the version it already accepted.
+    if last_accepted(state)? == Some(version) {
+        return Ok(());
+    }
     let dir = state.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(fail)?;
     let lock = state.with_extension("version.lock");
@@ -472,7 +477,19 @@ fn accept(state: &Path, version: u64) -> Result<(), Refusal> {
     result
 }
 
-fn verify(file: &str, policy_key: Option<&str>, json: bool) -> Result<(), Refusal> {
+/// A policy whose signature and version were accepted.
+pub(crate) struct Verified {
+    /// The canonical text that was verified: read the policy from this,
+    /// never from the file again.
+    pub(crate) canonical: String,
+    pub(crate) version: u64,
+    pub(crate) fingerprint: String,
+    pub(crate) key_file: String,
+}
+
+/// Verify `file` as `policy verify` does, against the public key from
+/// `policy_key` or the Oska home.
+pub(crate) fn verified(file: &str, policy_key: Option<&str>) -> Result<Verified, Refusal> {
     let (bytes, version) = read_policy(file)?;
     let (key, key_path) = public_key(policy_key)?;
     let sig_file = signature_path(file);
@@ -484,6 +501,21 @@ fn verify(file: &str, policy_key: Option<&str>, json: bool) -> Result<(), Refusa
     })?;
     let fingerprint = check_signature(&key, &signature, &bytes)?;
     accept(&state_file(&fingerprint)?, version)?;
+    Ok(Verified {
+        canonical: bytes,
+        version,
+        fingerprint,
+        key_file: key_path,
+    })
+}
+
+fn verify(file: &str, policy_key: Option<&str>, json: bool) -> Result<(), Refusal> {
+    let Verified {
+        version,
+        fingerprint,
+        key_file: key_path,
+        ..
+    } = verified(file, policy_key)?;
     if json {
         outln!(
             "{{\"ok\":true,\"policy\":{},\"version\":{version},\"key\":{},\"key_file\":{}}}",

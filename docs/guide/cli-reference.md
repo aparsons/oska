@@ -13,6 +13,7 @@ USAGE:
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -20,7 +21,12 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline.
+                                           With a policy key (policy.pub in the
+                                           Oska home, or --policy-key), verify
+                                           the signed authority policy and exit
+                                           3, `unauthorized`, for a program it
+                                           does not cover
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -279,7 +285,8 @@ USAGE:
 | `--embed-obscure` | `build` | Obscure every embedded asset in the build with a key compiled into the binary; raises the cost of a casual scan, never a substitute for `--embed-encrypt`'s externally supplied key. The two flags compose. Any other command given it is a usage error (exit code 2). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release`, `policy` | The SSH private key that signs the release's `SHA256SUMS`, or, for `policy sign`, the authority policy. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
-| `--policy-key=<file>` | `policy` | The public key `oskac policy verify` checks a policy's signature with, instead of `policy.pub` in the Oska home. Also written `--policy-key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--policy-key=<file>` | `check`, `policy` | The public key a policy's signature is checked with, instead of `policy.pub` in the Oska home. Also written `--policy-key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--policy=<file>` | `check` | The signed [authority policy](#policy-enforcement) to enforce, instead of `oska-policy.json`. An empty or repeated flag, or the flag on any other command, is a usage error (exit code 2). |
 | `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |
 | `--dry-run` | `fix` | Print the diff the fixes would make, and write nothing. The other commands accept the flag and ignore it. |
 | `--placeholders` | `fix` | Also apply fixes whose applicability is `placeholders`, such as `E0253`'s `todo()` arms. The other commands accept the flag and ignore it. |
@@ -310,7 +317,7 @@ USAGE:
 
 `oskac check [path | -] [--format=json] [--release] [--baseline=<file> | --update-baseline=<file> | --grant=<file>]` parses and type-checks one file, every module of a package, or one module read from [standard input](#source-from-standard-input), against the prelude and reports each function's authority. Exit code 0 when there are no diagnostics, otherwise 1; with `--baseline` or `--grant`, 3 when the program checks but its authority widened or goes past the grant.
 
-With `--format=json` the check object ends with `verdict`, which says what the exit code says, so a caller branches on one value: `ok` (exit code 0), `diagnostics` (1) or `widened` (3, every way the [authority baseline](#authority-baseline) or [authority grant](#authority-grant) comparison fails). See [output formats](#output-formats).
+With `--format=json` the check object ends with `verdict`, which says what the exit code says, so a caller branches on one value: `ok` (exit code 0), `diagnostics` (1), `widened` (3, every way the [authority baseline](#authority-baseline) or [authority grant](#authority-grant) comparison fails) or `unauthorized` (3, the [authority policy](#policy-enforcement) does not cover the program). See [output formats](#output-formats).
 
 Human-readable output:
 
@@ -346,7 +353,7 @@ An **authority baseline** is a saved record of a program's authority, meant to b
 - a function or method has more audit sites of a kind than before (*new audit site*);
 - an added function reaches a kind that no entry of any function in the baseline covers.
 
-Narrowing, removals, attenuation changes, an added function within the program's existing authority, and anything in a test block are reported and never fail. There is no flag that lets a widening pass: approving one means updating the baseline in the same change, so the approval is a reviewed diff. With diagnostics, `check` exits with 1 and compares nothing, since a refused program's report is incomplete. An unreadable or malformed baseline, a `format` other than 1, a file with neither a `format` nor the `diagnostics` of a saved report, a saved report with diagnostics, or two functions of one name in either report is an `error:` and exit code 1. So is a baseline that `--update-baseline` cannot write. Then nothing was compared, so with `--format=json` no check object is printed: standard output is empty and there is no `verdict`.
+Narrowing, removals, attenuation changes, an added function within the program's existing authority, and anything in a test block are reported and never fail. There is no flag that lets a widening pass: approving one means updating the baseline in the same change, so the approval is a reviewed diff. On its own that approval is **advisory**: whoever can write the program can write the baseline. `--baseline` without `--policy` prints a warning that says so, and with no policy key the JSON report has `"policy": {"status":"advisory"}`. [Policy enforcement](#policy-enforcement) makes the approval one that only a key holder can give. With diagnostics, `check` exits with 1 and compares nothing, since a refused program's report is incomplete. An unreadable or malformed baseline, a `format` other than 1, a file with neither a `format` nor the `diagnostics` of a saved report, a saved report with diagnostics, or two functions of one name in either report is an `error:` and exit code 1. So is a baseline that `--update-baseline` cannot write. Then nothing was compared, so with `--format=json` no check object is printed: standard output is empty and there is no `verdict`.
 
 In the human output a `baseline:` section follows the authority report, one line per change, those that fail the gate first, each marked with what it gained (`+`) or lost (`-`):
 
@@ -540,9 +547,27 @@ The first line puts the name and the version under the signature, so a signed re
 - A policy is a JSON object with a `version`, a whole number from 0 up, and whole numbers (no fractions, exponents or signs) everywhere else. Its **canonical form** is compact JSON in UTF-8 with object keys in byte order and one final line feed, so line ends, indentation and key order do not matter and every platform signs the same bytes. `policy canonical` prints it.
 - `policy sign` signs the canonical form with your Ed25519 key by running your `ssh-keygen` (so a key with a passphrase asks for it), in the namespace `oska-policy`, and writes `<file>.sig`. It is the only command that reads a private key (to check it is one, then hands the path to `ssh-keygen`). The signature is written to a temporary file and renamed, so an existing `<file>.sig` is replaced whole. A file that is not a valid policy, a key that is missing or is not a private key, or a failed signing writes nothing and exits with 1.
 - `policy verify` checks `<file>.sig` with `std.sshsig`, run by `oskac` itself, against a public key from `--policy-key` or `policy.pub` in the Oska home (`OSKA_HOME`, else `.oska` in the user's home). The default location is outside the workspace, so an agent that writes files cannot swap it; `--policy-key` accepts any path you give it, so give one outside the workspace. It never reads a private key. The last accepted version is remembered per verifying key (its fingerprint), not per file path, so an old signed policy copied elsewhere is refused too. It exits with 1 and says why when the key is missing, the policy is unsigned, the file or the signature changed, or the key is not the one that signed.
-- The version only goes up: the Oska home remembers the highest version accepted for each policy file (`policy/<hash of the file's path>.version`), and a signed policy with a lower version is refused. The same version and a higher one are accepted; accepting a higher one raises the record. Delete that file to forget it.
+- The version only goes up: the Oska home remembers the highest version accepted for each verifying key (`policy/<hash of the key's fingerprint>.version`), and a signed policy with a lower version is refused. The same version and a higher one are accepted; accepting a higher one raises the record. Delete that file to forget it.
 
 With `--format=json`, a refusal is `{"ok":false,"error":"<kind>","message":"..."}` on standard output (kinds: `unreadable`, `invalid_policy`, `key_missing`, `not_a_private_key`, `not_a_public_key`, `unsigned`, `bad_signature`, `wrong_key`, `rollback`, `ssh_keygen`, `unwritable`, `no_home`, `state`, `internal`), and a success is `{"ok":true,"policy":...,"version":N,...}`. A wrong command line exits with 2.
+
+### Policy enforcement
+
+`oskac check` enforces the policy when a **policy key** is configured: `policy.pub` is in the Oska home, or `--policy-key` or `--policy` is given. With none, `check` is as before and nothing is enforced; the result of a `--baseline` comparison is **advisory**. `run` and `build` do not enforce a policy yet.
+
+The policy's `baseline` key holds what a person approved: an [authority baseline](#authority-baseline), as `--update-baseline` writes it. The program is compared with it by the baseline's rules. A policy without the key approves nothing. To approve a change:
+
+```sh
+oskac check --update-baseline=approved.json   # read it: this is what you approve
+# put its contents under "baseline" in oska-policy.json and raise "version"
+oskac policy sign oska-policy.json --key ~/keys/oska-policy
+```
+
+The policy file is `--policy=<file>`, else `oska-policy.json` in the package directory, or in the current directory when a file or standard input is checked. A program the verified policy covers passes as before. Otherwise the exit code is 3 and `verdict` is `unauthorized`, standard output shows the diff to sign (a `baseline:` section against the policy), and standard error says why. With `--format=json` the report has a `policy` object just before `verdict`: `status` is `verified` (with `file`, `version`, `key` and `key_file`) or `unauthorized` (with `file`, `reason`, `widenings` and `sign`, the [authority diff](#authority-baseline) from what is approved to the program).
+
+It fails closed. A policy that is missing, unsigned, changed after signing, signed by another key or older than one accepted before makes every check `unauthorized`, even of a program that widens nothing, and no flag turns a configured key off. So a key in the Oska home means every project checked by that user needs a signed policy. A key inside the workspace (the current directory, the checked directory, or a repository or package that holds either), directly or through a link, is refused. A result is never taken from the build cache.
+
+The gate is only as strong as the key's custody and the command that runs it: keep the private key where the agent's tools cannot read it, and run the check, with its environment (`OSKA_HOME`, `HOME`) and flags, from a place the agent cannot edit, such as CI. `--grant` and `--baseline` still apply beside the policy. The policy does not cover `oska.toml [approved]`, the grant or protected paths yet.
 
 ## `oskac audit`
 
@@ -749,7 +774,7 @@ One object on standard output, produced even when there are diagnostics:
 - `functions`: one entry per function and method, in source order. `name` is the function's name, `Type.method` for a method of an inherent `impl`, or `<Type as Trait>.method` for one of `impl Trait for Type`, with a generic trait's arguments, as in `<AppError as From<IoError>>.from`, and a generic type's arguments, as in `<Pair<Int> as Show>.show`; in a package `pkg.` and the module path come first, as in `pkg.util.text.shout` or `pkg.main.main`, and a method is named by its type's module. No two entries share a name. `"pub":true` marks a function declared `pub`. `authority` lists the built-in capabilities it can reach, in order of first appearance. `via` lists each capability-bearing parameter and what it supplies, with a method's receiver as `self`; a parameter whose type is or holds a bounded type parameter is listed too, naming it in `generics`. `pure` is `true` when `via` is empty.
 - `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion, `expose` for a secret exposure, `scope_sched` for a `scope(sched)`, or `scope_in_order` for a `scope` with no `Sched` that spawns a task that captures a capability, and `span` covers the whole call (the whole block, for a scope). `scope_in_order` is a note, not an error: that task runs in spawn order, and holding a `Sched` (`scope(sched)`) is what lets it run in parallel (ADR 0046). A scope of tasks that capture no capability has no site.
 - `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `read_only` or `write_only`, `source` and `result` are the capability kinds before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.
-- `verdict`: always the last key. `ok` with exit code 0, `diagnostics` with exit code 1, or `widened` with exit code 3 when the program checks but a comparison of its authority with `--baseline` or `--grant` fails (a function widened or became impure, a new audit site, or a new kind). With `--baseline` or `--grant`, `authority_diff` comes just before it. An `error:` that stops the check, such as an unreadable file, baseline or grant, prints no check object.
+- `verdict`: always the last key. `ok` with exit code 0, `diagnostics` with exit code 1, `widened` with exit code 3 when the program checks but a comparison of its authority with `--baseline` or `--grant` fails (a function widened or became impure, a new audit site, or a new kind), or `unauthorized` with exit code 3 when a [policy](#policy-enforcement) does not cover it. With `--baseline` or `--grant`, `authority_diff` comes just before it, then `policy` when there is one. An `error:` that stops the check, such as an unreadable file, baseline or grant, prints no check object.
 
 A parse error is reported alone, with empty `functions`, `audit` and `attenuations`.
 

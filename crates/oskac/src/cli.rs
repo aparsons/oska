@@ -12,6 +12,7 @@ USAGE:
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -19,7 +20,12 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline.
+                                           With a policy key (policy.pub in the
+                                           Oska home, or --policy-key), verify
+                                           the signed authority policy and exit
+                                           3, `unauthorized`, for a program it
+                                           does not cover
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -340,6 +346,8 @@ pub(crate) struct CommandLine {
     pub(crate) version: Option<String>,
     /// `--key <file>`: the SSH signing key, for `oskac release`.
     pub(crate) key: Option<String>,
+    /// `--policy=<file>`: the authority policy `oskac check` enforces.
+    pub(crate) policy: Option<String>,
     /// `--policy-key <file>`: the public key `oskac policy verify` checks
     /// the signature with.
     pub(crate) policy_key: Option<String>,
@@ -419,6 +427,9 @@ impl CommandLine {
                     Some(key) => line.key = Some(key),
                     None => line.positional.push(arg),
                 },
+                flag if flag.starts_with("--policy=") => {
+                    line.policy = value_unless_repeated(&line.policy, &flag["--policy=".len()..]);
+                }
                 "--policy-key" => match args.next() {
                     Some(key) => line.policy_key = Some(key),
                     None => line.positional.push(arg),

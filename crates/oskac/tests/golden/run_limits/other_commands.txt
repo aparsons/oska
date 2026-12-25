@@ -11,6 +11,7 @@ USAGE:
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -18,7 +19,12 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline.
+                                           With a policy key (policy.pub in the
+                                           Oska home, or --policy-key), verify
+                                           the signed authority policy and exit
+                                           3, `unauthorized`, for a program it
+                                           does not cover
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -247,6 +253,7 @@ USAGE:
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -254,7 +261,12 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline.
+                                           With a policy key (policy.pub in the
+                                           Oska home, or --policy-key), verify
+                                           the signed authority policy and exit
+                                           3, `unauthorized`, for a program it
+                                           does not cover
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -483,6 +495,7 @@ USAGE:
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -490,7 +503,12 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline.
+                                           With a policy key (policy.pub in the
+                                           Oska home, or --policy-key), verify
+                                           the signed authority policy and exit
+                                           3, `unauthorized`, for a program it
+                                           does not cover
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -719,6 +737,7 @@ USAGE:
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -726,7 +745,12 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline.
+                                           With a policy key (policy.pub in the
+                                           Oska home, or --policy-key), verify
+                                           the signed authority policy and exit
+                                           3, `unauthorized`, for a program it
+                                           does not cover
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]

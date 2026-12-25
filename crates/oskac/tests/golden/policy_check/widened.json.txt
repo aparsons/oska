@@ -1,0 +1,31 @@
+exit: 3
+--- stdout
+{
+  "diagnostics": [],
+  "functions": [
+    {"name":"main","authority":["Stdout","Net"],"via":[{"param":"io","capabilities":["Stdout"]},{"param":"net","capabilities":["Net"]}],"pure":false}
+  ],
+  "audit": [],
+  "attenuations": [],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
+  "policy": {"status":"unauthorized","file":"oska-policy.json","reason":"the signed policy oska-policy.json does not cover this change: `fn main` gains `Net`","widenings":["`fn main` gains `Net`"],"sign":{
+    "baseline": "oska-policy.json",
+    "baseline_oskac": "<version>",
+    "widened": [
+      {"function":"main","gained":["Net"]}
+    ],
+    "narrowed": [],
+    "became_impure": [],
+    "added": [],
+    "removed": [],
+    "new_audit_sites": [],
+    "removed_audit_sites": [],
+    "new_attenuations": [],
+    "removed_attenuations": [],
+    "fails": true
+  }},
+  "verdict": "unauthorized"
+}
+--- stderr
+error: unauthorized: the signed policy oska-policy.json does not cover this change: `fn main` gains `Net`; a person approves this by putting the program's baseline (`oskac check --update-baseline=<file>`) under `baseline` in oska-policy.json, raising its `version`, and running `oskac policy sign oska-policy.json --key <key>`

@@ -7,3 +7,4 @@ fn main: Fs (fs), Stdout (io)
 baseline: <baseline>
   added fn notes: DirRead
 --- stderr
+warning: `--baseline` without `--policy`: this result is advisory, since whoever can write the baseline file can approve a widening; sign an authority policy (`oskac policy sign`) to enforce it
