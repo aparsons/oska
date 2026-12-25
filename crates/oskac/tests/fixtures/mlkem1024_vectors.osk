@@ -34,7 +34,7 @@ fn with_seeds(d: Array<U8, 32>, z: Array<U8, 32>, m: Array<U8, 32>, ek_hash: Str
             if sha3.sha3_256(pair.encapsulation.to_bytes()).to_hex() != ek_hash {
                 return "ek differs"
             }
-            if sha3.sha3_256(pair.decapsulation.to_bytes()).to_hex() != dk_hash {
+            if sha3.sha3_256(pair.decapsulation.expose().expose()).to_hex() != dk_hash {
                 return "dk differs"
             }
             match mlkem.encapsulate_1024(pair.encapsulation, m) {

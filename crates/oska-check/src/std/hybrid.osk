@@ -50,7 +50,7 @@ pub struct ClientShare { bytes: Array<U8, 1216> }
 pub struct ServerShare { bytes: Array<U8, 1120> }
 
 // The client's keys: the share to send, and what `client_finish` needs.
-pub struct ClientKeys { pub share: ClientShare, decapsulation: mlkem.DecapsulationKey768, x_scalar: Secret<Bytes> }
+pub affine struct ClientKeys { pub share: ClientShare, decapsulation: mlkem.DecapsulationKey768, x_scalar: Secret<Bytes> }
 
 // What `server_respond` makes: the share to send back, and the shared
 // secret (64 bytes).

@@ -8,11 +8,11 @@
 // sees them only after `use std.mlkem`.
 //
 // Not yet (the tickets of spec #1358 add them): the `compat`-only mark on
-// ML-KEM-512 (policy), the private key as a wiped `Key`, constant-time code on secret
-// integers, and the randomized entry points.
+// ML-KEM-512 (policy) and the randomized entry points.
 //
-// FOR NOW this code computes on public integers and is NOT constant time:
-// do not use it on secrets until the constant-time ticket lands.
+// The private key is a `CryptoKey`, moved and wiped, and the code works on
+// secret integers, so the native compiler's constant-time check covers it.
+// `sample_ntt` and the matrix work on public values, as FIPS 203 allows.
 //
 // This code is hand-written and has not been audited (ADR 0012).
 
@@ -41,13 +41,13 @@ pub enum MlKemError {
 pub struct EncapsulationKey512 { bytes: Array<U8, 800> }
 
 // An ML-KEM-512 decapsulation (private) key: 1632 bytes.
-pub struct DecapsulationKey512 { bytes: Array<U8, 1632> }
+pub affine struct DecapsulationKey512 { key: CryptoKey<1632> }
 
 // An ML-KEM-512 ciphertext: 768 bytes.
 pub struct Ciphertext512 { bytes: Array<U8, 768> }
 
 // A key pair.
-pub struct KeyPair512 { pub encapsulation: EncapsulationKey512, pub decapsulation: DecapsulationKey512 }
+pub affine struct KeyPair512 { pub encapsulation: EncapsulationKey512, pub decapsulation: DecapsulationKey512 }
 
 // The result of encapsulating: the ciphertext to send, and the 32-byte
 // shared secret to keep.
@@ -71,18 +71,25 @@ impl EncapsulationKey512 {
 }
 
 impl DecapsulationKey512 {
-    // The key as 1632 bytes.
-    pub fn to_bytes(self) -> Bytes {
-        self.bytes.to_bytes()
+    // The key's 1632 bytes as a secret. Every call is an audit site.
+    pub fn expose(self) -> Secret<Bytes> {
+        self.key.expose()
     }
 
-    // The key from 1632 bytes. A wrong length is an error.
-    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey512, ArrayLengthError> {
-        let array: Result<Array<U8, 1632>, ArrayLengthError> = Array.from_bytes(bytes)
-        match array {
-            Ok(a) => Ok(DecapsulationKey512(bytes: a))
-            Err(e) => Err(e)
+    // The key from 1632 bytes, which are consumed. A wrong length is an
+    // error.
+    pub fn from_secret(bytes: Secret<Bytes>) -> Result<DecapsulationKey512, ArrayLengthError> {
+        let made: Result<CryptoKey<1632>, KeyLengthError> = CryptoKey.take(bytes)
+        match made {
+            Ok(k) => Ok(DecapsulationKey512(key: k))
+            Err(e) => Err(ArrayLengthError(expected: e.expected, found: e.found))
         }
+    }
+
+    // The key from 1632 public bytes (a test vector, say). A wrong length
+    // is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey512, ArrayLengthError> {
+        DecapsulationKey512.from_secret(Secret.new(bytes))
     }
 }
 
@@ -107,10 +114,10 @@ impl Ciphertext512 {
 pub fn keygen_512(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair512, MlKemError> {
     let made = keygen_internal(d.to_bytes(), z.to_bytes(), 2, 3)
     let ek: Result<Array<U8, 800>, ArrayLengthError> = Array.from_bytes(made.ek)
-    let dk: Result<Array<U8, 1632>, ArrayLengthError> = Array.from_bytes(made.dk)
+    let dk = DecapsulationKey512.from_secret(made.dk)
     match ek {
         Ok(e) => match dk {
-            Ok(k) => Ok(KeyPair512(encapsulation: EncapsulationKey512(bytes: e), decapsulation: DecapsulationKey512(bytes: k)))
+            Ok(k) => Ok(KeyPair512(encapsulation: EncapsulationKey512(bytes: e), decapsulation: k))
             Err(_) => Err(MlKemError.Size)
         }
         Err(_) => Err(MlKemError.Size)
@@ -140,11 +147,11 @@ pub fn encapsulate_512(key: EncapsulationKey512, m: Array<U8, 32>) -> Result<Enc
 // for a ciphertext. A ciphertext that was not made for this key gives a
 // pseudorandom secret, not an error (implicit rejection). It checks the key
 // first (section 7.3).
-pub fn decapsulate_512(key: DecapsulationKey512, ciphertext: Ciphertext512) -> Result<Array<U8, 32>, MlKemError> {
-    let dk = key.bytes.to_bytes()
+pub fn decapsulate_512(ref key: DecapsulationKey512, ciphertext: Ciphertext512) -> Result<Array<U8, 32>, MlKemError> {
+    let dk = key.key.expose()
     let k = 2
-    let h = sha3.sha3_256(dk.slice(384 * k, 768 * k + 32))
-    if h.to_hex() != dk.slice(768 * k + 32, 768 * k + 64).to_hex() {
+    let h = sha3.sha3_256_secret(dk.slice(384 * k, 768 * k + 32))
+    if !h.constant_time_eq_secret(dk.slice(768 * k + 32, 768 * k + 64)) {
         return Err(MlKemError.BadDecapsulationKey)
     }
     let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 2, 3, 2, 10, 4)
@@ -161,13 +168,13 @@ pub fn decapsulate_512(key: DecapsulationKey512, ciphertext: Ciphertext512) -> R
 pub struct EncapsulationKey768 { bytes: Array<U8, 1184> }
 
 // An ML-KEM-768 decapsulation (private) key: 2400 bytes.
-pub struct DecapsulationKey768 { bytes: Array<U8, 2400> }
+pub affine struct DecapsulationKey768 { key: CryptoKey<2400> }
 
 // An ML-KEM-768 ciphertext: 1088 bytes.
 pub struct Ciphertext768 { bytes: Array<U8, 1088> }
 
 // A key pair.
-pub struct KeyPair768 { pub encapsulation: EncapsulationKey768, pub decapsulation: DecapsulationKey768 }
+pub affine struct KeyPair768 { pub encapsulation: EncapsulationKey768, pub decapsulation: DecapsulationKey768 }
 
 // The result of encapsulating: the ciphertext to send, and the 32-byte
 // shared secret to keep.
@@ -191,18 +198,25 @@ impl EncapsulationKey768 {
 }
 
 impl DecapsulationKey768 {
-    // The key as 2400 bytes.
-    pub fn to_bytes(self) -> Bytes {
-        self.bytes.to_bytes()
+    // The key's 2400 bytes as a secret. Every call is an audit site.
+    pub fn expose(self) -> Secret<Bytes> {
+        self.key.expose()
     }
 
-    // The key from 2400 bytes. A wrong length is an error.
-    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey768, ArrayLengthError> {
-        let array: Result<Array<U8, 2400>, ArrayLengthError> = Array.from_bytes(bytes)
-        match array {
-            Ok(a) => Ok(DecapsulationKey768(bytes: a))
-            Err(e) => Err(e)
+    // The key from 2400 bytes, which are consumed. A wrong length is an
+    // error.
+    pub fn from_secret(bytes: Secret<Bytes>) -> Result<DecapsulationKey768, ArrayLengthError> {
+        let made: Result<CryptoKey<2400>, KeyLengthError> = CryptoKey.take(bytes)
+        match made {
+            Ok(k) => Ok(DecapsulationKey768(key: k))
+            Err(e) => Err(ArrayLengthError(expected: e.expected, found: e.found))
         }
+    }
+
+    // The key from 2400 public bytes (a test vector, say). A wrong length
+    // is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey768, ArrayLengthError> {
+        DecapsulationKey768.from_secret(Secret.new(bytes))
     }
 }
 
@@ -227,10 +241,10 @@ impl Ciphertext768 {
 pub fn keygen_768(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair768, MlKemError> {
     let made = keygen_internal(d.to_bytes(), z.to_bytes(), 3, 2)
     let ek: Result<Array<U8, 1184>, ArrayLengthError> = Array.from_bytes(made.ek)
-    let dk: Result<Array<U8, 2400>, ArrayLengthError> = Array.from_bytes(made.dk)
+    let dk = DecapsulationKey768.from_secret(made.dk)
     match ek {
         Ok(e) => match dk {
-            Ok(k) => Ok(KeyPair768(encapsulation: EncapsulationKey768(bytes: e), decapsulation: DecapsulationKey768(bytes: k)))
+            Ok(k) => Ok(KeyPair768(encapsulation: EncapsulationKey768(bytes: e), decapsulation: k))
             Err(_) => Err(MlKemError.Size)
         }
         Err(_) => Err(MlKemError.Size)
@@ -260,11 +274,11 @@ pub fn encapsulate_768(key: EncapsulationKey768, m: Array<U8, 32>) -> Result<Enc
 // for a ciphertext. A ciphertext that was not made for this key gives a
 // pseudorandom secret, not an error (implicit rejection). It checks the key
 // first (section 7.3).
-pub fn decapsulate_768(key: DecapsulationKey768, ciphertext: Ciphertext768) -> Result<Array<U8, 32>, MlKemError> {
-    let dk = key.bytes.to_bytes()
+pub fn decapsulate_768(ref key: DecapsulationKey768, ciphertext: Ciphertext768) -> Result<Array<U8, 32>, MlKemError> {
+    let dk = key.key.expose()
     let k = 3
-    let h = sha3.sha3_256(dk.slice(384 * k, 768 * k + 32))
-    if h.to_hex() != dk.slice(768 * k + 32, 768 * k + 64).to_hex() {
+    let h = sha3.sha3_256_secret(dk.slice(384 * k, 768 * k + 32))
+    if !h.constant_time_eq_secret(dk.slice(768 * k + 32, 768 * k + 64)) {
         return Err(MlKemError.BadDecapsulationKey)
     }
     let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 3, 2, 2, 10, 4)
@@ -281,13 +295,13 @@ pub fn decapsulate_768(key: DecapsulationKey768, ciphertext: Ciphertext768) -> R
 pub struct EncapsulationKey1024 { bytes: Array<U8, 1568> }
 
 // An ML-KEM-1024 decapsulation (private) key: 3168 bytes.
-pub struct DecapsulationKey1024 { bytes: Array<U8, 3168> }
+pub affine struct DecapsulationKey1024 { key: CryptoKey<3168> }
 
 // An ML-KEM-1024 ciphertext: 1568 bytes.
 pub struct Ciphertext1024 { bytes: Array<U8, 1568> }
 
 // A key pair.
-pub struct KeyPair1024 { pub encapsulation: EncapsulationKey1024, pub decapsulation: DecapsulationKey1024 }
+pub affine struct KeyPair1024 { pub encapsulation: EncapsulationKey1024, pub decapsulation: DecapsulationKey1024 }
 
 // The result of encapsulating: the ciphertext to send, and the 32-byte
 // shared secret to keep.
@@ -311,18 +325,25 @@ impl EncapsulationKey1024 {
 }
 
 impl DecapsulationKey1024 {
-    // The key as 3168 bytes.
-    pub fn to_bytes(self) -> Bytes {
-        self.bytes.to_bytes()
+    // The key's 3168 bytes as a secret. Every call is an audit site.
+    pub fn expose(self) -> Secret<Bytes> {
+        self.key.expose()
     }
 
-    // The key from 3168 bytes. A wrong length is an error.
-    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey1024, ArrayLengthError> {
-        let array: Result<Array<U8, 3168>, ArrayLengthError> = Array.from_bytes(bytes)
-        match array {
-            Ok(a) => Ok(DecapsulationKey1024(bytes: a))
-            Err(e) => Err(e)
+    // The key from 3168 bytes, which are consumed. A wrong length is an
+    // error.
+    pub fn from_secret(bytes: Secret<Bytes>) -> Result<DecapsulationKey1024, ArrayLengthError> {
+        let made: Result<CryptoKey<3168>, KeyLengthError> = CryptoKey.take(bytes)
+        match made {
+            Ok(k) => Ok(DecapsulationKey1024(key: k))
+            Err(e) => Err(ArrayLengthError(expected: e.expected, found: e.found))
         }
+    }
+
+    // The key from 3168 public bytes (a test vector, say). A wrong length
+    // is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<DecapsulationKey1024, ArrayLengthError> {
+        DecapsulationKey1024.from_secret(Secret.new(bytes))
     }
 }
 
@@ -347,10 +368,10 @@ impl Ciphertext1024 {
 pub fn keygen_1024(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair1024, MlKemError> {
     let made = keygen_internal(d.to_bytes(), z.to_bytes(), 4, 2)
     let ek: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(made.ek)
-    let dk: Result<Array<U8, 3168>, ArrayLengthError> = Array.from_bytes(made.dk)
+    let dk = DecapsulationKey1024.from_secret(made.dk)
     match ek {
         Ok(e) => match dk {
-            Ok(k) => Ok(KeyPair1024(encapsulation: EncapsulationKey1024(bytes: e), decapsulation: DecapsulationKey1024(bytes: k)))
+            Ok(k) => Ok(KeyPair1024(encapsulation: EncapsulationKey1024(bytes: e), decapsulation: k))
             Err(_) => Err(MlKemError.Size)
         }
         Err(_) => Err(MlKemError.Size)
@@ -380,11 +401,11 @@ pub fn encapsulate_1024(key: EncapsulationKey1024, m: Array<U8, 32>) -> Result<E
 // for a ciphertext. A ciphertext that was not made for this key gives a
 // pseudorandom secret, not an error (implicit rejection). It checks the key
 // first (section 7.3).
-pub fn decapsulate_1024(key: DecapsulationKey1024, ciphertext: Ciphertext1024) -> Result<Array<U8, 32>, MlKemError> {
-    let dk = key.bytes.to_bytes()
+pub fn decapsulate_1024(ref key: DecapsulationKey1024, ciphertext: Ciphertext1024) -> Result<Array<U8, 32>, MlKemError> {
+    let dk = key.key.expose()
     let k = 4
-    let h = sha3.sha3_256(dk.slice(384 * k, 768 * k + 32))
-    if h.to_hex() != dk.slice(768 * k + 32, 768 * k + 64).to_hex() {
+    let h = sha3.sha3_256_secret(dk.slice(384 * k, 768 * k + 32))
+    if !h.constant_time_eq_secret(dk.slice(768 * k + 32, 768 * k + 64)) {
         return Err(MlKemError.BadDecapsulationKey)
     }
     let shared = decaps_internal(dk, ciphertext.bytes.to_bytes(), 4, 2, 2, 11, 5)
@@ -398,7 +419,7 @@ pub fn decapsulate_1024(key: DecapsulationKey1024, ciphertext: Ciphertext1024) -
 // ---- The algorithms (FIPS 203, sections 4 to 6), for a parameter set given
 // by `k`, `eta1`, `eta2`, `du` and `dv` ------------------------------------
 
-struct Made { ek: Bytes, dk: Bytes }
+struct Made { ek: Bytes, dk: Secret<Bytes> }
 
 // What `kpke_keygen` makes: the secret bytes of the encapsulation key's
 // vector part, `rho`, and the secret key's vector.
@@ -869,7 +890,7 @@ fn keygen_internal(d: Bytes, z: Bytes, k: Int, eta1: Int) -> Made {
     dk.append(secret_of(ek))
     dk.append(secret_of(hash_h(ek)))
     dk.append(secret_of(z))
-    Made(ek: ek, dk: dk.expose())
+    Made(ek: ek, dk: dk)
 }
 
 // Algorithm 17, `ML-KEM.Encaps_internal`. The ciphertext is public and so is
@@ -886,10 +907,10 @@ fn encaps_internal(ek: Bytes, m: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, d
 // equals `c` decides nothing by a branch: the shared secret is chosen byte by
 // byte with a mask, so a bad ciphertext takes the same steps (implicit
 // rejection).
-fn decaps_internal(dk: Bytes, c: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Bytes {
-    let secret_dk = secret_of(dk)
+fn decaps_internal(dk: Secret<Bytes>, c: Bytes, k: Int, eta1: Int, eta2: Int, du: Int, dv: Int) -> Bytes {
+    let secret_dk = dk
     let dk_pke = secret_dk.slice(0, 384 * k)
-    let ek_pke = dk.slice(384 * k, 768 * k + 32)
+    let ek_pke = secret_dk.slice(384 * k, 768 * k + 32).expose()
     let h = secret_dk.slice(768 * k + 32, 768 * k + 64)
     let z = secret_dk.slice(768 * k + 64, 768 * k + 96)
     let m = kpke_decrypt(dk_pke, c, k, du, dv)

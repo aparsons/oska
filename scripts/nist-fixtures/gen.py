@@ -103,7 +103,7 @@ fn keygen_{n}(d: String, z: String, ek_hash: String, dk_hash: String) -> String 
                     if digest(pair.encapsulation.to_bytes()) != ek_hash {{
                         return "ek differs"
                     }}
-                    if digest(pair.decapsulation.to_bytes()) != dk_hash {{
+                    if digest(pair.decapsulation.expose().expose()) != dk_hash {{
                         return "dk differs"
                     }}
                     "ok"
