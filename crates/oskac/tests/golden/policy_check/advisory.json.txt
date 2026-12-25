@@ -3,7 +3,7 @@ exit: 0
 {
   "diagnostics": [],
   "functions": [
-    {"name":"main","authority":["Stdout"],"via":[{"param":"io","capabilities":["Stdout"]}],"pure":false}
+    {"name":"pkg.main.main","authority":["Stdout"],"via":[{"param":"io","capabilities":["Stdout"]}],"pure":false}
   ],
   "audit": [],
   "attenuations": [],

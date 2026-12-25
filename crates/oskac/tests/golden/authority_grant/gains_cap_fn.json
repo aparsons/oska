@@ -26,7 +26,9 @@ exit: 3
     "removed_attenuations": [],
     "fails": true
   },
+  "policy": {"status":"advisory"},
   "verdict": "widened"
 }
 --- stderr
+warning: `--grant` without `--policy`: this result is advisory, since whoever can write the grant file or this command can widen it; sign an authority policy (`oskac policy sign`) to enforce it
 error: authority goes past the grant <grant>: a function gained authority or became impure, an audit site was added, or the program reaches a new kind; a grant is set by whoever runs the code, and oskac never updates it

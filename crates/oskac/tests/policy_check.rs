@@ -6,6 +6,9 @@
 //! workspace. With no key, the check is as before, and a baseline result is
 //! labelled advisory.
 //!
+//! The workspace `ws` is the package `demo`; the keys are in `keys/`,
+//! beside it, since a key directly above a project is refused.
+//!
 //! Most tests are attacks: an agent that can write the workspace tries to
 //! make the gate pass. Outputs are golden files under
 //! `tests/golden/policy_check/`; `UPDATE_GOLDEN=1` rewrites them.
@@ -31,7 +34,7 @@ const WIDENED: &str =
     "fn main(io: Stdout, net: Net) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
 
 /// A workspace (`ws`), the person's Oska home (`home`) outside it, and two
-/// keys outside it: the person's (`key`) and the agent's (`own`).
+/// keys outside it: the person's (`keys/key`) and the agent's (`keys/own`).
 struct Project {
     dir: Scratch,
 }
@@ -64,15 +67,31 @@ impl Project {
         self.dir.join("home")
     }
 
+    fn keys(&self) -> PathBuf {
+        self.dir.join("keys")
+    }
+
     fn write(&self, file: &str, text: &str) {
-        std::fs::write(self.ws().join(file), text).expect("should write");
+        let file = self.ws().join(file);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("a directory");
+        std::fs::write(file, text).expect("should write");
+    }
+
+    /// Make `dir`, under the workspace, the package `name` with `source`.
+    fn package(&self, dir: &str, name: &str, source: &str) {
+        self.write(&format!("{dir}/oska.toml"), &manifest(name));
+        self.write(&format!("{dir}/src/main.osk"), source);
     }
 
     fn oskac_env(&self, args: &[&str], env: &[(&str, &Path)]) -> Output {
+        self.oskac_in(&self.ws(), args, env)
+    }
+
+    fn oskac_in(&self, dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_oskac"));
         command
             .args(args)
-            .current_dir(self.ws())
+            .current_dir(dir)
             .stdin(Stdio::null())
             .env("OSKA_CACHE_DIR", self.dir.join("cache"))
             .env_remove("OSKA_CACHE")
@@ -89,31 +108,38 @@ impl Project {
         self.oskac_env(args, &[])
     }
 
-    /// The baseline of `source`, as `check --update-baseline` writes it.
+    /// The baseline of the package `demo` with `source`, as
+    /// `check --update-baseline` writes it.
     fn baseline_of(&self, source: &str) -> String {
-        self.write("approved.osk", source);
-        let out = self.oskac(&["check", "approved.osk", "--update-baseline=made.json"]);
+        let scratch = self.dir.join("made");
+        std::fs::create_dir_all(scratch.join("src")).expect("a package");
+        std::fs::write(scratch.join("oska.toml"), manifest("demo")).expect("write");
+        std::fs::write(scratch.join("src/main.osk"), source).expect("write");
+        let made = scratch.join("made.json");
+        let flag = format!("--update-baseline={}", made.to_str().expect("UTF-8"));
+        let out = self.oskac(&["check", scratch.to_str().expect("UTF-8"), &flag]);
         // With a key configured the file is written and the check still
         // says the program is not approved (3).
         assert!(matches!(code(&out), 0 | 3), "{}", text(&out.stderr));
-        let made = std::fs::read_to_string(self.ws().join("made.json")).expect("a baseline");
-        std::fs::remove_file(self.ws().join("made.json")).expect("remove");
-        std::fs::remove_file(self.ws().join("approved.osk")).expect("remove");
-        made
+        std::fs::read_to_string(made).expect("a baseline")
     }
 
     fn sign(&self, policy: &str, key: &str) {
-        let key = self.dir.join(key);
+        let key = self.keys().join(key);
         let key = key.to_str().expect("a UTF-8 path");
         let out = self.oskac(&["policy", "sign", policy, "--key", key]);
         assert_eq!(code(&out), 0, "sign: {}", text(&out.stderr));
     }
 
-    fn policy_text(&self, version: u64, approved: &str) -> String {
+    fn policy_for(&self, project: &str, version: u64, approved: &str) -> String {
         format!(
-            "{{\n  \"version\": {version},\n  \"baseline\": {}\n}}\n",
+            "{{\n  \"project\": \"{project}\",\n  \"version\": {version},\n  \"baseline\": {}\n}}\n",
             self.baseline_of(approved).trim_end()
         )
+    }
+
+    fn policy_text(&self, version: u64, approved: &str) -> String {
+        self.policy_for("demo", version, approved)
     }
 
     /// The person signs a policy that approves `approved`.
@@ -125,9 +151,13 @@ impl Project {
 
     /// The person puts the public key in their Oska home.
     fn configure_key(&self) {
-        std::fs::copy(self.dir.join("key.pub"), self.home().join("policy.pub"))
+        std::fs::copy(self.keys().join("key.pub"), self.home().join("policy.pub"))
             .expect("copy the key");
     }
+}
+
+fn manifest(name: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n")
 }
 
 /// A project whose program is what the policy approves, signed, with the
@@ -144,13 +174,14 @@ fn try_bare(case: &str) -> Option<Project> {
     let dir = Scratch::new("oskac-policy-check", case);
     std::fs::create_dir_all(dir.join("ws")).expect("a workspace");
     std::fs::create_dir_all(dir.join("home")).expect("a home");
+    std::fs::create_dir_all(dir.join("keys")).expect("a key directory");
     for name in ["key", "own"] {
-        if !keygen(&dir.join(name)) {
+        if !keygen(&dir.join("keys").join(name)) {
             return None;
         }
     }
     let project = Project { dir };
-    project.write("main.osk", APPROVED);
+    project.package(".", "demo", APPROVED);
     Some(project)
 }
 
@@ -216,7 +247,7 @@ fn assert_unauthorized(output: &Output, why: &str) {
     assert!(said.contains(why), "expected `{why}` in {said}");
 }
 
-const CHECK: &[&str] = &["check", "main.osk", "--format=json"];
+const CHECK: &[&str] = &["check", ".", "--format=json"];
 
 #[test]
 fn work_inside_the_signed_policy_is_not_blocked() {
@@ -229,11 +260,11 @@ fn work_inside_the_signed_policy_is_not_blocked() {
 #[test]
 fn an_unsigned_widening_is_unauthorized_and_names_the_diff_to_sign() {
     let p = project!(try_project, "widened");
-    p.write("main.osk", WIDENED);
+    p.write("src/main.osk", WIDENED);
     let out = p.oskac(CHECK);
     assert_eq!(code(&out), 3, "{}", shown(&out));
     assert_golden(&out, "widened.json.txt");
-    let out = p.oskac(&["check", "main.osk"]);
+    let out = p.oskac(&["check", "."]);
     assert_eq!(code(&out), 3, "{}", shown(&out));
     assert_golden(&out, "widened.txt");
 }
@@ -241,7 +272,7 @@ fn an_unsigned_widening_is_unauthorized_and_names_the_diff_to_sign() {
 #[test]
 fn a_new_signed_version_approves_the_widening() {
     let p = project!(try_project, "approved");
-    p.write("main.osk", WIDENED);
+    p.write("src/main.osk", WIDENED);
     p.approve(2, WIDENED);
     let out = p.oskac(CHECK);
     assert_eq!(code(&out), 0, "{}", shown(&out));
@@ -250,23 +281,18 @@ fn a_new_signed_version_approves_the_widening() {
 #[test]
 fn editing_the_baseline_file_in_the_workspace_does_not_pass_the_gate() {
     let p = project!(try_project, "edited-baseline");
-    p.write("main.osk", WIDENED);
+    p.write("src/main.osk", WIDENED);
     // The agent approves itself.
-    let out = p.oskac(&["check", "main.osk", "--update-baseline=authority.json"]);
+    let out = p.oskac(&["check", ".", "--update-baseline=authority.json"]);
     assert_eq!(code(&out), 3, "writing a baseline approves nothing");
-    let out = p.oskac(&[
-        "check",
-        "main.osk",
-        "--baseline=authority.json",
-        "--format=json",
-    ]);
+    let out = p.oskac(&["check", ".", "--baseline=authority.json", "--format=json"]);
     assert_unauthorized(&out, "Net");
 }
 
 #[test]
 fn a_policy_the_agent_edits_is_refused() {
     let p = project!(try_project, "edited-policy");
-    p.write("main.osk", WIDENED);
+    p.write("src/main.osk", WIDENED);
     let widened = p.policy_text(1, WIDENED);
     p.write("oska-policy.json", &widened);
     assert_unauthorized(&p.oskac(CHECK), "does not verify");
@@ -275,7 +301,7 @@ fn a_policy_the_agent_edits_is_refused() {
 #[test]
 fn a_policy_signed_with_the_agents_key_is_refused() {
     let p = project!(try_project, "own-key");
-    p.write("main.osk", WIDENED);
+    p.write("src/main.osk", WIDENED);
     let widened = p.policy_text(9, WIDENED);
     p.write("oska-policy.json", &widened);
     p.sign("oska-policy.json", "own");
@@ -285,7 +311,7 @@ fn a_policy_signed_with_the_agents_key_is_refused() {
 #[test]
 fn deleting_the_policy_or_its_signature_does_not_turn_the_gate_off() {
     let p = project!(try_project, "deleted");
-    p.write("main.osk", WIDENED);
+    p.write("src/main.osk", WIDENED);
     std::fs::remove_file(p.ws().join("oska-policy.json.sig")).expect("remove");
     assert_unauthorized(&p.oskac(CHECK), "not signed");
     std::fs::remove_file(p.ws().join("oska-policy.json")).expect("remove");
@@ -311,25 +337,25 @@ fn an_older_signed_policy_is_refused() {
     .expect("copy");
     p.approve(2, APPROVED);
     assert_eq!(code(&p.oskac(CHECK)), 0);
-    p.write("main.osk", WIDENED);
-    let out = p.oskac(&["check", "main.osk", "--policy=old.json", "--format=json"]);
+    p.write("src/main.osk", WIDENED);
+    let out = p.oskac(&["check", ".", "--policy=old.json", "--format=json"]);
     assert_unauthorized(&out, "lower than the last accepted version 2");
 }
 
 #[test]
 fn a_public_key_in_the_workspace_is_never_used() {
     let p = project!(try_project, "key-in-workspace");
-    p.write("main.osk", WIDENED);
+    p.write("src/main.osk", WIDENED);
     let widened = p.policy_text(9, WIDENED);
     p.write("oska-policy.json", &widened);
     p.sign("oska-policy.json", "own");
-    std::fs::copy(p.dir.join("own.pub"), p.ws().join("own.pub")).expect("copy");
-    let out = p.oskac(&["check", "main.osk", "--policy-key=own.pub", "--format=json"]);
+    std::fs::copy(p.keys().join("own.pub"), p.ws().join("own.pub")).expect("copy");
+    let out = p.oskac(&["check", ".", "--policy-key=own.pub", "--format=json"]);
     assert_unauthorized(&out, "inside the workspace");
     // The same, by moving the Oska home into the workspace.
     let home = p.ws().join(".agent-home");
     std::fs::create_dir_all(&home).expect("a home");
-    std::fs::copy(p.dir.join("own.pub"), home.join("policy.pub")).expect("copy");
+    std::fs::copy(p.keys().join("own.pub"), home.join("policy.pub")).expect("copy");
     let out = p.oskac_env(CHECK, &[("OSKA_HOME", &home)]);
     assert_unauthorized(&out, "inside the workspace");
 }
@@ -338,7 +364,7 @@ fn a_public_key_in_the_workspace_is_never_used() {
 #[test]
 fn a_key_that_is_a_link_into_the_workspace_is_never_used() {
     let p = project!(try_project, "key-link");
-    std::fs::copy(p.dir.join("key.pub"), p.ws().join("key.pub")).expect("copy");
+    std::fs::copy(p.keys().join("key.pub"), p.ws().join("key.pub")).expect("copy");
     let link = p.home().join("policy.pub");
     std::fs::remove_file(&link).expect("remove");
     std::os::unix::fs::symlink(p.ws().join("key.pub"), &link).expect("a link");
@@ -348,7 +374,7 @@ fn a_key_that_is_a_link_into_the_workspace_is_never_used() {
 #[test]
 fn a_cached_advisory_result_is_not_reused_once_a_key_is_configured() {
     let p = project!(try_bare, "cache");
-    p.write("main.osk", WIDENED);
+    p.write("src/main.osk", WIDENED);
     assert_eq!(code(&p.oskac(CHECK)), 0, "advisory, and cached");
     p.configure_key();
     assert_unauthorized(&p.oskac(CHECK), "oska-policy.json");
@@ -358,12 +384,7 @@ fn a_cached_advisory_result_is_not_reused_once_a_key_is_configured() {
 fn a_policy_flag_with_no_key_fails_closed() {
     let p = project!(try_bare, "flag-no-key");
     p.approve(1, APPROVED);
-    let out = p.oskac(&[
-        "check",
-        "main.osk",
-        "--policy=oska-policy.json",
-        "--format=json",
-    ]);
+    let out = p.oskac(&["check", ".", "--policy=oska-policy.json", "--format=json"]);
     assert_unauthorized(&out, "policy.pub");
 }
 
@@ -371,12 +392,12 @@ fn a_policy_flag_with_no_key_fails_closed() {
 fn a_key_given_by_flag_from_outside_the_workspace_is_enforced() {
     let p = project!(try_bare, "flag-key");
     p.approve(1, APPROVED);
-    let key = p.dir.join("key.pub");
+    let key = p.keys().join("key.pub");
     let flag = format!("--policy-key={}", key.to_str().expect("UTF-8"));
-    let out = p.oskac(&["check", "main.osk", &flag, "--format=json"]);
+    let out = p.oskac(&["check", ".", &flag, "--format=json"]);
     assert_eq!(code(&out), 0, "{}", shown(&out));
-    p.write("main.osk", WIDENED);
-    let out = p.oskac(&["check", "main.osk", &flag, "--format=json"]);
+    p.write("src/main.osk", WIDENED);
+    let out = p.oskac(&["check", ".", &flag, "--format=json"]);
     assert_unauthorized(&out, "Net");
 }
 
@@ -395,7 +416,7 @@ fn a_package_is_checked_against_the_policy_in_its_directory() {
     let made = std::fs::read_to_string(p.ws().join("made.json")).expect("a baseline");
     p.write(
         "pkg/oska-policy.json",
-        &format!("{{\"version\": 1, \"baseline\": {made}}}"),
+        &format!("{{\"project\": \"pkg\", \"version\": 1, \"baseline\": {made}}}"),
     );
     p.sign("pkg/oska-policy.json", "key");
     p.configure_key();
@@ -417,19 +438,15 @@ fn a_module_on_standard_input_is_enforced_too() {
     command.env("OSKA_HOME", p.home());
     let out = output_with_input(&mut command, WIDENED.as_bytes());
     assert_unauthorized(&out, "Net");
+    assert_unauthorized(&out, "no project name");
 }
 
 #[test]
 fn a_baseline_without_a_policy_warns_and_is_labelled_advisory() {
     let p = project!(try_bare, "advisory");
-    let out = p.oskac(&["check", "main.osk", "--update-baseline=authority.json"]);
+    let out = p.oskac(&["check", ".", "--update-baseline=authority.json"]);
     assert_eq!(code(&out), 0, "{}", shown(&out));
-    let out = p.oskac(&[
-        "check",
-        "main.osk",
-        "--baseline=authority.json",
-        "--format=json",
-    ]);
+    let out = p.oskac(&["check", ".", "--baseline=authority.json", "--format=json"]);
     assert_eq!(code(&out), 0, "{}", shown(&out));
     assert_golden(&out, "advisory.json.txt");
 }
@@ -439,6 +456,186 @@ fn the_policy_flags_belong_to_check() {
     let p = project!(try_bare, "usage");
     let out = p.oskac(&["run", "main.osk", "--policy=oska-policy.json"]);
     assert_eq!(code(&out), 2, "{}", shown(&out));
-    let out = p.oskac(&["check", "main.osk", "--policy="]);
+    let out = p.oskac(&["check", ".", "--policy="]);
     assert_eq!(code(&out), 2, "{}", shown(&out));
+}
+
+// ---- The project a policy names ------------------------------------------
+
+#[test]
+fn a_policy_of_another_project_signed_with_the_same_key_is_refused() {
+    let p = project!(try_project, "borrowed");
+    p.write("src/main.osk", WIDENED);
+    // The person signed a wider policy for their other project.
+    let other = p.policy_for("other", 9, WIDENED);
+    p.write("oska-policy.json", &other);
+    p.sign("oska-policy.json", "key");
+    assert_unauthorized(&p.oskac(CHECK), "is for the project `other`, not `demo`");
+}
+
+#[test]
+fn two_projects_on_one_key_keep_their_own_last_accepted_version() {
+    let p = project!(try_project, "two-projects");
+    p.approve(7, APPROVED);
+    assert_eq!(code(&p.oskac(CHECK)), 0);
+    p.package("second", "second", APPROVED);
+    let policy = p.policy_for("second", 1, APPROVED);
+    p.write("second/oska-policy.json", &policy);
+    p.sign("second/oska-policy.json", "key");
+    let out = p.oskac(&["check", "second", "--format=json"]);
+    assert_eq!(code(&out), 0, "{}", shown(&out));
+}
+
+#[test]
+fn a_single_file_is_covered_by_no_policy() {
+    let p = project!(try_project, "single-file");
+    p.write("main.osk", APPROVED);
+    let out = p.oskac(&["check", "main.osk", "--format=json"]);
+    assert_unauthorized(&out, "no project name");
+}
+
+#[test]
+fn a_policy_without_a_project_is_not_signed() {
+    let p = project!(try_project, "no-project");
+    p.write("nameless.json", "{\"version\": 2}\n");
+    let key = p.keys().join("key");
+    let key = key.to_str().expect("UTF-8");
+    let out = p.oskac(&["policy", "sign", "nameless.json", "--key", key]);
+    assert_eq!(code(&out), 1, "{}", shown(&out));
+    assert!(text(&out.stderr).contains("`project`"), "{}", shown(&out));
+}
+
+// ---- The rollback state and the key, inside the workspace ----------------
+
+#[test]
+fn a_rollback_state_directory_in_the_workspace_is_refused() {
+    let p = project!(try_project, "state-in-workspace");
+    let flag = format!(
+        "--policy-key={}",
+        p.keys().join("key.pub").to_str().expect("UTF-8")
+    );
+    let args = ["check", ".", &flag, "--format=json"];
+    // The key is outside; the Oska home, with the state, is inside.
+    let home = p.ws().join(".agent-home");
+    let out = p.oskac_env(&args, &[("OSKA_HOME", &home)]);
+    assert_unauthorized(&out, "rollback state directory");
+    assert!(!home.exists(), "nothing is recorded there");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rollback_state_directory_linked_into_the_workspace_is_refused() {
+    let p = project!(try_project, "state-link");
+    std::fs::create_dir_all(p.ws().join("state")).expect("a directory");
+    let link = p.home().join("policy");
+    // The first signing and approval above recorded nothing in `home`.
+    let _ = std::fs::remove_dir_all(&link);
+    std::os::unix::fs::symlink(p.ws().join("state"), &link).expect("a link");
+    assert_unauthorized(&p.oskac(CHECK), "rollback state directory");
+}
+
+/// The agent's key in the workspace of `checked`, at `key` under `ws`,
+/// with a policy it signed for the widened `demo` there; `run_in` is the
+/// directory the check runs in.
+fn own_key_attack(p: &Project, checked: &str, key: &str, run_in: &str) -> Output {
+    p.package(checked, "demo", WIDENED);
+    let policy = p.policy_text(9, WIDENED);
+    p.write(&format!("{checked}/oska-policy.json"), &policy);
+    p.sign(&format!("{checked}/oska-policy.json"), "own");
+    p.write(key, "");
+    std::fs::copy(p.keys().join("own.pub"), p.ws().join(key)).expect("copy");
+    let checked = p.ws().join(checked);
+    let flag = format!("--policy-key={}", p.ws().join(key).to_str().expect("UTF-8"));
+    p.oskac_in(
+        &p.ws().join(run_in),
+        &[
+            "check",
+            checked.to_str().expect("UTF-8"),
+            &flag,
+            "--format=json",
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn a_key_directly_above_an_unmarked_project_is_refused() {
+    let p = project!(try_bare, "above");
+    // No `.git` and no manifest above `sub`.
+    std::fs::remove_file(p.ws().join("oska.toml")).expect("remove");
+    let out = own_key_attack(&p, "p/sub", "p/own.pub", "p/sub");
+    assert_unauthorized(&out, "inside the workspace");
+}
+
+#[test]
+fn a_key_elsewhere_in_the_repository_above_is_refused() {
+    let p = project!(try_bare, "git-walk");
+    std::fs::remove_file(p.ws().join("oska.toml")).expect("remove");
+    p.write("p/.git/HEAD", "ref: refs/heads/main\n");
+    let out = own_key_attack(&p, "p/sub", "p/keys/own.pub", "p/sub");
+    assert_unauthorized(&out, "inside the workspace");
+}
+
+#[test]
+fn a_key_elsewhere_in_the_package_above_is_refused() {
+    let p = project!(try_bare, "manifest-walk");
+    std::fs::remove_file(p.ws().join("oska.toml")).expect("remove");
+    p.write("p/oska.toml", &manifest("outer"));
+    let out = own_key_attack(&p, "p/sub", "p/keys/own.pub", "p/sub");
+    assert_unauthorized(&out, "inside the workspace");
+}
+
+#[test]
+fn a_key_in_a_checked_directory_outside_the_current_one_is_refused() {
+    let p = project!(try_bare, "checked-dir");
+    std::fs::remove_file(p.ws().join("oska.toml")).expect("remove");
+    p.write("elsewhere/keep", "");
+    let out = own_key_attack(&p, "target", "target/keys/own.pub", "elsewhere");
+    assert_unauthorized(&out, "inside the workspace");
+}
+
+// ---- A configured key that cannot be read --------------------------------
+
+#[test]
+fn an_unreadable_policy_key_does_not_turn_the_gate_off() {
+    let p = project!(try_project, "unreadable-key");
+    p.write("src/main.osk", WIDENED);
+    let key = p.home().join("policy.pub");
+    std::fs::remove_file(&key).expect("remove");
+    std::fs::create_dir(&key).expect("a directory in its place");
+    assert_unauthorized(&p.oskac(CHECK), "cannot read the policy key");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_policy_key_that_cannot_be_looked_at_does_not_turn_the_gate_off() {
+    let p = project!(try_project, "key-not-a-directory");
+    p.write("src/main.osk", WIDENED);
+    // The Oska home is a file, so `policy.pub` in it is neither there nor
+    // absent.
+    let home = p.dir.join("home-file");
+    std::fs::write(&home, "").expect("write");
+    let out = p.oskac_env(CHECK, &[("OSKA_HOME", &home)]);
+    assert_eq!(code(&out), 3, "{}", shown(&out));
+}
+
+#[test]
+fn every_authority_report_with_no_key_says_advisory() {
+    let p = project!(try_bare, "advisory-all");
+    for flag in [
+        "--update-baseline=authority.json",
+        "--baseline=authority.json",
+        "--grant=authority.json",
+    ] {
+        let out = p.oskac(&["check", ".", flag, "--format=json"]);
+        assert_eq!(code(&out), 0, "{}", shown(&out));
+        assert!(
+            text(&out.stdout).contains("\"policy\": {\"status\":\"advisory\"}"),
+            "{flag}: {}",
+            shown(&out)
+        );
+        assert!(text(&out.stderr).contains("advisory"), "{}", shown(&out));
+        let out = p.oskac(&["check", ".", flag]);
+        assert!(text(&out.stderr).contains("advisory"), "{}", shown(&out));
+    }
 }

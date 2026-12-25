@@ -20,7 +20,7 @@ use std::process::{Command, Output, Stdio};
 use common::golden::assert_golden_file;
 use common::portable::{set_home, Scratch};
 
-const POLICY: &str = "{\n  \"version\": 1,\n  \"approved\": {\"std.http\": [\"Net\"]},\n  \"protected\": [\"authority.json\", \"oska.toml\"]\n}\n";
+const POLICY: &str = "{\n  \"project\": \"demo\",\n  \"version\": 1,\n  \"approved\": {\"std.http\": [\"Net\"]},\n  \"protected\": [\"authority.json\", \"oska.toml\"]\n}\n";
 
 fn golden(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -160,7 +160,7 @@ fn a_reformatted_policy_has_the_same_canonical_form_and_still_verifies() {
     sign(&dir);
     // Another editor, another platform: CRLF line ends, other indentation,
     // other key order.
-    let reformatted = "{\r\n\t\"protected\": [\"authority.json\", \"oska.toml\"],\r\n\t\"approved\": {\"std.http\": [\"Net\"]},\r\n\t\"version\": 1\r\n}\r\n";
+    let reformatted = "{\r\n\t\"protected\": [\"authority.json\", \"oska.toml\"],\r\n\t\"approved\": {\"std.http\": [\"Net\"]},\r\n\t\"version\": 1,\r\n\t\"project\": \"demo\"\r\n}\r\n";
     std::fs::write(dir.join("policy.json"), reformatted).expect("should write");
     let out = verify(&dir);
     assert_eq!(code(&out), 0, "verify: {}", text(&out.stderr));

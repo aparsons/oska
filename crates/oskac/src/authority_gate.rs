@@ -53,7 +53,17 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
     }
     match gate {
         Gate::UpdateBaseline(file) => match write(report, file) {
-            Ok(()) => crate::check::print_report(report, json, path),
+            Ok(()) => {
+                crate::policy_gate::warn_advisory(gate);
+                let verdict = Verdict::of(report, None);
+                if json {
+                    let policy = Some(crate::policy_gate::ADVISORY);
+                    out!("{}", check_json(report, None, policy, verdict));
+                } else {
+                    let _ = crate::check::print_report(report, json, path);
+                }
+                ExitCode::from(verdict.exit_code())
+            }
             Err(message) => {
                 // As for a baseline that cannot be read: the error
                 // decides, so `--format=json` prints no check object,
@@ -65,8 +75,8 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
                 ExitCode::FAILURE
             }
         },
-        Gate::Baseline(file) => compare(report, json, path, Against::Baseline, file),
-        Gate::Grant(file) => compare(report, json, path, Against::Grant, file),
+        Gate::Baseline(file) => compare(report, json, path, gate, Against::Baseline, file),
+        Gate::Grant(file) => compare(report, json, path, gate, Against::Grant, file),
     }
 }
 
@@ -177,7 +187,14 @@ pub(crate) fn refuse_run(report: &CheckReport, json: bool, file: &str) -> Option
 
 /// Compare `report` with the baseline or grant (`kind`) in `file`: the
 /// report gains the diff, and the exit code is 3 when the gate fails.
-fn compare(report: &CheckReport, json: bool, path: &str, kind: Against, file: &str) -> ExitCode {
+fn compare(
+    report: &CheckReport,
+    json: bool,
+    path: &str,
+    gate: Gate,
+    kind: Against,
+    file: &str,
+) -> ExitCode {
     let difference = match compared(report, kind, file) {
         Ok(difference) => difference,
         Err(message) => {
@@ -194,14 +211,19 @@ fn compare(report: &CheckReport, json: bool, path: &str, kind: Against, file: &s
     let verdict = Verdict::of(report, Some(&difference));
     let shown = shown_diff(&difference, json, kind, file);
     // No policy key is configured here (`policy_gate` takes the check
-    // otherwise), so a baseline, which the workspace can rewrite, is
-    // advisory. `verify` does not come this way.
-    let policy = matches!(kind, Against::Baseline).then_some("{\"status\":\"advisory\"}");
-    if policy.is_some() {
-        crate::policy_gate::warn_baseline_alone();
-    }
+    // otherwise), so the result approves nothing. `verify` does not come
+    // this way.
+    crate::policy_gate::warn_advisory(gate);
     if json {
-        out!("{}", check_json(report, Some(&shown), policy, verdict));
+        out!(
+            "{}",
+            check_json(
+                report,
+                Some(&shown),
+                Some(crate::policy_gate::ADVISORY),
+                verdict
+            )
+        );
     } else {
         let _ = crate::check::print_report(report, json, path);
         out!("{shown}");

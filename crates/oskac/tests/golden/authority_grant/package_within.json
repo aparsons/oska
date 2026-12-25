@@ -23,6 +23,8 @@ exit: 0
     "removed_attenuations": [],
     "fails": false
   },
+  "policy": {"status":"advisory"},
   "verdict": "ok"
 }
 --- stderr
+warning: `--grant` without `--policy`: this result is advisory, since whoever can write the grant file or this command can widen it; sign an authority policy (`oskac policy sign`) to enforce it

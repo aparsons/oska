@@ -10,13 +10,26 @@
 //!
 //! It fails closed: a policy that is missing, unsigned, changed, signed by
 //! another key, older than one accepted before, or unreadable makes every
-//! check `unauthorized`, and so does a key inside the workspace. There is
-//! no flag that turns a configured key off.
+//! check `unauthorized`, and so does a key or a rollback state directory
+//! inside the workspace. There is no flag that turns a configured key off.
 //!
-//! With no key, `check` is as before, and a `--baseline` result is labelled
-//! advisory.
+//! A policy covers one **project**: its signed `project` must be the
+//! package name in the checked directory's `oska.toml`. A single file and
+//! standard input have no name, so no policy covers them. Renaming a
+//! package to borrow another project's policy is not detected; one key per
+//! project prevents it.
+//!
+//! "Inside the workspace" means under the current directory, the checked
+//! directory, or a repository or package above either, or directly in any
+//! directory above either (the home directory and the file system's root
+//! excepted). A key elsewhere that the limited tools can write, such as in
+//! a sibling directory of an unmarked project or directly in the home
+//! directory, cannot be detected.
+//!
+//! With no key, `check` is as before, and every authority report is
+//! labelled advisory.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
@@ -65,13 +78,26 @@ pub(crate) fn enforced() -> bool {
     })
 }
 
-/// `--baseline` with no key: say that the result approves nothing.
-pub(crate) fn warn_baseline_alone() {
-    eprintln!(
-        "warning: `--baseline` without `--policy`: this result is advisory, since whoever can \
-         write the baseline file can approve a widening; sign an authority policy (`oskac policy \
-         sign`) to enforce it"
-    );
+/// The `policy` object of an authority report made with no key.
+pub(crate) const ADVISORY: &str = "{\"status\":\"advisory\"}";
+
+/// An authority report with no key: say that the result approves nothing.
+pub(crate) fn warn_advisory(gate: Gate) {
+    let why = match gate {
+        Gate::Baseline(_) => {
+            "`--baseline` without `--policy`: this result is advisory, since whoever can write \
+             the baseline file can approve a widening"
+        }
+        Gate::UpdateBaseline(_) => {
+            "`--update-baseline` without `--policy`: this baseline is advisory, since whoever \
+             can write it can approve a widening"
+        }
+        Gate::Grant(_) => {
+            "`--grant` without `--policy`: this result is advisory, since whoever can write the \
+             grant file or this command can widen it"
+        }
+    };
+    eprintln!("warning: {why}; sign an authority policy (`oskac policy sign`) to enforce it");
 }
 
 /// Why the gate does not pass, and what a person would have to sign.
@@ -199,14 +225,38 @@ fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verifi
     if let Some(key_path) = key_path(key) {
         if in_workspace(&key_path, path) {
             return Err(nothing(format!(
-                "the policy key {} is inside the workspace, where the tools it limits can \
+                "the policy key {} is inside the workspace (or cannot be resolved), where the tools it limits can \
                  replace it; keep it in the Oska home or give a --policy-key outside",
                 key_path.display()
             )));
         }
     }
+    // Whoever can delete the last accepted version can roll the policy back.
+    if let Some(state) = self_cmd::oska_home().map(|home| home.join("policy")) {
+        if in_workspace(&state, path) {
+            return Err(nothing(format!(
+                "the rollback state directory {} is inside the workspace (or cannot be \
+                 resolved), where the tools the \
+                 policy limits can reset it; keep the Oska home (OSKA_HOME) outside",
+                state.display()
+            )));
+        }
+    }
     let verified = policy::verified(file, key)
         .map_err(|refusal| nothing(format!("{} ({})", refusal.message, refusal.kind)))?;
+    let Some(name) = project_name(path) else {
+        return Err(nothing(format!(
+            "a single file or standard input has no project name, so no policy covers it; check \
+             a package directory whose oska.toml names the project `{}`",
+            verified.project
+        )));
+    };
+    if name != verified.project {
+        return Err(nothing(format!(
+            "the signed policy {file} is for the project `{}`, not `{name}`",
+            verified.project
+        )));
+    }
     let approved = approved(&verified.canonical)
         .map_err(|why| nothing(format!("the `baseline` of {file}: {why}")))?;
     let diff = diff_against(Against::Baseline, &approved, &current).map_err(&nothing)?;
@@ -220,6 +270,19 @@ fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verifi
         });
     }
     Ok(verified)
+}
+
+/// The project a policy must name: the package name of the checked
+/// directory. `None` for a file, standard input, or an `oska.toml` with no
+/// readable name.
+fn project_name(path: &str) -> Option<String> {
+    if !Path::new(path).is_dir() {
+        return None;
+    }
+    let file = Path::new(path).join(oska_check::MANIFEST_PATH);
+    let text = std::fs::read_to_string(file).ok()?;
+    let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, &text).ok()?;
+    Some(manifest.name)
 }
 
 /// What the verified policy approves: its `baseline`, or nothing.
@@ -243,8 +306,38 @@ fn key_path(flag: Option<&str>) -> Option<PathBuf> {
     }
 }
 
-/// Whether `key`, as named or with every link followed, is under the
-/// workspace of the current directory or of the checked `path`.
+/// `path` with every link followed, also when its end does not exist yet.
+/// `None` when that cannot be said: a dangling link, or `..` after a part
+/// that does not exist.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let path = std::env::current_dir().ok()?.join(path);
+    for existing in path.ancestors() {
+        if let Ok(mut resolved) = std::fs::canonicalize(existing) {
+            for part in path.strip_prefix(existing).ok()?.components() {
+                match part {
+                    Component::Normal(name) => resolved.push(name),
+                    Component::CurDir => {}
+                    _ => return None,
+                }
+            }
+            return Some(resolved);
+        }
+        if std::fs::symlink_metadata(existing).is_ok_and(|m| m.file_type().is_symlink()) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether `key` (a file or directory the gate trusts), as named or with
+/// every link followed, is in the workspace of the current directory or of
+/// the checked `path` (see the module documentation), or cannot be
+/// resolved.
 fn in_workspace(key: &Path, path: &str) -> bool {
     let target = Path::new(path);
     let target = if target.is_dir() {
@@ -257,45 +350,49 @@ fn in_workspace(key: &Path, path: &str) -> bool {
         .unwrap_or(Path::new("."));
     let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .and_then(|home| std::fs::canonicalize(home).ok());
+    // A home directory or the file system's root is no workspace, even
+    // when it is a repository or the check runs there.
+    let shared = |dir: &Path| dir.parent().is_none() || Some(dir) == user_home.as_deref();
     let mut roots = Vec::new();
+    let mut above = Vec::new();
     for start in [Path::new("."), target] {
         let Ok(start) = std::fs::canonicalize(start) else {
             continue;
         };
-        roots.extend(
-            start
-                .ancestors()
-                .filter(|dir| dir.join(".git").exists() || dir.join("oska.toml").exists())
-                .map(Path::to_path_buf),
-        );
-        roots.push(start);
+        for dir in start.ancestors().filter(|dir| !shared(dir)) {
+            if dir == start || dir.join(".git").exists() || dir.join("oska.toml").exists() {
+                roots.push(dir.to_path_buf());
+            }
+            // With no marker, what sits directly in a directory above the
+            // project may still be its to write.
+            above.push(dir.to_path_buf());
+        }
     }
-    // A home directory or the file system's root is no workspace, even
-    // when it is a repository or the check runs there.
-    roots.retain(|root| root.parent().is_some() && Some(root) != user_home.as_ref());
 
     // As named (its directory resolved, the last part not followed), so a
     // link in the workspace is not used either; then where it leads.
     let named = key.file_name().and_then(|name| {
-        let dir = key
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::canonicalize(dir).ok().map(|dir| dir.join(name))
+        let dir = key.parent().unwrap_or(Path::new("."));
+        resolve(dir).map(|dir| dir.join(name))
     });
-    let followed = std::fs::canonicalize(key).ok();
-    named
-        .iter()
-        .chain(followed.iter())
-        .any(|key| roots.iter().any(|root| key.starts_with(root)))
+    let (Some(named), Some(followed)) = (named, resolve(key)) else {
+        return true;
+    };
+    [named, followed].iter().any(|key| {
+        roots.iter().any(|root| key.starts_with(root))
+            || key
+                .parent()
+                .is_some_and(|dir| above.iter().any(|a| a == dir))
+    })
 }
 
 /// The `policy` object of the check report.
 fn policy_json(file: &str, outcome: &Result<policy::Verified, Denial>) -> String {
     match outcome {
         Ok(verified) => format!(
-            "{{\"status\":\"verified\",\"file\":{},\"version\":{},\"key\":{},\"key_file\":{}}}",
+            "{{\"status\":\"verified\",\"file\":{},\"project\":{},\"version\":{},\"key\":{},\"key_file\":{}}}",
             quote(file),
+            quote(&verified.project),
             verified.version,
             quote(&verified.fingerprint),
             quote(&verified.key_file)
