@@ -4,10 +4,12 @@ name: Main red
 # main, and closes it when that workflow passes on main's newest commit (the
 # review in docs/research/2026-12-ci-review.md, change 8: a compile error once
 # stayed on main for about six hours with nothing to say so). It watches the
-# CI and macOS workflows. It only opens, comments on and closes that issue;
+# CI, macOS and Windows workflows. It only opens, comments on and closes that issue;
 # scripts/main-red/sync-issue.sh holds the rules. Pull requests are not watched
 # (a red pull request is its author's to fix), and a scheduled run never
-# closes an issue (it runs only part of the jobs).
+# closes an issue (it runs only part of the jobs). A run that ends `cancelled` is
+# red only when a job hit its time limit (a timeout cancels the run; so does a
+# newer commit that replaces a waiting run, which is not a failure).
 #
 # `workflow_run` runs the workflow file and the scripts of the default branch,
 # with a token that can write issues, so nothing here runs code from a pull
@@ -16,7 +18,7 @@ name: Main red
 
 on:
   workflow_run:
-    workflows: [CI, macOS]
+    workflows: [CI, macOS, Windows]
     types: [completed]
     branches: [main]
 
