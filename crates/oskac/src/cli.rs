@@ -315,8 +315,8 @@ pub(crate) struct CommandLine {
     pub(crate) baseline: Option<String>,
     /// `--update-baseline=<file>`: `oskac check` writes it.
     pub(crate) update_baseline: Option<String>,
-    /// `--grant=<file>`: `oskac check` and `oskac run` compare authority
-    /// with it.
+    /// `--grant=<file>`: `oskac check`, `oskac run` and `oskac profile
+    /// --main` compare authority with it.
     pub(crate) grant: Option<String>,
     /// `--package-cache=<dir>`: the package cache, over
     /// `OSKA_PACKAGE_CACHE` and the Oska home (ADR 0042).
@@ -329,10 +329,11 @@ pub(crate) struct CommandLine {
     pub(crate) version: Option<String>,
     /// `--key <file>`: the SSH signing key, for `oskac release`.
     pub(crate) key: Option<String>,
-    /// `--filter <substring>`: `oskac test` runs only the tests whose
-    /// names contain it.
+    /// `--filter <substring>`: `oskac test` and `oskac profile` run only the
+    /// tests whose names contain it.
     pub(crate) filter: Option<String>,
-    /// `--function <name>`: the function `oskac context` describes.
+    /// `--function <name>`: the function `oskac context` and `oskac effects`
+    /// describe.
     pub(crate) function: Option<String>,
     /// `--at [file:]<line>:<column>`: the position `oskac context` describes.
     pub(crate) at: Option<String>,
@@ -342,7 +343,7 @@ pub(crate) struct CommandLine {
     pub(crate) usage_error: Option<&'static str>,
     /// The run limits (`--max-steps=<n>`, `--timeout=<ms>`,
     /// `--max-output=<bytes>`, `--max-memory=<bytes>`), which only `oskac
-    /// run` takes.
+    /// run` and `oskac profile` take.
     pub(crate) limits: oska_check::limits::Limits,
     /// Why a limit flag is malformed or repeated: a usage error.
     pub(crate) limit_error: Option<String>,
