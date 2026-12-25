@@ -4,7 +4,7 @@ How Oska measures up against common standards, written by the Oska project. Each
 
 ## The ten standards
 
-Each standard gets one report, redone at each minor release; the new set replaces the old one, and git keeps the history. A report gives its **determination** (Conforms, Partially conforms or Does not conform) beside the standard's own measure. The determinations are to come: the reports are written against v0.5.0 and its commit, after that release ships.
+Each standard gets one report, redone at each minor release; the new set replaces the old one, and git keeps the history. A report gives its **determination** (Conforms, Partially conforms or Does not conform) beside the standard's own measure. The reports are not written yet, so every determination below is still to come.
 
 | Standard | The standard's own measure | Determination |
 |---|---|---|
