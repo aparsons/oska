@@ -27,7 +27,7 @@ The **prelude** is Oska source embedded in the checker. It is parsed in prelude 
 
 - Within a major `ast_version`, changes are **additive only**. New node kinds and new fields can appear. Existing fields are never renamed, removed, or given a new meaning.
 - Consumers must ignore fields and node kinds they don't recognize.
-- Breaking changes increase `ast_version`. The previous version stays available through `--ast-version=N` for at least one release.
+- Breaking changes increase `ast_version`. The previous version will stay available through `--ast-version=N` for at least one release (Not built yet: there is no such flag).
 
 ## Nodes
 
@@ -221,6 +221,7 @@ A generic parameter with its inline bounds: `T: Eq + Hash`. There are no `where`
 | Field | Type | Notes |
 | --- | --- | --- |
 | `name` | `Ident` |  |
+| `const` | bool | optional; `true` for a length parameter, `const N: Int`, absent otherwise |
 | `bounds` | array of type nodes | the `+`-separated bounds; empty when unbounded |
 
 #### `RequiresClause`
@@ -613,6 +614,24 @@ A named type, possibly qualified and generic: `std.io.Error`, `Result<T, E>`.
 | --- | --- | --- |
 | `segments` | array of `Ident` | the dotted path |
 | `args` | array of type nodes | generic arguments; empty when there are none |
+
+#### `LengthType`
+
+An integer written where a type takes a length: the `2` in `Array<U8, 2 * N>`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `digits` | string | the integer's digits |
+
+#### `LengthExprType`
+
+Arithmetic in a length position: `2 * N`. A named length alone, such as `N`, is a `PathType`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `op` | string | `+`, `-`, `*`, `/` or `%`; only `+` and `*` make a length, and the checker refuses the others |
+| `lhs` | type node |  |
+| `rhs` | type node |  |
 
 #### `UnitType`
 
