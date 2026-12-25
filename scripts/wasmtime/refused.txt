@@ -28,7 +28,7 @@ crates/oskac/tests/fixtures/mldsa65_vectors.osk E0390
 crates/oskac/tests/fixtures/mlkem1024_vectors.osk E0390
 crates/oskac/tests/fixtures/mlkem512_vectors.osk E0390
 crates/oskac/tests/fixtures/mlkem768_vectors.osk E0390
-crates/oskac/tests/fixtures/nist_mldsa65_vectors.osk E0390
+crates/oskac/tests/fixtures/nist_mldsa_vectors.osk E0390
 crates/oskac/tests/fixtures/nist_mlkem_vectors.osk E0390
 crates/oskac/tests/fixtures/p256_rfc5903.osk E0390
 crates/oskac/tests/fixtures/rsa_vectors.osk E0390

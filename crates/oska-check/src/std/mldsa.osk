@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // `std.mldsa`: ML-DSA (FIPS 204), the lattice digital signature algorithm.
-// This first slice has the ML-DSA-65 parameter set, with the sizes of its
-// keys and signatures in their types (ADR 0065, ADR 0071). Signing takes the
+// It has the ML-DSA-44, ML-DSA-65 and ML-DSA-87 parameter sets, with the
+// sizes of their keys and signatures in their types (ADR 0065, ADR 0071);
+// ML-DSA-44 is for compatibility only and ML-DSA-87 is the `cnsa-2.0` set. Signing takes the
 // 32 random bytes `rnd` as an argument, which FIPS 204 calls the hedged
 // mode when they are random and the deterministic mode when they are 32
 // zero bytes, so that known-answer vectors can drive it. A module sees them
 // only after `use std.mldsa`.
 //
-// Not yet (the tickets of spec #1358 add them): ML-DSA-44 and ML-DSA-87
-// (`compat`-only and `cnsa-2.0`), the private key as a wiped `Key`,
-// constant-time code on secret integers, and the entry point that draws
-// `rnd` from the random capability.
+// Not yet (the tickets of spec #1358 add them): the private key as a wiped
+// `CryptoKey`, constant-time code on secret integers, and the entry point
+// that draws `rnd` from the random capability.
 //
 // FOR NOW this code computes on public integers and is NOT constant time:
 // do not use it on secrets until the constant-time ticket lands.
@@ -145,6 +145,210 @@ pub fn verify_65(key: PublicKey65, message: Bytes, context: Bytes, signature: Si
     verify_internal(key.bytes.to_bytes(), formatted(message, context), signature.bytes.to_bytes(), params_65())
 }
 
+// ---- The ML-DSA-44 types --------------------------------------------------
+
+// An ML-DSA-44 public key: 1312 bytes.
+pub struct PublicKey44 { bytes: Array<U8, 1312> }
+
+// An ML-DSA-44 private key: 2560 bytes.
+pub struct PrivateKey44 { bytes: Array<U8, 2560> }
+
+// An ML-DSA-44 signature: 2420 bytes.
+pub struct Signature44 { bytes: Array<U8, 2420> }
+
+// A key pair.
+pub struct KeyPair44 { pub public_key: PublicKey44, pub private_key: PrivateKey44 }
+
+impl PublicKey44 {
+    // The key as 1312 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 1312 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PublicKey44, ArrayLengthError> {
+        let array: Result<Array<U8, 1312>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(PublicKey44(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl PrivateKey44 {
+    // The key as 2560 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 2560 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey44, ArrayLengthError> {
+        let array: Result<Array<U8, 2560>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(PrivateKey44(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl Signature44 {
+    // The signature as 2420 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The signature from 2420 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<Signature44, ArrayLengthError> {
+        let array: Result<Array<U8, 2420>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(Signature44(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// ML-DSA-44 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
+// 32-byte seed.
+pub fn keygen_44(seed: Array<U8, 32>) -> Result<KeyPair44, MlDsaError> {
+    let made = keygen_internal(seed.to_bytes(), params_44())
+    let pk: Result<Array<U8, 1312>, ArrayLengthError> = Array.from_bytes(made.pk)
+    let sk: Result<Array<U8, 2560>, ArrayLengthError> = Array.from_bytes(made.sk)
+    match pk {
+        Ok(p) => match sk {
+            Ok(s) => Ok(KeyPair44(public_key: PublicKey44(bytes: p), private_key: PrivateKey44(bytes: s)))
+            Err(_) => Err(MlDsaError.Size)
+        }
+        Err(_) => Err(MlDsaError.Size)
+    }
+}
+
+// An ML-DSA-44 signature of `message` under `context` (at most 255 bytes,
+// FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
+// 32 zero bytes for a deterministic one.
+pub fn sign_44(key: PrivateKey44, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature44, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    let sig = sign_internal(key.bytes.to_bytes(), formatted(message, context), rnd.to_bytes(), params_44())
+    let made: Result<Array<U8, 2420>, ArrayLengthError> = Array.from_bytes(sig)
+    match made {
+        Ok(a) => Ok(Signature44(bytes: a))
+        Err(_) => Err(MlDsaError.Size)
+    }
+}
+
+// Whether `signature` is a valid ML-DSA-44 signature of `message` under
+// `context` for `key` (FIPS 204, algorithm 3). A context longer than 255
+// bytes is never valid.
+pub fn verify_44(key: PublicKey44, message: Bytes, context: Bytes, signature: Signature44) -> Bool {
+    if context.len() > 255 {
+        return false
+    }
+    verify_internal(key.bytes.to_bytes(), formatted(message, context), signature.bytes.to_bytes(), params_44())
+}
+
+// ---- The ML-DSA-87 types --------------------------------------------------
+
+// An ML-DSA-87 public key: 2592 bytes.
+pub struct PublicKey87 { bytes: Array<U8, 2592> }
+
+// An ML-DSA-87 private key: 4896 bytes.
+pub struct PrivateKey87 { bytes: Array<U8, 4896> }
+
+// An ML-DSA-87 signature: 4627 bytes.
+pub struct Signature87 { bytes: Array<U8, 4627> }
+
+// A key pair.
+pub struct KeyPair87 { pub public_key: PublicKey87, pub private_key: PrivateKey87 }
+
+impl PublicKey87 {
+    // The key as 2592 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 2592 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PublicKey87, ArrayLengthError> {
+        let array: Result<Array<U8, 2592>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(PublicKey87(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl PrivateKey87 {
+    // The key as 4896 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The key from 4896 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey87, ArrayLengthError> {
+        let array: Result<Array<U8, 4896>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(PrivateKey87(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl Signature87 {
+    // The signature as 4627 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The signature from 4627 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<Signature87, ArrayLengthError> {
+        let array: Result<Array<U8, 4627>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(Signature87(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// ML-DSA-87 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
+// 32-byte seed.
+pub fn keygen_87(seed: Array<U8, 32>) -> Result<KeyPair87, MlDsaError> {
+    let made = keygen_internal(seed.to_bytes(), params_87())
+    let pk: Result<Array<U8, 2592>, ArrayLengthError> = Array.from_bytes(made.pk)
+    let sk: Result<Array<U8, 4896>, ArrayLengthError> = Array.from_bytes(made.sk)
+    match pk {
+        Ok(p) => match sk {
+            Ok(s) => Ok(KeyPair87(public_key: PublicKey87(bytes: p), private_key: PrivateKey87(bytes: s)))
+            Err(_) => Err(MlDsaError.Size)
+        }
+        Err(_) => Err(MlDsaError.Size)
+    }
+}
+
+// An ML-DSA-87 signature of `message` under `context` (at most 255 bytes,
+// FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
+// 32 zero bytes for a deterministic one.
+pub fn sign_87(key: PrivateKey87, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature87, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    let sig = sign_internal(key.bytes.to_bytes(), formatted(message, context), rnd.to_bytes(), params_87())
+    let made: Result<Array<U8, 4627>, ArrayLengthError> = Array.from_bytes(sig)
+    match made {
+        Ok(a) => Ok(Signature87(bytes: a))
+        Err(_) => Err(MlDsaError.Size)
+    }
+}
+
+// Whether `signature` is a valid ML-DSA-87 signature of `message` under
+// `context` for `key` (FIPS 204, algorithm 3). A context longer than 255
+// bytes is never valid.
+pub fn verify_87(key: PublicKey87, message: Bytes, context: Bytes, signature: Signature87) -> Bool {
+    if context.len() > 255 {
+        return false
+    }
+    verify_internal(key.bytes.to_bytes(), formatted(message, context), signature.bytes.to_bytes(), params_87())
+}
+
 // ---- The algorithms (FIPS 204, sections 5 to 8), for a parameter set given by `Params` ----
 
 // The parameters of one set (table 1): `k` by `l` matrix, `eta` bound of the
@@ -163,6 +367,14 @@ struct Params {
 
 fn params_65() -> Params {
     Params(k: 6, l: 5, eta: 4, tau: 49, lambda: 192, gamma1: 524288, gamma2: 261888, omega: 55)
+}
+
+fn params_44() -> Params {
+    Params(k: 4, l: 4, eta: 2, tau: 39, lambda: 128, gamma1: 131072, gamma2: 95232, omega: 80)
+}
+
+fn params_87() -> Params {
+    Params(k: 8, l: 7, eta: 2, tau: 60, lambda: 256, gamma1: 524288, gamma2: 261888, omega: 75)
 }
 
 // The prime of the ring.

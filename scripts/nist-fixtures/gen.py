@@ -6,7 +6,7 @@
 
 `<acvp-server>` is a clone of https://github.com/usnistgov/acvp-server. The
 script reads `internalProjection.json` (inputs and answers together) of the
-ML-KEM and ML-DSA-65 folders and writes two fixtures under
+ML-KEM and ML-DSA folders and writes two fixtures under
 `crates/oskac/tests/fixtures/`. It takes the first few vectors of each kind
 (`PER_KIND`), so the files stay small and a rerun gives the same files.
 Keys and ciphertexts that the standard gives in full are compared by their
@@ -194,9 +194,8 @@ def dsa_fixture(root):
     keygen = load(root, "ML-DSA-keyGen-FIPS204")
     siggen = load(root, "ML-DSA-sigGen-FIPS204")
     sigver = load(root, "ML-DSA-sigVer-FIPS204")
-    name = "ML-DSA-65"
     out = [HEADER.format(
-        title="`std.mldsa` (ML-DSA-65) against the NIST ACVP vectors: key generation, and signing and verifying through the external pure interface, on both backends.",
+        title="`std.mldsa` against the NIST ACVP vectors for ML-DSA-44, -65 and -87: key generation, and signing and verifying through the external pure interface, on both backends.",
         folders="ML-DSA-keyGen-FIPS204, ML-DSA-sigGen-FIPS204 and ML-DSA-sigVer-FIPS204")]
     out.append("""// The internal interface, the pre-hash variants and the external mu are not
 // public API of `std.mldsa`, so their groups are not used here.
@@ -215,62 +214,66 @@ fn arr32(text: String) -> Result<Array<U8, 32>, ArrayLengthError> {
 fn digest(bytes: Bytes) -> String {
     sha3.sha3_256(bytes).to_hex()
 }
+""")
+    for n in ("44", "65", "87"):
+        name = f"ML-DSA-{n}"
+        out.append(f"""// ---- {name} ----
 
 // KeyGen: the seed gives the keys.
-fn keygen(seed: String, pk_hash: String, sk_hash: String) -> String {
-    match arr32(seed) {
+fn keygen_{n}(seed: String, pk_hash: String, sk_hash: String) -> String {{
+    match arr32(seed) {{
         Err(_) => "bad seed"
-        Ok(s) => match mldsa.keygen_65(s) {
+        Ok(s) => match mldsa.keygen_{n}(s) {{
             Err(_) => "keygen failed"
-            Ok(pair) => {
-                if digest(pair.public_key.to_bytes()) != pk_hash {
+            Ok(pair) => {{
+                if digest(pair.public_key.to_bytes()) != pk_hash {{
                     return "pk differs"
-                }
-                if digest(pair.private_key.to_bytes()) != sk_hash {
+                }}
+                if digest(pair.private_key.to_bytes()) != sk_hash {{
                     return "sk differs"
-                }
+                }}
                 "ok"
-            }
-        }
-    }
-}
+            }}
+        }}
+    }}
+}}
 
 // SigGen: the private key, message, context and randomness give the signature.
-fn sign(sk: String, message: String, context: String, rnd: String, signature_hash: String) -> String {
-    match mldsa.PrivateKey65.from_bytes(hex(sk)) {
+fn sign_{n}(sk: String, message: String, context: String, rnd: String, signature_hash: String) -> String {{
+    match mldsa.PrivateKey{n}.from_bytes(hex(sk)) {{
         Err(_) => "bad sk length"
-        Ok(key) => match arr32(rnd) {
+        Ok(key) => match arr32(rnd) {{
             Err(_) => "bad rnd"
-            Ok(r) => match mldsa.sign_65(key, hex(message), hex(context), r) {
+            Ok(r) => match mldsa.sign_{n}(key, hex(message), hex(context), r) {{
                 Err(_) => "sign failed"
-                Ok(sig) => if digest(sig.to_bytes()) == signature_hash { "ok" } else { "signature differs" }
-            }
-        }
-    }
-}
+                Ok(sig) => if digest(sig.to_bytes()) == signature_hash {{ "ok" }} else {{ "signature differs" }}
+            }}
+        }}
+    }}
+}}
 
 // SigVer: whether the signature verifies.
-fn verifies(pk: String, message: String, context: String, signature: String) -> Bool {
-    match mldsa.PublicKey65.from_bytes(hex(pk)) {
+fn verifies_{n}(pk: String, message: String, context: String, signature: String) -> Bool {{
+    match mldsa.PublicKey{n}.from_bytes(hex(pk)) {{
         Err(_) => false
-        Ok(key) => match mldsa.Signature65.from_bytes(hex(signature)) {
+        Ok(key) => match mldsa.Signature{n}.from_bytes(hex(signature)) {{
             Err(_) => false
-            Ok(sig) => mldsa.verify_65(key, hex(message), hex(context), sig)
-        }
-    }
-}
+            Ok(sig) => mldsa.verify_{n}(key, hex(message), hex(context), sig)
+        }}
+    }}
+}}
 """)
-    for t in list(tests_of(keygen, parameterSet=name))[:PER_KIND]:
-        out.append(f'test "{name} keygen {t["tcId"]}" {{\n    t.assert_eq(keygen({q(t["seed"])}, {q(sha3(t["pk"]))}, {q(sha3(t["sk"]))}), "ok")\n}}\n')
-    for det in (True, False):
-        kind = "deterministic" if det else "hedged"
-        picked = list(tests_of(siggen, parameterSet=name, signatureInterface="external", preHash="pure", externalMu=False, deterministic=det))[:PER_KIND]
-        for t in picked:
-            rnd = "0" * 64 if det else t["rnd"].lower()
-            out.append(f'test "{name} sigGen {kind} {t["tcId"]}" {{\n    t.assert_eq(sign({q(t["sk"])}, {q(t["message"])}, {q(t["context"])}, {q(rnd)}, {q(sha3(t["signature"]))}), "ok")\n}}\n')
-    ver = list(tests_of(sigver, parameterSet=name, signatureInterface="external", preHash="pure", externalMu=False))
-    for t in mixed(ver, PER_KIND + 2):
-        out.append(f'test "{name} sigVer {t["tcId"]} ({t["reason"]})" {{\n    t.assert_eq(verifies({q(t["pk"])}, {q(t["message"])}, {q(t["context"])}, {q(t["signature"])}), {str(t["testPassed"]).lower()})\n}}\n')
+        for t in list(tests_of(keygen, parameterSet=name))[:PER_KIND]:
+            out.append(f'test "{name} keygen {t["tcId"]}" {{\n    t.assert_eq(keygen_{n}({q(t["seed"])}, {q(sha3(t["pk"]))}, {q(sha3(t["sk"]))}), "ok")\n}}\n')
+        for det in (True, False):
+            kind = "deterministic" if det else "hedged"
+            picked = list(tests_of(siggen, parameterSet=name, signatureInterface="external", preHash="pure", externalMu=False, deterministic=det))[:PER_KIND]
+            for t in picked:
+                rnd = "0" * 64 if det else t["rnd"].lower()
+                out.append(f'test "{name} sigGen {kind} {t["tcId"]}" {{\n    t.assert_eq(sign_{n}({q(t["sk"])}, {q(t["message"])}, {q(t["context"])}, {q(rnd)}, {q(sha3(t["signature"]))}), "ok")\n}}\n')
+        ver = list(tests_of(sigver, parameterSet=name, signatureInterface="external", preHash="pure", externalMu=False))
+        for t in mixed(ver, PER_KIND + 2):
+            out.append(f'test "{name} sigVer {t["tcId"]} ({t["reason"]})" {{\n    t.assert_eq(verifies_{n}({q(t["pk"])}, {q(t["message"])}, {q(t["context"])}, {q(t["signature"])}), {str(t["testPassed"]).lower()})\n}}\n')
     return "\n".join(out)
 
 
@@ -279,7 +282,7 @@ def main():
         sys.exit(__doc__)
     root = pathlib.Path(sys.argv[1])
     (OUT / "nist_mlkem_vectors.osk").write_text(kem_fixture(root))
-    (OUT / "nist_mldsa65_vectors.osk").write_text(dsa_fixture(root))
+    (OUT / "nist_mldsa_vectors.osk").write_text(dsa_fixture(root))
 
 
 main()
