@@ -116,6 +116,12 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.hybrid",
+        source: include_str!("std/hybrid.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.mldsa",
         source: include_str!("std/mldsa.osk"),
         sink_literal: None,
