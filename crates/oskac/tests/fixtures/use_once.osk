@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Use-once values (ADR 0082): moves, borrows and `own self` run the same
 // on the interpreter and on every native backend.
 
