@@ -105,7 +105,7 @@
         {"group": "release", "check": "the release check passes", "outcome": "passed"}
       ],
       "failures": [
-        "the starting package does not check: E0100: expected an expression, found `}`"
+        "the starting package does not check: E0101: expected `)`, found `}`"
       ]
     },
     {

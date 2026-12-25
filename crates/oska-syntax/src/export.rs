@@ -243,6 +243,7 @@ fn item(item: &Item) -> Json {
         ItemKind::Enum(decl) => enum_item(item, decl),
         ItemKind::Impl(decl) => impl_item(item, decl),
         ItemKind::Trait(decl) => trait_item(item, decl),
+        ItemKind::Error => item_node("error", item).done(),
     }
 }
 
@@ -449,6 +450,7 @@ fn stmt(stmt: &Stmt) -> Json {
             .field("cond", expr(cond))
             .field("body", block(body)),
         StmtKind::Expr(e) => Node::new("ExprStmt", span).field("expr", expr(e)),
+        StmtKind::Error { .. } => Node::new("error", span),
     }
     .done()
 }
@@ -470,6 +472,7 @@ fn expr(e: &Expr) -> Json {
             .field("value", str_json(value)),
         ExprKind::Bool(b) => Node::new("BoolExpr", span).field("value", Json::Bool(*b)),
         ExprKind::Unit => Node::new("UnitExpr", span),
+        ExprKind::Error => Node::new("error", span),
         // A name's span is the expression's span, so the name is a plain
         // string rather than an `Ident` node.
         ExprKind::Name(name) => Node::new("NameExpr", span).field("name", str_json(&name.name)),

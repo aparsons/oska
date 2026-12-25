@@ -124,7 +124,7 @@ fn scope_confined(item: &Item, diagnostics: &mut Vec<Diagnostic>) {
             .flat_map(|v| field_types(&v.fields))
             .map(|t| (t, STORED))
             .collect(),
-        ItemKind::Use(_) | ItemKind::Const(_) | ItemKind::Test(_) => Vec::new(),
+        ItemKind::Use(_) | ItemKind::Const(_) | ItemKind::Test(_) | ItemKind::Error => Vec::new(),
     };
     for (ty, place) in positions {
         if holds_scope(ty) {
@@ -197,7 +197,7 @@ fn capitalization(item: &Item, diagnostics: &mut Vec<Diagnostic>) {
             names.generics(&imp.generics);
             names.methods(&imp.methods);
         }
-        ItemKind::Use(_) | ItemKind::Const(_) | ItemKind::Test(_) => {}
+        ItemKind::Use(_) | ItemKind::Const(_) | ItemKind::Test(_) | ItemKind::Error => {}
     }
     diagnostics.extend(names.diagnostics);
 }

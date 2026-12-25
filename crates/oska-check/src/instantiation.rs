@@ -319,7 +319,8 @@ fn names(module: &Module) -> HashMap<GenericKey, String> {
             | ItemKind::Enum(_)
             | ItemKind::Const(_)
             | ItemKind::Use(_)
-            | ItemKind::Test(_) => {}
+            | ItemKind::Test(_)
+            | ItemKind::Error => {}
         }
     }
     names

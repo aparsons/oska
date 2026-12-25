@@ -24,8 +24,8 @@
 # no other shard names, so a new test file lands in `rest` with no change
 # here. native_tests/K is slice K of the CORPUS_SPLIT slices of the corpus
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
-# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, musl and Windows, `rest-4` on musl and Windows, `rest-5` and `rest-6` on musl)
-# instead (rest_split_of of them: 6 on musl, 4 on Windows, 3 on Linux): each takes every N-th of
+# runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, Confinement, musl and Windows, `rest-4` on Linux, musl and Windows, `rest-5` and `rest-6` on musl)
+# instead (rest_split_of of them: 6 on musl, 4 on Windows and Linux, 3 on Confinement): each takes every N-th of
 # those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
@@ -36,9 +36,9 @@ cd "$(dirname "$0")/.."
 
 SITE_SPLIT=3
 # The leftover targets of a set are split into this many `rest-K` shards:
-# 6 on musl, 4 on Windows, 3 on Linux, 2 elsewhere (rest_split_of).
+# 6 on musl, 4 on Windows and Linux, 3 on Confinement, 2 elsewhere (rest_split_of).
 rest_split_of() { # SET
-  case $1 in musl) echo 6 ;; windows) echo 4 ;; linux | confinement) echo 3 ;; *) echo 2 ;; esac
+  case $1 in musl) echo 6 ;; windows | linux) echo 4 ;; confinement) echo 3 ;; *) echo 2 ;; esac
 }
 # macOS and Linux: the corpus cases of native_tests run in this many slices.
 CORPUS_SPLIT=3
@@ -47,7 +47,7 @@ CORPUS_SPLIT=3
 shards_of() {
   case $1 in
     musl) echo "site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5 rest-6 all" ;;
-    linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 all" ;;
+    linux) echo "site native-1 native-2 acme rest-1 rest-2 rest-3 rest-4 all" ;;
     macos) echo "native-1 native-2 rest-1 rest-2 all" ;;
     windows) echo "native heavy rest-1 rest-2 rest-3 rest-4 all" ;;
     confinement) echo "acme rest-1 rest-2 rest-3 all" ;;
@@ -126,20 +126,21 @@ heavy_of() { # SET SHARD
     # than the two `rest` shards could take on with their own 14 minutes.
     "linux acme") echo "oska-run:acme_core oska-run:acme_eab oska-run:acme_issue oska-run:acme_renewal oska-run:acme_storage oska-run:ecdsa_sign oska-run:jws" ;;
     "linux site") echo "oska-run:site oska-run:site_api oska-run:site_links oska-run:site_corpus oska-run:site_compliance oska-run:site_home oska-run:site_meta" ;;
-    # Linux `rest` is some 42 minutes of test binaries, one after another
-    # (CI, PR #1161: rest-1 19 and rest-2 22 minutes of tests, 23 and 27
-    # minutes a job with the build; both hit the 30-minute limit on other
-    # pull requests), so it runs as three shards of some 14 minutes each. The
-    # slowest binaries are store_snapshot 130 s, native_sockets 125 s,
-    # x509_csr 81 s, front_door 61 s, native_tls 56 s and regex_limits 54 s.
-    # The slowest ones that are pinned (listed here) keep the shards level;
-    # the other targets alternate by position, as on Windows. Rebalanced
-    # 2026-12-08 the same way as musl, from the mean of x86_64 and arm: `rest-1`
-    # took 26 minutes on x86_64 against 14 for the others, with store_hardening
-    # 159 s, store_log 129 s and store_batch 70 s; each shard now holds some 18.
-    "linux rest-1") echo "oska-run:store_hardening oska-run:x509_csr oskac:front_door oska-run:regex_limits oska-run:store_attacks oskac:self_check oskac:self_update oskac:native_http oska-run:windows_names oska-run:store_compress_snapshot" ;;
-    "linux rest-2") echo "oskac:native_sockets oska-run:store_snapshot_checkpoint oska-run:store_batch oskac:native_tls oska-run:store_checkpoint oska-run:store_upgrade oska-run:text_toolkit oska-check:text_toolkit oska-run:lean_reference oskac:native_contracts oska-run:store_authenticated oska-run:store_plain" ;;
-    "linux rest-3") echo "oska-run:store_log oska-run:store_snapshot oska-run:store_report oskac:native_ints oska-run:std_math_exact oska-run:scopes oska-run:store_labels oska-check:store_labels oskac:native_conversions oska-run:store_mode oska-run:store_compress_batch" ;;
+    # Linux `rest` is some 96 minutes of test binaries, one after another
+    # (mean of x86_64 and arm, 2026-12-24: 5,749 s), so it runs as four
+    # shards of some 24 minutes of tests each. With three, `rest-2` took 36
+    # minutes on arm and was cancelled at the 45-minute limit on x86_64, and
+    # `rest-1` took 43, with the tests of spec #1222 still to add; the same
+    # binary runs 20 to 70 % slower on some runners, so a shard needs room
+    # for that. Binary seconds are from the logs of PR #1414's last run
+    # (rest-1 to rest-3, x86_64 and arm; "Running ... finished in" lines).
+    # Every binary of 30 s or more is pinned (57 of 564), by the longest first
+    # onto the shard with the least time, after the leftover targets, which
+    # alternate by position and add some 11 minutes to each shard.
+    "linux rest-1") echo "oskac:native_sockets oska-run:store_mode oskac:native_tls oska-run:store_mode_segments oskac:native_ints oska-run:store_snapshot_checkpoint oska-run:store_retention oska-run:store_hardening_fuzz oska-run:store_hardening oska-run:store_handle_prefix oska-run:native_arrays oska-run:store_schema oska-run:store_log" ;;
+    "linux rest-2") echo "oska-run:store_authenticated oskac:front_door oska-run:lean_reference oska-run:store_explain oska-run:store_tools oska-run:store_restore oska-run:std_math_exact oska-run:store_migrate oska-run:store_tools_approval oska-run:store_redaction oskac:native_conversions oska-run:store_subject_keys oska-run:store_history oskac:native_p256" ;;
+    "linux rest-3") echo "oska-run:store_compress_snapshot oska-run:store_history_format oska-run:regex_limits oska-run:store_revisions oska-run:store_hardening_sweeps oska-run:text_toolkit oska-run:scopes oskac:native_contracts oskac:native_http oska-run:store_sealed oska-run:store_hardening_model oskac:native_bitwise oska-run:bytes_ops oska-run:store_streaming_memory" ;;
+    "linux rest-4") echo "oska-run:x509_csr oska-run:store_plain oska-run:store_changes oska-run:store_compress_batch oska-run:store_agent_subkeys oska-run:store_projection oska-run:store_hardening_checkpoint oska-run:float_text oskac:self_check oskac:guides oska-run:store_queries oskac:native_memory oskac:native_x509 oska-run:store_batch oskac:native_tasks" ;;
     # Linux `native`: some 490 s of tests in 7 binaries (CI run 45908735193),
     # in two shards of about 250 s each; the native_tests corpus cases run in
     # the same CORPUS_SPLIT slices as on macOS.

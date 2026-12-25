@@ -160,7 +160,7 @@ fn every_repo_osk_file_keeps_the_three_properties() {
             refused.push(label);
         }
     }
-    // Two files are refused (the walk skips symlinks), each a test input that is meant not to be
+    // Seven files are refused (the walk skips symlinks), each a test input that is meant not to be
     // formatted (docs/guide/style.md lists them). A new refusal, whether a
     // parse failure or a comment the formatter will not place, fails here.
     assert_eq!(
@@ -168,6 +168,11 @@ fn every_repo_osk_file_keeps_the_three_properties() {
         [
             "crates/oska-eval/tests/fixtures/validate/failing/broken-start/start/src/page.osk",
             "crates/oskac/tests/fixtures/check_verdict/parse_error.osk",
+            "crates/oskac/tests/fixtures/error_nodes/main.osk",
+            "crates/oskac/tests/fixtures/recovery_items/pkg/src/main.osk",
+            "crates/oskac/tests/fixtures/recovery_items/pkg/src/util.osk",
+            "crates/oskac/tests/fixtures/recovery_statements/main.osk",
+            "crates/oskac/tests/golden/ast_recover.osk",
         ],
         "the refused files changed; {formatted} of {} were formatted",
         files.len()

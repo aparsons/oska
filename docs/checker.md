@@ -345,7 +345,7 @@ Values that come back from a sink are untrusted: `Row.get`, `Output.stdout`, `Ht
 
 ## Syntax diagnostic codes
 
-The lexer and the parser report these. A syntax error is the only diagnostic of a file: nothing past it is parsed, so `oskac check` reports no checker code beside it. A file that parses reaches the checker, and its codes are in the [checker table below](#diagnostic-codes). Each code below has a failing example and its fix, as the checker codes do (see [Examples](#syntax-examples)).
+The lexer and the parser report these. A file with a syntax error is still checked: `oskac check` reports the syntax errors with the checker codes of the code outside every broken item, and nothing inside one. A file that parses reaches the checker, and its codes are in the [checker table below](#diagnostic-codes). Each code below has a failing example and its fix, as the checker codes do (see [Examples](#syntax-examples)).
 
 | Code | Meaning | Fix | Applicability |
 | --- | --- | --- | --- |
@@ -385,10 +385,11 @@ The lexer and the parser report these. A syntax error is the only diagnostic of 
 | `E0164` | `pub use`. A re-export is not defined. | Remove `pub`. | machine |
 | `E0165` | `#[integration]` on an item other than a `test`. | None. | — |
 | `E0170` | `#[capability]` on an item other than a `struct`, in the prelude. In user code the attribute is `E0132` instead: no program can reach this code, so it has no example. | Remove the attribute. | machine |
+| `E0171` | A syntax tree that holds an error node: text the parser could not read. Such a tree is for reading only, so `oskac build`, `run` and `test` refuse it. The parser makes an error node when it recovers from a syntax error, but then the report holds the syntax error instead and `E0171` is left out. Only a tree that reaches `check_tree` with an error node and no syntax error beside it reports `E0171`, and a source file cannot make one, so it has no example. | None. | — |
 
 ### Syntax examples
 
-Each code has a program that fails with exactly that code and the same program fixed. `E0170` has no example: the checker reports it only for the prelude, and user code gets `E0132` instead, so no program can reach it.
+Each code has a program that fails with exactly that code and the same program fixed. `E0170` has no example: the checker reports it only for the prelude, and user code gets `E0132` instead, so no program can reach it. `E0171` has no example: a file with a syntax error reports that error instead, so only a hand-built tree given to `check_tree` reaches it.
 
 #### `E0001`
 

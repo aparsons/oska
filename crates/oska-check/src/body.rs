@@ -203,7 +203,8 @@ pub fn module(src: &str, module: &Module, decls: &Decls, items: &Items, out: &mu
                 body.block(&test.body, None, false);
                 body.finish();
             }
-            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Use(_) => {}
+            // The checker says nothing about the text of an error node.
+            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Use(_) | ItemKind::Error => {}
         }
     }
 }
@@ -1019,6 +1020,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     /// [`Body::expr`], before its type is recorded.
     fn expr_kind(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
         match &expr.kind {
+            // Nothing inside an error node is checked (ADR 0066).
+            ExprKind::Error => Ty::Error,
             ExprKind::Int(text) => {
                 let ty = self.literal_type(expected);
                 self.range_check(text, false, &ty, expr.span);
@@ -2457,6 +2460,12 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 self.loop_body(body);
             }
             StmtKind::Expr(expr) => self.expr_stmt(expr),
+            // Nothing inside an error node is checked (ADR 0066).
+            StmtKind::Error { binds } => {
+                if let Some(name) = binds {
+                    self.bind(&name.name, Ty::Error, Binding::Var);
+                }
+            }
         }
     }
 

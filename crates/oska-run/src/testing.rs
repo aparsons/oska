@@ -369,8 +369,18 @@ pub fn escape_control(text: &str) -> String {
 /// [`FakeHost`], and the `#[integration]` ones, only when `options` asks
 /// for them, on `host`.
 pub fn test(src: &str, host: &mut dyn Host, options: TestOptions) -> TestReport {
-    let report = oska_check::check_module(src);
-    let Some(program) = report.program else {
+    test_report(oska_check::check_module(src), host, options)
+}
+
+/// Run the tests of what `report` checked, or refuse it with the report's
+/// diagnostics and run none: a report with no program (an error node, ADR
+/// 0066, or any error) runs nothing.
+pub fn test_report(
+    report: oska_check::CheckReport,
+    host: &mut dyn Host,
+    options: TestOptions,
+) -> TestReport {
+    let Some(program) = report.runnable() else {
         return TestReport {
             tests: Vec::new(),
             diagnostics: report.diagnostics,
@@ -378,7 +388,7 @@ pub fn test(src: &str, host: &mut dyn Host, options: TestOptions) -> TestReport 
             snapshots: None,
         };
     };
-    test_program(&program, host, options)
+    test_program(program, host, options)
 }
 
 /// Why [`test_program`] would refuse to run `program`'s tests at all

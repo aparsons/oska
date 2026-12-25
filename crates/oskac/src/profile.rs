@@ -41,9 +41,8 @@ pub(crate) fn profile_file(path: &str, flags: Flags, options: Options) -> ExitCo
     };
     let places = Places::File { path, src: &src };
     let checked = oska_check::check_file(path, &src, oska_check::CheckOptions::default());
-    let program = match &checked.program {
-        Some(program) if checked.diagnostics.is_empty() => program,
-        _ => return finish_refused(checked.diagnostics, flags, &places),
+    let Some(program) = checked.runnable() else {
+        return finish_refused(checked.diagnostics, flags, &places);
     };
     profile_checked(&checked, program, path, &places, flags, options)
 }

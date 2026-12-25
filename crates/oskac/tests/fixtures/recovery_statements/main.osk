@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// A body with a broken statement between intact ones (spec #1222, ticket #1232).
+
+fn body(a: Int) -> Int {
+    let first: String = a
+    let broken = ;
+    let second: Bool = 1
+    a
+}
+
+fn nested(c: Bool) -> Int {
+    if c {
+        let inner = (
+        1
+    }
+    "text"
+}
+
+fn main() {
+}

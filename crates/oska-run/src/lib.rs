@@ -83,7 +83,8 @@ pub use panics::codes;
 pub use resolve::Files as NameFiles;
 pub use testing::{
     escape_control, test, test_duration_ms, test_program, test_program_covered, test_refusal,
-    test_result, Filtered, Hits, TestOptions, TestReport, TestResult, TestStatus, DEFAULT_SEED,
+    test_report, test_result, Filtered, Hits, TestOptions, TestReport, TestResult, TestStatus,
+    DEFAULT_SEED,
 };
 
 use interp::{Interpreter, Stream};
@@ -210,13 +211,24 @@ pub fn run_program_with_limits(
 }
 
 fn check_and_run(src: &str, host: &mut dyn Host, args: &[String], limits: Limits) -> RunOutcome {
-    let report = oska_check::check_module(src);
-    let Some(program) = report.program else {
+    run_report(oska_check::check_module(src), host, args, limits)
+}
+
+/// Run what `report` checked, or refuse it with the report's diagnostics:
+/// a report with no program (an error node, ADR 0066, or any error) runs
+/// nothing.
+pub fn run_report(
+    report: oska_check::CheckReport,
+    host: &mut dyn Host,
+    args: &[String],
+    limits: Limits,
+) -> RunOutcome {
+    let Some(program) = report.runnable() else {
         let mut outcome = RunOutcome::new(1, host);
         outcome.diagnostics = report.diagnostics;
         return outcome;
     };
-    run_checked(&program, host, args, limits)
+    run_checked(program, host, args, limits)
 }
 
 /// Why [`run_program`] would refuse to run `program` at all (`E0370`,

@@ -69,15 +69,15 @@ jobs:
     # must do what the interpreter does.
     #
     # The job runs as parallel parts, so a pull request waits for the
-    # slowest, not for all (spec #631, #712): three x86_64 parts run every
+    # slowest, not for all (spec #631, #712): four x86_64 parts run every
     # step of check.sh but the cargo tests, one per group (`--group formal`:
     # Lean and TLC; `--group lint`: the static checks; `--group scripts`: the
     # script suites; `--group editors`: the editor grammars, the one part that
     # uses Node, so a Node problem cannot block a compiler change, ADR 0067),
-    # and seven shards of the cargo tests (`--group tests`)
+    # and eight shards of the cargo tests (`--group tests`)
     # run on each processor. scripts/test-shard.sh names the shards, and its test
     # checks that every test runs in exactly one.
-    # shards linux: site native-1 native-2 acme rest-1 rest-2 rest-3
+    # shards linux: site native-1 native-2 acme rest-1 rest-2 rest-3 rest-4
     # A red pull request stops its other shards and frees their runners; a
     # push to main or a branch runs every shard, so one run shows every failure.
     strategy:
@@ -95,6 +95,7 @@ jobs:
           - {os: ubuntu-latest, group: tests, shard: rest-1}
           - {os: ubuntu-latest, group: tests, shard: rest-2}
           - {os: ubuntu-latest, group: tests, shard: rest-3}
+          - {os: ubuntu-latest, group: tests, shard: rest-4}
           - {os: ubuntu-24.04-arm, group: tests, shard: site}
           - {os: ubuntu-24.04-arm, group: tests, shard: native-1}
           - {os: ubuntu-24.04-arm, group: tests, shard: native-2}
@@ -102,6 +103,7 @@ jobs:
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-1}
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-2}
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-3}
+          - {os: ubuntu-24.04-arm, group: tests, shard: rest-4}
     name: test (${{ matrix.os }}, ${{ matrix.group }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     runs-on: ${{ matrix.os }}

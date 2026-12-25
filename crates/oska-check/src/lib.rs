@@ -43,7 +43,7 @@
 //! conformance test keeps it in step with `codes`.
 
 use oska_syntax::ast::Module;
-use oska_syntax::{json_escape, Diagnostic, Location, Span};
+use oska_syntax::{json_escape, Diagnostic, Location, ParseResult, Span};
 
 pub mod api;
 mod authority;
@@ -61,6 +61,8 @@ mod decl_rules;
 mod dependencies;
 mod dependency_authority;
 mod effects;
+#[cfg(test)]
+mod error_node_tests;
 pub mod explain_type;
 pub mod hashing;
 mod hoist;
@@ -336,9 +338,33 @@ pub struct CheckReport {
     pub program: Option<program::Program>,
     /// Every name in the source, with its type and where it is defined
     /// (spec #275): built whether or not the program has diagnostics.
-    /// `None` only when a file did not parse, and for a report of a
-    /// manifest or dependency error.
+    /// `None` for a report of a manifest or dependency error. A file with
+    /// syntax errors has one too, for its intact code (`recovered`).
     pub index: Option<position::PositionIndex>,
+    /// Whether the checked tree had syntax errors and was checked from its
+    /// recovered form (ADR 0066, spec #1222): the diagnostics hold them,
+    /// and `index` covers only the intact code.
+    pub recovered: bool,
+}
+
+impl CheckReport {
+    /// The program a backend may run: present only when the report has no
+    /// diagnostics. `oskac build`, `run` and `test` take their program
+    /// from here, so a tree with an error node (`E0171`, ADR 0066) never
+    /// reaches a backend.
+    pub fn runnable(&self) -> Option<&program::Program> {
+        self.program
+            .as_ref()
+            .filter(|_| self.diagnostics.is_empty())
+    }
+}
+
+/// Check a tree built by hand, or parsed elsewhere from `src`, as
+/// [`check_module`] checks a parsed file. The tree may hold an error node
+/// (`E0171`): a tree the parser recovered from a syntax error holds
+/// one, and so does a tree a test builds.
+pub fn check_tree(src: &str, module: &Module, options: CheckOptions) -> CheckReport {
+    check_parsed(src, module, options, link::Modules::default(), false)
 }
 
 /// A call a reviewer must see: one that vouches for untrusted text, or
@@ -999,21 +1025,65 @@ pub fn check_module(src: &str) -> CheckReport {
     check_module_with(src, CheckOptions::default())
 }
 
-/// Check `src` as a module. A parse error is reported as the only
-/// diagnostic, with no functions.
+/// Check `src` as a module. A file with syntax errors reports them with
+/// the diagnostics of the code outside every error node, and no program
+/// (`recovered`, ADR 0066).
 pub fn check_module_with(src: &str, options: CheckOptions) -> CheckReport {
-    match oska_syntax::parse_module(src) {
-        // A `std` module written in Oska is checked with the file, as one
-        // more module of the program (`link.rs`).
-        Ok(module) if !prelude::oska_std_imports(&module, src).is_empty() => {
-            package::check_single_with_std(src, options)
-        }
-        Ok(module) => check_parsed(src, &module, options, link::Modules::default(), false),
-        Err(err) => CheckReport {
-            diagnostics: vec![err],
-            ..CheckReport::default()
-        },
+    let ParseResult { module, errors } = oska_syntax::parse_module_result(src);
+    if !errors.is_empty() || module.has_error_node() {
+        return check_broken(src, module, errors, options);
     }
+    // A `std` module written in Oska is checked with the file, as one
+    // more module of the program (`link.rs`).
+    if !prelude::oska_std_imports(&module, src).is_empty() {
+        return package::check_single_with_std(src, options);
+    }
+    check_parsed(src, &module, options, link::Modules::default(), false)
+}
+
+/// Check a file with syntax errors: the syntax errors, with the type
+/// errors of the code that touches no error node (ADR 0066).
+fn check_broken(
+    src: &str,
+    module: Module,
+    errors: Vec<Diagnostic>,
+    options: CheckOptions,
+) -> CheckReport {
+    if !prelude::oska_std_imports(&module, src).is_empty() {
+        // A file that imports `std` modules is linked from its source,
+        // which parses it again and recovers the same way.
+        return package::check_single_with_std(src, options);
+    }
+    let report = check_parsed(src, &module, options, link::Modules::default(), false);
+    with_syntax_errors(report, &module, errors)
+}
+
+/// `report`, checked from a tree that holds error nodes, as the report of
+/// a broken file: the syntax errors and the diagnostics outside every
+/// error node, and no program (ADR 0066). The tree's own `E0171` is left
+/// out when a syntax error says it, and kept when `errors` is empty, so
+/// the report is never silent. The position index stays: it was built
+/// for the intact code.
+pub(crate) fn with_syntax_errors(
+    mut report: CheckReport,
+    module: &Module,
+    errors: Vec<Diagnostic>,
+) -> CheckReport {
+    let broken = module.error_node_spans();
+    let says_it = !errors.is_empty();
+    report.diagnostics.retain(|d| {
+        if d.code == "E0171" {
+            return !says_it;
+        }
+        !broken
+            .iter()
+            .any(|b| d.span.start < b.end && b.start <= d.span.end)
+    });
+    report.diagnostics.extend(errors);
+    report.diagnostics.sort_by_key(|d| d.span.start);
+    report.program = None;
+    report.recovered = true;
+    report
 }
 
 /// Check `module`, parsed from `src`, whose spans are offsets into `src`:
@@ -1055,6 +1125,21 @@ pub fn check_toolchain_rt() -> CheckReport {
     }
 }
 
+/// `E0171`: a tree that holds an error node is for reading only (ADR
+/// 0066). Reporting it leaves the report with a diagnostic, so it carries
+/// no checked program and `oskac build`, `run` and `test` refuse it. The
+/// checker never reports it for a recovered tree (the syntax error says
+/// it), so it fires for a tree that reaches `check_tree` with an error node.
+fn refuse_error_nodes(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
+    for span in module.error_node_spans() {
+        diagnostics.push(Diagnostic::new(
+            "E0171",
+            "the syntax tree holds text the parser could not read, so it cannot be built or run",
+            span,
+        ));
+    }
+}
+
 fn check_source(
     src: &str,
     module: &Module,
@@ -1063,6 +1148,7 @@ fn check_source(
     toolchain_rt: bool,
 ) -> CheckReport {
     let mut diagnostics = Vec::new();
+    refuse_error_nodes(module, &mut diagnostics);
     if !toolchain_rt {
         toolchain::module(src, &mut diagnostics);
     }
@@ -1150,6 +1236,7 @@ fn check_source(
         contracts,
         program,
         index,
+        recovered: false,
     }
 }
 

@@ -619,7 +619,7 @@ impl Items {
                         self.consts.entry(c.name.name.clone()).or_insert(text);
                     }
                 }
-                ItemKind::Use(_) | ItemKind::Test(_) => {}
+                ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Error => {}
             }
         }
     }
