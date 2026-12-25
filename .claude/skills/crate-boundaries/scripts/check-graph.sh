@@ -11,13 +11,15 @@
 #
 # It reads every crates/*/Cargo.toml: the package name, and each path
 # dependency in [dependencies], [dev-dependencies] and [build-dependencies],
-# target-specific tables too. A dev-dependency is an edge like any other.
+# target-specific tables too. A dev-dependency is an edge that must be allowed
+# like any other, but it does not count toward a cycle: Cargo permits one.
 #
 # The allowed file has one line for each crate, `crate: dep dep ...`, with
 # nothing after the colon for a crate that may depend on no other crate.
 # `#` starts a comment. --show prints the graph in the same form.
 #
-# Exit 0: every crate is listed, every edge is allowed, and there is no cycle.
+# Exit 0: every crate is listed, every edge is allowed, and there is no cycle
+# through normal and build dependencies.
 # Exit 1: a new edge, a crate that is missing on one side, or a cycle.
 # Exit 2: input it cannot read. It fails closed: a dependency it cannot parse
 # (a multi-line inline table, `workspace = true`, a registry version, a path
@@ -41,7 +43,7 @@ while [ $# -gt 0 ]; do
     --repo) [ $# -ge 2 ] || die "--repo needs a directory"; repo=$2; shift 2 ;;
     --allowed) [ $# -ge 2 ] || die "--allowed needs a file"; allowed=$2; shift 2 ;;
     --show) show=1; shift ;;
-    -h | --help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -69,7 +71,8 @@ strip_comment() {
   printf '%s' "$out"
 }
 
-declare -A name_of_dir=() dir_of_name=() deps=()
+# deps holds every edge; build_deps only the normal and build ones.
+declare -A name_of_dir=() dir_of_name=() deps=() build_deps=()
 manifests=()
 for m in "$repo"/crates/*/Cargo.toml; do
   [ -e "$m" ] || [ -L "$m" ] || continue
@@ -95,24 +98,34 @@ for m in "${manifests[@]}"; do
   name_of_dir[$dir]=$name
   dir_of_name[$name]=$dir
   deps[$name]=
+  build_deps[$name]=
 done
 
-# add_path_edge FROM MANIFEST_DIR PATH: add the edge FROM -> the crate at
-# PATH, or fail closed. MANIFEST_DIR is the directory of FROM's Cargo.toml.
+# add_path_edge FROM MANIFEST_DIR PATH SECTION: add the edge FROM -> the crate
+# at PATH, or fail closed. MANIFEST_DIR is the directory of FROM's Cargo.toml.
 add_path_edge() {
   local target
   [ -d "$2/$3" ] || die "$2/Cargo.toml: the path dependency \"$3\" is not a directory"
   target=$(cd "$2/$3" && pwd -P)
   [ -n "${name_of_dir[$target]:-}" ] || die "$2/Cargo.toml: the path dependency \"$3\" is not a crate under crates/"
-  add_edge "$1" "${name_of_dir[$target]}"
+  add_edge "$1" "${name_of_dir[$target]}" "$4"
 }
 
 add_edge() {
-  local from=$1 to=$2
+  local from=$1 to=$2 section=$3
   [ "$from" != "$to" ] || die "$from depends on itself"
   case " ${deps[$from]} " in
     *" $to "*) ;;
     *) deps[$from]="${deps[$from]:+${deps[$from]} }$to" ;;
+  esac
+  # A dependency in both kinds of section still counts toward a cycle.
+  # `case`, not `=~`: the caller still needs its BASH_REMATCH.
+  case $section in
+    dev-dependencies | dev-dependencies.* | *.dev-dependencies | *.dev-dependencies.*) return 0 ;;
+  esac
+  case " ${build_deps[$from]} " in
+    *" $to "*) ;;
+    *) build_deps[$from]="${build_deps[$from]:+${build_deps[$from]} }$to" ;;
   esac
 }
 
@@ -132,7 +145,7 @@ for m in "${manifests[@]}"; do
   finish_table() {
     if [ -n "$table" ]; then
       [ -n "$table_path" ] || die "$m: [$section] has no path; only path dependencies are allowed"
-      add_path_edge "$self" "$dir" "$table_path"
+      add_path_edge "$self" "$dir" "$table_path" "$section"
     fi
     table='' table_path=''
   }
@@ -167,12 +180,12 @@ for m in "${manifests[@]}"; do
         die "$m: the dependency ${BASH_REMATCH[1]} uses workspace = true, which this script cannot resolve"
       fi
       if [[ $body =~ $path_re ]]; then
-        add_path_edge "$self" "$dir" "${BASH_REMATCH[2]}"
+        add_path_edge "$self" "$dir" "${BASH_REMATCH[2]}" "$section"
       else
         die "$m: the dependency in \"$line\" has no path; only path dependencies are allowed"
       fi
     elif [[ $line =~ ^([A-Za-z0-9_-]+)\.path[[:space:]]*=[[:space:]]*\"([^\"]*)\"$ ]]; then
-      add_path_edge "$self" "$dir" "${BASH_REMATCH[2]}"
+      add_path_edge "$self" "$dir" "${BASH_REMATCH[2]}" "$section"
     else
       die "$m: cannot read the dependency line \"$line\" in [$section]"
     fi
@@ -248,7 +261,7 @@ for c in "${!allow[@]}"; do
   done
 done
 
-# Cycles: a depth-first search over the current graph.
+# Cycles: a depth-first search over the normal and build dependencies.
 # `stack` holds the crates on the current path; a cycle is printed from the
 # crate it returns to.
 declare -A state=()
@@ -257,7 +270,7 @@ visit() {
   local c=$1 d i text
   state[$c]=open
   stack+=("$c")
-  for d in ${deps[$c]}; do
+  for d in ${build_deps[$c]}; do
     if [ "${state[$d]:-}" = open ]; then
       text=
       for ((i = ${#stack[@]} - 1; i >= 0; i--)); do

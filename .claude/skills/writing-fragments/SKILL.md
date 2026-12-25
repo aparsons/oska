@@ -30,7 +30,7 @@ When an idea comes back again and again, push to find a coined word for it. Ask 
 
 ## Oska articles
 
-Oska articles go to oskalang.dev. `site/build.osk` builds the site from the Markdown under `docs/`, and guides are in `docs/guide/`. The site publishes every page under `docs/`, so a fragments file there gets published.
+Oska articles go to oskalang.dev. `site/build.osk` builds the site from the Markdown under `docs/`, and guides are in `docs/guide/`. The site publishes every page under `docs/`, except `docs/agents/` and dot names, so a fragments file there gets published.
 
 - Keep the fragments file outside `docs/`. The default is `~/writing/<slug>-fragments.md`. Write down the assumption.
 - Capture code fragments as real `.osk` code that the user can run with `oskac run`. Mark a fragment that is not tested yet.
