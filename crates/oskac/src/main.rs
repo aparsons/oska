@@ -43,6 +43,7 @@ mod explain_type;
 mod fence;
 mod fix;
 mod fmt;
+mod guard;
 mod heap;
 mod hook;
 mod json;

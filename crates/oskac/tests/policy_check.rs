@@ -639,3 +639,126 @@ fn every_authority_report_with_no_key_says_advisory() {
         assert!(text(&out.stderr).contains("advisory"), "{}", shown(&out));
     }
 }
+
+// ---- The weakening guard beside the policy -------------------------------
+
+/// What the person approved, with a test the guard can miss.
+const TESTED: &str = "fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n\ntest \"adds\" {\n    t.assert(1 + 1 == 2)\n}\n";
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .expect("git should run");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// [`try_project`] with [`TESTED`] committed, so `--guard HEAD` has a base.
+fn try_guarded(case: &str) -> Option<Project> {
+    let project = try_project(case)?;
+    project.write("src/main.osk", TESTED);
+    git(&project.ws(), &["init", "--quiet"]);
+    git(&project.ws(), &["add", "."]);
+    git(&project.ws(), &["commit", "--quiet", "-m", "base"]);
+    Some(project)
+}
+
+const GUARD: &[&str] = &["check", ".", "--guard", "HEAD", "--format=json"];
+
+#[test]
+fn guard_under_a_policy_passes_work_that_neither_refuses() {
+    let p = project!(try_guarded, "guard-inside");
+    let out = p.oskac(GUARD);
+    assert_eq!(code(&out), 0, "{}", shown(&out));
+    let said = text(&out.stdout);
+    assert!(said.contains("\"weakening\": []"), "{said}");
+    assert!(said.contains("\"status\":\"verified\""), "{said}");
+}
+
+#[test]
+fn guard_is_not_a_way_around_the_policy() {
+    let p = project!(try_guarded, "guard-widened");
+    // Widened, with every test kept: the guard alone would pass it.
+    p.write("src/main.osk", &TESTED.replace(APPROVED, WIDENED));
+    assert_unauthorized(&p.oskac(GUARD), "Net");
+    assert_unauthorized(&p.oskac(&["check", ".", "--guard=HEAD"]), "Net");
+    // Committing the widening, so the base has it too, changes nothing.
+    git(&p.ws(), &["commit", "--quiet", "-am", "widened"]);
+    assert_unauthorized(&p.oskac(GUARD), "Net");
+    let out = p.oskac(&["check", ".", "--guard=HEAD", "--no-cache", "--format=json"]);
+    assert_unauthorized(&out, "Net");
+    // Nor does a base that cannot be compared.
+    let out = p.oskac(&["check", ".", "--guard=no-such-revision", "--format=json"]);
+    assert_unauthorized(&out, "cannot guard against");
+}
+
+#[test]
+fn a_weakening_under_a_policy_is_still_reported() {
+    let p = project!(try_guarded, "guard-weakened");
+    p.write("src/main.osk", APPROVED);
+    let out = p.oskac(GUARD);
+    assert_eq!(code(&out), 3, "{}", shown(&out));
+    let said = text(&out.stdout);
+    assert!(said.contains("test_removed"), "{said}");
+    assert!(said.contains("\"verdict\": \"weakened\""), "{said}");
+    assert!(said.contains("\"status\":\"verified\""), "{said}");
+}
+
+#[test]
+fn a_widening_and_a_weakening_are_both_reported() {
+    let p = project!(try_guarded, "guard-both");
+    p.write("src/main.osk", WIDENED);
+    let out = p.oskac(GUARD);
+    assert_unauthorized(&out, "test_removed");
+    assert_unauthorized(&out, "Net");
+    let out = p.oskac(&["check", ".", "--guard=HEAD"]);
+    assert_unauthorized(&out, "removed");
+    assert_unauthorized(&out, "less checked than HEAD");
+}
+
+#[test]
+fn signing_the_widening_does_not_permit_a_weakening() {
+    let p = project!(try_guarded, "guard-signed");
+    p.write("src/main.osk", WIDENED);
+    p.approve(2, WIDENED);
+    let out = p.oskac(GUARD);
+    assert_eq!(code(&out), 3, "{}", shown(&out));
+    assert!(
+        text(&out.stdout).contains("\"verdict\": \"weakened\""),
+        "{}",
+        shown(&out)
+    );
+}
+
+#[test]
+fn a_base_that_cannot_be_compared_under_a_covering_policy_is_an_error() {
+    let p = project!(try_guarded, "guard-no-base");
+    let out = p.oskac(&["check", ".", "--guard=no-such-revision", "--format=json"]);
+    assert_eq!(code(&out), 1, "{}", shown(&out));
+    assert_eq!(text(&out.stdout), "");
+}
+
+#[test]
+fn no_guard_combination_turns_the_policy_off() {
+    let p = project!(try_guarded, "guard-flags");
+    p.write("src/main.osk", WIDENED);
+    for args in [
+        &["check", ".", "--guard=HEAD", "--baseline=a.json"][..],
+        &["check", ".", "--guard=HEAD", "--update-baseline=a.json"],
+        &["check", ".", "--guard=HEAD", "--grant=a.json"],
+        &["check", ".", "--guard", "--policy-key=own.pub"],
+        &["check", "-", "--guard=HEAD"],
+    ] {
+        let out = p.oskac(args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", shown(&out));
+    }
+}

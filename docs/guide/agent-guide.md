@@ -32,7 +32,7 @@ Every diagnostic has the same shape: `code`, `message`, `span` with its `line` a
 
 ## Asking the checker
 
-Five read-only commands answer a question without you writing code and reading the errors: `oskac context` (what is in scope in a function or at a position), `oskac obligations` (what is still open before `oskac check --release` passes), `oskac effects` (the authority of the program or of one function), `oskac explain-type` (what a type is, and how trust and classification flow through it) and `oskac verify` (one verdict on whether the program is ready). Each takes `--json`, works on a program that has errors, and writes no file. `oskac verify` prints the verdict `incomplete`, with exit code 0, while the guard (`oskac check --guard`) is not built: it never says `ok` while a part did not run. See [Asking the checker](agent-queries.md) and the [checker reference](../checker.md#agent-queries).
+Five read-only commands answer a question without you writing code and reading the errors: `oskac context` (what is in scope in a function or at a position), `oskac obligations` (what is still open before `oskac check --release` passes), `oskac effects` (the authority of the program or of one function), `oskac explain-type` (what a type is, and how trust and classification flow through it) and `oskac verify` (one verdict on whether the program is ready). Each takes `--json`, works on a program that has errors, and writes no file. `oskac verify` prints the verdict `incomplete`, with exit code 0, because it takes no base for the guard (run `oskac check --guard <base>` for that): it never says `ok` while a part did not run. See [Asking the checker](agent-queries.md) and the [checker reference](../checker.md#agent-queries).
 
 ## Building for a platform
 

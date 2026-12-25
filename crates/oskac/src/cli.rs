@@ -11,7 +11,8 @@ USAGE:
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
-                [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--baseline=<file> | --update-baseline=<file> | --grant=<file>
+                | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -20,12 +21,15 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline.
+                                           it goes past), or write a baseline;
+                                           or report the tests removed,
+                                           renamed or weakened since a git
+                                           revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover
+                                           does not cover, with --guard too
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -335,6 +339,9 @@ pub(crate) struct CommandLine {
     /// `--grant=<file>`: `oskac check` and `oskac run` compare authority
     /// with it.
     pub(crate) grant: Option<String>,
+    /// `--guard <base>`: `oskac check` reports what is less checked than
+    /// the git revision.
+    pub(crate) guard: Option<String>,
     /// `--package-cache=<dir>`: the package cache, over
     /// `OSKA_PACKAGE_CACHE` and the Oska home (ADR 0042).
     pub(crate) package_cache: Option<String>,
@@ -553,6 +560,14 @@ impl CommandLine {
                         &line.package_cache,
                         &flag["--package-cache=".len()..],
                     );
+                }
+                // An empty value, a usage error, when it has none.
+                "--guard" => {
+                    let base = args.next_if(|next| !next.starts_with('-'));
+                    line.guard = value_unless_repeated(&line.guard, &base.unwrap_or_default());
+                }
+                flag if flag.starts_with("--guard=") => {
+                    line.guard = value_unless_repeated(&line.guard, &flag["--guard=".len()..]);
                 }
                 flag if flag.starts_with("--grant=") => {
                     line.grant = value_unless_repeated(&line.grant, &flag["--grant=".len()..]);

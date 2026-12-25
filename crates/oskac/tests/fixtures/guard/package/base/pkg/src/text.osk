@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+test "moves to another module" {
+    t.assert(true)
+}
+
+test "goes away" {
+    t.fail("no")
+}

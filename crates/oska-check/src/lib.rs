@@ -62,6 +62,7 @@ mod dependencies;
 mod dependency_authority;
 mod effects;
 pub mod explain_type;
+pub mod guard;
 pub mod hashing;
 mod hoist;
 mod hole;

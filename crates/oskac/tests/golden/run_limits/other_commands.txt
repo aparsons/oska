@@ -10,7 +10,8 @@ USAGE:
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
-                [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--baseline=<file> | --update-baseline=<file> | --grant=<file>
+                | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -19,12 +20,15 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline.
+                                           it goes past), or write a baseline;
+                                           or report the tests removed,
+                                           renamed or weakened since a git
+                                           revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover
+                                           does not cover, with --guard too
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -252,7 +256,8 @@ USAGE:
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
-                [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--baseline=<file> | --update-baseline=<file> | --grant=<file>
+                | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -261,12 +266,15 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline.
+                                           it goes past), or write a baseline;
+                                           or report the tests removed,
+                                           renamed or weakened since a git
+                                           revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover
+                                           does not cover, with --guard too
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -494,7 +502,8 @@ USAGE:
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
-                [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--baseline=<file> | --update-baseline=<file> | --grant=<file>
+                | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -503,12 +512,15 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline.
+                                           it goes past), or write a baseline;
+                                           or report the tests removed,
+                                           renamed or weakened since a git
+                                           revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover
+                                           does not cover, with --guard too
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
@@ -736,7 +748,8 @@ USAGE:
     oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
-                [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--baseline=<file> | --update-baseline=<file> | --grant=<file>
+                | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
@@ -745,12 +758,15 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline.
+                                           it goes past), or write a baseline;
+                                           or report the tests removed,
+                                           renamed or weakened since a git
+                                           revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover
+                                           does not cover, with --guard too
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]

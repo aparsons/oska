@@ -9,6 +9,7 @@
 //! is [`Verdict::Widened`], whatever the comparison is with.
 
 use oska_check::authority_diff::AuthorityDiff;
+use oska_check::guard::Weakening;
 use oska_check::CheckReport;
 
 /// What `oskac check` concludes about a program.
@@ -25,6 +26,9 @@ pub(crate) enum Verdict {
     /// it, or cannot be verified: exit code 3. Only
     /// [`crate::policy_gate`] decides it.
     Unauthorized,
+    /// The program checks, but the weakening guard reports that the tree
+    /// is less checked than its base: exit code 3.
+    Weakened,
 }
 
 impl Verdict {
@@ -40,6 +44,16 @@ impl Verdict {
         }
     }
 
+    /// The verdict on a program without diagnostics, from the weakening
+    /// guard's findings.
+    pub(crate) fn guarded(found: &[Weakening]) -> Verdict {
+        if found.is_empty() {
+            Verdict::Ok
+        } else {
+            Verdict::Weakened
+        }
+    }
+
     /// The value of the `verdict` key.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -47,6 +61,7 @@ impl Verdict {
             Verdict::Diagnostics => "diagnostics",
             Verdict::Widened => "widened",
             Verdict::Unauthorized => "unauthorized",
+            Verdict::Weakened => "weakened",
         }
     }
 
@@ -55,7 +70,7 @@ impl Verdict {
         match self {
             Verdict::Ok => 0,
             Verdict::Diagnostics => 1,
-            Verdict::Widened | Verdict::Unauthorized => 3,
+            Verdict::Widened | Verdict::Weakened | Verdict::Unauthorized => 3,
         }
     }
 }
@@ -75,6 +90,30 @@ pub(crate) fn check_json(
     if let Some(value) = authority_diff {
         extra.push(("authority_diff", value));
     }
+    if let Some(value) = policy {
+        extra.push(("policy", value));
+    }
+    extra.push(("verdict", verdict.as_str()));
+    report.to_json_with(&extra)
+}
+
+/// The check object of `oskac check --guard --format=json`: `report`, then
+/// the `weakening` array, then `policy` when one is enforced (its JSON),
+/// then the verdict.
+pub(crate) fn guard_json(
+    report: &CheckReport,
+    found: &[Weakening],
+    policy: Option<&str>,
+    verdict: Verdict,
+) -> String {
+    let entries: Vec<String> = found.iter().map(Weakening::to_json).collect();
+    let weakening = if entries.is_empty() {
+        "[]".to_string()
+    } else {
+        format!("[\n    {}\n  ]", entries.join(",\n    "))
+    };
+    let verdict = format!("\"{}\"", verdict.name());
+    let mut extra = vec![("weakening", weakening.as_str())];
     if let Some(value) = policy {
         extra.push(("policy", value));
     }

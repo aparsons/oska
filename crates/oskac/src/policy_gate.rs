@@ -26,6 +26,10 @@
 //! a sibling directory of an unmarked project or directly in the home
 //! directory, cannot be detected.
 //!
+//! `--guard <base>` runs beside the policy, never instead of it: the
+//! report carries both, `unauthorized` wins over `weakened`, and either
+//! one is exit code 3. A signed policy permits no weakening yet (#1316).
+//!
 //! With no key, `check` is as before, and every authority report is
 //! labelled advisory.
 
@@ -38,7 +42,7 @@ use oska_check::CheckReport;
 
 use crate::authority_gate::{self, Gate};
 use crate::json::{quote, Json};
-use crate::verdict::{check_json, Verdict};
+use crate::verdict::{check_json, guard_json, Verdict};
 use crate::{policy, self_cmd};
 
 /// The policy file looked for when `--policy` names none.
@@ -96,6 +100,8 @@ pub(crate) fn warn_advisory(gate: Gate) {
             "`--grant` without `--policy`: this result is advisory, since whoever can write the \
              grant file or this command can widen it"
         }
+        // The guard is no authority report: it approves nothing.
+        Gate::Guard(_) => return,
     };
     eprintln!("warning: {why}; sign an authority policy (`oskac policy sign`) to enforce it");
 }
@@ -128,7 +134,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
             }
             None
         }
-        None => None,
+        Some(Gate::Guard(_)) | None => None,
     };
     let compared = match compared {
         Some((kind, file)) => match authority_gate::compared(report, kind, file) {
@@ -149,24 +155,47 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
 
     let file = policy_file(path);
     let outcome = assess(report, path, &file);
+    let guard = match gate {
+        Some(Gate::Guard(base)) => Some((base, crate::guard::findings(path, base))),
+        _ => None,
+    };
+    // A guard that could not compare passes nothing, but does not hide
+    // that the policy refuses the program.
+    if let Some((_, Err(message))) = &guard {
+        eprintln!("error: {message}");
+        if outcome.is_ok() {
+            if !json {
+                let _ = crate::check::print_report(report, json, path);
+            }
+            return ExitCode::FAILURE;
+        }
+    }
+    let found = guard
+        .as_ref()
+        .and_then(|(base, found)| Some((*base, found.as_ref().ok()?.as_slice())));
     let baseline_verdict = Verdict::of(report, compared.as_ref().map(|(_, _, d)| d));
-    let verdict = match &outcome {
-        Ok(_) => baseline_verdict,
-        Err(_) => Verdict::Unauthorized,
+    let verdict = match (&outcome, found) {
+        (Err(_), _) => Verdict::Unauthorized,
+        (Ok(_), Some((_, found))) => Verdict::guarded(found),
+        (Ok(_), None) => baseline_verdict,
     };
     let shown = compared
         .as_ref()
         .map(|(kind, f, d)| authority_gate::shown_diff(d, json, *kind, f));
     if json {
         let section = policy_json(&file, &outcome);
-        out!(
-            "{}",
-            check_json(report, shown.as_deref(), Some(&section), verdict)
-        );
+        let object = match found {
+            Some((_, found)) => guard_json(report, found, Some(&section), verdict),
+            None => check_json(report, shown.as_deref(), Some(&section), verdict),
+        };
+        out!("{object}");
     } else {
         let _ = crate::check::print_report(report, json, path);
         if let Some(shown) = &shown {
             out!("{shown}");
+        }
+        if let Some((base, found)) = found {
+            crate::guard::print_section(base, found);
         }
         match &outcome {
             Ok(verified) => outln!(
@@ -188,6 +217,9 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         if baseline_verdict == Verdict::Widened {
             eprintln!("error: {}", authority_gate::widened_message(*kind, f));
         }
+    }
+    if let Some((base, found)) = found {
+        crate::guard::explain(base, found);
     }
     if let Err(denial) = &outcome {
         eprintln!(
