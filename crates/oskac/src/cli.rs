@@ -30,8 +30,9 @@ USAGE:
                                            if it has no diagnostics and stays
                                            within the --grant, run it:
                                            natively on aarch64 and x86_64
-                                           Linux, on the interpreter elsewhere
-                                           or with --interpret; stop it with
+                                           Linux and macOS and x86_64
+                                           Windows, on the interpreter
+                                           elsewhere or with --interpret; stop it with
                                            P0038 after the steps --max-steps
                                            gives, with P0039 after the
                                            milliseconds --timeout gives, or
