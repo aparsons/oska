@@ -63,6 +63,10 @@ struct Pass<'a> {
     /// move takes the value out of its slot, so no second owner is left.
     moves: Vec<Span>,
     seen: HashSet<(&'static str, Span)>,
+    /// Every span reported in the first round of the loop being walked,
+    /// so that the second round names only what the first did not
+    /// (`E0450`).
+    first_round: Option<HashSet<Span>>,
 }
 
 /// What the pass found in one function.
@@ -88,6 +92,7 @@ pub(crate) fn check(items: &Items, f: &FnDecl, typing: &Typing) -> Moves {
         out: Vec::new(),
         moves: Vec::new(),
         seen: HashSet::new(),
+        first_round: None,
     };
     if let Some(sig) = typing.signatures.get(&f.name.span) {
         for (param, ty) in f.params.iter().zip(&sig.params) {
@@ -215,8 +220,12 @@ impl Pass<'_> {
     /// Walk a loop body twice, so that a move in the first round is seen
     /// by the second.
     fn looped(&mut self, mut body: impl FnMut(&mut Self)) {
+        let outer = self.first_round.take();
         body(self);
+        let reported: HashSet<Span> = self.seen.iter().map(|(_, span)| *span).collect();
+        self.first_round = Some(reported);
         body(self);
+        self.first_round = outer;
     }
 
     /// The state of every tracked local, to restore or join.
@@ -293,6 +302,19 @@ impl Pass<'_> {
             return;
         }
         if let Some(at) = t.moved {
+            let in_loop = self
+                .first_round
+                .as_ref()
+                .is_some_and(|first| !first.contains(&expr.span));
+            if in_loop {
+                let message = format!(
+                    "`{name}` is moved in the loop body (at byte {}) and so is gone on the next \
+                     round; move it before the loop, or bind a new value inside the body",
+                    at.start
+                );
+                self.report(codes::USE_ONCE_IN_LOOP, message, expr.span);
+                return;
+            }
             let message = format!(
                 "`{name}` was moved earlier (at byte {}) and cannot be used again; \
                  a value that can be used only once has one owner",
@@ -437,8 +459,34 @@ impl Pass<'_> {
             }
             _ => self.expr(callee, Use::Borrow),
         }
+        // A value lent to a `ref` parameter cannot also be moved by
+        // another argument of the same call (`E0454`).
+        let lent: Vec<&str> = args
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| by_ref.get(*i).copied().unwrap_or(false))
+            .filter_map(|(_, a)| match &a.value.kind {
+                ExprKind::Name(id) => Some(id.name.as_str()),
+                _ => None,
+            })
+            .collect();
         for (i, arg) in args.iter().enumerate() {
             let borrowed = by_ref.get(i).copied().unwrap_or(false);
+            if !borrowed {
+                if let ExprKind::Name(id) = &arg.value.kind {
+                    if lent.contains(&id.name.as_str()) {
+                        self.report(
+                            codes::MOVED_WHILE_BORROWED,
+                            format!(
+                                "`{}` is lent to a `ref` parameter of this call, so it cannot \
+                                 also be moved by another argument",
+                                id.name
+                            ),
+                            arg.value.span,
+                        );
+                    }
+                }
+            }
             self.expr(&arg.value, if borrowed { Use::Borrow } else { Use::Move });
         }
     }

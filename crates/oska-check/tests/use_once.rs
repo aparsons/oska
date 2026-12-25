@@ -78,7 +78,7 @@ fn a_move_in_both_branches_of_separate_values_is_fine() {
 fn a_move_in_a_loop_body_is_a_move_on_the_next_round() {
     assert_eq!(
         codes("    let a = Token(id: 1)\n    for i in 0..3 { take(a) }\n    0"),
-        ["E0448"]
+        ["E0450"]
     );
 }
 
@@ -204,4 +204,17 @@ fn an_affine_type_may_not_hold_a_linear_field() {
         .map(|d| d.code.to_string())
         .collect();
     assert_eq!(found, ["E0452"]);
+}
+
+#[test]
+fn a_value_lent_to_a_ref_parameter_cannot_be_moved_by_the_same_call() {
+    let src = format!(
+        "{TOKEN}fn both(ref a: Token, b: Token) -> Int {{ a.id + b.id }}\n\nfn g() -> Int {{\n    let t = Token(id: 1)\n    both(t, t)\n}}\n\nfn main() {{}}\n"
+    );
+    let found: Vec<String> = check(&src)
+        .diagnostics
+        .iter()
+        .map(|d| d.code.to_string())
+        .collect();
+    assert!(found.contains(&"E0454".to_string()), "{found:?}");
 }
