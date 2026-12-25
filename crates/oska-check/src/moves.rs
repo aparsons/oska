@@ -214,6 +214,8 @@ impl Pass<'_> {
                 });
             }
             StmtKind::Expr(expr) => self.expr(expr, tail),
+            // Unread text (ADR 0066): nothing to track.
+            StmtKind::Error { .. } => {}
         }
     }
 
@@ -339,6 +341,7 @@ impl Pass<'_> {
 
     fn expr(&mut self, expr: &Expr, how: Use) {
         match &expr.kind {
+            ExprKind::Error => {}
             ExprKind::Name(id) => self.name(expr, &id.name, how),
             ExprKind::Field { base, .. } => self.expr(base, Use::Borrow),
             ExprKind::Call { callee, args } => self.call(callee, args),
