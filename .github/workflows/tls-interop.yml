@@ -1,0 +1,39 @@
+# The live TLS interop check (spec #1358, ticket #1366): `std.tls` with its
+# default configuration connects to real hosts that offer the hybrid
+# X25519MLKEM768 and the handshake uses it (crates/oskac/tests/tls/
+# hybrid_hosts.osk). It needs the public internet, so it never runs for a
+# pull request: it runs weekly and on dispatch
+#   gh workflow run tls-interop.yml --ref <branch>
+# A failure means a host stopped offering the hybrid or the hybrid broke;
+# the job's log shows which key exchange was chosen. Needs no secrets.
+
+name: tls-interop
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  RUST_BACKTRACE: 1
+
+jobs:
+  hybrid-hosts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: cargo build --locked -p oskac
+      - run: target/debug/oskac test --integration crates/oskac/tests/tls/hybrid_hosts.osk

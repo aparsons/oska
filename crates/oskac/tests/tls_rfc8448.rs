@@ -142,8 +142,8 @@ fn hooked_module() -> String {
     );
     module = replaced_between(
         &module,
-        "    extensions.append(extension(10, u16_list([GROUP_X25519, GROUP_P256])))\n",
-        "    var entry = Bytes.new()\n    entry.push_u16_be(group.to_u16())",
+        "    extensions.append(extension(10, u16_list(offered_groups(hybrid_share))))\n",
+        "    var entry = Bytes.new()\n    if hybrid_share.len() > 0 {",
         HELLO_BEFORE_SHARE,
     );
     module = replaced(

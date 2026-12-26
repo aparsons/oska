@@ -80,7 +80,7 @@ use crate::ast::{
     Arg, Attribute, BinaryOp, Block, ClosureParam, ConstDecl, Ensures, EnumDecl, Expr, ExprKind,
     Field, Fields, FnDecl, GenericParam, Ident, ImplDecl, Item, ItemKind, MatchArm, Module, Param,
     Pattern, PatternArg, PatternKind, Requires, SelfParam, Stmt, StmtKind, StrPart, StructDecl,
-    TestDecl, TraitDecl, Type, TypeKind, UnaryOp, UseDecl, Variant, Visibility,
+    TestDecl, TraitDecl, Type, TypeKind, UnaryOp, UseDecl, UseOnce, Variant, Visibility,
 };
 use crate::{
     join, lex_from, lex_recovering, resolve_escape, Diagnostic, Edit, Keyword, Punct, Span, Token,
@@ -1181,6 +1181,29 @@ impl<'a> Parser<'a> {
                     _ => return Err(self.expected("`struct` or `enum` after `cap`")),
                 }
             }
+            Some(TokenKind::Ident(word))
+                if (word == "affine" || word == "linear")
+                    && matches!(
+                        self.peek_at(1),
+                        Some(TokenKind::Keyword(Keyword::Struct | Keyword::Enum))
+                    ) =>
+            {
+                let marker = if word == "affine" {
+                    UseOnce::Affine
+                } else {
+                    UseOnce::Linear
+                };
+                self.bump();
+                if self.at_kw(Keyword::Struct) {
+                    let mut decl = self.struct_decl(CapMarker::Plain)?;
+                    decl.use_once = Some(marker);
+                    ItemKind::Struct(decl)
+                } else {
+                    let mut decl = self.enum_decl(CapMarker::Plain)?;
+                    decl.use_once = Some(marker);
+                    ItemKind::Enum(decl)
+                }
+            }
             _ => return Err(self.not_an_item()),
         };
         Ok(Item {
@@ -1515,11 +1538,18 @@ impl<'a> Parser<'a> {
                     "var",
                 ));
             }
+            let param_start = self.peek_span();
+            let by_ref = matches!(self.peek(), Some(TokenKind::Ident(word)) if word == "ref")
+                && matches!(self.peek_at(1), Some(TokenKind::Ident(_)));
+            if by_ref {
+                self.bump();
+            }
             let name = self.expect_ident("a parameter name")?;
             self.expect_punct(Punct::Colon)?;
             let ty = self.ty()?;
             params.push(Param {
-                span: join(name.span, ty.span),
+                by_ref,
+                span: join(param_start, ty.span),
                 name,
                 ty,
             });
@@ -1611,7 +1641,9 @@ impl<'a> Parser<'a> {
         let start = self.peek_span();
         let mutable = self.at_kw(Keyword::Var)
             && self.peek_at(1) == Some(&TokenKind::Keyword(Keyword::SelfValue));
-        if mutable {
+        let consuming = matches!(self.peek(), Some(TokenKind::Ident(word)) if word == "own")
+            && self.peek_at(1) == Some(&TokenKind::Keyword(Keyword::SelfValue));
+        if mutable || consuming {
             self.bump();
         }
         if !self.at_kw(Keyword::SelfValue) {
@@ -1628,7 +1660,11 @@ impl<'a> Parser<'a> {
                 span,
             ));
         }
-        Ok(Some(SelfParam { mutable, span }))
+        Ok(Some(SelfParam {
+            mutable,
+            consuming,
+            span,
+        }))
     }
 
     /// Optional generic parameters with inline bounds: `<T: Eq + Hash, U>`.
@@ -1693,6 +1729,7 @@ impl<'a> Parser<'a> {
         };
         Ok(StructDecl {
             cap: cap == CapMarker::Cap,
+            use_once: None,
             name,
             generics,
             fields,
@@ -1725,6 +1762,7 @@ impl<'a> Parser<'a> {
         })?;
         Ok(EnumDecl {
             cap: cap == CapMarker::Cap,
+            use_once: None,
             name,
             generics,
             variants,

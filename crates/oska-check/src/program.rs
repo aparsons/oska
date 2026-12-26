@@ -83,6 +83,10 @@ pub struct Program {
     /// The byte offset each line of the source starts at, from which
     /// [`Program::line_col`] finds the line and column of a span.
     pub line_starts: Vec<usize>,
+    /// The span of each name that moves a use-once value out of its
+    /// local (ADR 0082): evaluating it takes the value, and leaves the
+    /// slot empty.
+    pub moves: std::collections::HashSet<Span>,
     /// The byte offset of every byte of the source that continues a
     /// character, in order: each character after the first byte of a
     /// multi-byte one. [`Program::line_col`] skips them, so a column

@@ -23,6 +23,7 @@ use std.sha2
 use std.hkdf
 use std.hmac
 use std.x25519
+use std.hybrid
 use std.p256
 use std.chacha20poly1305
 use std.aes128gcm
@@ -701,6 +702,25 @@ impl Session {
             self.transcript.update(first)
             group = 23
         }
+        if scenario == "hybrid" {
+            // X25519MLKEM768 (RFC 10024) when the client sent a share for it;
+            // a hello without one is refused.
+            match share_for(hello, 4588) {
+                Some(peer) => match hybrid.ClientShare.from_bytes(peer) {
+                    Ok(client) => match hybrid.server_respond(client, random.secure_bytes(64)) {
+                        Ok(reply) => {
+                            return Ok(Settled(hello: hello, group: 4588, shared: reply.shared_secret, share: reply.share.to_bytes(), over: false))
+                        }
+                        Err(_) => {}
+                    }
+                    Err(_) => {}
+                }
+                None => {
+                    self.put_record(21, alert(2, 40))?
+                    return Ok(Settled(hello: hello, group: 0, shared: Secret.new(Bytes.new()), share: Bytes.new(), over: true))
+                }
+            }
+        }
         let ephemeral = random.secure_bytes(32)
         var shared = Secret.new(Bytes.zeroed(32))
         var share = Bytes.new()
@@ -746,9 +766,13 @@ impl Session {
         if scenario == "bad_group" {
             sh = server_hello(server_random, hello, self.suite, 24, settled.share, false)
         }
+        if scenario == "bad_group_hybrid" {
+            // The hybrid group, to a client that did not offer it.
+            sh = server_hello(server_random, hello, self.suite, 4588, settled.share, false)
+        }
         self.transcript.update(sh)
         self.put_record(22, sh)?
-        if scenario == "bad_suite" || scenario == "bad_session_id" || scenario == "bad_group" {
+        if scenario == "bad_suite" || scenario == "bad_session_id" || scenario == "bad_group" || scenario == "bad_group_hybrid" {
             return Ok(None)
         }
         self.put_record(20, Bytes.from_hex("01").unwrap_or(Bytes.new()))?

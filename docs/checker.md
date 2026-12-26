@@ -274,6 +274,10 @@ A `std.*` module is a file `crates/oska-check/src/std/<name>.osk`, registered in
 | `std.llm` | `Model` (`ask`, `restrict_classification`), `connect`, `LlmError` | None |
 | `std.html` | `Html` (`raw`, `concat`, `render`), `text`, `TrustedHtml` (`new`) | None |
 | `std.sha2` | `sha256`, `sha384`, `sha512`, `sha256_secret`, `Sha256`, `Sha512`, `Sha256Secret` (each `new`, `update`, `finish`) | None |
+| `std.sha3` | `sha3_256`, `sha3_512`, `shake128`, `shake256`, `Shake` (`shake128`, `shake256`, `absorb`, `squeeze`) | None |
+| `std.mlkem` | ML-KEM (FIPS 203) in three parameter sets, each as `keygen_N`, `encapsulate_N`, `decapsulate_N` with `EncapsulationKeyN`, `DecapsulationKeyN`, `CiphertextN`, `KeyPairN` and `EncapsulatedN`, for `N` of 512, 768 and 1024; and `MlKemError` | None |
+| `std.mldsa` | ML-DSA (FIPS 204) in three parameter sets, each as `keygen_N`, `sign_N`, `verify_N` with `PublicKeyN`, `PrivateKeyN`, `SignatureN` and `KeyPairN`, for `N` of 44, 65 and 87; and `MlDsaError` | None |
+| `std.hybrid` | X25519MLKEM768 (RFC 10024): `client_keygen`, `server_respond`, `client_finish`, `ClientShare`, `ServerShare`, `ClientKeys`, `ServerReply`, `HybridError` | None |
 | `std.dns` | `resolve`, `Exchange` (`query_id`, `datagram`, `stream`), `NetExchange` (`new`, `on_port`), `Config` (`new`), `load_config`, `build_query`, `parse_response`, `Answer`, `DnsError`, `parse_ip`, `Ip`, `parse_hosts`, `lookup_hosts`, `HostsEntry`, `parse_resolv_conf`, `ResolvConf`, `candidates`, `valid_name`, and the constants `TYPE_A`, `TYPE_AAAA` and `MAX_CONFIG_BYTES` | None |
 | `std.jws` | `sign_jwk`, `sign_kid`, `sign_hs256`, `jwk`, `thumbprint`, `thumbprint_of_jwk`, `public_key`, `JwsError` | None |
 | `std.acme` | `parse_url`, `parse_directory`, `parse_account`, `parse_order`, `parse_authorization`, `parse_challenge`, `parse_problem`, `error_from_response`, `new_account_body`, `new_account_body_with_eab`, `new_order_body`, `new_order_body_replacing`, `parse_renewal_info`, `parse_rfc3339`, `ari_url`, `choose_renewal_time`, `backstop_time`, `plan_renewal`, `next_check`, `failure_wait`, `may_attempt`, `key_authorization`, `dns01_value`, `poll_order`, `poll_authorization`, `fetch_directory`, `Eab` (`new`), `Client` (`new`, `with_account`, `account_url`, `thumbprint`, `new_account`, `new_account_with_eab`, `new_order`, `fetch_order`, `fetch_authorization`, `respond_to_challenge`, `finalize`, `download_certificate`, `issue`, `renewal_info`, `plan`, `new_order_replacing`, `renew`), `http01_path`, `dns01_name`, `proof_for`, `finalize_body`, `check_csr`, `parse_certificate_chain`, `Proof`, `CertChain`, `Issued`, `RenewalWindow`, `RenewalInfo`, `RenewalPlan`, `PlanSource`, `Planned`, `Responder`, `Waiter`, `Transport`, `HttpsTransport`, `Directory`, `Account`, `Order`, `Authorization`, `Challenge`, `Identifier`, `Url`, `Problem`, `ProblemKind`, `AcmeError`, `Poll`, `Polled`, `Store` (`new`, `load_account_key`, `save_account_key`, `load_account_url`, `save_account_url`, `open_client`, `save_certificate`, `load_certificate`), `StoreError`, and the constants `MAX_RESPONSE`, `MAX_URL`, `MAX_IDENTIFIER` and `MAX_ITEMS`, `DAY`, `SHORT_LIFETIME`, `DEFAULT_CHECK` and `MIN_CHECK`; the account key and an issued certificate's private key are `Secret` values (a `Store` writes them through `FileWrite.write_private_bytes`, its one `expose`), and the one trust assertion is in a validator | None |
@@ -1083,6 +1087,14 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0441` | `std.embedded.asset`'s literal argument names no asset the build embeds: no `--embed` flag and no `[[embed]]` entry in `oska.toml` gives that name (ADR 0060, ticket #1172). The message names the unknown asset. It needs `--embed`, so it has no example. | None: add a `--embed` flag or a `[[embed]]` entry with that name, or fix the typo. | — |
 | `E0443` | An `Array` type that is not `Array<T, N>`: not exactly two type arguments, a number as the item type (`Array<3, Int>`), a type as the length (`Array<Int, String>`), a length that is not a decimal integer (`0x10`) or does not fit an `Int`, or a number as a type argument of any other type (`List<3>`). Also a length parameter used as a type (`fn f<const N: Int>(a: N)`) and a type parameter used as a length (`fn f<N>(a: Array<U8, N>)`). A length is a decimal integer literal, a length parameter, or a sum or product of those (`2 * K + 1`); a module `const` is not a length (`Array<U8, K>` is refused), and a type with a length parameter takes the same lengths. The length of an `Array` is part of its type (ADR 0071). The message says which rule failed. Spans the type. | None: write `Array<T, N>` with a type `T` and a length `N`: a decimal integer from 0 to 9223372036854775807, a `const N: Int` parameter, or a sum or product of them. | — |
 | `E0446` | A length that is not an integer literal, a length parameter (`const N: Int`), or a sum or product of those: `Array<U8, N - 1>`, `N / 2`, `N % 2`, a name that is not a length parameter (a module `const` included). A length is written with `+` and `*` only (ADR 0071). The message names the operator or name that is refused. Spans the length. | None: write the length with integers, length parameters, `+` and `*`, or name a length parameter. | — |
+| `E0447` | A value of a use-once type placed where a copy would happen without a word: a list literal item. The message says why. Spans the item (ADR 0082). | None: keep the value in a variable, or in a struct that is moved. | — |
+| `E0448` | A value of a use-once type (`affine` or `linear`, or a struct or enum that holds one) used after it moved: it was bound to another name, passed as an argument, returned, or consumed by an `own self` method, and then named again. The message gives the byte where it moved. A move inside a branch counts after the branch. Spans the later use (ADR 0082). | None: use the value once, borrow it (a method with `self`, or a `ref` parameter), or bind a new value. | — |
+| `E0449` | A closure that mentions a local of a use-once type, which would capture it. Spans the name inside the closure (ADR 0082). | None: pass the value to the closure as a parameter. | — |
+| `E0450` | A value of a use-once type declared outside a loop and moved in the loop body, so that it is gone on the next round. The message gives the byte of the move. Spans the use on the next round (ADR 0082). | None: move the value before the loop, or bind a new value inside the body. | — |
+| `E0451` | A value of a `linear` type that a path ends without consuming: a `linear` local, parameter or struct that is never moved on some path, a `return` before it is used, or an `if` or `match` where only some branches consume it. To consume it, pass it on, return it, or call an `own self` method. The message names the value. Spans the declaration of the value (ADR 0082). | None: consume the value on every path. | — |
+| `E0452` | A struct or enum declared `affine` that has a field of a `linear` type declared in the same module, which would let a value that must be consumed be dropped. Spans the field type (ADR 0082). | None: declare the type `linear`. | — |
+| `E0453` | A `ref` parameter that is moved: passed on as an ordinary argument, bound to another name, or returned. A `ref` parameter is read in place for the length of the call (ADR 0082). Spans the use. | None: read it in place, pass it on as another `ref` argument, or take the parameter by value. | — |
+| `E0454` | A local lent to a `ref` parameter and moved by another argument of the same call, as in `both(t, t)` where the first parameter is `ref`. Spans the moving argument (ADR 0082). | None: pass the value to one parameter only, or lend it to both. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -3321,6 +3333,241 @@ fn first<const N: Int>(a: Array<U8, N + 1>) -> U8 {
 }
 
 fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+#### `E0448`
+
+```oska error=E0448
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let n = take(a) + a.id
+    let _ = io
+}
+```
+
+```oska fixed=E0448
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let n = take(a)
+    let _ = io
+}
+```
+
+#### `E0449`
+
+```oska error=E0449
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let f = || a.id
+    let _ = f()
+    let _ = io
+}
+```
+
+```oska fixed=E0449
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let f = |t: Token| t.id
+    let _ = f(a)
+    let _ = io
+}
+```
+
+#### `E0453`
+
+```oska error=E0453
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn look(ref t: Token) -> Int {
+    take(t)
+}
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+```oska fixed=E0453
+affine struct Token { id: Int }
+
+fn look(ref t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+#### `E0447`
+
+```oska error=E0447
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let items = [a]
+    let _ = io
+}
+```
+
+```oska fixed=E0447
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let _ = a
+    let _ = io
+}
+```
+
+#### `E0451`
+
+```oska error=E0451
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+fn main(io: Stdout) {
+    let t = Ticket(id: 1)
+    let _ = io
+}
+```
+
+```oska fixed=E0451
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+fn main(io: Stdout) {
+    let t = Ticket(id: 1)
+    let _ = t.redeem()
+    let _ = io
+}
+```
+
+#### `E0452`
+
+```oska error=E0452
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+affine struct Wallet { ticket: Ticket }
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+```oska fixed=E0452
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+linear struct Wallet { ticket: Ticket }
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+#### `E0450`
+
+```oska error=E0450
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    for i in 0..3 {
+        let _ = take(a)
+    }
+    let _ = io
+}
+```
+
+```oska fixed=E0450
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let _ = take(a)
+    let _ = io
+}
+```
+
+#### `E0454`
+
+```oska error=E0454
+affine struct Token { id: Int }
+
+fn both(ref a: Token, b: Token) -> Int {
+    a.id + b.id
+}
+
+fn main(io: Stdout) {
+    let t = Token(id: 1)
+    let _ = both(t, t)
+    let _ = io
+}
+```
+
+```oska fixed=E0454
+affine struct Token { id: Int }
+
+fn both(ref a: Token, ref b: Token) -> Int {
+    a.id + b.id
+}
+
+fn main(io: Stdout) {
+    let t = Token(id: 1)
+    let _ = both(t, t)
     let _ = io
 }
 ```

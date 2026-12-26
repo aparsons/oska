@@ -71,6 +71,7 @@ use std.sha2
 use std.hkdf
 use std.hmac
 use std.x25519
+use std.hybrid
 use std.p256
 use std.ecdsa
 use std.rsa
@@ -127,23 +128,32 @@ fn io_reason(error: IoError) -> String {
 
 // What a TLS client trusts and offers: the roots a certificate chain must
 // end in, and the application protocols to offer (ALPN, by default none).
-pub struct TlsConfig { trust: x509.TrustConfig, alpn: List<String> }
+pub struct TlsConfig { trust: x509.TrustConfig, alpn: List<String>, hybrid: Bool }
 
 impl TlsConfig {
-    // Mozilla's roots and no application protocols.
+    // Mozilla's roots, no application protocols, and the hybrid group
+    // X25519MLKEM768 offered first with X25519 beside it (ADR 0065).
     pub fn default() -> TlsConfig {
-        TlsConfig(trust: x509.TrustConfig.default(), alpn: [])
+        TlsConfig(trust: x509.TrustConfig.default(), alpn: [], hybrid: true)
     }
 
     // The same configuration with `trust` as the roots.
     pub fn with_trust(self, trust: x509.TrustConfig) -> TlsConfig {
-        TlsConfig(trust: trust, alpn: self.alpn)
+        TlsConfig(trust: trust, alpn: self.alpn, hybrid: self.hybrid)
     }
 
     // The same configuration offering `protocols` (such as `["http/1.1"]`)
     // in the ALPN extension; the server must choose one of them or none.
     pub fn with_alpn(self, protocols: List<String>) -> TlsConfig {
-        TlsConfig(trust: self.trust, alpn: protocols)
+        TlsConfig(trust: self.trust, alpn: protocols, hybrid: self.hybrid)
+    }
+
+    // The same configuration offering the hybrid group X25519MLKEM768 (RFC
+    // 10024) first, with an X25519 key share beside it, when `on` is true.
+    // It is on by default; `with_hybrid(false)` turns it off. Where a server
+    // picks X25519, nothing changes.
+    pub fn with_hybrid(self, on: Bool) -> TlsConfig {
+        TlsConfig(trust: self.trust, alpn: self.alpn, hybrid: on)
     }
 }
 
@@ -204,6 +214,8 @@ const SUITE_AES: Int = 4865
 // x25519 is 0x001d, secp256r1 0x0017.
 const GROUP_X25519: Int = 29
 const GROUP_P256: Int = 23
+// X25519MLKEM768 is 0x11ec (RFC 10024).
+const GROUP_HYBRID: Int = 4588
 
 // Alert descriptions (RFC 8446, section 6).
 const ALERT_UNEXPECTED_MESSAGE: Int = 10
@@ -467,9 +479,20 @@ fn open(suite: Int, key: Secret<Bytes>, nonce: Bytes, aad: Untrusted<Bytes>, sea
 
 // The ClientHello message: version 1.2 and the random as the legacy fields,
 // the 32-byte legacy session ID, both suites, no compression, and the
-// extensions. `group` and `share` are the one key share offered, and `cookie`
+// extensions. `group` and `share` are the key share offered, with the
+// hybrid's first when `hybrid_share` is not empty, and `cookie`
 // is a `HelloRetryRequest`'s, to be echoed (empty if none).
-fn client_hello(random: Bytes, session_id: Bytes, name: String, group: Int, share: Bytes, alpn: List<String>, cookie: Bytes) -> Bytes {
+// The groups the ClientHello offers, in order: the hybrid first when it
+// sends a share for it.
+fn offered_groups(hybrid_share: Bytes) -> List<Int> {
+    if hybrid_share.len() > 0 {
+        [GROUP_HYBRID, GROUP_X25519, GROUP_P256]
+    } else {
+        [GROUP_X25519, GROUP_P256]
+    }
+}
+
+fn client_hello(random: Bytes, session_id: Bytes, name: String, group: Int, share: Bytes, hybrid_share: Bytes, alpn: List<String>, cookie: Bytes) -> Bytes {
     var body = Bytes.new()
     body.push_u16_be(771)
     body.append(random)
@@ -490,7 +513,7 @@ fn client_hello(random: Bytes, session_id: Bytes, name: String, group: Int, shar
         list.append(entry)
         extensions.append(extension(0, list))
     }
-    extensions.append(extension(10, u16_list([GROUP_X25519, GROUP_P256])))
+    extensions.append(extension(10, u16_list(offered_groups(hybrid_share))))
     extensions.append(extension(13, u16_list(offered_schemes())))
     extensions.append(extension(50, u16_list(offered_certificate_schemes())))
     var versions = Bytes.new()
@@ -516,6 +539,11 @@ fn client_hello(random: Bytes, session_id: Bytes, name: String, group: Int, shar
         extensions.append(extension(44, value))
     }
     var entry = Bytes.new()
+    if hybrid_share.len() > 0 {
+        entry.push_u16_be(GROUP_HYBRID.to_u16())
+        entry.push_u16_be(hybrid_share.len().to_u16())
+        entry.append(hybrid_share)
+    }
     entry.push_u16_be(group.to_u16())
     entry.push_u16_be(share.len().to_u16())
     entry.append(share)
@@ -689,6 +717,11 @@ pub struct Engine {
     // The group of the key share sent last, and the share's bytes.
     group: Int,
     share: Bytes,
+    // The hybrid's keys and share, when offered (empty share if not).
+    hybrid_keys: Option<hybrid.ClientKeys>,
+    hybrid_share: Bytes,
+    // The group the server chose, once it has (0 before).
+    chosen_group: Int,
     cookie: Bytes,
     retried: Bool,
     ccs_sent: Bool,
@@ -738,6 +771,8 @@ impl Engine {
         var client_random = Bytes.zeroed(32)
         var session_id = Bytes.zeroed(32)
         var share = Bytes.new()
+        var hybrid_keys: Option<hybrid.ClientKeys> = None
+        var hybrid_share = Bytes.new()
         var failure: Option<TlsError> = None
         if random.len() != 64 {
             failure = Some(TlsError.Protocol("the engine needs 64 bytes of randomness"))
@@ -764,6 +799,18 @@ impl Engine {
                 Some(point) => { share = point.expose() }
                 None => { failure = Some(broken) }
             }
+            if config.hybrid {
+                match hkdf.expand(prk, "oska tls hybrid".to_bytes(), 96) {
+                    Some(seed) => match hybrid.client_keygen(seed) {
+                        Ok(keys) => {
+                            hybrid_share = keys.share.to_bytes()
+                            hybrid_keys = Some(keys)
+                        }
+                        Err(_) => { failure = Some(broken) }
+                    }
+                    None => { failure = Some(broken) }
+                }
+            }
         }
         Engine(
             server_name: server_name,
@@ -777,6 +824,9 @@ impl Engine {
             p256_scalar: p_scalar,
             group: GROUP_X25519,
             share: share,
+            hybrid_keys: hybrid_keys,
+            hybrid_share: hybrid_share,
+            chosen_group: 0,
             cookie: Bytes.new(),
             retried: false,
             ccs_sent: false,
@@ -818,6 +868,20 @@ impl Engine {
         self.alpn
     }
 
+    // The key exchange the server chose, by name: `X25519MLKEM768`, `x25519`
+    // or `secp256r1`; empty before the ServerHello.
+    pub fn key_exchange(self) -> String {
+        if self.chosen_group == GROUP_HYBRID {
+            "X25519MLKEM768"
+        } else if self.chosen_group == GROUP_X25519 {
+            "x25519"
+        } else if self.chosen_group == GROUP_P256 {
+            "secp256r1"
+        } else {
+            ""
+        }
+    }
+
     // The ClientHello, in a record. Call it once, first.
     pub fn start(var self) -> Step {
         if self.state != STATE_NEW {
@@ -831,7 +895,7 @@ impl Engine {
             }
             None => {}
         }
-        let hello = client_hello(self.client_random, self.session_id, self.server_name, self.group, self.share, self.config.alpn, self.cookie)
+        let hello = client_hello(self.client_random, self.session_id, self.server_name, self.group, self.share, self.hybrid_share, self.config.alpn, self.cookie)
         self.transcript.update(hello)
         self.out.append(plain_record(22, hello))
         self.state = STATE_SERVER_HELLO
@@ -1273,12 +1337,31 @@ impl Engine {
         if key_share.len() != 4 + key_length {
             return Err(decode("key share"))
         }
-        if group != self.group {
+        let hybrid_offered = self.hybrid_share.len() > 0
+        if group != self.group && !(group == GROUP_HYBRID && hybrid_offered) {
             return Err(protocol(ALERT_ILLEGAL_PARAMETER, "the server chose a group that was not offered"))
         }
         let peer = key_share.slice(4, 4 + key_length)
         var shared = Secret.new(Bytes.zeroed(32))
-        if group == GROUP_X25519 {
+        if group == GROUP_HYBRID {
+            // The share's size is the hybrid type's, not a number here.
+            match hybrid.ServerShare.from_bytes(copied(peer)) {
+                Err(_) => {
+                    return Err(protocol(ALERT_ILLEGAL_PARAMETER, "the X25519MLKEM768 key share has the wrong size"))
+                }
+                Ok(server_share) => match self.hybrid_keys {
+                    None => {
+                        return Err(protocol(ALERT_INTERNAL_ERROR, "no X25519MLKEM768 keys"))
+                    }
+                    Some(keys) => match hybrid.client_finish(keys, server_share) {
+                        Ok(secret) => { shared = secret }
+                        Err(_) => {
+                            return Err(protocol(ALERT_ILLEGAL_PARAMETER, "the X25519MLKEM768 key share is not acceptable"))
+                        }
+                    }
+                }
+            }
+        } else if group == GROUP_X25519 {
             match x25519.scalarmult(self.x25519_scalar, peer) {
                 Some(secret) => {
                     if secret.constant_time_eq(Bytes.zeroed(32)) {
@@ -1302,6 +1385,7 @@ impl Engine {
             return Err(protocol(ALERT_UNEXPECTED_MESSAGE, "data follows the ServerHello in its record"))
         }
         self.suite = suite
+        self.chosen_group = group
         self.transcript.update(message)
         let hash = self.transcript.finish()
         let early = hkdf.extract(Secret.new(Bytes.zeroed(32)), Secret.new(Bytes.zeroed(32)))
@@ -1333,7 +1417,7 @@ impl Engine {
                     return Err(decode("key share"))
                 }
                 group = body.read_u16_be(0).to_int()
-                if group == self.group {
+                if group == self.group || (group == GROUP_HYBRID && self.hybrid_share.len() > 0) {
                     return Err(protocol(ALERT_ILLEGAL_PARAMETER, "the HelloRetryRequest asks for the group already sent"))
                 }
                 if group != GROUP_P256 {
@@ -1371,6 +1455,9 @@ impl Engine {
         self.transcript.update(message)
         self.suite = suite
         self.retried = true
+        // The second ClientHello offers the one group the server asked for.
+        self.hybrid_share = Bytes.new()
+        self.hybrid_keys = None
         if group == GROUP_P256 {
             match p256.public_key(self.p256_scalar) {
                 Some(point) => {
@@ -1382,7 +1469,7 @@ impl Engine {
                 }
             }
         }
-        let hello = client_hello(self.client_random, self.session_id, self.server_name, self.group, self.share, self.config.alpn, self.cookie)
+        let hello = client_hello(self.client_random, self.session_id, self.server_name, self.group, self.share, self.hybrid_share, self.config.alpn, self.cookie)
         self.transcript.update(hello)
         // The middlebox-compatibility `change_cipher_spec` goes before the
         // second ClientHello.
@@ -1741,6 +1828,12 @@ impl TlsStream {
     // The application protocol the server chose, one of those offered.
     pub fn protocol(self) -> Option<String> {
         self.engine.selected_protocol()
+    }
+
+    // The key exchange of the handshake, by name: `X25519MLKEM768`,
+    // `x25519` or `secp256r1`.
+    pub fn key_exchange(self) -> String {
+        self.engine.key_exchange()
     }
 
     // The host this stream is connected to, which its capability named.

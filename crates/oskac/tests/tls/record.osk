@@ -6,7 +6,9 @@
 // `scripts/tls-fixtures/record.py` runs it against openssl's server and turns
 // the lines into the files of `recorded/`, which `replay.osk` plays back.
 //
-//     record.osk -- <port> <server name> <random hex> <time> <root hex>
+//     record.osk -- <port> <server name> <random hex> <time> <root hex> [hybrid]
+//
+// With `hybrid` as the last argument the engine offers X25519MLKEM768.
 
 use std.tls
 use std.x509
@@ -22,7 +24,8 @@ fn main(io: Stdout, log: Stderr, net: Net, args: Args) -> Result<(), IoError> {
         Err(_) => { return io.println("bad root") }
     }
     let connection = net.restrict_to("127.0.0.1", port).connect()?
-    var engine = tls.Engine.new(name, tls.TlsConfig.default().with_trust(trust), Secret.new(random), now)
+    let hybrid = args.get(6).unwrap_or("").assume_trusted() == "hybrid"
+    var engine = tls.Engine.new(name, tls.TlsConfig.default().with_trust(trust).with_hybrid(hybrid), Secret.new(random), now)
     var step = engine.start()
     var done = false
     while !done {

@@ -112,6 +112,8 @@ impl Body<'_, '_> {
             self.call_runtime("root_drop", vec![value], NOWHERE)?;
         } else if layout::is_socket(ty) {
             self.call_runtime("sock_drop", vec![value], NOWHERE)?;
+        } else if layout::is_key(ty) {
+            self.call_runtime("key_drop", vec![value], NOWHERE)?;
         } else if matches!(ty, Type::Fn { .. }) {
             if self.dropping {
                 let code = self.load(value, layout::FN_DROP);

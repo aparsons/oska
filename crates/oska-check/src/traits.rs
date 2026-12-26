@@ -332,6 +332,7 @@ fn render(sig: &FnSig) -> String {
     match sig.receiver {
         Receiver::VarSelf => params.push("var self".to_string()),
         Receiver::Self_ => params.push("self".to_string()),
+        Receiver::Own => params.push("own self".to_string()),
         Receiver::None => {}
     }
     params.extend(sig.params.iter().map(|(n, t)| format!("{n}: {t}")));

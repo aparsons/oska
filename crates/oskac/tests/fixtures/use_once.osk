@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+// Use-once values (ADR 0082): moves, borrows and `own self` run the same
+// on the interpreter and on every native backend.
+
+affine struct Token { id: Int }
+
+linear struct Ticket { id: Int }
+
+struct Wallet { token: Token }
+
+impl Token {
+    pub fn peek(self) -> Int { self.id }
+    pub fn burn(own self) -> Int { self.id + 100 }
+}
+
+impl Ticket {
+    pub fn redeem(own self) -> Int { self.id }
+}
+
+fn pass_on(t: Token) -> Token { t }
+
+fn total(ref t: Token) -> Int { t.id }
+
+fn pick(flag: Bool) -> Int {
+    let t = Ticket(id: 5)
+    if flag { t.redeem() } else { t.redeem() + 1 }
+}
+
+test "a moved value comes out the other side" {
+    let a = Token(id: 7)
+    let b = pass_on(a)
+    t.assert_eq(b.peek(), 7)
+}
+
+test "a ref parameter reads without moving" {
+    let a = Token(id: 3)
+    let n = total(a) + total(a)
+    t.assert_eq(n, 6)
+    t.assert_eq(a.burn(), 103)
+}
+
+test "a linear value is consumed on each branch" {
+    t.assert_eq(pick(true), 5)
+    t.assert_eq(pick(false), 6)
+}
+
+test "a struct holding a use-once field moves as a whole" {
+    let w = Wallet(token: Token(id: 9))
+    let v = w
+    t.assert_eq(v.token.peek(), 9)
+}
+
+test "a name written again holds a new value" {
+    var a = Token(id: 1)
+    let first = pass_on(a).peek()
+    a = Token(id: 2)
+    t.assert_eq(first + a.peek(), 3)
+}

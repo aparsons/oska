@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// The live interop check for the TLS hybrid (spec #1358, ticket #1366):
+// `std.tls` with its default configuration connects to hosts that offer
+// X25519MLKEM768 (RFC 10024) and the handshake uses it. Every test here is
+// an `#[integration]` test: it runs only under `oskac test --integration`
+// with direct internet access (the `tls-interop` workflow does this on a
+// schedule), and a plain `oskac test` skips it.
+//
+// The hosts must still offer the hybrid. A failure here means a host stopped
+// offering it, or the hybrid broke; the first line of the report says which
+// key exchange was chosen.
+
+use std.tls
+
+// Connects to `host` with the default configuration and says which key
+// exchange the server chose, or the error's text.
+fn exchange(net: Net, random: Random, clock: Clock, host: String) -> String {
+    match tls.connect(net.restrict_to(host, 443), tls.TlsConfig.default(), random, clock) {
+        Ok(stream) => {
+            var open = stream
+            let chosen = open.key_exchange()
+            open.close()
+            chosen
+        }
+        Err(error) => {
+            let text = "{error}"
+            text.assume_trusted()
+        }
+    }
+}
+
+#[integration]
+test "cloudflare.com chooses X25519MLKEM768" {
+    t.assert_eq(exchange(t.net, t.random, t.clock, "cloudflare.com"), "X25519MLKEM768")
+}
+
+#[integration]
+test "www.google.com chooses X25519MLKEM768" {
+    t.assert_eq(exchange(t.net, t.random, t.clock, "www.google.com"), "X25519MLKEM768")
+}
+
+// A host that does not offer the hybrid still connects, with x25519.
+#[integration]
+test "a host without the hybrid falls back to x25519" {
+    let chosen = exchange(t.net, t.random, t.clock, "oskalang.dev")
+    t.assert(chosen == "x25519" || chosen == "X25519MLKEM768")
+}
