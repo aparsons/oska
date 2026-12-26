@@ -159,6 +159,12 @@ pub fn needs_newer_oskac(report: &CheckReport) -> bool {
         .any(|d| d.code == codes::MANIFEST_TOOLCHAIN)
 }
 
+/// Whether the related places of a diagnostic with `code` are a **flow
+/// path**, which the human report prints.
+pub fn has_flow_path(code: &str) -> bool {
+    code == codes::UNTRUSTED_TEXT
+}
+
 /// The diagnostic codes this crate reports.
 pub(crate) mod codes {
     pub const UNKNOWN_NAME: &str = "E0200";

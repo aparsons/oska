@@ -1,4 +1,9 @@
 crates/oskac/tests/fixtures/bytes_trust.osk:12:22: error[E0300]: expected `Bytes`, found `Untrusted<Bytes>`: untrusted bytes cannot be used where trusted bytes are required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 394..410)
+    flow: crates/oskac/tests/fixtures/bytes_trust.osk:11:15: untrusted from this call of `read_bytes`
+    flow: crates/oskac/tests/fixtures/bytes_trust.osk:11:15: taken by `?`
+    flow: crates/oskac/tests/fixtures/bytes_trust.osk:11:9: bound to `raw`
+    flow: crates/oskac/tests/fixtures/bytes_trust.osk:12:22: through `slice`
+    flow: crates/oskac/tests/fixtures/bytes_trust.osk:12:22: refused here
 fn remember: pure
 fn main: Stdout (io), FsRead (read)
   crates/oskac/tests/fixtures/bytes_trust.osk:11:15: FsRead -> FileRead: restrict_to_file "key.bin" (bytes 326..358)

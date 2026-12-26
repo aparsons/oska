@@ -146,6 +146,15 @@ pub(crate) fn diagnostics_text(diagnostics: &[Diagnostic]) -> String {
                 other => writeln!(text, "    fix ({}): {}", other.name(), fix.message),
             };
         }
+        // The flow path of a refused value, a line for each place.
+        if oska_check::has_flow_path(diagnostic.code) {
+            for step in &diagnostic.related {
+                let _ = match &step.location {
+                    Some(location) => writeln!(text, "    flow: {location}: {}", step.message),
+                    None => writeln!(text, "    flow: {}", step.message),
+                };
+            }
+        }
         // A panic's call stack, under its line.
         if let Some(frames) = &diagnostic.frames {
             text.push_str(&frames.human());
