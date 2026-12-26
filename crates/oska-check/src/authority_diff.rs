@@ -36,7 +36,7 @@ use oska_syntax::ast::{ItemKind, TypeKind};
 use oska_syntax::json_escape;
 use oska_syntax::{parse_json, JsonValue as Json};
 
-use crate::{builtins, json_lines, json_strings, prelude, CheckReport};
+use crate::{builtins, json_lines, json_strings, prelude, AuditKind, CheckReport};
 
 /// The baseline file format this toolchain writes and reads.
 pub const FORMAT: u64 = 1;
@@ -718,6 +718,35 @@ impl AuthorityDiff {
             && self.removed_attenuations.is_empty()
     }
 
+    /// The `widened` list as the reports show it: the functions that
+    /// gained authority, and those outside a test with a new trust
+    /// assertion, which gains `assume_trusted` (ADR 0079). Sorted by
+    /// function name.
+    fn listed_widened(&self) -> Vec<Change> {
+        let trusting = AuditKind::TrustAssertion.as_str();
+        let mut listed: BTreeMap<&str, Vec<String>> = self
+            .widened
+            .iter()
+            .map(|c| (c.function.as_str(), c.gained.clone()))
+            .collect();
+        for (key, _) in &self.new_audit_sites {
+            if key.kind == trusting && !is_test(&key.function) {
+                listed
+                    .entry(&key.function)
+                    .or_default()
+                    .push(trusting.to_string());
+            }
+        }
+        listed
+            .into_iter()
+            .map(|(function, gained)| Change {
+                function: function.to_string(),
+                gained,
+                lost: Vec::new(),
+            })
+            .collect()
+    }
+
     /// The diff as the JSON value of `check`'s `authority_diff`, for the
     /// baseline or grant (`against`) read from `file`: its first two keys
     /// are `baseline` and `baseline_oskac`, or `grant` and `grant_oskac`.
@@ -746,7 +775,10 @@ impl AuthorityDiff {
             )
         };
         let fields = [
-            ("widened", self.widened.iter().map(widened).collect()),
+            (
+                "widened",
+                self.listed_widened().iter().map(widened).collect(),
+            ),
             ("narrowed", self.narrowed.iter().map(narrowed).collect()),
             (
                 "became_impure",
@@ -823,7 +855,7 @@ impl AuthorityDiff {
             return out;
         }
         let mut line = |text: String| out.push_str(&format!("  {text}\n"));
-        for c in &self.widened {
+        for c in &self.listed_widened() {
             line(format!(
                 "widened {}: {}",
                 fn_name(&c.function),

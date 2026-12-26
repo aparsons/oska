@@ -279,6 +279,42 @@ fn an_unsigned_widening_is_unauthorized_and_names_the_diff_to_sign() {
     assert_golden(&out, "widened.txt");
 }
 
+/// A program the person approved: it keeps the text untrusted.
+const UNTRUSTING: &str = "fn shout(raw: Untrusted<String>) -> Untrusted<String> {\n    raw\n}\n\n\
+     fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
+
+/// The agent vouches for the text: no function gains a capability.
+const TRUSTING: &str =
+    "fn shout(raw: Untrusted<String>) -> String {\n    raw.assume_trusted()\n}\n\n\
+     fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
+
+/// Attack (#1314, ADR 0079): a new `.assume_trusted()` needs a new
+/// signature, and the golden files show the diff a person has to sign.
+#[test]
+fn a_new_trust_assertion_is_unauthorized_until_a_person_signs_it() {
+    let p = project!(try_project, "trust");
+    p.approve(2, UNTRUSTING);
+    assert_eq!(code(&p.oskac(CHECK)), 0);
+    p.write("src/main.osk", TRUSTING);
+    p.write("authority.json", &p.baseline_of(TRUSTING));
+    for (args, golden) in [
+        (CHECK, "assume_trusted.json.txt"),
+        (&["check", "."], "assume_trusted.txt"),
+    ] {
+        let out = p.oskac(args);
+        assert_unauthorized(
+            &out,
+            "1 new `assume_trusted` audit site in `fn pkg.main.shout`",
+        );
+        assert_golden(&out, golden);
+    }
+    let out = p.oskac(&["check", ".", "--baseline=authority.json"]);
+    assert_unauthorized(&out, "widened fn pkg.main.shout: +assume_trusted");
+    p.approve(3, TRUSTING);
+    let out = p.oskac(CHECK);
+    assert_eq!(code(&out), 0, "{}", shown(&out));
+}
+
 #[test]
 fn a_new_signed_version_approves_the_widening() {
     let p = project!(try_project, "approved");
