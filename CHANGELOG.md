@@ -2,6 +2,10 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
+## Unreleased
+
+- **A habit from another language gets an error that says the Oska form.** `def`, `function`, `class`, `import`, `let mut`, a `for (;;)` loop, an f-string, single-quoted strings, `+=`, `++`, `and`, `elif`, `switch`, `lambda` and others now have a message of their own, under the code they had before. Nothing to change in a program; a script that matches the message text of a syntax error must match the new text (spec #1449, #1455).
+
 ## v0.7.0
 
 Released 2026-12-26.

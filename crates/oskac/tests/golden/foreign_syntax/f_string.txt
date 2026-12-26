@@ -1,0 +1,11 @@
+$ oskac check f_string.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+f_string.osk:3:20: error[E0004]: Oska has no f-strings: every plain string interpolates, so drop the `f` and write `"n is {n}"` (bytes 45..46)
+--- file f_string.osk
+fn main() {
+    let n = 1
+    let s = f"n is {n}"
+}

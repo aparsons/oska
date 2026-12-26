@@ -1,0 +1,8 @@
+$ oskac check class.osk
+exit: 1
+--- stdout
+--- stderr
+class.osk:1:1: error[E0107]: Oska has no `class`: declare the data with `struct Point { x: Int }` and its methods with `impl Point { fn get(self) -> Int { return self.x } }` (bytes 0..5)
+--- file class.osk
+class Point {
+}

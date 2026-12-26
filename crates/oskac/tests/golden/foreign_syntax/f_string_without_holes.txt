@@ -1,0 +1,10 @@
+$ oskac check f_string_without_holes.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+f_string_without_holes.osk:2:13: error[E0311]: unknown sink literal tag `f`: Oska has no f-strings; every plain string interpolates, so drop the `f` and write `"n is {n}"` (bytes 24..25)
+--- file f_string_without_holes.osk
+fn main() {
+    let s = f"hello"
+}

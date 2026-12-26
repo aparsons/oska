@@ -1,0 +1,9 @@
+$ oskac check function.osk
+exit: 1
+--- stdout
+--- stderr
+function.osk:1:1: error[E0107]: Oska has no `function`: declare a function with `fn`, giving each parameter a type, as `fn add(a: Int, b: Int) -> Int { return a + b }` (bytes 0..8)
+--- file function.osk
+function add(a, b) {
+    return a + b
+}

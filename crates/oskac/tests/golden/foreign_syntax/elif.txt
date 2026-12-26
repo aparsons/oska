@@ -1,0 +1,12 @@
+$ oskac check elif.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+elif.osk:3:7: error[E0101]: Oska has no `elif`: write `else if` on the line of the closing brace (bytes 32..36)
+--- file elif.osk
+fn main() {
+    if true {
+    } elif false {
+    }
+}

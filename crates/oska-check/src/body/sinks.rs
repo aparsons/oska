@@ -27,7 +27,7 @@ impl Body<'_, '_, '_> {
                 .collect();
             self.out.diagnostics.push(suggest::unknown(
                 codes::UNKNOWN_SINK_TAG,
-                format!("unknown sink literal tag `{tag}`"),
+                unknown_tag_message(tag),
                 tag,
                 tag_span,
                 &tags,
@@ -53,5 +53,18 @@ impl Body<'_, '_, '_> {
             return Ty::Error;
         }
         Ty::named(self.decls().prelude_key(literal.ty))
+    }
+}
+
+/// The `E0311` message. An `f"..."` string is another language's habit
+/// (ticket #1455), so it says the Oska form, which needs no prefix.
+fn unknown_tag_message(tag: &str) -> String {
+    if matches!(tag, "f" | "F") {
+        format!(
+            "unknown sink literal tag `{tag}`: Oska has no f-strings; every plain string \
+             interpolates, so drop the `{tag}` and write `\"n is {{n}}\"`"
+        )
+    } else {
+        format!("unknown sink literal tag `{tag}`")
     }
 }
