@@ -8,12 +8,15 @@
 // zero bytes, so that known-answer vectors can drive it. A module sees them
 // only after `use std.mldsa`.
 //
-// Not yet (the tickets of spec #1358 add them): the private key as a wiped
-// `CryptoKey`, constant-time code on secret integers, and the entry point
-// that draws `rnd` from the random capability.
+// Not yet (the tickets of spec #1358 add them): the entry point that draws
+// `rnd` from the random capability.
 //
-// FOR NOW this code computes on public integers and is NOT constant time:
-// do not use it on secrets until the constant-time ticket lands.
+// The private key is a `CryptoKey`, moved and wiped, and key generation and
+// signing compute on secret integers, so the native compiler's constant-time
+// check covers them. Public by design, as FIPS 204's security argument
+// allows, and each an audit site: whether a sampled nibble was rejected,
+// `w1`, whether a signing attempt is rejected, the hint bits, and `z` once an
+// attempt is accepted. Verification works on public values.
 //
 // This code is hand-written and has not been audited (ADR 0012).
 
@@ -29,13 +32,13 @@ use std.sha3
 pub struct PublicKey65 { bytes: Array<U8, 1952> }
 
 // An ML-DSA-65 private key: 4032 bytes.
-pub struct PrivateKey65 { bytes: Array<U8, 4032> }
+pub affine struct PrivateKey65 { key: CryptoKey<4032> }
 
 // An ML-DSA-65 signature: 3309 bytes.
 pub struct Signature65 { bytes: Array<U8, 3309> }
 
 // A key pair.
-pub struct KeyPair65 { pub public_key: PublicKey65, pub private_key: PrivateKey65 }
+pub affine struct KeyPair65 { pub public_key: PublicKey65, pub private_key: PrivateKey65 }
 
 // What can go wrong.
 pub enum MlDsaError {
@@ -63,18 +66,25 @@ impl PublicKey65 {
 }
 
 impl PrivateKey65 {
-    // The key as 4032 bytes.
-    pub fn to_bytes(self) -> Bytes {
-        self.bytes.to_bytes()
+    // The key's 4032 bytes as a secret. Every call is an audit site.
+    pub fn expose(self) -> Secret<Bytes> {
+        self.key.expose()
     }
 
-    // The key from 4032 bytes. A wrong length is an error.
-    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey65, ArrayLengthError> {
-        let array: Result<Array<U8, 4032>, ArrayLengthError> = Array.from_bytes(bytes)
-        match array {
-            Ok(a) => Ok(PrivateKey65(bytes: a))
-            Err(e) => Err(e)
+    // The key from 4032 bytes, which are consumed. A wrong length is an
+    // error.
+    pub fn from_secret(bytes: Secret<Bytes>) -> Result<PrivateKey65, ArrayLengthError> {
+        let made: Result<CryptoKey<4032>, KeyLengthError> = CryptoKey.take(bytes)
+        match made {
+            Ok(k) => Ok(PrivateKey65(key: k))
+            Err(e) => Err(ArrayLengthError(expected: e.expected, found: e.found))
         }
+    }
+
+    // The key from 4032 public bytes (a test vector, say). A wrong length
+    // is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey65, ArrayLengthError> {
+        PrivateKey65.from_secret(Secret.new(bytes))
     }
 }
 
@@ -97,12 +107,12 @@ impl Signature65 {
 // ML-DSA-65 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
 // 32-byte seed.
 pub fn keygen_65(seed: Array<U8, 32>) -> Result<KeyPair65, MlDsaError> {
-    let made = keygen_internal(seed.to_bytes(), params_65())
+    let made = keygen_internal(Secret.new(seed.to_bytes()), params_65())
     let pk: Result<Array<U8, 1952>, ArrayLengthError> = Array.from_bytes(made.pk)
-    let sk: Result<Array<U8, 4032>, ArrayLengthError> = Array.from_bytes(made.sk)
+    let sk = PrivateKey65.from_secret(made.sk)
     match pk {
         Ok(p) => match sk {
-            Ok(s) => Ok(KeyPair65(public_key: PublicKey65(bytes: p), private_key: PrivateKey65(bytes: s)))
+            Ok(s) => Ok(KeyPair65(public_key: PublicKey65(bytes: p), private_key: s))
             Err(_) => Err(MlDsaError.Size)
         }
         Err(_) => Err(MlDsaError.Size)
@@ -123,11 +133,11 @@ fn formatted(message: Bytes, context: Bytes) -> Bytes {
 // An ML-DSA-65 signature of `message` under `context` (at most 255 bytes,
 // FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
 // 32 zero bytes for a deterministic one.
-pub fn sign_65(key: PrivateKey65, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature65, MlDsaError> {
+pub fn sign_65(ref key: PrivateKey65, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature65, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
     }
-    let sig = sign_internal(key.bytes.to_bytes(), formatted(message, context), rnd.to_bytes(), params_65())
+    let sig = sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_65())
     let made: Result<Array<U8, 3309>, ArrayLengthError> = Array.from_bytes(sig)
     match made {
         Ok(a) => Ok(Signature65(bytes: a))
@@ -151,13 +161,13 @@ pub fn verify_65(key: PublicKey65, message: Bytes, context: Bytes, signature: Si
 pub struct PublicKey44 { bytes: Array<U8, 1312> }
 
 // An ML-DSA-44 private key: 2560 bytes.
-pub struct PrivateKey44 { bytes: Array<U8, 2560> }
+pub affine struct PrivateKey44 { key: CryptoKey<2560> }
 
 // An ML-DSA-44 signature: 2420 bytes.
 pub struct Signature44 { bytes: Array<U8, 2420> }
 
 // A key pair.
-pub struct KeyPair44 { pub public_key: PublicKey44, pub private_key: PrivateKey44 }
+pub affine struct KeyPair44 { pub public_key: PublicKey44, pub private_key: PrivateKey44 }
 
 impl PublicKey44 {
     // The key as 1312 bytes.
@@ -176,18 +186,25 @@ impl PublicKey44 {
 }
 
 impl PrivateKey44 {
-    // The key as 2560 bytes.
-    pub fn to_bytes(self) -> Bytes {
-        self.bytes.to_bytes()
+    // The key's 2560 bytes as a secret. Every call is an audit site.
+    pub fn expose(self) -> Secret<Bytes> {
+        self.key.expose()
     }
 
-    // The key from 2560 bytes. A wrong length is an error.
-    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey44, ArrayLengthError> {
-        let array: Result<Array<U8, 2560>, ArrayLengthError> = Array.from_bytes(bytes)
-        match array {
-            Ok(a) => Ok(PrivateKey44(bytes: a))
-            Err(e) => Err(e)
+    // The key from 2560 bytes, which are consumed. A wrong length is an
+    // error.
+    pub fn from_secret(bytes: Secret<Bytes>) -> Result<PrivateKey44, ArrayLengthError> {
+        let made: Result<CryptoKey<2560>, KeyLengthError> = CryptoKey.take(bytes)
+        match made {
+            Ok(k) => Ok(PrivateKey44(key: k))
+            Err(e) => Err(ArrayLengthError(expected: e.expected, found: e.found))
         }
+    }
+
+    // The key from 2560 public bytes (a test vector, say). A wrong length
+    // is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey44, ArrayLengthError> {
+        PrivateKey44.from_secret(Secret.new(bytes))
     }
 }
 
@@ -210,12 +227,12 @@ impl Signature44 {
 // ML-DSA-44 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
 // 32-byte seed.
 pub fn keygen_44(seed: Array<U8, 32>) -> Result<KeyPair44, MlDsaError> {
-    let made = keygen_internal(seed.to_bytes(), params_44())
+    let made = keygen_internal(Secret.new(seed.to_bytes()), params_44())
     let pk: Result<Array<U8, 1312>, ArrayLengthError> = Array.from_bytes(made.pk)
-    let sk: Result<Array<U8, 2560>, ArrayLengthError> = Array.from_bytes(made.sk)
+    let sk = PrivateKey44.from_secret(made.sk)
     match pk {
         Ok(p) => match sk {
-            Ok(s) => Ok(KeyPair44(public_key: PublicKey44(bytes: p), private_key: PrivateKey44(bytes: s)))
+            Ok(s) => Ok(KeyPair44(public_key: PublicKey44(bytes: p), private_key: s))
             Err(_) => Err(MlDsaError.Size)
         }
         Err(_) => Err(MlDsaError.Size)
@@ -225,11 +242,11 @@ pub fn keygen_44(seed: Array<U8, 32>) -> Result<KeyPair44, MlDsaError> {
 // An ML-DSA-44 signature of `message` under `context` (at most 255 bytes,
 // FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
 // 32 zero bytes for a deterministic one.
-pub fn sign_44(key: PrivateKey44, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature44, MlDsaError> {
+pub fn sign_44(ref key: PrivateKey44, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature44, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
     }
-    let sig = sign_internal(key.bytes.to_bytes(), formatted(message, context), rnd.to_bytes(), params_44())
+    let sig = sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_44())
     let made: Result<Array<U8, 2420>, ArrayLengthError> = Array.from_bytes(sig)
     match made {
         Ok(a) => Ok(Signature44(bytes: a))
@@ -253,13 +270,13 @@ pub fn verify_44(key: PublicKey44, message: Bytes, context: Bytes, signature: Si
 pub struct PublicKey87 { bytes: Array<U8, 2592> }
 
 // An ML-DSA-87 private key: 4896 bytes.
-pub struct PrivateKey87 { bytes: Array<U8, 4896> }
+pub affine struct PrivateKey87 { key: CryptoKey<4896> }
 
 // An ML-DSA-87 signature: 4627 bytes.
 pub struct Signature87 { bytes: Array<U8, 4627> }
 
 // A key pair.
-pub struct KeyPair87 { pub public_key: PublicKey87, pub private_key: PrivateKey87 }
+pub affine struct KeyPair87 { pub public_key: PublicKey87, pub private_key: PrivateKey87 }
 
 impl PublicKey87 {
     // The key as 2592 bytes.
@@ -278,18 +295,25 @@ impl PublicKey87 {
 }
 
 impl PrivateKey87 {
-    // The key as 4896 bytes.
-    pub fn to_bytes(self) -> Bytes {
-        self.bytes.to_bytes()
+    // The key's 4896 bytes as a secret. Every call is an audit site.
+    pub fn expose(self) -> Secret<Bytes> {
+        self.key.expose()
     }
 
-    // The key from 4896 bytes. A wrong length is an error.
-    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey87, ArrayLengthError> {
-        let array: Result<Array<U8, 4896>, ArrayLengthError> = Array.from_bytes(bytes)
-        match array {
-            Ok(a) => Ok(PrivateKey87(bytes: a))
-            Err(e) => Err(e)
+    // The key from 4896 bytes, which are consumed. A wrong length is an
+    // error.
+    pub fn from_secret(bytes: Secret<Bytes>) -> Result<PrivateKey87, ArrayLengthError> {
+        let made: Result<CryptoKey<4896>, KeyLengthError> = CryptoKey.take(bytes)
+        match made {
+            Ok(k) => Ok(PrivateKey87(key: k))
+            Err(e) => Err(ArrayLengthError(expected: e.expected, found: e.found))
         }
+    }
+
+    // The key from 4896 public bytes (a test vector, say). A wrong length
+    // is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<PrivateKey87, ArrayLengthError> {
+        PrivateKey87.from_secret(Secret.new(bytes))
     }
 }
 
@@ -312,12 +336,12 @@ impl Signature87 {
 // ML-DSA-87 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
 // 32-byte seed.
 pub fn keygen_87(seed: Array<U8, 32>) -> Result<KeyPair87, MlDsaError> {
-    let made = keygen_internal(seed.to_bytes(), params_87())
+    let made = keygen_internal(Secret.new(seed.to_bytes()), params_87())
     let pk: Result<Array<U8, 2592>, ArrayLengthError> = Array.from_bytes(made.pk)
-    let sk: Result<Array<U8, 4896>, ArrayLengthError> = Array.from_bytes(made.sk)
+    let sk = PrivateKey87.from_secret(made.sk)
     match pk {
         Ok(p) => match sk {
-            Ok(s) => Ok(KeyPair87(public_key: PublicKey87(bytes: p), private_key: PrivateKey87(bytes: s)))
+            Ok(s) => Ok(KeyPair87(public_key: PublicKey87(bytes: p), private_key: s))
             Err(_) => Err(MlDsaError.Size)
         }
         Err(_) => Err(MlDsaError.Size)
@@ -327,11 +351,11 @@ pub fn keygen_87(seed: Array<U8, 32>) -> Result<KeyPair87, MlDsaError> {
 // An ML-DSA-87 signature of `message` under `context` (at most 255 bytes,
 // FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
 // 32 zero bytes for a deterministic one.
-pub fn sign_87(key: PrivateKey87, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature87, MlDsaError> {
+pub fn sign_87(ref key: PrivateKey87, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature87, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
     }
-    let sig = sign_internal(key.bytes.to_bytes(), formatted(message, context), rnd.to_bytes(), params_87())
+    let sig = sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_87())
     let made: Result<Array<U8, 4627>, ArrayLengthError> = Array.from_bytes(sig)
     match made {
         Ok(a) => Ok(Signature87(bytes: a))
@@ -618,16 +642,6 @@ fn coeff_from_three_bytes(b0: Int, b1: Int, b2: Int) -> Int {
     if z < q() { z } else { 0 - 1 }
 }
 
-// Algorithm 15, `CoeffFromHalfByte`: the coefficient as a value modulo `q`,
-// or -1 when rejected.
-fn coeff_from_half_byte(b: Int, eta: Int) -> Int {
-    if eta == 2 {
-        if b < 15 { md(2 - b % 5) } else { 0 - 1 }
-    } else {
-        if b < 9 { md(4 - b) } else { 0 - 1 }
-    }
-}
-
 // Algorithm 30, `RejNTTPoly`.
 fn rej_ntt_poly(seed: Bytes) -> List<Int> {
     var sponge = sha3.Shake.shake128()
@@ -638,25 +652,6 @@ fn rej_ntt_poly(seed: Bytes) -> List<Int> {
         let v = coeff_from_three_bytes(c.at(0).to_int(), c.at(1).to_int(), c.at(2).to_int())
         if v >= 0 {
             out.push(v)
-        }
-    }
-    out
-}
-
-// Algorithm 31, `RejBoundedPoly`.
-fn rej_bounded_poly(seed: Bytes, eta: Int) -> List<Int> {
-    var sponge = sha3.Shake.shake256()
-    sponge.absorb(seed)
-    var out: List<Int> = List.new()
-    while out.len() < 256 {
-        let z = sponge.squeeze(1).at(0).to_int()
-        let a0 = coeff_from_half_byte(z % 16, eta)
-        let a1 = coeff_from_half_byte(z / 16, eta)
-        if a0 >= 0 {
-            out.push(a0)
-        }
-        if a1 >= 0 && out.len() < 256 {
-            out.push(a1)
         }
     }
     out
@@ -676,40 +671,6 @@ fn expand_a(rho: Bytes, p: Params) -> List<List<List<Int>>> {
         a.push(row)
     }
     a
-}
-
-// Algorithm 33, `ExpandS`: the secret vectors `s1` and `s2`.
-fn expand_s(rho: Bytes, p: Params) -> List<List<List<Int>>> {
-    var s1: List<List<Int>> = List.new()
-    for r in 0..p.l {
-        var seed = rho
-        seed.push(r.to_u8())
-        seed.push(0)
-        s1.push(rej_bounded_poly(seed, p.eta))
-    }
-    var s2: List<List<Int>> = List.new()
-    for r in 0..p.k {
-        var seed = rho
-        seed.push((r + p.l).to_u8())
-        seed.push(0)
-        s2.push(rej_bounded_poly(seed, p.eta))
-    }
-    [s1, s2]
-}
-
-// Algorithm 34, `ExpandMask`.
-fn expand_mask(rho: Bytes, mu: Int, p: Params) -> List<List<Int>> {
-    let c = 1 + bitlen(p.gamma1 - 1)
-    var y: List<List<Int>> = List.new()
-    for r in 0..p.l {
-        var seed = rho
-        let n = mu + r
-        seed.push((n % 256).to_u8())
-        seed.push((n / 256).to_u8())
-        let v = sha3.shake256(seed, 32 * c)
-        y.push(bit_unpack(v, p.gamma1 - 1, p.gamma1))
-    }
-    y
 }
 
 // Algorithm 29, `SampleInBall`: a polynomial of `tau` coefficients of
@@ -737,13 +698,6 @@ fn sample_in_ball(seed: Bytes, tau: Int) -> List<Int> {
     c
 }
 
-// Algorithm 35, `Power2Round`: `(r1, r0)` with `r = r1 * 2^13 + r0`.
-fn power2round(r: Int) -> List<Int> {
-    let rp = md(r)
-    let r0 = mod_pm(rp, 8192)
-    [(rp - r0) / 8192, r0]
-}
-
 // Algorithm 36, `Decompose`: `(r1, r0)`.
 fn decompose(r: Int, gamma2: Int) -> List<Int> {
     let rp = md(r)
@@ -758,15 +712,6 @@ fn decompose(r: Int, gamma2: Int) -> List<Int> {
 
 fn high_bits(r: Int, gamma2: Int) -> Int {
     decompose(r, gamma2).at(0)
-}
-
-fn low_bits(r: Int, gamma2: Int) -> Int {
-    decompose(r, gamma2).at(1)
-}
-
-// Algorithm 39, `MakeHint`.
-fn make_hint(z: Int, r: Int, gamma2: Int) -> Int {
-    if high_bits(r, gamma2) != high_bits(md(r + z), gamma2) { 1 } else { 0 }
 }
 
 // Algorithm 40, `UseHint`.
@@ -807,14 +752,6 @@ fn ntt_inverse_vector(v: List<List<Int>>, zs: List<Int>) -> List<List<Int>> {
     var out: List<List<Int>> = List.new()
     for i in 0..v.len() {
         out.push(ntt_inverse(v.at(i), zs))
-    }
-    out
-}
-
-fn vec_add(a: List<List<Int>>, b: List<List<Int>>) -> List<List<Int>> {
-    var out: List<List<Int>> = List.new()
-    for i in 0..a.len() {
-        out.push(poly_add(a.at(i), b.at(i)))
     }
     out
 }
@@ -934,144 +871,464 @@ fn pk_decode(pk: Bytes, p: Params) -> PublicKey {
     PublicKey(rho: pk.slice(0, 32), t1: t1)
 }
 
-// The 32-byte parts of a secret key: `rho`, `K`, `tr`.
-struct SecretKey {
-    rho: Bytes,
-    key: Bytes,
-    tr: Bytes,
-    s1: List<List<Int>>,
-    s2: List<List<Int>>,
-    t0: List<List<Int>>
+// ---- Constant-time arithmetic on secret coefficients -----------------------
+//
+// Secret polynomials are 256 `Secret<U64>`, each reduced below `q`. Nothing
+// here branches on, or indexes by, a secret value. What is made public on
+// purpose, as FIPS 204's own security argument allows, is only: whether a
+// sampled nibble was rejected, `w1` (a commitment that goes into the
+// signature's hash), whether a signing attempt is rejected, the hint bits
+// and, once an attempt is accepted, the signature's `z`. Every one of those
+// is an `expose()` call, an audit site.
+
+// `x` as a secret coefficient.
+fn sec(x: Int) -> Secret<U64> {
+    Secret.new(x.to_u64())
 }
 
-// Algorithm 24, `skEncode`.
-fn sk_encode(rho: Bytes, key: Bytes, tr: Bytes, s1: List<List<Int>>, s2: List<List<Int>>, t0: List<List<Int>>, p: Params) -> Bytes {
-    var out = cat(cat(rho, key), tr)
-    for i in 0..p.l {
-        out.append(bit_pack(s1.at(i), p.eta, p.eta))
+// `x` modulo `q` for `x` below 2^46, by folding with `2^23 = 2^13 - 1`
+// (mod q) and then a masked subtraction of `q`.
+fn s_red(x: Secret<U64>) -> Secret<U64> {
+    var v = x
+    for _ in 0..3 {
+        v = (v & 8388607) + (v >> 23) * 8191
     }
-    for i in 0..p.k {
-        out.append(bit_pack(s2.at(i), p.eta, p.eta))
-    }
-    for i in 0..p.k {
-        out.append(bit_pack(t0.at(i), 4095, 4096))
+    let d = v - 8380417
+    d + (d >> 63) * 8380417
+}
+
+fn s_zero_poly() -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
+    for _ in 0..256 {
+        out.push(sec(0))
     }
     out
 }
 
-// Algorithm 25, `skDecode`.
-fn sk_decode(sk: Bytes, p: Params) -> SecretKey {
-    let eb = 32 * bitlen(2 * p.eta)
-    var at = 128
-    var s1: List<List<Int>> = List.new()
-    for _ in 0..p.l {
-        s1.push(bit_unpack(sk.slice(at, at + eb), p.eta, p.eta))
-        at = at + eb
+fn s_ntt(f: List<Secret<U64>>, zs: List<Int>) -> List<Secret<U64>> {
+    var w = f
+    var m = 0
+    var len = 128
+    while len >= 1 {
+        var start = 0
+        while start < 256 {
+            m = m + 1
+            let z = zs.at(m).to_u64()
+            for j in start..start + len {
+                let t = s_red(w.at(j + len) * z)
+                w.set(j + len, s_red(w.at(j) + 8380417 - t))
+                w.set(j, s_red(w.at(j) + t))
+            }
+            start = start + 2 * len
+        }
+        len = len / 2
     }
-    var s2: List<List<Int>> = List.new()
-    for _ in 0..p.k {
-        s2.push(bit_unpack(sk.slice(at, at + eb), p.eta, p.eta))
-        at = at + eb
-    }
-    var t0: List<List<Int>> = List.new()
-    for _ in 0..p.k {
-        t0.push(bit_unpack(sk.slice(at, at + 416), 4095, 4096))
-        at = at + 416
-    }
-    SecretKey(rho: sk.slice(0, 32), key: sk.slice(32, 64), tr: sk.slice(64, 128), s1: s1, s2: s2, t0: t0)
+    w
 }
 
-struct KeyBytes { pk: Bytes, sk: Bytes }
+fn s_ntt_inverse(f: List<Secret<U64>>, zs: List<Int>) -> List<Secret<U64>> {
+    var w = f
+    var m = 256
+    var len = 1
+    while len < 256 {
+        var start = 0
+        while start < 256 {
+            m = m - 1
+            let z = md(0 - zs.at(m)).to_u64()
+            for j in start..start + len {
+                let t = w.at(j)
+                w.set(j, s_red(t + w.at(j + len)))
+                w.set(j + len, s_red(s_red(t + 8380417 - w.at(j + len)) * z))
+            }
+            start = start + 2 * len
+        }
+        len = len * 2
+    }
+    var out: List<Secret<U64>> = List.new()
+    for j in 0..256 {
+        out.push(s_red(w.at(j) * 8347681))
+    }
+    out
+}
 
-// Algorithm 6, `ML-DSA.KeyGen_internal`: the key pair for the 32-byte seed.
-fn keygen_internal(xi: Bytes, p: Params) -> KeyBytes {
+fn s_ntt_vector(v: List<List<Secret<U64>>>, zs: List<Int>) -> List<List<Secret<U64>>> {
+    var out: List<List<Secret<U64>>> = List.new()
+    for i in 0..v.len() {
+        out.push(s_ntt(v.at(i), zs))
+    }
+    out
+}
+
+fn s_ntt_inverse_vector(v: List<List<Secret<U64>>>, zs: List<Int>) -> List<List<Secret<U64>>> {
+    var out: List<List<Secret<U64>>> = List.new()
+    for i in 0..v.len() {
+        out.push(s_ntt_inverse(v.at(i), zs))
+    }
+    out
+}
+
+fn s_poly_add(a: List<Secret<U64>>, b: List<Secret<U64>>) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
+    for i in 0..256 {
+        out.push(s_red(a.at(i) + b.at(i)))
+    }
+    out
+}
+
+fn s_poly_sub(a: List<Secret<U64>>, b: List<Secret<U64>>) -> List<Secret<U64>> {
+    var out: List<Secret<U64>> = List.new()
+    for i in 0..256 {
+        out.push(s_red(a.at(i) + 8380417 - b.at(i)))
+    }
+    out
+}
+
+fn s_vec_add(a: List<List<Secret<U64>>>, b: List<List<Secret<U64>>>) -> List<List<Secret<U64>>> {
+    var out: List<List<Secret<U64>>> = List.new()
+    for i in 0..a.len() {
+        out.push(s_poly_add(a.at(i), b.at(i)))
+    }
+    out
+}
+
+fn s_vec_sub(a: List<List<Secret<U64>>>, b: List<List<Secret<U64>>>) -> List<List<Secret<U64>>> {
+    var out: List<List<Secret<U64>>> = List.new()
+    for i in 0..a.len() {
+        out.push(s_poly_sub(a.at(i), b.at(i)))
+    }
+    out
+}
+
+// The public matrix `a` (transform domain) times the secret vector `v`.
+fn s_mat_vec(a: List<List<List<Int>>>, v: List<List<Secret<U64>>>) -> List<List<Secret<U64>>> {
+    var out: List<List<Secret<U64>>> = List.new()
+    for r in 0..a.len() {
+        var acc = s_zero_poly()
+        for s in 0..v.len() {
+            let row = a.at(r).at(s)
+            for c in 0..256 {
+                acc.set(c, s_red(acc.at(c) + s_red(v.at(s).at(c) * row.at(c).to_u64())))
+            }
+        }
+        out.push(acc)
+    }
+    out
+}
+
+// The public challenge `c` (transform domain) times each secret entry of `v`.
+fn s_scale(c: List<Int>, v: List<List<Secret<U64>>>) -> List<List<Secret<U64>>> {
+    var out: List<List<Secret<U64>>> = List.new()
+    for i in 0..v.len() {
+        var poly: List<Secret<U64>> = List.new()
+        for j in 0..256 {
+            poly.push(s_red(v.at(i).at(j) * c.at(j).to_u64()))
+        }
+        out.push(poly)
+    }
+    out
+}
+
+// 1 when `x < bound`, else 0, for values below 2^63.
+fn s_less(x: Secret<U64>, bound: Int) -> Secret<U64> {
+    (x - bound.to_u64()) >> 63
+}
+
+// The absolute value of `x` read as a value between `-(q / 2)` and `q / 2`.
+fn s_abs_centered(x: Secret<U64>) -> Secret<U64> {
+    let above = (sec(4190208) - x) >> 63
+    x + above * (sec(8380417) - x * 2)
+}
+
+// The absolute value of a two's complement value.
+fn s_abs_signed(x: Secret<U64>) -> Secret<U64> {
+    let negative = x >> 63
+    (x ^ (sec(0) - negative)) + negative
+}
+
+// `(r1, r0)` of `Decompose` (algorithm 36) for `r` below `q`: `lo` is `r0`
+// in two's complement. The division by `2 * gamma2` is a multiplication.
+struct Decomposed { hi: Secret<U64>, lo: Secret<U64> }
+
+fn s_decompose(r: Secret<U64>, gamma2: Int) -> Decomposed {
+    let d = (2 * gamma2).to_u64()
+    let m = (1099511627776 / (2 * gamma2)).to_u64()
+    let num = r + (gamma2 - 1).to_u64()
+    let est = (num * m) >> 40
+    let rem = num - est * d
+    let r1 = est + (sec(1) - ((rem - d) >> 63))
+    let lo = r - r1 * d
+    let top = (r1 * d).ct_eq(sec(8380416))
+    Decomposed(hi: top.ct_select(sec(0), r1), lo: top.ct_select(lo - 1, lo))
+}
+
+// A number of bits of `data`, little-endian, as secret values `b - raw`
+// modulo `q` (BitUnpack, algorithm 19, with `a + b` of `bits` bits).
+fn s_bit_unpack(data: Secret<Bytes>, bits: Int, b: Int) -> List<Secret<U64>> {
+    var f: List<Secret<U64>> = List.new()
+    var acc = sec(0)
+    var held = 0
+    var next = 0
+    let mask = (pow2().at(bits) - 1).to_u64()
+    for _ in 0..256 {
+        while held < bits {
+            acc = acc | (data.at(next).to_u64() << held.to_u64())
+            next = next + 1
+            held = held + 8
+        }
+        f.push(s_red(sec(b + 8380417) - (acc & mask)))
+        acc = acc >> bits.to_u64()
+        held = held - bits
+    }
+    f
+}
+
+// BitPack (algorithm 17): coefficients between `-a` and `b` (as secret
+// values modulo `q`) into `32 * bits` bytes, `bits` being `bitlen(a + b)`.
+fn s_bit_pack(w: List<Secret<U64>>, bits: Int, b: Int) -> Secret<Bytes> {
+    var out = Secret.new(Bytes.new())
+    var acc = sec(0)
+    var held = 0
+    for i in 0..256 {
+        acc = acc | (s_red(sec(b + 8380417) - w.at(i)) << held.to_u64())
+        held = held + bits
+        while held >= 8 {
+            out.push((acc & 255).wrapping_to_u8())
+            acc = acc >> 8
+            held = held - 8
+        }
+    }
+    out
+}
+
+fn cat_secret(a: Secret<Bytes>, b: Secret<Bytes>) -> Secret<Bytes> {
+    var out = a
+    out.append(b)
+    out
+}
+
+// Algorithm 33, `RejBoundedPoly`, on a secret seed. Whether a nibble is
+// rejected is public by design (it does not depend on the accepted values),
+// so that flag is the one thing exposed. The SHAKE output is taken in a
+// length that is doubled until 256 coefficients are found.
+fn s_rej_bounded_poly(seed: Secret<Bytes>, eta: Int) -> List<Secret<U64>> {
+    let limit = if eta == 2 { 15 } else { 9 }
+    var len = 272
+    while true {
+        let stream = sha3.shake256_secret(seed, len)
+        var out: List<Secret<U64>> = List.new()
+        for i in 0..len {
+            let byte = stream.at(i).to_u64()
+            for half in 0..2 {
+                let b = if half == 0 { byte & 15 } else { byte >> 4 }
+                let accepted = ((b - limit.to_u64()) >> 63).expose().to_int()
+                if accepted == 1 && out.len() < 256 {
+                    if eta == 2 {
+                        let fifth = (b * 13) >> 6
+                        out.push(s_red(sec(2 + 8380417) - (b - fifth * 5)))
+                    } else {
+                        out.push(s_red(sec(4 + 8380417) - b))
+                    }
+                }
+            }
+        }
+        if out.len() == 256 {
+            return out
+        }
+        len = len * 2
+    }
+    List.new()
+}
+
+// Algorithm 31, `ExpandS`.
+fn s_expand_s(rho: Secret<Bytes>, p: Params) -> List<List<List<Secret<U64>>>> {
+    var s1: List<List<Secret<U64>>> = List.new()
+    for r in 0..p.l {
+        var seed = rho
+        seed.push(Secret.new(r.to_u8()))
+        seed.push(Secret.new(0))
+        s1.push(s_rej_bounded_poly(seed, p.eta))
+    }
+    var s2: List<List<Secret<U64>>> = List.new()
+    for r in 0..p.k {
+        var seed = rho
+        seed.push(Secret.new((r + p.l).to_u8()))
+        seed.push(Secret.new(0))
+        s2.push(s_rej_bounded_poly(seed, p.eta))
+    }
+    [s1, s2]
+}
+
+// Algorithm 34, `ExpandMask`, on a secret seed.
+fn s_expand_mask(rho: Secret<Bytes>, mu: Int, p: Params) -> List<List<Secret<U64>>> {
+    let c = 1 + bitlen(p.gamma1 - 1)
+    var y: List<List<Secret<U64>>> = List.new()
+    for r in 0..p.l {
+        var seed = rho
+        let n = mu + r
+        seed.push(Secret.new((n % 256).to_u8()))
+        seed.push(Secret.new((n / 256).to_u8()))
+        y.push(s_bit_unpack(sha3.shake256_secret(seed, 32 * c), c, p.gamma1))
+    }
+    y
+}
+
+// The values of a secret vector as public integers. Every call is an audit
+// site: the caller says why the values may be public.
+fn s_expose_vector(v: List<List<Secret<U64>>>) -> List<List<Int>> {
+    var out: List<List<Int>> = List.new()
+    for i in 0..v.len() {
+        var row: List<Int> = List.new()
+        for j in 0..256 {
+            row.push(v.at(i).at(j).expose().to_int())
+        }
+        out.push(row)
+    }
+    out
+}
+
+struct KeyBytes { pk: Bytes, sk: Secret<Bytes> }
+
+// Algorithm 6, `ML-DSA.KeyGen_internal`: the key pair for the secret
+// 32-byte seed. The public key is public; the private key stays secret.
+fn keygen_internal(xi: Secret<Bytes>, p: Params) -> KeyBytes {
     var seed = xi
-    seed.push(p.k.to_u8())
-    seed.push(p.l.to_u8())
-    let expanded = sha3.shake256(seed, 128)
-    let rho = expanded.slice(0, 32)
+    seed.push(Secret.new(p.k.to_u8()))
+    seed.push(Secret.new(p.l.to_u8()))
+    let expanded = sha3.shake256_secret(seed, 128)
+    // `rho` is the start of the public key.
+    let rho = expanded.slice(0, 32).expose()
     let rho_prime = expanded.slice(32, 96)
     let key = expanded.slice(96, 128)
     let zs = zetas()
     let a_hat = expand_a(rho, p)
-    let s = expand_s(rho_prime, p)
+    let s = s_expand_s(rho_prime, p)
     let s1 = s.at(0)
     let s2 = s.at(1)
-    let t = vec_add(ntt_inverse_vector(mat_vec(a_hat, ntt_vector(s1, zs)), zs), s2)
+    let t = s_vec_add(s_ntt_inverse_vector(s_mat_vec(a_hat, s_ntt_vector(s1, zs)), zs), s2)
+    // Power2Round (algorithm 35): `t1` is public, `t0` is not.
     var t1: List<List<Int>> = List.new()
-    var t0: List<List<Int>> = List.new()
+    var t0: List<List<Secret<U64>>> = List.new()
     for i in 0..p.k {
         var a1: List<Int> = List.new()
-        var a0: List<Int> = List.new()
+        var a0: List<Secret<U64>> = List.new()
         for j in 0..256 {
-            let r = power2round(t.at(i).at(j))
-            a1.push(r.at(0))
-            a0.push(md(r.at(1)))
+            let r1 = (t.at(i).at(j) + 4095) >> 13
+            a1.push(r1.expose().to_int())
+            a0.push(s_red(t.at(i).at(j) + 8380417 - r1 * 8192))
         }
         t1.push(a1)
         t0.push(a0)
     }
     let pk = pk_encode(rho, t1)
     let tr = sha3.shake256(pk, 64)
-    KeyBytes(pk: pk, sk: sk_encode(rho, key, tr, s1, s2, t0, p))
+    var sk = cat_secret(Secret.new(rho), key)
+    sk.append(Secret.new(tr))
+    let eta_bits = bitlen(2 * p.eta)
+    for i in 0..p.l {
+        sk.append(s_bit_pack(s1.at(i), eta_bits, p.eta))
+    }
+    for i in 0..p.k {
+        sk.append(s_bit_pack(s2.at(i), eta_bits, p.eta))
+    }
+    for i in 0..p.k {
+        sk.append(s_bit_pack(t0.at(i), 13, 4096))
+    }
+    KeyBytes(pk: pk, sk: sk)
 }
 
 // Algorithm 7, `ML-DSA.Sign_internal`: a signature of the message `m` (the
-// already-formatted `M'`) with the 32 bytes `rnd`.
-fn sign_internal(sk: Bytes, m: Bytes, rnd: Bytes, p: Params) -> Bytes {
+// already-formatted `M'`) with the secret key bytes `sk` and the 32 bytes
+// `rnd`. Rejection of an attempt is public by design: it is the one
+// decision made on secret values, and `z` is exposed only once accepted.
+fn sign_internal(sk: Secret<Bytes>, m: Bytes, rnd: Secret<Bytes>, p: Params) -> Bytes {
     let zs = zetas()
-    let k = sk_decode(sk, p)
-    let s1_hat = ntt_vector(k.s1, zs)
-    let s2_hat = ntt_vector(k.s2, zs)
-    let t0_hat = ntt_vector(k.t0, zs)
-    let a_hat = expand_a(k.rho, p)
-    let mu = sha3.shake256(cat(k.tr, m), 64)
-    let rho2 = sha3.shake256(cat(cat(k.key, rnd), mu), 64)
+    let eta_bits = bitlen(2 * p.eta)
+    let eb = 32 * eta_bits
+    let rho = sk.slice(0, 32).expose()
+    let key = sk.slice(32, 64)
+    let tr = sk.slice(64, 128).expose()
+    var at = 128
+    var s1: List<List<Secret<U64>>> = List.new()
+    for _ in 0..p.l {
+        s1.push(s_bit_unpack(sk.slice(at, at + eb), eta_bits, p.eta))
+        at = at + eb
+    }
+    var s2: List<List<Secret<U64>>> = List.new()
+    for _ in 0..p.k {
+        s2.push(s_bit_unpack(sk.slice(at, at + eb), eta_bits, p.eta))
+        at = at + eb
+    }
+    var t0: List<List<Secret<U64>>> = List.new()
+    for _ in 0..p.k {
+        t0.push(s_bit_unpack(sk.slice(at, at + 416), 13, 4096))
+        at = at + 416
+    }
+    let s1_hat = s_ntt_vector(s1, zs)
+    let s2_hat = s_ntt_vector(s2, zs)
+    let t0_hat = s_ntt_vector(t0, zs)
+    let a_hat = expand_a(rho, p)
+    let mu = sha3.shake256(cat(tr, m), 64)
+    let rho2 = sha3.shake256_secret(cat_secret(cat_secret(key, rnd), Secret.new(mu)), 64)
     let beta = p.tau * p.eta
     var kappa = 0
     while true {
-        let y = expand_mask(rho2, kappa, p)
-        let w = ntt_inverse_vector(mat_vec(a_hat, ntt_vector(y, zs)), zs)
+        let y = s_expand_mask(rho2, kappa, p)
+        let w = s_ntt_inverse_vector(s_mat_vec(a_hat, s_ntt_vector(y, zs)), zs)
+        // `w1` is the commitment that the signature's hash covers: public.
         var w1: List<List<Int>> = List.new()
         for i in 0..p.k {
             var row: List<Int> = List.new()
             for j in 0..256 {
-                row.push(high_bits(w.at(i).at(j), p.gamma2))
+                row.push(s_decompose(w.at(i).at(j), p.gamma2).hi.expose().to_int())
             }
             w1.push(row)
         }
         let c_tilde = sha3.shake256(cat(mu, w1_encode(w1, p.gamma2)), p.lambda / 4)
         let c_hat = ntt(sample_in_ball(c_tilde, p.tau), zs)
-        let cs1 = ntt_inverse_vector(scale(c_hat, s1_hat), zs)
-        let cs2 = ntt_inverse_vector(scale(c_hat, s2_hat), zs)
-        let z = vec_add(y, cs1)
-        let w_cs2 = vec_sub(w, cs2)
-        var r0_norm = 0
-        for i in 0..p.k {
+        let cs1 = s_ntt_inverse_vector(s_scale(c_hat, s1_hat), zs)
+        let cs2 = s_ntt_inverse_vector(s_scale(c_hat, s2_hat), zs)
+        let z = s_vec_add(y, cs1)
+        let w_cs2 = s_vec_sub(w, cs2)
+        // Whether any norm bound failed, as one bit.
+        var bad = sec(0)
+        for i in 0..p.l {
             for j in 0..256 {
-                let a = abs_int(low_bits(w_cs2.at(i).at(j), p.gamma2))
-                if a > r0_norm {
-                    r0_norm = a
-                }
+                bad = bad | (sec(1) - s_less(s_abs_centered(z.at(i).at(j)), p.gamma1 - beta))
             }
         }
-        if inf_norm(z) < p.gamma1 - beta && r0_norm < p.gamma2 - beta {
-            let ct0 = ntt_inverse_vector(scale(c_hat, t0_hat), zs)
+        for i in 0..p.k {
+            for j in 0..256 {
+                let low = s_decompose(w_cs2.at(i).at(j), p.gamma2).lo
+                bad = bad | (sec(1) - s_less(s_abs_signed(low), p.gamma2 - beta))
+            }
+        }
+        if bad.expose().to_int() == 0 {
+            let ct0 = s_ntt_inverse_vector(s_scale(c_hat, t0_hat), zs)
+            var worst = sec(0)
+            for i in 0..p.k {
+                for j in 0..256 {
+                    worst = worst | (sec(1) - s_less(s_abs_centered(ct0.at(i).at(j)), p.gamma2))
+                }
+            }
             var h: List<List<Int>> = List.new()
             var ones = 0
             for i in 0..p.k {
                 var row: List<Int> = List.new()
                 for j in 0..256 {
-                    let bit = make_hint(md(0 - ct0.at(i).at(j)), md(w_cs2.at(i).at(j) + ct0.at(i).at(j)), p.gamma2)
+                    let a = s_decompose(s_red(w_cs2.at(i).at(j) + ct0.at(i).at(j)), p.gamma2).hi
+                    let b = s_decompose(w_cs2.at(i).at(j), p.gamma2).hi
+                    let diff = a ^ b
+                    let bit = ((diff | (sec(0) - diff)) >> 63).expose().to_int()
                     ones = ones + bit
                     row.push(bit)
                 }
                 h.push(row)
             }
-            if inf_norm(ct0) < p.gamma2 && ones <= p.omega {
+            if worst.expose().to_int() == 0 && ones <= p.omega {
                 var sig = c_tilde
+                let zp = s_expose_vector(z)
                 for i in 0..p.l {
-                    sig.append(bit_pack(z.at(i), p.gamma1 - 1, p.gamma1))
+                    sig.append(bit_pack(zp.at(i), p.gamma1 - 1, p.gamma1))
                 }
                 sig.append(hint_pack(h, p))
                 return sig

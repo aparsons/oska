@@ -229,7 +229,7 @@ fn keygen_{n}(seed: String, pk_hash: String, sk_hash: String) -> String {{
                 if digest(pair.public_key.to_bytes()) != pk_hash {{
                     return "pk differs"
                 }}
-                if digest(pair.private_key.to_bytes()) != sk_hash {{
+                if digest(pair.private_key.expose().expose()) != sk_hash {{
                     return "sk differs"
                 }}
                 "ok"

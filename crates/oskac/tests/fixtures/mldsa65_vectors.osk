@@ -34,7 +34,7 @@ fn with_seed(seed: Array<U8, 32>, rnd: Array<U8, 32>, msg: String, ctx: String, 
             if sha3.sha3_256(pair.public_key.to_bytes()).to_hex() != pk_hash {
                 return "pk differs"
             }
-            if sha3.sha3_256(pair.private_key.to_bytes()).to_hex() != sk_hash {
+            if sha3.sha3_256(pair.private_key.expose().expose()).to_hex() != sk_hash {
                 return "sk differs"
             }
             match mldsa.sign_65(pair.private_key, hex(msg), hex(ctx), rnd) {
