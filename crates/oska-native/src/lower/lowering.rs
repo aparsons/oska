@@ -272,6 +272,21 @@ impl<'p> Lowering<'p> {
         } else {
             body.call_runtime("stack_new", vec![size], NOWHERE)?
         };
+        if body.lowering.threads {
+            // A panic that ends on a worker is finished by the worker's
+            // task (`worker_panicked`), reached by this address, so that
+            // a program not built for threads never holds it.
+            let hook = body.lowering.request(
+                Instance::Function {
+                    source: Source::Runtime,
+                    name: "worker_panicked".to_string(),
+                    type_args: Vec::new(),
+                },
+                NOWHERE,
+            );
+            let hook = body.function_address(hook);
+            body.call_runtime("panic_hook_set", vec![hook], NOWHERE)?;
+        }
         if body.lowering.arena_selftest {
             let job = body.lowering.request(
                 Instance::Function {

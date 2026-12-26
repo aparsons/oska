@@ -822,3 +822,105 @@ fn a_run_under_a_limit_never_dispatches_a_task() {
         assert!(!dispatches(limits), "{limits:?}");
     }
 }
+
+/// What the program writes between a task's spawn and its join is still
+/// written when the task panics: the panic comes out at the join, as it
+/// does when tasks run in order.
+const OUTPUT_BEFORE_THE_JOIN: &str = "fn boom(items: List<Int>, at: Int) -> Int {
+    items.at(at)
+}
+
+fn busy(n: Int) -> Int {
+    var total = 0
+    var i = 0
+    while i < n {
+        total = total + i
+        i = i + 1
+    }
+    total
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let total = scope |s| {
+        let bad = s.spawn(|| boom([1, 2, 3], 9))
+        let _ = busy(3000000)
+        io.println(\"before the join\")?
+        bad.join()
+    }
+    io.println(\"{total}\")
+}
+";
+
+#[test]
+fn a_task_panic_on_a_worker_comes_out_at_the_join() {
+    let plain = build_run_all(OUTPUT_BEFORE_THE_JOIN, false);
+    assert_eq!(plain.0, 101, "{plain:?}");
+    assert!(plain.1.contains("before the join"), "{plain:?}");
+    for _ in 0..10 {
+        assert_eq!(build_run_all(OUTPUT_BEFORE_THE_JOIN, true), plain);
+    }
+}
+
+/// Of several panicking tasks that nobody joins, the first spawned is the
+/// one the end of the block raises.
+const FIRST_PANIC: &str = "fn boom(items: List<Int>, at: Int) -> Int {
+    items.at(at)
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    scope |s| {
+        let _ = s.spawn(|| boom([1], 5))
+        let _ = s.spawn(|| boom([1, 2], 6))
+        let _ = s.spawn(|| boom([1, 2, 3], 7))
+        let _ = s.spawn(|| boom([1, 2, 3, 4], 8))
+    }
+    io.println(\"not reached\")
+}
+";
+
+#[test]
+fn the_first_panic_in_spawn_order_ends_the_scope() {
+    let plain = build_run_all(FIRST_PANIC, false);
+    assert_eq!(plain.0, 101, "{plain:?}");
+    for _ in 0..20 {
+        assert_eq!(build_run_all(FIRST_PANIC, true), plain);
+    }
+}
+
+/// Joining a later task after an earlier one has panicked raises the
+/// earlier panic, as the interpreter's join does, and the later task's
+/// output is never written.
+const EARLIER_PANIC_AT_A_LATER_JOIN: &str = "fn boom(items: List<Int>, at: Int) -> Int {
+    items.at(at)
+}
+
+fn busy(n: Int) -> Int {
+    var total = 0
+    var i = 0
+    while i < n {
+        total = total + i
+        i = i + 1
+    }
+    total
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let total = scope |s| {
+        let _first = s.spawn(|| boom([1], 5))
+        let later = s.spawn(|| busy(10))
+        let _ = busy(5000000)
+        io.println(\"before the join\")?
+        later.join()
+    }
+    io.println(\"{total}\")
+}
+";
+
+#[test]
+fn an_earlier_panic_comes_out_at_the_join_of_a_later_task() {
+    let plain = build_run_all(EARLIER_PANIC_AT_A_LATER_JOIN, false);
+    assert_eq!(plain.0, 101, "{plain:?}");
+    for _ in 0..10 {
+        assert_eq!(build_run_all(EARLIER_PANIC_AT_A_LATER_JOIN, true), plain);
+    }
+}
