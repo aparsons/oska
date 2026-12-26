@@ -6,6 +6,7 @@ use crate::authority_gate::Gate;
 use crate::check::{check_file, check_flags, finish_check, render_report};
 use crate::cli::Flags;
 use crate::places::{from_here, report_from_here, Places};
+use crate::policy_gate::{self, Stopped};
 use crate::run::{finish_run, refuse_unsupported, run_file, Gated, RunOptions};
 use crate::test::{finish_test, settle_snapshots, test_file};
 use crate::{
@@ -167,6 +168,17 @@ pub(crate) fn on_package(
         dir,
         json,
     };
+    // Ask the policy before anything runs or is written.
+    let (stopped, grant) = match command {
+        Command::Build(_) => (Stopped::Build, None),
+        Command::Release(_) => (Stopped::Release, None),
+        Command::Run(run) => (Stopped::Run, run.grant),
+        Command::Profile(options) => (Stopped::Run, options.grant),
+        _ => (Stopped::Run, None),
+    };
+    if let Some(code) = policy_gate::refuse(&report, json, dir, grant, stopped) {
+        return code;
+    }
     if let Command::Profile(options) = command {
         return crate::profile::on_package(&report, program, dir, &places, flags, options);
     }

@@ -474,3 +474,105 @@ fn a_refusal_of_the_signed_fields_names_the_edits() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/policy_scope/refused.json.txt");
     assert_golden_file(&golden, &shown);
 }
+
+/// Every command that runs the program or writes an executable of it, with
+/// `extra` flags on `run`, refuses it for `why`, and writes nothing.
+fn assert_no_command_passes(p: &Project, extra: &[&str], why: &str) {
+    let key = p.dir.join("keys").join("key");
+    let key = key.to_str().expect("a UTF-8 path");
+    let mut run = vec!["run", "."];
+    run.extend_from_slice(extra);
+    let mut interpreted = run.clone();
+    interpreted.push("--interpret");
+    for args in [
+        &run[..],
+        &interpreted,
+        &["build", ".", "-o", "out"],
+        &["build", ".", "--target", "all", "-o", "dist"],
+        &[
+            "release",
+            ".",
+            "--version",
+            "1.0.0",
+            "--key",
+            key,
+            "-o",
+            "dist",
+        ],
+        &["profile", ".", "--main"],
+    ] {
+        // `profile` takes no grant.
+        if args[0] == "profile" && !extra.is_empty() {
+            continue;
+        }
+        assert_unauthorized(&p.oskac(args), why);
+        assert!(!p.ws().join("out").exists(), "{args:?}");
+        assert!(!p.ws().join("dist").exists(), "{args:?}");
+    }
+    assert_unauthorized(&p.oskac(&["test", ".", "--integration"]), "--integration");
+}
+
+#[test]
+fn run_build_and_release_refuse_an_unsigned_approved_kind() {
+    let p = project!("gated-approved", SOURCE);
+    p.approve(1, SIGNED_APPROVED);
+    assert_ok(&p.oskac(&["run", "."]));
+    assert_ok(&p.oskac(&["build", ".", "-o", "../built"]));
+    widen_approved(&p);
+    assert_no_command_passes(&p, &[], "adds `Clock`");
+}
+
+#[test]
+fn run_build_and_release_refuse_a_program_past_the_signed_grant() {
+    let p = project!("gated-grant", SOURCE);
+    let grant = p.baseline();
+    p.write(
+        "src/main.osk",
+        &SOURCE.replace("(io: Stdout)", "(io: Stdout, clock: Clock)"),
+    );
+    p.approve(
+        1,
+        &format!("{SIGNED_APPROVED}, \"grant\": {}", grant.trim_end()),
+    );
+    assert_no_command_passes(&p, &[], "goes past the signed `grant`");
+}
+
+#[test]
+fn a_run_with_a_grant_file_past_the_signed_grant_is_refused() {
+    let p = project!("gated-grant-file", SOURCE);
+    let grant = p.baseline();
+    p.approve(
+        1,
+        &format!("{SIGNED_APPROVED}, \"grant\": {}", grant.trim_end()),
+    );
+    p.write("grant.json", &grant);
+    assert_ok(&p.oskac(&["run", ".", "--grant=grant.json"]));
+    p.write(
+        "grant.json",
+        &grant.replace("\"Stdout\"", "\"Stdout\",\"Net\""),
+    );
+    assert_unauthorized(
+        &p.oskac(&["run", ".", "--grant=grant.json"]),
+        "the grant file grant.json",
+    );
+}
+
+#[test]
+fn run_build_and_release_refuse_a_raised_ceiling() {
+    let p = project!("gated-ceiling", &ceiling_source("Confidential"));
+    p.approve(
+        1,
+        &format!("{SIGNED_APPROVED}, \"ceilings\": {{\"HostConnect\": \"Internal\"}}"),
+    );
+    assert_no_command_passes(&p, &[], "above the signed ceiling `Internal`");
+}
+
+#[test]
+fn run_build_and_release_refuse_a_changed_protected_file() {
+    let p = project!("gated-protected", SOURCE);
+    p.write("kept.txt", "kept\n");
+    protect(&p, 1, "kept.txt", KEPT);
+    assert_ok(&p.oskac(&["run", "."]));
+    p.write("kept.txt", "weaker\n");
+    assert_no_command_passes(&p, &[], "kept.txt` changed");
+}

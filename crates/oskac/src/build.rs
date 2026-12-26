@@ -43,6 +43,7 @@ use crate::cache::{self, Cached};
 use crate::check::print_diagnostics;
 use crate::cli::Flags;
 use crate::places::Places;
+use crate::policy_gate::{self, Stopped};
 use crate::release;
 use crate::source::read_source;
 
@@ -172,6 +173,13 @@ pub fn file(
             .collect();
         return goal.refuse(&diagnostics, json, ExitCode::FAILURE);
     };
+    let stopped = match goal {
+        Goal::Build(_) => Stopped::Build,
+        Goal::Release(_) => Stopped::Release,
+    };
+    if let Some(code) = policy_gate::refuse(&report, json, path, None, stopped) {
+        return code;
+    }
     let stem = Path::new(path)
         .file_stem()
         .map_or_else(|| path.to_string(), |s| s.to_string_lossy().into_owned());

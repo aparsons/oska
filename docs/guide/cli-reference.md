@@ -30,8 +30,13 @@ USAGE:
                                            Oska home, or --policy-key), verify
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
-                                           does not cover, with --guard too
+                                           does not cover, with --guard too.
+                                           run, build, release and profile
+                                           --main do the same and take --policy
+                                           and --policy-key, and test
+                                           --integration is always refused
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--policy=<file>] [--policy-key=<public-key>]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
@@ -290,8 +295,8 @@ USAGE:
 | `--embed-obscure` | `build` | Obscure every embedded asset in the build with a key compiled into the binary; raises the cost of a casual scan, never a substitute for `--embed-encrypt`'s externally supplied key. The two flags compose. Any other command given it is a usage error (exit code 2). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release`, `policy` | The SSH private key that signs the release's `SHA256SUMS`, or, for `policy sign`, the authority policy. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
-| `--policy-key=<file>` | `check`, `policy` | The public key a policy's signature is checked with, instead of `policy.pub` in the Oska home. Also written `--policy-key <file>`. Any other command given it is a usage error (exit code 2). |
-| `--policy=<file>` | `check` | The signed [authority policy](#policy-enforcement) to enforce, instead of `oska-policy.json`. An empty or repeated flag, or the flag on any other command, is a usage error (exit code 2). |
+| `--policy-key=<file>` | `check`, `run`, `build`, `release`, `profile --main`, `test --integration`, `policy` | The public key a policy's signature is checked with, instead of `policy.pub` in the Oska home. Also written `--policy-key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--policy=<file>` | `check`, `run`, `build`, `release`, `profile --main`, `test --integration` | The signed [authority policy](#policy-enforcement) to enforce, instead of `oska-policy.json`. An empty or repeated flag, or the flag on any other command, is a usage error (exit code 2). |
 | `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |
 | `--dry-run` | `fix` | Print the diff the fixes would make, and write nothing. The other commands accept the flag and ignore it. |
 | `--placeholders` | `fix` | Also apply fixes whose applicability is `placeholders`, such as `E0253`'s `todo()` arms. The other commands accept the flag and ignore it. |
@@ -575,7 +580,15 @@ With `--format=json`, a refusal is `{"ok":false,"error":"<kind>","message":"..."
 
 ### Policy enforcement
 
-`oskac check` enforces the policy when a **policy key** is configured: `policy.pub` is in the Oska home, or `--policy-key` or `--policy` is given. With none, `check` is as before and nothing is enforced; the result of a `--baseline` comparison is **advisory**. `run` and `build` do not enforce a policy yet.
+`oskac check`, `run`, `build` and `release` and `profile --main` enforce the policy, and `test --integration` is refused, when a **policy key** is configured: `policy.pub` is in the Oska home, or `--policy-key` or `--policy` is given. With none, they are as before and nothing is enforced; the result of a `--baseline` comparison is **advisory**.
+
+A command other than `check` asks the policy after the program checks and before anything runs or is written, on either backend and with a cached executable too. A refusal is exit code 3 with the same `error: unauthorized: ...` line and `; the program was not run`, `nothing was built` or `nothing was released`, after the diff on standard error. With `--format=json` it is one object with `policy` and `verdict`: on standard error for a run (with `error`), and on standard output for `build` (`"output":null`) and `release` (`"directory":null`). With `--grant`, the [authority grant](#authority-grant) must also be within the policy's `baseline` (and its `grant`, if it signs one); a wider one is `unauthorized`, also for `check`. The run is still limited by the grant.
+
+**`test --integration` is always refused** under a policy key: exit code 3, `error: unauthorized: ...`, no test runs, even when the program is within the policy (with `--format=json`, `{"ok":false,"error":"unauthorized","message":...,"verdict":"unauthorized"}` on standard output). Integration tests use real capabilities (`t.fs`, `t.net`, the clock), and the policy compares no authority of a `test` block, so it cannot cover them. A finer rule, which compares what `test` blocks use, is a follow-up. Until then, run integration tests where no policy key is configured.
+
+**No cached executable** is used under a policy key: `run`, `test`, `build` and `release` neither read nor write native entries of the build cache, since whoever can write the cache folder could plant one. A command without policy flags knows of a key only by `policy.pub` in the Oska home.
+
+**Not gated:** `test` and `profile` without `--integration` or `--main`, which give the program only stand-in capabilities; `verify`, whose tests are such a `test` run; the Claude Code hook; and an executable already built, which carries no policy.
 
 The policy's `baseline` key holds what a person approved: an [authority baseline](#authority-baseline), as `--update-baseline` writes it. The program is compared with it by the baseline's rules. A policy without the key approves nothing. To approve a change:
 
@@ -590,7 +603,7 @@ A policy covers one **project**. Its signed `project` must equal the package `na
 
 The policy file is `--policy=<file>`, else `oska-policy.json` in the package directory, or in the current directory when a file or standard input is checked. A program the verified policy covers passes as before. Otherwise the exit code is 3 and `verdict` is `unauthorized`, standard output shows the diff to sign (a `baseline:` section against the policy), and standard error says why. With `--format=json` the report has a `policy` object just before `verdict`: `status` is `verified` (with `file`, `project`, `version`, `key` and `key_file`) or `unauthorized` (with `file`, `reason`, `widenings` and `sign`, the [authority diff](#authority-baseline) from what is approved to the program).
 
-Beside `project`, `version` and `baseline`, a policy may hold four fields. Changing what any of them covers needs a new signature, and `oskac check` says in `reason` what is past it. A field of the wrong shape is `unauthorized`.
+Beside `project`, `version` and `baseline`, a policy may hold four fields. Changing what any of them covers needs a new signature, and every command that asks the policy says what is past it (in `reason` with `--format=json`). A field of the wrong shape is `unauthorized`.
 
 ```json
 "approved": {"wire": ["Net"]},
@@ -600,15 +613,15 @@ Beside `project`, `version` and `baseline`, a policy may hold four fields. Chang
 ```
 
 - `approved`: the kinds each dependency's entry in `oska.toml [approved]` may name. A kind covered by a signed one passes. **A policy without the field refuses every approved kind**, so a package with dependencies needs it.
-- `grant`: an [authority grant](#authority-grant). The program must stay within it, and so must a `--grant` file given to the same check.
+- `grant`: an [authority grant](#authority-grant). The program must stay within it, and so must a `--grant` file given to the same command.
 - `ceilings`: the highest classification a function or `[approved]` may name for `HostConnect` and `Connection` (a `Connection` with no entry takes `HostConnect`'s), whatever `baseline` says. Without it, only the baseline bounds a ceiling.
 - `protected`: files of the package that must stay byte for byte what was signed. A path is relative to the package directory, written with `/`, and names a regular file. A missing file, a path outside the package, or a symlink at any part of it is refused. The refusal of a changed file names its current `sha256`; `sha256sum <file>` gives the same. The bytes are those in the working tree, so fix line endings in `.gitattributes` if you check on Windows too.
 
-A policy with a top-level field other than `project`, `version`, `baseline` and these four is refused by `policy sign`, `verify`, `canonical` and `check`, so a misspelled field does not silently sign nothing.
+A policy with a top-level field other than `project`, `version`, `baseline` and these four is refused by `policy sign`, `verify` and `canonical` and by every command that asks the policy, so a misspelled field does not silently sign nothing.
 
 A refusal by one of the four names the field to edit and the edit, on standard error and, with `--format=json`, in `policy.sign_fields` (an array of `field` and `change`); `policy.widenings` lists what is past them too.
 
-It fails closed. A policy that is missing, unsigned, changed after signing, signed by another key or older than one accepted before makes every check `unauthorized`, even of a program that widens nothing, and no flag turns a configured key off. So a key in the Oska home means every project checked by that user needs a signed policy. A key or a rollback state directory (`policy/` in the Oska home) inside the workspace, directly or through a link, is refused, and so is one that cannot be resolved. The workspace is the current directory, the checked directory, a repository or package that holds either, and whatever sits directly in any directory above either (so `--policy-key=../own.pub` is refused with no `.git` or `oska.toml`). The home directory and the file system's root are excepted. So keep the key in the Oska home, or in a directory of its own that is not above the project. What this cannot detect: a key elsewhere that the agent can write, such as in a sibling directory of a project with no `.git` above both, directly in the home directory, or anywhere else your user account can write. A result is never taken from the build cache.
+It fails closed. A policy that is missing, unsigned, changed after signing, signed by another key or older than one accepted before makes every check `unauthorized`, even of a program that widens nothing, and no flag turns a configured key off. So a key in the Oska home means every project checked by that user needs a signed policy. A key or a rollback state directory (`policy/` in the Oska home) inside the workspace, directly or through a link, is refused, and so is one that cannot be resolved. The workspace is the current directory, the checked directory, a repository or package that holds either, and whatever sits directly in any directory above either (so `--policy-key=../own.pub` is refused with no `.git` or `oska.toml`). The home directory and the file system's root are excepted. So keep the key in the Oska home, or in a directory of its own that is not above the project. What this cannot detect: a key elsewhere that the agent can write, such as in a sibling directory of a project with no `.git` above both, directly in the home directory, or anywhere else your user account can write. A check result is never taken from the build cache.
 
 The gate is only as strong as the key's custody and the command that runs it: keep the private key where the agent's tools cannot read it, and run the check, with its environment (`OSKA_HOME`, `HOME`) and flags, from a place the agent cannot edit, such as CI. `--grant`, `--baseline` and [`--guard`](#weakening-guard) still apply beside the policy. The baseline rules do not fail on a changed attenuation root: a broader one, such as `restrict_to("data")` changed to `restrict_to("/")`, is listed in the diff but does not widen the authority, so **the policy does not catch it**. Review `new_attenuations` yourself.
 

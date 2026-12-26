@@ -106,11 +106,19 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     }
     crate::dependencies::configure(line.package_cache.as_deref(), flags.locked);
     let updating = positional.as_slice() == ["self", "update"];
+    // The commands the policy gates: `check`, and whatever runs a program
+    // on the real OS or makes an executable of it.
+    let gated = match positional.first() {
+        Some(&("check" | "run" | "build" | "release")) => true,
+        Some(&"test") => flags.integration,
+        Some(&"profile") => flags.main,
+        _ => false,
+    };
     // Only `release` has a version; only `release` and `policy` have a key.
     if (line.key.is_some() && !matches!(positional.first(), Some(&("release" | "policy"))))
         || (line.version.is_some() && !updating && positional.first() != Some(&"release"))
-        || (line.policy_key.is_some() && !matches!(positional.first(), Some(&("policy" | "check"))))
-        || (line.policy.is_some() && positional.first() != Some(&"check"))
+        || (line.policy_key.is_some() && !gated && positional.first() != Some(&"policy"))
+        || (line.policy.is_some() && !gated)
         || line.policy.as_deref() == Some("")
     {
         eprint!("{USAGE}");
@@ -210,8 +218,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         oska_run::set_workers(count);
     }
-    if positional.first() == Some(&"check") {
+    if gated {
         crate::policy_gate::configure(line.policy.as_deref(), line.policy_key.as_deref());
+    }
+    if positional.first() == Some(&"test") && crate::policy_gate::enforced() {
+        return crate::policy_gate::refuse_integration_tests(flags.json);
     }
     let filter = line.filter.as_deref();
     // Only `context` and `effects` take a function; only `context` takes a position.
