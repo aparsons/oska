@@ -1204,6 +1204,7 @@ fn new_thread_block() -> Int {
 //   3 workers started, 4 most workers, 5 the size of a worker's stack
 //   6 7 8 9 12 what a worker's call stack records start with
 //   10 workers asleep, 11 the sleepers' futex word (a count of submissions)
+//   13 the address of `worker_panicked`
 // A worker takes an item off the queue and calls `runner(argument)`.
 
 // The futex operations: wait and wake with the private flag, which a
@@ -1303,6 +1304,12 @@ fn worker_entry(argument: Int) {
         rt_mem_load64(pool_word(8)),
         rt_mem_load64(pool_word(9)),
     )
+    // A worker: its thread block says so (word 5), and holds the buffer
+    // that a panic's report is captured in (word 4).
+    let capture = alloc(8192)
+    rt_mem_store64(capture, 0)
+    set_thread_word(4, capture)
+    set_thread_word(5, 1)
     let lock = pool_word(0)
     mutex_lock(lock)
     while true {
@@ -3633,6 +3640,9 @@ fn frames_word(index: Int) -> Int {
 // End a panic's report: the frames of the running calls, as many as it
 // lists and a count of the rest, then the end; and exit with 101.
 fn panic_end() {
+    if rt_mem_threads() != 0 {
+        panic_on_worker(1)
+    }
     if rt_mem_load64(arena(50)) != 0 {
         let fd = report_fd()
         write_frames(fd)
@@ -3669,6 +3679,9 @@ fn write_frames(fd: Int) {
 // End a report whose static text names its one frame, and exit with 101:
 // the memory limit's, which no call can be blamed for.
 fn panic_end_alone() {
+    if rt_mem_threads() != 0 {
+        panic_on_worker(0)
+    }
     if rt_mem_load64(arena(50)) != 0 {
         let _ = write_text(report_fd(), rt_mem_as_text(rt_mem_load64(frames_word(0))))
     }
@@ -4242,10 +4255,14 @@ fn print_error_line(line: String) -> Int {
 // Write all of `text` to `fd`: 0, or the negative `errno` of the write
 // that failed. A write to stderr is preceded by stdout's.
 fn write_text(fd: Int, text: String) -> Int {
+    let object = rt_mem_text(text)
+    if capturing() != 0 {
+        capture_append(capturing(), rt_mem_add(object, 16), rt_mem_load64(rt_mem_add(object, 8)))
+        return 0
+    }
     if fd == 2 {
         let _ = flush_stdout()
     }
-    let object = rt_mem_text(text)
     write_all(fd, rt_mem_add(object, 16), rt_mem_load64(rt_mem_add(object, 8)))
 }
 
@@ -4263,6 +4280,10 @@ fn io_count(count: Int) -> Int {
 // Write the `count` bytes at `buf` to `fd`, however many writes it takes:
 // 0, or the negative `errno` of the write that failed.
 fn write_all(fd: Int, buf: Int, count: Int) -> Int {
+    if capturing() != 0 {
+        capture_append(capturing(), buf, count)
+        return 0
+    }
     var at = buf
     var left = count
     while left > 0 {
@@ -6089,11 +6110,14 @@ fn embedded_key(key_kind: Int, key_name: String) -> Option<Bytes> {
 
 // A new scope, open, with no tasks: its address.
 pub fn scope_new() -> Int {
-    let object = alloc(40)
+    let object = alloc(64)
+    rt_mem_store64(rt_mem_add(object, 56), 0)
     rt_mem_store64(rt_mem_add(object, 8), 0)
     rt_mem_store64(rt_mem_add(object, 16), 0)
     rt_mem_store64(rt_mem_add(object, 24), 0)
     rt_mem_store64(rt_mem_add(object, 32), 0)
+    rt_mem_store64(rt_mem_add(object, 40), 0)
+    rt_mem_store64(rt_mem_add(object, 48), 0)
     object
 }
 
@@ -6101,8 +6125,11 @@ pub fn scope_new() -> Int {
 // the queue's queue. It has two references: the caller's, and the queue's.
 // It holds one to `queue` and takes over the caller's to `code`.
 pub fn task_new(queue: Int, runner: Int, code: Int) -> Int {
-    let task = alloc(56)
+    let task = alloc(80)
     rt_mem_store64(task, 2)
+    rt_mem_store64(rt_mem_add(task, 56), 0)
+    rt_mem_store64(rt_mem_add(task, 64), 0)
+    rt_mem_store64(rt_mem_add(task, 72), 0)
     let _ = rt_mem_count_add(queue, 1)
     rt_mem_store64(rt_mem_add(task, 8), queue)
     rt_mem_store64(rt_mem_add(task, 16), runner)
@@ -6112,6 +6139,8 @@ pub fn task_new(queue: Int, runner: Int, code: Int) -> Int {
     rt_mem_store64(rt_mem_add(task, 48), 0)
     if rt_mem_threads() != 0 {
         let _ = rt_mem_count_add(rt_mem_add(queue, 32), 1)
+        // Its place in the scope's spawn order, to pick the first panic.
+        rt_mem_store64(rt_mem_add(task, 56), rt_mem_count_add(rt_mem_add(queue, 48), 1))
         mutex_lock(pool_word(0))
     }
     let tail = rt_mem_load64(rt_mem_add(queue, 24))
@@ -6167,21 +6196,46 @@ pub fn task_retain(task: Int) {
 // 1 when this thread has claimed the queued task `task` to run it, 0 when
 // another has.
 pub fn task_claim(task: Int) -> Int {
-    if rt_mem_cas(rt_mem_add(task, 40), 0, 2) == 0 {
-        return 1
+    // Counted as running before the claim, so that no thread sees the
+    // scope quiet while a claim is on its way.
+    let running = rt_mem_add(rt_mem_load64(rt_mem_add(task, 8)), 56)
+    let _ = rt_mem_count_add(running, 1)
+    if rt_mem_cas(rt_mem_add(task, 40), 0, 2) != 0 {
+        task_stopped(running)
+        return 0
     }
-    0
+    if thread_word(5) != 0 {
+        // A worker: remember the task it runs, and start its report's
+        // capture (a worker writes only a panic's report).
+        rt_mem_store64(rt_mem_add(task, 72), thread_word(3))
+        if thread_word(3) == 0 {
+            rt_mem_store64(thread_word(4), 0)
+        }
+        set_thread_word(3, task)
+    }
+    1
+}
+
+// One task fewer runs on the scope whose count of them is `running`:
+// wake whoever waits for the scope to be quiet.
+fn task_stopped(running: Int) {
+    let _ = rt_mem_count_add(running, -1)
+    let _ = rt_sys_futex(running, futex_wake_op(), 2147483647)
 }
 
 // The task `task` has run: publish it, wake whoever waits for it, and count
 // it off its scope's pending tasks.
 pub fn task_finish(task: Int) {
+    if thread_word(5) != 0 {
+        set_thread_word(3, rt_mem_load64(rt_mem_add(task, 72)))
+    }
     let state = rt_mem_add(task, 40)
     let _ = rt_mem_count_add(state, -1)
     let _ = rt_sys_futex(state, futex_wake_op(), 2147483647)
     let pending = rt_mem_add(rt_mem_load64(rt_mem_add(task, 8)), 32)
     let _ = rt_mem_count_add(pending, -1)
     let _ = rt_sys_futex(pending, futex_wake_op(), 2147483647)
+    task_stopped(rt_mem_add(rt_mem_load64(rt_mem_add(task, 8)), 56))
 }
 
 // What a thread waits for, in a program built for threads: the task
@@ -6190,7 +6244,7 @@ pub fn task_finish(task: Int) {
 pub fn task_status(owner: Int, until: Int) -> Int {
     if until != 0 {
         let state = rt_mem_count_add(rt_mem_add(until, 40), 0)
-        if state == 1 {
+        if state == 1 || state == 3 {
             return 0
         }
         return rt_mem_add(state, 1)
@@ -6209,6 +6263,165 @@ pub fn task_sleep(owner: Int, until: Int, seen: Int) {
         word = rt_mem_add(until, 40)
     }
     let _ = rt_sys_futex(word, futex_wait_op(), rt_mem_sub(seen, 1))
+}
+
+// ---- A panic in a task that runs on a worker -----------------------------
+//
+// The interpreter returns a task's panic at its `join`, or at the end of
+// its scope, in spawn order; the program goes on until then. A worker
+// cannot unwind, so a worker's panic report is captured instead of
+// written: while it runs a task, `write_all` appends to the worker's
+// capture buffer `[length][bytes]` (word 4 of its thread block; word 3
+// is the task it runs, word 5 says it is a worker). `worker_panicked`
+// marks the task, and the tasks that wait for it on the same stack, as
+// panicked (state 3) with that buffer, notes the first of them in spawn
+// order on the scope (word 5), counts them off the scope's pending
+// tasks, and parks the worker for good: the program ends when the panic
+// is raised. `task_check` (a join) and `scope_check` (the end of a
+// block) raise it on the thread that waits, which writes the capture and
+// then its own frames, as a panic that runs in order would.
+
+// The address of word `index` of this thread's block.
+fn thread_word(index: Int) -> Int {
+    rt_mem_load64(rt_mem_add(rt_mem_thread_block(), rt_mem_shl(index, 3)))
+}
+
+fn set_thread_word(index: Int, value: Int) {
+    rt_mem_store64(rt_mem_add(rt_mem_thread_block(), rt_mem_shl(index, 3)), value)
+}
+
+// Whether this thread is a worker that runs a task, so that its writes
+// are a panic's report: the capture buffer, or 0.
+fn capturing() -> Int {
+    if rt_mem_threads() != 0 {
+        if thread_word(3) != 0 {
+            return thread_word(4)
+        }
+    }
+    0
+}
+
+// Append the `count` bytes at `buf` to the capture buffer `capture`, as
+// many as fit.
+fn capture_append(capture: Int, buf: Int, count: Int) {
+    let have = rt_mem_load64(capture)
+    var take = count
+    if have + take > 8184 {
+        take = 8184 - have
+    }
+    if take > 0 {
+        copy_bytes(rt_mem_add(rt_mem_add(capture, 8), have), buf, take)
+        rt_mem_store64(capture, have + take)
+    }
+}
+
+// The address of `worker_panicked`, which `_start` of a program built for
+// threads stores (word 13 of the pool), so that no other program holds the
+// code, which waits on a futex.
+pub fn panic_hook_set(address: Int) {
+    rt_mem_store64(pool_word(13), address)
+}
+
+// A panic is ending on this thread: if the thread runs a task of the
+// pool, `worker_panicked` finishes it, and does not return.
+fn panic_on_worker(frames: Int) {
+    if thread_word(3) != 0 {
+        let hook = rt_mem_load64(pool_word(13))
+        if hook != 0 {
+            let _ = rt_mem_call(hook, frames)
+        }
+    }
+}
+
+// A panic is ending on this thread. If it is a worker running a task,
+// finish the panic by the task, and never return. `frames` says whether
+// the report lists the frames.
+pub fn worker_panicked(frames: Int) {
+    let task = thread_word(3)
+    if task == 0 {
+        return
+    }
+    let capture = thread_word(4)
+    if frames != 0 {
+        write_frames(report_fd())
+    }
+    var at = task
+    while at != 0 {
+        rt_mem_store64(rt_mem_add(at, 64), capture)
+        let _ = rt_mem_count_add(rt_mem_add(at, 40), 1)
+        // The first panic of the scope in spawn order: the scope keeps a
+        // reference to it.
+        let owner = rt_mem_load64(rt_mem_add(at, 8))
+        let _ = rt_mem_count_add(at, 1)
+        var placed = false
+        while !placed {
+            let seen = rt_mem_load64(rt_mem_add(owner, 40))
+            if seen != 0 && rt_mem_load64(rt_mem_add(seen, 56)) <= rt_mem_load64(rt_mem_add(at, 56)) {
+                placed = true
+            } else if rt_mem_cas(rt_mem_add(owner, 40), seen, at) == seen {
+                placed = true
+            }
+        }
+        let _ = rt_sys_futex(rt_mem_add(at, 40), futex_wake_op(), 2147483647)
+        let _ = rt_mem_count_add(rt_mem_add(owner, 32), -1)
+        let _ = rt_sys_futex(rt_mem_add(owner, 32), futex_wake_op(), 2147483647)
+        task_stopped(rt_mem_add(owner, 56))
+        at = rt_mem_load64(rt_mem_add(at, 72))
+    }
+    set_thread_word(3, 0)
+    // Park: nothing wakes this word.
+    while true {
+        let _ = rt_sys_futex(rt_mem_add(rt_mem_thread_block(), 64), futex_wait_op(), 0)
+    }
+}
+
+// The end of a block is about to start the next queued task of `owner`
+// itself. Wait until no task of the scope runs on a worker, so that a
+// panic of an earlier task comes first; then raise the first panic if
+// there is one.
+pub fn scope_quiet(owner: Int) {
+    var running = rt_mem_count_add(rt_mem_add(owner, 56), 0)
+    while running != 0 {
+        let _ = rt_sys_futex(rt_mem_add(owner, 56), futex_wait_op(), running)
+        running = rt_mem_count_add(rt_mem_add(owner, 56), 0)
+    }
+    scope_check(owner)
+}
+
+// A join of `task` has waited for it: if it panicked, raise its panic.
+pub fn task_check(task: Int) {
+    if rt_mem_count_add(rt_mem_add(task, 40), 0) == 3 {
+        raise_task_panic(task)
+    }
+}
+
+// The end of a block has waited for every task of `scope`: raise the first
+// panic of them in spawn order, if there is one.
+pub fn scope_check(owner: Int) {
+    let first = rt_mem_load64(rt_mem_add(owner, 40))
+    if first != 0 {
+        raise_task_panic(first)
+    }
+}
+
+// Write what the worker captured of `task`'s panic, then end the report
+// here, with this thread's frames.
+fn raise_task_panic(task: Int) {
+    let capture = rt_mem_load64(rt_mem_add(task, 64))
+    write_report_bytes(report_fd(), rt_mem_add(capture, 8), rt_mem_load64(capture))
+    panic_end()
+}
+
+// Write `count` bytes at `buf` of a panic's report to `fd`.
+fn write_report_bytes(fd: Int, buf: Int, count: Int) {
+    if capturing() != 0 {
+        capture_append(capturing(), buf, count)
+        return
+    }
+    if fd == 2 {
+        let _ = flush_stdout()
+    }
+    let _ = write_all(fd, buf, count)
 }
 
 // ---- Files -----------------------------------------------------------------
