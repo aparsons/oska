@@ -1553,6 +1553,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                             self.out
                                 .resolutions
                                 .insert(name.span, Resolution::Field(index));
+                            self.calls.fields.insert(name.span, field_ty.clone());
                             if self.discarded_field != Some(name.span) {
                                 self.out.field_reads.insert((type_name.to_string(), index));
                             }

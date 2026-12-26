@@ -241,6 +241,31 @@ fn assert_no_path(bodies: &[&str]) {
     }
 }
 
+/// A struct with a field that writes the flag beside one that does not.
+const HOLDER: &str = "struct Two<T> {\n    a: Untrusted<String>,\n    b: T,\n}\n";
+
+#[test]
+fn a_field_that_declares_nothing_is_no_start() {
+    let report = check_source(&format!(
+        "{PRELUDE}{HOLDER}fn f(raw: Untrusted<String>) -> Int {{\n    \
+         let t = Two(a: \"x\", b: raw)\n    run(t.b)\n}}\n"
+    ));
+    assert!(report.contains("error[E0300]"), "{report}");
+    assert!(!report.contains("flow: "), "{report}");
+    let report = check_source(&format!(
+        "{PRELUDE}{HOLDER}fn f(t: Two<Untrusted<String>>) -> Int {{\n    run(t.b)\n}}\n"
+    ));
+    assert!(
+        report.contains("untrusted from the parameter `t`") && report.contains("the field `b`"),
+        "{report}"
+    );
+    assert!(!report.contains("from the field"), "{report}");
+    let report = check_source(&format!(
+        "{PRELUDE}{HOLDER}fn f(t: Two<Int>) -> Int {{\n    run(t.a)\n}}\n"
+    ));
+    assert!(report.contains("untrusted from the field `a`"), "{report}");
+}
+
 #[test]
 fn a_reassigned_name_gets_no_path() {
     assert_no_path(&[

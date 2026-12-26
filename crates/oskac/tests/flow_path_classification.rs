@@ -66,7 +66,8 @@ fn the_json_report_carries_the_path_as_related_spans_in_order() {
 }
 
 /// Declarations the cases share.
-const PRELUDE: &str = "struct Pair<T> {\n    a: T,\n    b: T,\n}\n\
+const PRELUDE: &str = "struct Two<T> {\n    x: Classified<String, Restricted>,\n    y: T,\n}\n\
+    struct Pair<T> {\n    a: T,\n    b: T,\n}\n\
     fn store(line: String) -> Int {\n    line.len()\n}\n\
     fn keep(line: Classified<String, Internal>) -> Int {\n    1\n}\n\
     fn second<T, U>(a: T, b: U) -> U {\n    b\n}\n\
@@ -130,6 +131,28 @@ fn a_path_passes_a_generic_function_through_its_argument() {
     let report = check_body("let s = under(p, a)\n store(s)");
     assert!(
         report.contains("from the parameter `a`") && report.contains("through `under`"),
+        "{report}"
+    );
+}
+
+/// A struct with a field that writes a level beside one that does not.
+#[test]
+fn a_field_that_declares_nothing_is_no_start() {
+    let two = "let two = Two(x: \"x\", y: a)\n store(two.y)";
+    let report = check_body(two);
+    assert!(report.contains("error[E0321]"), "{report}");
+    assert!(!report.contains("flow: "), "{report}");
+    let report =
+        check_body("0\n}\nfn g(t: Two<Classified<String, Confidential>>) -> Int {\n store(t.y)");
+    assert!(
+        report.contains("classified `Confidential` from the parameter `t`")
+            && report.contains("the field `y`"),
+        "{report}"
+    );
+    assert!(!report.contains("from the field"), "{report}");
+    let report = check_body("0\n}\nfn g(t: Two<Int>) -> Int {\n store(t.x)");
+    assert!(
+        report.contains("classified `Restricted` from the field `x`"),
         "{report}"
     );
 }

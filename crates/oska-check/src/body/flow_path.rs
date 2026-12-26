@@ -46,7 +46,7 @@ pub(super) struct Declared {
     pub(super) args: Vec<(Span, Class)>,
 }
 
-/// What the checker found out about the body's calls.
+/// What the checker found out about the body's calls and field reads.
 #[derive(Default)]
 pub(super) struct Calls {
     /// For a call whose result's type comes from what it is given: the
@@ -55,6 +55,8 @@ pub(super) struct Calls {
     /// The calls of `Declassify.lower`, which write the result's level.
     pub(super) lowered: HashSet<Span>,
     pub(super) declared: HashMap<Span, Declared>,
+    /// The declared type of each field read, by the field name's span.
+    pub(super) fields: HashMap<Span, Ty>,
 }
 
 /// The syntax of the body a path stays inside.
@@ -74,9 +76,6 @@ pub(super) struct Facts {
     flag: Flag,
     /// The expressions whose type carries the flag.
     carries: HashSet<Span>,
-    /// Those whose type is itself declared to hold flagged text, so that a
-    /// field of one is where the flag starts.
-    holder_typed: HashSet<Span>,
     /// Those holding a function whose result carries the flag.
     yields: HashSet<Span>,
 }
@@ -86,7 +85,6 @@ impl Facts {
         Facts {
             flag,
             carries: HashSet::new(),
-            holder_typed: HashSet::new(),
             yields: HashSet::new(),
         }
     }
@@ -95,9 +93,6 @@ impl Facts {
     pub(super) fn note(&mut self, span: Span, ty: &Ty, holders: &Holders) {
         if carries(ty, holders, self.flag) {
             self.carries.insert(span);
-        }
-        if matches!(ty, Ty::Named(name, ..) if held(name, holders, self.flag)) {
-            self.holder_typed.insert(span);
         }
         if yields(ty, holders, self.flag) {
             self.yields.insert(span);
@@ -113,15 +108,21 @@ fn held(name: &str, holders: &Holders, flag: Flag) -> bool {
     }
 }
 
+/// Whether the type `ty` writes the flag itself.
+fn writes(ty: &Ty, flag: Flag) -> bool {
+    match flag {
+        Flag::Untrusted => !ty.untrusted_names().is_empty(),
+        Flag::Classified(level) => ty.classes().iter().any(|c| reaches(*c, level)),
+    }
+}
+
 /// Whether a value of type `ty` can hold text with the flag.
 fn carries(ty: &Ty, holders: &Holders, flag: Flag) -> bool {
     match ty {
         Ty::Named(name, args, _) => {
-            let own = match flag {
-                Flag::Untrusted => !ty.untrusted_names().is_empty(),
-                Flag::Classified(level) => ty.classes().iter().any(|c| reaches(*c, level)),
-            };
-            own || held(name, holders, flag) || args.iter().any(|arg| carries(arg, holders, flag))
+            writes(ty, flag)
+                || held(name, holders, flag)
+                || args.iter().any(|arg| carries(arg, holders, flag))
         }
         // A type parameter may be instantiated with untrusted text.
         Ty::Param(_) => flag == Flag::Untrusted,
@@ -565,7 +566,7 @@ impl<'a, 'f> Paths<'a, 'f> {
             ExprKind::Field { base, name } => match self.resolutions.get(&name.span) {
                 Some(Resolution::Field(_)) => {
                     self.written(base, walk);
-                    self.field(base.span, &name.name, expr.span, || self.trace(base, walk))
+                    self.field(name, expr.span, || self.trace(base, walk))
                 }
                 _ => self.named_value(&[expr.span, name.span], walk),
             },
@@ -662,16 +663,19 @@ impl<'a, 'f> Paths<'a, 'f> {
         }
     }
 
-    /// The path up to the field `name` of the value at `base`: it starts at
-    /// the field when the flag does, else goes on from the path to the base.
+    /// The path up to the read of the field `field` at `span`: it starts at
+    /// the field when its declared type writes the flag, else goes on from
+    /// the path to the base. A declared type with a type parameter starts
+    /// nothing, since the flag may be the argument's.
     fn field(
         &self,
-        base: Span,
-        name: &str,
+        field: &Ident,
         span: Span,
         from_base: impl FnOnce() -> Option<Path>,
     ) -> Option<Path> {
-        if self.facts.holder_typed.contains(&base) || !self.facts.carries.contains(&base) {
+        let name = &field.name;
+        let declared = self.calls.fields.get(&field.span);
+        if declared.is_some_and(|ty| !ty.has_param() && writes(ty, self.facts.flag)) {
             return Some(self.source("the field", name, span));
         }
         Some(then(from_base()?, format!("the field `{name}`"), span))
@@ -732,10 +736,9 @@ impl<'a, 'f> Paths<'a, 'f> {
                 .any(|d| d.partial && self.any_carries(&d.values));
         }
         for field in fields {
-            let base = span;
             span.end = field.span.end;
             steps = match self.facts.carries.contains(&span) {
-                true => self.field(base, &field.name, span, || steps.take()),
+                true => self.field(field, span, || steps.take()),
                 false => None,
             };
         }
