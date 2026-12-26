@@ -33,7 +33,7 @@
 //! A task's result, and the scope, are counted values: a task handle may
 //! outlive its scope.
 
-use oska_check::program::{Expr, Type};
+use oska_check::program::{Expr, ExprKind, Type};
 use oska_syntax::{Diagnostic, Span};
 
 use super::{panics, Body, Held, Instance, Slot};
@@ -142,7 +142,7 @@ impl Body<'_, '_> {
                 );
                 let runner = self.function_address(runner);
                 let task = self.call_runtime("task_new", vec![scope, runner, code], NOWHERE)?;
-                if self.lowering.threads {
+                if self.lowering.threads && self.may_run_in_parallel(expr) {
                     self.call_runtime("task_dispatch", vec![task, runner], NOWHERE)?;
                 }
                 // The task takes over the function value's reference.
@@ -164,6 +164,26 @@ impl Body<'_, '_> {
                 Ok(Some(result))
             }
             _ => Ok(None),
+        }
+    }
+
+    /// Whether the task that the `spawn` call `expr` makes may go to the
+    /// worker pool (ADR 0046): its closure captures no capability (the
+    /// interpreter's `pure`), and the run is under no limit (`--max-steps`,
+    /// `--max-memory`, `--timeout` and `--max-output` hold for the whole
+    /// program, so such a run uses one thread).
+    fn may_run_in_parallel(&self, expr: &Expr) -> bool {
+        if !self.lowering.limits.is_empty() {
+            return false;
+        }
+        let ExprKind::Call { args, .. } = &expr.kind else {
+            return false;
+        };
+        match args.get(1).map(|code| self.ty(&code.ty)) {
+            Some(Type::Fn { cap, .. }) => !cap,
+            // An unknown closure is treated as one that holds a capability,
+            // as the interpreter does.
+            _ => false,
         }
     }
 
