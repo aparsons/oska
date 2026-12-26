@@ -68,6 +68,9 @@ fn never(n: Int) -> Int
 fn folded(n: Int) -> Int
     requires 1 < 2
     requires !(n > 0 && false)
+    requires \"a\" != \"b\"
+    requires \"b\" < \"a\"
+    requires () == ()
     ensures |r| r > 0 || true
 {
     n
@@ -75,7 +78,7 @@ fn folded(n: Int) -> Int
 
 fn itself(n: Int, xs: List<Int>) -> Int
     requires n >= n
-    requires xs.len() != xs.len()
+    requires xs != xs
     requires n + 1 > 0 && n + 1 < n + 1
     ensures |r| r == r
 {
@@ -131,6 +134,47 @@ impl Eq for Reading {
     }
 }
 
+struct Source {
+    n: Int,
+}
+
+impl Source {
+    fn next(var self) -> Int {
+        self.n = self.n + 1
+        self.n
+    }
+
+    fn drain(var self) -> Int
+        requires self.next() < self.next()
+        requires self.n + self.next() != self.n + self.next()
+    {
+        self.n
+    }
+
+    fn reset(var self)
+        ensures |_| self.n == 0
+    {
+        self.n = 0
+    }
+}
+
+fn lengths(xs: List<Int>) -> Int
+    requires xs.len() >= xs.len()
+    ensures |r| r >= 0
+{
+    xs.len()
+}
+
+fn nothing(n: Int)
+    ensures |_| n > 0
+{
+}
+
+fn written(n: Int) -> ()
+    ensures |r| n > 0
+{
+}
+
 fn number(x: Float) -> Float
     requires x == x
     ensures |r| r <= r
@@ -170,6 +214,12 @@ fn main() {
     let _ = number(1.0)
     let _ = holders(Point(x: 1.0), Wrapped(points: []), [], None, Reading.Missing)
     let _ = generic(1)
+    var source = Source(n: 0)
+    let _ = source.drain()
+    source.reset()
+    let _ = lengths([])
+    nothing(1)
+    written(1)
     let _ = close(1, \"bb\")
 }
 ";
@@ -219,7 +269,7 @@ fn an_ordinary_check_accepts_vacuous_clauses() {
 }
 
 #[test]
-fn the_release_check_accepts_a_float_and_a_clause_that_says_something() {
+fn the_release_check_accepts_a_float_a_call_a_unit_result_and_a_clause_that_says_something() {
     let dir = scratch("accepted", ACCEPTED);
     let output = oskac(&dir, &["check", "app.osk", "--release"]);
     assert_eq!(

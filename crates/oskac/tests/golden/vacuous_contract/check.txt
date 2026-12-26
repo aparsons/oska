@@ -51,6 +51,9 @@ fn never(n: Int) -> Int
 fn folded(n: Int) -> Int
     requires 1 < 2
     requires !(n > 0 && false)
+    requires "a" != "b"
+    requires "b" < "a"
+    requires () == ()
     ensures |r| r > 0 || true
 {
     n
@@ -58,7 +61,7 @@ fn folded(n: Int) -> Int
 
 fn itself(n: Int, xs: List<Int>) -> Int
     requires n >= n
-    requires xs.len() != xs.len()
+    requires xs != xs
     requires n + 1 > 0 && n + 1 < n + 1
     ensures |r| r == r
 {

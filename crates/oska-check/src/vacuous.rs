@@ -7,7 +7,11 @@
 //! - the clause is constant `true` or `false` (`E0361`);
 //! - it compares a value with itself (`E0362`), unless the value is or
 //!   holds a `Float`, since a NaN is not equal to itself;
-//! - it is an `ensures` that never uses the result (`E0363`).
+//! - it is an `ensures` that never uses the result (`E0363`), unless the
+//!   result type is `()`, which holds nothing to promise.
+//!
+//! A comparison with a call on either side is never of a value with itself:
+//! the call may mutate (a `var self` method, `List.pop`).
 //!
 //! The rule is syntactic and uses no solver. It reads the body checker's
 //! types only for the `Float` exception, and accepts a comparison whose
@@ -16,7 +20,8 @@
 use std::collections::{HashMap, HashSet};
 
 use oska_syntax::ast::{
-    BinaryOp, Block, Expr, ExprKind, FnDecl, Item, ItemKind, Module, StmtKind, StrPart, UnaryOp,
+    BinaryOp, Block, Expr, ExprKind, FnDecl, Item, ItemKind, Module, StmtKind, StrPart, TypeKind,
+    UnaryOp,
 };
 use oska_syntax::{Diagnostic, Span};
 
@@ -43,6 +48,21 @@ pub fn module(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Clause {
+    Requires,
+    Ensures,
+}
+
+impl Clause {
+    fn keyword(self) -> &'static str {
+        match self {
+            Clause::Requires => "requires",
+            Clause::Ensures => "ensures",
+        }
+    }
+}
+
 struct Judge<'a> {
     items: &'a Items,
     types: &'a HashMap<Span, Ty>,
@@ -66,10 +86,14 @@ impl Judge<'_> {
 
     fn function(&mut self, f: &FnDecl) {
         for r in &f.requires {
-            self.clause("requires", &r.cond, r.span);
+            self.clause(Clause::Requires, &r.cond, r.span);
         }
+        let unit = f
+            .return_type
+            .as_ref()
+            .is_none_or(|t| matches!(t.kind, TypeKind::Unit));
         for e in &f.ensures {
-            if self.clause("ensures", &e.cond, e.span) {
+            if self.clause(Clause::Ensures, &e.cond, e.span) || unit {
                 continue;
             }
             let result = &e.binding.name;
@@ -94,13 +118,14 @@ impl Judge<'_> {
 
     /// Judge one clause as a constant or a self-comparison. Returns whether
     /// it was reported.
-    fn clause(&mut self, keyword: &str, cond: &Expr, span: Span) -> bool {
+    fn clause(&mut self, clause: Clause, cond: &Expr, span: Span) -> bool {
         if let Some(value) = constant(cond) {
-            let meaning = match (value, keyword) {
+            let meaning = match (value, clause) {
                 (true, _) => "it says nothing",
-                (false, "requires") => "no call can meet it",
-                (false, _) => "no result can meet it",
+                (false, Clause::Requires) => "no call can meet it",
+                (false, Clause::Ensures) => "no result can meet it",
             };
+            let keyword = clause.keyword();
             self.diagnostics.push(Diagnostic::new(
                 codes::CONSTANT_CONTRACT,
                 format!(
@@ -227,11 +252,17 @@ fn constant(expr: &Expr) -> Option<bool> {
     }
 }
 
-/// How two constants compare: two integer literals, or two constant
-/// conditions.
+/// How two constants compare: two integer literals, two string literals
+/// with no hole, `()` with `()`, or two constant conditions.
 fn compare(lhs: &Expr, rhs: &Expr) -> Option<std::cmp::Ordering> {
     if let (Some(a), Some(b)) = (integer(lhs), integer(rhs)) {
         return Some(a.cmp(&b));
+    }
+    if let (Some(a), Some(b)) = (string(lhs), string(rhs)) {
+        return Some(a.cmp(&b));
+    }
+    if matches!((&lhs.kind, &rhs.kind), (ExprKind::Unit, ExprKind::Unit)) {
+        return Some(std::cmp::Ordering::Equal);
     }
     Some(constant(lhs)?.cmp(&constant(rhs)?))
 }
@@ -248,9 +279,23 @@ fn integer(expr: &Expr) -> Option<i128> {
     }
 }
 
-/// Whether `a` and `b` are written as the same value. A contract calls
-/// only pure functions, so the same text gives the same value. A form not
-/// listed here is taken to differ.
+/// The value of a string literal with no hole.
+fn string(expr: &Expr) -> Option<String> {
+    let ExprKind::Str(parts) = &expr.kind else {
+        return None;
+    };
+    parts
+        .iter()
+        .map(|part| match part {
+            StrPart::Text { value, .. } => Some(value.as_str()),
+            StrPart::Hole { .. } => None,
+        })
+        .collect()
+}
+
+/// Whether `a` and `b` are written as the same value. A form not listed
+/// here is taken to differ. A call is not listed: a method may mutate its
+/// receiver, so the same call may give another value.
 fn same(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Int(x), ExprKind::Int(y)) => x.replace('_', "") == y.replace('_', ""),
@@ -267,20 +312,6 @@ fn same(a: &Expr, b: &Expr) -> bool {
                 name: field,
             },
         ) => name.name == field.name && same(base, other),
-        (
-            ExprKind::Call { callee, args },
-            ExprKind::Call {
-                callee: other,
-                args: others,
-            },
-        ) => {
-            same(callee, other)
-                && args.len() == others.len()
-                && args.iter().zip(others).all(|(x, y)| {
-                    x.label.as_ref().map(|l| &l.name) == y.label.as_ref().map(|l| &l.name)
-                        && same(&x.value, &y.value)
-                })
-        }
         (
             ExprKind::Unary { op, operand },
             ExprKind::Unary {
