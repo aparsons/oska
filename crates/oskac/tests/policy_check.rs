@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::golden::assert_golden_file;
-use common::portable::{output_with_input, set_home, Scratch};
+use common::portable::{json_escape, output_with_input, set_home, Scratch};
 
 /// What the person approved: `main` writes to standard output.
 const APPROVED: &str =
@@ -39,10 +39,14 @@ struct Project {
     dir: Scratch,
 }
 
-fn keygen(at: &Path) -> bool {
+/// Make the key pair `dir/name`. `ssh-keygen` gets the bare name: on
+/// Windows it does not write to the `\\?\` path a `Scratch` has, and still
+/// reports success.
+fn keygen(dir: &Path, name: &str) -> bool {
     let made = Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-C", "policy-test", "-f"])
-        .arg(at)
+        .arg(name)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .output();
     match made {
@@ -176,7 +180,7 @@ fn try_bare(case: &str) -> Option<Project> {
     std::fs::create_dir_all(dir.join("home")).expect("a home");
     std::fs::create_dir_all(dir.join("keys")).expect("a key directory");
     for name in ["key", "own"] {
-        if !keygen(&dir.join("keys").join(name)) {
+        if !keygen(&dir.join("keys"), name) {
             return None;
         }
     }
@@ -203,7 +207,7 @@ fn code(output: &Output) -> i32 {
 }
 
 /// The run as golden text, with the version, key fingerprints and key path
-/// masked.
+/// masked, and the default policy's path written with `/`.
 fn shown(output: &Output) -> String {
     let all = format!(
         "exit: {}\n--- stdout\n{}--- stderr\n{}",
@@ -212,6 +216,12 @@ fn shown(output: &Output) -> String {
         text(&output.stderr)
     )
     .replace(env!("CARGO_PKG_VERSION"), "<version>");
+    // `oskac` joins the path with the platform's separator, which JSON
+    // output escapes.
+    let native = format!(".{}oska-policy.json", std::path::MAIN_SEPARATOR);
+    let all = all
+        .replace(&json_escape(&native), "./oska-policy.json")
+        .replace(&native, "./oska-policy.json");
     let mut out = String::new();
     let mut rest = all.as_str();
     while let Some(at) = rest.find("SHA256:") {

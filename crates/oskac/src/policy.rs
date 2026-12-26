@@ -214,8 +214,10 @@ fn sign(file: &str, key: &str, json: bool) -> Result<(), Refusal> {
         ));
     }
     let sig_file = signature_path(file);
+    // Windows `ssh-keygen` does not open a `\\?\C:\...` path.
+    let key_argument = self_cmd::display(Path::new(key));
     let mut child = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-Y", "sign", "-f", key, "-n", NAMESPACE])
+        .args(["-q", "-Y", "sign", "-f", &key_argument, "-n", NAMESPACE])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
