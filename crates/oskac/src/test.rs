@@ -42,11 +42,7 @@ pub(crate) fn test_file(
     }
     if let Some(target) = native::native_target(flags) {
         let checked = oska_check::check_module(&src);
-        if let Some(program) = checked
-            .program
-            .as_ref()
-            .filter(|_| checked.diagnostics.is_empty())
-        {
+        if let Some(program) = checked.runnable() {
             match native_test::test_program(program, target, options, json, &cached) {
                 native_test::Tested::Report(mut report) => {
                     settle_snapshots(&mut report, path, &places, flags);
@@ -87,11 +83,7 @@ fn covered_file(
 ) -> ExitCode {
     let package = oska_check::Package::single_file(path, src);
     let checked = oska_check::check_package(&package, oska_check::CheckOptions::default());
-    match checked
-        .program
-        .as_ref()
-        .filter(|_| checked.diagnostics.is_empty())
-    {
+    match checked.runnable() {
         Some(program) => {
             let locator = oska_check::Locator::new(&package);
             covered(program, &locator, path, flags, options, places, cached)

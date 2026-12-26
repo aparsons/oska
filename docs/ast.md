@@ -19,6 +19,10 @@ The **prelude** is Oska source embedded in the checker. It is parsed in prelude 
 - **Body-less functions.** Any `FnItem`, whether a module-level function or a method in an `impl`, may end after its signature, because its behavior is built in. Its `body` is absent. In user code a missing body is error `E0101`, an expected `{`.
 - **`#[capability]`.** It marks a `StructItem` as a built-in capability: an opaque struct with private fields. On any other item or method it is error `E0170`. In user code it is an unknown attribute, error `E0132`.
 
+## Recovering from syntax errors
+
+`oskac parse` refuses a file with a syntax error: it prints the first error as a diagnostic and exits non-zero. `oskac parse <file.osk> --format=json --recover` exports the file anyway (ADR 0066, spec #1222). The parser skips each broken top-level item to the next item that starts a line, and the export holds one [`error` node](#error) with the `span` of the skipped text in its place; the items around it are exported as usual. Each syntax error is a line `<file>: <message>` on stderr, and the exit code is zero, so a consumer finds the breaks by their `error` nodes. The `ast_version` and the envelope are the same as without the flag, and a file that parses exports the same bytes with or without it. Only `oskac parse` takes `--recover`.
+
 ## Stability
 
 - Within a major `ast_version`, changes are **additive only**. New node kinds and new fields can appear. Existing fields are never renamed, removed, or given a new meaning.
@@ -178,6 +182,10 @@ Methods for a type: `impl<generics> Type { methods }` for inherent methods and a
 | `trait` | type node | optional; the implemented trait, present only for `impl Trait for Type` |
 | `target` | type node | the type the methods belong to |
 | `methods` | array of `FnItem` | in source order |
+
+#### `error`
+
+Text the parser could not read (ADR 0066). `oskac parse` refuses a file with a syntax error, and only an export made with `--recover` holds an `error` node, in the place the unreadable item or statement would have stood; the node has `kind` `"error"` (lowercase, unlike the item kinds), the item fields `public` and `attributes`, and the `span` of the unreadable text. A statement that could not be read is the same node, in a block's `stmts`; it has `kind` `"error"` and a `span`. A missing operand or a bracket the parser closed itself is the same node in an expression position, with the `span` of the operator that lacks its operand or of the unclosed bracket's text. A consumer that does not know the kind ignores it, as the stability rules say. The `ast_version` is the same with and without `--recover`. See [Recovering from syntax errors](#recovering-from-syntax-errors).
 
 ### Shared nodes
 

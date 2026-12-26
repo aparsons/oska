@@ -50,6 +50,11 @@ pub enum Stop {
 /// Why nothing may be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
+    /// The starting program's tree holds an error node (`E0171`, ADR
+    /// 0066), or a fix would leave text the parser cannot read: no fix is
+    /// applied next to it, and the program is a result only if it parses
+    /// clean.
+    ErrorNode(Diagnostic),
     /// The fix of this diagnostic edits a file that is not one of the
     /// checked program's: `path`.
     Outside {
@@ -89,6 +94,16 @@ pub fn fix(
     mut check: impl FnMut(&Package) -> CheckReport,
 ) -> Outcome {
     let start_report = check(&start);
+    if let Some(error_node) = start_report.diagnostics.iter().find(|d| d.code == "E0171") {
+        return Outcome {
+            applied: Vec::new(),
+            program: start.clone(),
+            report: start_report.clone(),
+            rounds: 0,
+            stop: None,
+            refusal: Some(Refusal::ErrorNode(error_node.clone())),
+        };
+    }
     // The authority the fixes are compared with: the report of the first
     // program in the run whose every module parses. A module that does not
     // parse reports no functions, and only its parse error, so the fixes
@@ -167,6 +182,14 @@ pub fn fix(
             baseline = Some(report.clone());
         }
     }
+    // The fixes are written only if what they leave parses clean: a syntax
+    // fix may need several rounds to get there, but none is written next
+    // to text the parser still cannot read (ADR 0066, spec #1222).
+    if !applied.is_empty() {
+        if let Some(broken) = remaining_syntax_error(&report) {
+            return refused(Refusal::ErrorNode(broken), rounds);
+        }
+    }
     if let Some(baseline) = &baseline {
         // Two functions of one name could hide a widening: that refuses
         // the run too.
@@ -189,6 +212,34 @@ pub fn fix(
         stop,
         refusal: None,
     }
+}
+
+/// A diagnostic that says the checked tree still holds broken text: the
+/// tree's `E0171`, or the first diagnostic of a report that was `recovered`
+/// from a syntax error (`E01xx` syntax errors come first in its order).
+fn remaining_syntax_error(report: &CheckReport) -> Option<Diagnostic> {
+    report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E0171")
+        .or_else(|| {
+            report
+                .recovered
+                .then(|| {
+                    report
+                        .diagnostics
+                        .iter()
+                        .find(|d| d.code.starts_with("E01"))
+                })
+                .flatten()
+        })
+        .or_else(|| {
+            report
+                .recovered
+                .then(|| report.diagnostics.first())
+                .flatten()
+        })
+        .cloned()
 }
 
 /// The first diagnostic, in the order the check reports them, whose fix
@@ -293,6 +344,25 @@ mod tests {
 
     fn program(source: &str) -> Package {
         Package::single_file("app.osk", source)
+    }
+
+    #[test]
+    fn a_tree_with_an_error_node_is_refused_though_a_fix_is_available_elsewhere() {
+        let mut inner = semicolons(|at| (None, vec![replace(at, at + 1, "")]));
+        let check = move |program: &Package| {
+            let mut report = inner(program);
+            report.diagnostics.push(Diagnostic::new(
+                "E0171",
+                "error node",
+                Span { start: 0, end: 1 },
+            ));
+            report
+        };
+        let outcome = fix(program("a;b"), Options::default(), check);
+        assert!(matches!(outcome.refusal, Some(Refusal::ErrorNode(ref d)) if d.code == "E0171"));
+        assert!(outcome.applied.is_empty());
+        assert_eq!(outcome.rounds, 0);
+        assert_eq!(outcome.program.modules[0].source, "a;b");
     }
 
     #[test]

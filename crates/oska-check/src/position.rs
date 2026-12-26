@@ -346,7 +346,7 @@ impl Globals {
                     }
                 }
             }
-            ItemKind::Use(_) | ItemKind::Test(_) => {}
+            ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Error => {}
         }
     }
 
@@ -673,6 +673,7 @@ impl Builder<'_> {
                 self.expr(&c.value);
             }
             ItemKind::Test(t) => self.block(&t.body),
+            ItemKind::Error => {}
             ItemKind::Struct(s) => {
                 self.define(s.name.span, Kind::Type, &s.name.name, None);
                 let mark = self.generic_params(&s.generics);
@@ -937,7 +938,7 @@ impl Builder<'_> {
                         self.expr(value);
                     }
                 }
-                StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
                 StmtKind::For {
                     binding,
                     iter,
@@ -997,6 +998,7 @@ impl Builder<'_> {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::SinkStr { .. } => {}
             ExprKind::Str(parts) => {
                 for part in parts {

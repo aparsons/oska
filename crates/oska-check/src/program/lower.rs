@@ -215,7 +215,7 @@ fn declaration(src: &str, item: &ItemKind) -> Option<(DeclarationKind, String)> 
             let name = src.get(span.start..span.end).unwrap_or_default();
             Some((DeclarationKind::Impl, name.to_string()))
         }
-        ItemKind::Fn(_) | ItemKind::Use(_) | ItemKind::Test(_) => None,
+        ItemKind::Fn(_) | ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Error => None,
     }
 }
 
@@ -660,6 +660,13 @@ impl Lowering<'_> {
                 value: value.as_ref().map(|v| self.expr(v)),
                 span: stmt.span,
             },
+            // A tree with an error node is never lowered (ADR 0066); if it
+            // were, the statement refuses to run.
+            StmtKind::Error { .. } => Stmt::Expr(Expr {
+                kind: ExprKind::Unsupported("text the parser could not read".to_string()),
+                ty: Type::Never,
+                span: stmt.span,
+            }),
             StmtKind::Break => Stmt::Break(stmt.span),
             StmtKind::Continue => Stmt::Continue(stmt.span),
             StmtKind::While { cond, body } => Stmt::While {
@@ -708,6 +715,10 @@ impl Lowering<'_> {
     fn expr(&self, expr: &ast::Expr) -> Expr {
         let kind = match &expr.kind {
             ast::ExprKind::Unit => ExprKind::Unit,
+            // A tree with an error node is never lowered (ADR 0066).
+            ast::ExprKind::Error => {
+                ExprKind::Unsupported("text the parser could not read".to_string())
+            }
             ast::ExprKind::Bool(b) => ExprKind::Bool(*b),
             ast::ExprKind::Int(text) => self.int_literal(text, false, expr.span),
             ast::ExprKind::Float(text) => self.float_literal(text, false, expr.span),
