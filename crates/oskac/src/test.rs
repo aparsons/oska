@@ -37,23 +37,6 @@ pub(crate) fn test_file(
         seed: flags.seed,
     };
     let places = Places::File { path, src: &src };
-    // `--integration` under a policy key: ask before anything runs.
-    if crate::policy_gate::enforced() {
-        let report = oska_check::check_file(path, &src, oska_check::CheckOptions::default());
-        if !report.diagnostics.is_empty() {
-            let refused = oska_run::TestReport {
-                tests: Vec::new(),
-                diagnostics: report.diagnostics,
-                filtered: None,
-                snapshots: None,
-            };
-            return finish_test(refused, json, &places);
-        }
-        let stopped = crate::policy_gate::Stopped::Run;
-        if let Some(code) = crate::policy_gate::refuse(&report, json, path, None, stopped) {
-            return code;
-        }
-    }
     if flags.coverage {
         return covered_file(path, &src, flags, options, &places, &cached);
     }

@@ -30,9 +30,10 @@ USAGE:
                                            the signed authority policy and exit
                                            3, `unauthorized`, for a program it
                                            does not cover, with --guard too.
-                                           run, build, release, profile --main
-                                           and test --integration do the same
-                                           and take --policy and --policy-key
+                                           run, build, release and profile
+                                           --main do the same and take --policy
+                                           and --policy-key, and test
+                                           --integration is always refused
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
               [--policy=<file>] [--policy-key=<public-key>]
               [--locked] [--package-cache=<dir>]

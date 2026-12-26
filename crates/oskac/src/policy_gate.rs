@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The policy gate (spec #1307, tickets #1311 and #1313, ADR 0078) of
 //! `oskac check`, and of every command that runs a program on the real OS
-//! or makes an executable of it: `run`, `build`, `release`, `profile
-//! --main` and `test --integration` ([`refuse`]; `dispatch` turns it on for
-//! them). Plain `test` and `profile` reach only stand-ins and are not gated.
+//! or makes an executable of it: `run`, `build`, `release` and `profile
+//! --main` ([`refuse`]; `dispatch` turns it on for them). `test
+//! --integration` is always refused under a key
+//! ([`refuse_integration_tests`]): the authority of `test` blocks is not
+//! among the functions a policy compares, so no policy can cover them yet.
+//! Plain `test` and `profile` reach only stand-ins and are not gated. No
+//! command takes a native executable from the build cache under a key
+//! ([`key_configured`]), since whoever can write the cache could plant one.
 //!
 //! A policy key is **configured** when `--policy-key` or `--policy` is
 //! given, or `policy.pub` is in the Oska home. Then every check compares
@@ -77,9 +82,17 @@ pub(crate) fn enforced() -> bool {
     let Some(flags) = FLAGS.get() else {
         return false;
     };
-    if flags.policy.is_some() || flags.key.is_some() {
-        return true;
-    }
+    flags.policy.is_some() || flags.key.is_some() || home_key()
+}
+
+/// Whether a policy key is configured, also for a command that is not
+/// gated (it takes no policy flags, so only the Oska home can say).
+pub(crate) fn key_configured() -> bool {
+    enforced() || home_key()
+}
+
+/// Whether there is a `policy.pub` in the Oska home.
+fn home_key() -> bool {
     self_cmd::oska_home().is_some_and(|home| {
         match std::fs::symlink_metadata(home.join("policy.pub")) {
             Ok(_) => true,
@@ -104,7 +117,7 @@ pub(crate) fn warn_advisory(gate: Gate) {
         }
         Gate::Grant(_) => {
             "`--grant` without `--policy`: this result is advisory, since whoever can write the \
-             grant file or this command can widen it"
+             authority grant or this command can widen it"
         }
         // The guard is no authority report: it approves nothing.
         Gate::Guard(_) => return,
@@ -250,10 +263,30 @@ fn unauthorized_message(denial: &Denial, file: &str) -> String {
 /// What a command the policy refuses would have done.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Stopped {
-    /// `run`, `test --integration` or `profile --main`.
+    /// `run` or `profile --main`.
     Run,
     Build,
     Release,
+}
+
+/// Refuse `test --integration` under a policy key: exit 3, `unauthorized`.
+/// Its tests use real capabilities (`t.fs`, `t.net`, ...), and the policy
+/// compares no authority of a `test` block.
+pub(crate) fn refuse_integration_tests(json: bool) -> ExitCode {
+    let message = "unauthorized: `test --integration` runs tests on the real operating system, \
+                   and the signed authority policy does not cover what `test` blocks can do; \
+                   no test was run. Run `oskac test` without `--integration`";
+    let verdict = Verdict::Unauthorized;
+    if json {
+        outln!(
+            "{{\"ok\":false,\"error\":\"unauthorized\",\"message\":{},\"verdict\":\"{}\"}}",
+            quote(message),
+            verdict.name()
+        );
+    } else {
+        eprintln!("error: {message}");
+    }
+    ExitCode::from(verdict.exit_code())
 }
 
 /// Ask the policy before a program is run or an executable written.
@@ -396,7 +429,7 @@ fn assess(
     Ok(verified)
 }
 
-/// Refuse a grant file that allows more than the signed policy approves.
+/// Refuse an authority grant that allows more than the signed policy approves.
 fn within(approved: &AuthorityRecord, grant: &str, file: &str) -> Result<(), Denial> {
     let unread = |why: String| Denial {
         reason: format!("the grant {grant} cannot be compared with the signed policy: {why}"),

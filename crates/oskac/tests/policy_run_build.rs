@@ -378,7 +378,7 @@ fn the_policy_flags_are_refused_where_nothing_is_verified() {
     }
 }
 
-/// A grant file: the program `source`'s baseline.
+/// An authority grant file: the program `source`'s baseline.
 fn grant(p: &Project, source: &str) {
     p.write("grant.json", &p.baseline_of(source));
 }
@@ -417,27 +417,18 @@ const TESTED: &str = "fn main(io: Stdout) -> Result<(), IoError> {\n    io.print
 fn what_runs_on_the_real_os_besides_run_is_gated_too() {
     let p = project!(try_project, "real-os");
     p.write("src/main.osk", TESTED);
-    let commands: [&[&str]; 4] = [
-        &["test", ".", "--integration"],
-        &["test", ".", "--integration", "--interpret"],
-        &["test", ".", "--integration", "--coverage"],
-        &["profile", ".", "--main"],
-    ];
-    for args in commands {
-        let out = p.oskac(args);
-        assert_eq!(code(&out), 0, "{args:?}: {}", said(&out));
-    }
+    let profile: &[&str] = &["profile", ".", "--main"];
+    let out = p.oskac(profile);
+    assert_eq!(code(&out), 0, "{}", said(&out));
     p.write("src/main.osk", &TESTED.replace(APPROVED, WIDENED));
-    for args in commands {
-        assert_unauthorized(&p.oskac(args), "Net");
-    }
+    assert_unauthorized(&p.oskac(profile), "Net");
     // A test with stand-in capabilities reaches nothing real.
     let out = p.oskac(&["test", "."]);
     assert_eq!(code(&out), 0, "{}", said(&out));
     p.write("main.osk", TESTED);
     assert_unauthorized(
         &p.oskac(&["test", "main.osk", "--integration"]),
-        "no project name",
+        "--integration",
     );
     assert_unauthorized(
         &p.oskac(&["profile", "main.osk", "--main"]),
@@ -455,4 +446,124 @@ fn with_no_key_run_and_build_are_as_before() {
     }
     let out = p.oskac(&["build", ".", "-o", "out"]);
     assert_eq!(code(&out), 0, "{}", said(&out));
+}
+
+/// The agent adds a test that writes a file: no function gained authority,
+/// so `check` still verifies, but the test would do it for real.
+const WRITING: &str = "fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n\n#[integration]\ntest \"writes\" {\n    let w = t.fs.write_only().restrict_to(\".\")\n    t.assert(w.write(Path.new(\"planted\"), \"x\").is_ok())\n}\n";
+
+/// And one that reaches the network.
+const DIALING: &str = "fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n\n#[integration]\ntest \"dials\" {\n    let host = t.net.restrict_to(\"127.0.0.1\", 9)\n    t.assert(host.connect().is_err())\n}\n";
+
+#[test]
+fn integration_tests_are_refused_under_a_policy_on_every_backend() {
+    let p = project!(try_project, "integration");
+    for source in [WRITING, DIALING] {
+        p.write("src/main.osk", source);
+        let out = p.oskac(&["check", "."]);
+        assert_eq!(code(&out), 0, "main is as approved: {}", said(&out));
+        for backend in BACKENDS {
+            for extra in [&[][..], &["--coverage"], &["--format=json"]] {
+                let mut args = vec!["test", ".", "--integration"];
+                args.extend_from_slice(backend);
+                args.extend_from_slice(extra);
+                assert_unauthorized(&p.oskac(&args), "--integration");
+                assert!(!p.ws().join("planted").exists(), "{args:?} wrote the file");
+            }
+        }
+    }
+    // Plain `test` gives stand-ins only, so it goes on.
+    p.write("src/main.osk", WRITING);
+    let out = p.oskac(&["test", "."]);
+    assert_eq!(code(&out), 0, "{}", said(&out));
+    assert!(!p.ws().join("planted").exists());
+}
+
+/// The native entries of the build cache: all but the few small ones.
+fn executables(p: &Project) -> Vec<PathBuf> {
+    let entries = p.dir.join("cache").join("v1").join("entries");
+    let Ok(listed) = std::fs::read_dir(entries) else {
+        return Vec::new();
+    };
+    listed
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| std::fs::metadata(path).expect("metadata").len() > 4096)
+        .collect()
+}
+
+/// Put the executable cached for `evil` in the entry of `honest`, as
+/// whoever can write the cache folder can: `args` caches each.
+fn plant(p: &Project, args: &[&str], honest: &str, evil: &str) {
+    let entry = |source: &str| {
+        p.write("src/main.osk", source);
+        let before = executables(p);
+        let out = p.oskac(args);
+        assert!(matches!(code(&out), 0 | 1), "{}", said(&out));
+        executables(p)
+            .into_iter()
+            .find(|path| !before.contains(path))
+    };
+    let evil = entry(evil).expect("a cached executable");
+    let honest_entry = entry(honest).expect("a cached executable");
+    std::fs::copy(evil, honest_entry).expect("plant");
+    let _ = std::fs::remove_file(p.ws().join("out"));
+}
+
+#[test]
+fn a_planted_cached_executable_is_not_run_or_emitted_under_a_policy() {
+    let p = project!(try_bare, "planted");
+    let evil = APPROVED.replace("hello", "planted");
+    let tested = |holds: bool| format!("{APPROVED}\ntest \"real\" {{\n    t.assert({holds})\n}}\n");
+    plant(&p, &["run", "."], APPROVED, &evil);
+    plant(&p, &["build", ".", "-o", "out"], APPROVED, &evil);
+    plant(&p, &["test", "."], &tested(true), &tested(false));
+    // With no key the planted entry is what runs: the plant works.
+    p.write("src/main.osk", APPROVED);
+    let out = p.oskac(&["run", "."]);
+    assert_eq!(text(&out.stdout), "planted\n", "{}", said(&out));
+
+    p.approve(1, APPROVED);
+    p.configure_key();
+    let out = p.oskac(&["run", "."]);
+    assert_eq!(text(&out.stdout), "hello\n", "{}", said(&out));
+    let out = p.oskac(&["build", ".", "-o", "out"]);
+    assert_eq!(code(&out), 0, "{}", said(&out));
+    let made = Command::new(p.ws().join("out")).output().expect("it runs");
+    assert_eq!(text(&made.stdout), "hello\n", "{}", said(&made));
+    p.write("src/main.osk", &tested(true));
+    let out = p.oskac(&["test", "."]);
+    assert_eq!(code(&out), 0, "{}", said(&out));
+}
+
+#[test]
+fn run_and_build_refuse_an_edited_policy() {
+    let p = project!(try_project, "edited");
+    // The agent widens the program and the policy to match it.
+    p.write("src/main.osk", WIDENED);
+    p.write("oska-policy.json", &p.policy_text(1, WIDENED));
+    for backend in BACKENDS {
+        assert_unauthorized(&p.oskac(&run_args(backend, &[])), "bad_signature");
+    }
+    assert_unauthorized(&p.oskac(&["build", ".", "-o", "out"]), "bad_signature");
+    assert!(!built(&p));
+}
+
+#[test]
+fn run_and_build_refuse_a_rolled_back_policy() {
+    let p = project!(try_project, "rollback");
+    // The person approved the network once, then took it back.
+    p.approve(2, WIDENED);
+    let read = |file: &str| std::fs::read_to_string(p.ws().join(file)).expect("read");
+    let (old, old_sig) = (read("oska-policy.json"), read("oska-policy.json.sig"));
+    p.approve(3, APPROVED);
+    let out = p.oskac(&["run", "."]);
+    assert_eq!(code(&out), 0, "{}", said(&out));
+    p.write("oska-policy.json", &old);
+    p.write("oska-policy.json.sig", &old_sig);
+    p.write("src/main.osk", WIDENED);
+    for backend in BACKENDS {
+        assert_unauthorized(&p.oskac(&run_args(backend, &[])), "rollback");
+    }
+    assert_unauthorized(&p.oskac(&["build", ".", "-o", "out"]), "rollback");
+    assert!(!built(&p));
 }

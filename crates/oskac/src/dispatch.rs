@@ -221,6 +221,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     if gated {
         crate::policy_gate::configure(line.policy.as_deref(), line.policy_key.as_deref());
     }
+    if positional.first() == Some(&"test") && crate::policy_gate::enforced() {
+        return crate::policy_gate::refuse_integration_tests(flags.json);
+    }
     let filter = line.filter.as_deref();
     // Only `context` and `effects` take a function; only `context` takes a position.
     let first = positional.first();
