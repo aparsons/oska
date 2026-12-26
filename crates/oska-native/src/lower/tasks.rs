@@ -299,6 +299,8 @@ impl Body<'_, '_> {
             cond: seen,
             target: done,
         });
+        // Nothing runs after a panic of an earlier task.
+        self.call_runtime("task_check", vec![until], NOWHERE)?;
         // The queue still holds its own reference to the task, so the
         // runner gets one of its own to let go of.
         self.call_runtime("task_retain", vec![until], NOWHERE)?;

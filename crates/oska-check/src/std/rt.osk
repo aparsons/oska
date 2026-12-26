@@ -6281,17 +6281,21 @@ pub fn task_sleep(owner: Int, until: Int, seen: Int) {
 // block) raise it on the thread that waits, which writes the capture and
 // then its own frames, as a panic that runs in order would.
 
-// The address of word `index` of this thread's block.
+// Word `index` of this thread's block (3: the task a worker runs, 4: its
+// capture buffer, 5: 1 for a worker).
 fn thread_word(index: Int) -> Int {
     rt_mem_load64(rt_mem_add(rt_mem_thread_block(), rt_mem_shl(index, 3)))
 }
 
+// Set word `index` of this thread's block to `value`.
 fn set_thread_word(index: Int, value: Int) {
     rt_mem_store64(rt_mem_add(rt_mem_thread_block(), rt_mem_shl(index, 3)), value)
 }
 
 // Whether this thread is a worker that runs a task, so that its writes
-// are a panic's report: the capture buffer, or 0.
+// are a panic's report: the capture buffer, or 0. Only a task that holds
+// no capability and writes nothing else reaches a worker (ADR 0046), so
+// every write while it runs is a panic's report.
 fn capturing() -> Int {
     if rt_mem_threads() != 0 {
         if thread_word(3) != 0 {
@@ -6350,7 +6354,9 @@ pub fn worker_panicked(frames: Int) {
         rt_mem_store64(rt_mem_add(at, 64), capture)
         let _ = rt_mem_count_add(rt_mem_add(at, 40), 1)
         // The first panic of the scope in spawn order: the scope keeps a
-        // reference to it.
+        // reference to it. A reference that is not released (a panic that
+        // loses, or the one that is replaced) leaks, which is harmless:
+        // raising the panic ends the process.
         let owner = rt_mem_load64(rt_mem_add(at, 8))
         let _ = rt_mem_count_add(at, 1)
         var placed = false
@@ -6388,8 +6394,18 @@ pub fn scope_quiet(owner: Int) {
     scope_check(owner)
 }
 
-// A join of `task` has waited for it: if it panicked, raise its panic.
+// A join of `task`, before it runs the task and after it has waited for
+// it: raise the panic of the first task of its scope in spawn order that
+// has panicked, if it is `task` or an earlier one (as the interpreter's
+// join returns it), and run nothing after a panic.
 pub fn task_check(task: Int) {
+    let owner = rt_mem_load64(rt_mem_add(task, 8))
+    let first = rt_mem_load64(rt_mem_add(owner, 40))
+    if first != 0 {
+        if rt_mem_load64(rt_mem_add(first, 56)) <= rt_mem_load64(rt_mem_add(task, 56)) {
+            raise_task_panic(first)
+        }
+    }
     if rt_mem_count_add(rt_mem_add(task, 40), 0) == 3 {
         raise_task_panic(task)
     }

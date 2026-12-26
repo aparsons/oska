@@ -886,3 +886,41 @@ fn the_first_panic_in_spawn_order_ends_the_scope() {
         assert_eq!(build_run_all(FIRST_PANIC, true), plain);
     }
 }
+
+/// Joining a later task after an earlier one has panicked raises the
+/// earlier panic, as the interpreter's join does, and the later task's
+/// output is never written.
+const EARLIER_PANIC_AT_A_LATER_JOIN: &str = "fn boom(items: List<Int>, at: Int) -> Int {
+    items.at(at)
+}
+
+fn busy(n: Int) -> Int {
+    var total = 0
+    var i = 0
+    while i < n {
+        total = total + i
+        i = i + 1
+    }
+    total
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let total = scope |s| {
+        let _first = s.spawn(|| boom([1], 5))
+        let later = s.spawn(|| busy(10))
+        let _ = busy(5000000)
+        io.println(\"before the join\")?
+        later.join()
+    }
+    io.println(\"{total}\")
+}
+";
+
+#[test]
+fn an_earlier_panic_comes_out_at_the_join_of_a_later_task() {
+    let plain = build_run_all(EARLIER_PANIC_AT_A_LATER_JOIN, false);
+    assert_eq!(plain.0, 101, "{plain:?}");
+    for _ in 0..10 {
+        assert_eq!(build_run_all(EARLIER_PANIC_AT_A_LATER_JOIN, true), plain);
+    }
+}
