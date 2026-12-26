@@ -675,10 +675,35 @@ impl Keyed {
     }
 
     fn oskac(&self, args: &[&str], cwd: &Path, input: &str) -> Hooked {
+        self.oskac_in(None, args, cwd, input)
+    }
+
+    /// The gate with the input's `cwd` at `cwd`, and `CLAUDE_PROJECT_DIR`
+    /// at `project` if one is given; it must block for `why`.
+    fn blocks_from(&self, project: Option<&Path>, cwd: &Path, why: &str) {
+        let hooked = self.oskac_in(
+            project,
+            &["hook", "claude", "--event=stop"],
+            cwd,
+            &stop_input(cwd, false),
+        );
+        assert_eq!(hooked.code, Some(2), "{}", hooked.stderr);
+        assert!(
+            hooked.stderr.contains(why),
+            "expected `{why}` in {}",
+            hooked.stderr
+        );
+    }
+
+    fn oskac_in(&self, project: Option<&Path>, args: &[&str], cwd: &Path, input: &str) -> Hooked {
         let mut command = Command::new(env!("CARGO_BIN_EXE_oskac"));
         command.args(args).current_dir(cwd);
         set_home(&mut command, &self.dir.join("home"));
+        command.env_remove("CLAUDE_PROJECT_DIR");
         command.env("OSKA_HOME", self.dir.join("home"));
+        if let Some(project) = project {
+            command.env("CLAUDE_PROJECT_DIR", project);
+        }
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -945,4 +970,106 @@ fn the_stop_gate_takes_the_policy_key_from_the_hook_command() {
     );
     assert_eq!(hooked.code, Some(2), "{}", hooked.stderr);
     assert!(hooked.stderr.contains("weakened"), "{}", hooked.stderr);
+}
+
+/// Replace the root package of `p` with the packages `one` and `two`,
+/// committed and signed.
+fn two_packages(p: &Keyed) {
+    for file in ["oska.toml", "src/main.osk", "src/more.osk"] {
+        std::fs::remove_file(p.ws().join(file)).expect("removed");
+    }
+    for name in ["one", "two"] {
+        write_all(
+            &p.ws(),
+            &[
+                (&format!("{name}/oska.toml"), MANIFEST),
+                (&format!("{name}/src/main.osk"), GUARDED),
+                (&format!("{name}/src/more.osk"), MORE),
+            ],
+        );
+    }
+    p.commit();
+    let base = format!(", \"guard_base\": \"{}\"", p.head());
+    p.sign_in("one", 1, &base);
+    p.sign_in("two", 1, &base);
+    p.passes();
+}
+
+#[test]
+fn the_stop_gate_is_not_narrowed_by_a_cwd_in_a_subdirectory() {
+    let p = keyed!("stop-subdirectory");
+    p.approve(1);
+    let notes = p.ws().join("notes");
+    std::fs::create_dir_all(&notes).expect("a directory");
+    std::fs::remove_file(p.ws().join("src/more.osk")).expect("removed");
+    p.blocks_from(None, &notes, "rounds down");
+    p.blocks_from(Some(&p.ws()), &notes, "rounds down");
+    // Nor by a repository made there.
+    let made = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&notes)
+        .status()
+        .expect("git should run");
+    assert!(made.success());
+    p.blocks_from(None, &notes, "rounds down");
+    p.blocks_from(Some(&p.ws()), &notes, "rounds down");
+}
+
+#[test]
+fn the_stop_gate_is_not_narrowed_by_a_cwd_in_another_package() {
+    let p = keyed!("stop-other-package");
+    two_packages(&p);
+    std::fs::remove_file(p.ws().join("two/src/more.osk")).expect("removed");
+    let one = p.ws().join("one");
+    p.blocks_from(None, &one, "rounds down");
+    p.blocks_from(Some(&one), &one, "rounds down");
+}
+
+#[test]
+fn the_stop_gate_checks_a_package_nested_in_a_package() {
+    let p = keyed!("stop-nested");
+    write_all(
+        &p.ws(),
+        &[
+            ("tools/inner/oska.toml", MANIFEST),
+            ("tools/inner/src/main.osk", GUARDED),
+            ("tools/inner/src/more.osk", MORE),
+        ],
+    );
+    p.commit();
+    let base = format!(", \"guard_base\": \"{}\"", p.head());
+    p.sign_in(".", 1, &base);
+    p.sign_in("tools/inner", 1, &base);
+    p.passes();
+    std::fs::remove_file(p.ws().join("tools/inner/src/more.osk")).expect("removed");
+    p.blocks("rounds down");
+}
+
+/// A partial clone whose remote names its own upload command, and one blob
+/// of the base gone: `git cat-file` would fetch it by running that command.
+#[cfg(unix)]
+#[test]
+fn the_stop_gate_runs_no_command_that_the_repository_configures() {
+    let p = keyed!("stop-git-config");
+    p.approve(1);
+    let remote = p.dir.join("remote");
+    let ran = p.dir.join("ran");
+    let remote_path = remote.to_string_lossy().into_owned();
+    p.git(&["clone", "--quiet", "--bare", ".", &remote_path]);
+    let upload = format!("touch '{}'; git-upload-pack", ran.to_string_lossy());
+    for (key, value) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.url", &remote_path),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.uploadpack", &upload),
+        ("protocol.file.allow", "always"),
+    ] {
+        p.git(&["config", key, value]);
+    }
+    let blob = p.git(&["rev-parse", "HEAD:src/more.osk"]);
+    let (first, rest) = blob.split_at(2);
+    std::fs::remove_file(p.ws().join(".git/objects").join(first).join(rest)).expect("removed");
+    p.blocks("cannot guard against");
+    assert!(!ran.exists(), "the configured command ran");
 }

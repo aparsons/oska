@@ -721,7 +721,10 @@ With a [policy key](#policy-enforcement) configured (`policy.pub` in the Oska ho
 
 - compares it with the signed policy, as `oskac check` does, and blocks an `unauthorized` one;
 - runs the [weakening guard](#weakening-guard) against `guard_base` of that policy and against `HEAD`, and blocks on every entry `permit_weakening` does not permit;
+- when it searches for targets itself, searches from the top of the repository of `CLAUDE_PROJECT_DIR` and of `cwd` (with no `CLAUDE_PROJECT_DIR`, the outermost and the nearest repository around `cwd`; the home directory is never one), not from `cwd` alone, which follows the agent's `cd`, and finds the packages beneath a package too. Named targets are paths from `CLAUDE_PROJECT_DIR` when it is set;
 - when it searches for targets itself, blocks for a package (an `oska.toml`) that `guard_base` holds beneath the project and that is gone or hidden, and, with no target left, for a repository whose history has Oska source there.
+
+It runs `git` with no transport allowed, no lazy fetch, no hooks and no file system monitor, so the repository's configuration cannot make it run a command; a partial clone that lacks an object of the base blocks.
 
 `guard_base` is the full id (40 or 64 lowercase hex digits) of a commit a person reviewed, such as `git rev-parse main` gives. It is in the signed policy because whoever can write the workspace can commit and move any ref, but cannot sign another id. A branch name or a short id is refused, and so is a policy without the field: the gate blocks. Raise it when you sign the next version, after reviewing what changed since, and drop the `permit_weakening` entries it covers. The base needs `git`, a repository whose work tree is the directory that holds `.git` (a `core.worktree` elsewhere is refused), and the package's sources in that commit, so a new package blocks until a person signs a base that holds it.
 
@@ -731,6 +734,7 @@ With a [policy key](#policy-enforcement) configured (`policy.pub` in the Oska ho
 - A package added after `guard_base` and removed whole.
 - Git objects rewritten in `.git/objects`: git does not check an object's id when it reads one.
 - Everything removed together with the repository (`.git`), which leaves the gate nothing to compare with. With named targets, a missing one still blocks.
+- Sources and the policy removed, with the only commits that held them made unreachable, for example by moving to an orphan branch, deleting the old refs and expiring the reflogs. With no policy left, the gate does not know `guard_base`, and no ref or reflog shows that there was Oska source, so it finds nothing to check.
 - A hook that does not run: whoever can edit the hook's settings, `PATH` or environment can turn it off. Run `oskac check --guard` in CI too.
 
 With no key the gate is as described above, runs no guard, and approves nothing.

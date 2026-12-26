@@ -271,7 +271,15 @@ fn git(dir: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 
 /// [`git`] with the global `options` given, which the error leaves out.
 fn run_git(dir: &str, options: &[&str], args: &[&str]) -> Result<Vec<u8>, String> {
+    // The workspace's configuration is the agent's to write, so git must run
+    // nothing it names. No transport is allowed and nothing is fetched (a
+    // partial clone would otherwise fetch a missing object with the
+    // command its remote names), and no hook or file system monitor runs.
     let output = Command::new("git")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args(["--no-pager", "-c", "core.fsmonitor=false"])
+        .args(["-c", "core.hooksPath=/dev/null"])
         .args(options)
         .args(args)
         .current_dir(dir)

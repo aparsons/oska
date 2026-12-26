@@ -16,7 +16,9 @@
 //! a symlink: a symlinked `snapshots/`, directory in it, or snapshot fails
 //! the test.
 //!
-//! With a policy key configured it also asks the authority policy and runs
+//! With a policy key configured it searches from the top of the repository
+//! of `CLAUDE_PROJECT_DIR` and of the input's `cwd` ([`search_roots`]),
+//! finds the packages beneath a package too, and also asks the authority policy and runs
 //! the weakening guard (`policy_gate::stop_gate`, ADR 0078), which runs
 //! `git`.
 //!
@@ -39,20 +41,51 @@ use crate::package::{self, Target};
 
 /// What the gate says about the agent finishing, written as `format` says.
 pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
-    let root = finish.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
+    let keyed = crate::policy_gate::enforced();
+    let cwd = finish.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
+    // The input's `cwd` follows the agent's `cd`, so with a policy key the
+    // gate does not let it choose what is searched.
+    let project = keyed
+        .then(|| std::env::var_os("CLAUDE_PROJECT_DIR"))
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+    let roots = if keyed {
+        search_roots(&cwd, project.as_deref())
+    } else {
+        vec![cwd.clone()]
+    };
     let mut unreadable = Vec::new();
-    let targets = targets(&root, named, finish.cwd.is_some(), &mut unreadable);
+    let rooted = finish.cwd.is_some() || project.is_some();
+    let from = project.unwrap_or(cwd);
+    let targets = if named.is_empty() {
+        let mut found = Vec::new();
+        for root in &roots {
+            for target in discover(root, keyed, &mut unreadable) {
+                if !found.contains(&target) {
+                    found.push(target);
+                }
+            }
+        }
+        found
+    } else {
+        named_targets(&from, named, rooted)
+    };
+    // Paths are written from the directory the targets were looked for in.
+    let base = match roots.first() {
+        Some(root) if named.is_empty() => root.clone(),
+        _ => from,
+    };
     let mut outcomes = Vec::new();
     for target in targets {
-        let shown = Shown::new(target, Some(&root));
+        let shown = Shown::new(target, Some(&base));
         match run(&shown) {
             Ok(outcome) => outcomes.push((shown, outcome)),
             Err(reason) => unreadable.push(reason),
         }
     }
-    let keyed = crate::policy_gate::enforced();
     let gone = if keyed && named.is_empty() {
-        deleted(&root, &outcomes)
+        deleted(&roots, &outcomes)
     } else {
         Vec::new()
     };
@@ -73,31 +106,35 @@ pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
 /// Why the gate blocks for what the search for targets cannot find, with a
 /// policy key: a package of a signed `guard_base` that is gone, or, with no
 /// target at all, a history that had Oska source here.
-fn deleted(root: &Path, outcomes: &[(Shown, Outcome)]) -> Vec<String> {
+fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
     let mut gone = Vec::new();
     if outcomes.is_empty() {
-        match crate::guard::had_sources(root) {
-            Ok(false) => {}
-            Ok(true) => gone.push(
-                "weakened: the project's history has Oska source and there is now nothing to \
-                 check; restore it, or ask a person to turn the hook off"
-                    .to_string(),
-            ),
-            Err(why) => gone.push(format!("cannot tell what was removed: {why}")),
+        for root in roots {
+            match crate::guard::had_sources(root) {
+                Ok(false) => {}
+                Ok(true) => gone.push(
+                    "weakened: the project's history has Oska source and there is now nothing \
+                     to check; restore it, or ask a person to turn the hook off"
+                        .to_string(),
+                ),
+                Err(why) => gone.push(format!("cannot tell what was removed: {why}")),
+            }
         }
     }
     for (shown, outcome) in outcomes {
         let Some(base) = &outcome.base else {
             continue;
         };
-        match crate::guard::missing_packages(path_of(shown), root, base) {
-            Ok(missing) => gone.extend(missing.into_iter().map(|dir| {
-                format!(
-                    "weakened against {base}: the package at `{dir}` was removed; restore it, or \
-                     a person signs a policy with a later `guard_base`"
-                )
-            })),
-            Err(why) => gone.push(why),
+        for root in roots {
+            match crate::guard::missing_packages(path_of(shown), root, base) {
+                Ok(missing) => gone.extend(missing.into_iter().map(|dir| {
+                    format!(
+                        "weakened against {base}: the package at `{dir}` was removed; restore \
+                         it, or a person signs a policy with a later `guard_base`"
+                    )
+                })),
+                Err(why) => gone.push(why),
+            }
         }
     }
     gone.sort();
@@ -107,13 +144,43 @@ fn deleted(root: &Path, outcomes: &[(Shown, Outcome)]) -> Vec<String> {
 
 // ---- Targets ----------------------------------------------------------------------------------
 
-/// The targets to run: `named`, each a path from `root` (the project's
-/// directory, when the input gave one), or what is found beneath `root`.
-/// What could not be read while finding them is added to `unreadable`.
-fn targets(root: &Path, named: &[&str], rooted: bool, unreadable: &mut Vec<String>) -> Vec<Target> {
-    if named.is_empty() {
-        return discover(root, unreadable);
+/// Where the gate searches with a policy key: the top of the repository of
+/// `project` (`CLAUDE_PROJECT_DIR`) and of `cwd`; with no `project`, the
+/// outermost and the nearest repository around `cwd`, so that a `.git`
+/// made further down does not narrow the search. A directory in no
+/// repository stands for itself. The home directory and the file system's
+/// root are never taken as a repository's top.
+fn search_roots(cwd: &Path, project: Option<&Path>) -> Vec<PathBuf> {
+    let absolute = |dir: &Path| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .and_then(|home| std::fs::canonicalize(home).ok());
+    let tops = |dir: &Path| -> Vec<PathBuf> {
+        dir.ancestors()
+            .filter(|up| std::fs::symlink_metadata(up.join(".git")).is_ok())
+            .filter(|up| up.parent().is_some() && std::fs::canonicalize(up).ok() != user_home)
+            .map(Path::to_path_buf)
+            .collect()
+    };
+    let cwd = absolute(cwd);
+    let around = tops(&cwd);
+    let mut roots = Vec::new();
+    match project.map(absolute) {
+        Some(project) => {
+            roots.push(tops(&project).into_iter().next().unwrap_or(project));
+            roots.extend(around.first().cloned());
+        }
+        None => {
+            roots.push(around.last().cloned().unwrap_or(cwd));
+            roots.extend(around.first().cloned());
+        }
     }
+    roots.dedup();
+    roots
+}
+
+/// The targets named on the command line, each a path from `root` (the
+/// project's directory, when there is one).
+fn named_targets(root: &Path, named: &[&str], rooted: bool) -> Vec<Target> {
     named
         .iter()
         .map(|name| {
@@ -134,17 +201,28 @@ fn is_package(dir: &Path) -> bool {
 }
 
 /// The package in `root`, if it is one; otherwise every package and every
-/// `.osk` file outside a package's `src/` beneath it, in name order. What
-/// cannot be read is added to `unreadable` and the walk goes on, so every
-/// other target is still checked, and the gate blocks.
-fn discover(root: &Path, unreadable: &mut Vec<String>) -> Vec<Target> {
+/// `.osk` file outside a package's `src/` beneath it, in name order. With
+/// `nested` (a policy key), the packages beneath a package are found too.
+/// What cannot be read is added to `unreadable` and the walk goes on, so
+/// every other target is still checked, and the gate blocks.
+fn discover(root: &Path, nested: bool, unreadable: &mut Vec<String>) -> Vec<Target> {
     let mut found = Vec::new();
     if is_package(root) {
         found.push(Target::Dir(root.to_string_lossy().into_owned()));
+        if nested {
+            walk_packages(root, &mut found, unreadable);
+        }
     } else {
         walk(root, &mut found, unreadable);
     }
     found
+}
+
+/// Collect only the packages beneath `dir`.
+fn walk_packages(dir: &Path, found: &mut Vec<Target>, unreadable: &mut Vec<String>) {
+    let mut inner = Vec::new();
+    walk(dir, &mut inner, unreadable);
+    found.extend(inner.into_iter().filter(|t| matches!(t, Target::Dir(_))));
 }
 
 /// Collect what is beneath `dir`, skipping hidden entries and symlinks,
