@@ -105,7 +105,7 @@ fn usage(json: bool) -> ExitCode {
 
 /// The top-level fields of a policy. Any other is refused, so a
 /// misspelled one (`protect`) does not silently sign nothing.
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 9] = [
     "project",
     "version",
     "baseline",
@@ -114,6 +114,7 @@ const FIELDS: [&str; 8] = [
     "ceilings",
     "protected",
     "permit_weakening",
+    "guard_base",
 ];
 
 fn known_fields(parsed: &Json) -> Result<(), String> {

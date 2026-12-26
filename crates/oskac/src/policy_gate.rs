@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The policy gate (spec #1307, tickets #1311 and #1313, ADR 0078) of
-//! `oskac check`, and of every command that runs a program on the real OS
+//! `oskac check`, of the Stop hook ([`stop_gate`]), and of every command that runs a program on the real OS
 //! or makes an executable of it: `run`, `build`, `release` and `profile
 //! --main` ([`refuse`]; `dispatch` turns it on for them). `test
 //! --integration` is always refused under a key
@@ -312,6 +312,82 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         eprintln!("error: {}", unauthorized_message(denial, &file));
     }
     ExitCode::from(verdict.exit_code())
+}
+
+/// What the Stop gate learns from the policy about one package: why it
+/// blocks (empty when it does not), and the signed `guard_base`.
+pub(crate) struct Gated {
+    pub(crate) blocks: Vec<String>,
+    pub(crate) base: Option<String>,
+}
+
+/// The Stop gate's policy check and weakening guard for the target `path`,
+/// whose check is `report`, with a policy key configured.
+///
+/// The base the guard compares with is `guard_base` of the verified policy,
+/// a full commit id: whoever can write the workspace can commit and move
+/// any ref, but cannot sign another id, and an id names one tree. `HEAD` is
+/// compared too, which also catches the uncommitted removal of what was
+/// added since `guard_base`; a commit hides that from it.
+pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
+    let mut gated = Gated {
+        blocks: Vec::new(),
+        base: None,
+    };
+    let file = policy_file(path);
+    let verified = match assess(report, path, &file, None) {
+        Ok(verified) => verified,
+        Err(denial) => {
+            gated.blocks.push(unauthorized_message(&denial, &file));
+            return gated;
+        }
+    };
+    let base = Json::parse(&verified.canonical)
+        .ok()
+        .and_then(|policy| Some(policy.get("guard_base")?.as_str()?.to_string()))
+        .filter(|id| {
+            matches!(id.len(), 40 | 64)
+                && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    let Some(base) = base else {
+        gated.blocks.push(format!(
+            "unauthorized: the signed policy {file} has no `guard_base` (the full id of a \
+             reviewed commit), so the stop gate has no base that cannot be moved to compare \
+             with; a person adds it, raises `version`, and runs `oskac policy sign {file} \
+             --key <key>`"
+        ));
+        return gated;
+    };
+    // The id itself, never a ref that happens to be named like one.
+    if let Err(why) = crate::guard::pinned(path, &base) {
+        gated.blocks.push(why);
+        return gated;
+    }
+    gated.base = Some(base.clone());
+    let permitted = Permitted::of(Some(&verified));
+    let mut seen = Vec::new();
+    for against in [base.as_str(), "HEAD"] {
+        let found = match crate::guard::findings(path, against) {
+            Ok(found) => found,
+            Err(why) => {
+                gated.blocks.push(why);
+                break;
+            }
+        };
+        for entry in &found {
+            let (entry, json, permitted) = permitted.judge(entry);
+            if !permitted && !seen.contains(&json) {
+                seen.push(json);
+                gated.blocks.push(format!(
+                    "weakened against {against}: {} (restore it, or a person copies its entry \
+                     from `oskac check --guard {against} --format=json {path}` into \
+                     `permit_weakening` of {file} and signs)",
+                    entry.to_human()
+                ));
+            }
+        }
+    }
+    gated
 }
 
 /// Why the policy refuses, and how a person approves it, without `error: `.

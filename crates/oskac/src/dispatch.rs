@@ -112,6 +112,8 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         Some(&("check" | "run" | "build" | "release")) => true,
         Some(&"test") => flags.integration,
         Some(&"profile") => flags.main,
+        // The Stop gate asks the policy and runs the guard (ADR 0078).
+        Some(&"hook") => line.event.as_deref() == Some("stop"),
         _ => false,
     };
     // Only `release` has a version; only `release` and `policy` have a key.

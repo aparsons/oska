@@ -5,7 +5,7 @@
 //! `error:` and exit code 1: the guard never passes what it could not
 //! compare.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use oska_check::guard::{approved_growth, weakening, Checks, Weakening};
@@ -113,6 +113,107 @@ fn compare(path: &str, base: &str) -> Result<Vec<Weakening>, String> {
     Ok(found)
 }
 
+/// Whether `base`, a full commit id, is that commit in the repository of
+/// `path`, and git's work tree is the one `path` is in: a `core.worktree`
+/// setting would choose which directory of the base is compared.
+pub(crate) fn pinned(path: &str, base: &str) -> Result<(), String> {
+    let why = |why: String| format!("cannot guard against {base}: {why}");
+    let top = work_tree(path).map_err(why)?;
+    let found = commit_of(&top.to_string_lossy(), base).map_err(why)?;
+    if found == base {
+        Ok(())
+    } else {
+        Err(why(format!("it names the commit {found}, not itself")))
+    }
+}
+
+/// The nearest directory at or above `dir` that holds `.git`.
+fn marked(dir: &Path) -> Option<&Path> {
+    dir.ancestors()
+        .find(|up| std::fs::symlink_metadata(up.join(".git")).is_ok())
+}
+
+/// The work tree of the repository that `dir` is in.
+fn work_tree(dir: &str) -> Result<PathBuf, String> {
+    let canonical = |path: &Path| {
+        std::fs::canonicalize(path).map_err(|e| format!("cannot resolve {}: {e}", path.display()))
+    };
+    let dir = canonical(Path::new(dir))?;
+    let top = git(&dir.to_string_lossy(), &["rev-parse", "--show-toplevel"])?;
+    let top = String::from_utf8(top).map_err(|_| "the work tree's path is not UTF-8")?;
+    let top = canonical(Path::new(top.trim_end_matches(['\n', '\r'])))?;
+    if marked(&dir) != Some(top.as_path()) {
+        return Err(format!(
+            "git takes {} as the work tree, not the directory that holds `.git`",
+            top.display()
+        ));
+    }
+    Ok(top)
+}
+
+/// The packages beneath `root` in the commit `base` of the repository of
+/// `package` that are gone from the working tree (hidden directories left
+/// out, as the Stop gate's search leaves them out), as paths from `root`.
+pub(crate) fn missing_packages(
+    package: &str,
+    root: &Path,
+    base: &str,
+) -> Result<Vec<String>, String> {
+    let why = |why: String| format!("cannot guard against {base}: {why}");
+    let top = work_tree(package).map_err(why)?;
+    let root = std::fs::canonicalize(root).map_err(|e| why(e.to_string()))?;
+    let listing = git(
+        &top.to_string_lossy(),
+        &["ls-tree", "-r", "-z", "--full-tree", "--name-only", base],
+    )
+    .map_err(why)?;
+    let mut missing = Vec::new();
+    for entry in String::from_utf8_lossy(&listing).split_terminator('\0') {
+        let file = top.join(entry);
+        if file.file_name() != Some(oska_check::MANIFEST_PATH.as_ref()) {
+            continue;
+        }
+        let Some(dir) = file.parent().and_then(|dir| dir.strip_prefix(&root).ok()) else {
+            continue;
+        };
+        let hidden = dir
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        // Every directory on the way is a real one, and the manifest a
+        // regular file, as the search for targets requires.
+        let mut at = root.clone();
+        let present = dir.components().all(|c| {
+            at.push(c);
+            std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir())
+        }) && std::fs::symlink_metadata(at.join(oska_check::MANIFEST_PATH))
+            .is_ok_and(|m| m.is_file());
+        if !hidden && !present {
+            let shown = dir.to_string_lossy().replace('\\', "/");
+            missing.push(if shown.is_empty() {
+                ".".to_string()
+            } else {
+                shown
+            });
+        }
+    }
+    Ok(missing)
+}
+
+/// Whether any commit that a ref or a reflog of the repository around
+/// `root` reaches holds Oska source beneath `root`. `false` when `root` is
+/// in no repository.
+pub(crate) fn had_sources(root: &Path) -> Result<bool, String> {
+    let root = std::fs::canonicalize(root)
+        .map_err(|e| format!("cannot resolve {}: {e}", root.display()))?;
+    if marked(&root).is_none() {
+        return Ok(false);
+    }
+    let mut args = vec!["log", "--all", "--reflog", "--no-show-signature"];
+    args.extend(["--max-count=1", "--format=%H", "--", "*.osk", "*oska.toml"]);
+    let found = run_git(&root.to_string_lossy(), &["--no-replace-objects"], &args)?;
+    Ok(!found.is_empty())
+}
+
 /// The commit `base` names.
 fn commit_of(dir: &str, base: &str) -> Result<String, String> {
     let revision = format!("{base}^{{commit}}");
@@ -165,8 +266,13 @@ fn blobs(dir: &str, spec: &str, commit: &str) -> Result<Vec<(String, String)>, S
 /// Run `git args` in `dir` and return its standard output. Replacement
 /// refs are ignored, so none can stand in for the base.
 fn git(dir: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    run_git(dir, &["--no-replace-objects", "--literal-pathspecs"], args)
+}
+
+/// [`git`] with the global `options` given, which the error leaves out.
+fn run_git(dir: &str, options: &[&str], args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
-        .args(["--no-replace-objects", "--literal-pathspecs"])
+        .args(options)
         .args(args)
         .current_dir(dir)
         .output()

@@ -295,8 +295,8 @@ USAGE:
 | `--embed-obscure` | `build` | Obscure every embedded asset in the build with a key compiled into the binary; raises the cost of a casual scan, never a substitute for `--embed-encrypt`'s externally supplied key. The two flags compose. Any other command given it is a usage error (exit code 2). |
 | `--version=<X.Y.Z>` | `release` | The release's version: `X.Y.Z`, or `X.Y.Z-<pre>` such as `1.2.0-rc.1`. Also written `--version <X.Y.Z>`. See [`oskac release`](#oskac-release). |
 | `--key=<file>` | `release`, `policy` | The SSH private key that signs the release's `SHA256SUMS`, or, for `policy sign`, the authority policy. Also written `--key <file>`. Any other command given it is a usage error (exit code 2). |
-| `--policy-key=<file>` | `check`, `run`, `build`, `release`, `profile --main`, `test --integration`, `policy` | The public key a policy's signature is checked with, instead of `policy.pub` in the Oska home. Also written `--policy-key <file>`. Any other command given it is a usage error (exit code 2). |
-| `--policy=<file>` | `check`, `run`, `build`, `release`, `profile --main`, `test --integration` | The signed [authority policy](#policy-enforcement) to enforce, instead of `oska-policy.json`. An empty or repeated flag, or the flag on any other command, is a usage error (exit code 2). |
+| `--policy-key=<file>` | `check`, `run`, `build`, `release`, `profile --main`, `test --integration`, `hook claude --event=stop`, `policy` | The public key a policy's signature is checked with, instead of `policy.pub` in the Oska home. Also written `--policy-key <file>`. Any other command given it is a usage error (exit code 2). |
+| `--policy=<file>` | `check`, `run`, `build`, `release`, `profile --main`, `test --integration`, `hook claude --event=stop` | The signed [authority policy](#policy-enforcement) to enforce, instead of `oska-policy.json`. An empty or repeated flag, or the flag on any other command, is a usage error (exit code 2). |
 | `--check` | `fmt` | Change nothing: list the files that are not formatted and exit 1 if there are any. The other commands accept the flag and ignore it. |
 | `--dry-run` | `fix` | Print the diff the fixes would make, and write nothing. The other commands accept the flag and ignore it. |
 | `--placeholders` | `fix` | Also apply fixes whose applicability is `placeholders`, such as `E0253`'s `todo()` arms. The other commands accept the flag and ignore it. |
@@ -604,7 +604,7 @@ A command other than `check` asks the policy after the program checks and before
 
 **No cached executable** is used under a policy key: `run`, `test`, `build` and `release` neither read nor write native entries of the build cache, since whoever can write the cache folder could plant one. A command without policy flags knows of a key only by `policy.pub` in the Oska home.
 
-**Not gated:** `test` and `profile` without `--integration` or `--main`, which give the program only stand-in capabilities; `verify`, whose tests are such a `test` run; the Claude Code hook; and an executable already built, which carries no policy.
+**Not gated:** `test` and `profile` without `--integration` or `--main`, which give the program only stand-in capabilities; `verify`, whose tests are such a `test` run; the post-edit hook; and an executable already built, which carries no policy.
 
 The policy's `baseline` key holds what a person approved: an [authority baseline](#authority-baseline), as `--update-baseline` writes it. The program is compared with it by the baseline's rules. A policy without the key approves nothing. To approve a change:
 
@@ -619,7 +619,7 @@ A policy covers one **project**. Its signed `project` must equal the package `na
 
 The policy file is `--policy=<file>`, else `oska-policy.json` in the package directory, or in the current directory when a file or standard input is checked. A program the verified policy covers passes as before. Otherwise the exit code is 3 and `verdict` is `unauthorized`, standard output shows the diff to sign (a `baseline:` section against the policy), and standard error says why. With `--format=json` the report has a `policy` object just before `verdict`: `status` is `verified` (with `file`, `project`, `version`, `key` and `key_file`) or `unauthorized` (with `file`, `reason`, `widenings` and `sign`, the [authority diff](#authority-baseline) from what is approved to the program).
 
-Beside `project`, `version` and `baseline`, a policy may hold four fields that limit the program, and [`permit_weakening`](#approving-a-flagged-change). Changing what any of them covers needs a new signature, and every command that asks the policy says what is past it (in `reason` with `--format=json`). A field of the wrong shape is `unauthorized`.
+Beside `project`, `version` and `baseline`, a policy may hold four fields that limit the program, [`permit_weakening`](#approving-a-flagged-change) and [`guard_base`](#the-stop-gate-under-a-policy-key). Changing what any of them covers needs a new signature, and every command that asks the policy says what is past it (in `reason` with `--format=json`). A field of the wrong shape is `unauthorized`.
 
 ```json
 "approved": {"wire": ["Net"]},
@@ -633,7 +633,7 @@ Beside `project`, `version` and `baseline`, a policy may hold four fields that l
 - `ceilings`: the highest classification a function or `[approved]` may name for `HostConnect` and `Connection` (a `Connection` with no entry takes `HostConnect`'s), whatever `baseline` says. Without it, only the baseline bounds a ceiling.
 - `protected`: files of the package that must stay byte for byte what was signed. A path is relative to the package directory, written with `/`, and names a regular file. A missing file, a path outside the package, or a symlink at any part of it is refused. The refusal of a changed file names its current `sha256`; `sha256sum <file>` gives the same. The bytes are those in the working tree, so fix line endings in `.gitattributes` if you check on Windows too.
 
-A policy with a top-level field other than `project`, `version`, `baseline`, these four and `permit_weakening` is refused by `policy sign`, `verify` and `canonical` and by every command that asks the policy, so a misspelled field does not silently sign nothing.
+A policy with a top-level field other than `project`, `version`, `baseline`, these four, `permit_weakening` and `guard_base` is refused by `policy sign`, `verify` and `canonical` and by every command that asks the policy, so a misspelled field does not silently sign nothing.
 
 A refusal by one of the four names the field to edit and the edit, on standard error and, with `--format=json`, in `policy.sign_fields` (an array of `field` and `change`); `policy.widenings` lists what is past them too.
 
@@ -694,13 +694,14 @@ Human-readable output: one line per applied fix on standard output, as ``app.osk
 - For a `.osk` file or an `oska.toml`, it checks what `oskac` finds for the file as `check` does, without `--release`: a module of a package is checked with its package, and any other file alone. Any other file is ignored, with no check. A file is never read through a symlink: a `.osk` file that is one is refused with `E0411`, as a symlink in a package is.
 - With no diagnostic it prints nothing. With diagnostics it writes to standard error one line each, `path:line:column: error[CODE]: message`, at most 20, then `and N more`, then, when some have a `machine` fix, how many and the `oskac fix` command that applies them. Paths are written from `cwd`.
 - With `--format=json` it writes one JSON object on one line instead: `event` (`"post-edit"`), `target`, `diagnostics` (at most 20, each in the shape `check --format=json` gives it, with `line`, `column`, `severity`, `url` and `fix`), `more` (how many were left out), `machine_fixes`, and `fix_command` (the `oskac fix` command, or `null` when no diagnostic has a `machine` fix).
-- It reads its input and the program's files, writes no file, starts no program and opens no network connection.
+- It reads its input and the program's files, writes no file, starts no program and opens no network connection. The one exception is [the Stop gate under a policy key](#the-stop-gate-under-a-policy-key), which runs `git` and records the accepted policy version in the Oska home.
 
 `oskac hook claude --event=stop [targets...]` is the Stop gate: Claude Code's settings call it when the agent tries to finish, and the agent cannot finish while the release check or a test fails. It reads `cwd` from the hook's JSON.
 
 - The targets are the ones named, each a path from `cwd`, such as a package directory or a `.osk` file. With none, it takes the package in `cwd` if that is one; otherwise every package, and every `.osk` file outside a package's `src/`, beneath `cwd`, skipping hidden directories and following no symlink. Name the targets in the hook's settings when a project holds `.osk` files that are broken on purpose.
 - For each target it runs `oskac check --release` and, when that is clean, `oskac test` without `--integration`, on the interpreter and in-process: a test gets only stand-in capabilities, so the gate never touches the real file system, clock or network.
 - With any diagnostic or failed test it writes to standard error one line each (`path:line:column: error[CODE]: message`, and `test <name>: path:line:column: error[CODE]: message` for a test), at most 20 of each per target, then `and N more`, and exits with 2. It blocks on every attempt to finish.
+- With a [policy key](#policy-enforcement) configured, the gate also asks the policy and runs the weakening guard: see [the Stop gate under a policy key](#the-stop-gate-under-a-policy-key).
 - A target it cannot check blocks too: a named target that is not there, a directory beneath `cwd` it cannot read, or a `.osk` file that is a symlink (`E0411`). Each is an `error:` line, every other target is still checked, and the gate exits with 2. It never lets the agent finish on what it could not check.
 - With `--format=json` it writes one JSON object on one line instead: `event` (`"stop"`), `targets` (each target that blocks, with `target`, `diagnostics` in the shape `check --format=json` gives them, `more`, `failed_tests`, each a `name` and its `failure` as a diagnostic, and `more_failed_tests`), and `errors` (what could not be read).
 - A test run that the interpreter refuses (`oskac test` exits with 2: the program uses something the interpreter cannot run yet) does not block. The gate exits with 0 and tells the user, in a `systemMessage` on standard output, and the agent is told nothing.
@@ -713,6 +714,26 @@ The published settings, `https://oskalang.dev/agent-setup/claude-settings.json`,
 | `0` | Nothing to report. For the Stop gate, also a test run the interpreter cannot run yet, told to the user only. |
 | `2` | Diagnostics, handed back to the agent: Claude Code shows standard error to it. For the Stop gate, it blocks the agent from finishing, as does a target it cannot read. |
 | `1` | Malformed input, an unknown event, or, after an edit, a file that cannot be read: one `error:` line. Claude Code treats `1` as non-blocking. |
+
+### The Stop gate under a policy key
+
+With a [policy key](#policy-enforcement) configured (`policy.pub` in the Oska home, or `--policy-key` or `--policy` on the hook's command), `oskac hook claude --event=stop` also, for each target that checks clean:
+
+- compares it with the signed policy, as `oskac check` does, and blocks an `unauthorized` one;
+- runs the [weakening guard](#weakening-guard) against `guard_base` of that policy and against `HEAD`, and blocks on every entry `permit_weakening` does not permit;
+- when it searches for targets itself, blocks for a package (an `oska.toml`) that `guard_base` holds beneath the project and that is gone or hidden, and, with no target left, for a repository whose history has Oska source there.
+
+`guard_base` is the full id (40 or 64 lowercase hex digits) of a commit a person reviewed, such as `git rev-parse main` gives. It is in the signed policy because whoever can write the workspace can commit and move any ref, but cannot sign another id. A branch name or a short id is refused, and so is a policy without the field: the gate blocks. Raise it when you sign the next version, after reviewing what changed since, and drop the `permit_weakening` entries it covers. The base needs `git`, a repository whose work tree is the directory that holds `.git` (a `core.worktree` elsewhere is refused), and the package's sources in that commit, so a new package blocks until a person signs a base that holds it.
+
+**What it cannot detect:**
+
+- A test or contract added after `guard_base`, then removed **and committed**. Only `HEAD` and `guard_base` are compared.
+- A package added after `guard_base` and removed whole.
+- Git objects rewritten in `.git/objects`: git does not check an object's id when it reads one.
+- Everything removed together with the repository (`.git`), which leaves the gate nothing to compare with. With named targets, a missing one still blocks.
+- A hook that does not run: whoever can edit the hook's settings, `PATH` or environment can turn it off. Run `oskac check --guard` in CI too.
+
+With no key the gate is as described above, runs no guard, and approves nothing.
 
 ## Platform support
 
