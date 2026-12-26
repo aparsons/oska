@@ -678,6 +678,14 @@ _Avoid_: confidence, safety level
 What the checker knows about one `requires` or `ensures` clause, in the JSON report of `oskac check`: `runtime-checked` (evaluated each time the function runs; the only status produced today), `proved` (shown to hold for every allowed input; reserved) or `counterexample` (an input that breaks it; reserved). A proof never removes the run-time check without an explicit flag.
 _Avoid_: verification level, proof state, contract mode
 
+**Flow path**:
+The places in one function that a flagged value passes through, from where it got its trust flag, classification or secrecy to the place a rule refuses it, listed with a diagnostic.
+_Avoid_: taint trace, taint path, stack trace
+
+**Vacuous contract**:
+A `requires` or `ensures` clause, or set of `requires` clauses, that promises nothing or can never hold. The release check rejects it.
+_Avoid_: empty contract, meaningless contract, trivial contract, contract lint
+
 ## Tooling
 
 **Language server**:
