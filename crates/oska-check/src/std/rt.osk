@@ -6287,7 +6287,7 @@ fn thread_word(index: Int) -> Int {
     rt_mem_load64(rt_mem_add(rt_mem_thread_block(), rt_mem_shl(index, 3)))
 }
 
-// Set word `index` of this thread's block to `value`.
+// Store `value` in word `index` of this thread's block.
 fn set_thread_word(index: Int, value: Int) {
     rt_mem_store64(rt_mem_add(rt_mem_thread_block(), rt_mem_shl(index, 3)), value)
 }
