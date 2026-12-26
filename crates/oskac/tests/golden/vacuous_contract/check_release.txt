@@ -1,0 +1,102 @@
+$ oskac check app.osk --release
+exit: 1
+--- stdout
+fn Counter.get: pure
+fn <Counter as Sized>.size: pure
+fn always: pure
+fn never: pure
+fn folded: pure
+fn itself: pure
+fn silent: pure
+fn main: Stdout (out)
+--- stderr
+app.osk:7:21: error[E0362]: vacuous contract: this `==` compares a value with itself, so it is always `true`; compare the value with a different one, or remove the comparison (bytes 91..107)
+app.osk:15:9: error[E0361]: vacuous contract: this `ensures` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause (bytes 185..201)
+app.osk:25:5: error[E0361]: vacuous contract: this `requires` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause (bytes 310..323)
+app.osk:26:5: error[E0361]: vacuous contract: this `ensures` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause (bytes 328..344)
+app.osk:32:5: error[E0361]: vacuous contract: this `requires` clause is always `false`, so no call can meet it; write a condition that depends on a value, or remove the clause (bytes 384..398)
+app.osk:33:5: error[E0361]: vacuous contract: this `ensures` clause is always `false`, so no result can meet it; write a condition that depends on a value, or remove the clause (bytes 403..429)
+app.osk:39:5: error[E0361]: vacuous contract: this `requires` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause (bytes 470..484)
+app.osk:40:5: error[E0361]: vacuous contract: this `requires` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause (bytes 489..515)
+app.osk:41:5: error[E0361]: vacuous contract: this `requires` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause (bytes 520..539)
+app.osk:42:5: error[E0361]: vacuous contract: this `requires` clause is always `false`, so no call can meet it; write a condition that depends on a value, or remove the clause (bytes 544..562)
+app.osk:43:5: error[E0361]: vacuous contract: this `requires` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause (bytes 567..584)
+app.osk:44:5: error[E0361]: vacuous contract: this `ensures` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause (bytes 589..614)
+app.osk:50:14: error[E0362]: vacuous contract: this `>=` compares a value with itself, so it is always `true`; compare the value with a different one, or remove the comparison (bytes 679..685)
+app.osk:51:14: error[E0362]: vacuous contract: this `!=` compares a value with itself, so it is always `false`; compare the value with a different one, or remove the comparison (bytes 699..707)
+app.osk:52:27: error[E0362]: vacuous contract: this `<` compares a value with itself, so it is always `false`; compare the value with a different one, or remove the comparison (bytes 734..747)
+app.osk:53:17: error[E0362]: vacuous contract: this `==` compares a value with itself, so it is always `true`; compare the value with a different one, or remove the comparison (bytes 764..770)
+app.osk:59:5: error[E0363]: vacuous contract: this `ensures` clause never uses the result `r`, so it promises nothing about it; state something about the result, or move a condition on the inputs to `requires` (bytes 811..828)
+app.osk:60:5: error[E0363]: vacuous contract: this `ensures` clause never uses the result, so it promises nothing about it; state something about the result, or move a condition on the inputs to `requires` (bytes 833..850)
+app.osk:61:5: error[E0363]: vacuous contract: this `ensures` clause never uses the result `r`, so it promises nothing about it; state something about the result, or move a condition on the inputs to `requires` (bytes 855..885)
+--- file app.osk
+struct Counter {
+    n: Int,
+}
+
+impl Counter {
+    fn get(self) -> Int
+        ensures |r| self.n == self.n
+    {
+        self.n
+    }
+}
+
+trait Sized {
+    fn size(self) -> Int
+        ensures |_| true
+}
+
+impl Sized for Counter {
+    fn size(self) -> Int {
+        self.n
+    }
+}
+
+fn always(n: Int) -> Int
+    requires true
+    ensures |r| true
+{
+    n
+}
+
+fn never(n: Int) -> Int
+    requires false
+    ensures |r| r > n && false
+{
+    n
+}
+
+fn folded(n: Int) -> Int
+    requires 1 < 2
+    requires !(n > 0 && false)
+    requires "a" != "b"
+    requires "b" < "a"
+    requires () == ()
+    ensures |r| r > 0 || true
+{
+    n
+}
+
+fn itself(n: Int, xs: List<Int>) -> Int
+    requires n >= n
+    requires xs != xs
+    requires n + 1 > 0 && n + 1 < n + 1
+    ensures |r| r == r
+{
+    n
+}
+
+fn silent(n: Int) -> Int
+    ensures |r| n > 0
+    ensures |_| n > 1
+    ensures |r| [1].all(|r| r > 0)
+{
+    n
+}
+
+fn main(out: Stdout) -> Result<(), IoError> {
+    let c = Counter(n: 1)
+    let total = c.get() + c.size() + always(1) + never(1) + folded(1) + itself(1, []) + silent(2)
+    out.println("{total}")
+}

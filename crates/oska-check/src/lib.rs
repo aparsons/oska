@@ -92,6 +92,7 @@ mod traits;
 mod ty;
 mod unused_authority;
 mod usefulness;
+mod vacuous;
 pub mod wasm_refusal;
 
 pub use coverage::{CoverableFunction, CoverageTable, FunctionHits};
@@ -258,6 +259,9 @@ pub(crate) mod codes {
     pub const SECRET_ORDERED: &str = "E0356";
     pub const SECRET_FLOAT: &str = "E0357";
     pub const PRIVATE_TO_MODULE: &str = "E0360";
+    pub const CONSTANT_CONTRACT: &str = "E0361";
+    pub const SELF_COMPARISON_CONTRACT: &str = "E0362";
+    pub const ENSURES_IGNORES_RESULT: &str = "E0363";
     pub const MANIFEST_SYNTAX: &str = "E0400";
     pub const MANIFEST_UNSUPPORTED: &str = "E0401";
     pub const MANIFEST_UNKNOWN: &str = "E0402";
@@ -1177,6 +1181,9 @@ fn check_source(
     } = findings;
     instantiation::module(module, &decls, &items, assumed, instances, &mut diagnostics);
     const_cycles::module(module, &resolutions, &mut diagnostics);
+    if options.release {
+        vacuous::module(module, &items, &typing.types, &mut diagnostics);
+    }
     // Fields are judged only on an otherwise clean program: a body that
     // failed to check may read a field the checker could not resolve.
     if options.release && diagnostics.iter().all(|d| release::CODES.contains(&d.code)) {

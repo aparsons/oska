@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Release-only rules: `dbg(...)` and `todo()` are errors under
 //! `--release`, and [`CODES`] lists every code the release check alone
-//! reports, unused authority's (`unused_authority.rs`) included.
+//! reports, unused authority's (`unused_authority.rs`) and vacuous
+//! contracts' (`vacuous.rs`) included.
 //!
 //! This is a syntactic walk over every body, separate from body
 //! checking: any call whose callee is the bare name `dbg` or `todo` is
@@ -17,11 +18,14 @@ use crate::prelude;
 /// the catalog marks each one "when checking with `--release`". Unused
 /// authority in a field (`E0297`) is judged only when no code but these
 /// is reported.
-pub const CODES: [&str; 4] = [
+pub const CODES: [&str; 7] = [
     codes::DBG_IN_RELEASE,
     codes::TODO_IN_RELEASE,
     codes::UNUSED_AUTHORITY,
     codes::UNUSED_FIELD_AUTHORITY,
+    codes::CONSTANT_CONTRACT,
+    codes::SELF_COMPARISON_CONTRACT,
+    codes::ENSURES_IGNORES_RESULT,
 ];
 
 /// Report every `dbg(...)` and `todo()` call in `module`.
