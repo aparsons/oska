@@ -766,9 +766,13 @@ impl Session {
         if scenario == "bad_group" {
             sh = server_hello(server_random, hello, self.suite, 24, settled.share, false)
         }
+        if scenario == "bad_group_hybrid" {
+            // The hybrid group, to a client that did not offer it.
+            sh = server_hello(server_random, hello, self.suite, 4588, settled.share, false)
+        }
         self.transcript.update(sh)
         self.put_record(22, sh)?
-        if scenario == "bad_suite" || scenario == "bad_session_id" || scenario == "bad_group" {
+        if scenario == "bad_suite" || scenario == "bad_session_id" || scenario == "bad_group" || scenario == "bad_group_hybrid" {
             return Ok(None)
         }
         self.put_record(20, Bytes.from_hex("01").unwrap_or(Bytes.new()))?

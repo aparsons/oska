@@ -131,9 +131,10 @@ fn io_reason(error: IoError) -> String {
 pub struct TlsConfig { trust: x509.TrustConfig, alpn: List<String>, hybrid: Bool }
 
 impl TlsConfig {
-    // Mozilla's roots and no application protocols.
+    // Mozilla's roots, no application protocols, and the hybrid group
+    // X25519MLKEM768 offered first with X25519 beside it (ADR 0065).
     pub fn default() -> TlsConfig {
-        TlsConfig(trust: x509.TrustConfig.default(), alpn: [], hybrid: false)
+        TlsConfig(trust: x509.TrustConfig.default(), alpn: [], hybrid: true)
     }
 
     // The same configuration with `trust` as the roots.
@@ -149,8 +150,8 @@ impl TlsConfig {
 
     // The same configuration offering the hybrid group X25519MLKEM768 (RFC
     // 10024) first, with an X25519 key share beside it, when `on` is true.
-    // For now it is off by default: the default waits for constant-time
-    // ML-KEM (ticket #1364). Where a server picks X25519, nothing changes.
+    // It is on by default; `with_hybrid(false)` turns it off. Where a server
+    // picks X25519, nothing changes.
     pub fn with_hybrid(self, on: Bool) -> TlsConfig {
         TlsConfig(trust: self.trust, alpn: self.alpn, hybrid: on)
     }

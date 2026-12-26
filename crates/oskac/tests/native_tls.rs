@@ -269,12 +269,16 @@ fn scenario_list() -> Vec<Scenario> {
         ok("hybrid_x25519mlkem768", "hybrid", "127.0.0.1", "hybrid", OPEN),
         ok("a_server_without_the_hybrid_gets_x25519", "good", "127.0.0.1", "hybrid", OPEN),
         ok("a_hybrid_offer_after_hello_retry_p256", "hrr", "127.0.0.1", "hybrid", OPEN),
-        fails(
-            "a_hybrid_server_refuses_a_hello_without_the_hybrid",
-            "hybrid",
-            "error alert: the server sent the alert handshake_failure\n",
-            None,
-        ),
+        Scenario {
+            name: "a_hybrid_server_refuses_a_hello_without_the_hybrid",
+            server: "hybrid",
+            host: "127.0.0.1",
+            mode: "x25519_only",
+            output: "error alert: the server sent the alert handshake_failure\n",
+            alert: None,
+            both: false,
+        },
+        ok("the_default_client_offers_the_hybrid", "hybrid", "127.0.0.1", "echo", OPEN),
         ok("alpn", "alpn", "127.0.0.1", "alpn", "connected\nprotocol: h2\nclosed after: echo:hello\n"),
         Scenario {
             name: "key_update_both_ways",
@@ -409,6 +413,15 @@ fn scenario_list() -> Vec<Scenario> {
             "error protocol: protocol error: the server did not echo the legacy session ID\n",
             Some(47),
         ),
+        Scenario {
+            name: "the_hybrid_group_to_a_client_that_turned_it_off",
+            server: "bad_group_hybrid",
+            host: "127.0.0.1",
+            mode: "x25519_only",
+            output: "error protocol: protocol error: the server chose a group that was not offered\n",
+            alert: Some(47),
+            both: false,
+        },
         fails(
             "a_group_that_was_not_offered",
             "bad_group",
