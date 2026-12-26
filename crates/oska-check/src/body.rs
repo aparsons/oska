@@ -391,7 +391,7 @@ pub struct Body<'c, 'd, 'a> {
     first_diagnostic: usize,
     /// For each call whose result's type comes from what it is given: the
     /// spans of the receiver and arguments it comes from, for flow paths.
-    inputs: std::collections::HashMap<Span, Vec<Span>>,
+    result_sources: std::collections::HashMap<Span, Vec<Span>>,
     /// Checking a contract clause, where only pure functions may be
     /// called.
     in_contract: bool,
@@ -488,7 +488,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             lower,
             infer: Infer::default(),
             first_diagnostic: out.diagnostics.len(),
-            inputs: Default::default(),
+            result_sources: Default::default(),
             out,
             locals: Vec::new(),
             receiver: None,
@@ -693,7 +693,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
 
     /// Give each of the body's `E0300`s its flow path.
     fn flow_paths(&mut self, root: flow_path::Root) {
-        let refused = |d: &Diagnostic| d.code == codes::UNTRUSTED_TEXT;
+        let refused = |d: &Diagnostic| crate::has_flow_path(d.code);
         let diagnostics = &self.out.diagnostics[self.first_diagnostic..];
         if !diagnostics.iter().any(refused) {
             return;
@@ -703,7 +703,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         for (span, ty) in &self.typed {
             facts.note(*span, &self.infer.resolve(ty), &holders);
         }
-        let paths = flow_path::Paths::new(root, &facts, &self.inputs, &self.out.resolutions);
+        let paths =
+            flow_path::Paths::new(root, &facts, &self.result_sources, &self.out.resolutions);
         for diagnostic in &mut self.out.diagnostics[self.first_diagnostic..] {
             if refused(diagnostic) {
                 diagnostic.related = paths.to(diagnostic.span);

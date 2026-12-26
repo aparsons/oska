@@ -700,7 +700,7 @@ impl Body<'_, '_, '_> {
         };
         // A result that comes from the arguments may come from the
         // receiver too.
-        if let Some(inputs) = self.inputs.get_mut(&span) {
+        if let Some(inputs) = self.result_sources.get_mut(&span) {
             inputs.push(base.span);
         }
         ty
@@ -754,6 +754,8 @@ impl Body<'_, '_, '_> {
             return Ty::Error;
         };
         let lowered = value.map_class(&mut |_| level);
+        // Lowering a classification keeps the trust of the value.
+        self.result_sources.insert(span, vec![args[0].value.span]);
         if let Some(generic) = callable.instance.first() {
             self.infer.unify(generic, &lowered);
         }
@@ -1014,7 +1016,7 @@ impl Body<'_, '_, '_> {
                 })
                 .map(|(_, arg)| arg.value.span)
                 .collect();
-            self.inputs.insert(span, inputs);
+            self.result_sources.insert(span, inputs);
         }
         if let Some(expected) = expected {
             let hint = match callable.joined {

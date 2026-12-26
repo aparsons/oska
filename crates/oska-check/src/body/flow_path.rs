@@ -6,8 +6,10 @@
 //! The path is read back from the refused expression through the body's
 //! syntax. A step is taken only into a part whose checked type carries the
 //! flag, so no step is guessed, and a call of another function ends the
-//! path unless its result's type comes from what it is given. Where no
-//! start is found there is no path. Messages hold names, never values.
+//! path unless its result's type comes from what it is given. A path is
+//! exact or absent: where no start is found, or more than one source could
+//! apply and the syntax does not say which, there is none. Messages hold
+//! names, never values.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,7 +41,9 @@ pub(super) struct Facts {
     carries: HashSet<Span>,
     /// Those whose type is itself declared to hold flagged text, so that a
     /// field of one is where the flag starts.
-    holders: HashSet<Span>,
+    holder_typed: HashSet<Span>,
+    /// Those holding a function whose result carries the flag.
+    yields: HashSet<Span>,
 }
 
 impl Facts {
@@ -49,7 +53,10 @@ impl Facts {
             self.carries.insert(span);
         }
         if matches!(ty, Ty::Named(name, ..) if holders.untrusted.contains(name.as_str())) {
-            self.holders.insert(span);
+            self.holder_typed.insert(span);
+        }
+        if yields(ty, holders) {
+            self.yields.insert(span);
         }
     }
 }
@@ -68,11 +75,22 @@ fn carries(ty: &Ty, holders: &Holders) -> bool {
     }
 }
 
+/// Whether `ty` is, or is given, a function whose result carries the flag.
+fn yields(ty: &Ty, holders: &Holders) -> bool {
+    match ty {
+        Ty::Fn { ret, .. } => carries(ret, holders) || yields(ret, holders),
+        Ty::Named(_, args, _) => args.iter().any(|arg| yields(arg, holders)),
+        _ => false,
+    }
+}
+
 /// How a name got a value.
 struct Def<'a> {
     values: Vec<&'a Expr>,
     at: Span,
     message: String,
+    /// An assignment to a field, which replaces only part of the value.
+    partial: bool,
 }
 
 /// A name the body binds.
@@ -93,6 +111,8 @@ struct Index<'a> {
     exprs: HashMap<Span, &'a Expr>,
     /// The bindings in scope while the body is walked, innermost last.
     scope: Vec<usize>,
+    /// The values written into `self` or a part of it.
+    self_writes: Vec<&'a Expr>,
 }
 
 impl<'a> Index<'a> {
@@ -159,6 +179,7 @@ impl<'a> Index<'a> {
                     values: vec![value],
                     at: name.span,
                     message: format!("bound to `{}`", name.name),
+                    partial: false,
                 };
                 self.bind(name, "declared type of", Some(def));
             }
@@ -172,7 +193,10 @@ impl<'a> Index<'a> {
                         values: vec![value],
                         at: target.span,
                         message,
+                        partial: matches!(target.kind, ExprKind::Field { .. }),
                     });
+                } else if on_self(target) {
+                    self.self_writes.push(value);
                 }
             }
             StmtKind::Return(value) => {
@@ -191,6 +215,7 @@ impl<'a> Index<'a> {
                     values: vec![iter],
                     at: binding.span,
                     message: format!("each item is bound to `{}`", binding.name),
+                    partial: false,
                 };
                 self.bind(binding, "loop variable", Some(def));
                 self.block(body, resolutions);
@@ -315,7 +340,10 @@ impl<'a> Index<'a> {
                 values: args.iter().map(|a| &a.value).collect(),
                 at: call.span,
                 message,
+                partial: false,
             });
+        } else if on_self(base) {
+            self.self_writes.extend(args.iter().map(|a| &a.value));
         }
     }
 
@@ -328,6 +356,7 @@ impl<'a> Index<'a> {
                     values: vec![scrutinee],
                     at: name.span,
                     message: format!("matched into `{}`", name.name),
+                    partial: false,
                 };
                 self.bind(name, "pattern binding", Some(def));
             }
@@ -347,6 +376,15 @@ fn root_name(expr: &Expr) -> Option<&Ident> {
         ExprKind::Name(ident) => Some(ident),
         ExprKind::Field { base, .. } => root_name(base),
         _ => None,
+    }
+}
+
+/// Whether a place such as `self.a.b` is part of `self`.
+fn on_self(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::SelfValue => true,
+        ExprKind::Field { base, .. } => on_self(base),
+        _ => false,
     }
 }
 
@@ -381,90 +419,122 @@ pub(super) struct Paths<'a, 'f> {
     facts: &'f Facts,
     /// For a call whose result's type comes from what it is given: the
     /// spans of the receiver and arguments it comes from.
-    inputs: &'f HashMap<Span, Vec<Span>>,
+    result_sources: &'f HashMap<Span, Vec<Span>>,
+    resolutions: &'f Resolutions,
+}
+
+type Path = Vec<Related>;
+
+/// What one search for a path has seen.
+#[derive(Default)]
+struct Walk {
+    /// The bindings followed so far. Each is followed once, which ends
+    /// cycles and bounds the work; what it gave has been counted.
+    seen: HashSet<usize>,
+    /// Set once a source cannot be told apart or followed: then there is
+    /// no path.
+    unsure: bool,
+}
+
+/// The path of the one item that has one. A second one leaves it unsure.
+fn only<T>(
+    items: impl IntoIterator<Item = T>,
+    walk: &mut Walk,
+    mut trace: impl FnMut(T, &mut Walk) -> Option<Path>,
+) -> Option<Path> {
+    let mut found = None;
+    for item in items {
+        if let Some(path) = trace(item, walk) {
+            walk.unsure |= found.is_some();
+            found.get_or_insert(path);
+        }
+    }
+    found
 }
 
 impl<'a, 'f> Paths<'a, 'f> {
     pub(super) fn new(
         root: Root<'a>,
         facts: &'f Facts,
-        inputs: &'f HashMap<Span, Vec<Span>>,
-        resolutions: &Resolutions,
+        result_sources: &'f HashMap<Span, Vec<Span>>,
+        resolutions: &'f Resolutions,
     ) -> Self {
         let mut index = Index::default();
         index.root(root, resolutions);
         Paths {
             index,
             facts,
-            inputs,
+            result_sources,
+            resolutions,
         }
     }
 
     /// The path of the value refused at `sink`, ending there; empty when
-    /// no start is found.
-    pub(super) fn to(&self, sink: Span) -> Vec<Related> {
+    /// there is no exact one.
+    pub(super) fn to(&self, sink: Span) -> Path {
         let Some(&expr) = self.index.exprs.get(&sink) else {
             return Vec::new();
         };
-        match self.trace(expr, &mut HashSet::new()) {
-            Some(path) => then(path, "refused here", sink),
-            None => Vec::new(),
+        let mut walk = Walk::default();
+        match self.trace(expr, &mut walk) {
+            Some(path) if !walk.unsure => then(path, "refused here", sink),
+            _ => Vec::new(),
         }
     }
 
     /// The path up to `expr`, if it carries the flag and a start is found.
-    /// `seen` holds the bindings followed so far: each is followed once,
-    /// which ends cycles and bounds the work.
-    fn trace(&self, expr: &'a Expr, seen: &mut HashSet<usize>) -> Option<Vec<Related>> {
+    fn trace(&self, expr: &'a Expr, walk: &mut Walk) -> Option<Path> {
         if !self.facts.carries.contains(&expr.span) {
             return None;
         }
         match &expr.kind {
-            ExprKind::Name(ident) => self.binding(ident, expr.span, seen),
-            ExprKind::SelfValue => Some(vec![step("untrusted from `self`", expr.span)]),
-            ExprKind::Field { base, name } => {
-                let from_base = (!self.facts.holders.contains(&base.span))
-                    .then(|| self.trace(base, seen))
-                    .flatten();
-                Some(match from_base {
-                    Some(path) => then(path, format!("the field `{}`", name.name), expr.span),
-                    None => source("the field", &name.name, expr.span),
-                })
-            }
-            ExprKind::Call { callee, args } => Some(self.call(expr, callee, args, seen)),
-            ExprKind::Str(parts) => parts.iter().find_map(|part| match part {
-                StrPart::Hole { path, .. } => self.hole(path, seen),
+            ExprKind::Name(ident) => self.binding(ident, expr.span, walk),
+            ExprKind::SelfValue => Some(self.self_value(expr.span, walk)),
+            ExprKind::Field { base, name } => match self.resolutions.get(&name.span) {
+                Some(Resolution::Field(_)) => {
+                    self.written(base, walk);
+                    self.field(base.span, &name.name, expr.span, || self.trace(base, walk))
+                }
+                _ => self.named_value(&[expr.span, name.span], walk),
+            },
+            ExprKind::Call { callee, args } => self.call(expr, callee, args, walk),
+            ExprKind::Str(parts) => only(parts, walk, |part, walk| match part {
+                StrPart::Hole { path, .. } => self.hole(path, walk),
                 StrPart::Text { .. } => None,
             }),
-            ExprKind::Unary { operand, .. } => self.trace(operand, seen),
+            ExprKind::Unary { operand, .. } => self.trace(operand, walk),
             ExprKind::Binary { op, lhs, rhs } => {
-                let path = self.trace(lhs, seen).or_else(|| self.trace(rhs, seen))?;
+                let path = only([lhs, rhs], walk, |side, walk| self.trace(side, walk))?;
                 Some(then(path, format!("through `{}`", op.text()), expr.span))
             }
             ExprKind::Try(operand) => {
-                let path = self.trace(operand, seen)?;
+                let path = self.trace(operand, walk)?;
                 Some(then(path, "taken by `?`", expr.span))
             }
             ExprKind::List(items) => {
-                let path = items.iter().find_map(|item| self.trace(item, seen))?;
+                let path = only(items, walk, |item, walk| self.trace(item, walk))?;
                 Some(then(path, "an item of this list", expr.span))
             }
             ExprKind::If {
                 then_block,
                 else_branch,
                 ..
-            } => self.branch(then_block, seen).or_else(|| {
-                let other = else_branch.as_deref()?;
-                match &other.kind {
-                    ExprKind::Block(block) => self.branch(block, seen),
-                    _ => self.trace(other, seen),
-                }
-            }),
-            ExprKind::Block(block) | ExprKind::Scope { body: block, .. } => {
-                self.trace(tail(block)?, seen)
+            } => {
+                let other = else_branch.as_deref();
+                only([None, other], walk, |other, walk| match other {
+                    None => self.branch(then_block, walk),
+                    Some(Expr {
+                        kind: ExprKind::Block(block),
+                        ..
+                    }) => self.branch(block, walk),
+                    Some(other) => self.trace(other, walk),
+                })
             }
-            ExprKind::Match { arms, .. } => arms.iter().find_map(|arm| {
-                let path = self.trace(&arm.body, seen)?;
+            ExprKind::Block(block) | ExprKind::Scope { body: block, .. } => {
+                self.trace(tail(block)?, walk)
+            }
+            ExprKind::Match { arms, .. } => only(arms, walk, |arm, walk| {
+                let path = self.trace(&arm.body, walk)?;
                 Some(then(path, "the value of this `match` arm", arm.body.span))
             }),
             ExprKind::Int(_)
@@ -479,16 +549,72 @@ impl<'a, 'f> Paths<'a, 'f> {
     }
 
     /// The path through the value of one branch of an `if`.
-    fn branch(&self, block: &'a Block, seen: &mut HashSet<usize>) -> Option<Vec<Related>> {
+    fn branch(&self, block: &'a Block, walk: &mut Walk) -> Option<Path> {
         let value = tail(block)?;
-        let path = self.trace(value, seen)?;
+        let path = self.trace(value, walk)?;
         Some(then(path, "the value of this `if` branch", value.span))
     }
 
+    /// A name that is no local of the body: a fieldless variant holds
+    /// nothing, and where anything else got its flag is not followed.
+    fn named_value(&self, spans: &[Span], walk: &mut Walk) -> Option<Path> {
+        let variant = spans
+            .iter()
+            .any(|span| matches!(self.resolutions.get(span), Some(Resolution::Construct(_))));
+        walk.unsure |= !variant;
+        None
+    }
+
+    /// The path that starts at `self`, unless something was written into it.
+    fn self_value(&self, span: Span, walk: &mut Walk) -> Path {
+        walk.unsure |= self.any_carries(&self.index.self_writes);
+        vec![step("untrusted from `self`", span)]
+    }
+
+    fn any_carries(&self, values: &[&Expr]) -> bool {
+        values.iter().any(|v| self.facts.carries.contains(&v.span))
+    }
+
+    /// Leave the walk unsure when a field of the local that `base` starts
+    /// with was assigned a flagged value.
+    fn written(&self, base: &Expr, walk: &mut Walk) {
+        if on_self(base) {
+            walk.unsure |= self.any_carries(&self.index.self_writes);
+        }
+        let id = root_name(base).and_then(|n| self.index.uses.get(&n.span));
+        if let Some(&id) = id {
+            let defs = &self.index.bindings[id].defs;
+            walk.unsure |= defs
+                .iter()
+                .any(|d| d.partial && self.any_carries(&d.values));
+        }
+    }
+
+    /// The path up to the field `name` of the value at `base`: it starts at
+    /// the field when the flag does, else goes on from the path to the base.
+    fn field(
+        &self,
+        base: Span,
+        name: &str,
+        span: Span,
+        from_base: impl FnOnce() -> Option<Path>,
+    ) -> Option<Path> {
+        if self.facts.holder_typed.contains(&base) || !self.facts.carries.contains(&base) {
+            return Some(source("the field", name, span));
+        }
+        Some(then(from_base()?, format!("the field `{name}`"), span))
+    }
+
     /// The path up to the use of `ident` at `at`.
-    fn binding(&self, ident: &Ident, at: Span, seen: &mut HashSet<usize>) -> Option<Vec<Related>> {
-        let id = *self.index.uses.get(&ident.span)?;
-        if seen.len() >= MAX_BINDINGS || !seen.insert(id) {
+    fn binding(&self, ident: &Ident, at: Span, walk: &mut Walk) -> Option<Path> {
+        let Some(&id) = self.index.uses.get(&ident.span) else {
+            return self.named_value(&[at], walk);
+        };
+        if !walk.seen.insert(id) {
+            return None;
+        }
+        if walk.seen.len() > MAX_BINDINGS {
+            walk.unsure = true;
             return None;
         }
         let binding = &self.index.bindings[id];
@@ -497,18 +623,18 @@ impl<'a, 'f> Paths<'a, 'f> {
             let what = format!("the {}", binding.start);
             return Some(source(&what, name, binding.name.span));
         }
-        // What the name got before this use first, then the rest, which a
-        // loop may bring round to it.
-        let (before, after): (Vec<_>, Vec<_>) =
-            binding.defs.iter().partition(|def| def.at.start < at.start);
-        before.into_iter().chain(after).find_map(|def| {
-            let path = def.values.iter().find_map(|v| self.trace(v, seen))?;
+        only(&binding.defs, walk, |def, walk| {
+            if def.partial {
+                walk.unsure |= self.any_carries(&def.values);
+                return None;
+            }
+            let path = only(&def.values, walk, |v, walk| self.trace(v, walk))?;
             Some(then(path, def.message.clone(), def.at))
         })
     }
 
     /// The path up to an interpolation hole, `{name}` or `{name.field}`.
-    fn hole(&self, path: &[Ident], seen: &mut HashSet<usize>) -> Option<Vec<Related>> {
+    fn hole(&self, path: &[Ident], walk: &mut Walk) -> Option<Path> {
         let (first, fields) = path.split_first()?;
         let mut span = first.span;
         let whole = Span {
@@ -519,52 +645,64 @@ impl<'a, 'f> Paths<'a, 'f> {
             return None;
         }
         let mut steps = match self.facts.carries.contains(&span) {
-            true if first.name == "self" => Some(vec![step("untrusted from `self`", span)]),
-            true => self.binding(first, span, seen),
+            true if first.name == "self" => Some(self.self_value(span, walk)),
+            true => self.binding(first, span, walk),
             false => None,
         };
+        if let (false, Some(&id)) = (fields.is_empty(), self.index.uses.get(&first.span)) {
+            let defs = &self.index.bindings[id].defs;
+            walk.unsure |= defs
+                .iter()
+                .any(|d| d.partial && self.any_carries(&d.values));
+        }
         for field in fields {
             let base = span;
             span.end = field.span.end;
-            if !self.facts.carries.contains(&span) {
-                steps = None;
-                continue;
-            }
-            let from_base = steps.filter(|_| !self.facts.holders.contains(&base));
-            steps = Some(match from_base {
-                Some(path) => then(path, format!("the field `{}`", field.name), span),
-                None => source("the field", &field.name, span),
-            });
+            steps = match self.facts.carries.contains(&span) {
+                true => self.field(base, &field.name, span, || steps.take()),
+                false => None,
+            };
         }
         Some(then(steps?, "interpolated into a string", whole))
     }
 
     /// The path up to the call `expr`: through what it is given when its
-    /// result's type comes from that, else starting at the call.
+    /// result's type comes from that, else starting at the call. There is
+    /// none through a function it is given or calls, whose result may come
+    /// from anywhere it captured, nor through a constructor of several
+    /// values, since what is taken out of it may be any of them.
     fn call(
         &self,
         expr: &'a Expr,
         callee: &'a Expr,
         args: &'a [Arg],
-        seen: &mut HashSet<usize>,
-    ) -> Vec<Related> {
+        walk: &mut Walk,
+    ) -> Option<Path> {
         let (receiver, name) = match &callee.kind {
             ExprKind::Field { base, name } => (Some(&**base), Some(&name.name)),
             ExprKind::Name(ident) => (None, Some(&ident.name)),
             _ => (None, None),
         };
-        let path = self.inputs.get(&expr.span).and_then(|inputs| {
-            receiver
-                .into_iter()
-                .chain(args.iter().map(|a| &a.value))
-                .filter(|value| inputs.contains(&value.span))
-                .find_map(|value| self.trace(value, seen))
-        });
-        match (path, name) {
-            (Some(path), Some(name)) => then(path, format!("through `{name}`"), expr.span),
-            (Some(path), None) => then(path, "through this call", expr.span),
-            (None, Some(name)) => source("this call of", name, expr.span),
-            (None, None) => vec![step("untrusted from this call", expr.span)],
+        let Some(sources) = self.result_sources.get(&expr.span) else {
+            return Some(match name {
+                Some(name) => source("this call of", name, expr.span),
+                None => vec![step("untrusted from this call", expr.span)],
+            });
+        };
+        let resolution = self.resolutions.get(&expr.span);
+        let values = || receiver.into_iter().chain(args.iter().map(|a| &a.value));
+        if matches!(resolution, Some(Resolution::CallValue))
+            || values().any(|v| self.facts.yields.contains(&v.span))
+            || (matches!(resolution, Some(Resolution::Construct(_))) && args.len() > 1)
+        {
+            walk.unsure = true;
+            return None;
         }
+        let given = values().filter(|v| sources.contains(&v.span));
+        let path = only(given, walk, |v, walk| self.trace(v, walk))?;
+        Some(match name {
+            Some(name) => then(path, format!("through `{name}`"), expr.span),
+            None => then(path, "through this call", expr.span),
+        })
     }
 }

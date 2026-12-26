@@ -16,6 +16,7 @@ mod common;
 use common::portable::Scratch;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FIXTURE: &str = "crates/oskac/tests/fixtures/flow_path_trust.osk";
 
@@ -199,6 +200,126 @@ fn a_very_long_chain_and_a_cycle_are_checked_without_a_path() {
     let stderr = String::from_utf8(output.stderr).expect("output should be UTF-8");
     assert_eq!(stderr.matches("error[E0300]").count(), 2, "{stderr}");
     assert_eq!(stderr.matches("flow: ").count(), 4, "{stderr}");
+}
+
+/// Declarations the no-guess cases share; `run` wants trusted text.
+const PRELUDE: &str = "struct Pair<T> {\n    a: T,\n    b: T,\n}\n\
+    enum M {\n    Two(Untrusted<String>, Untrusted<String>),\n}\n\
+    fn run(command: String) -> Int {\n    command.len()\n}\n\
+    fn load() -> Untrusted<String> {\n    \"x\"\n}\n\
+    fn second<T, U>(a: T, b: U) -> U {\n    b\n}\n";
+
+/// What `oskac check` says of `body`, a function of `a` and `b`.
+fn check_body(body: &str) -> String {
+    check_source(&format!(
+        "{PRELUDE}fn f(a: Untrusted<String>, b: Untrusted<String>) -> Int {{\n{body}\n}}\n"
+    ))
+}
+
+/// What `oskac check` says of `source`.
+fn check_source(source: &str) -> String {
+    static CASES: AtomicUsize = AtomicUsize::new(0);
+    let case = CASES.fetch_add(1, Ordering::Relaxed).to_string();
+    let scratch = Scratch::new("oskac-flow-path", &case);
+    std::fs::write(scratch.path().join("case.osk"), source).expect("should write");
+    let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args(["check", "case.osk"])
+        .current_dir(scratch.path())
+        .output()
+        .expect("oskac should run");
+    String::from_utf8(output.stderr).expect("output should be UTF-8")
+}
+
+/// Each body is refused with `E0300` alone, and no path, since more than
+/// one source could apply.
+fn assert_no_path(bodies: &[&str]) {
+    for body in bodies {
+        let report = check_body(body);
+        assert_eq!(report.matches("error[").count(), 1, "{body}\n{report}");
+        assert!(report.contains("error[E0300]"), "{body}\n{report}");
+        assert!(!report.contains("flow: "), "{body}\n{report}");
+    }
+}
+
+#[test]
+fn a_reassigned_name_gets_no_path() {
+    assert_no_path(&[
+        "var x = a\n x = b\n run(x)",
+        "var x = a\n x = load()\n run(x)",
+        "var x = a\n x = \"{b}\"\n run(x)",
+    ]);
+}
+
+#[test]
+fn a_field_of_a_constructed_value_gets_no_path() {
+    assert_no_path(&[
+        "let p = Pair(a: a, b: b)\n run(p.b)",
+        "var p = Pair(a: a, b: \"x\")\n p.b = b\n run(p.b)",
+        "let p = Pair(a: a, b: b)\n run(\"{p.b}\")",
+    ]);
+}
+
+#[test]
+fn a_result_that_may_come_from_either_argument_gets_no_path() {
+    assert_no_path(&[
+        "let s = second(a, b)\n run(s)",
+        "let s = if a.len() > 0 { a } else { b }\n run(s)",
+    ]);
+}
+
+#[test]
+fn a_call_given_a_function_gets_no_path() {
+    assert_no_path(&[
+        "let xs = [a]\n let ys = xs.map(|x| b)\n for y in ys {\n run(y)\n }\n 0",
+        "let pick = |x: Int| b\n let ys = [1].map(pick)\n for y in ys {\n run(y)\n }\n 0",
+        "let pick = |x| x\n let s = pick(a)\n let t = pick(b)\n run(s)",
+    ]);
+}
+
+#[test]
+fn a_name_matched_out_of_several_values_gets_no_path() {
+    assert_no_path(&[
+        "match M.Two(a, b) {\n M.Two(x, y) => run(y)\n }",
+        "match M.Two(a, \"x\") {\n M.Two(x, y) => run(y)\n }",
+    ]);
+}
+
+#[test]
+fn a_fieldless_variant_adds_no_source() {
+    let report = check_body(
+        "var x = Option.None\n x = Some(a)\n match x {\n Some(v) => run(v)\n None => 0\n }",
+    );
+    assert!(
+        report.contains("untrusted from the parameter `a`"),
+        "{report}"
+    );
+    assert!(!report.contains("the field"), "{report}");
+}
+
+#[test]
+fn lowering_a_classification_keeps_the_path() {
+    let source = format!(
+        "{PRELUDE}fn f(declass: Declassify, a: Untrusted<String>) -> Int {{\n    \
+         let s = declass.lower(a, Public)\n    run(s)\n}}\n"
+    );
+    let report = check_source(&source);
+    assert!(
+        report.contains("untrusted from the parameter `a`"),
+        "{report}"
+    );
+    assert!(report.contains("through `lower`"), "{report}");
+}
+
+#[test]
+fn a_field_of_self_written_in_the_method_gets_no_path() {
+    let source = format!(
+        "{PRELUDE}struct Request {{\n    path: Untrusted<String>,\n}}\n\
+         impl Request {{\n    fn go(var self, b: Untrusted<String>) -> Int {{\n        \
+         self.path = b\n        run(self.path)\n    }}\n}}\n"
+    );
+    let report = check_source(&source);
+    assert!(report.contains("error[E0300]"), "{report}");
+    assert!(!report.contains("flow: "), "{report}");
 }
 
 fn assert_golden(actual: &str, name: &str) {
