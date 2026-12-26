@@ -278,7 +278,27 @@ fn scenario_list() -> Vec<Scenario> {
             alert: None,
             both: false,
         },
-        ok("the_default_client_offers_the_hybrid", "hybrid", "127.0.0.1", "echo", OPEN),
+        ok(
+            "the_default_client_offers_the_hybrid",
+            "hybrid",
+            "127.0.0.1",
+            "group",
+            "connected\nkey exchange: X25519MLKEM768\nclosed after: echo:hello\n",
+        ),
+        ok(
+            "a_server_without_the_hybrid_gives_x25519_to_the_default_client",
+            "good",
+            "127.0.0.1",
+            "group",
+            "connected\nkey exchange: x25519\nclosed after: echo:hello\n",
+        ),
+        ok(
+            "a_hello_retry_gives_p256_to_the_default_client",
+            "hrr",
+            "127.0.0.1",
+            "group",
+            "connected\nkey exchange: secp256r1\nclosed after: echo:hello\n",
+        ),
         ok("alpn", "alpn", "127.0.0.1", "alpn", "connected\nprotocol: h2\nclosed after: echo:hello\n"),
         Scenario {
             name: "key_update_both_ways",
@@ -878,6 +898,25 @@ fn the_real_host_tests_are_skipped_without_integration() {
     assert!(output.status.success(), "{out}");
     assert!(
         out.contains("9 tests: 0 passed, 0 failed, 9 skipped"),
+        "{out}"
+    );
+}
+
+/// The live hybrid interop tests (`tls/hybrid_hosts.osk`, run by the
+/// `tls-interop` workflow) compile, and a plain run skips every one of them.
+#[test]
+fn the_hybrid_host_tests_are_skipped_without_integration() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tls/hybrid_hosts.osk");
+    let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .arg("test")
+        .arg(&file)
+        .env_clear()
+        .output()
+        .expect("oskac should run");
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("3 tests: 0 passed, 0 failed, 3 skipped"),
         "{out}"
     );
 }

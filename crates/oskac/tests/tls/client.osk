@@ -12,7 +12,7 @@
 // `std.tls` that updates its own keys after every record; `read_limit` is
 // `echo`, built against a copy that accepts one record under a key; `large` sends `go` and prints the length
 // and a checksum of what comes back; `alpn` offers two protocols and
-// prints the chosen one; `hybrid` offers X25519MLKEM768 and then echoes (the default config does too); `x25519_only` turns the hybrid off; `default_roots` trusts only Mozilla's roots.
+// prints the chosen one; `hybrid` offers X25519MLKEM768 and then echoes (the default config does too); `x25519_only` turns the hybrid off; `group` prints the key exchange the server chose; `default_roots` trusts only Mozilla's roots.
 
 use std.tls
 use std.x509
@@ -136,6 +136,10 @@ fn main(io: Stdout, net: Net, random: Random, clock: Clock, args: Args) -> Resul
         Err(error) => { show(io, error) }
         Ok(stream) => {
             io.println("connected")?
+            if mode == "group" {
+                let kx = stream.key_exchange()
+                io.println("key exchange: {kx}")?
+            }
             exchange(io, stream, mode)
         }
     }

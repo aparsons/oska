@@ -64,7 +64,7 @@ fn main(io: Stdout, input: Stdin) -> Result<(), IoError> {
     if client.len() != 4 || server.len() != 5 {
         return io.println("mismatch trace")
     }
-    var engine = tls.rfc8448_engine(tls.TlsConfig.default())
+    var engine = tls.rfc8448_engine(tls.TlsConfig.default().with_hybrid(false))
     // The ClientHello.
     let hello = engine.start()
     if !same(hello.output, client.at(0)) {

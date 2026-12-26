@@ -720,6 +720,8 @@ pub struct Engine {
     // The hybrid's keys and share, when offered (empty share if not).
     hybrid_keys: Option<hybrid.ClientKeys>,
     hybrid_share: Bytes,
+    // The group the server chose, once it has (0 before).
+    chosen_group: Int,
     cookie: Bytes,
     retried: Bool,
     ccs_sent: Bool,
@@ -824,6 +826,7 @@ impl Engine {
             share: share,
             hybrid_keys: hybrid_keys,
             hybrid_share: hybrid_share,
+            chosen_group: 0,
             cookie: Bytes.new(),
             retried: false,
             ccs_sent: false,
@@ -863,6 +866,20 @@ impl Engine {
     // The application protocol the server chose, one of those offered.
     pub fn selected_protocol(self) -> Option<String> {
         self.alpn
+    }
+
+    // The key exchange the server chose, by name: `X25519MLKEM768`, `x25519`
+    // or `secp256r1`; empty before the ServerHello.
+    pub fn key_exchange(self) -> String {
+        if self.chosen_group == GROUP_HYBRID {
+            "X25519MLKEM768"
+        } else if self.chosen_group == GROUP_X25519 {
+            "x25519"
+        } else if self.chosen_group == GROUP_P256 {
+            "secp256r1"
+        } else {
+            ""
+        }
     }
 
     // The ClientHello, in a record. Call it once, first.
@@ -1368,6 +1385,7 @@ impl Engine {
             return Err(protocol(ALERT_UNEXPECTED_MESSAGE, "data follows the ServerHello in its record"))
         }
         self.suite = suite
+        self.chosen_group = group
         self.transcript.update(message)
         let hash = self.transcript.finish()
         let early = hkdf.extract(Secret.new(Bytes.zeroed(32)), Secret.new(Bytes.zeroed(32)))
@@ -1810,6 +1828,12 @@ impl TlsStream {
     // The application protocol the server chose, one of those offered.
     pub fn protocol(self) -> Option<String> {
         self.engine.selected_protocol()
+    }
+
+    // The key exchange of the handshake, by name: `X25519MLKEM768`,
+    // `x25519` or `secp256r1`.
+    pub fn key_exchange(self) -> String {
+        self.engine.key_exchange()
     }
 
     // The host this stream is connected to, which its capability named.
