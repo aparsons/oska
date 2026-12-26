@@ -348,7 +348,11 @@ fn vacuous(dir: &Path, path: &Path) -> Vec<String> {
     let output = oskac(dir, &["check", path, "--release"]);
     format!("{}{}", text(&output.stdout), text(&output.stderr))
         .lines()
-        .filter(|l| ["E0361", "E0362", "E0363"].iter().any(|c| l.contains(c)))
+        .filter(|l| {
+            ["E0361", "E0362", "E0363", "E0364"]
+                .iter()
+                .any(|c| l.contains(c))
+        })
         .map(str::to_string)
         .collect()
 }

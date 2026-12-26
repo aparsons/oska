@@ -683,7 +683,7 @@ The places in one function that a flagged value passes through, from where it go
 _Avoid_: taint trace, taint path, stack trace
 
 **Vacuous contract**:
-A `requires` or `ensures` clause, or set of `requires` clauses, that promises nothing or can never hold. The release check rejects it. Decided in ADR 0085 and not built yet.
+A `requires` or `ensures` clause, or set of `requires` clauses, that promises nothing or can never hold. The release check rejects it. Decided in ADR 0085.
 _Avoid_: empty contract, meaningless contract, trivial contract, contract lint
 
 ## Tooling
