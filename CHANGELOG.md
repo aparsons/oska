@@ -2,7 +2,9 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
-## Unreleased
+## v0.7.0
+
+Released 2026-12-26.
 
 - **`oskac fix` writes a fix only if the file parses clean after it.** A file that would still hold a syntax error, with a fix available elsewhere in it (a stray `;` next to a broken function), is refused with `error: refusing to fix` and left byte-identical; the stray `;`, Markdown fence and `E0102` fixes still apply when the result parses clean (ADR 0066, spec #1222). Fix the syntax error by hand, then run `oskac fix`.
 - **`oskac check` repairs a missing closing bracket or operand inside a statement.** A call, list or parenthesis left open where the statement ends (the next line starts with `let`, `return`, `for`, `while` or the body's `}`) is closed there and is the only error node, so the statements after it stay checked and an unclosed `(` or `[` no longer hides the rest of the body. A missing operand (`let x = a +`) marks only the operand. One break in a statement gives one error. `oskac parse --recover` exports the node as an `error` expression. `build`, `run`, `test`, `fmt` and `fix` still refuse the file (ADR 0066, spec #1222, #1233). Nothing to change in a program.
