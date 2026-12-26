@@ -1,0 +1,36 @@
+exit: 3
+--- stdout
+{
+  "diagnostics": [],
+  "functions": [
+    {"name":"pkg.main.send","authority":["HostConnect<Confidential>"],"via":[{"param":"host","capabilities":["HostConnect<Confidential>"]}],"pure":false},
+    {"name":"pkg.main.main","authority":["Stdout"],"via":[{"param":"io","capabilities":["Stdout"]}],"pure":false},
+    {"name":"pkg.netio.fetch.fetch","package":"github.com/acme/netio@1.0.0","pub":true,"authority":["Net"],"via":[{"param":"net","capabilities":["Net"]}],"pure":false},
+    {"name":"pkg.wire.frame.frame","package":"github.com/acme/wire@1.0.0","pub":true,"authority":[],"via":[],"pure":true}
+  ],
+  "audit": [],
+  "attenuations": [],
+  "contracts": [],
+  "contract_counts": {"runtime-checked":0,"proved":0,"counterexample":0},
+  "policy": {"status":"unauthorized","file":"oska-policy.json","reason":"the signed policy oska-policy.json does not cover this change: `fn pkg.main.send` gains `HostConnect<Confidential>`; `oska.toml [approved]` of `wire` adds `Clock`, which the signed `approved` does not hold; the program goes past the signed `grant`: `fn pkg.main.send` gains `HostConnect<Confidential>`; `pkg.main.send` names `HostConnect<Confidential>`, above the signed ceiling `Internal` of `HostConnect`; the protected path `kept.txt` changed: the signed sha256 is `0000000000000000000000000000000000000000000000000000000000000000`, the file's is `78051faade059d70866df6a3fb83ef348721fd74a87e93ef95c493f87d0d236b`","widenings":["`fn pkg.main.send` gains `HostConnect<Confidential>`","`oska.toml [approved]` of `wire` adds `Clock`, which the signed `approved` does not hold","the program goes past the signed `grant`: `fn pkg.main.send` gains `HostConnect<Confidential>`","`pkg.main.send` names `HostConnect<Confidential>`, above the signed ceiling `Internal` of `HostConnect`","the protected path `kept.txt` changed: the signed sha256 is `0000000000000000000000000000000000000000000000000000000000000000`, the file's is `78051faade059d70866df6a3fb83ef348721fd74a87e93ef95c493f87d0d236b`"],"sign":{
+    "baseline": "oska-policy.json",
+    "baseline_oskac": "<version>",
+    "widened": [
+      {"function":"pkg.main.send","gained":["HostConnect<Confidential>"]}
+    ],
+    "narrowed": [
+      {"function":"pkg.main.send","gained":[],"lost":["HostConnect<Internal>"]}
+    ],
+    "became_impure": [],
+    "added": [],
+    "removed": [],
+    "new_audit_sites": [],
+    "removed_audit_sites": [],
+    "new_attenuations": [],
+    "removed_attenuations": [],
+    "fails": true
+  },"sign_fields":[{"field":"approved.wire","change":"adding `Clock` to `approved.wire`"},{"field":"grant","change":"changing `grant` to also allow what the program does: `fn pkg.main.send` gains `HostConnect<Confidential>`"},{"field":"ceilings.HostConnect","change":"setting `ceilings.HostConnect` to `Confidential`"},{"field":"protected[0].sha256","change":"setting `protected[0].sha256` to `78051faade059d70866df6a3fb83ef348721fd74a87e93ef95c493f87d0d236b` (`kept.txt`)"}]},
+  "verdict": "unauthorized"
+}
+--- stderr
+error: unauthorized: the signed policy oska-policy.json does not cover this change: `fn pkg.main.send` gains `HostConnect<Confidential>`; `oska.toml [approved]` of `wire` adds `Clock`, which the signed `approved` does not hold; the program goes past the signed `grant`: `fn pkg.main.send` gains `HostConnect<Confidential>`; `pkg.main.send` names `HostConnect<Confidential>`, above the signed ceiling `Internal` of `HostConnect`; the protected path `kept.txt` changed: the signed sha256 is `0000000000000000000000000000000000000000000000000000000000000000`, the file's is `78051faade059d70866df6a3fb83ef348721fd74a87e93ef95c493f87d0d236b`; a person approves this by editing oska-policy.json (putting the program's baseline (`oskac check --update-baseline=<file>`) under `baseline` in oska-policy.json; adding `Clock` to `approved.wire`; changing `grant` to also allow what the program does: `fn pkg.main.send` gains `HostConnect<Confidential>`; setting `ceilings.HostConnect` to `Confidential`; setting `protected[0].sha256` to `78051faade059d70866df6a3fb83ef348721fd74a87e93ef95c493f87d0d236b` (`kept.txt`)), raising its `version`, and running `oskac policy sign oska-policy.json --key <key>`

@@ -127,6 +127,9 @@ pub use toolchain::{
 };
 /// The name of the prelude's fixed-size array type, `Array` (ADR 0071).
 pub use ty::ARRAY as ARRAY_TYPE_NAME;
+/// The classification levels (ADR 0029) and the capability types that
+/// carry one as a ceiling, for `oskac`'s signed policy.
+pub use ty::{carries_ceiling, Class};
 
 /// The IANA time zone database release that `std.time`'s zone data was
 /// generated from, such as `2026e`. It is what `time.zone_data_version()`

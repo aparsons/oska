@@ -23,15 +23,35 @@
 use std::path::Path;
 
 use oska_check::authority_diff::{covers, diff_against, Against, AuthorityRecord};
+use oska_check::{carries_ceiling, Class};
 
 use crate::json::Json;
 use crate::{package, policy, sha256};
 
-/// The classifications, lowest first (ADR 0029).
-const LEVELS: [&str; 4] = ["Public", "Internal", "Confidential", "Restricted"];
+/// One field of the policy that a person must edit, and the edit.
+pub(crate) struct Edit {
+    /// Such as `approved.wire` or `protected[0].sha256`.
+    pub(crate) field: String,
+    /// The edit, such as "adding `Clock` to `approved.wire`".
+    pub(crate) change: String,
+}
 
-/// The capability kinds that carry a ceiling.
-const CEILING_KINDS: [&str; 2] = ["HostConnect", "Connection"];
+/// What goes past the signed fields, and the edits that would sign it.
+#[derive(Default)]
+pub(crate) struct Past {
+    pub(crate) said: Vec<String>,
+    pub(crate) edits: Vec<Edit>,
+}
+
+impl Past {
+    fn add(&mut self, said: String, field: impl Into<String>, change: String) {
+        self.said.push(said);
+        self.edits.push(Edit {
+            field: field.into(),
+            change,
+        });
+    }
+}
 
 /// Why the package in `dir`, with the authority `current`, goes past what
 /// the verified policy `canonical` signs (empty: it does not). An error
@@ -41,11 +61,11 @@ pub(crate) fn violations(
     dir: &str,
     current: &AuthorityRecord,
     grant_file: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Past, String> {
     let policy = Json::parse(canonical)?;
     let dir = Path::new(dir);
     let approvals = approvals(dir)?;
-    let mut out = Vec::new();
+    let mut out = Past::default();
     approved(policy.get("approved"), &approvals, &mut out)?;
     if let Some(grant) = policy.get("grant") {
         granted(grant, current, grant_file, &mut out)?;
@@ -83,7 +103,7 @@ fn texts(value: &Json) -> Option<Vec<&str>> {
 fn approved(
     signed: Option<&Json>,
     approvals: &[(String, Vec<String>)],
-    out: &mut Vec<String>,
+    out: &mut Past,
 ) -> Result<(), String> {
     let shape = "`approved` is an object of capability kind arrays, one per dependency";
     let signed: Vec<(&str, Vec<&str>)> = match signed {
@@ -102,10 +122,14 @@ fn approved(
             .map_or(&[][..], |(_, kinds)| kinds.as_slice());
         for kind in kinds {
             if !allowed.iter().any(|a| covers(a, kind)) {
-                out.push(format!(
-                    "`oska.toml [approved]` of `{alias}` adds `{kind}`, which the signed \
-                     `approved` does not hold"
-                ));
+                out.add(
+                    format!(
+                        "`oska.toml [approved]` of `{alias}` adds `{kind}`, which the signed \
+                         `approved` does not hold"
+                    ),
+                    format!("approved.{alias}"),
+                    format!("adding `{kind}` to `approved.{alias}`"),
+                );
             }
         }
     }
@@ -116,7 +140,7 @@ fn granted(
     grant: &Json,
     current: &AuthorityRecord,
     grant_file: Option<&str>,
-    out: &mut Vec<String>,
+    out: &mut Past,
 ) -> Result<(), String> {
     let mut text = String::new();
     grant.write(&mut text);
@@ -124,10 +148,12 @@ fn granted(
     let mut past = |what: &str, record: &AuthorityRecord| -> Result<(), String> {
         let widenings = diff_against(Against::Grant, &grant, record)?.widenings();
         if !widenings.is_empty() {
-            out.push(format!(
-                "{what} goes past the signed `grant`: {}",
-                widenings.join("; ")
-            ));
+            let widenings = widenings.join("; ");
+            out.add(
+                format!("{what} goes past the signed `grant`: {widenings}"),
+                "grant",
+                format!("changing `grant` to also allow what {what} does: {widenings}"),
+            );
         }
         Ok(())
     };
@@ -145,7 +171,7 @@ fn ceiling(
     signed: &Json,
     current: &AuthorityRecord,
     approvals: &[(String, Vec<String>)],
-    out: &mut Vec<String>,
+    out: &mut Past,
 ) -> Result<(), String> {
     let shape = "`ceilings` is an object naming a classification for `HostConnect` or \
                  `Connection`";
@@ -154,11 +180,9 @@ fn ceiling(
     };
     let mut caps = Vec::new();
     for (kind, level) in fields {
-        let level = level
-            .as_str()
-            .and_then(|level| LEVELS.iter().position(|l| *l == level));
+        let level = level.as_str().and_then(Class::named).and_then(Class::level);
         match level {
-            Some(level) if CEILING_KINDS.contains(&kind.as_str()) => {
+            Some(level) if carries_ceiling(kind) => {
                 caps.push((kind.as_str(), level));
             }
             _ => return Err(shape.to_string()),
@@ -177,6 +201,8 @@ fn ceiling(
                 .iter()
                 .flat_map(|(alias, kinds)| kinds.iter().map(move |e| (alias.as_str(), e))),
         );
+    // The highest level each kind needs.
+    let mut needed: Vec<(&str, usize)> = Vec::new();
     for (owner, entry) in used {
         let Some((kind, level)) = entry.strip_suffix('>').and_then(|e| e.split_once('<')) else {
             continue;
@@ -185,26 +211,36 @@ fn ceiling(
             continue;
         };
         // A level with no known name is above every cap.
-        if LEVELS
-            .iter()
-            .position(|l| *l == level)
-            .is_none_or(|level| level > max)
-        {
-            out.push(format!(
+        let level = Class::named(level)
+            .and_then(Class::level)
+            .unwrap_or(usize::MAX);
+        if level > max {
+            out.said.push(format!(
                 "`{owner}` names `{entry}`, above the signed ceiling `{}` of `{kind}`",
-                LEVELS.get(max).copied().unwrap_or("Public")
+                Class::at(max).name()
             ));
+            match needed.iter_mut().find(|(k, _)| *k == kind) {
+                Some((_, l)) => *l = (*l).max(level),
+                None => needed.push((kind, level)),
+            }
         }
+    }
+    for (kind, level) in needed {
+        let level = Class::at(level).name();
+        out.edits.push(Edit {
+            field: format!("ceilings.{kind}"),
+            change: format!("setting `ceilings.{kind}` to `{level}`"),
+        });
     }
     Ok(())
 }
 
-fn protected_files(signed: &Json, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+fn protected_files(signed: &Json, dir: &Path, out: &mut Past) -> Result<(), String> {
     let shape = "`protected` is an array of objects with a `path` and its `sha256`";
     let Json::Arr(entries) = signed else {
         return Err(shape.to_string());
     };
-    for entry in entries {
+    for (at, entry) in entries.iter().enumerate() {
         let (Json::Obj(fields), Some(path), Some(digest)) = (
             entry,
             entry.get("path").and_then(Json::as_str),
@@ -217,11 +253,19 @@ fn protected_files(signed: &Json, dir: &Path, out: &mut Vec<String>) -> Result<(
         }
         match digest_of(dir, path) {
             Ok(found) if found == digest => {}
-            Ok(found) => out.push(format!(
-                "the protected path `{path}` changed: the signed sha256 is `{digest}`, the \
-                 file's is `{found}`"
-            )),
-            Err(why) => out.push(format!("the protected path `{path}` {why}")),
+            Ok(found) => out.add(
+                format!(
+                    "the protected path `{path}` changed: the signed sha256 is `{digest}`, the \
+                     file's is `{found}`"
+                ),
+                format!("protected[{at}].sha256"),
+                format!("setting `protected[{at}].sha256` to `{found}` (`{path}`)"),
+            ),
+            Err(why) => out.add(
+                format!("the protected path `{path}` {why}"),
+                format!("protected[{at}]"),
+                format!("restoring `{path}`, or removing `protected[{at}]`"),
+            ),
         }
     }
     Ok(())

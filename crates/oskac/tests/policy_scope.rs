@@ -16,6 +16,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use common::golden::assert_golden_file;
 use common::portable::{literal_path, set_home, Scratch};
 
 /// Uses the dependency `wire`, whose `[approved]` entry the person signed.
@@ -242,7 +243,7 @@ fn an_agent_that_edits_the_baseline_and_approved_together_fails_the_gate() {
 #[test]
 fn a_policy_that_signs_no_approved_refuses_every_approved_kind() {
     let p = project!("no-approved", SOURCE);
-    p.approve(1, "\"note\": 1");
+    p.approve(1, "\"ceilings\": {}");
     assert_unauthorized(&p.check(), "adds `Net`");
 }
 
@@ -381,4 +382,95 @@ fn a_field_of_the_wrong_shape_is_refused() {
         p.approve(version as u64 + 1, fields);
         assert_unauthorized(&p.check(), "oska-policy.json: ");
     }
+}
+
+#[test]
+fn a_misspelled_policy_field_is_refused_at_sign_and_verify() {
+    let p = project!("unknown-field", SOURCE);
+    p.approve(1, SIGNED_APPROVED);
+    let signed = std::fs::read_to_string(p.ws().join("oska-policy.json")).expect("a policy");
+    p.write(
+        "oska-policy.json",
+        &signed.replace("\"approved\"", "\"protect\": [], \"approved\""),
+    );
+    let key = p.dir.join("keys").join("key");
+    let key = key.to_str().expect("a UTF-8 path");
+    let out = p.oskac(&["policy", "sign", "oska-policy.json", "--key", key]);
+    assert_eq!(code(&out), 1, "{}", said(&out));
+    assert!(
+        said(&out).contains("unknown field `protect`"),
+        "{}",
+        said(&out)
+    );
+    // One signed by other means is refused by the verifier.
+    let text = "{\"project\":\"demo\",\"protect\":[],\"version\":2}\n";
+    p.write("oska-policy.json", text);
+    std::fs::remove_file(p.ws().join("oska-policy.json.sig")).expect("remove");
+    let signed = Command::new("ssh-keygen")
+        .args(["-q", "-Y", "sign", "-n", "oska-policy", "-f", key])
+        .arg(p.ws().join("oska-policy.json"))
+        .stdin(Stdio::null())
+        .status()
+        .expect("ssh-keygen should run");
+    assert!(signed.success());
+    let out = p.oskac(&["policy", "verify", "oska-policy.json"]);
+    assert_eq!(code(&out), 1, "{}", said(&out));
+    assert!(
+        said(&out).contains("unknown field `protect`"),
+        "{}",
+        said(&out)
+    );
+    assert_unauthorized(&p.check(), "unknown field `protect`");
+}
+
+#[test]
+fn a_protected_path_with_a_backslash_or_colon_is_refused() {
+    let p = project!("separators", SOURCE);
+    // Real files with the signed bytes: only the name is wrong. Windows
+    // cannot make them, and refuses the path before it looks.
+    #[cfg(unix)]
+    for name in ["a\\b", "a:b"] {
+        p.write(name, "kept\n");
+    }
+    for (version, path) in ["a\\\\b", "a:b"].iter().enumerate() {
+        protect(&p, version as u64 + 1, path, KEPT);
+        assert_unauthorized(&p.check(), "is not a relative path inside the package");
+    }
+}
+
+#[test]
+fn a_null_grant_is_refused() {
+    let p = project!("grant-null", SOURCE);
+    p.approve(1, &format!("{SIGNED_APPROVED}, \"grant\": null"));
+    assert_unauthorized(&p.check(), "the signed `grant`");
+}
+
+/// The refusal names each policy field to edit and the exact edit.
+#[test]
+fn a_refusal_of_the_signed_fields_names_the_edits() {
+    let p = project!("golden", &ceiling_source("Internal"));
+    p.write("kept.txt", "kept\n");
+    let grant = p.baseline();
+    let wrong = "0".repeat(64);
+    p.approve(
+        1,
+        &format!(
+            "{SIGNED_APPROVED}, \"grant\": {}, \"ceilings\": {{\"HostConnect\": \"Internal\"}}, \
+             \"protected\": [{{\"path\": \"kept.txt\", \"sha256\": \"{wrong}\"}}]",
+            grant.trim_end()
+        ),
+    );
+    widen_approved(&p);
+    p.write("src/main.osk", &ceiling_source("Confidential"));
+    let out = p.oskac(&["check", ".", "--policy=oska-policy.json", "--format=json"]);
+    let shown = format!(
+        "exit: {}\n--- stdout\n{}--- stderr\n{}",
+        code(&out),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace(env!("CARGO_PKG_VERSION"), "<version>");
+    let golden =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/policy_scope/refused.json.txt");
+    assert_golden_file(&golden, &shown);
 }
