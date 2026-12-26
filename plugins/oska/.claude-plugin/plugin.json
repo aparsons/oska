@@ -1,6 +1,6 @@
 {
   "name": "oska",
-  "version": "0.6.0",
+  "version": "0.7.0-rc.1",
   "description": "Check Oska code with oskac after each edit and before the agent finishes.",
   "author": {
     "name": "Oska"

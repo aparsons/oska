@@ -2,7 +2,9 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
-## Unreleased
+## v0.7.0
+
+Released 2026-12-26.
 
 - **`oskac check --release` rejects a vacuous contract.** A `requires` or `ensures` clause that is constant `true` or `false` (`E0361`), a clause that compares a value with itself, unless the value is or holds a `Float` or a side holds a call (`E0362`), and an `ensures` that never uses the result, unless the result type is `()` (`E0363`) are now errors, so a program that passed the release check can fail it; write a condition that says something about the inputs or the result, or remove the clause. An ordinary check accepts them (ADR 0085, spec #1449).
 - **`E0300` lists the flow path of the untrusted value.** Inside the function, `oskac check` now shows where the value got its flag (a parameter, field or call), each step (a `let`, an interpolation, a branch, a loop) and the place it is refused: a `flow:` line for each in the human report, and the diagnostic's `related` spans, in that order, in the JSON report and the language server. A path is exact or absent: none is listed where more than one source could apply. Nothing to change in a program; a script that reads the human report line by line must skip the `    flow:` lines (spec #1449, #1450).
