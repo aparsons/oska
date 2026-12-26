@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! **Vacuous contracts** (ADR 0085): under `--release`, a `requires` or
 //! `ensures` clause that looks like a promise and says nothing is an
-//! error. Three kinds are judged here, at most one diagnostic for each
-//! clause, in this order:
+//! error. Three kinds are judged for each clause, at most one diagnostic
+//! each, in this order:
 //!
 //! - the clause is constant `true` or `false` (`E0361`);
 //! - it compares a value with itself (`E0362`), unless the value is or
 //!   holds a `Float`, since a NaN is not equal to itself;
 //! - it is an `ensures` that never uses the result (`E0363`), unless the
 //!   result type is `()`, which holds nothing to promise.
+//!
+//! Then the `requires` clauses not reported are judged together for a
+//! contradiction (`contradiction.rs`, `E0364`).
 //!
 //! A comparison with a call on either side is never of a value with itself:
 //! the call may mutate (a `var self` method, `List.pop`).
@@ -26,6 +29,7 @@ use oska_syntax::ast::{
 use oska_syntax::{Diagnostic, Span};
 
 use crate::codes;
+use crate::contradiction;
 use crate::items::Items;
 use crate::ty::{self, Ty};
 use crate::unused_authority;
@@ -85,9 +89,13 @@ impl Judge<'_> {
     }
 
     fn function(&mut self, f: &FnDecl) {
+        let mut open = Vec::new();
         for r in &f.requires {
-            self.clause(Clause::Requires, &r.cond, r.span);
+            if !self.clause(Clause::Requires, &r.cond, r.span) {
+                open.push((&r.cond, r.span));
+            }
         }
+        self.contradiction(&open);
         let unit = f
             .return_type
             .as_ref()
@@ -114,6 +122,19 @@ impl Judge<'_> {
                 ));
             }
         }
+    }
+
+    fn contradiction(&mut self, clauses: &[(&Expr, Span)]) {
+        let Some(span) = contradiction::find(clauses, self.types) else {
+            return;
+        };
+        self.diagnostics.push(Diagnostic::new(
+            codes::CONTRADICTORY_REQUIRES,
+            "vacuous contract: no input meets the `requires` clauses up to this one, so no \
+             call can meet them; change or remove one of the comparisons"
+                .to_string(),
+            span,
+        ));
     }
 
     /// Judge one clause as a constant or a self-comparison. Returns whether
@@ -205,7 +226,7 @@ impl Judge<'_> {
     }
 }
 
-fn is_comparison(op: BinaryOp) -> bool {
+pub(crate) fn is_comparison(op: BinaryOp) -> bool {
     matches!(
         op,
         BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
@@ -268,7 +289,7 @@ fn compare(lhs: &Expr, rhs: &Expr) -> Option<std::cmp::Ordering> {
 }
 
 /// The value of an integer literal, negated or not.
-fn integer(expr: &Expr) -> Option<i128> {
+pub(crate) fn integer(expr: &Expr) -> Option<i128> {
     match &expr.kind {
         ExprKind::Int(text) => text.replace('_', "").parse().ok(),
         ExprKind::Unary {
@@ -353,7 +374,7 @@ fn same_part(a: &StrPart, b: &StrPart) -> bool {
 }
 
 /// The expressions written directly inside `expr`.
-fn children(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
     fn block<'a>(b: &'a Block, out: &mut Vec<&'a Expr>) {
         for stmt in &b.stmts {
             match &stmt.kind {

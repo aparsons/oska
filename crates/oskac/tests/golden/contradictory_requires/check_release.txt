@@ -1,0 +1,156 @@
+$ oskac check app.osk --release
+exit: 1
+--- stdout
+fn Bounds.both: pure
+fn <Bounds as Bounded>.bound: pure
+fn plain: pure
+fn reversed: pure
+fn one_clause: pure
+fn gap: pure
+fn either: pure
+fn negated: pure
+fn implied: pure
+fn above_max: pure
+fn below_min: pure
+fn below_zero: pure
+fn above_u8: pure
+fn above_u64: pure
+fn outside_i8: pure
+fn twice: pure
+fn stable: pure
+fn main: pure
+--- stderr
+app.osk:8:9: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 101..121)
+app.osk:16:9: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 211..225)
+app.osk:26:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 333..347)
+app.osk:32:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 396..410)
+app.osk:37:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 442..465)
+app.osk:44:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 536..551)
+app.osk:51:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 628..644)
+app.osk:57:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 696..724)
+app.osk:64:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 806..822)
+app.osk:69:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 853..885)
+app.osk:74:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 916..949)
+app.osk:79:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 980..994)
+app.osk:86:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 1066..1083)
+app.osk:91:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 1114..1147)
+app.osk:97:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 1201..1219)
+app.osk:103:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 1266..1281)
+app.osk:111:5: error[E0364]: vacuous contract: no input meets the `requires` clauses up to this one, so no call can meet them; change or remove one of the comparisons (bytes 1384..1398)
+--- file app.osk
+struct Bounds {
+    lo: Int,
+}
+
+impl Bounds {
+    fn both(self)
+        requires self.lo > 0
+        requires self.lo < 0
+    {
+    }
+}
+
+trait Bounded {
+    fn bound(self, x: Int)
+        requires x > 0
+        requires x < 0
+}
+
+impl Bounded for Bounds {
+    fn bound(self, x: Int) {
+    }
+}
+
+fn plain(x: Int)
+    requires x > 0
+    requires x < 0
+{
+}
+
+fn reversed(x: Int)
+    requires 0 < x
+    requires 0 > x
+{
+}
+
+fn one_clause(x: Int)
+    requires x > 5 && x < 6
+{
+}
+
+fn gap(x: Int, y: Int)
+    requires x > 0
+    requires y > 0
+    requires x <= 0
+{
+}
+
+fn either(x: Int)
+    requires x < 0 || x > 10
+    requires x >= 0
+    requires x <= 10
+{
+}
+
+fn negated(x: Int)
+    requires !(x != 3)
+    requires !(x >= 3 && x <= 3)
+{
+}
+
+fn implied(x: Int)
+    requires x > 0 implies x > 10
+    requires x > 0
+    requires x <= 10
+{
+}
+
+fn above_max(x: Int)
+    requires x > 9223372036854775807
+{
+}
+
+fn below_min(x: Int)
+    requires x < -9223372036854775808
+{
+}
+
+fn below_zero(x: U8)
+    requires x < 0
+{
+}
+
+fn above_u8(x: U8)
+    requires x >= 200
+    requires x > 254
+    requires x != 255
+{
+}
+
+fn above_u64(x: U64)
+    requires x > 18446744073709551615
+{
+}
+
+fn outside_i8(x: I8)
+    requires x != -128
+    requires x <= -128
+{
+}
+
+fn twice(x: Int)
+    requires x == 1
+    requires x == 2
+    requires x == 3
+{
+}
+
+fn stable(n: Int, s: String)
+    requires n > 0
+    requires s.len() > 0
+    requires n < 0
+{
+}
+
+fn main() {
+}

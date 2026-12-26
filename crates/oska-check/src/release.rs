@@ -18,7 +18,7 @@ use crate::prelude;
 /// the catalog marks each one "when checking with `--release`". Unused
 /// authority in a field (`E0297`) is judged only when no code but these
 /// is reported.
-pub const CODES: [&str; 7] = [
+pub const CODES: [&str; 8] = [
     codes::DBG_IN_RELEASE,
     codes::TODO_IN_RELEASE,
     codes::UNUSED_AUTHORITY,
@@ -26,6 +26,7 @@ pub const CODES: [&str; 7] = [
     codes::CONSTANT_CONTRACT,
     codes::SELF_COMPARISON_CONTRACT,
     codes::ENSURES_IGNORES_RESULT,
+    codes::CONTRADICTORY_REQUIRES,
 ];
 
 /// Report every `dbg(...)` and `todo()` call in `module`.

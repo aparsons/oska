@@ -55,6 +55,7 @@ mod collect;
 mod const_cycles;
 pub mod context;
 pub mod contracts;
+mod contradiction;
 pub mod core_ir;
 pub mod coverage;
 mod decl_rules;
@@ -268,6 +269,7 @@ pub(crate) mod codes {
     pub const CONSTANT_CONTRACT: &str = "E0361";
     pub const SELF_COMPARISON_CONTRACT: &str = "E0362";
     pub const ENSURES_IGNORES_RESULT: &str = "E0363";
+    pub const CONTRADICTORY_REQUIRES: &str = "E0364";
     pub const MANIFEST_SYNTAX: &str = "E0400";
     pub const MANIFEST_UNSUPPORTED: &str = "E0401";
     pub const MANIFEST_UNKNOWN: &str = "E0402";

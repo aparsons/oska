@@ -16,7 +16,7 @@ A method called qualified by its type is listed the same way: `FsRead.restrict_t
 
 A reviewer reads a program's filesystem reach straight from these lines: `FsRead -> DirRead: restrict_to "docs"` and `FsWrite -> DirWrite: restrict_to "_site"` mean the program reads `docs` and writes `_site`. Whole-filesystem access shows as `restrict_to "/"`.
 
-Type and trait names in signatures and declarations are resolved, declarations are checked (`cap`, `main`, capitalization, recursive types, and where a `Scope` may appear), functions, methods, and impls are checked for duplicates, and under `--release` every body is scanned for `dbg(...)` and `todo()`, no contract may be vacuous (`E0361`–`E0363`), every capability-bearing parameter must be used, and every capability-bearing field of a `cap struct` must be read somewhere in the program (unused authority, `E0296` and `E0297`). A `use` must name a `std.*` module that exists (`E0294`, `E0295`); see [`std` modules](#std-modules) for which do. In a package, `use pkg.a.b` imports the module `src/a/b.osk` and binds `b`, and `use pkg.a.b.{X, y}` imports its items by name; only items marked `pub(pkg)` or `pub` can be used from another module (`E0203`–`E0208`). The modules are checked as one program, so every other rule holds across the whole package; a message names an item as code in the message's module writes it: plainly in its own module, and by its module path elsewhere, as `util.text.shout`. The authority report names every function absolutely, starting with `pkg.`, as `pkg.util.text.shout`. Function, method, constant, and test bodies are type-checked with local, bidirectional inference: `let` types come from initializers, the expected type flows into literals, generic constructors, and closures, and an expression that fails gets an error type so it causes only one diagnostic.
+Type and trait names in signatures and declarations are resolved, declarations are checked (`cap`, `main`, capitalization, recursive types, and where a `Scope` may appear), functions, methods, and impls are checked for duplicates, and under `--release` every body is scanned for `dbg(...)` and `todo()`, no contract may be vacuous (`E0361`–`E0364`), every capability-bearing parameter must be used, and every capability-bearing field of a `cap struct` must be read somewhere in the program (unused authority, `E0296` and `E0297`). A `use` must name a `std.*` module that exists (`E0294`, `E0295`); see [`std` modules](#std-modules) for which do. In a package, `use pkg.a.b` imports the module `src/a/b.osk` and binds `b`, and `use pkg.a.b.{X, y}` imports its items by name; only items marked `pub(pkg)` or `pub` can be used from another module (`E0203`–`E0208`). The modules are checked as one program, so every other rule holds across the whole package; a message names an item as code in the message's module writes it: plainly in its own module, and by its module path elsewhere, as `util.text.shout`. The authority report names every function absolutely, starting with `pkg.`, as `pkg.util.text.shout`. Function, method, constant, and test bodies are type-checked with local, bidirectional inference: `let` types come from initializers, the expected type flows into literals, generic constructors, and closures, and an expression that fails gets an error type so it causes only one diagnostic.
 
 Text carries a trust flag (ADR 0006). `Untrusted<String>` is untrusted text; plain `String` is trusted. Text from outside the program is untrusted: `DirRead.read_to_string`, `FileRead.read_to_string`, `Stdin.read_line`, `Env.get`, and `Args.get` return it. Trusted text may be used wherever untrusted text is accepted, so a data position such as `Stdout.println` or `Path.from` takes both; untrusted text is never accepted where trusted `String` is required (`E0300`). A validator vouches for text it has checked with `.assume_trusted()`, which returns trusted `String`; each call is a trust assertion, listed in the report's `audit` array. `Bytes` carries the same flag: `DirRead.read_bytes`, `FileRead.read_bytes` and `Connection.receive_bytes` return `Untrusted<Bytes>`, the byte writes (`write_bytes`, `send_bytes`) take it, untrusted bytes are never accepted where trusted `Bytes` is required (`E0300`), and `.assume_trusted()` on them returns trusted `Bytes` and is listed in `audit` too. Every `Bytes` operation follows trust: bytes or text it gives are untrusted when its receiver or a `Bytes` or `String` argument is, so `to_text()` of untrusted bytes is `Option<Untrusted<String>>` and `to_bytes()` of untrusted text is `Untrusted<Bytes>`; a mutating method that adds untrusted bytes makes its receiver untrusted; the integers and `Bool`s it gives are trusted. `Untrusted<...>` marks text and bytes only (`E0320`).
 
@@ -1053,6 +1053,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0361` | **Vacuous contract**, when checking with `--release`: a `requires` or `ensures` clause that is constant `true` or `false`, as `ensures \|r\| true`. Literals, comparisons of integer, string and boolean literals and of `()` with `()`, `!`, `&&`, `\|\|` and `implies` are folded, so `x > 0 \|\| true` is constant too. An ordinary check accepts it (ADR 0085). To fix it, write a condition that depends on a value, or remove the clause. Spans the clause. | None: only the author knows what the function promises. | — |
 | `E0362` | **Vacuous contract**, when checking with `--release`: a `requires` or `ensures` clause that compares a value with itself, as `r == r` or `xs.n >= xs.n`, with `==`, `!=`, `<`, `<=`, `>` or `>=`. A value that is or holds a `Float` is accepted, since a NaN is not equal to itself, and so is a value of a type parameter, which may be a `Float`. A comparison with a function or method call on either side is accepted, since a call may give another value each time, as `self.next() < self.next()` does. To fix it, compare the value with a different one, or remove the comparison. Spans the comparison. | None: only the author knows what was meant. | — |
 | `E0363` | **Vacuous contract**, when checking with `--release`: an `ensures` clause that never uses the result it names, as `ensures \|r\| x > 0`. A function or method whose result type is `()` is exempt: its result holds nothing to promise. A clause already reported as `E0361` or `E0362` is not reported again. To fix it, state something about the result, or move a condition on the inputs to `requires`. Spans the clause. | None: only the author knows what the function promises. | — |
+| `E0364` | **Vacuous contract**, when checking with `--release`: the `requires` clauses of one function that no integers can meet, as `x > 0` with `x < 0`, or `x < 0` for a `U8`. Judged are comparisons of an integer name, or a field of one, with an integer literal, combined with `!`, `&&`, `\|\|` and `implies`, within the range of the type; every other condition is taken to allow any value, so clauses that some input meets are never refused, and some that none meets are accepted. A call or method call may change a value, so a name used in one is not judged, and in a function whose `requires` clauses hold a call no field is. A clause already reported as `E0361` or `E0362` is left out. To fix it, change or remove one of the comparisons. Spans the first clause that contradicts those before it. | None: only the author knows which bound is wrong. | — |
 | `E0400` | `oska.toml` is malformed: a table header with no `]`, a key with no `=`, no value after `=`, a string that is not closed or has an unknown escape (`\u` and `\U` take exactly 4 and 8 hex digits), text after a value, a carriage return not followed by a line feed, a byte-order mark, or text that is not UTF-8. Spans the offending text; the manifest's path, line and column are in the report. A byte-order mark, or a bare carriage return, is reported alone. | Remove a byte-order mark. | machine |
 | `E0401` | `oska.toml` uses TOML outside the strict subset (tables, single-line strings, arrays of strings, comments). The message names the feature: dotted keys, dates, multiline strings, inline tables, arrays of tables, quoted keys, integers, floats, booleans, or nested arrays. Spans the unsupported text. | None. | — |
 | `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version`, `oska` and `edition`), `[dependencies]` and `[approved]`. A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
@@ -3001,6 +3002,28 @@ fn main() {
 
 ```oska fixed=E0363 release
 fn double(n: Int) -> Int requires n >= 0 ensures |r| r >= n {
+    n * 2
+}
+
+fn main() {
+    let _ = double(1)
+}
+```
+
+#### `E0364`
+
+```oska error=E0364 release
+fn double(n: Int) -> Int requires n > 0 requires n < 0 ensures |r| r > n {
+    n * 2
+}
+
+fn main() {
+    let _ = double(1)
+}
+```
+
+```oska fixed=E0364 release
+fn double(n: Int) -> Int requires n > 0 requires n < 100 ensures |r| r > n {
     n * 2
 }
 
