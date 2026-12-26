@@ -677,7 +677,7 @@ impl Body<'_, '_, '_> {
             // stand for untrusted text, so text in the result is untrusted.
             self.follow_type_arg(&mut callable, receiver.clone());
         }
-        match sig.receiver {
+        let ty = match sig.receiver {
             // A mutating method writes its arguments into its receiver.
             Receiver::VarSelf => {
                 self.mentioning(base, |body| body.apply(callable, args, expected, span))
@@ -697,7 +697,13 @@ impl Body<'_, '_, '_> {
                 }
                 ret
             }
+        };
+        // A result that comes from the arguments may come from the
+        // receiver too.
+        if let Some(inputs) = self.result_sources.get_mut(&span) {
+            inputs.push(base.span);
         }
+        ty
     }
 
     /// `declass.lower(value, level)` (ADR 0029): `value` with every
@@ -748,6 +754,8 @@ impl Body<'_, '_, '_> {
             return Ty::Error;
         };
         let lowered = value.map_class(&mut |_| level);
+        // Lowering a classification keeps the trust of the value.
+        self.result_sources.insert(span, vec![args[0].value.span]);
         if let Some(generic) = callable.instance.first() {
             self.infer.unify(generic, &lowered);
         }
@@ -989,6 +997,27 @@ impl Body<'_, '_, '_> {
         // For a `#[follows_trust]` operation the hint guides types only:
         // its result's trust comes from its arguments, so untrusted text
         // is reported where the result meets a trusted slot.
+        // Read before the arguments are checked: whether the result's type
+        // comes from what the call is given, not from its declaration.
+        let follows = callable.ret.untrusted_names().is_empty()
+            && (callable.joined.is_some()
+                || callable.construct.is_some()
+                || callable.ret.has_vars());
+        if follows {
+            let inputs = args
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    callable.construct.is_some()
+                        || callable
+                            .params
+                            .get(*i)
+                            .is_some_and(|(_, ty)| ty.untrusted_names().is_empty())
+                })
+                .map(|(_, arg)| arg.value.span)
+                .collect();
+            self.result_sources.insert(span, inputs);
+        }
         if let Some(expected) = expected {
             let hint = match callable.joined {
                 Some(_) => {

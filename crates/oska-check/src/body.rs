@@ -72,6 +72,7 @@ mod audit;
 mod calls;
 mod ceiling;
 mod derived;
+mod flow_path;
 mod patterns;
 mod privacy;
 mod purity;
@@ -183,7 +184,7 @@ pub fn module(src: &str, module: &Module, decls: &Decls, items: &Items, out: &mu
                 let ty = lower.ty(&c.ty);
                 let mut body = Body::new(src, items, lower, Ty::Unit, out);
                 body.check(&c.value, &ty);
-                body.finish();
+                body.finish(flow_path::Root::Const(&c.value));
             }
             ItemKind::Test(test) => {
                 // The report names a test by its name (#150), or by its
@@ -201,7 +202,7 @@ pub fn module(src: &str, module: &Module, decls: &Decls, items: &Items, out: &mu
                 // A test produces no value: its last expression is a
                 // statement like the others.
                 body.block(&test.body, None, false);
-                body.finish();
+                body.finish(flow_path::Root::Test(&test.body));
             }
             // The checker says nothing about the text of an error node.
             ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Use(_) | ItemKind::Error => {}
@@ -250,7 +251,7 @@ fn function(src: &str, f: &FnDecl, lower: Lower, items: &Items, out: &mut Findin
     if let Some(block) = &f.body {
         body.block(block, Some(&ret), true);
     }
-    body.finish();
+    body.finish(flow_path::Root::Fn(f));
 }
 
 /// How a local was introduced, which decides whether it can be mutated.
@@ -386,6 +387,11 @@ pub struct Body<'c, 'd, 'a> {
     /// local resolved while one is open is added to every one
     /// ([`Body::mentioning`]).
     mentions: Vec<Vec<usize>>,
+    /// Where this body's diagnostics start in `out`.
+    first_diagnostic: usize,
+    /// For each call whose result's type comes from what it is given: the
+    /// spans of the receiver and arguments it comes from, for flow paths.
+    result_sources: std::collections::HashMap<Span, Vec<Span>>,
     /// Checking a contract clause, where only pure functions may be
     /// called.
     in_contract: bool,
@@ -481,6 +487,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             items,
             lower,
             infer: Infer::default(),
+            first_diagnostic: out.diagnostics.len(),
+            result_sources: Default::default(),
             out,
             locals: Vec::new(),
             receiver: None,
@@ -662,10 +670,11 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
 
     /// Report bindings whose types inference could not work out, and
     /// record the deferred resolutions.
-    fn finish(&mut self) {
+    fn finish(&mut self, root: flow_path::Root) {
         self.close_closures();
         self.settle_uses();
         self.record_deferred();
+        self.flow_paths(root);
         self.record_types();
         for (name, ty) in std::mem::take(&mut self.inferred_lets) {
             let ty = self.infer.resolve(&ty);
@@ -678,6 +687,27 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                     ),
                     name.span,
                 );
+            }
+        }
+    }
+
+    /// Give each of the body's `E0300`s its flow path.
+    fn flow_paths(&mut self, root: flow_path::Root) {
+        let refused = |d: &Diagnostic| crate::has_flow_path(d.code);
+        let diagnostics = &self.out.diagnostics[self.first_diagnostic..];
+        if !diagnostics.iter().any(refused) {
+            return;
+        }
+        let holders = self.items.holders();
+        let mut facts = flow_path::Facts::default();
+        for (span, ty) in &self.typed {
+            facts.note(*span, &self.infer.resolve(ty), &holders);
+        }
+        let paths =
+            flow_path::Paths::new(root, &facts, &self.result_sources, &self.out.resolutions);
+        for diagnostic in &mut self.out.diagnostics[self.first_diagnostic..] {
+            if refused(diagnostic) {
+                diagnostic.related = paths.to(diagnostic.span);
             }
         }
     }

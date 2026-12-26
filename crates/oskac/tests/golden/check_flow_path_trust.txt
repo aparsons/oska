@@ -1,0 +1,51 @@
+crates/oskac/tests/fixtures/flow_path_trust.osk:23:9: error[E0300]: expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 521..526)
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:15:12: untrusted from the parameter `raw`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:16:9: bound to `name`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:17:24: interpolated into a string
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:17:9: bound to `line`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:19:9: the value of this `if` branch
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:18:9: bound to `shown`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:23:9: refused here
+crates/oskac/tests/fixtures/flow_path_trust.osk:28:9: error[E0300]: expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 613..616)
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:27:11: untrusted from the parameter `raw`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:28:9: refused here
+crates/oskac/tests/fixtures/flow_path_trust.osk:33:9: error[E0300]: expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 682..694)
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:33:9: untrusted from the field `path`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:33:9: refused here
+crates/oskac/tests/fixtures/flow_path_trust.osk:43:9: error[E0300]: expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 860..866)
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:42:18: untrusted from this call of `load`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:42:9: bound to `loaded`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:43:9: refused here
+crates/oskac/tests/fixtures/flow_path_trust.osk:49:12: error[E0300]: expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 1060..1071)
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:48:16: untrusted from this call of `read_to_string`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:48:16: taken by `?`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:48:9: bound to `text`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:49:12: through `trim`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:49:12: refused here
+crates/oskac/tests/fixtures/flow_path_trust.osk:60:29: error[E0300]: expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 1313..1317)
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:53:11: untrusted from the parameter `raw`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:55:5: added to `seen` by `push`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:57:9: each item is bound to `item`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:59:9: assigned to `last`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:60:29: refused here
+crates/oskac/tests/fixtures/flow_path_trust.osk:68:28: error[E0300]: expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 1467..1472)
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:66:12: untrusted from the parameter `maybe`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:68:14: matched into `found`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:68:28: refused here
+crates/oskac/tests/fixtures/flow_path_trust.osk:80:9: error[E0300]: expected `String`, found `Untrusted<String>`: untrusted text cannot be used where trusted text is required; check it with a validator, or vouch for it with `.assume_trusted()` (bytes 1686..1690)
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:78:9: untrusted from the parameter `raw`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:79:16: through `keep`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:79:9: bound to `same`
+    flow: crates/oskac/tests/fixtures/flow_path_trust.osk:80:9: refused here
+fn run: pure
+fn through: pure
+fn direct: pure
+fn field: pure
+fn load: pure
+fn called: pure
+fn read_file: FsRead (read)
+  crates/oskac/tests/fixtures/flow_path_trust.osk:48:16: FsRead -> FileRead: restrict_to_file "name.txt" (bytes 997..1030)
+fn looped: pure
+fn matched: pure
+fn keep: pure
+fn kept: pure

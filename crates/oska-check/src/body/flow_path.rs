@@ -1,0 +1,708 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The **flow path** of a refused value (#1450): the parameter, field or
+//! call of this function where it got its flag, each step, and the place it
+//! is refused, as the diagnostic's related spans in that order.
+//!
+//! The path is read back from the refused expression through the body's
+//! syntax. A step is taken only into a part whose checked type carries the
+//! flag, so no step is guessed, and a call of another function ends the
+//! path unless its result's type comes from what it is given. A path is
+//! exact or absent: where no start is found, or more than one source could
+//! apply and the syntax does not say which, there is none. Messages hold
+//! names, never values.
+
+use std::collections::{HashMap, HashSet};
+
+use oska_syntax::ast::{
+    Arg, Block, Expr, ExprKind, FnDecl, Ident, Pattern, PatternKind, Stmt, StmtKind, StrPart,
+};
+use oska_syntax::{Related, Span};
+
+use crate::infer::Holders;
+use crate::program::lower::{Resolution, Resolutions};
+use crate::ty::Ty;
+
+/// The syntax of the body a path stays inside.
+#[derive(Clone, Copy)]
+pub(super) enum Root<'a> {
+    Fn(&'a FnDecl),
+    Const(&'a Expr),
+    Test(&'a Block),
+}
+
+/// The most bindings a path is followed back through. A longer chain has
+/// no path, which also bounds the recursion.
+const MAX_BINDINGS: usize = 200;
+
+/// What the checker found out about the body's expressions.
+#[derive(Default)]
+pub(super) struct Facts {
+    /// The expressions whose type carries the flag.
+    carries: HashSet<Span>,
+    /// Those whose type is itself declared to hold flagged text, so that a
+    /// field of one is where the flag starts.
+    holder_typed: HashSet<Span>,
+    /// Those holding a function whose result carries the flag.
+    yields: HashSet<Span>,
+}
+
+impl Facts {
+    /// Note the solved type `ty` of the expression at `span`.
+    pub(super) fn note(&mut self, span: Span, ty: &Ty, holders: &Holders) {
+        if carries(ty, holders) {
+            self.carries.insert(span);
+        }
+        if matches!(ty, Ty::Named(name, ..) if holders.untrusted.contains(name.as_str())) {
+            self.holder_typed.insert(span);
+        }
+        if yields(ty, holders) {
+            self.yields.insert(span);
+        }
+    }
+}
+
+/// Whether a value of type `ty` can hold untrusted text.
+fn carries(ty: &Ty, holders: &Holders) -> bool {
+    match ty {
+        Ty::Named(name, args, _) => {
+            !ty.untrusted_names().is_empty()
+                || holders.untrusted.contains(name.as_str())
+                || args.iter().any(|arg| carries(arg, holders))
+        }
+        // A type parameter may be instantiated with untrusted text.
+        Ty::Param(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether `ty` is, or is given, a function whose result carries the flag.
+fn yields(ty: &Ty, holders: &Holders) -> bool {
+    match ty {
+        Ty::Fn { ret, .. } => carries(ret, holders) || yields(ret, holders),
+        Ty::Named(_, args, _) => args.iter().any(|arg| yields(arg, holders)),
+        _ => false,
+    }
+}
+
+/// How a name got a value.
+struct Def<'a> {
+    values: Vec<&'a Expr>,
+    at: Span,
+    message: String,
+    /// An assignment to a field, which replaces only part of the value.
+    partial: bool,
+}
+
+/// A name the body binds.
+struct Binding<'a> {
+    name: &'a Ident,
+    /// What to call it where the path starts at the binding itself.
+    start: &'static str,
+    /// Empty for a parameter.
+    defs: Vec<Def<'a>>,
+}
+
+/// The body's bindings, and which one each use of a name reads.
+#[derive(Default)]
+struct Index<'a> {
+    bindings: Vec<Binding<'a>>,
+    uses: HashMap<Span, usize>,
+    /// Each expression by its span, the outermost where two share one.
+    exprs: HashMap<Span, &'a Expr>,
+    /// The bindings in scope while the body is walked, innermost last.
+    scope: Vec<usize>,
+    /// The values written into `self` or a part of it.
+    self_writes: Vec<&'a Expr>,
+}
+
+impl<'a> Index<'a> {
+    fn bind(&mut self, name: &'a Ident, start: &'static str, def: Option<Def<'a>>) {
+        self.scope.push(self.bindings.len());
+        self.bindings.push(Binding {
+            name,
+            start,
+            defs: def.into_iter().collect(),
+        });
+    }
+
+    fn lookup(&self, name: &str) -> Option<usize> {
+        self.scope
+            .iter()
+            .rev()
+            .copied()
+            .find(|&i| self.bindings[i].name.name == name)
+    }
+
+    fn read(&mut self, ident: &Ident) {
+        if let Some(binding) = self.lookup(&ident.name) {
+            self.uses.insert(ident.span, binding);
+        }
+    }
+
+    fn root(&mut self, root: Root<'a>, resolutions: &Resolutions) {
+        match root {
+            Root::Fn(f) => {
+                for param in &f.params {
+                    self.bind(&param.name, "parameter", None);
+                }
+                for clause in &f.requires {
+                    self.expr(&clause.cond, resolutions);
+                }
+                for clause in &f.ensures {
+                    let height = self.scope.len();
+                    self.bind(&clause.binding, "result", None);
+                    self.expr(&clause.cond, resolutions);
+                    self.scope.truncate(height);
+                }
+                if let Some(body) = &f.body {
+                    self.block(body, resolutions);
+                }
+            }
+            Root::Const(value) => self.expr(value, resolutions),
+            Root::Test(body) => self.block(body, resolutions),
+        }
+    }
+
+    fn block(&mut self, block: &'a Block, resolutions: &Resolutions) {
+        let height = self.scope.len();
+        for stmt in &block.stmts {
+            self.stmt(stmt, resolutions);
+        }
+        self.scope.truncate(height);
+    }
+
+    fn stmt(&mut self, stmt: &'a Stmt, resolutions: &Resolutions) {
+        match &stmt.kind {
+            StmtKind::Let { name, value, .. } => {
+                self.expr(value, resolutions);
+                let def = Def {
+                    values: vec![value],
+                    at: name.span,
+                    message: format!("bound to `{}`", name.name),
+                    partial: false,
+                };
+                self.bind(name, "declared type of", Some(def));
+            }
+            StmtKind::Assign { target, value } => {
+                self.expr(target, resolutions);
+                self.expr(value, resolutions);
+                if let Some(binding) = root_name(target).and_then(|n| self.lookup(&n.name)) {
+                    let name = &self.bindings[binding].name.name;
+                    let message = format!("assigned to `{name}`");
+                    self.bindings[binding].defs.push(Def {
+                        values: vec![value],
+                        at: target.span,
+                        message,
+                        partial: matches!(target.kind, ExprKind::Field { .. }),
+                    });
+                } else if on_self(target) {
+                    self.self_writes.push(value);
+                }
+            }
+            StmtKind::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(value, resolutions);
+                }
+            }
+            StmtKind::For {
+                binding,
+                iter,
+                body,
+            } => {
+                self.expr(iter, resolutions);
+                let height = self.scope.len();
+                let def = Def {
+                    values: vec![iter],
+                    at: binding.span,
+                    message: format!("each item is bound to `{}`", binding.name),
+                    partial: false,
+                };
+                self.bind(binding, "loop variable", Some(def));
+                self.block(body, resolutions);
+                self.scope.truncate(height);
+            }
+            StmtKind::While { cond, body } => {
+                self.expr(cond, resolutions);
+                self.block(body, resolutions);
+            }
+            StmtKind::Expr(expr) => self.expr(expr, resolutions),
+            StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
+        }
+    }
+
+    fn expr(&mut self, expr: &'a Expr, resolutions: &Resolutions) {
+        self.exprs.entry(expr.span).or_insert(expr);
+        match &expr.kind {
+            ExprKind::Name(ident) => self.read(ident),
+            ExprKind::Str(parts) => {
+                for part in parts {
+                    if let StrPart::Hole { path, .. } = part {
+                        if let Some(first) = path.first() {
+                            self.read(first);
+                        }
+                    }
+                }
+            }
+            ExprKind::Field { base, .. } => self.expr(base, resolutions),
+            ExprKind::Call { callee, args } => {
+                self.expr(callee, resolutions);
+                for arg in args {
+                    self.expr(&arg.value, resolutions);
+                }
+                self.mutation(expr, callee, args, resolutions);
+            }
+            ExprKind::Unary { operand, .. } | ExprKind::Try(operand) => {
+                self.expr(operand, resolutions);
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(lhs, resolutions);
+                self.expr(rhs, resolutions);
+            }
+            ExprKind::Range { start, end } => {
+                self.expr(start, resolutions);
+                self.expr(end, resolutions);
+            }
+            ExprKind::List(items) => {
+                for item in items {
+                    self.expr(item, resolutions);
+                }
+            }
+            ExprKind::Closure { params, body } => {
+                let height = self.scope.len();
+                for param in params {
+                    self.bind(&param.name, "closure parameter", None);
+                }
+                self.expr(body, resolutions);
+                self.scope.truncate(height);
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.expr(cond, resolutions);
+                self.block(then_block, resolutions);
+                if let Some(other) = else_branch {
+                    self.expr(other, resolutions);
+                }
+            }
+            ExprKind::Block(block) => self.block(block, resolutions),
+            ExprKind::Scope { sched, body, .. } => {
+                if let Some(sched) = sched {
+                    self.expr(sched, resolutions);
+                }
+                self.block(body, resolutions);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr(scrutinee, resolutions);
+                for arm in arms {
+                    let height = self.scope.len();
+                    self.pattern(&arm.pattern, scrutinee);
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard, resolutions);
+                    }
+                    self.expr(&arm.body, resolutions);
+                    self.scope.truncate(height);
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::SinkStr { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::SelfValue
+            | ExprKind::Error => {}
+        }
+    }
+
+    /// A call of a mutating method, such as `xs.push(x)`, gives the local
+    /// it is called on a value too.
+    fn mutation(
+        &mut self,
+        call: &'a Expr,
+        callee: &'a Expr,
+        args: &'a [Arg],
+        resolutions: &Resolutions,
+    ) {
+        let ExprKind::Field { base, name } = &callee.kind else {
+            return;
+        };
+        if !matches!(
+            resolutions.get(&call.span),
+            Some(Resolution::MutatingMethod(_))
+        ) {
+            return;
+        }
+        if let Some(binding) = root_name(base).and_then(|n| self.lookup(&n.name)) {
+            let local = &self.bindings[binding].name.name;
+            let message = format!("added to `{local}` by `{}`", name.name);
+            self.bindings[binding].defs.push(Def {
+                values: args.iter().map(|a| &a.value).collect(),
+                at: call.span,
+                message,
+                partial: false,
+            });
+        } else if on_self(base) {
+            self.self_writes.extend(args.iter().map(|a| &a.value));
+        }
+    }
+
+    /// Bind the names of `pattern`, matched against `scrutinee`. A name
+    /// that is a variant, such as `None`, binds a local nothing reads.
+    fn pattern(&mut self, pattern: &'a Pattern, scrutinee: &'a Expr) {
+        match &pattern.kind {
+            PatternKind::Binding(name) => {
+                let def = Def {
+                    values: vec![scrutinee],
+                    at: name.span,
+                    message: format!("matched into `{}`", name.name),
+                    partial: false,
+                };
+                self.bind(name, "pattern binding", Some(def));
+            }
+            PatternKind::Constructor { args, .. } => {
+                for arg in args {
+                    self.pattern(&arg.pattern, scrutinee);
+                }
+            }
+            PatternKind::Wildcard | PatternKind::Literal(_) => {}
+        }
+    }
+}
+
+/// The name a place such as `a` or `a.b.c` starts with.
+fn root_name(expr: &Expr) -> Option<&Ident> {
+    match &expr.kind {
+        ExprKind::Name(ident) => Some(ident),
+        ExprKind::Field { base, .. } => root_name(base),
+        _ => None,
+    }
+}
+
+/// Whether a place such as `self.a.b` is part of `self`.
+fn on_self(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::SelfValue => true,
+        ExprKind::Field { base, .. } => on_self(base),
+        _ => false,
+    }
+}
+
+/// The last expression of `block`, which is its value.
+fn tail(block: &Block) -> Option<&Expr> {
+    match &block.stmts.last()?.kind {
+        StmtKind::Expr(expr) => Some(expr),
+        _ => None,
+    }
+}
+
+fn step(message: impl Into<String>, span: Span) -> Related {
+    Related {
+        message: message.into(),
+        span,
+        location: None,
+    }
+}
+
+fn source(what: &str, name: &str, span: Span) -> Vec<Related> {
+    vec![step(format!("untrusted from {what} `{name}`"), span)]
+}
+
+fn then(mut path: Vec<Related>, message: impl Into<String>, span: Span) -> Vec<Related> {
+    path.push(step(message, span));
+    path
+}
+
+/// One body's flow paths.
+pub(super) struct Paths<'a, 'f> {
+    index: Index<'a>,
+    facts: &'f Facts,
+    /// For a call whose result's type comes from what it is given: the
+    /// spans of the receiver and arguments it comes from.
+    result_sources: &'f HashMap<Span, Vec<Span>>,
+    resolutions: &'f Resolutions,
+}
+
+type Path = Vec<Related>;
+
+/// What one search for a path has seen.
+#[derive(Default)]
+struct Walk {
+    /// The bindings followed so far. Each is followed once, which ends
+    /// cycles and bounds the work; what it gave has been counted.
+    seen: HashSet<usize>,
+    /// Set once a source cannot be told apart or followed: then there is
+    /// no path.
+    unsure: bool,
+}
+
+/// The path of the one item that has one. A second one leaves it unsure.
+fn only<T>(
+    items: impl IntoIterator<Item = T>,
+    walk: &mut Walk,
+    mut trace: impl FnMut(T, &mut Walk) -> Option<Path>,
+) -> Option<Path> {
+    let mut found = None;
+    for item in items {
+        if let Some(path) = trace(item, walk) {
+            walk.unsure |= found.is_some();
+            found.get_or_insert(path);
+        }
+    }
+    found
+}
+
+impl<'a, 'f> Paths<'a, 'f> {
+    pub(super) fn new(
+        root: Root<'a>,
+        facts: &'f Facts,
+        result_sources: &'f HashMap<Span, Vec<Span>>,
+        resolutions: &'f Resolutions,
+    ) -> Self {
+        let mut index = Index::default();
+        index.root(root, resolutions);
+        Paths {
+            index,
+            facts,
+            result_sources,
+            resolutions,
+        }
+    }
+
+    /// The path of the value refused at `sink`, ending there; empty when
+    /// there is no exact one.
+    pub(super) fn to(&self, sink: Span) -> Path {
+        let Some(&expr) = self.index.exprs.get(&sink) else {
+            return Vec::new();
+        };
+        let mut walk = Walk::default();
+        match self.trace(expr, &mut walk) {
+            Some(path) if !walk.unsure => then(path, "refused here", sink),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The path up to `expr`, if it carries the flag and a start is found.
+    fn trace(&self, expr: &'a Expr, walk: &mut Walk) -> Option<Path> {
+        if !self.facts.carries.contains(&expr.span) {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Name(ident) => self.binding(ident, expr.span, walk),
+            ExprKind::SelfValue => Some(self.self_value(expr.span, walk)),
+            ExprKind::Field { base, name } => match self.resolutions.get(&name.span) {
+                Some(Resolution::Field(_)) => {
+                    self.written(base, walk);
+                    self.field(base.span, &name.name, expr.span, || self.trace(base, walk))
+                }
+                _ => self.named_value(&[expr.span, name.span], walk),
+            },
+            ExprKind::Call { callee, args } => self.call(expr, callee, args, walk),
+            ExprKind::Str(parts) => only(parts, walk, |part, walk| match part {
+                StrPart::Hole { path, .. } => self.hole(path, walk),
+                StrPart::Text { .. } => None,
+            }),
+            ExprKind::Unary { operand, .. } => self.trace(operand, walk),
+            ExprKind::Binary { op, lhs, rhs } => {
+                let path = only([lhs, rhs], walk, |side, walk| self.trace(side, walk))?;
+                Some(then(path, format!("through `{}`", op.text()), expr.span))
+            }
+            ExprKind::Try(operand) => {
+                let path = self.trace(operand, walk)?;
+                Some(then(path, "taken by `?`", expr.span))
+            }
+            ExprKind::List(items) => {
+                let path = only(items, walk, |item, walk| self.trace(item, walk))?;
+                Some(then(path, "an item of this list", expr.span))
+            }
+            ExprKind::If {
+                then_block,
+                else_branch,
+                ..
+            } => {
+                let other = else_branch.as_deref();
+                only([None, other], walk, |other, walk| match other {
+                    None => self.branch(then_block, walk),
+                    Some(Expr {
+                        kind: ExprKind::Block(block),
+                        ..
+                    }) => self.branch(block, walk),
+                    Some(other) => self.trace(other, walk),
+                })
+            }
+            ExprKind::Block(block) | ExprKind::Scope { body: block, .. } => {
+                self.trace(tail(block)?, walk)
+            }
+            ExprKind::Match { arms, .. } => only(arms, walk, |arm, walk| {
+                let path = self.trace(&arm.body, walk)?;
+                Some(then(path, "the value of this `match` arm", arm.body.span))
+            }),
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::SinkStr { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Range { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Error => None,
+        }
+    }
+
+    /// The path through the value of one branch of an `if`.
+    fn branch(&self, block: &'a Block, walk: &mut Walk) -> Option<Path> {
+        let value = tail(block)?;
+        let path = self.trace(value, walk)?;
+        Some(then(path, "the value of this `if` branch", value.span))
+    }
+
+    /// A name that is no local of the body: a fieldless variant holds
+    /// nothing, and where anything else got its flag is not followed.
+    fn named_value(&self, spans: &[Span], walk: &mut Walk) -> Option<Path> {
+        let variant = spans
+            .iter()
+            .any(|span| matches!(self.resolutions.get(span), Some(Resolution::Construct(_))));
+        walk.unsure |= !variant;
+        None
+    }
+
+    /// The path that starts at `self`, unless something was written into it.
+    fn self_value(&self, span: Span, walk: &mut Walk) -> Path {
+        walk.unsure |= self.any_carries(&self.index.self_writes);
+        vec![step("untrusted from `self`", span)]
+    }
+
+    fn any_carries(&self, values: &[&Expr]) -> bool {
+        values.iter().any(|v| self.facts.carries.contains(&v.span))
+    }
+
+    /// Leave the walk unsure when a field of the local that `base` starts
+    /// with was assigned a flagged value.
+    fn written(&self, base: &Expr, walk: &mut Walk) {
+        if on_self(base) {
+            walk.unsure |= self.any_carries(&self.index.self_writes);
+        }
+        let id = root_name(base).and_then(|n| self.index.uses.get(&n.span));
+        if let Some(&id) = id {
+            let defs = &self.index.bindings[id].defs;
+            walk.unsure |= defs
+                .iter()
+                .any(|d| d.partial && self.any_carries(&d.values));
+        }
+    }
+
+    /// The path up to the field `name` of the value at `base`: it starts at
+    /// the field when the flag does, else goes on from the path to the base.
+    fn field(
+        &self,
+        base: Span,
+        name: &str,
+        span: Span,
+        from_base: impl FnOnce() -> Option<Path>,
+    ) -> Option<Path> {
+        if self.facts.holder_typed.contains(&base) || !self.facts.carries.contains(&base) {
+            return Some(source("the field", name, span));
+        }
+        Some(then(from_base()?, format!("the field `{name}`"), span))
+    }
+
+    /// The path up to the use of `ident` at `at`.
+    fn binding(&self, ident: &Ident, at: Span, walk: &mut Walk) -> Option<Path> {
+        let Some(&id) = self.index.uses.get(&ident.span) else {
+            return self.named_value(&[at], walk);
+        };
+        if !walk.seen.insert(id) {
+            return None;
+        }
+        if walk.seen.len() > MAX_BINDINGS {
+            walk.unsure = true;
+            return None;
+        }
+        let binding = &self.index.bindings[id];
+        let name = &binding.name.name;
+        if binding.defs.is_empty() {
+            let what = format!("the {}", binding.start);
+            return Some(source(&what, name, binding.name.span));
+        }
+        only(&binding.defs, walk, |def, walk| {
+            if def.partial {
+                walk.unsure |= self.any_carries(&def.values);
+                return None;
+            }
+            let path = only(&def.values, walk, |v, walk| self.trace(v, walk))?;
+            Some(then(path, def.message.clone(), def.at))
+        })
+    }
+
+    /// The path up to an interpolation hole, `{name}` or `{name.field}`.
+    fn hole(&self, path: &[Ident], walk: &mut Walk) -> Option<Path> {
+        let (first, fields) = path.split_first()?;
+        let mut span = first.span;
+        let whole = Span {
+            start: first.span.start,
+            end: path.last()?.span.end,
+        };
+        if !self.facts.carries.contains(&whole) {
+            return None;
+        }
+        let mut steps = match self.facts.carries.contains(&span) {
+            true if first.name == "self" => Some(self.self_value(span, walk)),
+            true => self.binding(first, span, walk),
+            false => None,
+        };
+        if let (false, Some(&id)) = (fields.is_empty(), self.index.uses.get(&first.span)) {
+            let defs = &self.index.bindings[id].defs;
+            walk.unsure |= defs
+                .iter()
+                .any(|d| d.partial && self.any_carries(&d.values));
+        }
+        for field in fields {
+            let base = span;
+            span.end = field.span.end;
+            steps = match self.facts.carries.contains(&span) {
+                true => self.field(base, &field.name, span, || steps.take()),
+                false => None,
+            };
+        }
+        Some(then(steps?, "interpolated into a string", whole))
+    }
+
+    /// The path up to the call `expr`: through what it is given when its
+    /// result's type comes from that, else starting at the call. There is
+    /// none through a function it is given or calls, whose result may come
+    /// from anywhere it captured, nor through a constructor of several
+    /// values, since what is taken out of it may be any of them.
+    fn call(
+        &self,
+        expr: &'a Expr,
+        callee: &'a Expr,
+        args: &'a [Arg],
+        walk: &mut Walk,
+    ) -> Option<Path> {
+        let (receiver, name) = match &callee.kind {
+            ExprKind::Field { base, name } => (Some(&**base), Some(&name.name)),
+            ExprKind::Name(ident) => (None, Some(&ident.name)),
+            _ => (None, None),
+        };
+        let Some(sources) = self.result_sources.get(&expr.span) else {
+            return Some(match name {
+                Some(name) => source("this call of", name, expr.span),
+                None => vec![step("untrusted from this call", expr.span)],
+            });
+        };
+        let resolution = self.resolutions.get(&expr.span);
+        let values = || receiver.into_iter().chain(args.iter().map(|a| &a.value));
+        if matches!(resolution, Some(Resolution::CallValue))
+            || values().any(|v| self.facts.yields.contains(&v.span))
+            || (matches!(resolution, Some(Resolution::Construct(_))) && args.len() > 1)
+        {
+            walk.unsure = true;
+            return None;
+        }
+        let given = values().filter(|v| sources.contains(&v.span));
+        let path = only(given, walk, |v, walk| self.trace(v, walk))?;
+        Some(match name {
+            Some(name) => then(path, format!("through `{name}`"), expr.span),
+            None => then(path, "through this call", expr.span),
+        })
+    }
+}
