@@ -232,6 +232,17 @@ pub fn fields(
     }
 }
 
+/// Whether `expr` reads `name`, by the scoping rules of [`Uses`]: a read of
+/// a name bound inside `expr` over it is not one.
+pub(crate) fn reads(expr: &Expr, name: &str) -> bool {
+    let mut uses = Uses {
+        params: HashSet::from([name]),
+        ..Uses::default()
+    };
+    uses.expr(expr);
+    !uses.used.is_empty()
+}
+
 /// Which of a function's capability-bearing parameters its body uses.
 #[derive(Default)]
 struct Uses<'a> {

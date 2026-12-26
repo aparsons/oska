@@ -1,0 +1,25 @@
+$ oskac obligations app.osk
+exit: 0
+--- stdout
+3 open obligation(s)
+error E0361 app.osk (bytes 24..37): vacuous contract: this `requires` clause is always `true`, so it says nothing; write a condition that depends on a value, or remove the clause
+  next: fix the error; `oskac explain E0361` says what it means
+error E0362 app.osk (bytes 54..60): vacuous contract: this `==` compares a value with itself, so it is always `true`; compare the value with a different one, or remove the comparison
+  next: fix the error; `oskac explain E0362` says what it means
+error E0363 app.osk (bytes 65..82): vacuous contract: this `ensures` clause never uses the result `r`, so it promises nothing about it; state something about the result, or move a condition on the inputs to `requires`
+  next: fix the error; `oskac explain E0363` says what it means
+call f (bytes 118..119) must meet: requires true
+  next: make `true` hold at this call: establish it before the call, or check it where the call is
+--- stderr
+--- file app.osk
+fn f(n: Int) -> Int
+    requires true
+    ensures |r| r == r
+    ensures |r| n > 0
+{
+    n
+}
+
+fn main() {
+    let _ = f(1)
+}

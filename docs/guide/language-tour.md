@@ -433,6 +433,8 @@ fn halve(n: Int) -> Int
 
 Contracts are checked at runtime, in every build, including `--release`. A false `requires` stops the program with `P0006`, "precondition violated": it points at the call, because the caller broke the contract. A false `ensures` stops it with `P0007`, "postcondition violated": it points at the clause, and the message names the return that broke it, because the function broke its promise. Both quote the condition, exit with code 101, and fail only their own test under `oskac test`. `ensures` is checked on every way out of the function: falling off the end, an early `return`, and a `?` that returns an `Err` or `None`. `r` is that value.
 
+The release check, `oskac check --release`, rejects a **vacuous contract**, one that looks like a promise and says nothing: a clause that is constant `true` or `false` (`E0361`), a clause that compares a value with itself, unless the value is or holds a `Float` (`E0362`), and an `ensures` that never uses the result (`E0363`). An ordinary check accepts them.
+
 A contract must be pure, and it must be a plain condition:
 
 - A contract that calls a function with a capability is rejected (`E0280`).
