@@ -30,6 +30,9 @@
 //! report carries both, `unauthorized` wins over `weakened`, and either
 //! one is exit code 3. A signed policy permits no weakening yet (#1316).
 //!
+//! Beside the `baseline`, the policy signs `[approved]`, the grant,
+//! classification ceilings and protected files (`policy_scope.rs`).
+//!
 //! With no key, `check` is as before, and every authority report is
 //! labelled advisory.
 
@@ -43,7 +46,7 @@ use oska_check::CheckReport;
 use crate::authority_gate::{self, Gate};
 use crate::json::{quote, Json};
 use crate::verdict::{check_json, guard_json, Verdict};
-use crate::{policy, self_cmd};
+use crate::{policy, policy_scope, self_cmd};
 
 /// The policy file looked for when `--policy` names none.
 const DEFAULT_POLICY: &str = "oska-policy.json";
@@ -112,6 +115,32 @@ struct Denial {
     /// The diff from what is approved (nothing, without a verified
     /// policy) to the program; `None` when it cannot be computed.
     diff: Option<Box<AuthorityDiff>>,
+    /// What is past the signed fields other than `baseline`, and the
+    /// edits of those fields that would sign it.
+    past: policy_scope::Past,
+}
+
+impl Denial {
+    /// What a person does to the policy `file` to approve the program.
+    fn how_to_approve(&self, file: &str) -> String {
+        let baseline = format!(
+            "putting the program's baseline (`oskac check --update-baseline=<file>`) under \
+             `baseline` in {file}"
+        );
+        if self.past.edits.is_empty() {
+            return baseline;
+        }
+        let widened = self
+            .diff
+            .as_ref()
+            .is_some_and(|d| !d.widenings().is_empty());
+        let steps: Vec<&str> = widened
+            .then_some(baseline.as_str())
+            .into_iter()
+            .chain(self.past.edits.iter().map(|e| e.change.as_str()))
+            .collect();
+        format!("editing {file} ({})", steps.join("; "))
+    }
 }
 
 /// `oskac check` with a policy key configured: the report, the comparison
@@ -154,7 +183,11 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
     }
 
     let file = policy_file(path);
-    let outcome = assess(report, path, &file);
+    let grant_file = match gate {
+        Some(Gate::Grant(file)) => Some(file),
+        _ => None,
+    };
+    let outcome = assess(report, path, &file, grant_file);
     let guard = match gate {
         Some(Gate::Guard(base)) => Some((base, crate::guard::findings(path, base))),
         _ => None,
@@ -223,10 +256,10 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
     }
     if let Err(denial) = &outcome {
         eprintln!(
-            "error: unauthorized: {}; a person approves this by putting the program's baseline \
-             (`oskac check --update-baseline=<file>`) under `baseline` in {file}, raising its \
+            "error: unauthorized: {}; a person approves this by {}, raising its \
              `version`, and running `oskac policy sign {file} --key <key>`",
-            denial.reason
+            denial.reason,
+            denial.how_to_approve(&file)
         );
     }
     ExitCode::from(verdict.exit_code())
@@ -244,7 +277,12 @@ fn policy_file(path: &str) -> String {
 }
 
 /// Verify the policy `file` and compare the program with what it approves.
-fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verified, Denial> {
+fn assess(
+    report: &CheckReport,
+    path: &str,
+    file: &str,
+    grant_file: Option<&str>,
+) -> Result<policy::Verified, Denial> {
     let current = AuthorityRecord::of(report);
     // Against nothing: what a person has to sign when no policy verifies.
     let nothing = |reason: String| Denial {
@@ -252,6 +290,7 @@ fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verifi
         diff: diff_against(Against::Baseline, &AuthorityRecord::default(), &current)
             .ok()
             .map(Box::new),
+        past: policy_scope::Past::default(),
     };
     let key = FLAGS.get().and_then(|f| f.key.as_deref());
     if let Some(key_path) = key_path(key) {
@@ -292,13 +331,18 @@ fn assess(report: &CheckReport, path: &str, file: &str) -> Result<policy::Verifi
     let approved = approved(&verified.canonical)
         .map_err(|why| nothing(format!("the `baseline` of {file}: {why}")))?;
     let diff = diff_against(Against::Baseline, &approved, &current).map_err(&nothing)?;
-    if diff.fails() {
+    let scope = policy_scope::violations(&verified.canonical, path, &current, grant_file)
+        .map_err(|why| nothing(format!("{file}: {why}")))?;
+    let mut past = diff.widenings();
+    past.extend(scope.said.iter().cloned());
+    if !past.is_empty() {
         return Err(Denial {
             reason: format!(
                 "the signed policy {file} does not cover this change: {}",
-                diff.widenings().join("; ")
+                past.join("; ")
             ),
             diff: Some(Box::new(diff)),
+            past: scope,
         });
     }
     Ok(verified)
@@ -435,14 +479,32 @@ fn policy_json(file: &str, outcome: &Result<policy::Verified, Denial>) -> String
                 .as_ref()
                 .map_or_else(Vec::new, |d| d.widenings())
                 .iter()
+                .chain(&denial.past.said)
                 .map(|w| quote(w))
                 .collect();
             let sign = denial.diff.as_ref().map_or_else(
                 || "null".to_string(),
                 |d| authority_gate::shown_diff(d, true, Against::Baseline, file),
             );
+            let fields: Vec<String> = denial
+                .past
+                .edits
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{{\"field\":{},\"change\":{}}}",
+                        quote(&e.field),
+                        quote(&e.change)
+                    )
+                })
+                .collect();
+            let fields = if fields.is_empty() {
+                String::new()
+            } else {
+                format!(",\"sign_fields\":[{}]", fields.join(","))
+            };
             format!(
-                "{{\"status\":\"unauthorized\",\"file\":{},\"reason\":{},\"widenings\":[{}],\"sign\":{sign}}}",
+                "{{\"status\":\"unauthorized\",\"file\":{},\"reason\":{},\"widenings\":[{}],\"sign\":{sign}{fields}}}",
                 quote(file),
                 quote(&denial.reason),
                 widenings.join(",")

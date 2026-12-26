@@ -103,6 +103,31 @@ fn usage(json: bool) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// The top-level fields of a policy. Any other is refused, so a
+/// misspelled one (`protect`) does not silently sign nothing.
+const FIELDS: [&str; 7] = [
+    "project",
+    "version",
+    "baseline",
+    "approved",
+    "grant",
+    "ceilings",
+    "protected",
+];
+
+fn known_fields(parsed: &Json) -> Result<(), String> {
+    let Json::Obj(fields) = parsed else {
+        return Ok(());
+    };
+    match fields.iter().find(|(k, _)| !FIELDS.contains(&k.as_str())) {
+        Some((field, _)) => Err(format!(
+            "unknown field `{field}`; a policy holds {}",
+            FIELDS.map(|f| format!("`{f}`")).join(", ")
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The canonical bytes of a policy, and the two fields the verifier reads.
 #[derive(Debug, PartialEq, Eq)]
 struct Canonical {
@@ -177,12 +202,17 @@ fn read_policy(file: &str) -> Result<Canonical, Refusal> {
         .map_err(|err| refuse("unreadable", format!("cannot read {file}: {err}")))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| refuse("invalid_policy", format!("{file} is not UTF-8 text")))?;
-    canonicalize(&text).map_err(|why| {
-        refuse(
-            "invalid_policy",
-            format!("{file} is not a valid policy: {why}"),
-        )
-    })
+    canonicalize(&text)
+        .and_then(|made| {
+            known_fields(&Json::parse(&text)?)?;
+            Ok(made)
+        })
+        .map_err(|why| {
+            refuse(
+                "invalid_policy",
+                format!("{file} is not a valid policy: {why}"),
+            )
+        })
 }
 
 fn canonical(file: &str) -> Result<(), Refusal> {
@@ -272,7 +302,7 @@ fn sign(file: &str, key: &str, json: bool) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

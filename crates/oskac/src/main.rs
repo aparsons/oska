@@ -61,6 +61,7 @@ mod parse;
 mod places;
 mod policy;
 mod policy_gate;
+mod policy_scope;
 mod profile;
 mod profile_compare;
 mod release;

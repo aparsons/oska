@@ -590,9 +590,27 @@ A policy covers one **project**. Its signed `project` must equal the package `na
 
 The policy file is `--policy=<file>`, else `oska-policy.json` in the package directory, or in the current directory when a file or standard input is checked. A program the verified policy covers passes as before. Otherwise the exit code is 3 and `verdict` is `unauthorized`, standard output shows the diff to sign (a `baseline:` section against the policy), and standard error says why. With `--format=json` the report has a `policy` object just before `verdict`: `status` is `verified` (with `file`, `project`, `version`, `key` and `key_file`) or `unauthorized` (with `file`, `reason`, `widenings` and `sign`, the [authority diff](#authority-baseline) from what is approved to the program).
 
+Beside `project`, `version` and `baseline`, a policy may hold four fields. Changing what any of them covers needs a new signature, and `oskac check` says in `reason` what is past it. A field of the wrong shape is `unauthorized`.
+
+```json
+"approved": {"wire": ["Net"]},
+"grant": { "format": 1, "functions": [], "audit": [], "attenuations": [] },
+"ceilings": {"HostConnect": "Internal"},
+"protected": [{"path": "tests/limits.osk", "sha256": "<64 hex digits>"}]
+```
+
+- `approved`: the kinds each dependency's entry in `oska.toml [approved]` may name. A kind covered by a signed one passes. **A policy without the field refuses every approved kind**, so a package with dependencies needs it.
+- `grant`: an [authority grant](#authority-grant). The program must stay within it, and so must a `--grant` file given to the same check.
+- `ceilings`: the highest classification a function or `[approved]` may name for `HostConnect` and `Connection` (a `Connection` with no entry takes `HostConnect`'s), whatever `baseline` says. Without it, only the baseline bounds a ceiling.
+- `protected`: files of the package that must stay byte for byte what was signed. A path is relative to the package directory, written with `/`, and names a regular file. A missing file, a path outside the package, or a symlink at any part of it is refused. The refusal of a changed file names its current `sha256`; `sha256sum <file>` gives the same. The bytes are those in the working tree, so fix line endings in `.gitattributes` if you check on Windows too.
+
+A policy with a top-level field other than `project`, `version`, `baseline` and these four is refused by `policy sign`, `verify`, `canonical` and `check`, so a misspelled field does not silently sign nothing.
+
+A refusal by one of the four names the field to edit and the edit, on standard error and, with `--format=json`, in `policy.sign_fields` (an array of `field` and `change`); `policy.widenings` lists what is past them too.
+
 It fails closed. A policy that is missing, unsigned, changed after signing, signed by another key or older than one accepted before makes every check `unauthorized`, even of a program that widens nothing, and no flag turns a configured key off. So a key in the Oska home means every project checked by that user needs a signed policy. A key or a rollback state directory (`policy/` in the Oska home) inside the workspace, directly or through a link, is refused, and so is one that cannot be resolved. The workspace is the current directory, the checked directory, a repository or package that holds either, and whatever sits directly in any directory above either (so `--policy-key=../own.pub` is refused with no `.git` or `oska.toml`). The home directory and the file system's root are excepted. So keep the key in the Oska home, or in a directory of its own that is not above the project. What this cannot detect: a key elsewhere that the agent can write, such as in a sibling directory of a project with no `.git` above both, directly in the home directory, or anywhere else your user account can write. A result is never taken from the build cache.
 
-The gate is only as strong as the key's custody and the command that runs it: keep the private key where the agent's tools cannot read it, and run the check, with its environment (`OSKA_HOME`, `HOME`) and flags, from a place the agent cannot edit, such as CI. `--grant`, `--baseline` and [`--guard`](#weakening-guard) still apply beside the policy. The baseline rules do not fail on a changed attenuation root: a broader one, such as `restrict_to("data")` changed to `restrict_to("/")`, is listed in the diff but does not widen the authority, so **the policy does not catch it**. Review `new_attenuations` yourself. The policy does not cover `oska.toml [approved]`, the grant or protected paths yet.
+The gate is only as strong as the key's custody and the command that runs it: keep the private key where the agent's tools cannot read it, and run the check, with its environment (`OSKA_HOME`, `HOME`) and flags, from a place the agent cannot edit, such as CI. `--grant`, `--baseline` and [`--guard`](#weakening-guard) still apply beside the policy. The baseline rules do not fail on a changed attenuation root: a broader one, such as `restrict_to("data")` changed to `restrict_to("/")`, is listed in the diff but does not widen the authority, so **the policy does not catch it**. Review `new_attenuations` yourself.
 
 ## `oskac audit`
 
