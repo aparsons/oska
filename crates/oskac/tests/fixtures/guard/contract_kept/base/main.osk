@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+fn half(n: Int) -> Int
+    requires n >= 0 && n < 100
+    ensures |r| r <= n
+{
+    n / 2
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let h = half(4)
+    io.println("{h}")
+}

@@ -105,7 +105,7 @@ fn usage(json: bool) -> ExitCode {
 
 /// The top-level fields of a policy. Any other is refused, so a
 /// misspelled one (`protect`) does not silently sign nothing.
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "project",
     "version",
     "baseline",
@@ -113,6 +113,7 @@ const FIELDS: [&str; 7] = [
     "grant",
     "ceilings",
     "protected",
+    "permit_weakening",
 ];
 
 fn known_fields(parsed: &Json) -> Result<(), String> {
@@ -176,7 +177,7 @@ fn whole(digits: &str) -> bool {
 
 /// `value` with every object's keys in byte order; a number that is not
 /// whole is refused, so no two spellings of one number exist.
-fn sorted(value: &Json) -> Result<Json, String> {
+pub(crate) fn sorted(value: &Json) -> Result<Json, String> {
     Ok(match value {
         Json::Num(digits) if !whole(digits) => {
             return Err(format!(

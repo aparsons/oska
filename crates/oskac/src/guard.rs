@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use oska_check::guard::{weakening, Tests, Weakening};
+use oska_check::guard::{approved_growth, weakening, Checks, Weakening};
 use oska_check::CheckReport;
 
 use crate::package;
@@ -30,31 +30,33 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, base: &str) ->
         }
     };
     let verdict = Verdict::guarded(&found);
+    let entries: Vec<String> = found.iter().map(Weakening::to_json).collect();
+    let lines: Vec<String> = found.iter().map(Weakening::to_human).collect();
     if json {
-        out!("{}", guard_json(report, &found, None, verdict));
+        out!("{}", guard_json(report, &entries, None, verdict));
     } else {
         let _ = crate::check::print_report(report, json, path);
-        print_section(base, &found);
+        print_section(base, &lines);
     }
-    explain(base, &found);
+    explain(base, !found.is_empty());
     ExitCode::from(verdict.exit_code())
 }
 
 /// The human report's `weakening` section.
-pub(crate) fn print_section(base: &str, found: &[Weakening]) {
-    if found.is_empty() {
+pub(crate) fn print_section(base: &str, lines: &[String]) {
+    if lines.is_empty() {
         outln!("weakening against {base}: none");
     } else {
         outln!("weakening against {base}:");
-        for entry in found {
-            outln!("  {}", entry.to_human());
+        for line in lines {
+            outln!("  {line}");
         }
     }
 }
 
 /// The `error:` line for findings, on standard error.
-pub(crate) fn explain(base: &str, found: &[Weakening]) {
-    if !found.is_empty() {
+pub(crate) fn explain(base: &str, refused: bool) {
+    if refused {
         eprintln!(
             "error: the tree is less checked than {base}; restore what was removed, or ask a \
              person to review the change"
@@ -89,27 +91,53 @@ fn compare(path: &str, base: &str) -> Result<Vec<Weakening>, String> {
         let dir = if parent.is_empty() { "." } else { parent };
         (dir, name, vec![(name.to_string(), source)])
     };
-    let old = base_sources(dir, spec, base)?;
+    let commit = commit_of(dir, base)?;
+    let old = base_sources(dir, spec, &commit)?;
     let read = |sources: Vec<(String, String)>| {
         sources
             .iter()
-            .map(|(path, source)| Tests::read(path, source))
+            .map(|(path, source)| Checks::read(path, source))
             .collect::<Result<Vec<_>, _>>()
     };
     let old = read(old).map_err(|e| format!("in the base, {e}"))?;
-    Ok(weakening(&old, &read(head)?))
+    let mut found = weakening(&old, &read(head)?);
+    // A single file uses no manifest.
+    if Path::new(path).is_dir() {
+        let manifest = oska_check::MANIFEST_PATH;
+        let (_, now) = package::read_alone(&format!("{path}/{manifest}"))
+            .map_err(|e| format!("cannot read {manifest}: {e}"))?;
+        let before = blobs(dir, manifest, &commit)?.pop();
+        let before = before.as_ref().map(|(_, text)| text.as_str());
+        found.extend(approved_growth(before, &now)?);
+    }
+    Ok(found)
 }
 
-/// The `.osk` files under `spec` of `dir` in the commit `base`, as
-/// `(path from dir, text)`. Only regular files count, as in a package.
-fn base_sources(dir: &str, spec: &str, base: &str) -> Result<Vec<(String, String)>, String> {
+/// The commit `base` names.
+fn commit_of(dir: &str, base: &str) -> Result<String, String> {
     let revision = format!("{base}^{{commit}}");
     let commit = git(
         dir,
         &["rev-parse", "--verify", "--end-of-options", &revision],
     )?;
-    let commit = String::from_utf8_lossy(&commit).trim().to_string();
-    let listing = git(dir, &["ls-tree", "-r", "-z", &commit, "--", spec])?;
+    Ok(String::from_utf8_lossy(&commit).trim().to_string())
+}
+
+/// The `.osk` files under `spec` of `dir` in `commit`.
+fn base_sources(dir: &str, spec: &str, commit: &str) -> Result<Vec<(String, String)>, String> {
+    let mut sources = blobs(dir, spec, commit)?;
+    sources.retain(|(path, _)| path.ends_with(".osk"));
+    if sources.is_empty() {
+        return Err(format!("it has no `.osk` file at `{spec}` of {dir}"));
+    }
+    Ok(sources)
+}
+
+/// The files at `spec` of `dir` in `commit`, as `(path from dir, text)`.
+/// Only regular files count, as in a package; a `spec` that is something
+/// else is an error, so it is never taken as absent.
+fn blobs(dir: &str, spec: &str, commit: &str) -> Result<Vec<(String, String)>, String> {
+    let listing = git(dir, &["ls-tree", "-r", "-z", commit, "--", spec])?;
     let listing = String::from_utf8(listing).map_err(|_| "a path in it is not UTF-8")?;
     let mut sources = Vec::new();
     // Each entry is `<mode> <type> <object>\t<path>`.
@@ -120,15 +148,16 @@ fn base_sources(dir: &str, spec: &str, base: &str) -> Result<Vec<(String, String
         let mut meta = meta.split(' ');
         let (mode, object) = (meta.next(), meta.nth(1));
         let regular = matches!(mode, Some("100644" | "100755"));
-        let Some(object) = object.filter(|_| regular && path.ends_with(".osk")) else {
+        let wanted = path == spec || path.ends_with(".osk");
+        let Some(object) = object.filter(|_| regular && wanted) else {
+            if path == spec {
+                return Err(format!("{path} is not a regular file in it"));
+            }
             continue;
         };
         let text = git(dir, &["cat-file", "blob", object])?;
         let text = String::from_utf8(text).map_err(|_| format!("{path} is not UTF-8 in it"))?;
         sources.push((path.to_string(), text));
-    }
-    if sources.is_empty() {
-        return Err(format!("it has no `.osk` file at `{spec}` of {dir}"));
     }
     Ok(sources)
 }

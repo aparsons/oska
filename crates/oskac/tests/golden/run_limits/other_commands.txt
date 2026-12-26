@@ -21,8 +21,8 @@ USAGE:
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline;
-                                           or report the tests removed,
-                                           renamed or weakened since a git
+                                           or report what is less
+                                           checked than a git
                                            revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
@@ -272,8 +272,8 @@ USAGE:
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline;
-                                           or report the tests removed,
-                                           renamed or weakened since a git
+                                           or report what is less
+                                           checked than a git
                                            revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
@@ -523,8 +523,8 @@ USAGE:
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline;
-                                           or report the tests removed,
-                                           renamed or weakened since a git
+                                           or report what is less
+                                           checked than a git
                                            revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
@@ -774,8 +774,8 @@ USAGE:
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
                                            it goes past), or write a baseline;
-                                           or report the tests removed,
-                                           renamed or weakened since a git
+                                           or report what is less
+                                           checked than a git
                                            revision (--guard, exit code 3).
                                            With a policy key (policy.pub in the
                                            Oska home, or --policy-key), verify
