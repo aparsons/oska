@@ -285,7 +285,7 @@ fn repo() -> PathBuf {
 
 fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("should read {}: {e}", dir.display()))
+        .expect("should read the directory")
         .map(|entry| entry.expect("a directory entry").path())
         .collect();
     entries.sort();
