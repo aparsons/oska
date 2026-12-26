@@ -7,10 +7,11 @@
 // it reads or writes anything: reading to `docs/` and to the files the
 // site needs beside it (the security policy, the changelog, the glossary,
 // `Cargo.toml` for the version, the stylesheet, the search script, the
-// favicon, `site/agent-setup/`, and the two files the Pages workflow
-// writes just before the build: the generator's authority report and the
-// API reference, `site/api.json`), each restricted to on its own, and
-// writing to `_site/`, which it creates.
+// favicon, `site/agent-setup/`, and the four files the Pages workflow
+// writes just before the build: the generator's authority report
+// (`site/authority.txt`), the API reference (`site/api.json`), the source
+// dates (`site/lastmod.txt`) and the coverage table (`site/coverage.md`)),
+// each restricted to on its own, and writing to `_site/`, which it creates.
 // The home page is `docs/index.md`; the README is the repository's front
 // page, for contributors, and the site does not read it.
 //
@@ -482,7 +483,6 @@ fn section_title(dir: Untrusted<String>) -> Untrusted<String> {
 // ---- Pages -------------------------------------------------------------------
 
 // One HTML page of the site: where it goes under `_site/`, its title,
-// and what its `<main>` holds.
 // and what its `<main>` holds. `md` is the same page as Markdown, which
 // is written beside it: every page has a copy for agents to read.
 struct Page {
@@ -551,7 +551,7 @@ fn has_section(all: Site, dir: String) -> Bool {
 
 // A page of the compliance section, with a "Download PDF" link to the
 // same path with `.pdf`. The Pages workflow prints the PDF from the built
-// page (`scripts/site/compliance-pdf.sh`). Any other page is returned as
+// page (`scripts/site/make-pdfs.sh`). Any other page is returned as
 // it is.
 fn with_pdf(page: Page) -> Page {
     if !page.path.starts_with("compliance/") { return page }
@@ -768,7 +768,7 @@ fn llms_txt(all: Site, pages: List<Page>) -> Untrusted<String> {
         "Most of them are in [llms-full.txt]({base}/llms-full.txt), which leaves out {omits}"
     }
     let without: Untrusted<String> = if omits == "" { "" } else { "; it leaves out {omits}" }
-    out = "{out}Oska {version} (pre-alpha). These docs track `main`. Every page is also served as Markdown: the same path with `.md`. {in_full}. The source code is at {source}. A program is one `.osk` file or a package: an `oska.toml` and modules under `src/`, with `src/main.osk` as the entry and `use pkg.a.b` importing `src/a/b.osk`; see [Packages and modules]({base}/guide/packages.md). `oskac build` compiles a program to an executable for Linux or macOS on any host: `--target` picks the platform (`linux-aarch64`, `linux-x86_64`, `macos-aarch64` or `macos-x86_64`), `--target all` writes all four, and without `--target` it builds for the host, or for `linux-aarch64` on Windows. On Linux and macOS, `oskac run` and `oskac test` compile natively and run the executable, and `--interpret` selects the interpreter, which Windows uses; output, reports and exit codes are the same on both. See [Platform support]({base}/guide/cli-reference.md#platform-support).\n"
+    out = "{out}Oska {version} (pre-alpha). These docs track `main`. Every page is also served as Markdown: the same path with `.md`. {in_full}. The source code is at {source}. A program is one `.osk` file or a package: an `oska.toml` and modules under `src/`, with `src/main.osk` as the entry and `use pkg.a.b` importing `src/a/b.osk`; see [Packages and modules]({base}/guide/packages.md). `oskac build` compiles a program to an executable for Linux, macOS or Windows on any host: `--target` picks the platform (`linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` or `windows-x86_64`), `--target all` writes all five, and without `--target` it builds for the host, or for `linux-aarch64` where the host has no backend. On those five platforms, `oskac run` and `oskac test` compile natively and run the executable, and `--interpret` selects the interpreter, which other hosts use; output, reports and exit codes are the same on both. See [Platform support]({base}/guide/cli-reference.md#platform-support).\n"
     let start = start_here(all, pages)
     out = "{out}{start}"
     let setup = if has_setup(all) { setup_group(all) } else { "" }
@@ -820,8 +820,8 @@ fn llms_full_omits(all: Site, pages: List<Page>) -> Untrusted<String> {
 }
 
 // The pages an agent should read first, in order: the setup prompt, the
-// quickstart, the tour, the capabilities and untrusted-data guides, the
-// agent guide, the error codes, and what works today. A page the site does
+// quickstart, the tour, the capabilities, untrusted-data and threat-model
+// guides, the agent guide, the error codes, and what works today. A page the site does
 // not have is left out. `codes.json` is the error codes, all in one file.
 fn start_pages() -> List<String> {
     [
@@ -1317,7 +1317,7 @@ fn structured_data(version: String) -> html.Html {
 // The site's navigation, with the link to `current`, the page it is on,
 // marked. After the home page it leads with tasks, in a fixed order:
 // install, learn, set up an agent, look up a code, report a
-// vulnerability, see what changed in a release; the internals are one
+// vulnerability, see what changed in a release, support the project; the internals are one
 // step away, on the Reference page. An entry whose page the site does not
 // publish is left out.
 fn navigation(all: Site, current: Untrusted<String>) -> html.Html {
@@ -1331,6 +1331,7 @@ fn navigation(all: Site, current: Untrusted<String>) -> html.Html {
         ["codes/index.html", "Codes"],
         ["security.html", "Security"],
         ["changelog.html", "Changelog"],
+        ["support.html", "Support"],
         ["reference.html", "Reference"],
     ]
     for entry in entries {

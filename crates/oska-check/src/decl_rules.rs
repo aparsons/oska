@@ -123,7 +123,7 @@ fn scope_confined(item: &Item, diagnostics: &mut Vec<Diagnostic>) {
             .flat_map(|v| field_types(&v.fields))
             .map(|t| (t, STORED))
             .collect(),
-        ItemKind::Use(_) | ItemKind::Const(_) | ItemKind::Test(_) => Vec::new(),
+        ItemKind::Use(_) | ItemKind::Const(_) | ItemKind::Test(_) | ItemKind::Error => Vec::new(),
     };
     for (ty, place) in positions {
         if holds_scope(ty) {
@@ -159,7 +159,7 @@ pub fn scope_escapes(span: Span, place: &str) -> Diagnostic {
 /// parameters.
 fn holds_scope(ty: &Type) -> bool {
     match &ty.kind {
-        TypeKind::Unit => false,
+        TypeKind::Unit | TypeKind::Length(_) | TypeKind::LengthExpr { .. } => false,
         TypeKind::Fn { return_type, .. } => return_type.as_deref().is_some_and(holds_scope),
         TypeKind::Path { segments, args } => {
             matches!(segments.as_slice(), [only] if only.name == SCOPE)
@@ -196,7 +196,7 @@ fn capitalization(item: &Item, diagnostics: &mut Vec<Diagnostic>) {
             names.generics(&imp.generics);
             names.methods(&imp.methods);
         }
-        ItemKind::Use(_) | ItemKind::Const(_) | ItemKind::Test(_) => {}
+        ItemKind::Use(_) | ItemKind::Const(_) | ItemKind::Test(_) | ItemKind::Error => {}
     }
     diagnostics.extend(names.diagnostics);
 }

@@ -43,7 +43,7 @@
 //! conformance test keeps it in step with `codes`.
 
 use oska_syntax::ast::Module;
-use oska_syntax::{json_escape, Diagnostic, Location, Span};
+use oska_syntax::{json_escape, Diagnostic, Location, ParseResult, Span};
 
 pub mod api;
 mod authority;
@@ -53,21 +53,29 @@ pub mod builtins;
 mod coherence;
 mod collect;
 mod const_cycles;
+pub mod context;
 pub mod contracts;
 pub mod core_ir;
 pub mod coverage;
 mod decl_rules;
 mod dependencies;
 mod dependency_authority;
+mod effects;
+#[cfg(test)]
+mod error_node_tests;
+pub mod explain_type;
 pub mod hashing;
 mod hoist;
+mod hole;
 mod infer;
 mod instantiation;
 mod items;
+mod length;
 pub mod limits;
 mod link;
 mod lockfile;
 mod manifest;
+pub mod obligations;
 mod package;
 mod package_cache;
 mod parallel_sites;
@@ -118,6 +126,8 @@ pub use toolchain::{
     debug_escapes, declared_intrinsics as std_rt_intrinsics, is_intrinsic,
     RT_SOURCE as STD_RT_SOURCE,
 };
+/// The name of the prelude's fixed-size array type, `Array` (ADR 0071).
+pub use ty::ARRAY as ARRAY_TYPE_NAME;
 
 /// The IANA time zone database release that `std.time`'s zone data was
 /// generated from, such as `2026e`. It is what `time.zone_data_version()`
@@ -189,6 +199,8 @@ pub(crate) mod codes {
     pub const NOT_ITERABLE: &str = "E0235";
     pub const CONST_CYCLE: &str = "E0236";
     pub const IMPLICIT_INT_TO_FLOAT: &str = "E0237";
+    pub const ARRAY_LENGTH: &str = "E0238";
+    pub const ARRAY_INDEX: &str = "E0239";
     pub const IGNORED_RESULT: &str = "E0240";
     pub const TRY_OPERAND: &str = "E0241";
     pub const TRY_ERROR_TYPE: &str = "E0242";
@@ -221,6 +233,7 @@ pub(crate) mod codes {
     pub const UNKNOWN_MODULE: &str = "E0295";
     pub const UNUSED_AUTHORITY: &str = "E0296";
     pub const UNUSED_FIELD_AUTHORITY: &str = "E0297";
+    pub const HOLE: &str = "E0298";
     pub const UNTRUSTED_TEXT: &str = "E0300";
     pub const SINK_NOT_IMPORTED: &str = "E0310";
     pub const UNKNOWN_SINK_TAG: &str = "E0311";
@@ -276,6 +289,8 @@ pub(crate) mod codes {
     pub const MANIFEST_EDITION: &str = "E0439";
     pub const EMBEDDED_ASSET_NOT_LITERAL: &str = "E0440";
     pub const EMBEDDED_ASSET_UNKNOWN: &str = "E0441";
+    pub const ARRAY_TYPE: &str = "E0443";
+    pub const LENGTH_EXPRESSION: &str = "E0446";
 }
 
 /// Options that change what is checked.
@@ -294,6 +309,12 @@ pub struct CheckOptions {
 pub struct CheckReport {
     /// Every diagnostic, in source order.
     pub diagnostics: Vec<Diagnostic>,
+    /// Informational notes, in source order: the hole note of each
+    /// `todo()` in a normal check (`hole.rs`). A note refuses nothing, so
+    /// it is no diagnostic: the exit code, the checked program and every
+    /// caller that tests `diagnostics` are as they were without it. Empty
+    /// under `--release`.
+    pub notes: Vec<Diagnostic>,
     /// One entry per function and `impl` method, in source order.
     pub functions: Vec<FunctionAuthority>,
     /// Every audit site, in source order.
@@ -308,9 +329,33 @@ pub struct CheckReport {
     pub program: Option<program::Program>,
     /// Every name in the source, with its type and where it is defined
     /// (spec #275): built whether or not the program has diagnostics.
-    /// `None` only when a file did not parse, and for a report of a
-    /// manifest or dependency error.
+    /// `None` for a report of a manifest or dependency error. A file with
+    /// syntax errors has one too, for its intact code (`recovered`).
     pub index: Option<position::PositionIndex>,
+    /// Whether the checked tree had syntax errors and was checked from its
+    /// recovered form (ADR 0066, spec #1222): the diagnostics hold them,
+    /// and `index` covers only the intact code.
+    pub recovered: bool,
+}
+
+impl CheckReport {
+    /// The program a backend may run: present only when the report has no
+    /// diagnostics. `oskac build`, `run` and `test` take their program
+    /// from here, so a tree with an error node (`E0171`, ADR 0066) never
+    /// reaches a backend.
+    pub fn runnable(&self) -> Option<&program::Program> {
+        self.program
+            .as_ref()
+            .filter(|_| self.diagnostics.is_empty())
+    }
+}
+
+/// Check a tree built by hand, or parsed elsewhere from `src`, as
+/// [`check_module`] checks a parsed file. The tree may hold an error node
+/// (`E0171`): a tree the parser recovered from a syntax error holds
+/// one, and so does a tree a test builds.
+pub fn check_tree(src: &str, module: &Module, options: CheckOptions) -> CheckReport {
+    check_parsed(src, module, options, link::Modules::default(), false)
 }
 
 /// A call a reviewer must see: one that vouches for untrusted text, or
@@ -813,25 +858,28 @@ impl CheckReport {
             .map(|(key, value)| format!(",\n  \"{}\": {value}", json_escape(key)))
             .collect();
         let diagnostics: Vec<String> = self.diagnostics.iter().map(Diagnostic::to_json).collect();
-        let functions: Vec<String> = self
-            .functions
-            .iter()
-            .map(FunctionAuthority::to_json)
-            .collect();
-        let audit: Vec<String> = self.audit.iter().map(AuditSite::to_json).collect();
-        let attenuations: Vec<String> =
-            self.attenuations.iter().map(Attenuation::to_json).collect();
+        let authority = effects::section(
+            &self.functions.iter().collect::<Vec<_>>(),
+            &self.audit.iter().collect::<Vec<_>>(),
+            &self.attenuations.iter().collect::<Vec<_>>(),
+        );
         let contract_lines: Vec<String> = self
             .contracts
             .iter()
             .map(contracts::Contract::to_json)
             .collect();
+        // Present only when a note exists, so a report without one is as
+        // it always was.
+        let notes = if self.notes.is_empty() {
+            String::new()
+        } else {
+            let notes: Vec<String> = self.notes.iter().map(Diagnostic::to_json).collect();
+            format!(",\n  \"notes\": {}", json_lines(&notes))
+        };
+        let extra = format!("{notes}{extra}");
         format!(
-            "{{\n  \"diagnostics\": {},\n  \"functions\": {},\n  \"audit\": {},\n  \"attenuations\": {},\n  \"contracts\": {},\n  \"contract_counts\": {}{extra}\n}}\n",
+            "{{\n  \"diagnostics\": {},\n{authority},\n  \"contracts\": {},\n  \"contract_counts\": {}{extra}\n}}\n",
             json_lines(&diagnostics),
-            json_lines(&functions),
-            json_lines(&audit),
-            json_lines(&attenuations),
             json_lines(&contract_lines),
             contracts::counts_json(&self.contracts)
         )
@@ -968,21 +1016,65 @@ pub fn check_module(src: &str) -> CheckReport {
     check_module_with(src, CheckOptions::default())
 }
 
-/// Check `src` as a module. A parse error is reported as the only
-/// diagnostic, with no functions.
+/// Check `src` as a module. A file with syntax errors reports them with
+/// the diagnostics of the code outside every error node, and no program
+/// (`recovered`, ADR 0066).
 pub fn check_module_with(src: &str, options: CheckOptions) -> CheckReport {
-    match oska_syntax::parse_module(src) {
-        // A `std` module written in Oska is checked with the file, as one
-        // more module of the program (`link.rs`).
-        Ok(module) if !prelude::oska_std_imports(&module, src).is_empty() => {
-            package::check_single_with_std(src, options)
-        }
-        Ok(module) => check_parsed(src, &module, options, link::Modules::default(), false),
-        Err(err) => CheckReport {
-            diagnostics: vec![err],
-            ..CheckReport::default()
-        },
+    let ParseResult { module, errors } = oska_syntax::parse_module_result(src);
+    if !errors.is_empty() || module.has_error_node() {
+        return check_broken(src, module, errors, options);
     }
+    // A `std` module written in Oska is checked with the file, as one
+    // more module of the program (`link.rs`).
+    if !prelude::oska_std_imports(&module, src).is_empty() {
+        return package::check_single_with_std(src, options);
+    }
+    check_parsed(src, &module, options, link::Modules::default(), false)
+}
+
+/// Check a file with syntax errors: the syntax errors, with the type
+/// errors of the code that touches no error node (ADR 0066).
+fn check_broken(
+    src: &str,
+    module: Module,
+    errors: Vec<Diagnostic>,
+    options: CheckOptions,
+) -> CheckReport {
+    if !prelude::oska_std_imports(&module, src).is_empty() {
+        // A file that imports `std` modules is linked from its source,
+        // which parses it again and recovers the same way.
+        return package::check_single_with_std(src, options);
+    }
+    let report = check_parsed(src, &module, options, link::Modules::default(), false);
+    with_syntax_errors(report, &module, errors)
+}
+
+/// `report`, checked from a tree that holds error nodes, as the report of
+/// a broken file: the syntax errors and the diagnostics outside every
+/// error node, and no program (ADR 0066). The tree's own `E0171` is left
+/// out when a syntax error says it, and kept when `errors` is empty, so
+/// the report is never silent. The position index stays: it was built
+/// for the intact code.
+pub(crate) fn with_syntax_errors(
+    mut report: CheckReport,
+    module: &Module,
+    errors: Vec<Diagnostic>,
+) -> CheckReport {
+    let broken = module.error_node_spans();
+    let says_it = !errors.is_empty();
+    report.diagnostics.retain(|d| {
+        if d.code == "E0171" {
+            return !says_it;
+        }
+        !broken
+            .iter()
+            .any(|b| d.span.start < b.end && b.start <= d.span.end)
+    });
+    report.diagnostics.extend(errors);
+    report.diagnostics.sort_by_key(|d| d.span.start);
+    report.program = None;
+    report.recovered = true;
+    report
 }
 
 /// Check `module`, parsed from `src`, whose spans are offsets into `src`:
@@ -1024,6 +1116,21 @@ pub fn check_toolchain_rt() -> CheckReport {
     }
 }
 
+/// `E0171`: a tree that holds an error node is for reading only (ADR
+/// 0066). Reporting it leaves the report with a diagnostic, so it carries
+/// no checked program and `oskac build`, `run` and `test` refuse it. The
+/// checker never reports it for a recovered tree (the syntax error says
+/// it), so it fires for a tree that reaches `check_tree` with an error node.
+fn refuse_error_nodes(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
+    for span in module.error_node_spans() {
+        diagnostics.push(Diagnostic::new(
+            "E0171",
+            "the syntax tree holds text the parser could not read, so it cannot be built or run",
+            span,
+        ));
+    }
+}
+
 fn check_source(
     src: &str,
     module: &Module,
@@ -1032,6 +1139,7 @@ fn check_source(
     toolchain_rt: bool,
 ) -> CheckReport {
     let mut diagnostics = Vec::new();
+    refuse_error_nodes(module, &mut diagnostics);
     if !toolchain_rt {
         toolchain::module(src, &mut diagnostics);
     }
@@ -1075,7 +1183,13 @@ fn check_source(
         unused_authority::fields(src, module, &decls, &field_reads, &mut diagnostics);
     }
     let contracts = contracts::report(module, &items, &modules);
-    let index = Some(position::build(module, &resolutions, &typing, &decls));
+    let index = position::build(module, &resolutions, &typing, &decls, &modules);
+    let notes = if options.release {
+        Vec::new()
+    } else {
+        hole::notes(&index, &modules)
+    };
+    let index = Some(index);
     let program = diagnostics
         .is_empty()
         .then(|| program::lower::module(src, module, &items, &resolutions, &typing));
@@ -1106,12 +1220,14 @@ fn check_source(
     attenuations.sort_by_key(|a| (a.span.start, a.span.end));
     CheckReport {
         diagnostics,
+        notes,
         functions,
         audit,
         attenuations,
         contracts,
         program,
         index,
+        recovered: false,
     }
 }
 

@@ -1023,7 +1023,7 @@ fn llms_txt_indexes_the_markdown_copies_with_summaries() {
          Oska 1.2.3 (pre-alpha). These docs track `main`. Every page is also served as Markdown: \
          the same path with `.md`. All of them are in [llms-full.txt](https://oskalang.dev/llms-full.txt). \
          The source code is at https://github.com/aparsons/oska. A program is one `.osk` file or a package: an `oska.toml` and modules under `src/`, with `src/main.osk` as the entry and `use pkg.a.b` importing `src/a/b.osk`; see [Packages and modules](https://oskalang.dev/guide/packages.md). \
-         `oskac build` compiles a program to an executable for Linux or macOS on any host: `--target` picks the platform (`linux-aarch64`, `linux-x86_64`, `macos-aarch64` or `macos-x86_64`), `--target all` writes all four, and without `--target` it builds for the host, or for `linux-aarch64` on Windows. On Linux and macOS, `oskac run` and `oskac test` compile natively and run the executable, and `--interpret` selects the interpreter, which Windows uses; output, reports and exit codes are the same on both. See [Platform support](https://oskalang.dev/guide/cli-reference.md#platform-support).\n\
+         `oskac build` compiles a program to an executable for Linux, macOS or Windows on any host: `--target` picks the platform (`linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` or `windows-x86_64`), `--target all` writes all five, and without `--target` it builds for the host, or for `linux-aarch64` where the host has no backend. On those five platforms, `oskac run` and `oskac test` compile natively and run the executable, and `--interpret` selects the interpreter, which other hosts use; output, reports and exit codes are the same on both. See [Platform support](https://oskalang.dev/guide/cli-reference.md#platform-support).\n\
          \n\
          ## Docs\n\
          \n\
@@ -2024,6 +2024,7 @@ fn the_real_navigation_and_reference_page_reach_every_section() {
             "Codes",
             "Security",
             "Changelog",
+            "Support",
             "Reference"
         ]
     );

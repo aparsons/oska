@@ -2,14 +2,14 @@ name: CI
 
 # Where it runs (spec #711): the Linux jobs (test, musl) run on every push to
 # main, spec/**, ticket/** and review-fixes-* and on every pull request. The
-# macOS jobs, which wait longest for a runner, run only on main, on spec/**
-# (the branch of a spec's pull request) and on dispatch, and the cross-build
-# jobs only on spec/**, on dispatch and once a day on main (spec #1211), so
-# a ticket push or a small pull request uses no Mac. A pull request whose head
-# is a pushed branch (ticket/**, review-fixes-*, spec/**) is skipped: the push
-# run of the same commit is its check, so the matrix runs once, not twice (as
-# windows.yml and confinement.yml). To run the full matrix on any branch:
+# macOS jobs live in macos.yml, and the cross-build jobs run only on spec/**,
+# on dispatch and once a day (spec #1211), so a ticket push or a small pull
+# request uses no Mac. A pull request whose head is a pushed branch
+# (ticket/**, review-fixes-*, spec/**) is skipped: the push run of the same
+# commit is its check, so the matrix runs once, not twice (as windows.yml and
+# confinement.yml). To run the full matrix on any branch:
 #   gh workflow run ci.yml --ref <branch>
+#   gh workflow run macos.yml --ref <branch>
 on:
   push:
     branches: [main, "spec/**", "ticket/**", "review-fixes-*"]
@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   # Whether a pull request changes only files no test reads (#718), so the
-  # macOS, musl and cross-build jobs, the slowest, can skip. A push (main,
+  # musl and cross-build jobs, the slowest, can skip. A push (main,
   # ticket branches) always runs everything. A skipped job reports as
   # skipped, which docs/agents/merge-policy.md counts as passed for these
   # jobs. The `test` job always runs: its formal, lint and scripts parts
@@ -69,17 +69,19 @@ jobs:
     # must do what the interpreter does.
     #
     # The job runs as parallel parts, so a pull request waits for the
-    # slowest, not for all (spec #631, #712): three x86_64 parts run every
+    # slowest, not for all (spec #631, #712): four x86_64 parts run every
     # step of check.sh but the cargo tests, one per group (`--group formal`:
     # Lean and TLC; `--group lint`: the static checks; `--group scripts`: the
     # script suites; `--group editors`: the editor grammars, the one part that
     # uses Node, so a Node problem cannot block a compiler change, ADR 0067),
-    # and seven shards of the cargo tests (`--group tests`)
+    # and eight shards of the cargo tests (`--group tests`)
     # run on each processor. scripts/test-shard.sh names the shards, and its test
     # checks that every test runs in exactly one.
-    # shards linux: site native-1 native-2 acme rest-1 rest-2 rest-3
+    # shards linux: site native-1 native-2 acme rest-1 rest-2 rest-3 rest-4
+    # A red pull request stops its other shards and frees their runners; a
+    # push to main or a branch runs every shard, so one run shows every failure.
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         include:
           - {os: ubuntu-latest, group: formal, shard: ""}
@@ -93,6 +95,7 @@ jobs:
           - {os: ubuntu-latest, group: tests, shard: rest-1}
           - {os: ubuntu-latest, group: tests, shard: rest-2}
           - {os: ubuntu-latest, group: tests, shard: rest-3}
+          - {os: ubuntu-latest, group: tests, shard: rest-4}
           - {os: ubuntu-24.04-arm, group: tests, shard: site}
           - {os: ubuntu-24.04-arm, group: tests, shard: native-1}
           - {os: ubuntu-24.04-arm, group: tests, shard: native-2}
@@ -100,6 +103,7 @@ jobs:
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-1}
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-2}
           - {os: ubuntu-24.04-arm, group: tests, shard: rest-3}
+          - {os: ubuntu-24.04-arm, group: tests, shard: rest-4}
     name: test (${{ matrix.os }}, ${{ matrix.group }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     runs-on: ${{ matrix.os }}
@@ -107,6 +111,10 @@ jobs:
     # (scripts/cargo-cache/mtimes.sh); CI builds each changed crate once.
     env:
       CARGO_INCREMENTAL: 0
+      # Panic locations (file and line) are all a CI log needs, so test builds
+      # keep line tables and drop variable and type info: a smaller `target`
+      # to cache and restore (trial of ticket #1216; revert if it does not shrink).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # oskac's build cache (spec #279) inside target, so it is cached with
       # the build: a test that compiles a program oskac has compiled before,
       # with the same oskac, reuses the executable. Its key holds the oskac
@@ -137,13 +145,16 @@ jobs:
       # list. A cached build of old sources then looked fresh and failed
       # every `checks` job on main (2026-11-24, E0407: Host without
       # `secure_bytes`). They build from scratch.
+      # `v2` in the key starts a fresh cache once (#1216): the cache only ever
+      # grows, so the line-tables-only trial could not show its size until the
+      # old full-debug artifacts were gone. Bump it only for a reason like this.
       - id: cargo-cache
         if: matrix.group == 'tests'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: target
-          key: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
-          restore-keys: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          key: cargo-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: cargo-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - if: matrix.group == 'tests'
         run: scripts/cargo-cache/mtimes.sh
       # check.sh type-checks oskac for Windows (#323); only this job needs the
@@ -217,22 +228,30 @@ jobs:
     # each shard builds `oskac` and its own test binaries, which trades
     # runner minutes for wall time. A new shard must be added to this matrix
     # and to the script (`scripts/test-shard.sh --sets` names them).
-    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5
+    # shards musl: site-0 site-1 site-2 sites-1 sites-2 acme rest-1 rest-2 rest-3 rest-4 rest-5 rest-6
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || !(startsWith(github.head_ref, 'ticket/') || startsWith(github.head_ref, 'review-fixes-') || startsWith(github.head_ref, 'spec/')))
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3, rest-4, rest-5]
+        shard: [site-0, site-1, site-2, sites-1, sites-2, acme, rest-1, rest-2, rest-3, rest-4, rest-5, rest-6]
     name: musl (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # One shard: the build, then some 22 minutes of tests at most (the rest
-    # shards, scripts/test-shard.sh; a slow runner takes 1.4 times that).
-    # `rest-2` was cancelled at 30 minutes on main and on PR #1283 (2026-12-08),
-    # so it is 45, as the `test` job's.
-    timeout-minutes: 45
+    # One shard: the build, then some 27 minutes of tests at most (the rest
+    # shards, scripts/test-shard.sh; a slow runner takes 1.4 times that, and
+    # the same binary has taken 1.7 times as long on one runner as on another).
+    # The limit was 30, then 45 after `rest-2` was cancelled at 30 on main and
+    # on PR #1283 (2026-12-08); on 2026-12-21 `rest-1` was cancelled at 45 on
+    # main and on two pull requests, with five shards level, so the job has a
+    # sixth rest shard and 60 minutes, the workflow guard's ceiling (spec
+    # #208). A hung test then takes 60 minutes to turn this job red.
+    timeout-minutes: 60
     env:
       TARGET: x86_64-unknown-linux-musl
+      # Panic locations (file and line) are all a CI log needs, so test builds
+      # keep line tables and drop variable and type info: a smaller `target`
+      # to cache and restore (trial of ticket #1216; revert if it does not shrink).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -270,78 +289,6 @@ jobs:
           # Afterwards the root holds only these: no library, no /proc, and
           # nothing that `oskac run` left behind in /tmp.
           test "$(cd "$root" && find . | sort | tr '\n' ' ')" = ". ./hello.osk ./oskac ./tmp ./tmp/hello "
-
-  macos:
-    # Spec #154: on a Mac `oskac run` and `oskac test` are native by
-    # default (tickets #172 and #173), so the whole of `oskac`'s tests run
-    # here, on Apple silicon and on Intel: the differential suite (every
-    # native_*.rs, the corpus and the site included) compares each
-    # host's macOS executable with the interpreter, and `build_macos`
-    # checks that macOS accepts each executable's signature (`codesign
-    # --verify --strict`).
-    #
-    # Intel is the slow one, so its tests run as four parallel shards
-    # (scripts/test-shard.sh, spec #631); Apple silicon runs them whole.
-    # shards macos: native-1 native-2 rest-1 rest-2
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/spec/'))))
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: macos-latest, arch: arm64, shard: all}
-          - {os: macos-15-intel, arch: x86_64, shard: native-1}
-          - {os: macos-15-intel, arch: x86_64, shard: native-2}
-          - {os: macos-15-intel, arch: x86_64, shard: rest-1}
-          - {os: macos-15-intel, arch: x86_64, shard: rest-2}
-    name: macos (${{ matrix.os }}, ${{ matrix.arch }}${{ matrix.shard != 'all' && format(', {0}', matrix.shard) || '' }})
-    runs-on: ${{ matrix.os }}
-    # Incremental data about doubles the size of `target`, which is cached
-    # (scripts/cargo-cache/mtimes.sh); CI builds each changed crate once.
-    env:
-      CARGO_INCREMENTAL: 0
-      # oskac's build cache (spec #279) inside target, so it is cached with
-      # the build: a test that compiles a program oskac has compiled before,
-      # with the same oskac, reuses the executable. Its key holds the oskac
-      # executable's hash and every input, so a compiler change misses.
-      OSKA_CACHE_DIR: ${{ github.workspace }}/target/oska-cache
-    # The `rest` shard was cancelled at this limit in three runs on main (the
-    # slowest macOS job runs about 40 minutes, queue not counted). 60 is the
-    # workflow guard's ceiling (spec #208), so the fix is a smaller shard (#716).
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      # Each runner runs its own processor's executables: a label that
-      # moves to the other processor must fail, not run the wrong ones.
-      - run: test "$(uname -m)" = "${{ matrix.arch }}"
-      # The `target` of this job's last run on main, if any, so cargo
-      # builds only what changed since. mtimes.sh gives each unchanged file
-      # an old time and leaves every changed one newer than the cached
-      # build, so cargo never reuses a stale one. Only main saves: a pull
-      # request reads main's cache and adds none of its own, which keeps
-      # the repository under GitHub's 10 GB cache limit.
-      - id: cargo-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: target
-          key: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
-          restore-keys: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
-      - run: scripts/cargo-cache/mtimes.sh
-      - run: scripts/test-shard.sh macos "${{ matrix.shard }}"
-      # The saved list stands for the build only if no tracked file changed
-      # meanwhile and every cargo step ran on the tree as checked out (CI
-      # always runs them all). target/tmp holds the tests' scratch files,
-      # sparse files of terabytes among them: tar would read them in full.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.shard == 'all')
-        run: |
-          scripts/cargo-cache/mtimes.sh verify
-          rm -rf target/tmp
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.shard == 'all')
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: target
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   cross-build:
     # Seam 3 of spec #153: every corpus program built for every target on
@@ -418,7 +365,7 @@ jobs:
   # The one check a ruleset on main requires (spec #1211, ticket #1213): it
   # passes only when `changes`, `test`, `musl` and `wasm` each passed or were
   # skipped by their own `if:` (a docs-only change, or a pull request whose
-  # push run is its check). The macOS and cross-build jobs are left out: they
+  # push run is its check). The cross-build jobs and macos.yml are left out: they
   # queue for hours, and the merge policy checks them by hand when it matters.
   # `if: always()` so a failed or cancelled need fails this job, not skips it
   # (a skipped required check would count as passed).

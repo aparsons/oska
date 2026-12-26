@@ -1076,6 +1076,10 @@ if step "rust-stable tests" --fast-when 'scripts/rust-stable/*' --concurrent --g
   bash scripts/rust-stable/test.sh
 fi
 
+if step "main-red tests" --fast-when 'scripts/main-red/*' --concurrent --group scripts; then
+  bash scripts/main-red/test.sh
+fi
+
 if step "cross-build manifest tests" --fast-when 'scripts/cross-build/*' --concurrent --group scripts; then
   bash scripts/cross-build/test.sh
 fi
@@ -1101,7 +1105,7 @@ if step "docs-test list tests" --fast-when 'scripts/docs-tests/*' --concurrent -
   bash scripts/docs-tests/test.sh
 fi
 
-if step "test shard tests" --fast-when 'scripts/test-shard*' --fast-when '.github/workflows/ci.yml' --fast-when 'crates/*/tests/*' --concurrent --group scripts; then
+if step "test shard tests" --fast-when 'scripts/test-shard*' --fast-when '.github/workflows/ci.yml' --fast-when '.github/workflows/macos.yml' --fast-when 'crates/*/tests/*' --concurrent --group scripts; then
   # Each test of a CI job's set runs in exactly one shard (scripts/test-shard.sh).
   bash scripts/test-shard/test.sh
 fi

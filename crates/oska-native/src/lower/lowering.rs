@@ -272,6 +272,18 @@ impl<'p> Lowering<'p> {
         } else {
             body.call_runtime("stack_new", vec![size], NOWHERE)?
         };
+        if body.lowering.arena_selftest {
+            let job = body.lowering.request(
+                Instance::Function {
+                    source: Source::Runtime,
+                    name: "pool_selftest_job".to_string(),
+                    type_args: Vec::new(),
+                },
+                NOWHERE,
+            );
+            let job = body.function_address(job);
+            body.call_runtime("pool_selftest", vec![job], NOWHERE)?;
+        }
         body.push(Inst::CallOnStack {
             stack,
             depth: MAX_CALL_DEPTH,

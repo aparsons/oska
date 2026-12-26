@@ -478,6 +478,30 @@ fn the_skill_is_the_agents_template_with_front_matter() {
 }
 
 #[test]
+fn the_skill_and_the_agent_guide_name_all_five_agent_queries() {
+    let skill = lf(&read(&repo_root().join(SKILL)));
+    let guide = read(&repo_root().join("docs/guide/agent-guide.md"));
+    let help = {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_oskac"))
+            .arg("--help")
+            .output()
+            .expect("oskac should run");
+        String::from_utf8(out.stdout).expect("UTF-8")
+    };
+    for command in [
+        "oskac context",
+        "oskac obligations",
+        "oskac effects",
+        "oskac explain-type",
+        "oskac verify",
+    ] {
+        assert!(skill.contains(command), "the skill lacks `{command}`");
+        assert!(guide.contains(command), "the agent guide lacks `{command}`");
+        assert!(help.contains(command), "`oskac --help` lacks `{command}`");
+    }
+}
+
+#[test]
 fn the_skill_follows_the_agent_skills_format() {
     let skill = lf(&read(&repo_root().join(SKILL)));
     let front = skill

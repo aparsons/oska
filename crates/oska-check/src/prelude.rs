@@ -342,6 +342,7 @@ pub const PRELUDE_STD: &[(&str, &[&str])] = &[
 /// call of one resolves to that function of `std.core`, so a program whose
 /// text calls one is joined to the module.
 pub const CORE_METHODS: &[(&str, &[&str])] = &[
+    ("Array", &["to_bytes", "from_list", "from_bytes"]),
     (
         "List",
         &[
@@ -789,6 +790,18 @@ mod tests {
                         .map(|m| m.path)
                         .filter(|path| *path != std.path),
                 );
+                // A module it imports that is not written in Oska (a
+                // signature-only one such as `std.approval`) is visible too.
+                for item in &ast.items {
+                    if let oska_syntax::ast::ItemKind::Use(u) = &item.kind {
+                        let path: Vec<&str> = u.path.iter().map(|s| s.name.as_str()).collect();
+                        if let Some(m) = super::std_module(&path.join(".")) {
+                            if !m.written_in_oska && !uses.contains(&m.path) {
+                                uses.push(m.path);
+                            }
+                        }
+                    }
+                }
             }
             let importer: String = uses.iter().map(|path| format!("use {path}\n")).collect();
             let importer = oska_syntax::parse_module(&importer).expect("a use parses");

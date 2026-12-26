@@ -72,23 +72,23 @@ A saved record of a program's authority report that later reports are compared w
 _Avoid_: authority snapshot, authority lockfile
 
 **Authority policy**:
-A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings and protected paths. A person signs it with a key that the agent's tools cannot reach, and `check`, `run` and `build` verify it. A project with no policy key is advisory. Decided in ADR 0078.
+A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings and protected paths. A person signs it with a key that the agent's tools cannot reach, and `check`, `run` and `build` verify it. A project with no policy key is advisory. Decided in ADR 0078. Not built yet.
 _Avoid_: permission file, manifest (a manifest is the security manifest)
 
 **Weakening guard**:
-`oskac check --guard <base>`: a syntactic report of changes that make a program less checked without widening its authority, such as removed tests, removed or weakened contracts, or a larger `[approved]` list. It exits 3 unless the authority policy permits the change. Decided in ADR 0078.
+`oskac check --guard <base>`: a syntactic report of changes that make a program less checked without widening its authority, such as removed tests, removed or weakened contracts, or a larger `[approved]` list. It exits 3 unless the authority policy permits the change. Decided in ADR 0078. Not built yet.
 _Avoid_: test protection, anti-cheat
 
 **Agent profile**:
-`oskac run --profile=agent`: a fail-closed bundle of a signed authority policy, the grant, default run limits, no subprocesses and a trusted approver. It never falls back to a weaker mode. Decided in ADR 0080.
+`oskac run --profile=agent`: a fail-closed bundle of a signed authority policy, the grant, default run limits, no subprocesses and a trusted approver. It never falls back to a weaker mode. Decided in ADR 0080. Not built yet.
 _Avoid_: sandbox (it adds no OS isolation)
 
 **Security manifest**:
-A signed, machine-readable statement bound to a compiled artifact. It says which properties the checker established, which the runtime enforces and which are only assumed. The `proven` tier stays empty. Decided in ADR 0080.
+A signed, machine-readable statement bound to a compiled artifact. It says which properties the checker established, which the runtime enforces and which are only assumed. The `proven` tier stays empty. Decided in ADR 0080. Not built yet.
 _Avoid_: SBOM, proof
 
 **Trace**:
-A record of every capability result of one run, made with `--record` and fed back by `oskac replay`. Values above Public are encrypted, and each task has its own log. Decided in ADR 0080.
+A record of every capability result of one run, made with `--record` and fed back by `oskac replay`. Values above Public are encrypted, and each task has its own log. Decided in ADR 0080. Not built yet.
 _Avoid_: log, recording
 
 **Authority grant**:
@@ -103,7 +103,7 @@ One operation that an agent, such as an MCP client or a model, may call by name,
 _Avoid_: function, command, action (for this concept)
 
 **Toolset**:
-A value that describes a set of tools and runs them: a `cap struct` holding only the narrowed capabilities its tools need, implementing `std.mcp`'s `Toolset` trait.
+A value that describes a set of tools and runs them: a `cap struct` holding only the attenuated capabilities its tools need, implementing `std.mcp`'s `Toolset` trait.
 _Avoid_: server, tool registry (for the value itself)
 
 **MCP server**:
@@ -127,7 +127,7 @@ The authority report's entry for one tool of a toolset: the capabilities the cod
 _Avoid_: tool permissions, tool annotations (for this concept)
 
 **Pre-state value**:
-A value in a postcondition captured with `old(...)` when the function is entered, before a mutating method changes its receiver.
+A value in a postcondition captured with `old(...)` when the function is entered, before a mutating method changes its receiver. Not built yet.
 _Avoid_: previous value
 
 **Program input**:
@@ -171,6 +171,14 @@ _Avoid_: tainted, dirty, unsafe input
 **Bytes**:
 The prelude's buffer of raw bytes, for binary data that is not text. It is a value, like every Oska value, and it carries the same trust flag as text.
 _Avoid_: byte array, blob, binary string
+
+**Array**:
+`Array<T, N>`: a value of exactly `N` items of type `T`, where the length `N` is part of the type, so `Array<U8, 32>` and `Array<U8, 64>` are different types and assigning one to the other is a compile error. It is copied on write like a `List` and its items keep their trust flag. Unlike a `List`, its length never changes. Arrays are outside Oska Core (ADR 0071).
+_Avoid_: fixed list, vector, buffer
+
+**Length parameter**:
+A generic parameter that stands for an array length, declared `const N: Int` beside type parameters. A length is an integer literal, a length parameter, or a sum or product of those (ADR 0071); a module `const` is not a length yet. The checker solves it at each call.
+_Avoid_: const generic, size parameter, dimension
 
 **Map**:
 `Map<K, V>`, in the prelude (no `use`): a value that holds entries and finds one by its key. Keys need `Eq` and `Hash`; ADR 0028 refuses `Float` and secret values as keys: a secret key is refused now (`E0351`, `E0354`), a `Float` key once `Float` exists. Like a list, it is copied on write. It has an entry limit (`P0044`), and keys that collide under every hash it tries panic with `P0045`.
@@ -244,6 +252,14 @@ _Avoid_: sensitivity level, label, tainted, sensitive
 The highest classification that a sink capability accepts, `Public` by default. Attenuation can only lower it, and raising it above the baseline is a widening, shown in the authority report as `HostConnect<Internal>`. Decided in ADR 0029.
 _Avoid_: clearance, limit
 
+**Control classification**:
+The highest classification of the conditions that decide whether a point in a function runs. A value written, and a sink called, at that point takes at least that classification, so a branch on classified data cannot leak through what it controls. Decided in ADR 0083; not built.
+_Avoid_: implicit flow, program counter, taint
+
+**Refined type**:
+A base type with a condition, such as an `Int` between 0 and 100, made only by a checked constructor. A guard on the same condition lets the checker skip the run-time check and report the construction as `statically checked`. Decided in ADR 0084; not built.
+_Avoid_: subset type, constrained type, newtype
+
 **Declassification**:
 Lowering a classification on purpose. Only code that holds a `Declassify` capability can do it, and every use is an audit site. Decided in ADR 0029 and built.
 _Avoid_: downgrade, unclassify, redact
@@ -265,7 +281,7 @@ The capability that holds the checkpoint key and the place of a store's checkpoi
 _Avoid_: signing key, anchor
 
 **Store segment**:
-One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built, and neither is the hint file; the merge is built (ticket #1097). A segment is read on demand by the offset index.
+One file of a store's log. The writer appends to the active segment and closes it at a size limit; a closed segment is never written again and only a merge replaces it. Sequence numbers and the hash chain run unbroken across segments. The first segment is the file `log`, the others `log.<first sequence number>`. A segment's sealed header is decided in ADR 0054 and not built; the merge is built (ticket #1097). A segment is read on demand by the offset index.
 _Avoid_: shard, chunk, log file (alone)
 
 **Read chunk**:
@@ -392,6 +408,30 @@ _Avoid_: scrub, wipe
 The classification and trust that a store writes with each record and restores on read. A read gives the higher of the record label and the classification of the capability that opened the store; only `Declassify` lowers it. Decided in ADR 0040. Built with the trust flag and the classification (ADR 0029).
 _Avoid_: row security, policy, tag
 
+**Scoped handle**:
+A store handle made by attenuation from a `Store`, which holds a subset of its authority (ADR 0008, ADR 0081). There are three: `st.read_only()` (a `Reader`, which reads and cannot write), `st.scope(prefix)` (a `Scoped`, which reads and writes only keys that start with the prefix) and `st.inbox()` (an `Inbox`). None can be turned back into a `Store`. A program gives one to an agent, here the program or model that holds the handle, not the MCP client that a toolset serves.
+_Avoid_: sub-store, namespace, view
+
+**Inbox**:
+The scoped handle that only appends: `st.inbox()` gives an `Inbox<T>` with `append(key, value)`, which never replaces a record. It reads nothing, so a holder can report to a store and not read it. Decided in ADR 0081.
+_Avoid_: mailbox, queue, drop box
+
+**Projection**:
+A read of a store record for a model with named fields removed before anything is built for it. It is attenuation of a read: it carries the label of the whole record and its trust flag unchanged and never lowers them. A name that is not a field of the record is refused. Decided in ADR 0081.
+_Avoid_: view, mask, redacted read
+
+**Write receipt**:
+What a store write returns, `store.Receipt(seq, head)`: the sequence number of the record the write appended and the hash of its line, the head of the log right after it. A reviewer finds the log's line at `seq` and checks it against `head`. A failed write returns its typed error and no receipt.
+_Avoid_: acknowledgement, transaction id
+
+**Query plan**:
+What `explain` returns for a query, a `Plan`: the access (a scan or an index), the index, the conditions, an estimate of the records the run would read, the budget and the error the run would give. It is a fixed size, holds no key, value or label, and runs nothing.
+_Avoid_: query text, execution plan (a store runs no optimiser)
+
+**Export**:
+The live records of a store, or of the keys under a prefix, as one canonical JSON text with each record's label and the SHA-256 of that text (`export`, `export_scope`). Two exports of one state are byte-equal. It is the state, not the log, and a record sealed under a subject key is not in it.
+_Avoid_: dump, backup (an export is not a copy of the store)
+
 **Approval**:
 A person's yes to one consequential action, such as a tool deleting a file, recorded with the action's summary and details. Only an approver makes one, and it is single use: the tool it is given to consumes it, and the runtime refuses a second use. It is not the approval of a widening, which is a change to an authority baseline that a reviewer makes before a build.
 _Avoid_: consent, confirmation token
@@ -493,7 +533,7 @@ The toolchain's way of running a checked program directly, with no executable. I
 _Avoid_: VM, evaluator
 
 **Native backend**:
-The part of the toolchain that compiles a checked program into a standalone executable for a platform, with no outside assembler or linker. On Linux the executable uses no C library; on macOS it calls the system only through `libSystem`, the one library macOS supports calling the kernel through (ADR 0015); on Windows it calls only `kernel32`, `ntdll`, `ProcessPrng` and `GetAdaptersAddresses` of `iphlpapi` (ADR 0020, amended by ADR 0026). A program it cannot compile yet is refused, never compiled wrongly.
+The part of the toolchain that compiles a checked program into a standalone executable for a platform, with no outside assembler or linker. On Linux the executable uses no C library; on macOS it calls the system only through `libSystem`, the one library macOS supports calling the kernel through (ADR 0015); on Windows it calls only `kernel32`, `ntdll`, `ws2_32` for sockets, `ProcessPrng` and `GetAdaptersAddresses` of `iphlpapi` (ADR 0020, amended by ADR 0026). A program it cannot compile yet is refused, never compiled wrongly.
 _Avoid_: codegen, JIT
 
 **Supported platform**:
@@ -531,7 +571,7 @@ A program outside Oska that runs code a model wrote, in a sandbox it controls, a
 _Avoid_: host, code-mode host, MCP host (for this concept), agent harness
 
 **Target**:
-What `oskac build --target` writes for: a supported platform, `wasm32`, a WebAssembly module with WASI 0.1, or `android-aarch64` or `android-x86_64` (ADR 0072). `wasm32` and the Android targets are not supported platforms, are never in `--target all`, and have a refused set (ADR 0047, ADR 0072).
+What `oskac build --target` writes for: a supported platform, `wasm32`, a WebAssembly module with WASI 0.1, or `android-aarch64` or `android-x86_64` (ADR 0072; both Android targets are Not built yet). `wasm32` and the Android targets are not supported platforms, are never in `--target all`, and have a refused set (ADR 0047, ADR 0072).
 _Avoid_: triple, architecture, backend (for the thing chosen with `--target`)
 
 **Refused set**:
@@ -543,7 +583,7 @@ The supported platform an executable is built for. Any host can build for any ta
 _Avoid_: triple, arch
 
 **Android binding**:
-A function that a program calls to reach one Android framework API. It is generated from a pinned description of the API, so its name and signature are checked at build time, and its JNI call lives only in the runtime. The build output lists every binding that a program can reach (ADR 0072).
+A function that a program calls to reach one Android framework API. It is generated from a pinned description of the API, so its name and signature are checked at build time, and its JNI call lives only in the runtime. The build output lists every binding that a program can reach (ADR 0072). Not built yet.
 _Avoid_: JNI call (for what a program writes), native method, wrapper
 
 **Runtime**:
@@ -591,7 +631,7 @@ The two cases in which a civil date-time in a zone is not one instant. A gap is 
 _Avoid_: ambiguous time, invalid time, DST bug
 
 **Obfuscation pass**:
-A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on.
+A native-backend pass, chosen with `oskac build --obfuscate`, that reshapes a compiled program's machine code to raise the cost of static analysis: encrypted string and constant literals decrypted on first use, flattened control flow, opaque predicates, junk instructions and reordered basic blocks. It never changes a program's output, exit code or panics; the differential suite runs with it on. Not built yet.
 _Avoid_: packer, protector (for this concept; "stack protector" is a different, always-on mitigation)
 
 **Embedded asset**:
@@ -690,6 +730,14 @@ _Avoid_: crypto inventory, CBOM (for the report as a whole)
 **Crypto baseline**:
 A saved crypto report that later reports are compared with. It is committed with the program, and updating it is how a new or changed algorithm is approved. Decided in ADR 0062 and not built yet.
 _Avoid_: crypto snapshot, authority baseline (a different file)
+
+**Flaky test**:
+A test that passes and fails on the same code. It is fixed at its cause: a rerun, a skip and a quarantine are not allowed, and no check reruns a failed test by itself.
+_Avoid_: intermittent failure, random failure, retry
+
+**Merge gate**:
+The one required CI check that passes only when every check a change needs has passed or was correctly skipped. It is not the **Parity gate**, which is a rule about features, nor the authority gate, which refuses an unapproved widening.
+_Avoid_: gate (alone), required check
 
 ## Compliance
 

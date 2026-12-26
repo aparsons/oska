@@ -598,7 +598,12 @@ fn text_from_a_scanned_row_stays_untrusted() {
 #[test]
 fn the_query_code_adds_no_audit_site() {
     let source = include_str!("../../oska-check/src/std/store.osk");
-    assert!(!source.contains(".assume_trusted("));
+    // The one audit site is the approval summary of the agent tools (#1074).
+    let audits = source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//") && l.contains(".assume_trusted("))
+        .count();
+    assert_eq!(audits, 1);
     let exposures = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".expose("))

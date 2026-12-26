@@ -14,7 +14,7 @@ This is a working draft. Decisions that are hard to reverse are recorded in [`ad
 - **Memory safety** comes from value semantics and reference counting. There are no raw pointers, lifetimes, or shared mutable references ([ADR 0001](adr/0001-value-semantics-with-reference-counting.md)).
 - **No null:** absent values are `Option<T>`.
 - **Errors as values:** functions return `Result<T, E>`. Panics are not catchable.
-- **Checked integers:** `Int` is a 64-bit signed integer, and overflow panics. Sized types (`I32`, `U8`, …) convert only explicitly (`to_u8()` checked, `wrapping_to_u8()` keeping the low bits, between `Int`, `U8`, `U16`, `U32` and `U64`), wrapping and saturating arithmetic are explicit operations (`wrapping_add`, `wrapping_sub` and `wrapping_mul` on `U8`, `U32` and `U64`), and arbitrary-precision numbers use `BigInt`. The unsigned types `U8`, `U32` and `U64` have the bitwise operators `^ & | ~ << >>` and the rotations `rotl` and `rotr`; a shift or rotation by the type's width or more, or a rotation by a negative amount, panics (`P0008`). `Int` has none ([ADR 0012](adr/0012-tls-git-and-crypto-are-written-in-oska.md)).
+- **Checked integers:** `Int` is a 64-bit signed integer, and overflow panics. Sized types (`I32`, `U8`, …) convert only explicitly (`to_u8()` checked, `wrapping_to_u8()` keeping the low bits, between `Int`, `U8`, `U16`, `U32` and `U64`), and wrapping arithmetic is an explicit operation (`wrapping_add`, `wrapping_sub` and `wrapping_mul` on `U8`, `U32` and `U64`). Saturating arithmetic, and `BigInt` for arbitrary-precision numbers, are Not built yet. The unsigned types `U8`, `U32` and `U64` have the bitwise operators `^ & | ~ << >>` and the rotations `rotl` and `rotr`; a shift or rotation by the type's width or more, or a rotation by a negative amount, panics (`P0008`). `Int` has none ([ADR 0012](adr/0012-tls-git-and-crypto-are-written-in-oska.md)).
 - **No implicit conversions,** with one exception: `?` converts an error type through an explicitly written `impl From<E1> for E2`.
 - **Immutable by default:** bindings are immutable (`let`) unless declared `var`.
 - **No global mutable state.** At module level you can only declare constants, functions, and types.
@@ -30,7 +30,7 @@ This is a working draft. Decisions that are hard to reverse are recorded in [`ad
   - **Orphan rule:** `impl Trait for Type` is allowed only in the package that defines `Trait` or the package that defines `Type`.
 - **Mutation:** a mutating method declares `var self` and can only be called on a `var` binding. No other parameter can be mutated, so everything else flows out through return values.
 - **Not included:** inheritance, overloading, higher-kinded types, and user-defined macros.
-- **Built-in derivations:** the compiler can generate implementations for a fixed set of traits (equality, hashing, serialization).
+- **Built-in derivations:** the compiler can generate implementations for a fixed set of traits. A hash is derived. Derived equality and serialization are Not built yet.
 - **Modules:** one file is one module. Items are private unless marked `pub(pkg)` (visible across the package) or `pub` (the package's API). Imports are explicit `use` paths, and glob imports are not allowed. The first segment says where a name comes from: `pkg` is this package, `std` the standard library, and any other name a dependency's alias ([ADR 0010](adr/0010-packages-are-git-urls-resolved-by-minimal-version-selection.md)).
 
 ## Syntax
@@ -38,7 +38,12 @@ This is a working draft. Decisions that are hard to reverse are recorded in [`ad
 The syntax is close to Rust's, and departs from it only where Rust's rules depend on context (principle 3). The AST export is described in [`ast.md`](ast.md).
 
 ```oska
-use std.sql.{Db, query}
+use std.sql.{Db}
+
+enum Shape {
+    Circle { radius: Int },
+    Square { side: Int },
+}
 
 pub struct Account { pub id: Int, balance: Int }
 
@@ -103,7 +108,7 @@ test "deposit adds to the balance" {
 - **Conditionals and matching:** `if cond { } else { }`, and `match x { pattern => expr }` with one arm per line and no commas.
 - **Loops:** `for x in xs { }`, `while cond { }`, `break`, and `continue`. There is no `loop` keyword; write `while true` instead.
 - **Ranges:** `a..b` is the only range syntax, and it excludes `b`.
-- **No `as` casts.** Conversions are explicit calls, such as `I32.from(x)`.
+- **No `as` casts.** Conversions are explicit calls, such as `x.to_u8()`.
 - **Patterns:** `_`, literals, bindings, constructor patterns, and `if` guards. There are no or-patterns, range patterns, or `@` bindings in v0. A string pattern must be a plain literal, with no `{...}` interpolation.
 - **Constants:** module-level constants are declared with `const NAME: T = expr`. A constant is in scope in every function, method, test and later constant of its module, with its declared type; a body can name it like a local, and a local of the same name shadows it.
 
@@ -147,7 +152,7 @@ The checker is `oskac check`, built as its own crate, `oska-check`, on top of th
 ### Method calls
 
 - Methods are looked up on the type's own `impl` first, then in traits implemented for the type. In a single file, every trait is visible.
-- If two traits provide a method with the same name, the call is an error. The fix is to call it qualified: `Display.fmt(x)`.
+- If two traits provide a method with the same name, the call is an error. The fix is to call it qualified: `Display.to_string(x)`.
 
 ### The prelude
 
@@ -218,7 +223,7 @@ fn main(fs: Fs, net: Net, args: Args) -> Result<(), AppError> {
 | `Env` | Environment variables. These can hold secrets. |
 | `Budget` | Spending model tokens and calls, counted by the runtime. Attenuates to a smaller `Budget` with `limit(tokens, calls)`. |
 | `Clock`, `Random` | Nondeterministic inputs |
-| `Sched` | Channels and `select` |
+| `Sched` | Parallel tasks that hold capabilities (`scope(sched)`); channels and `select` (both Not built yet) |
 | `Spawn` | Starting OS processes |
 
 ### Rules
@@ -254,6 +259,17 @@ There are two deliberate exceptions to the rules above:
 - **Resolution** is meant to be part of `connect()`: one stub resolver written in Oska, `std.dns`, the same on all five platforms, which parses every answer as untrusted input. `std.dns` is a module a program can call, and `connect()` resolves names with it on both backends ([ADR 0026](adr/0026-name-resolution-is-an-oska-stub-resolver-and-windows-asks-iphlpapi-for-its-servers.md)).
 - **Everything read is untrusted.** `Connection.receive` gives `Untrusted<String>`, `receive_bytes` gives `Untrusted<Bytes>`, and failures are worded from Oska's message table, never the operating system's.
 - **TLS and HTTP are libraries written in Oska** ([ADR 0012](adr/0012-tls-git-and-crypto-are-written-in-oska.md)). `std.tls` is a TLS 1.3 client whose core is a pure engine (bytes, randomness and time in; bytes and events out). `tls.connect` takes a `HostConnect` and uses `host.name()` for both the server name and the certificate check, so one capability fixes what is connected to and what is verified. `std.x509` holds the pinned Mozilla roots. `std.http.get` sends an HTTP/1.1 GET over it, follows no redirect and returns an `Untrusted<Bytes>` body. See the guides for [networking](guide/networking.md), [TLS](guide/tls.md) and [HTTP](guide/http.md).
+
+## Arrays and length parameters
+
+Decided in [ADR 0071](adr/0071-an-array-is-written-array-t-n-and-its-length-is-a-sum-or-product-of-constants-and-length-parameters.md); built by spec #1255.
+
+- **Type:** `Array<T, N>` is an array of exactly `N` items. The length is part of the type, so `Array<U8, 32>` and `Array<U8, 64>` differ, and mixing them is a compile error that names both lengths.
+- **Length parameter:** a generic declares one as `const N: Int` in its angle brackets, as in `fn first_half<const N: Int>(a: Array<U8, N>)`. It has no bound. A generic is checked once against its parameters and each call solves the length from its arguments.
+- **Length rule:** a length is an integer literal, a length parameter, or `+` and `*` of those. Nothing else is a length, and a module `const` is not one yet (`Array<U8, K>` with `const K: Int` is `E0443`). The checker normalizes a length to a sum of products before it compares two, so `2 * K + 2 * K` equals `4 * K`.
+- **Values:** an array is a value (copy on write) and its items keep their trust flag. A constant index out of range is a compile error; a run-time one stops with `P0002`. Building one from a `List` or `Bytes` checks the length and returns a `Result`. Every array lives on the heap on every backend (native code keeps the `List` layout; there is no packed or stack layout yet), so a 57 KB matrix of polynomials never meets a stack. The threshold and the benchmark (`scripts/bench-native.sh`, workload `array`) are recorded in ADR 0071.
+- **Limits:** an array is charged under `--max-memory` as a `List` is: its room when it is made, a copy when a write meets an array that another value shares, and nothing for a write to an array held alone. Under `--max-steps` a step is a call or a loop back-edge, as for any code ([ADR 0021](adr/0021-a-step-limit-stops-at-the-same-step-on-every-backend.md)): making an array (a literal or `Array.from_list`), `len`, `get`, `at` and `set` are not steps, and a call of a function generic over a length is one. Every backend counts alike, whatever the array's layout.
+- **Not in Oska Core:** programs with arrays are outside the core IR export, as generic programs are, so the Lean model does not change. The export finds an array by the identifier token `Array` in the source (the lexer's tokens, not the raw text), so the word inside a string or a comment never refuses a program; no user item can be named `Array` (`E0202`, `E0214`), so a real `Array` token is an array.
 
 ## Untrusted data and sinks
 
@@ -334,7 +350,7 @@ pub fn parse(s: Untrusted<String>) -> Result<Email, ParseError> {
 - Tasks can share immutable values freely, and they receive capabilities as arguments like any function.
 - **Deterministic parallelism** needs no capability, so pure code can use it. `par_map` and `join` are library functions built on scopes.
 - **Which tasks run in parallel** ([ADR 0046](adr/0046-tasks-run-in-parallel-and-a-capability-holding-task-needs-sched.md)). A task whose closure captures no capability, a plain `fn`, may run on a worker thread in any scope, because it can only compute. A task that captures a capability (a `cap fn`) runs in parallel only in a scope that holds `Sched`, written `scope(sched) |s| { ... }`; in any other scope it runs in spawn order, so no program gains nondeterminism it did not name.
-- **Channels and `select`** are nondeterministic, so they require `Sched`.
+- **Channels and `select`** (Not built yet) are nondeterministic, so they will require `Sched`.
 
 ## Contracts
 
@@ -357,7 +373,7 @@ fn withdraw(acct: Account, amount: Int) -> Result<Account, Error>
   - `ensures` is evaluated whenever the function returns, on every path (falling off the end, an early `return`, and `?`), with `r` bound to the value being returned. A false one panics with `P0007`, "postcondition violated", at the **clause**, and the message names the return that broke it: the function broke its promise.
   - Both are ordinary panics (exit code 101, the usual JSON shape). A panic while a clause is evaluated is reported unchanged. A function a clause calls keeps its own contract.
 - A trait method's contract is declared on the trait and binds every impl, however the call reaches it: through the trait, a qualified call, or a direct method call. A method of `impl Trait for Type` declares no contract of its own, because the trait is the one place a method's contract lives. `main` declares none either: nothing calls it, so there is no caller to blame. Both are compile errors.
-- **Pre-state values (planned, #92).** In the `ensures` of a mutating method, `old(expr)` is the value of `expr` when the function was entered: `ensures self.balance == old(self.balance) - amount`.
+- **Pre-state values (Not built yet, #92).** In the `ensures` of a mutating method, `old(expr)` is the value of `expr` when the function was entered: `ensures self.balance == old(self.balance) - amount`.
   - `expr` must mention `self` and follows the same purity rules as any clause.
   - It is evaluated after `requires` and before the body, and it costs only what it names. `old(self)` keeps a snapshot, which may cost a copy when the body first writes.
   - A panic during capture is reported unchanged, at entry.
@@ -381,7 +397,7 @@ fn withdraw(acct: Account, amount: Int) -> Result<Account, Error>
 
 A program runs on one of two backends, which must agree byte for byte:
 
-- **The native backend** (`oska-native`): `oskac build` compiles a checked program to an aarch64 or x86_64 executable for Linux or macOS, or an x86_64 one for Windows, on any host, with no assembler or linker ([ADR 0011](adr/0011-oska-generates-native-code-itself.md)). A Linux executable is static; a macOS one calls the system through `libSystem` and is ad-hoc signed; a Windows one imports from `kernel32.dll` and `ntdll.dll` ([ADR 0020](adr/0020-windows-intrinsics-are-kernel32-and-ntdll-calls.md)). Its runtime is the Oska module `std.rt`, the only place system calls are allowed ([ADR 0013](adr/0013-system-calls-only-in-std-rt.md)). On every supported platform, `oskac run` and `oskac test` compile with it for the host and run the executable.
+- **The native backend** (`oska-native`): `oskac build` compiles a checked program to an aarch64 or x86_64 executable for Linux or macOS, or an x86_64 one for Windows, on any host, with no assembler or linker ([ADR 0011](adr/0011-oska-generates-native-code-itself.md)). A Linux executable is static; a macOS one calls the system through `libSystem` and is ad-hoc signed; a Windows one imports only Windows' own libraries, among them `kernel32.dll`, `ntdll.dll`, `bcryptprimitives.dll`, `iphlpapi.dll` and `ws2_32.dll` ([ADR 0020](adr/0020-windows-intrinsics-are-kernel32-and-ntdll-calls.md)). Its runtime is the Oska module `std.rt`, the only place system calls are allowed ([ADR 0013](adr/0013-system-calls-only-in-std-rt.md)). On every supported platform, `oskac run` and `oskac test` compile with it for the host and run the executable.
 - **The interpreter** (`oska-run`): `oskac run --interpret` and `oskac test --interpret`, and the reference the differential suite holds the native backend to. A program the native backend cannot compile yet (`E0390`) is an error, not a run here (the parity gate).
 
 The **differential suite** runs every program of the corpus (the interpreter's runtime tests, the examples, the guide's programs, the CLI fixtures and the site generator) on both and fails on any difference in stdout, stderr, exit code, panic or the files left behind. See the [CLI reference](guide/cli-reference.md#platform-support) for which host uses which.

@@ -9,7 +9,12 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac lex --tables                     Print the lexer's keyword, operator
                                            and literal tables as JSON
-    oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
+    oskac parse <file.osk> [--format=json] [--recover]
+                                           Print the syntax tree of a source
+                                           file; --recover also prints the
+                                           tree of a file with syntax errors,
+                                           with an error node for each broken
+                                           item
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
@@ -31,8 +36,9 @@ USAGE:
                                            if it has no diagnostics and stays
                                            within the --grant, run it:
                                            natively on aarch64 and x86_64
-                                           Linux, on the interpreter elsewhere
-                                           or with --interpret; stop it with
+                                           Linux and macOS and x86_64
+                                           Windows, on the interpreter
+                                           elsewhere or with --interpret; stop it with
                                            P0038 after the steps --max-steps
                                            gives, with P0039 after the
                                            milliseconds --timeout gives, or
@@ -133,6 +139,43 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
+    oskac obligations [path] [--json]      List what is still open before
+                                           check --release passes: each todo()
+                                           with its type, each unused
+                                           capability, each missing match arm,
+                                           each with a span and a next step;
+                                           empty when the release check passes
+    oskac explain-type <Type> [path] [--json]
+                                           Say what a type is: its definition,
+                                           fields or variants, methods and
+                                           traits, whether it is a capability,
+                                           and how trust and classification
+                                           flow through it; works on prelude,
+                                           std and your own types, and a typo
+                                           gives the closest names; read-only
+    oskac effects [path] [--function <name>] [--json]
+                                           Print the authority of the program
+                                           or of one function: the same JSON
+                                           as the authority part of check
+                                           --format=json; read-only
+    oskac verify [path] [--baseline=<file>] [--json]
+                                           One verdict on whether this is ready:
+                                           the release check, the authority
+                                           baseline, the contract counts and
+                                           the tests, each with its status and
+                                           the next command; exit codes of
+                                           check (3 for a widening)
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -202,6 +245,9 @@ USAGE:
 | Flag | Used by | Effect |
 | --- | --- | --- |
 | `--format=json` | every command | Machine-readable output. See [output formats](#output-formats). |
+| `--json` | every command | The same as `--format=json`. |
+| `--function` | `context` | `--function <name>`: the function to describe, named as the authority report names it, or the end of that name when it is unambiguous (`main` for `pkg.main.main`). Also written `--function=<name>`. Required by `context` unless `--at` is given; any other command refuses it as a usage error. |
+| `--at` | `context` | `--at [file:]<line>:<column>`: the position to describe instead of a function, both counted from 1, the column in characters; `file` is needed only for a package of several files. Also written `--at=<position>`. `context` takes `--function` or `--at`, not both; any other command refuses it as a usage error. |
 | `--release` | `check`, `fix` | Run the release check: reject `dbg(...)` (`E0216`), `todo()` (`E0293`) and unused authority, a capability-bearing parameter its function never uses (`E0296`) or a capability-bearing `cap struct` field no code reads (`E0297`). `oskac fix --release` checks the same way, so it applies the release check's `machine` fixes too, such as removing an unused parameter of `main`. The other commands accept the flag and ignore it. |
 | `--baseline=<file>` | `check` | Compare the program's authority with the [authority baseline](#authority-baseline) in `<file>`, and exit with 3 when it widened. Any other command refuses it as a usage error. |
 | `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`; any other command refuses it as a usage error. |
@@ -217,7 +263,7 @@ USAGE:
 | `--keep-previous` | `self update` | Keep a copy of the binary this update replaces, beside the live one, for this update only: the receipt records its version, path and SHA-256 from the release's signed `SHA256SUMS` (`kept_previous` in the JSON). The next update or rollback discards the copy unless it passes `--keep-previous` again; `oskac self uninstall` and the installer's `--uninstall` remove it. A binary that is not the published release is not kept. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--no-identify` | `self check` | Skip the comparison of the running `oskac`'s SHA-256 with the release's signed `SHA256SUMS`, and the two extra downloads it needs; `identity.state` is `skipped`. Any other command given it is a usage error (exit code 2). See [`oskac self`](#oskac-self). |
 | `--event=post-edit`, `--event=stop` | `hook` | The event the hook handles. It is required. |
-| `--interpret` | `run`, `test` | Run on the interpreter, on Linux and macOS too, where the program is otherwise compiled and run natively. See [platform support](#platform-support). The other commands accept the flag and ignore it. |
+| `--interpret` | `run`, `test` | Run on the interpreter, on Linux, macOS and Windows too, where the program is otherwise compiled and run natively. See [platform support](#platform-support). The other commands accept the flag and ignore it. |
 | `--coverage-lcov=<path>` | `test` | Count lines as `--coverage` does (it implies `--coverage`) and write an LCOV tracefile to `<path>`, for tools such as `genhtml` and coverage services. For each file a section of `TN:`, `SF:`, an `FN:<line>,<name>` and `FNDA:<count>,<name>` per function, `FNF:`, `FNH:`, a `DA:<line>,<count>` per line, `LH:`, `LF:` and `end_of_record`, as the `geninfo` man page lays them out. `SF:` is the file as the report names it: relative to the working directory for a file, to the package for a package. An empty path is a usage error (exit code 2) before any test runs. The file is written through a temporary `<path>.<pid>.tmp` beside it and renamed, and a package with no modules is an error (exit code 2) that writes nothing. A `--filter` that matches no test is an error (exit code 1) that writes nothing. A function starts at its first coverable line and its count is that line's hits. Control characters in names and paths are escaped, so no name can start a line or a record. `oskac` writes the file; if it cannot, the exit code is 2. `std` functions are left out. |
 | `--coverage` | `test` | Count the lines the tests run and end the text report with a `coverage:` summary: for each function, `ran/total lines run (percent%)` and the lines that never ran, then, for each file, the same share summed over its functions, then a total. A function no test calls shows 0 lines run, a test that panics keeps the lines it ran before it stopped, and `std` functions are left out. With `--format=json` the report gains a `"coverage"` object after `"snapshots"`: `{"functions":[{"name","file","lines_run","lines_total","never_ran":[line,...],"lines":[{"line","hits"}]}],"files":[{"file","lines_run","lines_total"}],"total":{"lines_run","lines_total"}}`. `--filter` counts only the tests that ran (the text report's last line and the JSON `filtered` say how many it left out), and `#[integration]` tests count only with `--integration`. It counts natively on every host that runs tests natively (Linux, macOS and Windows), with the same report as `--interpret`. A program the checker refuses gives its diagnostics and no summary. Without the flag the output is unchanged and no counter is added. |
 | `--target=<platform>` | `build` | Build for this platform, named as release assets name `oskac` builds (`linux-aarch64`, ...), or with `all` for every platform with a backend. Also written `--target <platform>`. Any other command given it is a usage error (exit code 2). See [`oskac build`](#oskac-build). |
@@ -237,6 +283,7 @@ USAGE:
 | `--main` | `profile` | Profile `main` with its real capabilities, within the `--grant` and run limits, instead of the tests. Not with `--filter`. Any other command given it is a usage error (exit code 2). See [`oskac profile`](#oskac-profile). |
 | `--compare` | `profile` | `oskac profile --compare <before> <after>` lists what changed between two saved profiles. See [`oskac profile`](#oskac-profile). |
 | `--tables` | `lex` | `oskac lex --tables` prints the lexer's keyword, operator and literal tables as JSON and takes no file. See [`oskac lex`](#oskac-lex). |
+| `--recover` | `parse` | Print the tree of a file with syntax errors too, with an `error` node for each broken item, the errors on standard error and exit code 0. See [`oskac parse`](#oskac-parse). Any other command given it is a usage error (exit code 2). |
 | `--lib` | `new` | Lay out a library: `src/lib.osk` and no `main`. Any other command given it is a usage error (exit code 2). |
 | `--no-agent-files` | `new` | Leave out `AGENTS.md` and `CLAUDE.md`. Any other command given it is a usage error (exit code 2). |
 | `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. Any other command refuses the flag as a usage error (exit code 2). |
@@ -251,7 +298,7 @@ USAGE:
 
 ## `oskac parse`
 
-`oskac parse <file.osk>` prints the syntax tree as indented text. With `--format=json` it prints the documented AST export, described in the [AST reference](../ast.md). A parse error is printed as one diagnostic object on standard output with `--format=json`, or as text on standard error. Exit code 0 on success, 1 on a parse error.
+`oskac parse <file.osk>` prints the syntax tree as indented text. With `--format=json` it prints the documented AST export, described in the [AST reference](../ast.md). A parse error is printed as one diagnostic object on standard output with `--format=json`, or as text on standard error. Exit code 0 on success, 1 on a parse error. With `--recover` a file with syntax errors is printed too: each broken top-level item is an `error` node with its `span`, each syntax error is a line on standard error, and the exit code is 0 (see [Recovering from syntax errors](../ast.md#recovering-from-syntax-errors)).
 
 ## `oskac check`
 
@@ -341,7 +388,7 @@ The output is the baseline's, with `grant` in place of `baseline`: a `grant:` se
 
 ## `oskac run`
 
-`oskac run <file.osk | -> [--format=json] [--interpret] [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>] [--max-output=<bytes>] [--max-memory=<bytes>] [-- args...]` checks the file, or the module read from [standard input](#source-from-standard-input), and, when it has no diagnostics and stays within its [authority grant](#authority-grant) if one is given, runs `main` on the real operating system: compiled natively on Linux and macOS, on the interpreter on Windows or with `--interpret` (see [platform support](#platform-support)). `args.get(0)` in the program is the file's path, the package directory as given, or `<stdin>` for a module read from standard input, on either backend, and the arguments after `--` follow it unchanged. `run` takes no `--target`: it runs on the host, and `oskac run --target wasm32` does not exist (see [Building for WebAssembly](wasm32.md)).
+`oskac run <file.osk | -> [--format=json] [--interpret] [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>] [--max-output=<bytes>] [--max-memory=<bytes>] [-- args...]` checks the file, or the module read from [standard input](#source-from-standard-input), and, when it has no diagnostics and stays within its [authority grant](#authority-grant) if one is given, runs `main` on the real operating system: compiled natively on aarch64 and x86_64 Linux and macOS and x86_64 Windows, on the interpreter elsewhere or with `--interpret` (see [platform support](#platform-support)). `args.get(0)` in the program is the file's path, the package directory as given, or `<stdin>` for a module read from standard input, on either backend, and the arguments after `--` follow it unchanged. `run` takes no `--target`: it runs on the host, and `oskac run --target wasm32` does not exist (see [Building for WebAssembly](wasm32.md)).
 
 - The program's own output goes to standard output and standard error as it runs.
 - A refused program's diagnostics, or the panic that stopped the program, go to standard error after that output: as `check` prints diagnostics, or as one JSON object per line with `--format=json`.
@@ -355,7 +402,7 @@ The output is the baseline's, with `grant` in place of `baseline`: a `grant:` se
 | --- | --- |
 | `0` | `main` returned `Ok` or `()`, or the reader of the program's standard output went away (a closed pipe, as in `oskac run app.osk \| head -1`): the program ends quietly at the write that finds out. On standard error, or with any other failure, such as a full disk, the write is an `IoError`. `oskac`'s own output ends the same way. |
 | `1` | The checker refused the program, or `main` returned `Err`. The runtime prints `e.to_string()` to standard error. |
-| `2` | The program uses something the interpreter cannot run yet (`E0370`, `E0371`, `E0380`). Nothing ran. |
+| `2` | The program uses something that cannot run yet: `E0370`, `E0371`, `E0380`, or natively `E0390` (`--interpret` runs it). Nothing ran. |
 | `3` | The program's authority goes past its [authority grant](#authority-grant) (`--grant`). Nothing ran. |
 | `101` | The program panicked. |
 | `128 + n` | A native program was killed by signal `n`, as a shell reports it, such as `143` for `SIGTERM`. A signal only a fault raises, such as `SIGSEGV`, is also reported as `E0392`. A closed pipe is not a signal on either backend: see exit code `0`. |
@@ -369,16 +416,20 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 - An empty standard input is an empty module. Standard input that is not UTF-8 is the error a file that is not UTF-8 gives: `error: cannot read <stdin>: stream did not contain valid UTF-8`, exit code 1.
 - A program run with `run -` has `<stdin>` as `args.get(0)`, with the arguments after `--` following it. Its own standard input is closed: a read gets end of file at once, on either backend, since `oskac` has read the program from it.
 - The [build cache](#oskac-cache) keys the module by its bytes, as it keys a file, so a second `check -` of the same snippet is a hit with the same output.
-- `-` is a path only for `check` and `run`: `lex`, `parse`, `test`, `build` and `fix` refuse it as a usage error (exit code 2).
+- `-` is a path only for `check`, `run` and [`fmt`](#oskac-fmt): `lex`, `parse`, `test`, `build` and `fix` refuse it as a usage error (exit code 2).
 
 ### Workers
 
-A task that captures no capability may run on another thread (ADR 0046). A run starts at most `--workers=<n>` worker threads, else `OSKA_WORKERS` when it is a positive whole number, else one per core; one worker runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
+With `--interpret`, a task that captures no capability may run on another thread (ADR 0046). A native run, the default, starts no worker threads and runs every task in spawn order: parallel tasks on the native backend are Not built yet. An interpreted run starts at most `--workers=<n>` worker threads, else `OSKA_WORKERS` when it is a positive whole number, else one per core; one worker runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
 
 ## `oskac test`
 
-               [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
-               [--coverage] [--coverage-lcov=<path>]
+```text
+oskac test [path] [--format=json] [--integration] [--interpret] [--no-cache]
+           [--locked] [--package-cache=<dir>]
+           [--filter <substring>] [--seed=<n>] [--workers=<n>] [--update]
+           [--coverage] [--coverage-lcov=<path>]
+```
 
 `--filter <substring>` (or `--filter=<substring>`) runs only the tests whose names contain the substring, case-sensitive, on either backend. Only the name is matched, not a package test's module. The tests it leaves out are not run and not listed; the summary ends with `, N filtered out`, and the JSON report has `"filtered":N` after `skipped`. A filter that matches no test runs nothing and exits with 1, so a typo is never a passing run: it prints ``error: no test name contains `<substring>`; N tests filtered out`` to standard error, or with `--format=json` one object on standard output, in the shape of the other commands' JSON errors: `{"ok":false,"error":"no_test_matches","message":"no test name contains `<substring>`; N tests filtered out","filter":"<substring>","filtered":N}`. A program with no tests at all says so instead: ``error: the program has no tests, so the filter `<substring>` matches none``, or `{"ok":false,"error":"no_tests","message":"the program has no tests, so the filter `<substring>` matches none","filter":"<substring>","filtered":0}`. A missing or empty substring or a repeated `--filter` is a usage error, exit code 2: `error: --filter ...` on standard error, or with `--format=json` `{"ok":false,"error":"usage","message":"--filter ..."}` on standard output.
 
@@ -388,7 +439,7 @@ A task that captures no capability may run on another thread (ADR 0046). A run s
 | --- | --- |
 | `0` | No test failed. Skipped tests do not count. |
 | `1` | A test failed, the checker refused the file, or `--filter` matched no test. |
-| `2` | A usage error, such as a `--filter` with no substring, or the file uses something the interpreter cannot run yet. No test ran. |
+| `2` | A usage error, such as a `--filter` with no substring, or the file uses something that cannot run yet (`E0371`, `E0380`, or natively `E0390`). No test ran. |
 
 ## `oskac profile`
 
@@ -415,7 +466,7 @@ A task that captures no capability may run on another thread (ADR 0046). A run s
 - `--target all` writes one executable for each platform with a backend (never `wasm32`), named `<name>-<platform>` (such as `hello-linux-aarch64`), into the directory `-o` names, or the current one.
 - Success prints nothing, or `{"output":"<path>","diagnostics":[]}` with `--format=json` (`{"outputs":["<path>",...],"diagnostics":[]}` with `--target all`).
 - A refused program's diagnostics go to standard error as `check` prints them, or to standard output as `{"output":null,"diagnostics":[...]}` with `--format=json`.
-- The native backend compiles only part of the language so far. Anything else is refused with `E0390` before a file is written, never compiled wrongly; `oskac run` and `oskac test` refuse it the same way, and `--interpret` runs it on the interpreter.
+- The native backend has a few [known gaps](../runtime.md#native-builds). A program that reaches one is refused with `E0390` before a file is written, never compiled wrongly; `oskac run` and `oskac test` refuse it the same way, and `--interpret` runs it on the interpreter.
 - The executable needs nothing else to run: no `oskac`, and on Linux no C library (a macOS executable uses only `libSystem`, which every Mac has). Run directly, it reports a panic as `oskac run` does (human-readable only), and `args.get(0)` is the path it was run as, such as `./hello`, where `oskac run` reports the source file's path.
 
 | Exit code | Meaning |
@@ -512,6 +563,7 @@ With `--format=json` it prints one JSON object on one line, `{"dependencies": [.
 The fixes are made in memory. At the end, each changed file is written once, replacing the old file in one step. Nothing is written, and the command says which rule refused it in an `error:` line on standard error, when:
 
 - a fix edits a file that is not one of the checked program's, the file itself or the package's modules and manifest, or its edits overlap or fall outside the file;
+- the fixed program would still hold text the parser cannot read (a syntax error, ADR 0066): a fix is written only if the file parses clean after it, so a file that stays broken, with a fix available elsewhere in it, is left byte-identical;
 - a file is a symlink, or is reached through one: no file is read or written through a symlink;
 - a file changed on disk while `oskac fix` ran;
 - the fixed program's authority is wider than the starting program's, by the rules of the [authority baseline](#authority-baseline): a function gained a capability, a function stopped being pure, a new function reaches a capability no function did, or an audit site was added. The starting program is compared once every module parses, since a module that does not parse has no authority report. So a fix applied before every module parses is never checked for widening, by this rule or any other: only the fixes after that point, and the program they leave, are compared with the starting authority.
@@ -644,7 +696,7 @@ Every message about a program has one shape, whichever command produced it:
 {"code":"E0210","message":"...","path":"app.osk","span":{"start":7,"end":13},"line":1,"column":8,"end_line":1,"end_column":14,"severity":"error","url":"https://oskalang.dev/codes/E0210","fix":{"message":"declare it `cap struct`","edits":[{"span":{"start":0,"end":0},"replacement":"cap "}],"applicability":"machine"},"related":[],"suggestions":[]}
 ```
 
-- `code` is stable. Tools should match on it, never on `message`. Codes starting `E00` are lexical, `E01` syntax, `E02` and `E03` the checker, and `E037` and `E038` runtime refusals. `P` codes are panics.
+- `code` is stable. Tools should match on it, never on `message`. Codes starting `E00` are lexical, `E01` syntax, `E02` and `E03` the checker (except `E037` and `E038`, runtime refusals, and `E039`, build and release), and `E04` mostly packages. `P` codes are panics.
 - `path` is the file the diagnostic is in: package-relative in a package, as given on the command line for a single file.
 - `span` is a range of UTF-8 byte offsets, `start` included and `end` excluded.
 - `line` and `column` are where `span` starts, and `end_line` and `end_column` where it ends, all 1-based and counting characters, as the human output's `path:line:column` does. They describe `span` and never replace it. A diagnostic about the run rather than a place in a file (`E0391`, `E0392`) has no `path`, and none of these four.
@@ -683,8 +735,8 @@ One object on standard output, produced even when there are diagnostics:
 - `diagnostics`, in source order.
 - `contracts`: each `requires` and `ensures` clause, with its function, `kind`, `span` and `status`; `contract_counts` counts them by status. The statuses are `runtime-checked`, `proved` and `counterexample`. Only `runtime-checked` is produced today; the other two are reserved for a prover that does not exist yet. A trait's contracts are listed once, on the trait method. See the [checker report](../checker.md).
 - `functions`: one entry per function and method, in source order. `name` is the function's name, `Type.method` for a method of an inherent `impl`, or `<Type as Trait>.method` for one of `impl Trait for Type`, with a generic trait's arguments, as in `<AppError as From<IoError>>.from`, and a generic type's arguments, as in `<Pair<Int> as Show>.show`; in a package `pkg.` and the module path come first, as in `pkg.util.text.shout` or `pkg.main.main`, and a method is named by its type's module. No two entries share a name. `"pub":true` marks a function declared `pub`. `authority` lists the built-in capabilities it can reach, in order of first appearance. `via` lists each capability-bearing parameter and what it supplies, with a method's receiver as `self`; a parameter whose type is or holds a bounded type parameter is listed too, naming it in `generics`. `pure` is `true` when `via` is empty.
-- `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion, `expose` for a secret exposure, `scope_sched` for a `scope(sched)`, or `scope_in_order` for a `scope` with no `Sched` that spawns a task that captures a capability, and `span` covers the whole call (the whole block, for a scope). `scope_in_order` is a note, not an error: that task runs in spawn order, and holding a `Sched` (`scope(sched)`) is what lets it run in parallel (ADR 0046). A scope of tasks that capture no capability has no site.
-- `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `read_only` or `write_only`, `source` and `result` are the capability kinds before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.
+- `audit`: every audit site, in source order. `function` is the function it is in, named as for an attenuation, `kind` is `assume_trusted` for a trust assertion, `expose` for a secret exposure, `lower` for a `Declassify.lower`, `scope_sched` for a `scope(sched)`, `scope_in_order` for a `scope` with no `Sched` that spawns a task that captures a capability, or `store_mode_sealed`, `store_mode_authenticated`, `store_mode_plain` or `store_mode_computed` for a store opened with a mode, and `span` covers the whole call (the whole block, for a scope). `scope_in_order` is a note, not an error: that task runs in spawn order, and holding a `Sched` (`scope(sched)`) is what lets it run in parallel (ADR 0046). A scope of tasks that capture no capability has no site.
+- `attenuations`: every call that narrows a capability, in source order. `function` is the function it is in (`test "<name>"` for a test block, with the name written as an Oska string, or `test at line <n>` when the name is empty), `method` is `restrict_to`, `restrict_to_file`, `restrict_to_loopback`, `read_only`, `write_only`, `connect_only`, `listen_only`, `limit`, `with_lock`, `scope` or `inbox`, `source` and `result` are the capability kinds (or `std.store` handles) before and after, and `root` is the string the capability is restricted to, or `null` when the method takes no root or the root is computed at runtime. `span` covers the whole call.
 - `verdict`: always the last key. `ok` with exit code 0, `diagnostics` with exit code 1, or `widened` with exit code 3 when the program checks but a comparison of its authority with `--baseline` or `--grant` fails (a function widened or became impure, a new audit site, or a new kind). With `--baseline` or `--grant`, `authority_diff` comes just before it. An `error:` that stops the check, such as an unreadable file, baseline or grant, prints no check object.
 
 A parse error is reported alone, with empty `functions`, `audit` and `attenuations`.
@@ -726,7 +778,52 @@ One object on standard output:
 
 ## Diagnostic codes
 
-Every code has an entry with its meaning, a program that fails with it, and the same program fixed. The entries are in the [syntax and checker notes](../checker.md#syntax-diagnostic-codes) (`E00xx` to `E03xx`) and the [runtime notes](../runtime.md) (`E037x`, `E038x`, and the `P` codes), and `oskac explain` prints them offline. The documentation site has a page for each at `/codes/E0300`, an index of them at `/codes/`, and all of them as data in `/codes.json`. For symptoms and their fixes, see [troubleshooting](troubleshooting.md).
+Every code has an entry with its meaning, a program that fails with it, and the same program fixed. The entries are in the checker notes, for [syntax codes](../checker.md#syntax-diagnostic-codes) (`E00xx`, `E01xx`) and [checker and package codes](../checker.md#diagnostic-codes) (`E02xx` to `E04xx`), and in the [runtime notes](../runtime.md) (`E037x` to `E039x`, `E0438`, `E0442` and the `P` codes), and `oskac explain` prints them offline. The documentation site has a page for each at `/codes/E0300`, an index of them at `/codes/`, and all of them as data in `/codes.json`. For symptoms and their fixes, see [troubleshooting](troubleshooting.md).
+
+## `oskac context`
+
+`oskac context [path] --function <name> [--json]` lists what is in scope in one function, so you write against real names: its parameters and locals with their types, the items and imports of its module, the prelude and `std` names it can use, the capabilities it holds with their ceilings, the contracts that apply (its own and its callees'), and each `todo()` in it with the type it must give. `path` is a file or a package directory, as for `check`.
+
+```sh
+oskac context src/main.osk --function report --json
+```
+
+`oskac context [path] --at [file:]<line>:<col> [--json]` gives the same for the function that holds a position (line and column count from 1; give the file for a package of several files), with only the names in scope there: a `let` below the position, or in a block that has closed, is not listed.
+
+```sh
+oskac context src/main.osk --at 16:22 --json
+```
+
+It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network. It works on a program with errors, and prints the same bytes on every run. `--json` is the same as `--format=json`. An unknown function exits with 2 and names the closest one. The shape is in the [checker reference](../checker.md#agent-queries).
+
+## `oskac obligations`
+
+`oskac obligations [path] [--json]` lists what is still open before `oskac check --release` passes: each `todo()` with the type it must give, each unused capability that `--release` refuses (`E0296`, `E0297`), each missing `match` arm, each `dbg(...)` call, and any other error of the release check. Each entry has a kind, a span and a next step. The list is empty exactly when `oskac check --release` passes on the same files. It exits 0 whether or not anything is open: read the list, and use `check --release` as the gate.
+
+```sh
+oskac obligations src/main.osk --json
+```
+
+It only reads, as `oskac context` does. A next step never suggests `assume_trusted` or `Declassify` (ADR 0079). The shape is in the [checker reference](../checker.md#oskac-obligations-path---json).
+
+## `oskac explain-type`
+
+`oskac explain-type <Type> [path] [--json]` says what a type is, so you call a method that exists and use the type safely: its definition, its fields or variants, its methods and the traits it implements, whether it is a capability and which toolchain capabilities it holds, and how trust and classification flow through each of its fields and variants. It works on the prelude, on `std` and on the types of your program (`path` is a file or a package directory, as for `check`; with none, the package in the current directory, if there is one). A bare name finds a type of your program first, then the prelude, then the primitive types, then `std`; write the module for another (`std.sql.Db`). It is separate from `oskac explain`, which explains a diagnostic code.
+
+```sh
+oskac explain-type Note src/main.osk --json
+oskac explain-type std.sql.Db --json
+```
+
+A name that is no type exits with 2 and gives the closest names (`unknown_type`, with `suggestions`). It only reads: it writes no file (not `oska.lock`), runs nothing and uses no network, and prints the same bytes on every run. The shape is in the [checker reference](../checker.md#agent-queries).
+
+## `oskac effects`
+
+`oskac effects [path] [--function <name>]` prints the authority of the program, or of one function: the `functions`, `audit` and `attenuations` keys of `oskac check --format=json`, as an object of their own, byte for byte the lines the check report has (one code builds both). `--function` takes a name of the report or the end of one, as `context` does. It always prints JSON. It writes no file, runs nothing, uses no network, and works on a program with errors. See the [checker reference](../checker.md#agent-queries).
+
+## `oskac verify`
+
+`oskac verify [path] [--baseline=<file>] [--json]` answers "is this ready" in one object: the release check (`oskac check --release`), the authority baseline when you pass one, the contract counts by status, and the tests (`oskac test`). Each part has a `status` and the `next` command to run. It adds no rule and never says more than the checker established: a part that did not run says `not-run` with its `reason`, and then the verdict is `incomplete`, not `ok`, with exit code 0 when nothing failed. Today the guard (`oskac check --guard`) is not built, so a passing program is `incomplete`. The exit codes of failures are `oskac check`'s: 1 for a diagnostic, a failed test or a `counterexample` contract, 3 when the authority went past the baseline (3 wins over 1). It runs your tests, so it runs your program's test code; it writes no file and uses no network of its own. See the [checker reference](../checker.md#agent-queries).
 
 ## `oskac explain`
 
@@ -756,7 +853,7 @@ Unlike the other commands, `explain` takes a code and not a file. A code that do
 
 ## `oskac doc`
 
-`oskac doc [module | item] [--format=json]` prints the API reference: every public item of the prelude, `std.html`, `std.json`, `std.mcp`, `std.sql` and `std.proc`, in that order. It is the same reference as the `/api/` pages of the documentation site, but offline. It reads only the toolchain's own sources, built into `oskac`, and writes only to standard output. `std.rt`, the runtime's system-call layer, is not user API and is left out.
+`oskac doc [module | item] [--format=json]` prints the API reference: every public item of the prelude and of the `std` modules it lists (`std.math` and `std.embedded` are not in it yet). It is the same reference as the `/api/` pages of the documentation site, but offline. It reads only the toolchain's own sources, built into `oskac`, and writes only to standard output. `std.rt`, the runtime's system-call layer, is not user API and is left out.
 
 ```sh
 oskac doc                      # everything
@@ -770,7 +867,7 @@ An item is a function, a struct, an enum, a trait, a built-in capability, a meth
 
 - its signature, as the source declares it, on one line, without private fields;
 - its authority, in the authority report's words: `pure`, or each capability-bearing parameter with what it supplies, as `FsRead (self)`. A type names the capabilities a value of it carries;
-- whether it runs: an item of `std.sql` or `std.proc`, or one that needs a capability with no runtime yet, such as `NetConnect`, checks but does not run (see [What works today](what-works-today.md));
+- whether it runs: an item of `std.sql`, `std.proc` or `std.llm` checks but does not run (see [What works today](what-works-today.md));
 - its description: the block of `//` comment lines directly above it in the source, with no blank line between. This is a reading convention of the toolchain's sources, not syntax.
 
 A module or item the reference does not have is an error with exit code 2: ``error: the reference has no module or item named `<name>`; ...`` on standard error, or with `--format=json` the object `{"error":"unknown item","item":"<name>"}` on standard output.

@@ -34,3 +34,4 @@ Parallelism is where memory safety, determinism and the capability model meet. T
 - The authority report gets an audit site for a scope that runs a capability-holding task in order because it lacks `Sched` (`scope_in_order`, a note, not an error) and one for each `scope(sched)` (`scope_sched`), so a reviewer sees where `Sched` is held and where tasks run in order.
 - The TLA+ models gain the `Sched` gate, and a broken variant that ignores it (ticket #965). No implementation ticket of the spec opens before TLC passes.
 - Channels and `select` stay out until their own spec; they will need `Sched` and build on the `Channels` models.
+- `scope` stays a keyword, and only a bare `scope` opens a task scope. After a `.` and in a method declaration of an `impl` or `trait` it is a name, so `st.scope(prefix)` (ADR 0081) parses and changes nothing about how a task scope parses, runs or is confined (#1355).

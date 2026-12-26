@@ -44,7 +44,7 @@ impl Walk<'_> {
             ItemKind::Test(t) => self.block(&t.body),
             ItemKind::Impl(imp) => imp.methods.iter().for_each(|m| self.item(m)),
             ItemKind::Trait(t) => t.methods.iter().for_each(|m| self.item(m)),
-            ItemKind::Use(_) | ItemKind::Struct(_) | ItemKind::Enum(_) => {}
+            ItemKind::Use(_) | ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Error => {}
         }
     }
 
@@ -73,7 +73,7 @@ impl Walk<'_> {
                         self.expr(value);
                     }
                 }
-                StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
                 StmtKind::For { iter, body, .. } => {
                     self.expr(iter);
                     self.block(body);
@@ -95,6 +95,7 @@ impl Walk<'_> {
             | ExprKind::SinkStr { .. }
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::Name(_)
             | ExprKind::SelfValue => {}
             ExprKind::Field { base, .. } => self.expr(base),

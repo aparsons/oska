@@ -389,5 +389,10 @@ fn the_module_has_one_secret_exposure() {
         .filter(|line| !line.trim_start().starts_with("//") && line.contains(".expose("))
         .collect();
     assert_eq!(uses.len(), 1, "{uses:?}");
-    assert!(!source.contains(".assume_trusted("));
+    // The one audit site is the approval summary of the agent tools (#1074).
+    let audits = source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//") && l.contains(".assume_trusted("))
+        .count();
+    assert_eq!(audits, 1);
 }

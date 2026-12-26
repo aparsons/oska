@@ -8,7 +8,12 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac lex --tables                     Print the lexer's keyword, operator
                                            and literal tables as JSON
-    oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
+    oskac parse <file.osk> [--format=json] [--recover]
+                                           Print the syntax tree of a source
+                                           file; --recover also prints the
+                                           tree of a file with syntax errors,
+                                           with an error node for each broken
+                                           item
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
@@ -30,8 +35,9 @@ USAGE:
                                            if it has no diagnostics and stays
                                            within the --grant, run it:
                                            natively on aarch64 and x86_64
-                                           Linux, on the interpreter elsewhere
-                                           or with --interpret; stop it with
+                                           Linux and macOS and x86_64
+                                           Windows, on the interpreter
+                                           elsewhere or with --interpret; stop it with
                                            P0038 after the steps --max-steps
                                            gives, with P0039 after the
                                            milliseconds --timeout gives, or
@@ -132,6 +138,43 @@ USAGE:
                                            --check changes nothing and exits
                                            1 if a file differs; - formats
                                            standard input to standard output
+    oskac context [path] --function <name> | --at [file:]<line>:<col> [--json]
+                                           List what is in scope in a function,
+                                           or at a position in it (only the
+                                           names in scope there):
+                                           its parameters and locals with their
+                                           types, the module's items and
+                                           imports, the prelude and std names
+                                           it can use, the capabilities it
+                                           holds with their ceilings, and the
+                                           contracts that apply; read-only,
+                                           works on a program with errors
+    oskac obligations [path] [--json]      List what is still open before
+                                           check --release passes: each todo()
+                                           with its type, each unused
+                                           capability, each missing match arm,
+                                           each with a span and a next step;
+                                           empty when the release check passes
+    oskac explain-type <Type> [path] [--json]
+                                           Say what a type is: its definition,
+                                           fields or variants, methods and
+                                           traits, whether it is a capability,
+                                           and how trust and classification
+                                           flow through it; works on prelude,
+                                           std and your own types, and a typo
+                                           gives the closest names; read-only
+    oskac effects [path] [--function <name>] [--json]
+                                           Print the authority of the program
+                                           or of one function: the same JSON
+                                           as the authority part of check
+                                           --format=json; read-only
+    oskac verify [path] [--baseline=<file>] [--json]
+                                           One verdict on whether this is ready:
+                                           the release check, the authority
+                                           baseline, the contract counts and
+                                           the tests, each with its status and
+                                           the next command; exit codes of
+                                           check (3 for a widening)
     oskac explain <code> [--format=json]   Explain a diagnostic code, offline
     oskac doc [module | item] [--format=json]
                                            Print the API reference of the
@@ -239,6 +282,10 @@ pub(crate) struct Flags {
     /// `--tables`: `oskac lex` prints the lexer's keyword, operator and
     /// literal tables as JSON instead of a file's tokens.
     pub(crate) tables: bool,
+    /// `--recover`: `oskac parse` prints the tree of a file with syntax
+    /// errors, with an `error` node for each broken item (ADR 0066), and
+    /// lists the errors on stderr.
+    pub(crate) recover: bool,
     /// `--allow-downgrade`: `oskac self update --version X` may install an
     /// older release.
     pub(crate) allow_downgrade: bool,
@@ -277,8 +324,8 @@ pub(crate) struct CommandLine {
     pub(crate) baseline: Option<String>,
     /// `--update-baseline=<file>`: `oskac check` writes it.
     pub(crate) update_baseline: Option<String>,
-    /// `--grant=<file>`: `oskac check` and `oskac run` compare authority
-    /// with it.
+    /// `--grant=<file>`: `oskac check`, `oskac run` and `oskac profile
+    /// --main` compare authority with it.
     pub(crate) grant: Option<String>,
     /// `--package-cache=<dir>`: the package cache, over
     /// `OSKA_PACKAGE_CACHE` and the Oska home (ADR 0042).
@@ -291,16 +338,21 @@ pub(crate) struct CommandLine {
     pub(crate) version: Option<String>,
     /// `--key <file>`: the SSH signing key, for `oskac release`.
     pub(crate) key: Option<String>,
-    /// `--filter <substring>`: `oskac test` runs only the tests whose
-    /// names contain it.
+    /// `--filter <substring>`: `oskac test` and `oskac profile` run only the
+    /// tests whose names contain it.
     pub(crate) filter: Option<String>,
+    /// `--function <name>`: the function `oskac context` and `oskac effects`
+    /// describe.
+    pub(crate) function: Option<String>,
+    /// `--at [file:]<line>:<column>`: the position `oskac context` describes.
+    pub(crate) at: Option<String>,
     /// Why `--filter` is missing its substring, empty or repeated, or
     /// `--coverage-lcov=` has no path: a
     /// usage error.
     pub(crate) usage_error: Option<&'static str>,
     /// The run limits (`--max-steps=<n>`, `--timeout=<ms>`,
     /// `--max-output=<bytes>`, `--max-memory=<bytes>`), which only `oskac
-    /// run` takes.
+    /// run` and `oskac profile` take.
     pub(crate) limits: oska_check::limits::Limits,
     /// Why a limit flag is malformed or repeated: a usage error.
     pub(crate) limit_error: Option<String>,
@@ -399,6 +451,23 @@ impl CommandLine {
                         Ok(_) => line.refuse_usage("--workers is given more than once"),
                     }
                 }
+                // A flag after `--function` is not its name.
+                "--function" => match args.next_if(|next| !next.starts_with("--")) {
+                    Some(name) => line.function = Some(name),
+                    None => line.refuse_usage("--function needs a name after it"),
+                },
+                // A flag after `--at` is not its position.
+                "--at" => match args.next_if(|next| !next.starts_with("--")) {
+                    Some(at) => line.at = Some(at),
+                    None => line.refuse_usage("--at needs a position after it"),
+                },
+                at if at.starts_with("--at=") => {
+                    line.at = Some(at["--at=".len()..].to_string());
+                }
+                function if function.starts_with("--function=") => {
+                    line.function = Some(function["--function=".len()..].to_string());
+                }
+                "--json" => line.flags.json = true,
                 "--release" => line.flags.release = true,
                 "--integration" => line.flags.integration = true,
                 "--interpret" => line.flags.interpret = true,
@@ -424,6 +493,7 @@ impl CommandLine {
                 "--update" => line.flags.update = true,
                 "--no-identify" => line.flags.no_identify = true,
                 "--tables" => line.flags.tables = true,
+                "--recover" => line.flags.recover = true,
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
@@ -546,6 +616,7 @@ mod tests {
                 update: false,
                 no_identify: false,
                 tables: false,
+                recover: false,
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,

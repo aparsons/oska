@@ -243,6 +243,7 @@ fn item(item: &Item) -> Json {
         ItemKind::Enum(decl) => enum_item(item, decl),
         ItemKind::Impl(decl) => impl_item(item, decl),
         ItemKind::Trait(decl) => trait_item(item, decl),
+        ItemKind::Error => item_node("error", item).done(),
     }
 }
 
@@ -369,10 +370,13 @@ fn self_param(param: &SelfParam) -> Json {
 }
 
 fn generic_param(param: &GenericParam) -> Json {
-    Node::new("GenericParam", param.span)
-        .field("name", ident(&param.name))
-        .field("bounds", list(&param.bounds, ty))
-        .done()
+    let node = Node::new("GenericParam", param.span).field("name", ident(&param.name));
+    let node = if param.is_const {
+        node.field("const", Json::Bool(true))
+    } else {
+        node
+    };
+    node.field("bounds", list(&param.bounds, ty)).done()
 }
 
 fn requires(clause: &Requires) -> Json {
@@ -442,6 +446,7 @@ fn stmt(stmt: &Stmt) -> Json {
             .field("cond", expr(cond))
             .field("body", block(body)),
         StmtKind::Expr(e) => Node::new("ExprStmt", span).field("expr", expr(e)),
+        StmtKind::Error { .. } => Node::new("error", span),
     }
     .done()
 }
@@ -463,6 +468,7 @@ fn expr(e: &Expr) -> Json {
             .field("value", str_json(value)),
         ExprKind::Bool(b) => Node::new("BoolExpr", span).field("value", Json::Bool(*b)),
         ExprKind::Unit => Node::new("UnitExpr", span),
+        ExprKind::Error => Node::new("error", span),
         // A name's span is the expression's span, so the name is a plain
         // string rather than an `Ident` node.
         ExprKind::Name(name) => Node::new("NameExpr", span).field("name", str_json(&name.name)),
@@ -588,6 +594,14 @@ fn ty(ty: &Type) -> Json {
             .field("args", list(args, self::ty))
             .done(),
         TypeKind::Unit => Node::new("UnitType", ty.span).done(),
+        TypeKind::LengthExpr { op, lhs, rhs } => Node::new("LengthExprType", ty.span)
+            .field("op", str_json(op.text()))
+            .field("lhs", self::ty(lhs))
+            .field("rhs", self::ty(rhs))
+            .done(),
+        TypeKind::Length(digits) => Node::new("LengthType", ty.span)
+            .field("digits", Json::Str(digits.clone()))
+            .done(),
         TypeKind::Fn {
             cap,
             params,

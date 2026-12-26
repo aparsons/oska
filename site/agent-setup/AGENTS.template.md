@@ -13,13 +13,23 @@ This project is written in [Oska](https://oskalang.dev), a language where a func
 7. Before you finish, `oskac check <file.osk> --release`, the release check, must pass: no `dbg(...)`, no `todo()`, and no unused authority, a capability-bearing parameter that its function never uses (`E0296`) or a capability-bearing `cap struct` field that no code reads (`E0297`). Remove such a parameter or field rather than use it for show; `oskac fix <file.osk> --release` removes an unused parameter from `main`.
 8. Format: `oskac fmt <file.osk>` rewrites a file into the one canonical style (no options; `oskac fmt` with no file formats a package's `src/` and `tests/`), and `oskac fmt --check` lists what is not formatted and exits 1. Run it before you commit. It refuses a file that does not parse, and a comment it cannot place without changing which code it describes (inside an expression, say): move that comment to its own line above the statement, or to the end of the line.
 
+### Ask the checker
+
+Five read-only commands answer a question without you writing code and reading the errors. Each takes `--json` and works on a program that has errors; none writes a file.
+
+- `oskac context <file.osk> --function <name>` (or `--at <line>:<col>`): what is in scope there, with types: parameters, locals, the module's items, the prelude and `std` names, the capabilities held, the contracts that apply and each `todo()` with the type it must give.
+- `oskac obligations <file.osk>`: what is still open before `oskac check <file.osk> --release` passes, each with a span and a next step. An entry with `needs_human` set is for the user: do not apply a repair for it.
+- `oskac explain-type <Type> [file.osk]`: what a type is, its fields, methods and traits, whether it is a capability, and how trust and classification flow through it. It is not `oskac explain <code>`, which explains a diagnostic code.
+- `oskac effects <file.osk> [--function <name>]`: the authority of the program or of one function, as the authority part of `oskac check <file.osk> --format=json`.
+- `oskac verify <file.osk> [--baseline=authority.json]`: one verdict on whether the program is ready. A part that did not run is `not-run`, and the verdict is then `incomplete`, never `ok`: today the guard is not built, so a program that passes everything else is `incomplete` (exit code 0).
+
 ### The authority baseline
 
 `authority.json` is the program's authority baseline: a saved record of its authority, committed with it and reviewed in any change that edits it. `oskac check <file.osk> --update-baseline=authority.json` writes it, and only when the program has no diagnostics. CI runs `oskac check <file.osk> --baseline=authority.json`. There is no flag that lets a widening pass: approving one is a reviewed change to `authority.json`.
 
 ### Layout
 
-A program is one `.osk` file, or a package: an `oska.toml` (`[package]` with a `name` and a `version`) and modules under `src/`, where `src/main.osk` is the entry and `use pkg.a.b` imports `src/a/b.osk`. For a package, run `oskac check`, `oskac run` and `oskac test` in its directory, with no file. Items are private to their module until marked `pub(pkg)` (the whole package) or `pub` (its API); when `E0206` offers a fix, it adds that marker. A package can list `[dependencies]` and approve their authority in `[approved]`, read offline from the package cache; nothing fetches them yet. There are no re-exports or import renaming yet. `oskac build <file.osk>` (or `oskac build` in a package) writes an executable, on any host, that runs without `oskac`: for the host's platform (`linux-aarch64` where the host has no backend), or with `--target` and `linux-aarch64`, `linux-x86_64`, `macos-aarch64` or `macos-x86_64` for another one (`--target all` writes all four, named `<name>-<platform>`, into the `-o` directory); `-o out` names it.
+A program is one `.osk` file, or a package: an `oska.toml` (`[package]` with a `name` and a `version`) and modules under `src/`, where `src/main.osk` is the entry and `use pkg.a.b` imports `src/a/b.osk`. For a package, run `oskac check`, `oskac run` and `oskac test` in its directory, with no file. Items are private to their module until marked `pub(pkg)` (the whole package) or `pub` (its API); when `E0206` offers a fix, it adds that marker. A package can list `[dependencies]` and approve their authority in `[approved]`, read offline from the package cache; nothing fetches them yet. There are no re-exports or import renaming yet. `oskac build <file.osk>` (or `oskac build` in a package) writes an executable, on any host, that runs without `oskac`: for the host's platform (`linux-aarch64` where the host has no backend), or with `--target` and `linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` or `windows-x86_64` for another one (`--target all` writes all five, named `<name>-<platform>`, into the `-o` directory); `-o out` names it.
 
 ### Rules
 

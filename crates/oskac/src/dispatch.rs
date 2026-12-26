@@ -23,6 +23,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
+    // Only `parse` recovers from syntax errors.
+    if line.flags.recover && positional.first() != Some(&"parse") {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    }
     // Only `run` and `profile` take a limit: `check` is never mistaken
     // for a run.
     if !line.limits.is_empty() && !matches!(positional.first(), Some(&("run" | "profile"))) {
@@ -44,7 +49,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // Only `check` takes a baseline; `check` and `run` take a grant.
+    // `check` and `verify` take a baseline; `check` and `run` take a grant.
     let takes_gate = match gate {
         None => true,
         Some(Gate::Grant(_)) => match positional.first() {
@@ -53,6 +58,8 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             Some(&"profile") => flags.main,
             _ => false,
         },
+        // `verify` compares with a baseline, and writes none.
+        Some(Gate::Baseline(_)) => matches!(positional.first(), Some(&("check" | "verify"))),
         Some(_) => positional.first() == Some(&"check"),
     };
     if !takes_gate {
@@ -200,6 +207,14 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         oska_run::set_workers(count);
     }
     let filter = line.filter.as_deref();
+    // Only `context` and `effects` take a function; only `context` takes a position.
+    let first = positional.first();
+    if (line.function.is_some() && !matches!(first, Some(&("context" | "effects"))))
+        || (line.at.is_some() && first != Some(&"context"))
+    {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    }
     match positional.as_slice() {
         ["--version" | "-V"] => {
             if flags.json {
@@ -380,6 +395,30 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         ["fmt", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             fmt::command(rest.first().copied(), flags)
+        }
+        ["context", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            crate::context::command(
+                rest.first().copied(),
+                line.function.as_deref(),
+                line.at.as_deref(),
+                flags,
+            )
+        }
+        ["obligations", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            crate::obligations::command(rest.first().copied(), flags)
+        }
+        ["explain-type", name, rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            crate::explain_type::command(name, rest.first().copied(), flags.json)
+        }
+        ["effects", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            crate::effects::command(rest.first().copied(), line.function.as_deref(), flags)
+        }
+        ["verify", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
+            let baseline = match gate {
+                Some(Gate::Baseline(file)) => Some(file),
+                _ => None,
+            };
+            crate::verify::command(rest.first().copied(), baseline, flags)
         }
         ["explain", code] => explain::command(code, flags),
         ["doc", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {

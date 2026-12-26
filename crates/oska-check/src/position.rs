@@ -30,6 +30,7 @@ use oska_syntax::Span;
 
 use crate::authority::capability_bearing;
 use crate::collect::Decls;
+use crate::link::Modules;
 use crate::program::lower::{Resolution, Resolutions, Typing};
 use crate::ty::Ty;
 
@@ -99,6 +100,12 @@ pub struct Entry {
     /// use of one, from the checker's own types, never from the name's
     /// text; `false` where the type is unsolved.
     pub authority: bool,
+    /// For a local (a `let`, `for`, closure or pattern name, or the binding
+    /// of an `ensures`), the bytes where the name can be used: from the end
+    /// of its `let` statement, or of its own name, to the end of the block
+    /// or arm that holds it. `None` for anything else, a parameter included
+    /// (the whole function).
+    pub scope: Option<Span>,
 }
 
 /// Every name of a program, by file.
@@ -109,6 +116,35 @@ pub struct PositionIndex {
     pub files: Vec<String>,
     /// Sorted by file, then start, then end.
     pub entries: Vec<Entry>,
+    /// Every `todo()` call, in source order: what the code there may use.
+    pub holes: Vec<Hole>,
+}
+
+/// A `todo()` call, and what is in scope at it: the facts of the hole
+/// note (`hole.rs`) and of `oskac context`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hole {
+    /// Index into [`PositionIndex::files`].
+    pub file: usize,
+    /// The whole call.
+    pub span: Span,
+    /// The type the call must give, written as in source, when inference
+    /// solved it.
+    pub expected: Option<String>,
+    /// The values in scope: parameters and locals, outermost first, with a
+    /// shadowed name left out, then the module's constants by name.
+    pub names: Vec<HoleName>,
+}
+
+/// A value in scope at a [`Hole`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoleName {
+    pub name: String,
+    pub kind: Kind,
+    /// The name's type, written as in source, when known.
+    pub ty: Option<String>,
+    /// The value holds authority: its type is capability-bearing.
+    pub authority: bool,
 }
 
 impl PositionIndex {
@@ -161,6 +197,20 @@ impl PositionIndex {
                 *place = Place { file, span };
             }
             entry.initializer = entry.initializer.map(|span| locate(span).1);
+            entry.scope = entry.scope.map(|scope| Span {
+                start: locate(scope).1.start,
+                end: locate(Span {
+                    start: scope.end.saturating_sub(1).max(scope.start),
+                    end: scope.end,
+                })
+                .1
+                .end,
+            });
+        }
+        for hole in &mut self.holes {
+            let (file, span) = locate(hole.span);
+            hole.file = file;
+            hole.span = span;
         }
         self.files = files;
         self.entries
@@ -175,21 +225,26 @@ pub(crate) fn build(
     resolutions: &Resolutions,
     typing: &Typing,
     decls: &Decls,
+    modules: &Modules,
 ) -> PositionIndex {
     let mut builder = Builder {
+        modules,
         globals: Globals::collect(module),
         resolutions,
         typing,
         entries: Vec::new(),
         scopes: Vec::new(),
         generics: Vec::new(),
+        length_params: Vec::new(),
         self_type: None,
         decls,
         holders: HashSet::new(),
+        holes: Vec::new(),
     };
     builder.module(module);
     let mut entries = builder.entries;
     let holders = builder.holders;
+    let holes = builder.holes;
     let initializers: HashMap<Span, Span> = entries
         .iter()
         .filter(|e| e.role == Role::Definition)
@@ -213,6 +268,7 @@ pub(crate) fn build(
     PositionIndex {
         files: vec![String::new()],
         entries,
+        holes,
     }
 }
 
@@ -290,7 +346,7 @@ impl Globals {
                     }
                 }
             }
-            ItemKind::Use(_) | ItemKind::Test(_) => {}
+            ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Error => {}
         }
     }
 
@@ -343,6 +399,34 @@ pub fn type_text(ty: &ast::Type) -> String {
             }
         }
         TypeKind::Unit => "()".to_string(),
+        TypeKind::Length(digits) => digits.clone(),
+        TypeKind::LengthExpr { op, lhs, rhs } => {
+            let precedence = |ty: &ast::Type| match &ty.kind {
+                TypeKind::LengthExpr {
+                    op: ast::BinaryOp::Mul | ast::BinaryOp::Div | ast::BinaryOp::Rem,
+                    ..
+                } => 2,
+                TypeKind::LengthExpr { .. } => 1,
+                _ => 3,
+            };
+            let own = if matches!(
+                op,
+                ast::BinaryOp::Mul | ast::BinaryOp::Div | ast::BinaryOp::Rem
+            ) {
+                2
+            } else {
+                1
+            };
+            let side = |ty: &ast::Type, strict: bool| {
+                let text = type_text(ty);
+                if precedence(ty) < own || (strict && precedence(ty) == own) {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            };
+            format!("{} {} {}", side(lhs, false), op.text(), side(rhs, true))
+        }
         TypeKind::Fn {
             cap,
             params,
@@ -359,7 +443,7 @@ pub fn type_text(ty: &ast::Type) -> String {
 }
 
 /// A function's signature, as it reads in source.
-fn fn_signature(f: &FnDecl) -> String {
+pub(crate) fn fn_signature(f: &FnDecl) -> String {
     let mut params: Vec<String> = Vec::new();
     if let Some(receiver) = &f.receiver {
         params.push(if receiver.mutable { "var self" } else { "self" }.to_string());
@@ -373,7 +457,30 @@ fn fn_signature(f: &FnDecl) -> String {
         .return_type
         .as_ref()
         .map_or(String::new(), |t| format!(" -> {}", type_text(t)));
-    format!("fn {}({}){ret}", short(&f.name.name), params.join(", "))
+    let generics = if f.generics.is_empty() {
+        String::new()
+    } else {
+        let written: Vec<String> = f
+            .generics
+            .iter()
+            .map(|g| {
+                if g.is_const {
+                    format!("const {}: Int", g.name.name)
+                } else if g.bounds.is_empty() {
+                    g.name.name.clone()
+                } else {
+                    let bounds: Vec<String> = g.bounds.iter().map(type_text).collect();
+                    format!("{}: {}", g.name.name, bounds.join(" + "))
+                }
+            })
+            .collect();
+        format!("<{}>", written.join(", "))
+    };
+    format!(
+        "fn {}{generics}({}){ret}",
+        short(&f.name.name),
+        params.join(", ")
+    )
 }
 
 /// The last segment of an item's key: what the author wrote.
@@ -395,6 +502,9 @@ fn solved(ty: &Ty) -> Option<String> {
 }
 
 struct Builder<'a> {
+    /// Which module each part of the text is in, for the constants a hole
+    /// can name.
+    modules: &'a Modules,
     globals: Globals,
     resolutions: &'a Resolutions,
     typing: &'a Typing,
@@ -403,15 +513,70 @@ struct Builder<'a> {
     scopes: Vec<(String, Span, Kind)>,
     /// The generic parameters in scope, innermost last.
     generics: Vec<(String, Span)>,
+    /// The definition span of each length parameter (`const N: Int`), which
+    /// hover shows as written (ADR 0071).
+    length_params: Vec<Span>,
     /// The key of the type whose methods are being walked.
     self_type: Option<String>,
     decls: &'a Decls<'a>,
     /// The definition spans of the locals and parameters whose value holds
     /// authority.
     holders: HashSet<Span>,
+    /// Every `todo()` call met so far.
+    holes: Vec<Hole>,
 }
 
 impl Builder<'_> {
+    /// Record the `todo()` call `call`: its expected type and the values
+    /// in scope at it.
+    fn hole(&mut self, call: &Expr) {
+        let mut names: Vec<HoleName> = Vec::new();
+        for (name, span, kind) in &self.scopes {
+            let ty = self
+                .entries
+                .iter()
+                .rev()
+                .find(|e| e.role == Role::Definition && e.span == *span)
+                .and_then(|e| e.ty.clone());
+            // An inner binding hides an outer one of its name.
+            names.retain(|n| n.name != *name);
+            names.push(HoleName {
+                name: name.clone(),
+                kind: *kind,
+                ty,
+                authority: self.holders.contains(span),
+            });
+        }
+        // The constants of the module the call is in, not another's.
+        let module = self.modules.at(call.span.start);
+        let mut consts: Vec<(&str, &Option<String>)> = self
+            .globals
+            .values
+            .iter()
+            .filter(|(_, (span, kind, _))| {
+                *kind == Kind::Const && self.modules.at(span.start) == module
+            })
+            .map(|(name, (_, _, ty))| (short(name), ty))
+            .collect();
+        consts.sort();
+        for (name, ty) in consts {
+            if !names.iter().any(|n| n.name == name) {
+                names.push(HoleName {
+                    name: name.to_string(),
+                    kind: Kind::Const,
+                    ty: ty.clone(),
+                    authority: false,
+                });
+            }
+        }
+        self.holes.push(Hole {
+            file: 0,
+            span: call.span,
+            expected: self.type_of(call.span),
+            names,
+        });
+    }
+
     /// The kind of a reference to the type or trait `name`.
     fn type_kind(&self, name: &str) -> Kind {
         if self.globals.traits.contains(name) {
@@ -453,7 +618,28 @@ impl Builder<'_> {
             definition: definition.map(|span| Place { file: 0, span }),
             initializer: None,
             authority: false,
+            scope: None,
         });
+    }
+
+    /// Drop the locals above `mark`, which are in scope up to byte `end`,
+    /// and record that on their definitions.
+    fn close(&mut self, mark: usize, end: usize) {
+        for (_, span, _) in &self.scopes[mark..] {
+            if let Some(entry) = self
+                .entries
+                .iter_mut()
+                .rev()
+                .find(|e| e.role == Role::Definition && e.span == *span)
+            {
+                let start = entry.initializer.map_or(span.end, |i| i.end.max(span.end));
+                entry.scope = Some(Span {
+                    start,
+                    end: end.max(start),
+                });
+            }
+        }
+        self.scopes.truncate(mark);
     }
 
     fn define(&mut self, span: Span, kind: Kind, name: &str, ty: Option<String>) {
@@ -487,6 +673,7 @@ impl Builder<'_> {
                 self.expr(&c.value);
             }
             ItemKind::Test(t) => self.block(&t.body),
+            ItemKind::Error => {}
             ItemKind::Struct(s) => {
                 self.define(s.name.span, Kind::Type, &s.name.name, None);
                 let mark = self.generic_params(&s.generics);
@@ -584,7 +771,11 @@ impl Builder<'_> {
         for param in params {
             self.generics
                 .push((param.name.name.clone(), param.name.span));
-            self.define(param.name.span, Kind::TypeParam, &param.name.name, None);
+            let ty = param.is_const.then(|| {
+                self.length_params.push(param.name.span);
+                format!("const {}: Int", param.name.name)
+            });
+            self.define(param.name.span, Kind::TypeParam, &param.name.name, ty);
         }
         for param in params {
             for bound in &param.bounds {
@@ -645,7 +836,7 @@ impl Builder<'_> {
                 Kind::Local,
             ));
             self.expr(&ensures.cond);
-            self.scopes.truncate(mark);
+            self.close(mark, ensures.cond.span.end);
         }
         if let Some(body) = &f.body {
             self.block(body);
@@ -668,12 +859,16 @@ impl Builder<'_> {
                         None
                     };
                     if let Some(def) = generic {
+                        let ty = self
+                            .length_params
+                            .contains(&def)
+                            .then(|| format!("const {}: Int", first.name));
                         self.push(
                             first.span,
                             Kind::TypeParam,
                             Role::Reference,
                             &first.name,
-                            None,
+                            ty,
                             Some(def),
                         );
                     } else if let Some(def) = self.globals.types.get(&first.name).copied() {
@@ -691,7 +886,11 @@ impl Builder<'_> {
                     self.type_ref(arg);
                 }
             }
-            TypeKind::Unit => {}
+            TypeKind::Unit | TypeKind::Length(_) => {}
+            TypeKind::LengthExpr { lhs, rhs, .. } => {
+                self.type_ref(lhs);
+                self.type_ref(rhs);
+            }
             TypeKind::Fn {
                 params,
                 return_type,
@@ -739,7 +938,7 @@ impl Builder<'_> {
                         self.expr(value);
                     }
                 }
-                StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
                 StmtKind::For {
                     binding,
                     iter,
@@ -753,7 +952,7 @@ impl Builder<'_> {
                     self.scopes
                         .push((binding.name.clone(), binding.span, Kind::Local));
                     self.block(body);
-                    self.scopes.truncate(inner);
+                    self.close(inner, body.span.end);
                 }
                 StmtKind::While { cond, body } => {
                     self.expr(cond);
@@ -762,7 +961,7 @@ impl Builder<'_> {
                 StmtKind::Expr(expr) => self.expr(expr),
             }
         }
-        self.scopes.truncate(mark);
+        self.close(mark, block.span.end);
     }
 
     fn local(&self, name: &str) -> Option<(Span, Kind)> {
@@ -799,6 +998,7 @@ impl Builder<'_> {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::SinkStr { .. } => {}
             ExprKind::Str(parts) => {
                 for part in parts {
@@ -828,6 +1028,10 @@ impl Builder<'_> {
                 self.member(base, name, expr.span);
             }
             ExprKind::Call { callee, args } => {
+                if matches!(&callee.kind, ExprKind::Name(name) if name.name == crate::prelude::TODO)
+                {
+                    self.hole(expr);
+                }
                 self.expr(callee);
                 for arg in args {
                     self.expr(&arg.value);
@@ -863,7 +1067,7 @@ impl Builder<'_> {
                         .push((param.name.name.clone(), param.name.span, Kind::Local));
                 }
                 self.expr(body);
-                self.scopes.truncate(mark);
+                self.close(mark, body.span.end);
             }
             ExprKind::If {
                 cond,
@@ -890,7 +1094,7 @@ impl Builder<'_> {
                 self.scopes
                     .push((handle.name.clone(), handle.span, Kind::Local));
                 self.block(body);
-                self.scopes.truncate(mark);
+                self.close(mark, body.span.end);
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
@@ -901,7 +1105,7 @@ impl Builder<'_> {
                         self.expr(guard);
                     }
                     self.expr(&arm.body);
-                    self.scopes.truncate(mark);
+                    self.close(mark, arm.span.end);
                 }
             }
         }

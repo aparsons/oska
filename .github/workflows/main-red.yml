@@ -1,0 +1,52 @@
+name: Main red
+
+# Keeps one open issue "Main is red: <workflow>" while a workflow fails on
+# main, and closes it when that workflow passes on main's newest commit (the
+# review in docs/research/2026-12-ci-review.md, change 8: a compile error once
+# stayed on main for about six hours with nothing to say so). It watches the
+# CI, macOS and Windows workflows. It only opens, comments on and closes that issue;
+# scripts/main-red/sync-issue.sh holds the rules. Pull requests are not watched
+# (a red pull request is its author's to fix), and a scheduled run never
+# closes an issue (it runs only part of the jobs). A run that ends `cancelled` is
+# red only when a job hit its time limit (a timeout cancels the run; so does a
+# newer commit that replaces a waiting run, which is not a failure).
+#
+# `workflow_run` runs the workflow file and the scripts of the default branch,
+# with a token that can write issues, so nothing here runs code from a pull
+# request: the event's fields reach the script as environment variables, never
+# in the command text, and the script checks each before it uses it.
+
+on:
+  workflow_run:
+    workflows: [CI, macOS, Windows]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+# One run at a time for each workflow, so two finishing together cannot both
+# open the issue. A waiting run is not cancelled by the next: it is replaced,
+# which is enough, as each run reads the state when it starts.
+concurrency:
+  group: main-red-${{ github.event.workflow_run.name }}
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    if: github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: scripts/main-red/sync-issue.sh "$WORKFLOW" "$RUN_EVENT" "$CONCLUSION" "$RUN_URL" "$SHA"

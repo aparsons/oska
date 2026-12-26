@@ -5,10 +5,11 @@
 # Linux that ci.yml runs: symlinks, hard links and a component swapped
 # during a walk everywhere, and junctions and mount points on Windows.
 #
-# Linux runs on every push and pull request. macOS and Windows run only on
-# main, on spec/** and on dispatch (spec #711): they wait longest for a
-# runner. A pull request whose head is a pushed branch is skipped, because
-# the push run of the same commit is its check.
+# Linux runs on every push and pull request that the filters below match
+# (branches and paths), and on dispatch. macOS and Windows run only on main,
+# on spec/** and on dispatch (spec #711): they wait longest for a runner. A
+# pull request whose head is a pushed branch is skipped, because the push run
+# of the same commit is its check.
 #
 # Needs no configuration.
 
