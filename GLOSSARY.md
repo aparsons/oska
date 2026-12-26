@@ -679,11 +679,11 @@ What the checker knows about one `requires` or `ensures` clause, in the JSON rep
 _Avoid_: verification level, proof state, contract mode
 
 **Flow path**:
-The places in one function that a flagged value passes through, from where it got its trust flag, classification or secrecy to the place a rule refuses it, listed with a diagnostic.
+The places in one function that a flagged value passes through, from where it got its trust flag, classification or secrecy to the place a rule refuses it, listed with a diagnostic. Decided for spec #1449 and not built yet.
 _Avoid_: taint trace, taint path, stack trace
 
 **Vacuous contract**:
-A `requires` or `ensures` clause, or set of `requires` clauses, that promises nothing or can never hold. The release check rejects it.
+A `requires` or `ensures` clause, or set of `requires` clauses, that promises nothing or can never hold. The release check rejects it. Decided in ADR 0085 and not built yet.
 _Avoid_: empty contract, meaningless contract, trivial contract, contract lint
 
 ## Tooling
