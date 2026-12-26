@@ -39,10 +39,14 @@ struct Project {
     dir: Scratch,
 }
 
-fn keygen(at: &Path) -> bool {
+/// Make the key pair `dir/name`. `ssh-keygen` gets the bare name: on
+/// Windows it does not write to the `\\?\` path a `Scratch` has, and still
+/// reports success.
+fn keygen(dir: &Path, name: &str) -> bool {
     let made = Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-C", "policy-test", "-f"])
-        .arg(at)
+        .arg(name)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .output();
     match made {
@@ -176,7 +180,7 @@ fn try_bare(case: &str) -> Option<Project> {
     std::fs::create_dir_all(dir.join("home")).expect("a home");
     std::fs::create_dir_all(dir.join("keys")).expect("a key directory");
     for name in ["key", "own"] {
-        if !keygen(&dir.join("keys").join(name)) {
+        if !keygen(&dir.join("keys"), name) {
             return None;
         }
     }
