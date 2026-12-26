@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+// Each function below lets classified text reach a place that accepts a
+// lower level, so each gets one error with its flow path.
+
+struct Account {
+    email: Classified<String, Confidential>,
+    id: Int,
+}
+
+fn store(line: String) -> Int {
+    line.len()
+}
+
+// Text flowing to a lower level, through `let`, interpolation and a branch.
+fn lower_level(email: Classified<String, Confidential>, formal: Bool) -> Int {
+    let name = email
+    let line = "hello {name}"
+    let shown = if formal {
+        line
+    } else {
+        "hello"
+    }
+    store(shown)
+}
+
+// To a sink, from a field.
+fn printed(account: Account, io: Stdout) -> Result<(), IoError> {
+    io.println("account {account.email}")
+}
+
+// To a sink, from a call of another function.
+fn load() -> Classified<String, Restricted> {
+    "4111"
+}
+
+fn logged(log: Stderr) -> Result<(), IoError> {
+    let card = load()
+    log.println(card.trim())
+}
+
+// The path is that of the highest level, the one that was refused.
+fn mixed(
+    note: Classified<String, Internal>,
+    email: Classified<String, Confidential>,
+    io: Stdout,
+) -> Result<(), IoError> {
+    io.println("{note} {email}")
+}
+
+// Above a connection's ceiling: the level refused is above `Internal`.
+fn sent(
+    host: HostConnect<Internal>,
+    email: Classified<String, Confidential>,
+) -> Result<(), IoError> {
+    match host.connect() {
+        Ok(c) => {
+            let body = "to {email}"
+            let _ = c.send(body)
+            Ok(())
+        }
+        Err(e) => Err(e)
+    }
+}
+
+// After `lower`, the level comes from that call.
+fn lowered(
+    declass: Declassify,
+    email: Classified<String, Restricted>,
+    io: Stdout,
+) -> Result<(), IoError> {
+    let less = declass.lower(email, Internal)
+    io.println(less)
+}

@@ -700,7 +700,7 @@ impl Body<'_, '_, '_> {
         };
         // A result that comes from the arguments may come from the
         // receiver too.
-        if let Some(inputs) = self.result_sources.get_mut(&span) {
+        if let Some(inputs) = self.calls.result_sources.get_mut(&span) {
             inputs.push(base.span);
         }
         ty
@@ -755,7 +755,10 @@ impl Body<'_, '_, '_> {
         };
         let lowered = value.map_class(&mut |_| level);
         // Lowering a classification keeps the trust of the value.
-        self.result_sources.insert(span, vec![args[0].value.span]);
+        self.calls
+            .result_sources
+            .insert(span, vec![args[0].value.span]);
+        self.calls.lowered.insert(span);
         if let Some(generic) = callable.instance.first() {
             self.infer.unify(generic, &lowered);
         }
@@ -1016,7 +1019,26 @@ impl Body<'_, '_, '_> {
                 })
                 .map(|(_, arg)| arg.value.span)
                 .collect();
-            self.result_sources.insert(span, inputs);
+            self.calls.result_sources.insert(span, inputs);
+        }
+        // Read before anything is unified with them: only the levels the
+        // declaration writes are fixed here.
+        let written = |ty: &Ty| {
+            ty.classes()
+                .into_iter()
+                .filter(|class| class.level().unwrap_or(0) > 0)
+                .max_by_key(|class| class.level())
+        };
+        let declared = super::flow_path::Declared {
+            result: written(&callable.ret).unwrap_or_default(),
+            args: args
+                .iter()
+                .zip(&callable.params)
+                .filter_map(|(arg, (_, ty))| Some((arg.value.span, written(ty)?)))
+                .collect(),
+        };
+        if declared.result != Class::Public || !declared.args.is_empty() {
+            self.calls.declared.insert(span, declared);
         }
         if let Some(expected) = expected {
             let hint = match callable.joined {
@@ -1197,6 +1219,7 @@ impl Body<'_, '_, '_> {
             .into_iter()
             .max_by_key(|class| class.level().unwrap_or(0));
         if let Some(held) = highest.filter(|class| class.level().unwrap_or(0) > 0) {
+            self.refused_levels.push((value.span, held));
             let name = held.name();
             let text = self
                 .src

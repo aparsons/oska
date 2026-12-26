@@ -163,7 +163,13 @@ pub fn needs_newer_oskac(report: &CheckReport) -> bool {
 /// Whether the related places of a diagnostic with `code` are a **flow
 /// path**, which the human report prints.
 pub fn has_flow_path(code: &str) -> bool {
-    code == codes::UNTRUSTED_TEXT
+    matches!(
+        code,
+        codes::UNTRUSTED_TEXT
+            | codes::CLASSIFICATION_LOST
+            | codes::SINK_CEILING
+            | codes::HOST_CEILING
+    )
 }
 
 /// The diagnostic codes this crate reports.

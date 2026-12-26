@@ -118,6 +118,7 @@ impl Body<'_, '_, '_> {
         if let Some(held) =
             highest.filter(|c| c.level().unwrap_or(0) > ceiling.level().unwrap_or(0))
         {
+            self.refused_levels.push((value.span, held));
             let text = self
                 .src
                 .get(value.span.start..value.span.end)

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The **flow path** of a refused value (#1450): the parameter, field or
-//! call of this function where it got its flag, each step, and the place it
-//! is refused, as the diagnostic's related spans in that order.
+//! The **flow path** of a refused value (#1450, #1451): the parameter,
+//! field or call of this function where it got its flag, each step, and the
+//! place it is refused, as the diagnostic's related spans in that order.
+//! The flag is trust, or a classification at the level refused or above.
 //!
 //! The path is read back from the refused expression through the body's
 //! syntax. A step is taken only into a part whose checked type carries the
@@ -20,7 +21,41 @@ use oska_syntax::{Related, Span};
 
 use crate::infer::Holders;
 use crate::program::lower::{Resolution, Resolutions};
-use crate::ty::Ty;
+use crate::ty::{Class, Ty};
+
+/// The flag a path follows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Flag {
+    Untrusted,
+    /// Classified at this level or higher.
+    Classified(Class),
+}
+
+/// The level `class` has to reach to carry `Classified(level)`.
+fn reaches(class: Class, level: Class) -> bool {
+    class.level().unwrap_or(0) >= level.level().unwrap_or(0)
+}
+
+/// The classification levels a call's declaration writes, which come from
+/// the declaration and not from what the call is given.
+#[derive(Default)]
+pub(super) struct Declared {
+    /// The highest level written in the result.
+    pub(super) result: Class,
+    /// Each argument whose parameter writes a level, with the highest.
+    pub(super) args: Vec<(Span, Class)>,
+}
+
+/// What the checker found out about the body's calls.
+#[derive(Default)]
+pub(super) struct Calls {
+    /// For a call whose result's type comes from what it is given: the
+    /// spans of the receiver and arguments it comes from.
+    pub(super) result_sources: HashMap<Span, Vec<Span>>,
+    /// The calls of `Declassify.lower`, which write the result's level.
+    pub(super) lowered: HashSet<Span>,
+    pub(super) declared: HashMap<Span, Declared>,
+}
 
 /// The syntax of the body a path stays inside.
 #[derive(Clone, Copy)]
@@ -35,8 +70,8 @@ pub(super) enum Root<'a> {
 const MAX_BINDINGS: usize = 200;
 
 /// What the checker found out about the body's expressions.
-#[derive(Default)]
 pub(super) struct Facts {
+    flag: Flag,
     /// The expressions whose type carries the flag.
     carries: HashSet<Span>,
     /// Those whose type is itself declared to hold flagged text, so that a
@@ -47,39 +82,58 @@ pub(super) struct Facts {
 }
 
 impl Facts {
+    pub(super) fn new(flag: Flag) -> Facts {
+        Facts {
+            flag,
+            carries: HashSet::new(),
+            holder_typed: HashSet::new(),
+            yields: HashSet::new(),
+        }
+    }
+
     /// Note the solved type `ty` of the expression at `span`.
     pub(super) fn note(&mut self, span: Span, ty: &Ty, holders: &Holders) {
-        if carries(ty, holders) {
+        if carries(ty, holders, self.flag) {
             self.carries.insert(span);
         }
-        if matches!(ty, Ty::Named(name, ..) if holders.untrusted.contains(name.as_str())) {
+        if matches!(ty, Ty::Named(name, ..) if held(name, holders, self.flag)) {
             self.holder_typed.insert(span);
         }
-        if yields(ty, holders) {
+        if yields(ty, holders, self.flag) {
             self.yields.insert(span);
         }
     }
 }
 
-/// Whether a value of type `ty` can hold untrusted text.
-fn carries(ty: &Ty, holders: &Holders) -> bool {
+/// Whether a type named `name` is itself declared to hold flagged text.
+fn held(name: &str, holders: &Holders, flag: Flag) -> bool {
+    match flag {
+        Flag::Untrusted => holders.untrusted.contains(name),
+        Flag::Classified(level) => holders.class.get(name).is_some_and(|c| reaches(*c, level)),
+    }
+}
+
+/// Whether a value of type `ty` can hold text with the flag.
+fn carries(ty: &Ty, holders: &Holders, flag: Flag) -> bool {
     match ty {
         Ty::Named(name, args, _) => {
-            !ty.untrusted_names().is_empty()
-                || holders.untrusted.contains(name.as_str())
-                || args.iter().any(|arg| carries(arg, holders))
+            let own = match flag {
+                Flag::Untrusted => !ty.untrusted_names().is_empty(),
+                Flag::Classified(level) => ty.classes().iter().any(|c| reaches(*c, level)),
+            };
+            own || held(name, holders, flag) || args.iter().any(|arg| carries(arg, holders, flag))
         }
         // A type parameter may be instantiated with untrusted text.
-        Ty::Param(_) => true,
+        Ty::Param(_) => flag == Flag::Untrusted,
         _ => false,
     }
 }
 
 /// Whether `ty` is, or is given, a function whose result carries the flag.
-fn yields(ty: &Ty, holders: &Holders) -> bool {
+fn yields(ty: &Ty, holders: &Holders, flag: Flag) -> bool {
     match ty {
-        Ty::Fn { ret, .. } => carries(ret, holders) || yields(ret, holders),
-        Ty::Named(_, args, _) => args.iter().any(|arg| yields(arg, holders)),
+        Ty::Fn { ret, .. } => carries(ret, holders, flag) || yields(ret, holders, flag),
+        Ty::Named(_, args, _) => args.iter().any(|arg| yields(arg, holders, flag)),
         _ => false,
     }
 }
@@ -91,6 +145,8 @@ struct Def<'a> {
     message: String,
     /// An assignment to a field, which replaces only part of the value.
     partial: bool,
+    /// A `let` with a written type, which may itself give the flag.
+    annotated: bool,
 }
 
 /// A name the body binds.
@@ -173,13 +229,16 @@ impl<'a> Index<'a> {
 
     fn stmt(&mut self, stmt: &'a Stmt, resolutions: &Resolutions) {
         match &stmt.kind {
-            StmtKind::Let { name, value, .. } => {
+            StmtKind::Let {
+                name, ty, value, ..
+            } => {
                 self.expr(value, resolutions);
                 let def = Def {
                     values: vec![value],
                     at: name.span,
                     message: format!("bound to `{}`", name.name),
                     partial: false,
+                    annotated: ty.is_some(),
                 };
                 self.bind(name, "declared type of", Some(def));
             }
@@ -194,6 +253,7 @@ impl<'a> Index<'a> {
                         at: target.span,
                         message,
                         partial: matches!(target.kind, ExprKind::Field { .. }),
+                        annotated: false,
                     });
                 } else if on_self(target) {
                     self.self_writes.push(value);
@@ -216,6 +276,7 @@ impl<'a> Index<'a> {
                     at: binding.span,
                     message: format!("each item is bound to `{}`", binding.name),
                     partial: false,
+                    annotated: false,
                 };
                 self.bind(binding, "loop variable", Some(def));
                 self.block(body, resolutions);
@@ -341,6 +402,7 @@ impl<'a> Index<'a> {
                 at: call.span,
                 message,
                 partial: false,
+                annotated: false,
             });
         } else if on_self(base) {
             self.self_writes.extend(args.iter().map(|a| &a.value));
@@ -357,6 +419,7 @@ impl<'a> Index<'a> {
                     at: name.span,
                     message: format!("matched into `{}`", name.name),
                     partial: false,
+                    annotated: false,
                 };
                 self.bind(name, "pattern binding", Some(def));
             }
@@ -404,10 +467,6 @@ fn step(message: impl Into<String>, span: Span) -> Related {
     }
 }
 
-fn source(what: &str, name: &str, span: Span) -> Vec<Related> {
-    vec![step(format!("untrusted from {what} `{name}`"), span)]
-}
-
 fn then(mut path: Vec<Related>, message: impl Into<String>, span: Span) -> Vec<Related> {
     path.push(step(message, span));
     path
@@ -417,9 +476,7 @@ fn then(mut path: Vec<Related>, message: impl Into<String>, span: Span) -> Vec<R
 pub(super) struct Paths<'a, 'f> {
     index: Index<'a>,
     facts: &'f Facts,
-    /// For a call whose result's type comes from what it is given: the
-    /// spans of the receiver and arguments it comes from.
-    result_sources: &'f HashMap<Span, Vec<Span>>,
+    calls: &'f Calls,
     resolutions: &'f Resolutions,
 }
 
@@ -456,7 +513,7 @@ impl<'a, 'f> Paths<'a, 'f> {
     pub(super) fn new(
         root: Root<'a>,
         facts: &'f Facts,
-        result_sources: &'f HashMap<Span, Vec<Span>>,
+        calls: &'f Calls,
         resolutions: &'f Resolutions,
     ) -> Self {
         let mut index = Index::default();
@@ -464,9 +521,24 @@ impl<'a, 'f> Paths<'a, 'f> {
         Paths {
             index,
             facts,
-            result_sources,
+            calls,
             resolutions,
         }
+    }
+
+    /// How the step where a path starts begins.
+    fn origin(&self) -> String {
+        match self.facts.flag {
+            Flag::Untrusted => "untrusted".to_string(),
+            Flag::Classified(level) => format!("classified `{}`", level.name()),
+        }
+    }
+
+    fn source(&self, what: &str, name: &str, span: Span) -> Path {
+        vec![step(
+            format!("{} from {what} `{name}`", self.origin()),
+            span,
+        )]
     }
 
     /// The path of the value refused at `sink`, ending there; empty when
@@ -568,7 +640,7 @@ impl<'a, 'f> Paths<'a, 'f> {
     /// The path that starts at `self`, unless something was written into it.
     fn self_value(&self, span: Span, walk: &mut Walk) -> Path {
         walk.unsure |= self.any_carries(&self.index.self_writes);
-        vec![step("untrusted from `self`", span)]
+        vec![step(format!("{} from `self`", self.origin()), span)]
     }
 
     fn any_carries(&self, values: &[&Expr]) -> bool {
@@ -600,7 +672,7 @@ impl<'a, 'f> Paths<'a, 'f> {
         from_base: impl FnOnce() -> Option<Path>,
     ) -> Option<Path> {
         if self.facts.holder_typed.contains(&base) || !self.facts.carries.contains(&base) {
-            return Some(source("the field", name, span));
+            return Some(self.source("the field", name, span));
         }
         Some(then(from_base()?, format!("the field `{name}`"), span))
     }
@@ -621,13 +693,17 @@ impl<'a, 'f> Paths<'a, 'f> {
         let name = &binding.name.name;
         if binding.defs.is_empty() {
             let what = format!("the {}", binding.start);
-            return Some(source(&what, name, binding.name.span));
+            return Some(self.source(&what, name, binding.name.span));
         }
         only(&binding.defs, walk, |def, walk| {
             if def.partial {
                 walk.unsure |= self.any_carries(&def.values);
                 return None;
             }
+            // Its written type is a second source beside the assignments
+            // when the first value does not carry the flag.
+            walk.unsure |=
+                def.annotated && binding.defs.len() > 1 && !self.any_carries(&def.values);
             let path = only(&def.values, walk, |v, walk| self.trace(v, walk))?;
             Some(then(path, def.message.clone(), def.at))
         })
@@ -683,11 +759,24 @@ impl<'a, 'f> Paths<'a, 'f> {
             ExprKind::Name(ident) => (None, Some(&ident.name)),
             _ => (None, None),
         };
-        let Some(sources) = self.result_sources.get(&expr.span) else {
-            return Some(match name {
-                Some(name) => source("this call of", name, expr.span),
-                None => vec![step("untrusted from this call", expr.span)],
-            });
+        let start = || match name {
+            Some(name) => self.source("this call of", name, expr.span),
+            None => vec![step(format!("{} from this call", self.origin()), expr.span)],
+        };
+        // A level the call writes is its own, whatever it is given.
+        let level = match self.facts.flag {
+            Flag::Classified(level) => Some(level),
+            Flag::Untrusted => None,
+        };
+        let declared = self.calls.declared.get(&expr.span);
+        if level.is_some_and(|level| {
+            self.calls.lowered.contains(&expr.span)
+                || declared.is_some_and(|d| reaches(d.result, level))
+        }) {
+            return Some(start());
+        }
+        let Some(sources) = self.calls.result_sources.get(&expr.span) else {
+            return Some(start());
         };
         let resolution = self.resolutions.get(&expr.span);
         let values = || receiver.into_iter().chain(args.iter().map(|a| &a.value));
@@ -695,6 +784,21 @@ impl<'a, 'f> Paths<'a, 'f> {
             || values().any(|v| self.facts.yields.contains(&v.span))
             || (matches!(resolution, Some(Resolution::Construct(_))) && args.len() > 1)
         {
+            walk.unsure = true;
+            return None;
+        }
+        // For a classification, a value the result's type does not come
+        // from by its declaration could still be where the level came from.
+        if level.is_some_and(|level| {
+            values().any(|v| {
+                let written = declared.is_some_and(|d| {
+                    d.args
+                        .iter()
+                        .any(|(span, class)| *span == v.span && reaches(*class, level))
+                });
+                self.facts.carries.contains(&v.span) && (written || !sources.contains(&v.span))
+            })
+        }) {
             walk.unsure = true;
             return None;
         }

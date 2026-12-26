@@ -389,9 +389,10 @@ pub struct Body<'c, 'd, 'a> {
     mentions: Vec<Vec<usize>>,
     /// Where this body's diagnostics start in `out`.
     first_diagnostic: usize,
-    /// For each call whose result's type comes from what it is given: the
-    /// spans of the receiver and arguments it comes from, for flow paths.
-    result_sources: std::collections::HashMap<Span, Vec<Span>>,
+    /// What flow paths need to know about each call.
+    calls: flow_path::Calls,
+    /// Each refused classification: where, and the level refused.
+    refused_levels: Vec<(Span, crate::ty::Class)>,
     /// Checking a contract clause, where only pure functions may be
     /// called.
     in_contract: bool,
@@ -488,7 +489,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             lower,
             infer: Infer::default(),
             first_diagnostic: out.diagnostics.len(),
-            result_sources: Default::default(),
+            calls: Default::default(),
+            refused_levels: Vec::new(),
             out,
             locals: Vec::new(),
             receiver: None,
@@ -691,24 +693,39 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         }
     }
 
-    /// Give each of the body's `E0300`s its flow path.
+    /// Give each of the body's trust and classification errors its flow
+    /// path.
     fn flow_paths(&mut self, root: flow_path::Root) {
-        let refused = |d: &Diagnostic| crate::has_flow_path(d.code);
-        let diagnostics = &self.out.diagnostics[self.first_diagnostic..];
-        if !diagnostics.iter().any(refused) {
-            return;
+        let mut wanted: Vec<(usize, flow_path::Flag)> = Vec::new();
+        let diagnostics = self.out.diagnostics.iter().enumerate();
+        for (at, diagnostic) in diagnostics.skip(self.first_diagnostic) {
+            if !crate::has_flow_path(diagnostic.code) {
+                continue;
+            }
+            let flag = if diagnostic.code == codes::UNTRUSTED_TEXT {
+                flow_path::Flag::Untrusted
+            } else {
+                let refused = self
+                    .refused_levels
+                    .iter()
+                    .find(|(span, _)| *span == diagnostic.span);
+                let Some((_, level)) = refused else { continue };
+                flow_path::Flag::Classified(*level)
+            };
+            wanted.push((at, flag));
         }
         let holders = self.items.holders();
-        let mut facts = flow_path::Facts::default();
-        for (span, ty) in &self.typed {
-            facts.note(*span, &self.infer.resolve(ty), &holders);
-        }
-        let paths =
-            flow_path::Paths::new(root, &facts, &self.result_sources, &self.out.resolutions);
-        for diagnostic in &mut self.out.diagnostics[self.first_diagnostic..] {
-            if refused(diagnostic) {
+        while let Some(&(_, flag)) = wanted.first() {
+            let mut facts = flow_path::Facts::new(flag);
+            for (span, ty) in &self.typed {
+                facts.note(*span, &self.infer.settled(ty), &holders);
+            }
+            let paths = flow_path::Paths::new(root, &facts, &self.calls, &self.out.resolutions);
+            for &(at, _) in wanted.iter().filter(|(_, f)| *f == flag) {
+                let diagnostic = &mut self.out.diagnostics[at];
                 diagnostic.related = paths.to(diagnostic.span);
             }
+            wanted.retain(|(_, f)| *f != flag);
         }
     }
 
@@ -1007,6 +1024,9 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 // the highest the value holds and the lowest the slot takes.
                 let value = self.src.get(span.start..span.end).unwrap_or("this value");
                 let (held, ceiling) = self.class_names(&actual, &expected);
+                if let Some(level) = crate::ty::Class::named(held) {
+                    self.refused_levels.push((span, level));
+                }
                 self.error(
                     codes::CLASSIFICATION_LOST,
                     format!(

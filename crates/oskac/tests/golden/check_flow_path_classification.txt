@@ -1,0 +1,39 @@
+crates/oskac/tests/fixtures/flow_path_classification.osk:23:11: error[E0321]: expected `String`, found `Classified<String, Confidential>`: `shown` is `Confidential` and cannot be used where `Public` is required; classification flows up, never down, so use it in a slot that is `Confidential` or higher (bytes 593..598)
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:15:16: classified `Confidential` from the parameter `email`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:16:9: bound to `name`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:17:24: interpolated into a string
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:17:9: bound to `line`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:19:9: the value of this `if` branch
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:18:9: bound to `shown`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:23:11: refused here
+crates/oskac/tests/fixtures/flow_path_classification.osk:28:16: error[E0323]: `"account {account.email}"` is `Confidential`, above `Public`, the ceiling of `Stdout.println`: `Stdout.println` accepts only `Public` text and bytes, and code cannot raise its own ceiling; print a `Public` value, such as a count or a fixed message, or leave this value out (bytes 712..737)
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:28:26: classified `Confidential` from the field `email`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:28:26: interpolated into a string
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:28:16: refused here
+crates/oskac/tests/fixtures/flow_path_classification.osk:38:17: error[E0323]: `card.trim()` is `Restricted`, above `Public`, the ceiling of `Stderr.println`: `Stderr.println` accepts only `Public` text and bytes, and code cannot raise its own ceiling; print a `Public` value, such as a count or a fixed message, or leave this value out (bytes 935..946)
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:37:16: classified `Restricted` from this call of `load`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:37:9: bound to `card`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:38:17: through `trim`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:38:17: refused here
+crates/oskac/tests/fixtures/flow_path_classification.osk:47:16: error[E0323]: `"{note} {email}"` is `Confidential`, above `Public`, the ceiling of `Stdout.println`: `Stdout.println` accepts only `Public` text and bytes, and code cannot raise its own ceiling; print a `Public` value, such as a count or a fixed message, or leave this value out (bytes 1172..1188)
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:44:5: classified `Confidential` from the parameter `email`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:47:25: interpolated into a string
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:47:16: refused here
+crates/oskac/tests/fixtures/flow_path_classification.osk:58:28: error[E0328]: `body` is `Confidential`, above `Internal`, the ceiling of this connection's host capability: a send accepts only text and bytes up to the ceiling, and code cannot raise its own; send a `Internal` value, or lower this one with a `Declassify` that `main` passes down (bytes 1488..1492)
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:53:5: classified `Confidential` from the parameter `email`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:57:29: interpolated into a string
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:57:17: bound to `body`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:58:28: refused here
+crates/oskac/tests/fixtures/flow_path_classification.osk:72:16: error[E0323]: `less` is `Internal`, above `Public`, the ceiling of `Stdout.println`: `Stdout.println` accepts only `Public` text and bytes, and code cannot raise its own ceiling; print a `Public` value, such as a count or a fixed message, or leave this value out (bytes 1791..1795)
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:71:16: classified `Internal` from this call of `lower`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:71:9: bound to `less`
+    flow: crates/oskac/tests/fixtures/flow_path_classification.osk:72:16: refused here
+fn store: pure
+fn lower_level: pure
+fn printed: Stdout (io)
+fn load: pure
+fn logged: Stderr (log)
+fn mixed: Stdout (io)
+fn sent: HostConnect<Internal> (host)
+fn lowered: Declassify (declass), Stdout (io)
+crates/oskac/tests/fixtures/flow_path_classification.osk:71:16: audit: lower (bytes 1745..1775)
