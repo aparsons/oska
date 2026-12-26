@@ -591,6 +591,10 @@ impl Body<'_, '_, '_> {
         if self.removed_path_method(&receiver, base, &name.name, args, span) {
             return Ty::Error;
         }
+        if self.is_secret(&receiver) {
+            // For the flow path of a method a secret lacks.
+            self.refused_secrets.push((name.span, base.span));
+        }
         let found = self.find_method(&receiver, name);
         let Some(sig) = found else {
             self.infer_args(args);
@@ -1036,8 +1040,19 @@ impl Body<'_, '_, '_> {
                 .zip(&callable.params)
                 .filter_map(|(arg, (_, ty))| Some((arg.value.span, written(ty)?)))
                 .collect(),
+            secret_result: super::flow_path::names_secret(&callable.ret),
+            secret_args: args
+                .iter()
+                .zip(&callable.params)
+                .filter(|(_, (_, ty))| super::flow_path::names_secret(ty))
+                .map(|(arg, _)| arg.value.span)
+                .collect(),
         };
-        if declared.result != Class::Public || !declared.args.is_empty() {
+        if declared.result != Class::Public
+            || !declared.args.is_empty()
+            || declared.secret_result
+            || !declared.secret_args.is_empty()
+        {
             self.calls.declared.insert(span, declared);
         }
         if let Some(expected) = expected {

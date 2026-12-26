@@ -170,6 +170,20 @@ pub fn has_flow_path(code: &str) -> bool {
             | codes::CLASSIFICATION_LOST
             | codes::SINK_CEILING
             | codes::HOST_CEILING
+    ) || is_secret_use(code)
+}
+
+/// Whether `code` refuses a use of a secret, whose flow path is of secrecy.
+fn is_secret_use(code: &str) -> bool {
+    matches!(
+        code,
+        codes::SECRET_INTERPOLATED
+            | codes::SECRET_COMPARED
+            | codes::SECRET_DISPLAYED
+            | codes::SECRET_BRANCH
+            | codes::SECRET_ADDRESS
+            | codes::SECRET_VARIABLE_TIME
+            | codes::SECRET_ORDERED
     )
 }
 

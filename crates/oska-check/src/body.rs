@@ -393,6 +393,9 @@ pub struct Body<'c, 'd, 'a> {
     calls: flow_path::Calls,
     /// Each refused classification: where, and the level refused.
     refused_levels: Vec<(Span, crate::ty::Class)>,
+    /// For each secret error whose value is known: the error's span and
+    /// the value's, for its flow path.
+    refused_secrets: Vec<(Span, Span)>,
     /// Checking a contract clause, where only pure functions may be
     /// called.
     in_contract: bool,
@@ -491,6 +494,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             first_diagnostic: out.diagnostics.len(),
             calls: Default::default(),
             refused_levels: Vec::new(),
+            refused_secrets: Vec::new(),
             out,
             locals: Vec::new(),
             receiver: None,
@@ -693,39 +697,58 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         }
     }
 
-    /// Give each of the body's trust and classification errors its flow
-    /// path.
+    /// Give each of the body's trust, classification and secret errors its
+    /// flow path.
     fn flow_paths(&mut self, root: flow_path::Root) {
-        let mut wanted: Vec<(usize, flow_path::Flag)> = Vec::new();
+        // The diagnostic, the flag, and the span of the refused value.
+        let mut wanted: Vec<(usize, flow_path::Flag, Span)> = Vec::new();
         let diagnostics = self.out.diagnostics.iter().enumerate();
         for (at, diagnostic) in diagnostics.skip(self.first_diagnostic) {
             if !crate::has_flow_path(diagnostic.code) {
                 continue;
             }
-            let flag = if diagnostic.code == codes::UNTRUSTED_TEXT {
-                flow_path::Flag::Untrusted
-            } else {
-                let refused = self
-                    .refused_levels
+            let wants = if diagnostic.code == codes::UNTRUSTED_TEXT {
+                Some((flow_path::Flag::Untrusted, diagnostic.span))
+            } else if crate::is_secret_use(diagnostic.code) {
+                let mut values = self
+                    .refused_secrets
                     .iter()
-                    .find(|(span, _)| *span == diagnostic.span);
-                let Some((_, level)) = refused else { continue };
-                flow_path::Flag::Classified(*level)
+                    .filter(|(span, _)| *span == diagnostic.span)
+                    .map(|(_, value)| *value);
+                let value = values.next();
+                value
+                    .filter(|first| values.all(|other| other == *first))
+                    .map(|value| (flow_path::Flag::Secret, value))
+            } else {
+                self.refused_levels
+                    .iter()
+                    .find(|(span, _)| *span == diagnostic.span)
+                    .map(|(_, level)| (flow_path::Flag::Classified(*level), diagnostic.span))
             };
-            wanted.push((at, flag));
+            let Some((flag, value)) = wants else { continue };
+            wanted.push((at, flag, value));
         }
         let holders = self.items.holders();
-        while let Some(&(_, flag)) = wanted.first() {
+        while let Some(&(_, flag, _)) = wanted.first() {
             let mut facts = flow_path::Facts::new(flag);
             for (span, ty) in &self.typed {
-                facts.note(*span, &self.infer.settled(ty), &holders);
+                let ty = self.infer.settled(ty);
+                if flag == flow_path::Flag::Secret {
+                    facts.note_secret(*span, &ty, &|ty| self.holds_secret(ty));
+                } else {
+                    facts.note(*span, &ty, &holders);
+                }
             }
             let paths = flow_path::Paths::new(root, &facts, &self.calls, &self.out.resolutions);
-            for &(at, _) in wanted.iter().filter(|(_, f)| *f == flag) {
-                let diagnostic = &mut self.out.diagnostics[at];
-                diagnostic.related = paths.to(diagnostic.span);
+            let found: Vec<_> = wanted
+                .iter()
+                .filter(|(_, f, _)| *f == flag)
+                .map(|&(at, _, value)| (at, paths.to(value, self.out.diagnostics[at].span)))
+                .collect();
+            for (at, path) in found {
+                self.out.diagnostics[at].related = path;
             }
-            wanted.retain(|(_, f)| *f != flag);
+            wanted.retain(|(_, f, _)| *f != flag);
         }
     }
 
@@ -738,7 +761,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         let ty = self.infer(cond);
         self.in_contract = outer;
         if self.is_secret(&ty) {
-            self.secret_branch(&format!("a `{keyword}` condition"), cond.span, None);
+            let what = format!("a `{keyword}` condition");
+            self.secret_branch(&what, cond.span, Some(cond.span), None);
             return;
         }
         if !self.infer.unify(&ty, &Ty::bool()) {
@@ -1141,13 +1165,13 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     fn range_expr(&mut self, expr: &Expr, start: &Expr, end: &Expr) -> Ty {
         let ty = self.infer(start);
         if self.is_secret(&ty) {
-            self.secret_branch("a range bound", start.span, None);
+            self.secret_branch("a range bound", start.span, Some(start.span), None);
             self.infer(end);
             return Ty::Error;
         }
         let end_ty = self.expr(end, Some(&ty));
         if self.is_secret(&end_ty) {
-            self.secret_branch("a range bound", end.span, None);
+            self.secret_branch("a range bound", end.span, Some(end.span), None);
             return Ty::Error;
         }
         let ty = self.expect(&end_ty, &ty, end.span);

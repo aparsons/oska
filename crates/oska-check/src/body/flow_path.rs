@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The **flow path** of a refused value (#1450, #1451): the parameter,
-//! field or call of this function where it got its flag, each step, and the
-//! place it is refused, as the diagnostic's related spans in that order.
-//! The flag is trust, or a classification at the level refused or above.
+//! The **flow path** of a refused value (#1450, #1451, #1452): the
+//! parameter, field or call of this function where it got its flag, each
+//! step, and the place it is refused, as the diagnostic's related spans in
+//! that order. The flag is trust, a classification at the level refused or
+//! above, or secrecy.
 //!
 //! The path is read back from the refused expression through the body's
 //! syntax. A step is taken only into a part whose checked type carries the
@@ -21,7 +22,8 @@ use oska_syntax::{Related, Span};
 
 use crate::infer::Holders;
 use crate::program::lower::{Resolution, Resolutions};
-use crate::ty::{Class, Ty};
+use crate::program::Callee;
+use crate::ty::{self, Class, Ty};
 
 /// The flag a path follows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,8 @@ pub(super) enum Flag {
     Untrusted,
     /// Classified at this level or higher.
     Classified(Class),
+    /// A `Secret`, or a value that holds one.
+    Secret,
 }
 
 /// The level `class` has to reach to carry `Classified(level)`.
@@ -44,6 +48,10 @@ pub(super) struct Declared {
     pub(super) result: Class,
     /// Each argument whose parameter writes a level, with the highest.
     pub(super) args: Vec<(Span, Class)>,
+    /// Whether a `Secret` is written in the result.
+    pub(super) secret_result: bool,
+    /// The arguments whose parameter writes a `Secret`.
+    pub(super) secret_args: Vec<Span>,
 }
 
 /// What the checker found out about the body's calls and field reads.
@@ -89,6 +97,17 @@ impl Facts {
         }
     }
 
+    /// Note the solved type `ty` of the expression at `span`, where
+    /// `holds` says whether a type holds a `Secret`.
+    pub(super) fn note_secret(&mut self, span: Span, ty: &Ty, holds: &dyn Fn(&Ty) -> bool) {
+        if holds(ty) {
+            self.carries.insert(span);
+        }
+        if yields_secret(ty, holds) {
+            self.yields.insert(span);
+        }
+    }
+
     /// Note the solved type `ty` of the expression at `span`.
     pub(super) fn note(&mut self, span: Span, ty: &Ty, holders: &Holders) {
         if carries(ty, holders, self.flag) {
@@ -105,6 +124,22 @@ fn held(name: &str, holders: &Holders, flag: Flag) -> bool {
     match flag {
         Flag::Untrusted => holders.untrusted.contains(name),
         Flag::Classified(level) => holders.class.get(name).is_some_and(|c| reaches(*c, level)),
+        // Secrecy is noted by `Facts::note_secret`.
+        Flag::Secret => false,
+    }
+}
+
+/// Whether the type `ty` is written with a `Secret` in it.
+pub(super) fn names_secret(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named(name, args, _) if name == ty::SECRET || args.iter().any(names_secret))
+}
+
+/// Whether `ty` is, or is given, a function whose result holds a `Secret`.
+fn yields_secret(ty: &Ty, holds: &dyn Fn(&Ty) -> bool) -> bool {
+    match ty {
+        Ty::Fn { ret, .. } => holds(ret) || yields_secret(ret, holds),
+        Ty::Named(_, args, _) => args.iter().any(|arg| yields_secret(arg, holds)),
+        _ => false,
     }
 }
 
@@ -113,6 +148,7 @@ fn writes(ty: &Ty, flag: Flag) -> bool {
     match flag {
         Flag::Untrusted => !ty.untrusted_names().is_empty(),
         Flag::Classified(level) => ty.classes().iter().any(|c| reaches(*c, level)),
+        Flag::Secret => names_secret(ty),
     }
 }
 
@@ -168,6 +204,8 @@ struct Index<'a> {
     exprs: HashMap<Span, &'a Expr>,
     /// The bindings in scope while the body is walked, innermost last.
     scope: Vec<usize>,
+    /// The path of each interpolation hole, by the hole's span.
+    holes: HashMap<Span, &'a [Ident]>,
     /// The values written into `self` or a part of it.
     self_writes: Vec<&'a Expr>,
 }
@@ -298,7 +336,8 @@ impl<'a> Index<'a> {
             ExprKind::Name(ident) => self.read(ident),
             ExprKind::Str(parts) => {
                 for part in parts {
-                    if let StrPart::Hole { path, .. } = part {
+                    if let StrPart::Hole { path, span } = part {
+                        self.holes.insert(*span, path);
                         if let Some(first) = path.first() {
                             self.read(first);
                         }
@@ -532,6 +571,7 @@ impl<'a, 'f> Paths<'a, 'f> {
         match self.facts.flag {
             Flag::Untrusted => "untrusted".to_string(),
             Flag::Classified(level) => format!("classified `{}`", level.name()),
+            Flag::Secret => "secret".to_string(),
         }
     }
 
@@ -542,14 +582,17 @@ impl<'a, 'f> Paths<'a, 'f> {
         )]
     }
 
-    /// The path of the value refused at `sink`, ending there; empty when
-    /// there is no exact one.
-    pub(super) fn to(&self, sink: Span) -> Path {
-        let Some(&expr) = self.index.exprs.get(&sink) else {
-            return Vec::new();
-        };
+    /// The path of the value at `value`, an expression or an interpolation
+    /// hole, refused at `sink` and ending there; empty when there is no
+    /// exact one.
+    pub(super) fn to(&self, value: Span, sink: Span) -> Path {
         let mut walk = Walk::default();
-        match self.trace(expr, &mut walk) {
+        let path = match (self.index.exprs.get(&value), self.index.holes.get(&value)) {
+            (Some(&expr), _) => self.trace(expr, &mut walk),
+            (None, Some(hole)) => self.hole_value(hole, &mut walk).map(|(path, _)| path),
+            (None, None) => None,
+        };
+        match path {
             Some(path) if !walk.unsure => then(path, "refused here", sink),
             _ => Vec::new(),
         }
@@ -715,6 +758,12 @@ impl<'a, 'f> Paths<'a, 'f> {
 
     /// The path up to an interpolation hole, `{name}` or `{name.field}`.
     fn hole(&self, path: &[Ident], walk: &mut Walk) -> Option<Path> {
+        let (steps, whole) = self.hole_value(path, walk)?;
+        Some(then(steps, "interpolated into a string", whole))
+    }
+
+    /// The path up to the value an interpolation hole reads, and its span.
+    fn hole_value(&self, path: &[Ident], walk: &mut Walk) -> Option<(Path, Span)> {
         let (first, fields) = path.split_first()?;
         let mut span = first.span;
         let whole = Span {
@@ -742,7 +791,7 @@ impl<'a, 'f> Paths<'a, 'f> {
                 false => None,
             };
         }
-        Some(then(steps?, "interpolated into a string", whole))
+        Some((steps?, whole))
     }
 
     /// The path up to the call `expr`: through what it is given when its
@@ -766,22 +815,36 @@ impl<'a, 'f> Paths<'a, 'f> {
             Some(name) => self.source("this call of", name, expr.span),
             None => vec![step(format!("{} from this call", self.origin()), expr.span)],
         };
-        // A level the call writes is its own, whatever it is given.
-        let level = match self.facts.flag {
-            Flag::Classified(level) => Some(level),
-            Flag::Untrusted => None,
-        };
+        let resolution = self.resolutions.get(&expr.span);
+        // A body-less prelude function makes its secret from the secrets it
+        // is given, and where it is given none, it is where one starts.
+        let primitive = self.facts.flag == Flag::Secret
+            && matches!(
+                resolution,
+                Some(
+                    Resolution::Method(Callee::Intrinsic(_))
+                        | Resolution::MutatingMethod(Callee::Intrinsic(_))
+                        | Resolution::Call(Callee::Intrinsic(_))
+                )
+            );
+        // A level or a `Secret` the call writes is its own, whatever it is
+        // given.
         let declared = self.calls.declared.get(&expr.span);
-        if level.is_some_and(|level| {
-            self.calls.lowered.contains(&expr.span)
-                || declared.is_some_and(|d| reaches(d.result, level))
-        }) {
+        let written_result = match self.facts.flag {
+            Flag::Untrusted => false,
+            Flag::Classified(level) => {
+                self.calls.lowered.contains(&expr.span)
+                    || declared.is_some_and(|d| reaches(d.result, level))
+            }
+            Flag::Secret => !primitive && declared.is_some_and(|d| d.secret_result),
+        };
+        if written_result {
             return Some(start());
         }
-        let Some(sources) = self.calls.result_sources.get(&expr.span) else {
+        let sources = self.calls.result_sources.get(&expr.span);
+        if sources.is_none() && self.facts.flag != Flag::Secret {
             return Some(start());
-        };
-        let resolution = self.resolutions.get(&expr.span);
+        }
         let values = || receiver.into_iter().chain(args.iter().map(|a| &a.value));
         if matches!(resolution, Some(Resolution::CallValue))
             || values().any(|v| self.facts.yields.contains(&v.span))
@@ -790,26 +853,40 @@ impl<'a, 'f> Paths<'a, 'f> {
             walk.unsure = true;
             return None;
         }
-        // For a classification, a value the result's type does not come
-        // from by its declaration could still be where the level came from.
-        if level.is_some_and(|level| {
-            values().any(|v| {
-                let written = declared.is_some_and(|d| {
-                    d.args
-                        .iter()
-                        .any(|(span, class)| *span == v.span && reaches(*class, level))
-                });
-                self.facts.carries.contains(&v.span) && (written || !sources.contains(&v.span))
-            })
-        }) {
+        let carrying = |v: &&Expr| self.facts.carries.contains(&v.span);
+        let through = |path| match name {
+            Some(name) => then(path, format!("through `{name}`"), expr.span),
+            None => then(path, "through this call", expr.span),
+        };
+        if primitive {
+            if !values().any(|v| carrying(&v)) {
+                return Some(start());
+            }
+            let given = values().filter(carrying);
+            return only(given, walk, |v, walk| self.trace(v, walk)).map(through);
+        }
+        let Some(sources) = sources else {
+            return Some(start());
+        };
+        // For a classification or a secret, a value the result's type does
+        // not come from by its declaration could still be where the flag
+        // came from.
+        let fixed = |v: &Expr| {
+            let written = declared.is_some_and(|d| match self.facts.flag {
+                Flag::Untrusted => false,
+                Flag::Classified(level) => d
+                    .args
+                    .iter()
+                    .any(|(span, class)| *span == v.span && reaches(*class, level)),
+                Flag::Secret => d.secret_args.contains(&v.span),
+            });
+            written || !sources.contains(&v.span)
+        };
+        if self.facts.flag != Flag::Untrusted && values().any(|v| carrying(&v) && fixed(v)) {
             walk.unsure = true;
             return None;
         }
         let given = values().filter(|v| sources.contains(&v.span));
-        let path = only(given, walk, |v, walk| self.trace(v, walk))?;
-        Some(match name {
-            Some(name) => then(path, format!("through `{name}`"), expr.span),
-            None => then(path, "through this call", expr.span),
-        })
+        only(given, walk, |v, walk| self.trace(v, walk)).map(through)
     }
 }

@@ -2,6 +2,10 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
+## Unreleased
+
+- **The secret errors, `E0350` to `E0356`, list the flow path of the secret.** As for `E0300`, the human report prints a `flow:` line for each place, from where the value became a secret to the refused use, and the JSON report and language server carry the same `related` spans. A path holds names and places, never a value. Nothing to change in a program (spec #1449, #1452).
+
 ## v0.7.0
 
 Released 2026-12-26.
