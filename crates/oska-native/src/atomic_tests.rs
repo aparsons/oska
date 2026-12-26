@@ -686,3 +686,139 @@ fn tasks_run_on_the_pool_and_give_the_same_output_as_in_order() {
         assert_eq!(build_run(TASKS, true), plain);
     }
 }
+
+/// Tasks that hold a capability never go to the pool (ADR 0046): their
+/// output comes in spawn order, as the plain build gives it.
+const CAPABILITY_TASKS: &str = "fn say(io: Stdout, n: Int) -> Int {
+    let _ = io.println(\"task {n}\")
+    n
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let total = scope |s| {
+        var handles: List<Task<Int>> = []
+        var k = 0
+        while k < 30 {
+            handles.push(s.spawn(|| say(io, k)))
+            k = k + 1
+        }
+        var sum = 0
+        for h in handles {
+            sum = sum + h.join()
+        }
+        sum
+    }
+    io.println(\"{total}\")
+}
+";
+
+#[test]
+fn tasks_that_hold_a_capability_stay_in_spawn_order_on_a_threaded_build() {
+    let plain = build_run(CAPABILITY_TASKS, false);
+    assert_eq!(plain.0, 0, "{plain:?}");
+    for _ in 0..10 {
+        assert_eq!(build_run(CAPABILITY_TASKS, true), plain);
+    }
+}
+
+/// A chain of 200 tasks, each joining the next one, on a pool of 3
+/// workers: a waiting task never needs a worker of its own to finish,
+/// because a join runs a task nobody has claimed and waits for one that
+/// somebody is running (ADR 0046).
+const CHAIN: &str = "fn chain(n: Int) -> Int {
+    if n == 0 {
+        return 1
+    }
+    scope |s| {
+        let next = s.spawn(|| chain(n - 1))
+        next.join() + 1
+    }
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let depth = chain(200)
+    io.println(\"{depth}\")
+}
+";
+
+#[test]
+fn a_chain_of_200_joins_ends_on_a_pool_of_three_workers() {
+    let plain = build_run(CHAIN, false);
+    assert_eq!(plain, (0, "201\n".to_string()));
+    for _ in 0..10 {
+        assert_eq!(build_run(CHAIN, true), plain);
+    }
+}
+
+const PANICKING_TASK: &str = "fn boom(items: List<Int>, at: Int) -> Int {
+    items.at(at)
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let total = scope |s| {
+        let a = s.spawn(|| boom([1, 2, 3], 1))
+        let b = s.spawn(|| boom([1, 2, 3], 9))
+        a.join() + b.join()
+    }
+    io.println(\"{total}\")
+}
+";
+
+#[test]
+fn a_panic_in_a_task_ends_the_program_the_same_way_on_a_threaded_build() {
+    let plain = build_run_all(PANICKING_TASK, false);
+    assert_eq!(plain.0, 101, "{plain:?}");
+    assert!(plain.2.contains("boom"), "{plain:?}");
+    for _ in 0..10 {
+        assert_eq!(build_run_all(PANICKING_TASK, true), plain);
+    }
+}
+
+/// A run under a limit sends no task to the pool: the lowering never
+/// calls `task_dispatch` (ADR 0046), so it is not in the module; without a
+/// limit it is.
+#[test]
+fn a_run_under_a_limit_never_dispatches_a_task() {
+    let program = oska_check::check_module(TASKS)
+        .program
+        .expect("the program checks");
+    let rt = oska_check::check_toolchain_rt()
+        .program
+        .expect("std.rt checks");
+    let target = Target::host().expect("a Linux host with a target");
+    let dispatches = |limits: oska_check::limits::Limits| {
+        crate::lower::program_threaded_under(
+            &program,
+            &rt,
+            &crate::Unplaced,
+            crate::lower::Entry::Main,
+            target,
+            limits,
+        )
+        .expect("the program lowers")
+        .functions
+        .iter()
+        .any(|function| function.name.ends_with("task_dispatch"))
+    };
+    assert!(dispatches(oska_check::limits::Limits::NONE));
+    for limits in [
+        oska_check::limits::Limits {
+            max_steps: Some(1 << 40),
+            ..oska_check::limits::Limits::NONE
+        },
+        oska_check::limits::Limits {
+            max_memory: Some(1 << 40),
+            ..oska_check::limits::Limits::NONE
+        },
+        oska_check::limits::Limits {
+            timeout: Some(1 << 30),
+            ..oska_check::limits::Limits::NONE
+        },
+        oska_check::limits::Limits {
+            max_output: Some(1 << 40),
+            ..oska_check::limits::Limits::NONE
+        },
+    ] {
+        assert!(!dispatches(limits), "{limits:?}");
+    }
+}
