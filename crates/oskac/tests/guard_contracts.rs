@@ -364,3 +364,34 @@ fn a_new_audit_site_the_signed_baseline_covers_is_permitted() {
     project.sign(1, &[], "key");
     assert_exit(&project.guard(), 0, "ok");
 }
+
+#[test]
+fn a_permit_of_stripped_contracts_does_not_permit_deleting_the_function() {
+    let project = project!("delete-after-strip");
+    let stripped = BASE
+        .replace("    requires n >= 0\n", "")
+        .replace("    ensures |r| r <= n\n", "");
+    project.write("src/main.osk", &stripped);
+    project.sign(1, &[], "key");
+    project.sign(2, &project.entries(), "key");
+    assert_exit(&project.guard(), 0, "ok");
+    // A later edit of the body, then no function at all.
+    project.write("src/main.osk", &stripped.replace("n / 2", "n"));
+    assert_exit(&project.guard(), 3, "weakened");
+    let start = stripped.find("fn main").expect("main");
+    project.write("src/main.osk", &stripped[start..].replace("half(4)", "4"));
+    assert_exit(&project.guard(), 3, "weakened");
+}
+
+#[test]
+fn a_new_audit_site_in_a_test_needs_a_permit() {
+    let project = project!("test-audit");
+    project.write(
+        "src/main.osk",
+        &format!("{BASE}\ntest \"leak\" {{\n    let s = Secret.new(Bytes.new()).expose()\n}}\n"),
+    );
+    project.sign(1, &[], "key");
+    assert_exit(&project.guard(), 3, "weakened");
+    project.sign(2, &project.entries(), "key");
+    assert_exit(&project.guard(), 0, "ok");
+}

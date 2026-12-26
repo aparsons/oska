@@ -18,9 +18,13 @@
 //!   splitting a clause in two is no weakening. A function is matched like
 //!   a test: by name, else by identical contracts under another name.
 //! - fewer clauses in the whole tree than the base had.
-//! - a call of an audited method (`assume_trusted`, `expose`, `lower`, a
-//!   store opened by mode) that an item of this name did not make before,
-//!   counted by name, since the guard does not type-check the base.
+//! - an audit site of a kind of `AuditKind` that the item of this name in
+//!   this module did not have: a call of an audited method
+//!   (`assume_trusted`, `expose`, `lower`, a store opened by mode), a
+//!   `scope(sched)`, or a `scope` with no `Sched` that spawns. They are
+//!   found by name, since the guard does not type-check the base: a
+//!   spawning `scope` counts whether or not its tasks hold a capability,
+//!   and one that was edited counts as new.
 //! - an `[approved]` entry that is new or gained a kind.
 //!
 //! Text is compared as tokens, so layout and comments do not matter.
@@ -43,13 +47,11 @@ const ASSERTIONS: [&str; 5] = [
 ];
 
 /// The methods whose calls are audit sites, by name.
-const AUDITED: [&str; 5] = [
-    "assume_trusted",
-    "expose",
-    "lower",
-    "open_with_mode",
-    "open_retaining_with_mode",
-];
+const AUDITED: [&str; 3] = ["assume_trusted", "expose", "lower"];
+
+/// The store functions whose calls are audit sites. They can be imported
+/// and called bare, so any mention but a declaration counts.
+const STORE_OPENS: [&str; 2] = ["open_with_mode", "open_retaining_with_mode"];
 
 /// The store modes an audited open can name.
 const MODES: [&str; 3] = ["Sealed", "Authenticated", "Plain"];
@@ -78,7 +80,7 @@ pub enum WeakeningKind {
     },
     /// The tree has fewer contract clauses than the base.
     ContractCountLower { before: usize, after: usize },
-    /// An item makes an audited call more often than in the base.
+    /// An item has an audit site that it did not have in the base.
     NewAuditSite {
         call: String,
         before: usize,
@@ -209,7 +211,7 @@ fn contract_detail(clause: &str, text: &str) -> String {
 pub struct Checks {
     tests: Vec<Test>,
     functions: Vec<Function>,
-    calls: Vec<Calls>,
+    sites: Vec<Site>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +233,8 @@ struct Function {
     clauses: usize,
     /// Each clause split at its `&&`s.
     conditions: Vec<Condition>,
+    /// The tokens of the whole function, for the approval's subject.
+    body: Vec<TokenKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,12 +248,15 @@ struct Condition {
     text: String,
 }
 
-/// An item's audited calls.
+/// One audit site of an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Calls {
+struct Site {
     path: String,
     name: String,
     call: String,
+    /// What tells this site from another of its kind: the tokens of a
+    /// `scope_in_order`, whose tasks an edit can change; else empty.
+    at: Vec<TokenKind>,
     /// The tokens of the item, for the approval's subject.
     body: Vec<TokenKind>,
 }
@@ -321,7 +328,7 @@ impl Reader<'_> {
         }
     }
 
-    fn function(&self, name: &str, f: &FnDecl) -> Function {
+    fn function(&self, name: &str, f: &FnDecl, item: &Item) -> Function {
         let mut conditions = Vec::new();
         for r in &f.requires {
             self.conditions("requires", &r.cond, None, &mut conditions);
@@ -335,31 +342,75 @@ impl Reader<'_> {
             name: name.to_string(),
             clauses: f.requires.len() + f.ensures.len(),
             conditions,
+            body: self.tokens_in(item.span),
         }
     }
 
-    fn calls(&self, name: &str, item: &Item, out: &mut Vec<Calls>) {
+    fn sites(&self, name: &str, item: &Item, out: &mut Vec<Site>) {
         let body = self.tokens_in(item.span);
-        for (at, pair) in body.windows(2).enumerate() {
-            let [TokenKind::Punct(Punct::Dot), TokenKind::Ident(method)] = pair else {
-                continue;
-            };
-            if !AUDITED.contains(&method.as_str()) {
-                continue;
-            }
-            let mut call = method.clone();
-            if method.ends_with("_with_mode") {
-                let mode = mode_of(body.get(at + 2..).unwrap_or_default());
-                call = format!("{method}({})", mode.unwrap_or("computed"));
-            }
-            out.push(Calls {
+        let mut push = |call: String, at: Vec<TokenKind>| {
+            out.push(Site {
                 path: self.path.to_string(),
                 name: name.to_string(),
                 call,
+                at,
                 body: body.clone(),
             });
+        };
+        for (at, token) in body.iter().enumerate() {
+            let before = at.checked_sub(1).and_then(|i| body.get(i));
+            let after = body.get(at + 1..).unwrap_or_default();
+            match token {
+                TokenKind::Ident(method) if STORE_OPENS.contains(&method.as_str()) => {
+                    if before == Some(&TokenKind::Keyword(Keyword::Fn)) {
+                        continue;
+                    }
+                    let mode = match after.first() {
+                        Some(TokenKind::Punct(Punct::LParen)) => mode_of(after),
+                        _ => None,
+                    };
+                    push(
+                        format!("{method}({})", mode.unwrap_or("computed")),
+                        Vec::new(),
+                    );
+                }
+                TokenKind::Ident(method)
+                    if AUDITED.contains(&method.as_str())
+                        && before == Some(&TokenKind::Punct(Punct::Dot)) =>
+                {
+                    push(method.clone(), Vec::new());
+                }
+                TokenKind::Keyword(Keyword::Scope) => {
+                    if after.first() == Some(&TokenKind::Punct(Punct::LParen)) {
+                        push("scope_sched".to_string(), Vec::new());
+                        continue;
+                    }
+                    let scope = &body[at..at + block_end(&body[at..])];
+                    if scope
+                        .iter()
+                        .any(|t| matches!(t, TokenKind::Ident(n) if n == "spawn"))
+                    {
+                        push("scope_in_order".to_string(), scope.to_vec());
+                    }
+                }
+                _ => {}
+            }
         }
     }
+}
+
+/// How many of `tokens` run up to the `}` that closes its first `{`.
+fn block_end(tokens: &[TokenKind]) -> usize {
+    let mut depth = 0u32;
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            TokenKind::Punct(Punct::LBrace) => depth += 1,
+            TokenKind::Punct(Punct::RBrace) if depth <= 1 => return at + 1,
+            TokenKind::Punct(Punct::RBrace) => depth -= 1,
+            _ => {}
+        }
+    }
+    tokens.len()
 }
 
 /// The store mode named in the argument list `tokens` starts with.
@@ -428,13 +479,15 @@ impl Checks {
         let mut checks = Checks {
             tests: Vec::new(),
             functions: Vec::new(),
-            calls: Vec::new(),
+            sites: Vec::new(),
         };
         for item in &module.items {
             match &item.kind {
                 ItemKind::Fn(f) => {
-                    checks.functions.push(reader.function(&f.name.name, f));
-                    reader.calls(&f.name.name, item, &mut checks.calls);
+                    checks
+                        .functions
+                        .push(reader.function(&f.name.name, f, item));
+                    reader.sites(&f.name.name, item, &mut checks.sites);
                 }
                 ItemKind::Impl(imp) => {
                     let mut owner = reader.text_in(imp.target.span);
@@ -455,7 +508,7 @@ impl Checks {
                             StrPart::Hole { .. } => None,
                         })
                         .collect();
-                    reader.calls(&format!("test {name:?}"), item, &mut checks.calls);
+                    reader.sites(&format!("test {name:?}"), item, &mut checks.sites);
                     let body = reader.tokens_in(test.body.span);
                     let assertions = body.windows(4).filter(|w| is_assertion(w)).count();
                     checks.tests.push(Test {
@@ -466,7 +519,7 @@ impl Checks {
                         integration: item.attributes.iter().any(|a| a.name.name == "integration"),
                     });
                 }
-                _ => reader.calls("", item, &mut checks.calls),
+                _ => reader.sites("", item, &mut checks.sites),
             }
         }
         Ok(checks)
@@ -476,8 +529,8 @@ impl Checks {
         for method in methods {
             if let ItemKind::Fn(f) = &method.kind {
                 let name = format!("{owner}.{}", f.name.name);
-                self.functions.push(reader.function(&name, f));
-                reader.calls(&name, method, &mut self.calls);
+                self.functions.push(reader.function(&name, f, method));
+                reader.sites(&name, method, &mut self.sites);
             }
         }
     }
@@ -599,9 +652,17 @@ fn contracts(base: &[Checks], head: &[Checks]) -> Vec<Weakening> {
         ],
     );
     let mut found = Vec::new();
+    // Each function of the base that lost clauses, and what it is now.
+    let mut stripped = Vec::new();
     for (old, new) in base.iter().zip(matched) {
         let now = new.map(|new| new.conditions.as_slice()).unwrap_or_default();
-        let subject = format!("{}>{}", written(old), new.map(written).unwrap_or_default());
+        // `None` for a deleted function, so that is not the change that
+        // only strips its contracts; the tokens, so no later edit is.
+        let after = new.map(|new| (&new.path, written(new), &new.body));
+        if new.map_or(0, |new| new.clauses) < old.clauses {
+            stripped.push(format!("{:?}{:?}{after:?}", old.path, old.name));
+        }
+        let subject = format!("{}>{after:?}", written(old));
         for lost in &old.conditions {
             let same_clause = || now.iter().filter(|c| c.clause == lost.clause);
             if same_clause().any(|c| c.tokens == lost.tokens) {
@@ -641,36 +702,42 @@ fn contracts(base: &[Checks], head: &[Checks]) -> Vec<Weakening> {
             kind: WeakeningKind::ContractCountLower { before, after },
             name: String::new(),
             path: String::new(),
-            subject: format!("{}>{}", all(&base), all(&head)),
+            subject: format!("{}>{}{}", all(&base), all(&head), stripped.concat()),
         });
     }
     found
 }
 
 fn audit_sites(base: &[Checks], head: &[Checks]) -> Vec<Weakening> {
-    let count = |files: &[Checks]| {
-        let mut counts: BTreeMap<(String, String), Vec<Calls>> = BTreeMap::new();
-        for calls in files.iter().flat_map(|file| &file.calls) {
-            let key = (calls.name.clone(), calls.call.clone());
-            counts.entry(key).or_default().push(calls.clone());
+    // By module, item and kind.
+    let by_item = |files: &[Checks]| {
+        let mut items: BTreeMap<(String, String, String), Vec<Site>> = BTreeMap::new();
+        for site in files.iter().flat_map(|file| &file.sites) {
+            let key = (site.path.clone(), site.name.clone(), site.call.clone());
+            items.entry(key).or_default().push(site.clone());
         }
-        counts
+        items
     };
-    let old = count(base);
-    count(head)
+    let old = by_item(base);
+    by_item(head)
         .into_iter()
-        .filter_map(|((name, call), now)| {
-            let before = old.get(&(name.clone(), call.clone())).map_or(0, Vec::len);
+        .filter_map(|(key, now)| {
+            let mut left: Vec<&Site> = old.get(&key).into_iter().flatten().collect();
+            let before = left.len();
+            let new = now.iter().any(|site| {
+                let found = left.iter().position(|old| old.at == site.at);
+                found.map(|i| left.swap_remove(i)).is_none()
+            });
             let after = now.len();
-            let first = now.first()?;
-            (after > before).then(|| Weakening {
+            let (path, name, call) = key;
+            new.then(|| Weakening {
                 kind: WeakeningKind::NewAuditSite {
                     call,
                     before,
                     after,
                 },
                 name,
-                path: first.path.clone(),
+                path,
                 subject: now.iter().map(|c| format!("{:?}", c.body)).collect(),
             })
         })

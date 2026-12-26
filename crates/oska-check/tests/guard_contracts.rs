@@ -75,10 +75,48 @@ fn a_store_opened_with_a_weaker_mode_is_a_new_audit_site() {
 }
 
 #[test]
+fn a_site_is_counted_per_module() {
+    let read = |a: &str, b: &str| {
+        [("a.osk", a), ("b.osk", b)]
+            .map(|(path, source)| Checks::read(path, source).expect("it parses"))
+    };
+    let call = "fn f(s: Secret<String>) -> String {\n    s.expose()\n}\n";
+    let none = "fn f() {}\n";
+    let found = weakening(&read(call, none), &read(none, call));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].path, "b.osk");
+}
+
+#[test]
 fn a_moved_audited_call_is_not_new() {
     let base = "fn f(s: Secret<String>) -> String {\n    s.expose()\n}\n\nfn g() {}\n";
     let head = "fn g() {}\n\nfn f(s: Secret<String>) -> String {\n    s.expose()\n}\n";
     assert_eq!(kinds(base, head), Vec::<String>::new());
+}
+
+#[test]
+fn a_new_scope_of_either_kind_is_a_new_audit_site() {
+    let base = "fn run(io: Stdout) {\n    io.println(\"x\")\n}\n";
+    for scope in ["scope(sched)", "scope"] {
+        let head = format!(
+            "fn run(io: Stdout) {{\n    {scope} |s| {{\n        s.spawn(|| io.println(\"x\")).join()\n    }}\n}}\n"
+        );
+        assert_eq!(kinds(base, &head), ["new_audit_site"], "{scope}");
+    }
+}
+
+#[test]
+fn a_task_given_a_capability_in_an_old_scope_is_a_new_audit_site() {
+    let base = "fn run(io: Stdout) {\n    scope |s| {\n        s.spawn(|| 1).join()\n    }\n}\n";
+    let head = base.replace("|| 1", "|| io.println(\"x\")");
+    assert_eq!(kinds(base, &head), ["new_audit_site"]);
+    assert_eq!(kinds(base, base), Vec::<String>::new());
+}
+
+#[test]
+fn an_imported_store_open_is_a_new_audit_site() {
+    let head = "use std.store.{open_with_mode}\nfn f() {\n    let a = open_with_mode(s, r, w, k, c, StoreMode.Plain, body)\n}\n";
+    assert!(!kinds("fn f() {}\n", head).is_empty());
 }
 
 fn manifest(approved: &str) -> String {

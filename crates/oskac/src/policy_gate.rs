@@ -30,7 +30,9 @@
 //! report carries both, `unauthorized` wins over `weakened`, and either
 //! one is exit code 3. A verified policy permits a weakening that its
 //! `permit_weakening` array lists as the report writes it, `id` included,
-//! and every new audit site, which its `baseline` already had to cover.
+//! and every new audit site outside a `test`, which its `baseline` already
+//! had to cover. The baseline diff leaves test sites out, so those need an
+//! entry.
 //!
 //! With no key, `check` is as before, and every authority report is
 //! labelled advisory.
@@ -299,7 +301,9 @@ impl Permitted {
         let listed = Json::parse(&json)
             .and_then(|value| policy::sorted(&value))
             .is_ok_and(|value| self.entries.contains(&value));
-        let audit = matches!(entry.kind, WeakeningKind::NewAuditSite { .. });
+        // The guard names a test's sites `test "..."`; no function can be.
+        let audit = matches!(entry.kind, WeakeningKind::NewAuditSite { .. })
+            && !entry.name.starts_with("test \"");
         let permitted = self.verified && (audit || listed);
         if permitted {
             json.pop();
