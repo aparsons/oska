@@ -1,0 +1,10 @@
+$ oskac check const_in_an_impl.osk
+exit: 1
+--- stdout
+--- stderr
+const_in_an_impl.osk:3:5: error[E0101]: `const` cannot stand in an `impl` or `trait`: declare a constant outside it, at module level, as `const LIMIT: Int = 10` (bytes 33..38)
+--- file const_in_an_impl.osk
+struct P { x: Int }
+impl P {
+    const LIMIT: Int = 10
+}

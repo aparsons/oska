@@ -1,0 +1,11 @@
+$ oskac check and.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+and.osk:2:13: error[E0101]: Oska writes `and` as `&&`: `a && b` (bytes 24..27)
+--- file and.osk
+fn main() {
+    if true and false {
+    }
+}

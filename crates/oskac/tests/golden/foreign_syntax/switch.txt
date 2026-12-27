@@ -1,0 +1,12 @@
+$ oskac check switch.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+switch.osk:3:12: error[E0101]: Oska has no `switch`: use `match`, one arm to a line, with `_` for the rest, as `let y = match x { _ => 0 }` (bytes 37..38)
+--- file switch.osk
+fn main() {
+    let x = 1
+    switch x {
+    }
+}
