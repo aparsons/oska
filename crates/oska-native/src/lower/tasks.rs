@@ -33,7 +33,7 @@
 //! A task's result, and the scope, are counted values: a task handle may
 //! outlive its scope.
 
-use oska_check::program::{Expr, Type};
+use oska_check::program::{Expr, ExprKind, Type};
 use oska_syntax::{Diagnostic, Span};
 
 use super::{panics, Body, Held, Instance, Slot};
@@ -90,6 +90,11 @@ impl Body<'_, '_> {
     pub(super) fn finish_scope(&mut self, scope: Temp) -> Result<(), Diagnostic> {
         let all = self.constant(0);
         self.run_tasks(scope, all)?;
+        if self.lowering.threads {
+            // A task that panicked on a worker: raise the first, in spawn
+            // order.
+            self.call_runtime("scope_check", vec![scope], NOWHERE)?;
+        }
         let closed = self.constant(1);
         self.store(scope, layout::SCOPE_CLOSED, closed);
         Ok(())
@@ -142,7 +147,7 @@ impl Body<'_, '_> {
                 );
                 let runner = self.function_address(runner);
                 let task = self.call_runtime("task_new", vec![scope, runner, code], NOWHERE)?;
-                if self.lowering.threads {
+                if self.lowering.threads && self.may_run_in_parallel(expr) {
                     self.call_runtime("task_dispatch", vec![task, runner], NOWHERE)?;
                 }
                 // The task takes over the function value's reference.
@@ -154,6 +159,10 @@ impl Body<'_, '_> {
             ("Task.join", &[task]) => {
                 let scope = self.load(task, layout::TASK_SCOPE);
                 self.run_tasks(scope, task)?;
+                if self.lowering.threads {
+                    // The joined task panicked on a worker: raise it.
+                    self.call_runtime("task_check", vec![task], NOWHERE)?;
+                }
                 let result = self.load(task, layout::TASK_RESULT);
                 // The task keeps its own reference to the result.
                 if self.counted(&expr.ty) {
@@ -164,6 +173,26 @@ impl Body<'_, '_> {
                 Ok(Some(result))
             }
             _ => Ok(None),
+        }
+    }
+
+    /// Whether the task that the `spawn` call `expr` makes may go to the
+    /// worker pool (ADR 0046): its closure captures no capability (the
+    /// interpreter's `pure`), and the run is under no limit (`--max-steps`,
+    /// `--max-memory`, `--timeout` and `--max-output` hold for the whole
+    /// program, so such a run uses one thread).
+    fn may_run_in_parallel(&self, expr: &Expr) -> bool {
+        if !self.lowering.limits.is_empty() {
+            return false;
+        }
+        let ExprKind::Call { args, .. } = &expr.kind else {
+            return false;
+        };
+        match args.get(1).map(|code| self.ty(&code.ty)) {
+            Some(Type::Fn { cap, .. }) => !cap,
+            // An unknown closure is treated as one that holds a capability,
+            // as the interpreter does.
+            _ => false,
         }
     }
 
@@ -270,6 +299,8 @@ impl Body<'_, '_> {
             cond: seen,
             target: done,
         });
+        // Nothing runs after a panic of an earlier task.
+        self.call_runtime("task_check", vec![until], NOWHERE)?;
         // The queue still holds its own reference to the task, so the
         // runner gets one of its own to let go of.
         self.call_runtime("task_retain", vec![until], NOWHERE)?;
@@ -285,6 +316,7 @@ impl Body<'_, '_> {
         // that have finished (a worker, or a join, ran them), whose
         // entries hold references.
         self.push(Inst::Label(drain));
+        self.call_runtime("scope_quiet", vec![scope], NOWHERE)?;
         let task = self.call_runtime("scope_pop", vec![scope], NOWHERE)?;
         self.push(Inst::JumpIfZero {
             cond: task,

@@ -2,7 +2,9 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
-## Unreleased
+## v0.7.0
+
+Released 2026-12-26.
 
 - **`std.sha3`: `sha3_256_secret`, `sha3_512_secret` and `shake256_secret` take and give secret bytes.** The permutation runs on secret lanes, so no branch or index depends on the data and the compiler's constant-time check holds it; only the length can show in the time. They give the same bytes as the public functions.
 - **`std.tls`: the client can offer X25519MLKEM768 (RFC 10024).** `tls.TlsConfig.default().with_hybrid(true)` makes the ClientHello offer the hybrid group first, with an X25519 key share beside it, so a server without the hybrid still gets X25519 and a `HelloRetryRequest` for another group still works. Off by default for now: the default waits for constant-time ML-KEM. The loopback server tests, a recorded handshake with an OpenSSL 3.5 server, and a test with HQC-sized shares pass.
