@@ -3299,7 +3299,9 @@ mod tests {
 
     #[test]
     fn a_trait_length_must_be_an_int() {
-        let error = parse_module("trait Kem {\n    const EK: String\n}\n").unwrap_err();
+        let Err(error) = parse_module("trait Kem {\n    const EK: String\n}\n") else {
+            panic!("it is refused")
+        };
         assert_eq!(error.code, "E0443");
     }
 
