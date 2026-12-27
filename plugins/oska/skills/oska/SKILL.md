@@ -8,6 +8,96 @@ paths: ["**/*.osk", "**/oska.toml"]
 
 This project is written in [Oska](https://oskalang.dev), a language where a function can reach only the capabilities it is handed, and text from outside is tracked as `Untrusted`. The compiler `oskac` is built for this loop.
 
+### Syntax card
+
+No `;`: a line break ends a statement. A block's value is its last expression. A `let` cannot be assigned again; a `var` can. Types and variants start uppercase; functions, parameters and variables lowercase. Comments are `//`.
+
+```oska
+struct User { name: String, age: Int }
+
+enum Shape {
+    Circle { radius: Int },
+    Rect(Int, Int),
+    Empty,
+}
+
+impl User {
+    fn greet(self) -> String {
+        "hi {self.name}"
+    }
+
+    fn birthday(var self) {
+        self.age = self.age + 1
+    }
+}
+
+fn area(shape: Shape) -> Int {
+    match shape {
+        Shape.Circle(radius: r) => 3 * r * r
+        Shape.Rect(w, h) => w * h
+        Shape.Empty => 0
+    }
+}
+```
+
+`match` must cover every case. No commas between arms. Build values with calls: `User(name: "Ada", age: 36)`, `Shape.Rect(3, 4)`.
+
+There are no exceptions and no `null`: use `Option<T>` and `Result<T, E>`. `?` returns a `None` or `Err` early. There is no `unwrap`: use `?`, `unwrap_or` or `match`. Ignoring a `Result` is an error; `let _ = f()` discards one.
+
+```oska
+fn sum(line: String) -> Result<Int, String> {
+    var total = 0
+    for part in line.split(",") {
+        let n = part.trim().parse_int().ok_or("not a number")?
+        total = total + n
+    }
+    Ok(total)
+}
+
+fn doubled(count: Int) -> List<Int> {
+    var out: List<Int> = List.new()
+    var i = 0
+    while i < count {
+        out.push(i)
+        i = i + 1
+    }
+    out.map(|x| x * 2)
+}
+
+test "sums and doubles" {
+    t.assert_eq(sum("1, 2"), Ok(3))
+    t.assert_eq(doubled(2), [0, 2])
+}
+```
+
+Loops are `for x in list`, `for i in 0..n` (without `n`) and `while`. A string hole holds only a name or a field path, such as `{user.name}`: compute with `let` first. `+` is for numbers only, so build text with holes. `len()` counts characters; also `trim`, `split`, `contains`, `starts_with`, `replace` and `parse_int`.
+
+A function reads or writes the outside world only through capabilities in its parameters (the debug print `dbg`, refused by `--release`, aside), and `main` gets those it declares, such as `Stdout`, `Fs`, `Env` or `Net`. Narrow one before you pass it on. `Args` is plain input.
+
+Text read from files, arguments, standard input or `env.get` is `Untrusted<String>`. A plain `String` is trusted, and untrusted text in its place is `E0300`. Check the text in a validator, and only there call `.assume_trusted()`.
+
+```oska
+struct FileName { raw: String }
+
+fn file_name(raw: Untrusted<String>) -> Option<FileName> {
+    if raw.is_empty() || raw.contains("/") { return None }
+    Some(FileName(raw: raw.assume_trusted()))
+}
+
+fn show(io: Stdout, docs: DirRead, name: FileName) -> Result<(), IoError> {
+    let text = docs.read_to_string(Path.from(name.raw))?
+    io.println(text)
+}
+
+fn main(io: Stdout, fs: Fs, args: Args) -> Result<(), IoError> {
+    let docs = fs.restrict_to("public").read_only()
+    match file_name(args.get(1).unwrap_or("index.txt")) {
+        Some(name) => show(io, docs, name)
+        None => io.println("bad name")
+    }
+}
+```
+
 ### The loop
 
 1. Check: `oskac check <file.osk> --format=json`. Read `diagnostics`, and match on each `code`, not on the message.
