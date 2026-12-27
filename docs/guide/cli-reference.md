@@ -428,6 +428,8 @@ The check is syntactic: it counts assertion calls, and does not judge what they 
 
 With a [policy key](#policy-enforcement) configured, `--guard` runs beside the policy, never instead of it. The report has the `weakening` array and the `policy` object, and both `error:` lines when both fail; the exit code is 3 if either does, with `verdict` `unauthorized` when the policy refuses the program and `weakened` when only the guard reports. A base that cannot be compared is exit code 1, or 3 and `unauthorized`, with no `weakening` array, when the policy also refuses the program.
 
+**The guard flags any edit of a function that holds an audit site** (outside a `test`), also one that makes it safer. Without a [policy key](#policy-enforcement) there is no way to approve it: `oskac check --guard` keeps exiting with 3 until `<base>` holds the edited function.
+
 #### Approving a flagged change
 
 A legitimate refactor can be flagged. A person approves it in the signed policy, so this needs a [policy key](#policy-enforcement) and a package directory:
@@ -654,7 +656,7 @@ It fails closed. A policy that is missing, unsigned, changed after signing, sign
 
 The gate is only as strong as the key's custody and the command that runs it: keep the private key where the agent's tools cannot read it, and run the check, with its environment (`OSKA_HOME`, `HOME`) and flags, from a place the agent cannot edit, such as CI. `--grant`, `--baseline` and [`--guard`](#weakening-guard) still apply beside the policy. The baseline rules do not fail on a changed attenuation root: a broader one, such as `restrict_to("data")` changed to `restrict_to("/")`, is listed in the diff but does not widen the authority, so **the policy does not catch it**. Review `new_attenuations` yourself.
 
-**Audit sites are signed by their text.** With a policy, `--update-baseline` adds `digests` to each audit entry: the SHA-256 of the function, method or item that holds each site (its tokens and line breaks, not its comments). Under a policy key, a site outside a `test` whose item is not the one signed is `unauthorized` (`changed_audit_sites` in the diff), even though its count did not change, and so is one signed with no digest: write the baseline with `--policy` (or with `policy.pub` in your Oska home). Any edit of such a function needs a new signature. A change in another function that changes what reaches the site is not seen. Baselines with no `digests` still read, and `--baseline` and `--grant` compare counts only.
+**Audit sites are signed by their text.** With a policy, `--update-baseline` adds `digests` to each audit entry: the SHA-256 of the function, method or item that holds each site (its tokens and line breaks, not its comments). Under a policy key, a site outside a `test` whose item is not the one signed is `unauthorized` (`changed_audit_sites` in the diff), even though its count did not change, and so is one signed with no digest: write the baseline with `--policy` (or with `policy.pub` in your Oska home). Any edit of such a function needs a new signature. **Only the item that holds the site is digested**: changing a helper that validates for it, a caller of it or a `const` it uses is not detected, even when that changes what reaches the site. Baselines with no `digests` still read, and `--baseline` and `--grant` compare counts only.
 
 #### Key custody, rollback and the advisory label
 

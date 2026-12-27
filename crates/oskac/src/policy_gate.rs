@@ -153,13 +153,14 @@ struct Denial {
 impl Denial {
     /// What a person does to the policy `file` to approve the program.
     fn how_to_approve(&self, file: &str) -> String {
-        // A changed audit site is signed by its digest, which only a check
-        // under the policy writes.
+        // An audit site is signed by its digest, which only a check under
+        // the policy writes: with no `policy.pub` in the Oska home, the
+        // command must name the policy to be one.
         let changed = self
             .diff
             .as_ref()
             .is_some_and(|d| !d.changed_audit_sites.is_empty());
-        let flag = if changed {
+        let flag = if changed || !home_key() {
             format!(" --policy={file}")
         } else {
             String::new()

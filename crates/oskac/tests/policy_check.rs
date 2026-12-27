@@ -833,6 +833,39 @@ fn a_trust_assertion_signed_without_its_digest_is_unauthorized() {
     assert_unauthorized(&p.oskac(CHECK), "--policy=./oska-policy.json");
 }
 
+/// With the key given only by `--policy-key`, following the remedy of the
+/// first signing word for word writes a baseline that is then accepted.
+#[test]
+fn the_first_signing_remedy_works_with_the_key_only_on_the_command_line() {
+    let p = project!(try_bare, "first-signing");
+    p.write("src/main.osk", TRUSTS_LITERAL);
+    let key = format!(
+        "--policy-key={}",
+        p.keys().join("key.pub").to_str().expect("UTF-8")
+    );
+    let said = shown(&p.oskac(&["check", ".", &key]));
+    let flags = said
+        .split_once("`oskac check")
+        .and_then(|(_, rest)| rest.split_once(" --update-baseline=<file>`"))
+        .expect("a remedy")
+        .0;
+    let mut args = vec!["check", "."];
+    args.extend(flags.split_whitespace());
+    args.push("--update-baseline=made.json");
+    p.oskac(&args);
+    let baseline = std::fs::read_to_string(p.ws().join("made.json")).expect("a baseline");
+    p.write(
+        "oska-policy.json",
+        &format!(
+            "{{\n  \"project\": \"demo\",\n  \"version\": 1,\n  \"baseline\": {}\n}}\n",
+            baseline.trim_end()
+        ),
+    );
+    p.sign("oska-policy.json", "key");
+    let out = p.oskac(&["check", ".", &key]);
+    assert_eq!(code(&out), 0, "{}", shown(&out));
+}
+
 /// A grant wider than the policy: the diagnostic says what to sign for the
 /// grant, not the program's baseline, which is already covered.
 #[test]
