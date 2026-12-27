@@ -141,6 +141,8 @@ What the comparison reports, and what to ask yourself about each:
 - **A new `attenuations` entry has a wider root than the task needs.** Each one names the function it is in, the capability it narrows from and to, and its `root`. A `root` of `"/"` is the whole filesystem, and `null` means the root is computed at runtime (or, for `read_only` and `write_only`, that there is none).
 - **A function that was `pure` is not.** It now has a capability-bearing parameter, or one of a bounded type parameter (`generic T`) that it can perform effects through.
 
+A committed baseline alone is **advisory**: you could edit it yourself. A project with a policy key enforces a [signed authority policy](cli-reference.md#policy-enforcement) that only a person can sign. On `unauthorized`, show the person the diff it names and wait. Never create, read or use a policy key, and do not change `policy.pub`, the policy's signature or the recorded version.
+
 Never silence a diagnostic by weakening authority or trust: do not add capabilities to `main`, call `.assume_trusted()`, or call `.expose()` only to make a message go away. Ask first when the task seems to need it.
 
 ## Hooks
