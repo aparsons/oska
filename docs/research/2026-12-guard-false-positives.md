@@ -59,3 +59,5 @@ No commit was flagged for lost assertions, a test newly marked `#[integration]`,
 ## Follow-up
 
 The `scope` reading in `crates/oska-check/src/guard.rs` should skip `scope` after `.` or `fn`. Until then a method named `scope` is flagged whenever its count of calls in an item grows.
+
+Both were acted on after this measurement: the guard now skips `scope` after `.` or `fn`, and it flags any edit of a function that holds an audit site, since what the site trusts may differ. The numbers above do not count the second rule, so the rate today can be higher.

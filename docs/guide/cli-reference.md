@@ -419,7 +419,7 @@ With `--format=json`, the check object gains `authority_diff`, just before `verd
 | `contract_trivial` | The condition is gone and the function now has a `true` one. |
 | `contract_disjunct` | The condition is now one side of an `\|\|` (`now`). |
 | `contract_count_lower` | The tree has fewer `requires` and `ensures` clauses than the base (`before`, `after`). |
-| `new_audit_site` | An item of a module has an audit site it did not have in the base (`call`): a call of `assume_trusted`, `expose`, `lower` or a store opened by mode, a `scope(sched)` (`scope_sched`), or a `scope` with no `Sched` that spawns (`scope_in_order`, also when such a scope was edited). |
+| `new_audit_site` | An item of a module has an audit site it did not have in the base (`call`): a call of `assume_trusted`, `expose`, `lower` or a store opened by mode, a `scope(sched)` (`scope_sched`), or a `scope` with no `Sched` that spawns (`scope_in_order`, also when such a scope was edited). Outside a `test`, also an item with an audit site that was edited in any way: what it trusts or exposes may differ. A method named `scope` is none. |
 | `approved_grown` | An entry of `oska.toml [approved]` is new or gained a kind (`gained`). Package directories only. |
 
 A test that moved to another module of the package is no weakening. A contract condition is split at its `&&`s and compared as tokens, so adding a condition, splitting a clause in two and renaming the result of `ensures` are no weakening; a function renamed with the same contracts is matched. Any other rewrite of a condition is flagged, also a stronger one. With `--format=json` the check object has a `weakening` array before `verdict`, empty when there is nothing to report; each entry has `kind`, the `name` of the test, function or `[approved]` alias, and its `path` in the base (for `new_audit_site`, the path that calls it now; both are empty for `contract_count_lower`). The human report ends with a `weakening against <base>:` section.
@@ -622,7 +622,7 @@ A command other than `check` asks the policy after the program checks and before
 The policy's `baseline` key holds what a person approved: an [authority baseline](#authority-baseline), as `--update-baseline` writes it. The program is compared with it by the baseline's rules. A policy without the key approves nothing. To approve a change:
 
 ```sh
-oskac check --update-baseline=approved.json   # read it: this is what you approve
+oskac check --policy=oska-policy.json --update-baseline=approved.json   # read it: this is what you approve
 # put its contents under "baseline" in oska-policy.json, set "project" to the
 # package name in oska.toml, and raise "version"
 oskac policy sign oska-policy.json --key ~/keys/oska-policy
@@ -654,12 +654,14 @@ It fails closed. A policy that is missing, unsigned, changed after signing, sign
 
 The gate is only as strong as the key's custody and the command that runs it: keep the private key where the agent's tools cannot read it, and run the check, with its environment (`OSKA_HOME`, `HOME`) and flags, from a place the agent cannot edit, such as CI. `--grant`, `--baseline` and [`--guard`](#weakening-guard) still apply beside the policy. The baseline rules do not fail on a changed attenuation root: a broader one, such as `restrict_to("data")` changed to `restrict_to("/")`, is listed in the diff but does not widen the authority, so **the policy does not catch it**. Review `new_attenuations` yourself.
 
+**Audit sites are signed by their text.** With a policy, `--update-baseline` adds `digests` to each audit entry: the SHA-256 of the function, method or item that holds each site (its tokens and line breaks, not its comments). Under a policy key, a site outside a `test` whose item is not the one signed is `unauthorized` (`changed_audit_sites` in the diff), even though its count did not change, and so is one signed with no digest: write the baseline with `--policy` (or with `policy.pub` in your Oska home). Any edit of such a function needs a new signature. A change in another function that changes what reaches the site is not seen. Baselines with no `digests` still read, and `--baseline` and `--grant` compare counts only.
+
 #### Key custody, rollback and the advisory label
 
 - **Custody.** Keep the private key where the agent's tools cannot read it: another machine or an offline drive, with a passphrase. A security-key (`sk-ssh-ed25519`) key is not supported. Do not leave it unlocked in an SSH agent that the coding agent can reach, since it could then sign through it. Copy only the public key to the machines that verify.
 - **Replacing a key.** Keys do not expire and there is no revocation list. If a key may be stolen, make a new one, sign the policy again and replace `policy.pub` (or `--policy-key`) everywhere.
 - **Rollback.** The record of the highest accepted version is in the Oska home of the machine that verifies. A machine with no record, such as a fresh CI runner, accepts any older signed version.
-- **Advisory.** With no policy key configured nothing is enforced. A `--baseline`, `--update-baseline` or `--grant` result is labelled `advisory`: it informs a reviewer and stops nobody who can write the files.
+- **Advisory.** With no policy key configured nothing is enforced. A `--baseline`, `--update-baseline` or `--grant` result (of `check`, `run` or `profile --main`) is labelled `advisory`: it informs a reviewer and stops nobody who can write the files. `verify --baseline` asks no signed policy, so it is always advisory.
 
 The [threat model](threat-model.md#approvals-the-signed-policy-and-the-guard) says what these controls do not cover.
 
@@ -755,7 +757,7 @@ It runs `git` with no transport allowed, no lazy fetch, no hooks and no file sys
 
 - A test or contract added after `guard_base`, then removed **and committed**. Only `HEAD` and `guard_base` are compared.
 - A package added after `guard_base` and removed whole.
-- Git objects rewritten in `.git/objects`: git does not check an object's id when it reads one.
+- History rewritten in `.git/objects` where no base is read: the guard hashes every commit, tree and blob of a base again and refuses one that does not match its id, but the search of all refs for Oska source (with no target left) reads history unhashed.
 - Everything removed together with the repository (`.git`), which leaves the gate nothing to compare with. With named targets, a missing one still blocks.
 - Sources and the policy removed, with the only commits that held them made unreachable, for example by moving to an orphan branch, deleting the old refs and expiring the reflogs. With no policy left, the gate does not know `guard_base`, and no ref or reflog shows that there was Oska source, so it finds nothing to check.
 - A hook that does not run: whoever can edit the hook's settings, `PATH` or environment can turn it off. Run `oskac check --guard` in CI too.

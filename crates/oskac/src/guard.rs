@@ -5,8 +5,9 @@
 //! `error:` and exit code 1: the guard never passes what it could not
 //! compare.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use oska_check::guard::{approved_growth, weakening, Checks, Weakening};
 use oska_check::CheckReport;
@@ -162,13 +163,13 @@ pub(crate) fn missing_packages(
     let why = |why: String| format!("cannot guard against {base}: {why}");
     let top = work_tree(package).map_err(why)?;
     let root = std::fs::canonicalize(root).map_err(|e| why(e.to_string()))?;
-    let listing = git(
-        &top.to_string_lossy(),
-        &["ls-tree", "-r", "-z", "--full-tree", "--name-only", base],
-    )
-    .map_err(why)?;
+    let repository = top.to_string_lossy();
+    let mut listing = Vec::new();
+    root_tree(&repository, base)
+        .and_then(|root| walk(&repository, &root, "", &mut listing))
+        .map_err(why)?;
     let mut missing = Vec::new();
-    for entry in String::from_utf8_lossy(&listing).split_terminator('\0') {
+    for (entry, _) in &listing {
         let file = top.join(entry);
         if file.file_name() != Some(oska_check::MANIFEST_PATH.as_ref()) {
             continue;
@@ -210,7 +211,12 @@ pub(crate) fn had_sources(root: &Path) -> Result<bool, String> {
     }
     let mut args = vec!["log", "--all", "--reflog", "--no-show-signature"];
     args.extend(["--max-count=1", "--format=%H", "--", "*.osk", "*oska.toml"]);
-    let found = run_git(&root.to_string_lossy(), &["--no-replace-objects"], &args)?;
+    let found = run_git(
+        &root.to_string_lossy(),
+        &["--no-replace-objects"],
+        &args,
+        None,
+    )?;
     Ok(!found.is_empty())
 }
 
@@ -234,31 +240,132 @@ fn base_sources(dir: &str, spec: &str, commit: &str) -> Result<Vec<(String, Stri
     Ok(sources)
 }
 
+/// The object `id` of the repository of `dir`, read and hashed again: git
+/// does not check an object's id when it reads one, so whoever can write
+/// `.git/objects` could put other bytes under a signed id.
+fn object(dir: &str, kind: &str, id: &str) -> Result<Vec<u8>, String> {
+    let bytes = git(dir, &["cat-file", kind, id])?;
+    // Git hashes, so it is the repository's own algorithm.
+    let args = ["hash-object", "-t", kind, "--no-filters", "--stdin"];
+    let found = run_git(dir, &["--no-replace-objects"], &args, Some(&bytes))?;
+    if String::from_utf8_lossy(&found).trim() == id {
+        Ok(bytes)
+    } else {
+        Err(format!(
+            "the {kind} object {id} does not hash to its id: the repository was changed"
+        ))
+    }
+}
+
+/// The entry of a git tree.
+struct Entry {
+    mode: String,
+    name: Vec<u8>,
+    id: String,
+}
+
+impl Entry {
+    fn is_dir(&self) -> bool {
+        self.mode == "40000"
+    }
+
+    fn is_file(&self) -> bool {
+        matches!(self.mode.as_str(), "100644" | "100755")
+    }
+}
+
+/// The entries of the tree `id`: each is `<mode> <name>\0` and a raw id.
+fn tree(dir: &str, id: &str) -> Result<Vec<Entry>, String> {
+    let bytes = object(dir, "tree", id)?;
+    let malformed = || format!("the tree {id} is malformed");
+    let mut rest = bytes.as_slice();
+    let mut entries = Vec::new();
+    while !rest.is_empty() {
+        let space = rest.iter().position(|b| *b == b' ').ok_or_else(malformed)?;
+        let nul = rest.iter().position(|b| *b == 0).ok_or_else(malformed)?;
+        let name = rest.get(space + 1..nul).ok_or_else(malformed)?.to_vec();
+        let mode = String::from_utf8_lossy(&rest[..space]).into_owned();
+        let end = nul + 1 + id.len() / 2;
+        let raw = rest.get(nul + 1..end).ok_or_else(malformed)?;
+        entries.push(Entry {
+            mode,
+            name,
+            id: raw.iter().map(|b| format!("{b:02x}")).collect(),
+        });
+        rest = &rest[end..];
+    }
+    Ok(entries)
+}
+
+/// The id of the root tree of `commit`.
+fn root_tree(dir: &str, commit: &str) -> Result<String, String> {
+    let bytes = object(dir, "commit", commit)?;
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("tree "))
+        .map(str::to_string)
+        .ok_or_else(|| format!("the commit {commit} names no tree"))
+}
+
+/// The files beneath the tree `id`, which is at `path`, as `(path, entry)`.
+fn walk(dir: &str, id: &str, path: &str, out: &mut Vec<(String, Entry)>) -> Result<(), String> {
+    for entry in tree(dir, id)? {
+        let name = std::str::from_utf8(&entry.name).map_err(|_| "a path in it is not UTF-8")?;
+        let at = if path.is_empty() {
+            name.to_string()
+        } else {
+            format!("{path}/{name}")
+        };
+        if entry.is_dir() {
+            walk(dir, &entry.id, &at, out)?;
+        } else {
+            out.push((at, entry));
+        }
+    }
+    Ok(())
+}
+
 /// The files at `spec` of `dir` in `commit`, as `(path from dir, text)`.
 /// Only regular files count, as in a package; a `spec` that is something
 /// else is an error, so it is never taken as absent.
 fn blobs(dir: &str, spec: &str, commit: &str) -> Result<Vec<(String, String)>, String> {
-    let listing = git(dir, &["ls-tree", "-r", "-z", commit, "--", spec])?;
-    let listing = String::from_utf8(listing).map_err(|_| "a path in it is not UTF-8")?;
-    let mut sources = Vec::new();
-    // Each entry is `<mode> <type> <object>\t<path>`.
-    for entry in listing.split_terminator('\0') {
-        let Some((meta, path)) = entry.split_once('\t') else {
-            return Err("git listed it in an unexpected format".to_string());
+    let prefix = git(dir, &["rev-parse", "--show-prefix"])?;
+    let prefix = String::from_utf8(prefix).map_err(|_| "the path is not UTF-8")?;
+    let full = format!("{}{spec}", prefix.trim_end_matches(['\n', '\r']));
+    let mut id = root_tree(dir, commit)?;
+    let mut names = full.split('/').peekable();
+    let mut files = Vec::new();
+    while let Some(name) = names.next() {
+        let found = tree(dir, &id)?
+            .into_iter()
+            .find(|entry| entry.name == name.as_bytes());
+        let Some(entry) = found else {
+            break;
         };
-        let mut meta = meta.split(' ');
-        let (mode, object) = (meta.next(), meta.nth(1));
-        let regular = matches!(mode, Some("100644" | "100755"));
-        let wanted = path == spec || path.ends_with(".osk");
-        let Some(object) = object.filter(|_| regular && wanted) else {
-            if path == spec {
-                return Err(format!("{path} is not a regular file in it"));
+        if entry.is_dir() {
+            if names.peek().is_none() {
+                walk(dir, &entry.id, spec, &mut files)?;
             }
+            id = entry.id;
+        } else {
+            if names.peek().is_none() {
+                if !entry.is_file() {
+                    return Err(format!("{spec} is not a regular file in it"));
+                }
+                files.push((spec.to_string(), entry));
+            }
+            break;
+        }
+    }
+    let mut sources = Vec::new();
+    for (path, entry) in files {
+        if !entry.is_file() || !(path == spec || path.ends_with(".osk")) {
             continue;
-        };
-        let text = git(dir, &["cat-file", "blob", object])?;
+        }
+        let text = object(dir, "blob", &entry.id)?;
         let text = String::from_utf8(text).map_err(|_| format!("{path} is not UTF-8 in it"))?;
-        sources.push((path.to_string(), text));
+        sources.push((path, text));
     }
     Ok(sources)
 }
@@ -266,16 +373,23 @@ fn blobs(dir: &str, spec: &str, commit: &str) -> Result<Vec<(String, String)>, S
 /// Run `git args` in `dir` and return its standard output. Replacement
 /// refs are ignored, so none can stand in for the base.
 fn git(dir: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    run_git(dir, &["--no-replace-objects", "--literal-pathspecs"], args)
+    run_git(dir, &["--no-replace-objects"], args, None)
 }
 
-/// [`git`] with the global `options` given, which the error leaves out.
-fn run_git(dir: &str, options: &[&str], args: &[&str]) -> Result<Vec<u8>, String> {
+/// [`git`] with the global `options` given, which the error leaves out,
+/// and `input` as its standard input.
+fn run_git(
+    dir: &str,
+    options: &[&str],
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
     // The workspace's configuration is the agent's to write, so git must run
     // nothing it names. No transport is allowed and nothing is fetched (a
     // partial clone would otherwise fetch a missing object with the
     // command its remote names), and no hook or file system monitor runs.
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_NO_LAZY_FETCH", "1")
         .args(["--no-pager", "-c", "core.fsmonitor=false"])
@@ -283,8 +397,20 @@ fn run_git(dir: &str, options: &[&str], args: &[&str]) -> Result<Vec<u8>, String
         .args(options)
         .args(args)
         .current_dir(dir)
-        .output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let cannot = |e: std::io::Error| format!("cannot run git: {e}");
+    let mut child = command.spawn().map_err(cannot)?;
+    // `hash-object` reads all of its input before it writes.
+    if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input) {
+        pipe.write_all(input).map_err(cannot)?;
+    }
+    let output = child.wait_with_output().map_err(cannot)?;
     if output.status.success() {
         Ok(output.stdout)
     } else {

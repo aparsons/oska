@@ -808,3 +808,66 @@ fn no_guard_combination_turns_the_policy_off() {
         assert_eq!(code(&out), 2, "{args:?}: {}", shown(&out));
     }
 }
+
+/// The person approved trust in a literal.
+const TRUSTS_LITERAL: &str =
+    "fn shout(raw: Untrusted<String>) -> String {\n    \"fixed\".assume_trusted()\n}\n\n\
+     fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"hello\")\n}\n";
+
+/// Attack (ADR 0079): the count of trust assertions stays, what one trusts
+/// does not. Also through a binding, with the call itself unchanged.
+#[test]
+fn a_changed_trust_assertion_is_unauthorized() {
+    let p = project!(try_project, "changed-trust");
+    p.approve(2, TRUSTS_LITERAL);
+    p.write("src/main.osk", TRUSTS_LITERAL);
+    assert_eq!(code(&p.oskac(CHECK)), 0, "{}", shown(&p.oskac(CHECK)));
+    for changed in [
+        TRUSTS_LITERAL.replace("\"fixed\"", "raw"),
+        TRUSTS_LITERAL.replace(
+            "    \"fixed\".assume_trusted()",
+            "    let text = raw\n    text.assume_trusted()",
+        ),
+    ] {
+        p.write("src/main.osk", &changed);
+        p.write("authority.json", &p.baseline_of(&changed));
+        for args in [
+            CHECK,
+            &["check", ".", "--baseline=authority.json"],
+            &["run", "."],
+        ] {
+            assert_unauthorized(&p.oskac(args), "changed since it was signed");
+        }
+    }
+    p.approve(3, &TRUSTS_LITERAL.replace("\"fixed\"", "raw"));
+    p.write("src/main.osk", &TRUSTS_LITERAL.replace("\"fixed\"", "raw"));
+    let out = p.oskac(CHECK);
+    assert_eq!(code(&out), 0, "{}", shown(&out));
+}
+
+/// A policy whose baseline was written with no key has no digests, so it
+/// approves no site.
+#[test]
+fn a_trust_assertion_signed_without_its_digest_is_unauthorized() {
+    let p = project!(try_bare, "no-digest");
+    p.approve(1, TRUSTS_LITERAL);
+    p.write("src/main.osk", TRUSTS_LITERAL);
+    p.configure_key();
+    assert_unauthorized(&p.oskac(CHECK), "--policy=./oska-policy.json");
+}
+
+/// A grant wider than the policy: the diagnostic says what to sign for the
+/// grant, not the program's baseline, which is already covered.
+#[test]
+fn a_grant_wider_than_the_policy_says_what_to_sign() {
+    let p = project!(try_project, "wide-grant");
+    p.write("grant.json", &p.baseline_of(WIDENED));
+    let out = p.oskac(&["check", ".", "--grant=grant.json", "--format=json"]);
+    assert_unauthorized(&out, "\"field\":\"baseline\"");
+    let said = shown(&out);
+    assert!(
+        said.contains("adding to `baseline` what the grant allows beyond it, copied from grant.json: `fn pkg.main.main` gains `Net`"),
+        "{said}"
+    );
+    assert!(!said.contains("putting the program's baseline"), "{said}");
+}

@@ -152,8 +152,7 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
 /// root are never taken as a repository's top.
 fn search_roots(cwd: &Path, project: Option<&Path>) -> Vec<PathBuf> {
     let absolute = |dir: &Path| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .and_then(|home| std::fs::canonicalize(home).ok());
+    let user_home = crate::self_cmd::user_home().and_then(|home| std::fs::canonicalize(home).ok());
     let tops = |dir: &Path| -> Vec<PathBuf> {
         dir.ancestors()
             .filter(|up| std::fs::symlink_metadata(up.join(".git")).is_ok())

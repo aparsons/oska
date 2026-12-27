@@ -55,7 +55,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
         return code;
     }
     match gate {
-        Gate::UpdateBaseline(file) => match write(report, file) {
+        Gate::UpdateBaseline(file) => match write(report, file, false) {
             Ok(()) => {
                 crate::policy_gate::warn_advisory(gate);
                 let verdict = Verdict::of(report, None);
@@ -88,8 +88,15 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
 /// to a new file beside it, which then replaces it in one step, so a
 /// reader never sees half a baseline; and never through a symlink at
 /// `file`. The directories on the way are the user's choice, and followed.
-pub(crate) fn write(report: &CheckReport, file: &str) -> Result<(), String> {
-    let text = AuthorityRecord::of(report).to_baseline(env!("CARGO_PKG_VERSION"))?;
+/// With `sealed`, for a policy to sign, each audit entry has the digests of
+/// the items that hold its sites.
+pub(crate) fn write(report: &CheckReport, file: &str, sealed: bool) -> Result<(), String> {
+    let record = if sealed {
+        AuthorityRecord::sealed(report, crate::sha256::digest)
+    } else {
+        AuthorityRecord::of(report)
+    };
+    let text = record.to_baseline(env!("CARGO_PKG_VERSION"))?;
     package::parent_and_name(file)
         .and_then(|(parent, name)| Files::open(parent)?.replace(&[name], text.as_bytes()))
         .map_err(|err| err.to_string())
@@ -163,10 +170,29 @@ pub(crate) fn refuse_run(report: &CheckReport, json: bool, file: &str) -> Option
             return Some(ExitCode::FAILURE);
         }
     };
+    // No policy key: the grant limits the run, and approves nothing.
+    let advisory = !crate::policy_gate::enforced();
     let verdict = Verdict::of(report, Some(&difference));
     if verdict != Verdict::Widened {
+        if advisory && json {
+            eprintln!(
+                "{{\"policy\":{},\"warning\":\"{}\"}}",
+                crate::policy_gate::ADVISORY,
+                json_escape(crate::policy_gate::GRANT_ADVISORY)
+            );
+        } else if advisory {
+            crate::policy_gate::warn_advisory(Gate::Grant(file));
+        }
         return None;
     }
+    if advisory && !json {
+        crate::policy_gate::warn_advisory(Gate::Grant(file));
+    }
+    let label = if advisory {
+        format!("\"policy\":{},", crate::policy_gate::ADVISORY)
+    } else {
+        String::new()
+    };
     let shown = shown_diff(&difference, json, Against::Grant, file);
     let message = format!(
         "{}; the program was not run",
@@ -178,7 +204,7 @@ pub(crate) fn refuse_run(report: &CheckReport, json: bool, file: &str) -> Option
         // breaks and indents: its strings escape every line break.
         let value: String = shown.lines().map(str::trim_start).collect();
         eprintln!(
-            "{{\"authority_diff\":{value},\"verdict\":\"{}\",\"error\":\"{}\"}}",
+            "{{\"authority_diff\":{value},{label}\"verdict\":\"{}\",\"error\":\"{}\"}}",
             verdict.name(),
             json_escape(&message)
         );

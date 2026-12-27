@@ -375,6 +375,10 @@ pub struct AuditSite {
     pub span: Span,
     /// The file the call is in, named by a package check.
     pub location: Option<Location>,
+    /// The text of the function, method or test that holds the call, one
+    /// space between tokens and no comments, as a package check reads it.
+    /// An authority policy signs its digest, so a changed site is seen.
+    pub item: Option<String>,
 }
 
 /// What an audit site does.

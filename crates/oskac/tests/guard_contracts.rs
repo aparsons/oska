@@ -422,3 +422,90 @@ fn a_policy_that_refuses_the_program_permits_nothing() {
     let stdout = text(&output.stdout);
     assert!(!stdout.contains("\"permitted\":true"), "{stdout}");
 }
+
+/// A repository whose base commit is `source` in `main.osk`.
+fn committed(case: &str, source: &str) -> Scratch {
+    let dir = Scratch::new("oskac-guard-contracts", case);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).expect("a repository");
+    std::fs::create_dir_all(dir.join("home")).expect("a home");
+    std::fs::write(repo.join("main.osk"), source).expect("write");
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    dir
+}
+
+fn guard_main(dir: &Scratch) -> Output {
+    let args = ["check", "main.osk", "--guard", "HEAD", "--format=json"];
+    oskac(&dir.join("repo"), &dir.join("home"), &args)
+}
+
+#[test]
+fn a_changed_audit_site_is_a_weakening() {
+    let base = "fn name(raw: Untrusted<String>) -> String {\n    \"fixed\".assume_trusted()\n}\n";
+    let dir = committed("changed-site", base);
+    let changed = base.replace("\"fixed\"", "raw");
+    std::fs::write(dir.join("repo/main.osk"), changed).expect("write");
+    let out = guard_main(&dir);
+    assert_eq!(code(&out), 3, "{}", text(&out.stdout));
+    assert!(text(&out.stdout).contains("new_audit_site"));
+}
+
+/// A method named `scope` opens no task scope.
+#[test]
+fn a_method_named_scope_is_no_audit_site() {
+    let base = "struct Area {\n    size: Int,\n}\n\nfn main() {}\n";
+    let dir = committed("method-scope", base);
+    let head = "struct Area {\n    size: Int,\n}\n\nimpl Area {\n    fn scope(self) -> Int {\n        \
+                self.size\n    }\n}\n\nfn twice(a: Area) -> Int {\n    a.scope() + a.scope()\n}\n\nfn main() {}\n";
+    std::fs::write(dir.join("repo/main.osk"), head).expect("write");
+    let out = guard_main(&dir);
+    assert_eq!(code(&out), 0, "{}{}", text(&out.stdout), text(&out.stderr));
+}
+
+fn rev(repo: &Path, revision: &str) -> String {
+    let out = Command::new("git")
+        .args(["rev-parse", revision])
+        .current_dir(repo)
+        .output()
+        .expect("git should run");
+    assert!(out.status.success(), "rev-parse {revision}");
+    text(&out.stdout).trim().to_string()
+}
+
+fn object_file(repo: &Path, id: &str) -> PathBuf {
+    repo.join(".git/objects").join(&id[..2]).join(&id[2..])
+}
+
+/// Attack: git does not check an object's id when it reads it, so the
+/// weakened tree's commit, tree or blob is put under the base's id.
+#[test]
+fn a_forged_base_object_is_refused() {
+    let base = "fn half(n: Int) -> Int\n    requires n >= 0\n{\n    n / 2\n}\n";
+    let head = base.replace("    requires n >= 0\n", "");
+    for (case, part) in [
+        ("forged-commit", ""),
+        ("forged-tree", "^{tree}"),
+        ("forged-blob", ":main.osk"),
+    ] {
+        let dir = committed(case, base);
+        let repo = dir.join("repo");
+        let old = rev(&repo, &format!("HEAD{part}"));
+        let commit = rev(&repo, "HEAD");
+        std::fs::write(repo.join("main.osk"), &head).expect("write");
+        git(&repo, &["commit", "--quiet", "-am", "weakened"]);
+        let new = rev(&repo, &format!("HEAD{part}"));
+        let target = object_file(&repo, &old);
+        std::fs::remove_file(&target).expect("remove the object");
+        std::fs::copy(object_file(&repo, &new), &target).expect("forge");
+        let args = ["check", "main.osk", "--guard", &commit];
+        let out = oskac(&repo, &dir.join("home"), &args);
+        assert_eq!(code(&out), 1, "{case}: {}", text(&out.stdout));
+        assert!(
+            text(&out.stderr).contains("cannot guard against"),
+            "{case}: {}",
+            text(&out.stderr)
+        );
+    }
+}

@@ -4,6 +4,14 @@ Every release's notes, newest first. A change users can see adds its line under 
 
 ## Unreleased
 
+### Security fixes
+
+- **A changed trust assertion no longer passes as the one that was approved (ADR 0079).** A signed policy now records a digest of each function that holds an audit site, and `oskac check --guard` reports an edit of one. An edit of such a function needs a new signature: write the policy's baseline with `oskac check --policy=<file> --update-baseline=<file>` and sign again. Baselines without digests still read with `--baseline`.
+- **The weakening guard hashes every commit, tree and blob of the base again**, so a forged file in `.git/objects` is refused.
+- **A grant wider than the signed policy says what to sign for it**, `oskac run --grant` with no policy key and `oskac verify --baseline` say their result is advisory, and the guard no longer reads a method named `scope` as a task scope.
+
+### Changes
+
 - **A new `.assume_trusted()` is listed as a widening (ADR 0079, #1314).** The authority diff of `oskac check --baseline` and `--grant`, and the diff an `unauthorized` check asks a person to sign, list a function with a new trust assertion outside a `test` under `widened` (`+assume_trusted`), besides `new_audit_sites`. It already failed the comparison. A tool that reads `widened[].gained` as capability names must allow `assume_trusted`.
 - **The Claude Code Stop gate runs the authority policy and the weakening guard (ADR 0078, #1317).** With a policy key configured, `oskac hook claude --event=stop` blocks a program the signed policy does not cover, and a weakening that `permit_weakening` does not list. The policy must now name `guard_base`, the full id of a reviewed commit, and the gate blocks without it: add it, raise `version` and sign again. The guard also compares with `HEAD`, a removed package blocks, the gate searches from the top of the repository (not only the hook input's `cwd`) and checks packages nested in a package, `git` is run so that repository configuration cannot execute a command, and the hook takes `--policy` and `--policy-key`. With no key the gate is as before. See the CLI reference.
 - **The signed authority policy also covers `[approved]`, the grant, classification ceilings and protected files (ADR 0078, #1312).** With a policy key configured, `oskac check`, `run`, `build`, `release` and `profile --main` exit 3, `unauthorized`, when `oska.toml [approved]` names a kind the policy's `approved` does not, when the program or a `--grant` file goes past its `grant`, when a ceiling is above its `ceilings`, or when a file in `protected` changed or is a symlink. A policy for a package with approved dependencies now needs `approved`: copy the entries of `[approved]` into it and sign again. A policy with an unknown top-level field is now refused; remove it. A refusal names the field to edit (`policy.sign_fields` in JSON). See the CLI reference.

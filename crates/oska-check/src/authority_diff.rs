@@ -36,7 +36,7 @@ use oska_syntax::ast::{ItemKind, TypeKind};
 use oska_syntax::json_escape;
 use oska_syntax::{parse_json, JsonValue as Json};
 
-use crate::{builtins, json_lines, json_strings, prelude, AuditKind, CheckReport};
+use crate::{builtins, json_lines, json_strings, prelude, AuditKind, CheckReport, Sha256};
 
 /// The baseline file format this toolchain writes and reads.
 pub const FORMAT: u64 = 1;
@@ -78,6 +78,9 @@ pub struct AuthorityRecord {
     pub functions: Vec<FunctionRecord>,
     /// Audit sites: how many of each kind each function has.
     pub audit: BTreeMap<AuditKey, u64>,
+    /// The SHA-256 of the item that holds each audit site, sorted
+    /// ([`AuthorityRecord::sealed`]); empty in a record that has none.
+    pub digests: BTreeMap<AuditKey, Vec<String>>,
     /// Attenuations: how many of each each function makes.
     pub attenuations: BTreeMap<AttenuationKey, u64>,
 }
@@ -150,8 +153,32 @@ impl AuthorityRecord {
             oskac: None,
             functions,
             audit,
+            digests: BTreeMap::new(),
             attenuations,
         }
+    }
+
+    /// [`AuthorityRecord::of`], with the digest of the item that holds each
+    /// audit site, which an authority policy signs: a changed site keeps
+    /// its count. A site of a test has none, since no gate counts it.
+    pub fn sealed(report: &CheckReport, sha256: Sha256) -> AuthorityRecord {
+        let mut record = AuthorityRecord::of(report);
+        for site in &report.audit {
+            let Some(item) = site.item.as_ref().filter(|_| !is_test(&site.function)) else {
+                continue;
+            };
+            let key = AuditKey {
+                function: site.function.clone(),
+                kind: site.kind.as_str().to_string(),
+            };
+            let digest = sha256(item.as_bytes());
+            let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            record.digests.entry(key).or_default().push(hex);
+        }
+        for digests in record.digests.values_mut() {
+            digests.sort();
+        }
+        record
     }
 
     /// Read a baseline that [`AuthorityRecord::to_baseline`] wrote, or a
@@ -204,11 +231,18 @@ impl AuthorityRecord {
             .map(read_function)
             .collect::<Result<_, _>>()?;
         let mut audit = BTreeMap::new();
+        let mut digests: BTreeMap<AuditKey, Vec<String>> = BTreeMap::new();
         for site in array(&json, "audit")? {
             let key = AuditKey {
                 function: text_of(site.get("function"), "audit entry's `function`")?,
                 kind: text_of(site.get("kind"), "audit entry's `kind`")?,
             };
+            if let Some(listed) = site.get("digests") {
+                digests
+                    .entry(key.clone())
+                    .or_default()
+                    .extend(texts_of(Some(listed), "audit entry's `digests`")?);
+            }
             add_count(&mut audit, key, count_of(site)?)?;
         }
         let mut attenuations = BTreeMap::new();
@@ -231,6 +265,7 @@ impl AuthorityRecord {
             oskac,
             functions,
             audit,
+            digests,
             attenuations,
         })
     }
@@ -257,7 +292,13 @@ impl AuthorityRecord {
         let audit: Vec<String> = self
             .audit
             .iter()
-            .map(|(key, count)| format!("{},\"count\":{count}}}", audit_json(key)))
+            .map(|(key, count)| {
+                let digests = self
+                    .digests
+                    .get(key)
+                    .map_or_else(String::new, |d| format!(",\"digests\":{}", strings(d)));
+                format!("{},\"count\":{count}{digests}}}", audit_json(key))
+            })
             .collect();
         let attenuations: Vec<String> = self
             .attenuations
@@ -519,6 +560,9 @@ pub struct AuthorityDiff {
     pub removed: Vec<FunctionRecord>,
     pub new_audit_sites: Vec<(AuditKey, u64)>,
     pub removed_audit_sites: Vec<(AuditKey, u64)>,
+    /// Sites whose item is not the one signed
+    /// ([`AuthorityDiff::check_digests`]).
+    pub changed_audit_sites: Vec<(AuditKey, u64)>,
     pub new_attenuations: Vec<(AttenuationKey, u64)>,
     pub removed_attenuations: Vec<(AttenuationKey, u64)>,
 }
@@ -702,7 +746,45 @@ impl AuthorityDiff {
                 fn_name(&key.function)
             ));
         }
+        for (key, count) in &self.changed_audit_sites {
+            let sites = if *count == 1 { "site" } else { "sites" };
+            out.push(format!(
+                "{count} `{}` audit {sites} in `{}` changed since it was signed, or was signed \
+                 with no digest",
+                key.kind,
+                fn_name(&key.function)
+            ));
+        }
         out
+    }
+
+    /// Require each audit site of `current` outside a test to be one whose
+    /// digest `signed` holds, beyond those already listed as new. `current`
+    /// is [`AuthorityRecord::sealed`]. A site with no digest on either side
+    /// is not one that was signed.
+    pub fn check_digests(&mut self, signed: &AuthorityRecord, current: &AuthorityRecord) {
+        for (key, &count) in &current.audit {
+            if is_test(&key.function) {
+                continue;
+            }
+            let mut left = signed.digests.get(key).cloned().unwrap_or_default();
+            let held = current.digests.get(key).into_iter().flatten();
+            let matched = held
+                .filter(|digest| {
+                    let at = left.iter().position(|signed| signed == *digest);
+                    at.map(|at| left.swap_remove(at)).is_some()
+                })
+                .count() as u64;
+            let grown = self
+                .new_audit_sites
+                .iter()
+                .find(|(new, _)| new == key)
+                .map_or(0, |(_, more)| *more);
+            let changed = count.saturating_sub(matched).saturating_sub(grown);
+            if changed > 0 {
+                self.changed_audit_sites.push((key.clone(), changed));
+            }
+        }
     }
 
     /// Whether nothing changed.
@@ -714,6 +796,7 @@ impl AuthorityDiff {
             && self.removed.is_empty()
             && self.new_audit_sites.is_empty()
             && self.removed_audit_sites.is_empty()
+            && self.changed_audit_sites.is_empty()
             && self.new_attenuations.is_empty()
             && self.removed_attenuations.is_empty()
     }
@@ -729,12 +812,12 @@ impl AuthorityDiff {
             .iter()
             .map(|c| (c.function.as_str(), c.gained.clone()))
             .collect();
-        for (key, _) in &self.new_audit_sites {
+        for (key, _) in self.new_audit_sites.iter().chain(&self.changed_audit_sites) {
             if key.kind == trusting && !is_test(&key.function) {
-                listed
-                    .entry(&key.function)
-                    .or_default()
-                    .push(trusting.to_string());
+                let gained = listed.entry(&key.function).or_default();
+                if !gained.iter().any(|g| g == trusting) {
+                    gained.push(trusting.to_string());
+                }
             }
         }
         listed
@@ -821,6 +904,11 @@ impl AuthorityDiff {
                 attenuation_counts(&self.removed_attenuations),
             ),
         ];
+        let mut fields = Vec::from(fields);
+        if !self.changed_audit_sites.is_empty() {
+            let changed = audit_counts(&self.changed_audit_sites);
+            fields.push(("changed_audit_sites", changed));
+        }
         let word = against.word();
         let mut out = format!("{{\n    \"{word}\": \"{}\",\n", json_escape(file));
         match &self.against_oskac {
@@ -873,6 +961,13 @@ impl AuthorityDiff {
             };
             line(format!(
                 "new audit site {}: {} +{count}{test}",
+                fn_name(&key.function),
+                key.kind
+            ));
+        }
+        for (key, count) in &self.changed_audit_sites {
+            line(format!(
+                "changed audit site {}: {} {count}",
                 fn_name(&key.function),
                 key.kind
             ));
@@ -1048,6 +1143,7 @@ mod tests {
                     kind: *kind,
                     span: Span::at(0),
                     location: None,
+                    item: None,
                 })
                 .collect(),
             ..CheckReport::default()

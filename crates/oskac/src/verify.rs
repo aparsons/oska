@@ -179,7 +179,13 @@ fn baseline_part(report: &CheckReport, file: Option<&str>, shown: &str) -> (Part
         );
         return (part, Verdict::Ok);
     };
-    let detail = format!(",\"file\":\"{}\"", json_escape(file));
+    // `verify` asks no signed policy, so the comparison approves nothing.
+    eprintln!(
+        "warning: `verify --baseline` asks no signed authority policy: this result is advisory, \
+         since whoever can write the baseline file can approve a widening; `oskac check` \
+         enforces a signed policy"
+    );
+    let detail = format!(",\"file\":\"{}\",\"advisory\":true", json_escape(file));
     if !report.diagnostics.is_empty() {
         let part = Part::new("skipped", &detail, "fix the diagnostics first".to_string());
         return (part, Verdict::Diagnostics);

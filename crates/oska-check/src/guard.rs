@@ -23,8 +23,9 @@
 //!   (`assume_trusted`, `expose`, `lower`, a store opened by mode), a
 //!   `scope(sched)`, or a `scope` with no `Sched` that spawns. They are
 //!   found by name, since the guard does not type-check the base: a
-//!   spawning `scope` counts whether or not its tasks hold a capability,
-//!   and one that was edited counts as new.
+//!   spawning `scope` counts whether or not its tasks hold a capability.
+//!   Outside a test, a site in an item that was edited counts as new,
+//!   since what it trusts or exposes may differ.
 //! - an `[approved]` entry that is new or gained a kind.
 //!
 //! Text is compared as tokens, so layout and comments do not matter.
@@ -190,7 +191,10 @@ impl Weakening {
                 call,
                 before,
                 after,
-            } => format!("{path}: `{name}` calls {call}: {before} before, {after} now"),
+            } => {
+                let edited = if after > before { "" } else { ", and changed" };
+                format!("{path}: `{name}` calls {call}{edited}: {before} before, {after} now")
+            }
             WeakeningKind::ApprovedGrown { gained } => format!(
                 "{path}: [approved] `{name}` grew: [{}] added",
                 gained.join(", ")
@@ -254,8 +258,9 @@ struct Site {
     path: String,
     name: String,
     call: String,
-    /// What tells this site from another of its kind: the tokens of a
-    /// `scope_in_order`, whose tasks an edit can change; else empty.
+    /// What tells this site from another of its kind: the tokens of its
+    /// item. In a test, those of a `scope_in_order`, whose tasks an edit
+    /// can change; else empty.
     at: Vec<TokenKind>,
     /// The tokens of the item, for the approval's subject.
     body: Vec<TokenKind>,
@@ -348,7 +353,11 @@ impl Reader<'_> {
 
     fn sites(&self, name: &str, item: &Item, out: &mut Vec<Site>) {
         let body = self.tokens_in(item.span);
+        // Outside a test the whole item tells a site from another: what an
+        // edit anywhere in it trusts or exposes can differ.
+        let test = matches!(item.kind, ItemKind::Test(_));
         let mut push = |call: String, at: Vec<TokenKind>| {
+            let at = if test { at } else { body.clone() };
             out.push(Site {
                 path: self.path.to_string(),
                 name: name.to_string(),
@@ -380,7 +389,13 @@ impl Reader<'_> {
                 {
                     push(method.clone(), Vec::new());
                 }
-                TokenKind::Keyword(Keyword::Scope) => {
+                // `scope` after `.` or `fn` names a method, not a task scope.
+                TokenKind::Keyword(Keyword::Scope)
+                    if !matches!(
+                        before,
+                        Some(TokenKind::Punct(Punct::Dot) | TokenKind::Keyword(Keyword::Fn))
+                    ) =>
+                {
                     if after.first() == Some(&TokenKind::Punct(Punct::LParen)) {
                         push("scope_sched".to_string(), Vec::new());
                         continue;

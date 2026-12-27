@@ -61,11 +61,9 @@ use oska_check::CheckReport;
 
 use crate::authority_gate::{self, Gate};
 use crate::json::{quote, Json};
+use crate::policy::{self, DEFAULT_POLICY};
 use crate::verdict::{check_json, guard_json, Verdict};
-use crate::{policy, policy_scope, self_cmd, sha256};
-
-/// The policy file looked for when `--policy` names none.
-const DEFAULT_POLICY: &str = "oska-policy.json";
+use crate::{policy_scope, self_cmd, sha256};
 
 /// What the command line said: `--policy` and `--policy-key`.
 #[derive(Debug, Default)]
@@ -112,6 +110,11 @@ fn home_key() -> bool {
 /// The `policy` object of an authority report made with no key.
 pub(crate) const ADVISORY: &str = "{\"status\":\"advisory\"}";
 
+/// Why a grant with no policy key is only advisory.
+pub(crate) const GRANT_ADVISORY: &str = "`--grant` without `--policy`: this result is advisory, \
+     since whoever can write the authority grant or this command can widen it; sign an authority \
+     policy (`oskac policy sign`) to enforce it";
+
 /// An authority report with no key: say that the result approves nothing.
 pub(crate) fn warn_advisory(gate: Gate) {
     let why = match gate {
@@ -124,8 +127,8 @@ pub(crate) fn warn_advisory(gate: Gate) {
              can write it can approve a widening"
         }
         Gate::Grant(_) => {
-            "`--grant` without `--policy`: this result is advisory, since whoever can write the \
-             authority grant or this command can widen it"
+            eprintln!("warning: {GRANT_ADVISORY}");
+            return;
         }
         // The guard is no authority report: it approves nothing.
         Gate::Guard(_) => return,
@@ -142,22 +145,37 @@ struct Denial {
     /// What is past the signed fields other than `baseline`, and the
     /// edits of those fields that would sign it.
     past: policy_scope::Past,
+    /// A `--grant` file, and nothing of the program itself, is past the
+    /// `baseline`, so the program's baseline is not what to sign.
+    grant_only: bool,
 }
 
 impl Denial {
     /// What a person does to the policy `file` to approve the program.
     fn how_to_approve(&self, file: &str) -> String {
+        // A changed audit site is signed by its digest, which only a check
+        // under the policy writes.
+        let changed = self
+            .diff
+            .as_ref()
+            .is_some_and(|d| !d.changed_audit_sites.is_empty());
+        let flag = if changed {
+            format!(" --policy={file}")
+        } else {
+            String::new()
+        };
         let baseline = format!(
-            "putting the program's baseline (`oskac check --update-baseline=<file>`) under \
+            "putting the program's baseline (`oskac check{flag} --update-baseline=<file>`) under \
              `baseline` in {file}"
         );
         if self.past.edits.is_empty() {
             return baseline;
         }
-        let widened = self
-            .diff
-            .as_ref()
-            .is_some_and(|d| !d.widenings().is_empty());
+        let widened = !self.grant_only
+            && self
+                .diff
+                .as_ref()
+                .is_some_and(|d| !d.widenings().is_empty());
         let steps: Vec<&str> = widened
             .then_some(baseline.as_str())
             .into_iter()
@@ -181,7 +199,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         Some(Gate::Baseline(file)) => Some((Against::Baseline, file)),
         Some(Gate::Grant(file)) => Some((Against::Grant, file)),
         Some(Gate::UpdateBaseline(file)) => {
-            if let Err(message) = authority_gate::write(report, file) {
+            if let Err(message) = authority_gate::write(report, file, true) {
                 eprintln!("error: cannot write the baseline {file}: {message}");
                 return ExitCode::FAILURE;
             }
@@ -553,7 +571,7 @@ fn assess(
     file: &str,
     grant: Option<&str>,
 ) -> Result<policy::Verified, Denial> {
-    let current = AuthorityRecord::of(report);
+    let current = AuthorityRecord::sealed(report, sha256::digest);
     // Against nothing: what a person has to sign when no policy verifies.
     let nothing = |reason: String| Denial {
         reason,
@@ -561,6 +579,7 @@ fn assess(
             .ok()
             .map(Box::new),
         past: policy_scope::Past::default(),
+        grant_only: false,
     };
     let key = FLAGS.get().and_then(|f| f.key.as_deref());
     if let Some(key_path) = key_path(key) {
@@ -600,48 +619,61 @@ fn assess(
     }
     let approved = approved(&verified.canonical)
         .map_err(|why| nothing(format!("the `baseline` of {file}: {why}")))?;
-    let diff = diff_against(Against::Baseline, &approved, &current).map_err(&nothing)?;
-    let scope = policy_scope::violations(&verified.canonical, path, &current, grant)
+    let mut diff = diff_against(Against::Baseline, &approved, &current).map_err(&nothing)?;
+    diff.check_digests(&approved, &current);
+    let mut scope = policy_scope::violations(&verified.canonical, path, &current, grant)
         .map_err(|why| nothing(format!("{file}: {why}")))?;
-    let mut past = diff.widenings();
+    let program = diff.widenings();
+    let program_past = !program.is_empty() || !scope.said.is_empty();
+    let mut past = program;
     past.extend(scope.said.iter().cloned());
+    let mut shown = diff;
+    let mut grant_past = false;
+    if let Some(grant) = grant {
+        let wider = within(&approved, grant).map_err(|why| {
+            nothing(format!(
+                "the grant {grant} cannot be compared with the signed policy: {why}"
+            ))
+        })?;
+        if wider.fails() {
+            grant_past = true;
+            let widenings = wider.widenings().join("; ");
+            let said = format!("the grant {grant} is wider than the signed policy {file}");
+            past.push(format!("{said}: {widenings}"));
+            scope.said.push(format!("{said}: {widenings}"));
+            scope.edits.push(policy_scope::Edit {
+                field: "baseline".to_string(),
+                change: format!(
+                    "adding to `baseline` what the grant allows beyond it, copied from {grant}: \
+                     {widenings}"
+                ),
+            });
+            // What to sign is the grant's diff, unless the program has one.
+            if shown.widenings().is_empty() {
+                shown = wider;
+            }
+        }
+    }
     if !past.is_empty() {
         return Err(Denial {
             reason: format!(
                 "the signed policy {file} does not cover this change: {}",
                 past.join("; ")
             ),
-            diff: Some(Box::new(diff)),
+            diff: Some(Box::new(shown)),
             past: scope,
+            grant_only: grant_past && !program_past,
         });
-    }
-    if let Some(grant) = grant {
-        within(&approved, grant, file)?;
     }
     Ok(verified)
 }
 
-/// Refuse an authority grant that allows more than the signed policy approves.
-fn within(approved: &AuthorityRecord, grant: &str, file: &str) -> Result<(), Denial> {
-    let unread = |why: String| Denial {
-        reason: format!("the grant {grant} cannot be compared with the signed policy: {why}"),
-        diff: None,
-        past: policy_scope::Past::default(),
-    };
-    let text = std::fs::read_to_string(grant).map_err(|err| unread(err.to_string()))?;
-    let granted = AuthorityRecord::read(&text).map_err(&unread)?;
-    let diff = diff_against(Against::Baseline, approved, &granted).map_err(&unread)?;
-    if diff.fails() {
-        return Err(Denial {
-            reason: format!(
-                "the grant {grant} is wider than the signed policy {file}: {}",
-                diff.widenings().join("; ")
-            ),
-            diff: Some(Box::new(diff)),
-            past: policy_scope::Past::default(),
-        });
-    }
-    Ok(())
+/// How the authority grant in the file `grant` goes past what the signed
+/// policy approves.
+fn within(approved: &AuthorityRecord, grant: &str) -> Result<AuthorityDiff, String> {
+    let text = std::fs::read_to_string(grant).map_err(|err| err.to_string())?;
+    let granted = AuthorityRecord::read(&text)?;
+    diff_against(Against::Baseline, approved, &granted)
 }
 
 /// The project a policy must name: the package name of the checked
@@ -720,8 +752,7 @@ fn in_workspace(key: &Path, path: &str) -> bool {
     let target = target
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .and_then(|home| std::fs::canonicalize(home).ok());
+    let user_home = self_cmd::user_home().and_then(|home| std::fs::canonicalize(home).ok());
     // A home directory or the file system's root is no workspace, even
     // when it is a repository or the check runs there.
     let shared = |dir: &Path| dir.parent().is_none() || Some(dir) == user_home.as_deref();

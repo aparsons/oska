@@ -29,7 +29,7 @@ use crate::json::{quote, Json};
 use crate::{release, self_cmd, sha256};
 
 /// The default policy file, in the current directory.
-const DEFAULT_POLICY: &str = "oska-policy.json";
+pub(crate) const DEFAULT_POLICY: &str = "oska-policy.json";
 
 /// The namespace of a policy signature. `policy_verify.osk` fixes the same.
 const NAMESPACE: &str = "oska-policy";
