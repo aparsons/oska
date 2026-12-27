@@ -16,7 +16,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use common::portable::{output_with_input, set_home, Scratch};
+use common::portable::{keygen, output_with_input, set_home, Scratch};
 
 /// What the person approved: `main` writes to standard output.
 const APPROVED: &str =
@@ -30,25 +30,6 @@ const WIDENED: &str =
 /// keys outside it: the person's (`keys/key`) and the agent's (`keys/own`).
 struct Project {
     dir: Scratch,
-}
-
-fn keygen(at: &Path) -> bool {
-    let made = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "policy-test", "-f"])
-        .arg(at)
-        .stdin(Stdio::null())
-        .output();
-    match made {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipped: `ssh-keygen` is not installed, and these tests need it");
-            false
-        }
-        made => {
-            let made = made.expect("ssh-keygen should run");
-            assert!(made.status.success(), "ssh-keygen: {made:?}");
-            true
-        }
-    }
 }
 
 impl Project {
@@ -169,7 +150,7 @@ fn try_bare(case: &str) -> Option<Project> {
     std::fs::create_dir_all(dir.join("home")).expect("a home");
     std::fs::create_dir_all(dir.join("keys")).expect("a key directory");
     for name in ["key", "own"] {
-        if !keygen(&dir.join("keys").join(name)) {
+        if !keygen(&dir.join("keys"), name) {
             return None;
         }
     }

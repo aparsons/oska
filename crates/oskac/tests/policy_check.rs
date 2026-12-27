@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::golden::assert_golden_file;
-use common::portable::{json_escape, output_with_input, set_home, Scratch};
+use common::portable::{json_escape, keygen, output_with_input, set_home, Scratch};
 
 /// What the person approved: `main` writes to standard output.
 const APPROVED: &str =
@@ -37,29 +37,6 @@ const WIDENED: &str =
 /// keys outside it: the person's (`keys/key`) and the agent's (`keys/own`).
 struct Project {
     dir: Scratch,
-}
-
-/// Make the key pair `dir/name`. `ssh-keygen` gets the bare name: on
-/// Windows it does not write to the `\\?\` path a `Scratch` has, and still
-/// reports success.
-fn keygen(dir: &Path, name: &str) -> bool {
-    let made = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "policy-test", "-f"])
-        .arg(name)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .output();
-    match made {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipped: `ssh-keygen` is not installed, and these tests need it");
-            false
-        }
-        made => {
-            let made = made.expect("ssh-keygen should run");
-            assert!(made.status.success(), "ssh-keygen: {made:?}");
-            true
-        }
-    }
 }
 
 impl Project {

@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use common::golden::assert_golden_file;
-use common::portable::{set_home, Scratch};
+use common::portable::{keygen, set_home, Scratch};
 
 const POLICY: &str = "{\n  \"project\": \"demo\",\n  \"version\": 1,\n  \"approved\": {\"std.http\": [\"Net\"]},\n  \"protected\": [\"authority.json\", \"oska.toml\"]\n}\n";
 
@@ -36,21 +36,8 @@ fn try_workspace(case: &str, policy: &str) -> Option<Scratch> {
     std::fs::write(dir.join("policy.json"), policy).expect("should write the policy");
     std::fs::create_dir_all(dir.join("home")).expect("a home");
     for name in ["key", "other"] {
-        let made = Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", "policy-test", "-f"])
-            .arg(name)
-            .current_dir(&dir)
-            .stdin(Stdio::null())
-            .output();
-        match made {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("skipped: `ssh-keygen` is not installed, and these tests need it");
-                return None;
-            }
-            made => {
-                let made = made.expect("ssh-keygen should run");
-                assert!(made.status.success(), "ssh-keygen: {made:?}");
-            }
+        if !keygen(&dir, name) {
+            return None;
         }
     }
     Some(dir)

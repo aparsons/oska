@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use common::hook::{hook, scratch, snapshot, symlink_file, write_all, Hooked, MANIFEST};
-use common::portable::{json_str, set_home, Scratch};
+use common::portable::{json_str, keygen, set_home, Scratch};
 use common::Json;
 
 fn string(json: Option<&Json>) -> &str {
@@ -622,17 +622,8 @@ impl Keyed {
         for sub in ["ws", "home", "keys"] {
             std::fs::create_dir_all(dir.join(sub)).expect("a directory");
         }
-        let made = Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", "stop-test", "-f"])
-            .arg(dir.join("keys").join("key"))
-            .stdin(Stdio::null())
-            .output();
-        match made {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("skipped: `ssh-keygen` is not installed, and these tests need it");
-                return None;
-            }
-            made => assert!(made.expect("ssh-keygen should run").status.success()),
+        if !keygen(&dir.join("keys"), "key") {
+            return None;
         }
         std::fs::copy(dir.join("keys/key.pub"), dir.join("home/policy.pub")).expect("the key");
         let p = Keyed { dir };

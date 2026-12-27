@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::golden::assert_golden_file;
-use common::portable::{literal_path, set_home, Scratch};
+use common::portable::{keygen, literal_path, set_home, shown, Scratch};
 
 /// Uses the dependency `wire`, whose `[approved]` entry the person signed.
 const SOURCE: &str = "use wire.frame\n\nfn main(io: Stdout) -> Result<(), IoError> {\n    io.println(frame.frame(\"hi\"))\n}\n";
@@ -103,17 +103,8 @@ fn try_project(case: &str, source: &str) -> Option<Project> {
     for sub in ["ws", "home", "keys"] {
         std::fs::create_dir_all(dir.join(sub)).expect("a directory");
     }
-    let made = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "policy-test", "-f"])
-        .arg(dir.join("keys").join("key"))
-        .stdin(Stdio::null())
-        .output();
-    match made {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipped: `ssh-keygen` is not installed, and these tests need it");
-            return None;
-        }
-        made => assert!(made.expect("ssh-keygen should run").status.success()),
+    if !keygen(&dir.join("keys"), "key") {
+        return None;
     }
     let project = Project { dir };
     project.write("oska.toml", MANIFEST);
@@ -407,8 +398,10 @@ fn a_misspelled_policy_field_is_refused_at_sign_and_verify() {
     p.write("oska-policy.json", text);
     std::fs::remove_file(p.ws().join("oska-policy.json.sig")).expect("remove");
     let signed = Command::new("ssh-keygen")
-        .args(["-q", "-Y", "sign", "-n", "oska-policy", "-f", key])
-        .arg(p.ws().join("oska-policy.json"))
+        .args(["-q", "-Y", "sign", "-n", "oska-policy", "-f"])
+        .arg(shown(Path::new(key)))
+        .arg("oska-policy.json")
+        .current_dir(p.ws())
         .stdin(Stdio::null())
         .status()
         .expect("ssh-keygen should run");

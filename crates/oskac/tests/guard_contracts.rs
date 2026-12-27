@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::golden::assert_golden_file;
-use common::portable::{set_home, Scratch};
+use common::portable::{keygen, set_home, Scratch};
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -168,17 +168,8 @@ impl Project {
             std::fs::create_dir_all(project.dir.join(name)).expect("a directory");
         }
         for name in ["key", "own"] {
-            let made = Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-C", "guard-test", "-f"])
-                .arg(project.dir.join("keys").join(name))
-                .stdin(Stdio::null())
-                .output();
-            match made {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    eprintln!("skipped: `ssh-keygen` is not installed, and this test needs it");
-                    return None;
-                }
-                made => assert!(made.expect("ssh-keygen").status.success()),
+            if !keygen(&project.dir.join("keys"), name) {
+                return None;
             }
         }
         project.write(
