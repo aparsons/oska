@@ -6,17 +6,19 @@
 //! above, or secrecy.
 //!
 //! The path is read back from the refused expression through the body's
-//! syntax. A step is taken only into a part whose checked type carries the
+//! syntax. A name is followed only to the definitions and mutations that
+//! can reach that use of it, in the order the body runs. A step is taken only into a part whose checked type carries the
 //! flag, so no step is guessed, and a call of another function ends the
 //! path unless its result's type comes from what it is given. A path is
 //! exact or absent: where no start is found, or more than one source could
 //! apply and the syntax does not say which, there is none. Messages hold
 //! names, never values.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use oska_syntax::ast::{
-    Arg, Block, Expr, ExprKind, FnDecl, Ident, Pattern, PatternKind, Stmt, StmtKind, StrPart,
+    Arg, BinaryOp, Block, Expr, ExprKind, FnDecl, Ident, Pattern, PatternKind, Stmt, StmtKind,
+    StrPart,
 };
 use oska_syntax::{Related, Span};
 
@@ -75,9 +77,13 @@ pub(super) enum Root<'a> {
     Test(&'a Block),
 }
 
-/// The most bindings a path is followed back through. A longer chain has
-/// no path, which also bounds the recursion.
-const MAX_BINDINGS: usize = 200;
+/// The most definitions a path is followed back through. A longer chain
+/// has no path, which also bounds the recursion.
+const MAX_DEFS: usize = 200;
+
+/// The most loops inside one another that are followed. Each may be walked
+/// twice, so a body nested deeper has no paths.
+const MAX_LOOP_DEPTH: usize = 8;
 
 /// What the checker found out about the body's expressions.
 pub(super) struct Facts {
@@ -176,7 +182,16 @@ fn yields(ty: &Ty, holders: &Holders, flag: Flag) -> bool {
 }
 
 /// How a name got a value.
-struct Def<'a> {
+enum Def<'a> {
+    /// A parameter, or another name with no value in the body.
+    Start,
+    /// A declared mutating method is called on it or a part of it, so it
+    /// may hold anything.
+    Overwrite,
+    Value(Value<'a>),
+}
+
+struct Value<'a> {
     values: Vec<&'a Expr>,
     at: Span,
     message: String,
@@ -194,22 +209,69 @@ struct Binding<'a> {
     name: &'a Ident,
     /// What to call it where the path starts at the binding itself.
     start: &'static str,
-    /// Empty for a parameter.
-    defs: Vec<Def<'a>>,
-    /// A declared mutating method is called on it or a part of it, so it
-    /// may hold anything.
-    overwritten: bool,
 }
 
-/// The body's bindings, and which one each use of a name reads.
+/// The definitions of one binding at one point of the body.
+#[derive(Clone, Default, PartialEq)]
+struct Reach {
+    /// Those that may have given what it holds here.
+    live: BTreeSet<usize>,
+    /// Those a later assignment may have replaced on the way here.
+    killed: BTreeSet<usize>,
+}
+
+impl Reach {
+    fn add(&mut self, other: &Reach) {
+        self.live.extend(&other.live);
+        self.killed.extend(&other.killed);
+    }
+}
+
+/// Each binding's definitions at one point, or `None` where no run of the
+/// body gets there.
+type State = Option<BTreeMap<usize, Reach>>;
+
+/// The state where two ways through the body meet.
+fn join(a: State, b: State) -> State {
+    match (a, b) {
+        (Some(mut a), Some(b)) => {
+            for (binding, reach) in b {
+                a.entry(binding).or_default().add(&reach);
+            }
+            Some(a)
+        }
+        (a, b) => a.or(b),
+    }
+}
+
+/// The states that leave a loop's body early.
+#[derive(Default)]
+struct Jumps {
+    breaks: State,
+    continues: State,
+}
+
+/// The body's bindings, and which definitions each use of a name reads.
 #[derive(Default)]
 struct Index<'a> {
     bindings: Vec<Binding<'a>>,
-    uses: HashMap<Span, usize>,
+    defs: Vec<Def<'a>>,
+    /// Each binding by its name's span, and each definition by where it
+    /// is, so that a loop walked again adds none.
+    binding_at: HashMap<Span, usize>,
+    def_at: HashMap<Span, usize>,
+    /// The binding each use of a name reads, and what reaches it.
+    uses: HashMap<Span, (usize, Reach)>,
     /// Each expression by its span, the outermost where two share one.
     exprs: HashMap<Span, &'a Expr>,
     /// The bindings in scope while the body is walked, innermost last.
     scope: Vec<usize>,
+    /// What reaches the point the walk is at.
+    state: State,
+    /// The loops around that point, innermost last.
+    loops: Vec<Jumps>,
+    /// Loops were nested too deep to follow, so there are no paths.
+    too_deep: bool,
     /// The path of each interpolation hole, by the hole's span.
     holes: HashMap<Span, &'a [Ident]>,
     /// The values written into `self` or a part of it.
@@ -221,14 +283,42 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    fn bind(&mut self, name: &'a Ident, start: &'static str, def: Option<Def<'a>>) {
-        self.scope.push(self.bindings.len());
-        self.bindings.push(Binding {
-            name,
-            start,
-            defs: def.into_iter().collect(),
-            overwritten: false,
+    /// The definition at `at`, made by `def` the first time.
+    fn def(&mut self, at: Span, def: impl FnOnce() -> Def<'a>) -> usize {
+        *self.def_at.entry(at).or_insert_with(|| {
+            self.defs.push(def());
+            self.defs.len() - 1
+        })
+    }
+
+    /// Bring `name` into scope, holding what `def`, at `at`, gives it.
+    fn bind(&mut self, name: &'a Ident, start: &'static str, at: Span, def: Def<'a>) {
+        let binding = *self.binding_at.entry(name.span).or_insert_with(|| {
+            self.bindings.push(Binding { name, start });
+            self.bindings.len() - 1
         });
+        let def = self.def(at, || def);
+        self.scope.push(binding);
+        if let Some(state) = &mut self.state {
+            let reach = Reach {
+                live: BTreeSet::from([def]),
+                killed: BTreeSet::new(),
+            };
+            state.insert(binding, reach);
+        }
+    }
+
+    /// Give `binding` what `def`, at `at`, gives it, replacing what it
+    /// held when `replaces`.
+    fn give(&mut self, binding: usize, at: Span, replaces: bool, def: impl FnOnce() -> Def<'a>) {
+        let def = self.def(at, def);
+        if let Some(state) = &mut self.state {
+            let reach = state.entry(binding).or_default();
+            if replaces {
+                reach.killed.append(&mut reach.live);
+            }
+            reach.live.insert(def);
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<usize> {
@@ -241,22 +331,86 @@ impl<'a> Index<'a> {
 
     fn read(&mut self, ident: &Ident) {
         if let Some(binding) = self.lookup(&ident.name) {
-            self.uses.insert(ident.span, binding);
+            let reach = self.state.as_ref().and_then(|s| s.get(&binding));
+            let (_, seen) = self
+                .uses
+                .entry(ident.span)
+                .or_insert_with(|| (binding, Reach::default()));
+            if let Some(reach) = reach {
+                seen.add(reach);
+            }
+        }
+    }
+
+    /// Walk what may or may not run.
+    fn maybe(&mut self, walk: impl FnOnce(&mut Self)) {
+        let before = self.state.clone();
+        walk(self);
+        self.state = join(before, self.state.take());
+    }
+
+    /// Walk a loop until what reaches its start stops growing. `cond` is a
+    /// `while` condition, and `each` a `for` binding and what it is over.
+    fn repeat(
+        &mut self,
+        cond: Option<&'a Expr>,
+        each: Option<(&'a Ident, &'a Expr)>,
+        body: &'a Block,
+        resolutions: &Resolutions,
+    ) {
+        let too_deep = self.loops.len() >= MAX_LOOP_DEPTH;
+        self.too_deep |= too_deep;
+        let mut head = self.state.clone();
+        loop {
+            self.state = head.clone();
+            if let Some(cond) = cond {
+                self.expr(cond, resolutions);
+            }
+            let tested = self.state.clone();
+            self.loops.push(Jumps::default());
+            let height = self.scope.len();
+            if let Some((binding, iter)) = each {
+                let def = Def::Value(Value {
+                    values: vec![iter],
+                    at: binding.span,
+                    message: format!("each item is bound to `{}`", binding.name),
+                    partial: false,
+                    mutation: false,
+                    annotated: false,
+                });
+                self.bind(binding, "loop variable", binding.span, def);
+            }
+            self.block(body, resolutions);
+            self.scope.truncate(height);
+            let jumps = self.loops.pop().unwrap_or_default();
+            let end = join(self.state.take(), jumps.continues);
+            let next = join(head.clone(), end);
+            if too_deep || next == head {
+                // `while true` is left only by a `break`, where it has one.
+                let endless = matches!(cond.map(|c| &c.kind), Some(ExprKind::Bool(true)));
+                self.state = match jumps.breaks {
+                    Some(breaks) if endless => Some(breaks),
+                    breaks => join(tested, breaks),
+                };
+                return;
+            }
+            head = next;
         }
     }
 
     fn root(&mut self, root: Root<'a>, resolutions: &Resolutions) {
+        self.state = Some(BTreeMap::new());
         match root {
             Root::Fn(f) => {
                 for param in &f.params {
-                    self.bind(&param.name, "parameter", None);
+                    self.bind(&param.name, "parameter", param.name.span, Def::Start);
                 }
                 for clause in &f.requires {
                     self.expr(&clause.cond, resolutions);
                 }
                 for clause in &f.ensures {
                     let height = self.scope.len();
-                    self.bind(&clause.binding, "result", None);
+                    self.bind(&clause.binding, "result", clause.binding.span, Def::Start);
                     self.expr(&clause.cond, resolutions);
                     self.scope.truncate(height);
                 }
@@ -283,15 +437,15 @@ impl<'a> Index<'a> {
                 name, ty, value, ..
             } => {
                 self.expr(value, resolutions);
-                let def = Def {
+                let def = Def::Value(Value {
                     values: vec![value],
                     at: name.span,
                     message: format!("bound to `{}`", name.name),
                     partial: false,
                     mutation: false,
                     annotated: ty.is_some(),
-                };
-                self.bind(name, "declared type of", Some(def));
+                });
+                self.bind(name, "declared type of", name.span, def);
             }
             StmtKind::Assign { target, value } => {
                 self.expr(target, resolutions);
@@ -299,13 +453,16 @@ impl<'a> Index<'a> {
                 if let Some(binding) = root_name(target).and_then(|n| self.lookup(&n.name)) {
                     let name = &self.bindings[binding].name.name;
                     let message = format!("assigned to `{name}`");
-                    self.bindings[binding].defs.push(Def {
-                        values: vec![value],
-                        at: target.span,
-                        message,
-                        partial: matches!(target.kind, ExprKind::Field { .. }),
-                        mutation: false,
-                        annotated: false,
+                    let partial = matches!(target.kind, ExprKind::Field { .. });
+                    self.give(binding, target.span, !partial, || {
+                        Def::Value(Value {
+                            values: vec![value],
+                            at: target.span,
+                            message,
+                            partial,
+                            mutation: false,
+                            annotated: false,
+                        })
                     });
                 } else if on_self(target) {
                     self.self_writes.push(value);
@@ -315,6 +472,7 @@ impl<'a> Index<'a> {
                 if let Some(value) = value {
                     self.expr(value, resolutions);
                 }
+                self.state = None;
             }
             StmtKind::For {
                 binding,
@@ -322,25 +480,23 @@ impl<'a> Index<'a> {
                 body,
             } => {
                 self.expr(iter, resolutions);
-                let height = self.scope.len();
-                let def = Def {
-                    values: vec![iter],
-                    at: binding.span,
-                    message: format!("each item is bound to `{}`", binding.name),
-                    partial: false,
-                    mutation: false,
-                    annotated: false,
-                };
-                self.bind(binding, "loop variable", Some(def));
-                self.block(body, resolutions);
-                self.scope.truncate(height);
+                self.repeat(None, Some((binding, iter)), body, resolutions);
             }
-            StmtKind::While { cond, body } => {
-                self.expr(cond, resolutions);
-                self.block(body, resolutions);
-            }
+            StmtKind::While { cond, body } => self.repeat(Some(cond), None, body, resolutions),
             StmtKind::Expr(expr) => self.expr(expr, resolutions),
-            StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
+            StmtKind::Break => {
+                let state = self.state.take();
+                if let Some(jumps) = self.loops.last_mut() {
+                    jumps.breaks = join(jumps.breaks.take(), state);
+                }
+            }
+            StmtKind::Continue => {
+                let state = self.state.take();
+                if let Some(jumps) = self.loops.last_mut() {
+                    jumps.continues = join(jumps.continues.take(), state);
+                }
+            }
+            StmtKind::Error { .. } => {}
         }
     }
 
@@ -369,9 +525,14 @@ impl<'a> Index<'a> {
             ExprKind::Unary { operand, .. } | ExprKind::Try(operand) => {
                 self.expr(operand, resolutions);
             }
-            ExprKind::Binary { lhs, rhs, .. } => {
+            ExprKind::Binary { op, lhs, rhs } => {
                 self.expr(lhs, resolutions);
-                self.expr(rhs, resolutions);
+                match op {
+                    BinaryOp::And | BinaryOp::Or | BinaryOp::Implies => {
+                        self.maybe(|index| index.expr(rhs, resolutions));
+                    }
+                    _ => self.expr(rhs, resolutions),
+                }
             }
             ExprKind::Range { start, end } => {
                 self.expr(start, resolutions);
@@ -384,10 +545,13 @@ impl<'a> Index<'a> {
             }
             ExprKind::Closure { params, body } => {
                 let height = self.scope.len();
-                for param in params {
-                    self.bind(&param.name, "closure parameter", None);
-                }
-                self.expr(body, resolutions);
+                self.maybe(|index| {
+                    for param in params {
+                        let at = param.name.span;
+                        index.bind(&param.name, "closure parameter", at, Def::Start);
+                    }
+                    index.expr(body, resolutions);
+                });
                 self.scope.truncate(height);
             }
             ExprKind::If {
@@ -396,10 +560,13 @@ impl<'a> Index<'a> {
                 else_branch,
             } => {
                 self.expr(cond, resolutions);
+                let before = self.state.clone();
                 self.block(then_block, resolutions);
+                let then = std::mem::replace(&mut self.state, before);
                 if let Some(other) = else_branch {
                     self.expr(other, resolutions);
                 }
+                self.state = join(then, self.state.take());
             }
             ExprKind::Block(block) => self.block(block, resolutions),
             ExprKind::Scope { sched, body, .. } => {
@@ -410,15 +577,22 @@ impl<'a> Index<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee, resolutions);
+                // What reaches the next arm: the guards before it have run.
+                let mut tried = self.state.clone();
+                let mut after = None;
                 for arm in arms {
                     let height = self.scope.len();
+                    self.state = tried.clone();
                     self.pattern(&arm.pattern, scrutinee);
                     if let Some(guard) = &arm.guard {
                         self.expr(guard, resolutions);
+                        tried = join(tried, self.state.clone());
                     }
                     self.expr(&arm.body, resolutions);
                     self.scope.truncate(height);
+                    after = join(after, self.state.take());
                 }
+                self.state = after;
             }
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -448,7 +622,7 @@ impl<'a> Index<'a> {
         };
         if !built_in(method) {
             if let Some(binding) = root_name(base).and_then(|n| self.lookup(&n.name)) {
-                self.bindings[binding].overwritten = true;
+                self.give(binding, call.span, false, || Def::Overwrite);
             } else if on_self(base) {
                 self.self_overwritten = true;
             }
@@ -457,13 +631,15 @@ impl<'a> Index<'a> {
         if let Some(binding) = root_name(base).and_then(|n| self.lookup(&n.name)) {
             let local = &self.bindings[binding].name.name;
             let message = format!("added to `{local}` by `{}`", name.name);
-            self.bindings[binding].defs.push(Def {
-                values: args.iter().map(|a| &a.value).collect(),
-                at: call.span,
-                message,
-                partial: false,
-                mutation: true,
-                annotated: false,
+            self.give(binding, call.span, false, || {
+                Def::Value(Value {
+                    values: args.iter().map(|a| &a.value).collect(),
+                    at: call.span,
+                    message,
+                    partial: false,
+                    mutation: true,
+                    annotated: false,
+                })
             });
         } else if on_self(base) {
             self.self_writes.extend(args.iter().map(|a| &a.value));
@@ -476,15 +652,15 @@ impl<'a> Index<'a> {
     fn pattern(&mut self, pattern: &'a Pattern, scrutinee: &'a Expr) {
         match &pattern.kind {
             PatternKind::Binding(name) => {
-                let def = Def {
+                let def = Def::Value(Value {
                     values: vec![scrutinee],
                     at: name.span,
                     message: format!("matched into `{}`", name.name),
                     partial: false,
                     mutation: false,
                     annotated: false,
-                };
-                self.bind(name, "pattern binding", Some(def));
+                });
+                self.bind(name, "pattern binding", name.span, def);
             }
             PatternKind::Constructor { args, .. } => {
                 for arg in args {
@@ -558,7 +734,7 @@ type Path = Vec<Related>;
 /// What one search for a path has seen.
 #[derive(Default)]
 struct Walk {
-    /// The bindings followed so far. Each is followed once, which ends
+    /// The definitions followed so far. Each is followed once, which ends
     /// cycles and bounds the work; what it gave has been counted.
     seen: HashSet<usize>,
     /// Set once a source cannot be told apart or followed: then there is
@@ -626,7 +802,7 @@ impl<'a, 'f> Paths<'a, 'f> {
             (None, None) => None,
         };
         match path {
-            Some(path) if !walk.unsure => then(path, "refused here", sink),
+            Some(path) if !walk.unsure && !self.index.too_deep => then(path, "refused here", sink),
             _ => Vec::new(),
         }
     }
@@ -742,21 +918,20 @@ impl<'a, 'f> Paths<'a, 'f> {
         if on_self(base) {
             walk.unsure |= self.self_written();
         }
-        let id = root_name(base).and_then(|n| self.index.uses.get(&n.span));
-        if let Some(&id) = id {
-            walk.unsure |= self.field_written(id);
+        let used = root_name(base).and_then(|n| self.index.uses.get(&n.span));
+        if let Some((_, reach)) = used {
+            walk.unsure |= self.field_written(reach);
         }
     }
 
-    /// Whether a field of the binding `id` may hold what its first value
-    /// did not give it.
-    fn field_written(&self, id: usize) -> bool {
-        let binding = &self.index.bindings[id];
-        binding.overwritten
-            || binding
-                .defs
-                .iter()
-                .any(|d| d.partial && self.any_carries(&d.values))
+    /// Whether a field may hold, at a use `reach` gets to, what the value
+    /// there was not first given.
+    fn field_written(&self, reach: &Reach) -> bool {
+        reach.live.iter().any(|&def| match &self.index.defs[def] {
+            Def::Start => false,
+            Def::Overwrite => true,
+            Def::Value(d) => d.partial && self.any_carries(&d.values),
+        })
     }
 
     /// The path up to the read of the field `field` at `span`: it starts at
@@ -777,41 +952,65 @@ impl<'a, 'f> Paths<'a, 'f> {
         Some(then(from_base()?, format!("the field `{name}`"), span))
     }
 
-    /// The path up to the use of `ident` at `at`.
+    /// The path up to the use of `ident` at `at`, from the definitions
+    /// that reach it.
     fn binding(&self, ident: &Ident, at: Span, walk: &mut Walk) -> Option<Path> {
-        let Some(&id) = self.index.uses.get(&ident.span) else {
+        let Some((id, reach)) = self.index.uses.get(&ident.span) else {
             return self.named_value(&[at], walk);
         };
-        if !walk.seen.insert(id) {
+        let binding = &self.index.bindings[*id];
+        let several = reach.live.len() + reach.killed.len() > 1;
+        let path = only(&reach.live, walk, |&def, walk| {
+            self.definition(binding, def, several, walk)
+        });
+        // A value that was replaced on the way here and that the path does
+        // not go through is a second source the reader could mean.
+        if path.is_some() {
+            for &def in &reach.killed {
+                let other = self.definition(binding, def, several, walk);
+                walk.unsure |= other.is_some();
+            }
+        }
+        path
+    }
+
+    /// The path up to what the definition `def` of `binding` gives.
+    fn definition(
+        &self,
+        binding: &Binding<'a>,
+        def: usize,
+        several: bool,
+        walk: &mut Walk,
+    ) -> Option<Path> {
+        if !walk.seen.insert(def) {
             return None;
         }
-        if walk.seen.len() > MAX_BINDINGS {
+        if walk.seen.len() > MAX_DEFS {
             walk.unsure = true;
             return None;
         }
-        let binding = &self.index.bindings[id];
-        let name = &binding.name.name;
-        if binding.overwritten {
-            walk.unsure = true;
-            return None;
-        }
-        if binding.defs.is_empty() {
-            let what = format!("the {}", binding.start);
-            return Some(self.source(&what, name, binding.name.span));
-        }
-        only(&binding.defs, walk, |def, walk| {
-            if def.partial {
-                walk.unsure |= self.any_carries(&def.values);
+        let def = match &self.index.defs[def] {
+            Def::Start => {
+                let what = format!("the {}", binding.start);
+                let name = &binding.name;
+                return Some(self.source(&what, &name.name, name.span));
+            }
+            Def::Overwrite => {
+                walk.unsure = true;
                 return None;
             }
-            walk.unsure |= def.mutation && self.any_yields(&def.values);
-            // Its written type is a second source beside the assignments
-            // when the first value does not carry the flag.
-            walk.unsure |=
-                def.annotated && binding.defs.len() > 1 && !self.any_carries(&def.values);
-            let path = only(&def.values, walk, |v, walk| self.trace(v, walk))?;
-            Some(then(path, def.message.clone(), def.at))
-        })
+            Def::Value(def) => def,
+        };
+        if def.partial {
+            walk.unsure |= self.any_carries(&def.values);
+            return None;
+        }
+        walk.unsure |= def.mutation && self.any_yields(&def.values);
+        // Its written type is a second source beside the assignments
+        // when the first value does not carry the flag.
+        walk.unsure |= def.annotated && several && !self.any_carries(&def.values);
+        let path = only(&def.values, walk, |v, walk| self.trace(v, walk))?;
+        Some(then(path, def.message.clone(), def.at))
     }
 
     /// The path up to an interpolation hole, `{name}` or `{name.field}`.
@@ -836,8 +1035,8 @@ impl<'a, 'f> Paths<'a, 'f> {
             true => self.binding(first, span, walk),
             false => None,
         };
-        if let (false, Some(&id)) = (fields.is_empty(), self.index.uses.get(&first.span)) {
-            walk.unsure |= self.field_written(id);
+        if let (false, Some((_, reach))) = (fields.is_empty(), self.index.uses.get(&first.span)) {
+            walk.unsure |= self.field_written(reach);
         }
         if !fields.is_empty() && first.name == "self" {
             walk.unsure |= self.self_written();
