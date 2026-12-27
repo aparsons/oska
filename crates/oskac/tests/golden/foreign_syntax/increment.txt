@@ -3,7 +3,7 @@ exit: 1
 --- stdout
 fn main: pure
 --- stderr
-increment.osk:3:7: error[E0100]: Oska has no `++`: write the assignment in full, as `i = i + 1` (bytes 32..33)
+increment.osk:3:7: error[E0100]: Oska has no `++`: write the assignment in full, as `i = i + 1` for an `Int` or `i = i + 1.0` for a `Float` (bytes 32..33)
 --- file increment.osk
 fn main() {
     var i = 1

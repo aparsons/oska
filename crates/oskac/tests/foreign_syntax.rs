@@ -188,28 +188,31 @@ const CASES: &[Case] = &[
         bad: "fn main() {\n    var total = 1\n    total += 2\n}\n",
         code: "E0100",
         foreign: &["+="],
-        good: "fn main() {\n    var total = 1\n    total = total + 2\n}\n",
+        good: "fn main() {\n    var total: Int = 1\n    total = total + 2\n    \
+               let a = \"x\"\n    let b = \"y\"\n    let s = \"{a}{b}\"\n}\n",
     },
     Case {
         name: "minus_equals_an_expression",
         bad: "fn main() {\n    var total = 1\n    total -= 2 * 3\n}\n",
         code: "E0100",
         foreign: &["-="],
-        good: "fn main() {\n    var x = 1\n    x = x - 1\n}\n",
+        good: "fn main() {\n    var total = 1\n    total = total - (2 * 3)\n}\n",
     },
     Case {
         name: "increment",
         bad: "fn main() {\n    var i = 1\n    i++\n}\n",
         code: "E0100",
         foreign: &["++"],
-        good: "fn main() {\n    var i = 1\n    i = i + 1\n}\n",
+        good: "fn main() {\n    var i: Int = 1\n    i = i + 1\n    \
+               var f: Float = 1.0\n    var i = f\n    i = i + 1.0\n}\n",
     },
     Case {
         name: "decrement",
         bad: "fn main() {\n    var i = 1\n    i--\n}\n",
         code: "E0100",
         foreign: &["--"],
-        good: "fn main() {\n    var i = 1\n    i = i - 1\n}\n",
+        good: "fn main() {\n    var i: Int = 1\n    i = i - 1\n    \
+               var f: Float = 1.0\n    var i = f\n    i = i - 1.0\n}\n",
     },
     Case {
         name: "strict_equality",
@@ -273,6 +276,20 @@ const CASES: &[Case] = &[
         code: "E0101",
         foreign: &[":"],
         good: "fn main() {\n    let x = 1\n    if x > 0 { }\n}\n",
+    },
+    Case {
+        name: "const_in_an_impl",
+        bad: "struct P { x: Int }\nimpl P {\n    const LIMIT: Int = 10\n}\n",
+        code: "E0101",
+        foreign: &["const", "impl", "trait"],
+        good: "const LIMIT: Int = 10\n",
+    },
+    Case {
+        name: "var_in_a_trait",
+        bad: "trait Area {\n    var limit = 10\n}\n",
+        code: "E0101",
+        foreign: &["var", "impl", "trait"],
+        good: "const LIMIT: Int = 10\n",
     },
 ];
 
@@ -379,6 +396,44 @@ fn main() {
     let dir = Scratch::new("foreign-valid", "valid-words");
     let output = check(dir.path(), "valid.osk", VALID);
     assert!(output.status.success(), "{}", stderr(&output));
+}
+
+/// A hint never guesses at a value or a type it cannot see.
+#[test]
+fn a_compound_assignment_hint_invents_nothing() {
+    for (name, statement) in [
+        ("expression", "s -= a * 2"),
+        ("string", "s += \"b\""),
+        ("leading_operator", "s -= a\n        * 2"),
+        ("trailing_operator", "s -= a *\n        2"),
+        ("value_below", "s -=\n        2"),
+        ("call", "s += f()"),
+        ("no_value", "s +="),
+        ("call_target", "a().b++"),
+    ] {
+        let dir = Scratch::new("foreign-general", name);
+        let source = format!("fn main() {{\n    {statement}\n}}\n");
+        let errors = stderr(&check(dir.path(), "x.osk", &source));
+        let line = errors
+            .lines()
+            .find(|line| line.contains("Oska has no `"))
+            .unwrap_or_else(|| panic!("{name}: no hint in\n{errors}"));
+        assert!(line.contains("repeating the target"), "{name}: {line}");
+        assert!(
+            !line.contains("x = x") && !line.contains("s = s"),
+            "{name}: {line}"
+        );
+    }
+}
+
+/// A `;` in the body of an Oska `for` loop is not a C-style loop head.
+#[test]
+fn a_semicolon_in_a_for_body_is_not_a_c_style_loop() {
+    let dir = Scratch::new("foreign-other", "for_body");
+    let source = "fn main() {\n    var t = 0\n    for i in 0..3 { t += i; }\n}\n";
+    let errors = stderr(&check(dir.path(), "x.osk", source));
+    assert!(!errors.contains("C-style"), "{errors}");
+    assert!(errors.contains("`t = t + i`"), "{errors}");
 }
 
 /// Errors that are not the habit keep their own message.

@@ -3,7 +3,7 @@ exit: 1
 --- stdout
 fn main: pure
 --- stderr
-minus_equals_an_expression.osk:3:12: error[E0100]: Oska has no `-=`: write the assignment in full, as `x = x - 1` (bytes 41..42)
+minus_equals_an_expression.osk:3:12: error[E0100]: Oska has no `-=`: write the assignment in full, repeating the target to the right of `=`, then `-`, then the value, in parentheses if it has an operator (bytes 41..42)
 --- file minus_equals_an_expression.osk
 fn main() {
     var total = 1

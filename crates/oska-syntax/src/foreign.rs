@@ -33,6 +33,16 @@ pub(crate) fn explain(src: &str, start: usize, errors: &mut [Diagnostic]) {
 /// The words other languages declare a function with.
 const FUNCTION_WORDS: [&str; 4] = ["def", "function", "func", "fun"];
 
+/// Where a declaration stands.
+enum Place {
+    Module,
+    /// Among the methods of an `impl` or `trait`.
+    Member,
+    /// In the body of a function or test.
+    Body,
+    Other,
+}
+
 struct Source<'a> {
     src: &'a str,
     tokens: Vec<Token>,
@@ -217,25 +227,33 @@ impl<'a> Source<'a> {
                 }
                 _ => {}
             }
-            // `var` is Oska inside a body, so only the module level, where
-            // no statement may stand, says this.
-            if self.tokens.get(at).map(|t| &t.kind) == Some(&TokenKind::Keyword(Keyword::Var))
-                && named(at)
-            {
-                return Some(
-                    "`var` declares a variable inside a function only; at module level, \
-                     declare a constant, as `const LIMIT: Int = 10`"
-                        .to_string(),
-                );
-            }
-            if self.tokens.get(at).map(|t| &t.kind) == Some(&TokenKind::Keyword(Keyword::Const))
-                && named(at)
-            {
-                return Some(
-                    "`const` declares a constant at module level only; inside a function, \
-                     write `let x = 1`"
-                        .to_string(),
-                );
+            let keyword = match self.tokens.get(at).map(|t| &t.kind) {
+                Some(TokenKind::Keyword(k @ (Keyword::Var | Keyword::Const))) if named(at) => {
+                    Some(*k)
+                }
+                _ => None,
+            };
+            if let Some(keyword) = keyword {
+                let message = match (keyword, self.place(at)) {
+                    (_, Place::Member) => {
+                        return Some(format!(
+                            "`{}` cannot stand in an `impl` or `trait`: declare a constant \
+                             outside it, at module level, as `const LIMIT: Int = 10`",
+                            self.text(at)
+                        ))
+                    }
+                    // `var` is Oska inside a body.
+                    (Keyword::Var, Place::Module) => {
+                        "`var` declares a variable inside a function only; at module level, \
+                         declare a constant, as `const LIMIT: Int = 10`"
+                    }
+                    (Keyword::Const, Place::Body) => {
+                        "`const` declares a constant at module level only; inside a function, \
+                         write `let x = 1`"
+                    }
+                    _ => return None,
+                };
+                return Some(message.to_string());
             }
             // `let mut x`: the error covers `let mut`.
             if self.text(at) == "let" && self.text(at + 1) == "mut" && named(at + 1) {
@@ -259,15 +277,52 @@ impl<'a> Source<'a> {
         )
     }
 
+    /// What token `at` stands in, by the nearest enclosing brace that an
+    /// item opens.
+    fn place(&self, at: usize) -> Place {
+        let mut open = Vec::new();
+        for i in 0..at {
+            if self.punct(i, Punct::LBrace) {
+                open.push(i);
+            } else if self.punct(i, Punct::RBrace) {
+                open.pop();
+            }
+        }
+        if open.is_empty() {
+            return Place::Module;
+        }
+        for &brace in open.iter().rev() {
+            // The item's keyword is between the brace before and this one.
+            let item = (0..brace)
+                .rev()
+                .take_while(|&i| !self.punct(i, Punct::LBrace) && !self.punct(i, Punct::RBrace))
+                .find_map(|i| match self.tokens.get(i)?.kind {
+                    TokenKind::Keyword(Keyword::Impl | Keyword::Trait) => Some(Place::Member),
+                    TokenKind::Keyword(Keyword::Fn | Keyword::Test) => Some(Place::Body),
+                    TokenKind::Keyword(Keyword::Struct | Keyword::Enum) => Some(Place::Other),
+                    _ => None,
+                });
+            if let Some(place) = item {
+                return place;
+            }
+        }
+        Place::Other
+    }
+
     /// `for (;;)`, `for (x in xs)` and `for x of xs`.
     fn for_loop(&self, at: usize) -> Option<String> {
         let first = self.line_start(at.min(self.tokens.len().checked_sub(1)?));
         let head = (first..=at).find(|&i| {
             self.tokens.get(i).map(|t| &t.kind) == Some(&TokenKind::Keyword(Keyword::For))
         })?;
-        let semicolon = (head + 1..self.tokens.len())
-            .take_while(|&i| self.same_line(i - 1, i))
-            .any(|i| self.text(i).starts_with(';'));
+        // Only the head, before `{`: what follows is the body.
+        let in_head: Vec<usize> = (head + 1..self.tokens.len())
+            .take_while(|&i| self.same_line(i - 1, i) && !self.punct(i, Punct::LBrace))
+            .collect();
+        if at > in_head.last().map_or(head, |&i| i) + 1 {
+            return None;
+        }
+        let semicolon = in_head.iter().any(|&i| self.text(i).starts_with(';'));
         if semicolon {
             return Some(
                 "Oska has no C-style `for` loop: count with a range, as \
@@ -302,7 +357,7 @@ impl<'a> Source<'a> {
             ];
             if arithmetic.iter().any(|&p| self.punct(before, p)) {
                 let op = self.text(before);
-                return Some(self.in_full(&format!("{op}="), op, before, at + 1));
+                return Some(self.compound(op, before, at));
             }
         }
         // `i++` fails at its second `+`, and `i--`, two prefix minuses,
@@ -315,13 +370,12 @@ impl<'a> Source<'a> {
                     .any(|&p| self.punct(i, p) && self.punct(i + 1, p))
         })?;
         let op = self.text(first);
-        Some(self.in_full(&format!("{op}{op}"), op, first, self.tokens.len()))
+        Some(self.increment(op, first))
     }
 
-    /// The message for the compound assignment `written`, whose operator
-    /// starts at token `op_at` and whose value, if it has one, at `value`.
-    fn in_full(&self, written: &str, op: &str, op_at: usize, value: usize) -> String {
-        // The target, when it is a plain name or field path on its own.
+    /// The target of the assignment whose operator starts at token
+    /// `op_at`, when it is a plain name or field path on its own.
+    fn target(&self, op_at: usize) -> Option<&'a str> {
         let mut first = op_at;
         while first > 0 && self.same_line(first - 1, first) && {
             let previous = first - 1;
@@ -331,30 +385,64 @@ impl<'a> Source<'a> {
         } {
             first -= 1;
         }
-        let target = match (
-            self.tokens.get(first),
-            self.tokens.get(op_at.wrapping_sub(1)),
-        ) {
-            (Some(a), Some(b)) if first < op_at && self.begins(first) => {
-                self.src.get(a.span.start..b.span.end)
-            }
-            _ => None,
-        };
-        // The value, when it is one name or integer that ends the line.
-        let value = match self.tokens.get(value).map(|t| &t.kind) {
-            None => Some("1"),
+        if first >= op_at || !self.begins(first) || self.punct(first, Punct::Dot) {
+            return None;
+        }
+        let start = self.tokens.get(first)?.span.start;
+        let end = self.tokens.get(op_at - 1)?.span.end;
+        self.src.get(start..end)
+    }
+
+    /// The value after the `=` at token `eq`, when it is one name or
+    /// integer on that line and the statement ends there.
+    fn simple_value(&self, eq: usize) -> Option<&'a str> {
+        let value = eq + 1;
+        let simple = matches!(
+            self.tokens.get(value).map(|t| &t.kind),
             Some(TokenKind::Ident(_) | TokenKind::Int(_))
-                if !self.same_line(value, value + 1) || self.punct(value + 1, Punct::RBrace) =>
-            {
-                Some(self.text(value))
+        ) && self.same_line(eq, value);
+        let next = value + 1;
+        // A punctuation mark on a later line may continue the value.
+        let ends = match self.tokens.get(next).map(|t| &t.kind) {
+            None => true,
+            _ if self.punct(next, Punct::RBrace) || self.text(next).starts_with(';') => true,
+            Some(TokenKind::Punct(_)) => false,
+            Some(_) => !self.same_line(value, next),
+        };
+        (simple && ends).then(|| self.text(value))
+    }
+
+    /// `x += 1`. The types are unknown here, so a form is shown only with
+    /// the type it holds for, and only for a plain target and value.
+    fn compound(&self, op: &str, op_at: usize, eq: usize) -> String {
+        let full = match (self.target(op_at), self.simple_value(eq)) {
+            (Some(target), Some(value)) => {
+                format!("which for `Int` values is `{target} = {target} {op} {value}`")
             }
-            _ => None,
+            _ => format!(
+                "repeating the target to the right of `=`, then `{op}`, then the value, \
+                 in parentheses if it has an operator"
+            ),
         };
-        let (target, value) = match (target, value) {
-            (Some(target), Some(value)) => (target, value),
-            _ => ("x", "1"),
+        // `+` is for numbers only.
+        let strings = if op == "+" {
+            "; strings are joined by interpolation, as `\"{a}{b}\"`"
+        } else {
+            ""
         };
-        format!("Oska has no `{written}`: write the assignment in full, as `{target} = {target} {op} {value}`")
+        format!("Oska has no `{op}=`: write the assignment in full, {full}{strings}")
+    }
+
+    /// `x++` and `x--`.
+    fn increment(&self, op: &str, op_at: usize) -> String {
+        let full = match self.target(op_at) {
+            Some(target) => format!(
+                "as `{target} = {target} {op} 1` for an `Int` or \
+                 `{target} = {target} {op} 1.0` for a `Float`"
+            ),
+            None => format!("repeating the target to the right of `=`, then `{op}` and one"),
+        };
+        format!("Oska has no `{op}{op}`: write the assignment in full, {full}")
     }
 
     /// `and`, `or`, `not`, `elif`, `switch` and `lambda`.
