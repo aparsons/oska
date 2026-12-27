@@ -1,0 +1,11 @@
+$ oskac check read_text.osk
+exit: 1
+--- stdout
+fn f: DirRead (dir)
+--- stderr
+read_text.osk:2:17: error[E0228]: `DirRead` has no method `read_text`; did you mean `read_to_string`? (bytes 46..55)
+    fix (maybe): replace with `read_to_string`
+--- file read_text.osk
+fn f(dir: DirRead, p: Path) {
+    let s = dir.read_text(p)
+}

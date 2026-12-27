@@ -1595,6 +1595,17 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             .map(|info| info.fields.names())
             .unwrap_or_default();
         let message = format!("`{ty}` has no field `{}`", name.name);
+        // Another language's field that is an Oska method, as `.length`.
+        let method = type_name
+            .as_deref()
+            .and_then(|t| self.foreign_method(&ty, t, name))
+            .filter(|sig| sig.params.is_empty());
+        if let Some(sig) = method {
+            let call = format!("{}()", sig.name);
+            let diagnostic = suggest::foreign(codes::NO_FIELD, message, name.span, &call);
+            self.out.diagnostics.push(diagnostic);
+            return Ty::Error;
+        }
         self.report_with_suggestion(codes::NO_FIELD, message, name, &fields);
         Ty::Error
     }
@@ -1608,12 +1619,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         ident: &Ident,
         candidates: &[&str],
     ) {
+        // An error never suggests taking the flag off a value (#1321).
+        let candidates: Vec<&str> = candidates
+            .iter()
+            .copied()
+            .filter(|c| !matches!(*c, "assume_trusted" | "expose"))
+            .collect();
         self.out.diagnostics.push(suggest::unknown(
             code,
             message,
             &ident.name,
             ident.span,
-            candidates,
+            &candidates,
         ));
     }
 

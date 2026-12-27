@@ -5,6 +5,7 @@ Every release's notes, newest first. A change users can see adds its line under 
 ## Unreleased
 
 - **A habit from another language gets an error that says the Oska form.** `def`, `function`, `class`, `import`, `let mut`, a `for (;;)` loop, an f-string, single-quoted strings, `+=`, `++`, `and`, `elif`, `switch`, `lambda` and others now have a message of their own, under the code they had before. Nothing to change in a program; a script that matches the message text of a syntax error must match the new text (spec #1449, #1455).
+- **An unknown method or type with another language's name suggests the Oska one.** `s.length` or `s.size()` names `len`, `list.append` names `push`, `dir.read_text` names `read_to_string`, `Unit` names `()`, `Vec` names `List`, and others, with a `maybe` fix. What is accepted is unchanged. No error suggests `assume_trusted` or `expose`. Nothing to change in a program (spec #1449, #1456).
 
 ## v0.7.0
 

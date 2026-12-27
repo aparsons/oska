@@ -306,6 +306,7 @@ pub fn written_type(
         const_generics: const_generics.to_vec(),
         self_in_scope,
         see_all: false,
+        written_args: 0,
     };
     resolver.ty(ty);
 }
@@ -318,6 +319,7 @@ fn resolve(module: &Module, decls: &Decls, see_all: bool, diagnostics: &mut Vec<
         const_generics: Vec::new(),
         self_in_scope: false,
         see_all,
+        written_args: 0,
     };
     for item in &module.items {
         match &item.kind {
@@ -372,6 +374,8 @@ struct Resolver<'d, 'a> {
     /// Resolving the prelude or a `std` module: every declared name is in
     /// scope unqualified.
     see_all: bool,
+    /// How many type arguments the type being resolved is written with.
+    written_args: usize,
 }
 
 /// Which namespace a name is expected in.
@@ -446,6 +450,7 @@ impl Resolver<'_, '_> {
                 }
             }
             TypeKind::Path { segments, args } => {
+                self.written_args = args.len();
                 self.path(segments, Expect::Type);
                 let known =
                     |name: &str| self.is_type_variable(name) || self.decls.get(name).is_some();
@@ -684,6 +689,28 @@ impl Resolver<'_, '_> {
             suggest::needs_import(codes::UNKNOWN_NAME, expect.noun(), name, ident.span)
         {
             self.diagnostics.push(diagnostic);
+            return;
+        }
+        // A name from another language says which type was meant better
+        // than the closest spelling does.
+        let foreign = crate::foreign_names::type_for(name, self.written_args)
+            .filter(|_| expect == Expect::Type)
+            .filter(|target| {
+                // `Map`, `Set` and `Deque` are declared only once the
+                // program writes them, and need no `use`.
+                *target == "()"
+                    || self.decls.get(target).is_some()
+                    || prelude::PRELUDE_STD
+                        .iter()
+                        .any(|(_, names)| names.contains(target))
+            });
+        if let Some(target) = foreign {
+            self.diagnostics.push(suggest::foreign(
+                codes::UNKNOWN_NAME,
+                message,
+                ident.span,
+                target,
+            ));
             return;
         }
         self.diagnostics.push(suggest::unknown(

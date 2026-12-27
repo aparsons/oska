@@ -14,6 +14,7 @@ use crate::collect::DeclKind;
 use crate::items::{Bound, FieldsInfo, FnSig, Receiver, Shape};
 use crate::program::lower::Resolution;
 use crate::program::{Callee, Construct};
+use crate::suggest;
 
 use crate::ty::{self, Cap, Class, Ty};
 
@@ -919,10 +920,49 @@ impl Body<'_, '_, '_> {
             );
             return None;
         }
-        let candidates = self.items.method_names(type_name);
         let message = format!("`{receiver}` has no method `{}`", name.name);
+        if let Some(sig) = self.foreign_method(receiver, type_name, name) {
+            let diagnostic = suggest::foreign(codes::NO_MEMBER, message, name.span, &sig.name);
+            self.out.diagnostics.push(diagnostic);
+            return None;
+        }
+        let candidates = self.items.method_names(type_name);
         self.report_with_suggestion(codes::NO_MEMBER, message, name, &candidates);
         None
+    }
+
+    /// The method of `receiver`, a type named `type_name`, that `name`
+    /// means in another language, when this receiver can call it: its
+    /// `impl` fits the type arguments, and their bounds hold.
+    pub(super) fn foreign_method(
+        &mut self,
+        receiver: &Ty,
+        type_name: &str,
+        name: &Ident,
+    ) -> Option<FnSig> {
+        // The table is about the prelude's and `std`'s types only. `Map`,
+        // `Set` and `Deque` are written in Oska, so their keys are their
+        // module's.
+        let table_name = match type_name.strip_prefix("pkg.std.") {
+            Some(key) => key.rsplit('.').next().unwrap_or(key),
+            None if self.decls().get(type_name).is_some_and(|d| !d.in_prelude) => return None,
+            None => type_name,
+        };
+        let method = crate::foreign_names::method_for(table_name, &name.name)?;
+        let resolved = self.infer.resolve(receiver);
+        let inherent = self.items.inherent_methods(type_name, method);
+        let sig = choose_impl(&inherent, &resolved).cloned()?;
+        let bounds_hold = match (&sig.self_ty, &resolved) {
+            (Some(Ty::Named(_, params, _)), Ty::Named(_, args, _)) => sig.bounds.iter().all(|b| {
+                params
+                    .iter()
+                    .zip(args)
+                    .filter(|(p, _)| matches!(p, Ty::Param(p) if p.as_str() == b.param.as_str()))
+                    .all(|(_, arg)| self.implements(arg, &b.trait_name, &b.args))
+            }),
+            _ => true,
+        };
+        (sig.receiver.is_method() && bounds_hold).then_some(sig)
     }
 
     /// The method `name` of a value of the generic parameter `param`,
