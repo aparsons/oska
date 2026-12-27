@@ -16,6 +16,12 @@
 //! a symlink: a symlinked `snapshots/`, directory in it, or snapshot fails
 //! the test.
 //!
+//! With a policy key configured it searches from the top of the repository
+//! of `CLAUDE_PROJECT_DIR` and of the input's `cwd` ([`search_roots`]),
+//! finds the packages beneath a package too, and also asks the authority policy and runs
+//! the weakening guard (`policy_gate::stop_gate`, ADR 0078), which runs
+//! `git`.
+//!
 //! Any diagnostic or failed test blocks, on every attempt, and so does a
 //! target or directory that cannot be read: the gate never lets the agent
 //! through on what it could not check. A test run that the interpreter
@@ -25,7 +31,7 @@
 
 use std::path::{Path, PathBuf};
 
-use oska_check::{CheckOptions, Locator};
+use oska_check::{CheckOptions, CheckReport, Locator};
 use oska_run::{codes, FakeHost, TestOptions, TestReport, TestStatus};
 use oska_syntax::{json_escape, Diagnostic};
 
@@ -35,29 +41,146 @@ use crate::package::{self, Target};
 
 /// What the gate says about the agent finishing, written as `format` says.
 pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
-    let root = finish.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
+    let keyed = crate::policy_gate::enforced();
+    let cwd = finish.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
+    // The input's `cwd` follows the agent's `cd`, so with a policy key the
+    // gate does not let it choose what is searched.
+    let project = keyed
+        .then(|| std::env::var_os("CLAUDE_PROJECT_DIR"))
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+    let roots = if keyed {
+        search_roots(&cwd, project.as_deref())
+    } else {
+        vec![cwd.clone()]
+    };
     let mut unreadable = Vec::new();
-    let targets = targets(&root, named, finish.cwd.is_some(), &mut unreadable);
+    let rooted = finish.cwd.is_some() || project.is_some();
+    let from = project.unwrap_or(cwd);
+    let targets = if named.is_empty() {
+        let mut found = Vec::new();
+        for root in &roots {
+            for target in discover(root, keyed, &mut unreadable) {
+                if !found.contains(&target) {
+                    found.push(target);
+                }
+            }
+        }
+        found
+    } else {
+        named_targets(&from, named, rooted)
+    };
+    // Paths are written from the directory the targets were looked for in.
+    let base = match roots.first() {
+        Some(root) if named.is_empty() => root.clone(),
+        _ => from,
+    };
     let mut outcomes = Vec::new();
     for target in targets {
-        let shown = Shown::new(target, Some(&root));
+        let shown = Shown::new(target, Some(&base));
         match run(&shown) {
-            Ok(outcome) => outcomes.push((shown.name, outcome)),
+            Ok(outcome) => outcomes.push((shown, outcome)),
             Err(reason) => unreadable.push(reason),
         }
+    }
+    let gone = if keyed && named.is_empty() {
+        deleted(&roots, &outcomes)
+    } else {
+        Vec::new()
+    };
+    let mut outcomes: Vec<(String, Outcome)> = outcomes
+        .into_iter()
+        .map(|(shown, outcome)| (shown.name, outcome))
+        .collect();
+    if !gone.is_empty() {
+        let outcome = Outcome {
+            policy: gone,
+            ..Outcome::default()
+        };
+        outcomes.push((".".to_string(), outcome));
     }
     verdict(&outcomes, &unreadable, format)
 }
 
+/// Why the gate blocks for what the search for targets cannot find, with a
+/// policy key: a package of a signed `guard_base` that is gone, or, with no
+/// target at all, a history that had Oska source here.
+fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
+    let mut gone = Vec::new();
+    if outcomes.is_empty() {
+        for root in roots {
+            match crate::guard::had_sources(root) {
+                Ok(false) => {}
+                Ok(true) => gone.push(
+                    "weakened: the project's history has Oska source and there is now nothing \
+                     to check; restore it, or ask a person to turn the hook off"
+                        .to_string(),
+                ),
+                Err(why) => gone.push(format!("cannot tell what was removed: {why}")),
+            }
+        }
+    }
+    for (shown, outcome) in outcomes {
+        let Some(base) = &outcome.base else {
+            continue;
+        };
+        for root in roots {
+            match crate::guard::missing_packages(path_of(shown), root, base) {
+                Ok(missing) => gone.extend(missing.into_iter().map(|dir| {
+                    format!(
+                        "weakened against {base}: the package at `{dir}` was removed; restore \
+                         it, or a person signs a policy with a later `guard_base`"
+                    )
+                })),
+                Err(why) => gone.push(why),
+            }
+        }
+    }
+    gone.sort();
+    gone.dedup();
+    gone
+}
+
 // ---- Targets ----------------------------------------------------------------------------------
 
-/// The targets to run: `named`, each a path from `root` (the project's
-/// directory, when the input gave one), or what is found beneath `root`.
-/// What could not be read while finding them is added to `unreadable`.
-fn targets(root: &Path, named: &[&str], rooted: bool, unreadable: &mut Vec<String>) -> Vec<Target> {
-    if named.is_empty() {
-        return discover(root, unreadable);
+/// Where the gate searches with a policy key: the top of the repository of
+/// `project` (`CLAUDE_PROJECT_DIR`) and of `cwd`; with no `project`, the
+/// outermost and the nearest repository around `cwd`, so that a `.git`
+/// made further down does not narrow the search. A directory in no
+/// repository stands for itself. The home directory and the file system's
+/// root are never taken as a repository's top.
+fn search_roots(cwd: &Path, project: Option<&Path>) -> Vec<PathBuf> {
+    let absolute = |dir: &Path| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let user_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .and_then(|home| std::fs::canonicalize(home).ok());
+    let tops = |dir: &Path| -> Vec<PathBuf> {
+        dir.ancestors()
+            .filter(|up| std::fs::symlink_metadata(up.join(".git")).is_ok())
+            .filter(|up| up.parent().is_some() && std::fs::canonicalize(up).ok() != user_home)
+            .map(Path::to_path_buf)
+            .collect()
+    };
+    let cwd = absolute(cwd);
+    let around = tops(&cwd);
+    let mut roots = Vec::new();
+    match project.map(absolute) {
+        Some(project) => {
+            roots.push(tops(&project).into_iter().next().unwrap_or(project));
+            roots.extend(around.first().cloned());
+        }
+        None => {
+            roots.push(around.last().cloned().unwrap_or(cwd));
+            roots.extend(around.first().cloned());
+        }
     }
+    roots.dedup();
+    roots
+}
+
+/// The targets named on the command line, each a path from `root` (the
+/// project's directory, when there is one).
+fn named_targets(root: &Path, named: &[&str], rooted: bool) -> Vec<Target> {
     named
         .iter()
         .map(|name| {
@@ -78,17 +201,28 @@ fn is_package(dir: &Path) -> bool {
 }
 
 /// The package in `root`, if it is one; otherwise every package and every
-/// `.osk` file outside a package's `src/` beneath it, in name order. What
-/// cannot be read is added to `unreadable` and the walk goes on, so every
-/// other target is still checked, and the gate blocks.
-fn discover(root: &Path, unreadable: &mut Vec<String>) -> Vec<Target> {
+/// `.osk` file outside a package's `src/` beneath it, in name order. With
+/// `nested` (a policy key), the packages beneath a package are found too.
+/// What cannot be read is added to `unreadable` and the walk goes on, so
+/// every other target is still checked, and the gate blocks.
+fn discover(root: &Path, nested: bool, unreadable: &mut Vec<String>) -> Vec<Target> {
     let mut found = Vec::new();
     if is_package(root) {
         found.push(Target::Dir(root.to_string_lossy().into_owned()));
+        if nested {
+            walk_packages(root, &mut found, unreadable);
+        }
     } else {
         walk(root, &mut found, unreadable);
     }
     found
+}
+
+/// Collect only the packages beneath `dir`.
+fn walk_packages(dir: &Path, found: &mut Vec<Target>, unreadable: &mut Vec<String>) {
+    let mut inner = Vec::new();
+    walk(dir, &mut inner, unreadable);
+    found.extend(inner.into_iter().filter(|t| matches!(t, Target::Dir(_))));
 }
 
 /// Collect what is beneath `dir`, skipping hidden entries and symlinks,
@@ -144,11 +278,29 @@ struct Outcome {
     failed: Vec<(String, Diagnostic)>,
     /// What the interpreter refused to run, so no test did.
     unrunnable: Vec<Diagnostic>,
+    /// Why the authority policy or the weakening guard blocks.
+    policy: Vec<String>,
+    /// The `guard_base` of the target's verified policy.
+    base: Option<String>,
 }
 
 impl Outcome {
     fn blocks(&self) -> bool {
+        self.failed_checks() || !self.policy.is_empty()
+    }
+
+    fn failed_checks(&self) -> bool {
         !self.check.is_empty() || !self.failed.is_empty()
+    }
+
+    /// Ask the policy about a program that checked clean.
+    fn gated(mut self, report: &CheckReport, shown: &Shown) -> Outcome {
+        if crate::policy_gate::enforced() {
+            let gated = crate::policy_gate::stop_gate(report, path_of(shown));
+            self.policy = gated.blocks;
+            self.base = gated.base;
+        }
+        self
     }
 
     /// The outcome of a release check that reported `check`.
@@ -202,7 +354,10 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
         Checked::File { report, .. } if !report.diagnostics.is_empty() => {
             Ok(Outcome::checked(report.diagnostics))
         }
-        Checked::File { source, .. } => {
+        Checked::File {
+            source,
+            report: checked,
+        } => {
             let locate = |d| target::locate(&shown.name, &source, d);
             let mut report = oska_run::test(&source, &mut host, tests);
             let (dir, stem) = crate::test::file_snapshots(path_of(shown));
@@ -211,13 +366,17 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
                 test.failure = test.failure.take().map(locate);
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
-            Ok(Outcome::tested(report))
+            Ok(Outcome::tested(report).gated(&checked, shown))
         }
-        Checked::Package { package, report } => {
-            let program = match report.program {
+        Checked::Package {
+            package,
+            mut report,
+        } => {
+            let program = match report.program.take() {
                 Some(program) if report.diagnostics.is_empty() => program,
                 _ => return Ok(Outcome::checked(report.diagnostics)),
             };
+            let checked = report;
             let locator = Locator::new(&package);
             let locate = |d| crate::places::from_here(&shown.name, locator.locate(d));
             let mut report = oska_run::test_program(&program, &mut host, tests);
@@ -228,7 +387,7 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
                 test.failure = test.failure.take().map(locate);
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
-            Ok(Outcome::tested(report))
+            Ok(Outcome::tested(report).gated(&checked, shown))
         }
     }
 }
@@ -251,8 +410,8 @@ fn path_of(shown: &Shown) -> &str {
 /// lets the agent through. With none, a target the interpreter cannot run
 /// is told to the user only.
 fn verdict(outcomes: &[(String, Outcome)], unreadable: &[String], format: Format) -> Verdict {
-    let failed = outcomes.iter().any(|(_, outcome)| outcome.blocks());
-    if failed || !unreadable.is_empty() {
+    let failed = outcomes.iter().any(|(_, outcome)| outcome.failed_checks());
+    if outcomes.iter().any(|(_, outcome)| outcome.blocks()) || !unreadable.is_empty() {
         let blocking: Vec<&(String, Outcome)> =
             outcomes.iter().filter(|(_, o)| o.blocks()).collect();
         return Verdict::feedback(match format {
@@ -301,12 +460,25 @@ fn blocked_text(blocking: &[&(String, Outcome)], unreadable: &[String], failed: 
                 outcome.failed.len() - SHOWN
             ));
         }
+        for reason in outcome.policy.iter().take(SHOWN) {
+            out.push_str(&one_line(&format!("{name}: {reason}")));
+            out.push('\n');
+        }
+        if outcome.policy.len() > SHOWN {
+            out.push_str(&format!("and {} more\n", outcome.policy.len() - SHOWN));
+        }
     }
     for reason in unreadable {
         out.push_str(&format!("error: {}\n", one_line(reason)));
     }
     if failed {
         out.push_str("the release check or a test failed: fix it before you finish\n");
+    }
+    if blocking.iter().any(|(_, o)| !o.policy.is_empty()) {
+        out.push_str(
+            "the authority policy or the weakening guard refuses the work: undo the change, or \
+             ask a person, before you finish\n",
+        );
     }
     if !unreadable.is_empty() {
         out.push_str(
@@ -337,9 +509,25 @@ fn blocked_json(blocking: &[&(String, Outcome)], unreadable: &[String]) -> Strin
                     )
                 })
                 .collect();
+            let policy: Vec<String> = outcome
+                .policy
+                .iter()
+                .take(SHOWN)
+                .map(|reason| format!("\"{}\"", json_escape(reason)))
+                .collect();
+            // Only with a policy key, so a project with none reads as before.
+            let policy = if policy.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ",\"policy\":[{}],\"more_policy\":{}",
+                    policy.join(","),
+                    outcome.policy.len().saturating_sub(SHOWN)
+                )
+            };
             format!(
                 "{{\"target\":\"{}\",\"diagnostics\":{},\"more\":{},\"failed_tests\":[{}],\
-                 \"more_failed_tests\":{}}}",
+                 \"more_failed_tests\":{}{policy}}}",
                 json_escape(name),
                 json_list(&outcome.check),
                 outcome.check.len().saturating_sub(SHOWN),
