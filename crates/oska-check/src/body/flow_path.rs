@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The **flow path** of a refused value (#1450, #1451): the parameter,
-//! field or call of this function where it got its flag, each step, and the
-//! place it is refused, as the diagnostic's related spans in that order.
-//! The flag is trust, or a classification at the level refused or above.
+//! The **flow path** of a refused value (#1450, #1451, #1452): the
+//! parameter, field or call of this function where it got its flag, each
+//! step, and the place it is refused, as the diagnostic's related spans in
+//! that order. The flag is trust, a classification at the level refused or
+//! above, or secrecy.
 //!
 //! The path is read back from the refused expression through the body's
 //! syntax. A step is taken only into a part whose checked type carries the
@@ -21,7 +22,8 @@ use oska_syntax::{Related, Span};
 
 use crate::infer::Holders;
 use crate::program::lower::{Resolution, Resolutions};
-use crate::ty::{Class, Ty};
+use crate::program::Callee;
+use crate::ty::{self, Class, Ty};
 
 /// The flag a path follows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,8 @@ pub(super) enum Flag {
     Untrusted,
     /// Classified at this level or higher.
     Classified(Class),
+    /// A `Secret`, or a value that holds one.
+    Secret,
 }
 
 /// The level `class` has to reach to carry `Classified(level)`.
@@ -44,6 +48,10 @@ pub(super) struct Declared {
     pub(super) result: Class,
     /// Each argument whose parameter writes a level, with the highest.
     pub(super) args: Vec<(Span, Class)>,
+    /// Whether a `Secret` is written in the result.
+    pub(super) secret_result: bool,
+    /// The arguments whose parameter writes a `Secret`.
+    pub(super) secret_args: Vec<Span>,
 }
 
 /// What the checker found out about the body's calls and field reads.
@@ -89,6 +97,17 @@ impl Facts {
         }
     }
 
+    /// Note the solved type `ty` of the expression at `span`, where
+    /// `holds` says whether a type holds a `Secret`.
+    pub(super) fn note_secret(&mut self, span: Span, ty: &Ty, holds: &dyn Fn(&Ty) -> bool) {
+        if holds(ty) {
+            self.carries.insert(span);
+        }
+        if yields_secret(ty, holds) {
+            self.yields.insert(span);
+        }
+    }
+
     /// Note the solved type `ty` of the expression at `span`.
     pub(super) fn note(&mut self, span: Span, ty: &Ty, holders: &Holders) {
         if carries(ty, holders, self.flag) {
@@ -105,6 +124,22 @@ fn held(name: &str, holders: &Holders, flag: Flag) -> bool {
     match flag {
         Flag::Untrusted => holders.untrusted.contains(name),
         Flag::Classified(level) => holders.class.get(name).is_some_and(|c| reaches(*c, level)),
+        // Secrecy is noted by `Facts::note_secret`.
+        Flag::Secret => false,
+    }
+}
+
+/// Whether the type `ty` is written with a `Secret` in it.
+pub(super) fn names_secret(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named(name, args, _) if name == ty::SECRET || args.iter().any(names_secret))
+}
+
+/// Whether `ty` is, or is given, a function whose result holds a `Secret`.
+fn yields_secret(ty: &Ty, holds: &dyn Fn(&Ty) -> bool) -> bool {
+    match ty {
+        Ty::Fn { ret, .. } => holds(ret) || yields_secret(ret, holds),
+        Ty::Named(_, args, _) => args.iter().any(|arg| yields_secret(arg, holds)),
+        _ => false,
     }
 }
 
@@ -113,6 +148,7 @@ fn writes(ty: &Ty, flag: Flag) -> bool {
     match flag {
         Flag::Untrusted => !ty.untrusted_names().is_empty(),
         Flag::Classified(level) => ty.classes().iter().any(|c| reaches(*c, level)),
+        Flag::Secret => names_secret(ty),
     }
 }
 
@@ -146,6 +182,9 @@ struct Def<'a> {
     message: String,
     /// An assignment to a field, which replaces only part of the value.
     partial: bool,
+    /// The arguments of a mutating method, which may also write what a
+    /// function among them returns.
+    mutation: bool,
     /// A `let` with a written type, which may itself give the flag.
     annotated: bool,
 }
@@ -157,6 +196,9 @@ struct Binding<'a> {
     start: &'static str,
     /// Empty for a parameter.
     defs: Vec<Def<'a>>,
+    /// A declared mutating method is called on it or a part of it, so it
+    /// may hold anything.
+    overwritten: bool,
 }
 
 /// The body's bindings, and which one each use of a name reads.
@@ -168,8 +210,14 @@ struct Index<'a> {
     exprs: HashMap<Span, &'a Expr>,
     /// The bindings in scope while the body is walked, innermost last.
     scope: Vec<usize>,
+    /// The path of each interpolation hole, by the hole's span.
+    holes: HashMap<Span, &'a [Ident]>,
     /// The values written into `self` or a part of it.
     self_writes: Vec<&'a Expr>,
+    /// Those among them given to a mutating method.
+    self_mutations: Vec<&'a Expr>,
+    /// A declared mutating method is called on `self` or a part of it.
+    self_overwritten: bool,
 }
 
 impl<'a> Index<'a> {
@@ -179,6 +227,7 @@ impl<'a> Index<'a> {
             name,
             start,
             defs: def.into_iter().collect(),
+            overwritten: false,
         });
     }
 
@@ -239,6 +288,7 @@ impl<'a> Index<'a> {
                     at: name.span,
                     message: format!("bound to `{}`", name.name),
                     partial: false,
+                    mutation: false,
                     annotated: ty.is_some(),
                 };
                 self.bind(name, "declared type of", Some(def));
@@ -254,6 +304,7 @@ impl<'a> Index<'a> {
                         at: target.span,
                         message,
                         partial: matches!(target.kind, ExprKind::Field { .. }),
+                        mutation: false,
                         annotated: false,
                     });
                 } else if on_self(target) {
@@ -277,6 +328,7 @@ impl<'a> Index<'a> {
                     at: binding.span,
                     message: format!("each item is bound to `{}`", binding.name),
                     partial: false,
+                    mutation: false,
                     annotated: false,
                 };
                 self.bind(binding, "loop variable", Some(def));
@@ -298,7 +350,8 @@ impl<'a> Index<'a> {
             ExprKind::Name(ident) => self.read(ident),
             ExprKind::Str(parts) => {
                 for part in parts {
-                    if let StrPart::Hole { path, .. } = part {
+                    if let StrPart::Hole { path, span } = part {
+                        self.holes.insert(*span, path);
                         if let Some(first) = path.first() {
                             self.read(first);
                         }
@@ -377,8 +430,9 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// A call of a mutating method, such as `xs.push(x)`, gives the local
-    /// it is called on a value too.
+    /// A call of a built-in mutating method, such as `xs.push(x)`, gives
+    /// the local it is called on a value too. A declared one may write
+    /// anything into it.
     fn mutation(
         &mut self,
         call: &'a Expr,
@@ -389,10 +443,15 @@ impl<'a> Index<'a> {
         let ExprKind::Field { base, name } = &callee.kind else {
             return;
         };
-        if !matches!(
-            resolutions.get(&call.span),
-            Some(Resolution::MutatingMethod(_))
-        ) {
+        let Some(Resolution::MutatingMethod(method)) = resolutions.get(&call.span) else {
+            return;
+        };
+        if !built_in(method) {
+            if let Some(binding) = root_name(base).and_then(|n| self.lookup(&n.name)) {
+                self.bindings[binding].overwritten = true;
+            } else if on_self(base) {
+                self.self_overwritten = true;
+            }
             return;
         }
         if let Some(binding) = root_name(base).and_then(|n| self.lookup(&n.name)) {
@@ -403,10 +462,12 @@ impl<'a> Index<'a> {
                 at: call.span,
                 message,
                 partial: false,
+                mutation: true,
                 annotated: false,
             });
         } else if on_self(base) {
             self.self_writes.extend(args.iter().map(|a| &a.value));
+            self.self_mutations.extend(args.iter().map(|a| &a.value));
         }
     }
 
@@ -420,6 +481,7 @@ impl<'a> Index<'a> {
                     at: name.span,
                     message: format!("matched into `{}`", name.name),
                     partial: false,
+                    mutation: false,
                     annotated: false,
                 };
                 self.bind(name, "pattern binding", Some(def));
@@ -431,6 +493,16 @@ impl<'a> Index<'a> {
             }
             PatternKind::Wildcard | PatternKind::Literal(_) => {}
         }
+    }
+}
+
+/// Whether a method is the language's own, which writes only what it is
+/// given: an intrinsic, or one whose body is in `std.core`.
+fn built_in(method: &Callee) -> bool {
+    match method {
+        Callee::Intrinsic(_) => true,
+        Callee::Function(name) => name.starts_with("pkg.std.core."),
+        _ => false,
     }
 }
 
@@ -532,6 +604,7 @@ impl<'a, 'f> Paths<'a, 'f> {
         match self.facts.flag {
             Flag::Untrusted => "untrusted".to_string(),
             Flag::Classified(level) => format!("classified `{}`", level.name()),
+            Flag::Secret => "secret".to_string(),
         }
     }
 
@@ -542,14 +615,17 @@ impl<'a, 'f> Paths<'a, 'f> {
         )]
     }
 
-    /// The path of the value refused at `sink`, ending there; empty when
-    /// there is no exact one.
-    pub(super) fn to(&self, sink: Span) -> Path {
-        let Some(&expr) = self.index.exprs.get(&sink) else {
-            return Vec::new();
-        };
+    /// The path of the value at `value`, an expression or an interpolation
+    /// hole, refused at `sink` and ending there; empty when there is no
+    /// exact one.
+    pub(super) fn to(&self, value: Span, sink: Span) -> Path {
         let mut walk = Walk::default();
-        match self.trace(expr, &mut walk) {
+        let path = match (self.index.exprs.get(&value), self.index.holes.get(&value)) {
+            (Some(&expr), _) => self.trace(expr, &mut walk),
+            (None, Some(hole)) => self.hole_value(hole, &mut walk).map(|(path, _)| path),
+            (None, None) => None,
+        };
+        match path {
             Some(path) if !walk.unsure => then(path, "refused here", sink),
             _ => Vec::new(),
         }
@@ -640,7 +716,7 @@ impl<'a, 'f> Paths<'a, 'f> {
 
     /// The path that starts at `self`, unless something was written into it.
     fn self_value(&self, span: Span, walk: &mut Walk) -> Path {
-        walk.unsure |= self.any_carries(&self.index.self_writes);
+        walk.unsure |= self.self_written();
         vec![step(format!("{} from `self`", self.origin()), span)]
     }
 
@@ -648,19 +724,39 @@ impl<'a, 'f> Paths<'a, 'f> {
         values.iter().any(|v| self.facts.carries.contains(&v.span))
     }
 
+    fn any_yields(&self, values: &[&Expr]) -> bool {
+        values.iter().any(|v| self.facts.yields.contains(&v.span))
+    }
+
+    /// Whether something flagged may have been written into `self`.
+    fn self_written(&self) -> bool {
+        self.index.self_overwritten
+            || self.any_carries(&self.index.self_writes)
+            || self.any_yields(&self.index.self_mutations)
+    }
+
     /// Leave the walk unsure when a field of the local that `base` starts
-    /// with was assigned a flagged value.
+    /// with was assigned a flagged value, or a declared mutating method may
+    /// have written it.
     fn written(&self, base: &Expr, walk: &mut Walk) {
         if on_self(base) {
-            walk.unsure |= self.any_carries(&self.index.self_writes);
+            walk.unsure |= self.self_written();
         }
         let id = root_name(base).and_then(|n| self.index.uses.get(&n.span));
         if let Some(&id) = id {
-            let defs = &self.index.bindings[id].defs;
-            walk.unsure |= defs
-                .iter()
-                .any(|d| d.partial && self.any_carries(&d.values));
+            walk.unsure |= self.field_written(id);
         }
+    }
+
+    /// Whether a field of the binding `id` may hold what its first value
+    /// did not give it.
+    fn field_written(&self, id: usize) -> bool {
+        let binding = &self.index.bindings[id];
+        binding.overwritten
+            || binding
+                .defs
+                .iter()
+                .any(|d| d.partial && self.any_carries(&d.values))
     }
 
     /// The path up to the read of the field `field` at `span`: it starts at
@@ -695,6 +791,10 @@ impl<'a, 'f> Paths<'a, 'f> {
         }
         let binding = &self.index.bindings[id];
         let name = &binding.name.name;
+        if binding.overwritten {
+            walk.unsure = true;
+            return None;
+        }
         if binding.defs.is_empty() {
             let what = format!("the {}", binding.start);
             return Some(self.source(&what, name, binding.name.span));
@@ -704,6 +804,7 @@ impl<'a, 'f> Paths<'a, 'f> {
                 walk.unsure |= self.any_carries(&def.values);
                 return None;
             }
+            walk.unsure |= def.mutation && self.any_yields(&def.values);
             // Its written type is a second source beside the assignments
             // when the first value does not carry the flag.
             walk.unsure |=
@@ -715,6 +816,12 @@ impl<'a, 'f> Paths<'a, 'f> {
 
     /// The path up to an interpolation hole, `{name}` or `{name.field}`.
     fn hole(&self, path: &[Ident], walk: &mut Walk) -> Option<Path> {
+        let (steps, whole) = self.hole_value(path, walk)?;
+        Some(then(steps, "interpolated into a string", whole))
+    }
+
+    /// The path up to the value an interpolation hole reads, and its span.
+    fn hole_value(&self, path: &[Ident], walk: &mut Walk) -> Option<(Path, Span)> {
         let (first, fields) = path.split_first()?;
         let mut span = first.span;
         let whole = Span {
@@ -730,10 +837,10 @@ impl<'a, 'f> Paths<'a, 'f> {
             false => None,
         };
         if let (false, Some(&id)) = (fields.is_empty(), self.index.uses.get(&first.span)) {
-            let defs = &self.index.bindings[id].defs;
-            walk.unsure |= defs
-                .iter()
-                .any(|d| d.partial && self.any_carries(&d.values));
+            walk.unsure |= self.field_written(id);
+        }
+        if !fields.is_empty() && first.name == "self" {
+            walk.unsure |= self.self_written();
         }
         for field in fields {
             span.end = field.span.end;
@@ -742,7 +849,7 @@ impl<'a, 'f> Paths<'a, 'f> {
                 false => None,
             };
         }
-        Some(then(steps?, "interpolated into a string", whole))
+        Some((steps?, whole))
     }
 
     /// The path up to the call `expr`: through what it is given when its
@@ -766,50 +873,81 @@ impl<'a, 'f> Paths<'a, 'f> {
             Some(name) => self.source("this call of", name, expr.span),
             None => vec![step(format!("{} from this call", self.origin()), expr.span)],
         };
-        // A level the call writes is its own, whatever it is given.
-        let level = match self.facts.flag {
-            Flag::Classified(level) => Some(level),
-            Flag::Untrusted => None,
-        };
+        let resolution = self.resolutions.get(&expr.span);
+        if matches!(resolution, Some(Resolution::CallValue)) {
+            walk.unsure = true;
+            return None;
+        }
+        // A body-less prelude function makes its secret from the secrets it
+        // is given, and where it is given none, it is where one starts.
+        let primitive = self.facts.flag == Flag::Secret
+            && matches!(
+                resolution,
+                Some(
+                    Resolution::Method(Callee::Intrinsic(_))
+                        | Resolution::MutatingMethod(Callee::Intrinsic(_))
+                        | Resolution::Call(Callee::Intrinsic(_))
+                )
+            );
+        // A level or a `Secret` the call writes is its own, whatever it is
+        // given.
         let declared = self.calls.declared.get(&expr.span);
-        if level.is_some_and(|level| {
-            self.calls.lowered.contains(&expr.span)
-                || declared.is_some_and(|d| reaches(d.result, level))
-        }) {
+        let written_result = match self.facts.flag {
+            Flag::Untrusted => false,
+            Flag::Classified(level) => {
+                self.calls.lowered.contains(&expr.span)
+                    || declared.is_some_and(|d| reaches(d.result, level))
+            }
+            Flag::Secret => !primitive && declared.is_some_and(|d| d.secret_result),
+        };
+        if written_result {
             return Some(start());
         }
-        let Some(sources) = self.calls.result_sources.get(&expr.span) else {
+        let sources = self.calls.result_sources.get(&expr.span);
+        if sources.is_none() && self.facts.flag != Flag::Secret {
             return Some(start());
-        };
-        let resolution = self.resolutions.get(&expr.span);
+        }
         let values = || receiver.into_iter().chain(args.iter().map(|a| &a.value));
-        if matches!(resolution, Some(Resolution::CallValue))
-            || values().any(|v| self.facts.yields.contains(&v.span))
+        if values().any(|v| self.facts.yields.contains(&v.span))
             || (matches!(resolution, Some(Resolution::Construct(_))) && args.len() > 1)
         {
             walk.unsure = true;
             return None;
         }
-        // For a classification, a value the result's type does not come
-        // from by its declaration could still be where the level came from.
-        if level.is_some_and(|level| {
-            values().any(|v| {
-                let written = declared.is_some_and(|d| {
-                    d.args
-                        .iter()
-                        .any(|(span, class)| *span == v.span && reaches(*class, level))
-                });
-                self.facts.carries.contains(&v.span) && (written || !sources.contains(&v.span))
-            })
-        }) {
+        let carrying = |v: &&Expr| self.facts.carries.contains(&v.span);
+        let through = |path| match name {
+            Some(name) => then(path, format!("through `{name}`"), expr.span),
+            None => then(path, "through this call", expr.span),
+        };
+        if primitive {
+            if !values().any(|v| carrying(&v)) {
+                return Some(start());
+            }
+            let given = values().filter(carrying);
+            return only(given, walk, |v, walk| self.trace(v, walk)).map(through);
+        }
+        let Some(sources) = sources else {
+            return Some(start());
+        };
+        // For a classification or a secret, a value the result's type does
+        // not come from by its declaration could still be where the flag
+        // came from.
+        let fixed = |v: &Expr| {
+            let written = declared.is_some_and(|d| match self.facts.flag {
+                Flag::Untrusted => false,
+                Flag::Classified(level) => d
+                    .args
+                    .iter()
+                    .any(|(span, class)| *span == v.span && reaches(*class, level)),
+                Flag::Secret => d.secret_args.contains(&v.span),
+            });
+            written || !sources.contains(&v.span)
+        };
+        if self.facts.flag != Flag::Untrusted && values().any(|v| carrying(&v) && fixed(v)) {
             walk.unsure = true;
             return None;
         }
         let given = values().filter(|v| sources.contains(&v.span));
-        let path = only(given, walk, |v, walk| self.trace(v, walk))?;
-        Some(match name {
-            Some(name) => then(path, format!("through `{name}`"), expr.span),
-            None => then(path, "through this call", expr.span),
-        })
+        only(given, walk, |v, walk| self.trace(v, walk)).map(through)
     }
 }

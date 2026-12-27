@@ -38,7 +38,8 @@ impl Body<'_, '_, '_> {
     ) -> Ty {
         let mut scrutinee_ty = self.infer(scrutinee);
         if self.is_secret(&scrutinee_ty) {
-            self.secret_branch("a `match` scrutinee", scrutinee.span, None);
+            let span = scrutinee.span;
+            self.secret_branch("a `match` scrutinee", span, Some(span), None);
             scrutinee_ty = Ty::Error;
         }
         let mut result: Option<Ty> = expected.cloned();

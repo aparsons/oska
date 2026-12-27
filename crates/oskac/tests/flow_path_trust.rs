@@ -207,7 +207,9 @@ const PRELUDE: &str = "struct Pair<T> {\n    a: T,\n    b: T,\n}\n\
     enum M {\n    Two(Untrusted<String>, Untrusted<String>),\n}\n\
     fn run(command: String) -> Int {\n    command.len()\n}\n\
     fn load() -> Untrusted<String> {\n    \"x\"\n}\n\
-    fn second<T, U>(a: T, b: U) -> U {\n    b\n}\n";
+    fn second<T, U>(a: T, b: U) -> U {\n    b\n}\n\
+    struct G<T> {\n    v: T,\n}\nimpl<T> G<T> {\n    fn update(var self, h: fn() -> T) {\n        self.v = h()\n    }\n}\n\
+    struct H<T> {\n    v: T,\n}\nimpl H<Untrusted<String>> {\n    fn reset(var self) {\n        self.v = load()\n    }\n}\n";
 
 /// What `oskac check` says of `body`, a function of `a` and `b`.
 fn check_body(body: &str) -> String {
@@ -298,6 +300,64 @@ fn a_call_given_a_function_gets_no_path() {
         "let xs = [a]\n let ys = xs.map(|x| b)\n for y in ys {\n run(y)\n }\n 0",
         "let pick = |x: Int| b\n let ys = [1].map(pick)\n for y in ys {\n run(y)\n }\n 0",
         "let pick = |x| x\n let s = pick(a)\n let t = pick(b)\n run(s)",
+    ]);
+}
+
+#[test]
+fn a_field_a_method_overwrites_from_a_function_gets_no_path() {
+    assert_no_path(&[
+        "var g = G(v: a)\n g.update(|| b)\n run(g.v)",
+        "var g = G(v: a)\n g.update(|| b)\n run(\"{g.v}\")",
+    ]);
+    let report = check_source(&format!(
+        "{PRELUDE}struct W {{\n    g: G<Untrusted<String>>,\n}}\n\
+         impl W {{\n    fn go(var self, b: Untrusted<String>) -> Int {{\n        \
+         self.g.update(|| b)\n        run(self.g.v)\n    }}\n}}\n"
+    ));
+    assert!(report.contains("error[E0300]"), "{report}");
+    assert!(!report.contains("flow: "), "{report}");
+}
+
+#[test]
+fn a_receiver_of_a_declared_mutating_method_gets_no_path() {
+    assert_no_path(&[
+        "var g = H(v: a)\n g.reset()\n run(g.v)",
+        "var g = H(v: a)\n g.reset()\n run(\"{g.v}\")",
+        "var g = H(v: a)\n g.reset()\n let k = g\n run(k.v)",
+        "var i = 0\n var g = H(v: a)\n while i < 2 {\n run(g.v)\n g.reset()\n i = i + 1\n }\n 0",
+    ]);
+    for read in ["self.h.v", "\"{self.h.v}\""] {
+        let report = check_source(&format!(
+            "{PRELUDE}struct W {{\n    h: H<Untrusted<String>>,\n}}\n\
+             impl W {{\n    fn go(var self) -> Int {{\n        \
+             self.h.reset()\n        run({read})\n    }}\n}}\n"
+        ));
+        assert!(report.contains("error[E0300]"), "{report}");
+        assert!(!report.contains("flow: "), "{report}");
+    }
+    // The field's own declaration is no start either.
+    for read in ["r.path", "\"{r.path}\""] {
+        let report = check_source(&format!(
+            "{PRELUDE}struct R {{\n    path: Untrusted<String>,\n}}\n\
+             impl R {{\n    fn reset(var self) {{\n        self.path = load()\n    }}\n}}\n\
+             fn f() -> Int {{\n    var r = R(path: \"x\")\n    r.reset()\n    run({read})\n}}\n"
+        ));
+        assert!(report.contains("error[E0300]"), "{report}");
+        assert!(!report.contains("flow: "), "{report}");
+    }
+}
+
+#[test]
+fn a_built_in_mutation_keeps_the_path() {
+    let report = check_body("var xs = [\"x\"]\n xs.push(a)\n for y in xs {\n run(y)\n }\n 0");
+    assert!(report.contains("added to `xs` by `push`"), "{report}");
+}
+
+#[test]
+fn a_call_of_a_function_value_gets_no_path() {
+    assert_no_path(&[
+        "let g = || a\n let y = g()\n run(y)",
+        "let g = || a\n run(g())",
     ]);
 }
 
