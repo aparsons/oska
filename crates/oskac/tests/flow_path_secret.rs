@@ -66,7 +66,8 @@ fn the_json_report_carries_the_path_as_related_spans_in_order() {
 const PRELUDE: &str = "struct Two<T> {\n    x: Secret<String>,\n    y: T,\n}\n\
     struct Pair<T> {\n    a: T,\n    b: T,\n}\n\
     fn second<T, U>(a: T, b: U) -> U {\n    b\n}\n\
-    fn under<T>(label: Secret<String>, v: T) -> T {\n    v\n}\n";
+    fn under<T>(label: Secret<String>, v: T) -> T {\n    v\n}\n\
+    struct G<T> {\n    v: T,\n}\nimpl<T> G<T> {\n    fn update(var self, h: fn() -> T) {\n        self.v = h()\n    }\n}\n";
 
 /// What `oskac check` says of `body`, the body of a function of the
 /// secrets `a` and `b`, the secret bytes `m` and `n`, and a public `p`.
@@ -105,6 +106,8 @@ fn a_source_that_is_not_certain_gets_no_path() {
         "let q = Pair(a: a, b: b)\n let s = \"{q.a}\"\n 0",
         "let s = second(a, b)\n let t = \"{s}\"\n 0",
         "let s = under(a, b)\n let t = \"{s}\"\n 0",
+        "var g = G(v: a)\n g.update(|| b)\n let t = \"{g.v}\"\n 0",
+        "let g = || a\n let y = g()\n let t = \"{y}\"\n 0",
         "let s = if p.len() > 0 { a } else { b }\n let t = \"{s}\"\n 0",
         "let xs = [p].map(|x| b)\n let t = \"{xs}\"\n 0",
     ] {

@@ -182,6 +182,9 @@ struct Def<'a> {
     message: String,
     /// An assignment to a field, which replaces only part of the value.
     partial: bool,
+    /// The arguments of a mutating method, which may also write what a
+    /// function among them returns.
+    mutation: bool,
     /// A `let` with a written type, which may itself give the flag.
     annotated: bool,
 }
@@ -208,6 +211,8 @@ struct Index<'a> {
     holes: HashMap<Span, &'a [Ident]>,
     /// The values written into `self` or a part of it.
     self_writes: Vec<&'a Expr>,
+    /// Those among them given to a mutating method.
+    self_mutations: Vec<&'a Expr>,
 }
 
 impl<'a> Index<'a> {
@@ -277,6 +282,7 @@ impl<'a> Index<'a> {
                     at: name.span,
                     message: format!("bound to `{}`", name.name),
                     partial: false,
+                    mutation: false,
                     annotated: ty.is_some(),
                 };
                 self.bind(name, "declared type of", Some(def));
@@ -292,6 +298,7 @@ impl<'a> Index<'a> {
                         at: target.span,
                         message,
                         partial: matches!(target.kind, ExprKind::Field { .. }),
+                        mutation: false,
                         annotated: false,
                     });
                 } else if on_self(target) {
@@ -315,6 +322,7 @@ impl<'a> Index<'a> {
                     at: binding.span,
                     message: format!("each item is bound to `{}`", binding.name),
                     partial: false,
+                    mutation: false,
                     annotated: false,
                 };
                 self.bind(binding, "loop variable", Some(def));
@@ -442,10 +450,12 @@ impl<'a> Index<'a> {
                 at: call.span,
                 message,
                 partial: false,
+                mutation: true,
                 annotated: false,
             });
         } else if on_self(base) {
             self.self_writes.extend(args.iter().map(|a| &a.value));
+            self.self_mutations.extend(args.iter().map(|a| &a.value));
         }
     }
 
@@ -459,6 +469,7 @@ impl<'a> Index<'a> {
                     at: name.span,
                     message: format!("matched into `{}`", name.name),
                     partial: false,
+                    mutation: false,
                     annotated: false,
                 };
                 self.bind(name, "pattern binding", Some(def));
@@ -683,7 +694,7 @@ impl<'a, 'f> Paths<'a, 'f> {
 
     /// The path that starts at `self`, unless something was written into it.
     fn self_value(&self, span: Span, walk: &mut Walk) -> Path {
-        walk.unsure |= self.any_carries(&self.index.self_writes);
+        walk.unsure |= self.self_written();
         vec![step(format!("{} from `self`", self.origin()), span)]
     }
 
@@ -691,11 +702,20 @@ impl<'a, 'f> Paths<'a, 'f> {
         values.iter().any(|v| self.facts.carries.contains(&v.span))
     }
 
+    fn any_yields(&self, values: &[&Expr]) -> bool {
+        values.iter().any(|v| self.facts.yields.contains(&v.span))
+    }
+
+    /// Whether something flagged may have been written into `self`.
+    fn self_written(&self) -> bool {
+        self.any_carries(&self.index.self_writes) || self.any_yields(&self.index.self_mutations)
+    }
+
     /// Leave the walk unsure when a field of the local that `base` starts
     /// with was assigned a flagged value.
     fn written(&self, base: &Expr, walk: &mut Walk) {
         if on_self(base) {
-            walk.unsure |= self.any_carries(&self.index.self_writes);
+            walk.unsure |= self.self_written();
         }
         let id = root_name(base).and_then(|n| self.index.uses.get(&n.span));
         if let Some(&id) = id {
@@ -747,6 +767,7 @@ impl<'a, 'f> Paths<'a, 'f> {
                 walk.unsure |= self.any_carries(&def.values);
                 return None;
             }
+            walk.unsure |= def.mutation && self.any_yields(&def.values);
             // Its written type is a second source beside the assignments
             // when the first value does not carry the flag.
             walk.unsure |=
@@ -816,6 +837,10 @@ impl<'a, 'f> Paths<'a, 'f> {
             None => vec![step(format!("{} from this call", self.origin()), expr.span)],
         };
         let resolution = self.resolutions.get(&expr.span);
+        if matches!(resolution, Some(Resolution::CallValue)) {
+            walk.unsure = true;
+            return None;
+        }
         // A body-less prelude function makes its secret from the secrets it
         // is given, and where it is given none, it is where one starts.
         let primitive = self.facts.flag == Flag::Secret
@@ -846,8 +871,7 @@ impl<'a, 'f> Paths<'a, 'f> {
             return Some(start());
         }
         let values = || receiver.into_iter().chain(args.iter().map(|a| &a.value));
-        if matches!(resolution, Some(Resolution::CallValue))
-            || values().any(|v| self.facts.yields.contains(&v.span))
+        if values().any(|v| self.facts.yields.contains(&v.span))
             || (matches!(resolution, Some(Resolution::Construct(_))) && args.len() > 1)
         {
             walk.unsure = true;

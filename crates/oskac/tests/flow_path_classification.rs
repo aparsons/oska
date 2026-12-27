@@ -71,7 +71,8 @@ const PRELUDE: &str = "struct Two<T> {\n    x: Classified<String, Restricted>,\n
     fn store(line: String) -> Int {\n    line.len()\n}\n\
     fn keep(line: Classified<String, Internal>) -> Int {\n    1\n}\n\
     fn second<T, U>(a: T, b: U) -> U {\n    b\n}\n\
-    fn under<T>(label: Classified<String, Confidential>, v: T) -> T {\n    v\n}\n";
+    fn under<T>(label: Classified<String, Confidential>, v: T) -> T {\n    v\n}\n\
+    struct G<T> {\n    v: T,\n}\nimpl<T> G<T> {\n    fn update(var self, h: fn() -> T) {\n        self.v = h()\n    }\n}\n";
 
 /// What `oskac check` says of `body`, a function of two `Confidential`
 /// values `a` and `b` and a `Public` one `p`.
@@ -104,6 +105,9 @@ fn a_source_that_is_not_certain_gets_no_path() {
         "let s = if p.len() > 0 { a } else { b }\n store(s)",
         "let xs = [p].map(|x| b)\n for y in xs {\n store(y)\n }\n 0",
         "let s = under(a, b)\n store(s)",
+        "var g = G(v: a)\n g.update(|| b)\n store(g.v)",
+        "var g = G(v: a)\n g.update(|| b)\n store(\"{g.v}\")",
+        "let g = || a\n let y = g()\n store(y)",
         "var x: Classified<String, Confidential> = \"lit\"\n x = a\n store(x)",
     ] {
         let report = check_body(body);
