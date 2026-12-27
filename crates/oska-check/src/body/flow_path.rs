@@ -196,6 +196,9 @@ struct Binding<'a> {
     start: &'static str,
     /// Empty for a parameter.
     defs: Vec<Def<'a>>,
+    /// A declared mutating method is called on it or a part of it, so it
+    /// may hold anything.
+    overwritten: bool,
 }
 
 /// The body's bindings, and which one each use of a name reads.
@@ -213,6 +216,8 @@ struct Index<'a> {
     self_writes: Vec<&'a Expr>,
     /// Those among them given to a mutating method.
     self_mutations: Vec<&'a Expr>,
+    /// A declared mutating method is called on `self` or a part of it.
+    self_overwritten: bool,
 }
 
 impl<'a> Index<'a> {
@@ -222,6 +227,7 @@ impl<'a> Index<'a> {
             name,
             start,
             defs: def.into_iter().collect(),
+            overwritten: false,
         });
     }
 
@@ -424,8 +430,9 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// A call of a mutating method, such as `xs.push(x)`, gives the local
-    /// it is called on a value too.
+    /// A call of a built-in mutating method, such as `xs.push(x)`, gives
+    /// the local it is called on a value too. A declared one may write
+    /// anything into it.
     fn mutation(
         &mut self,
         call: &'a Expr,
@@ -436,10 +443,15 @@ impl<'a> Index<'a> {
         let ExprKind::Field { base, name } = &callee.kind else {
             return;
         };
-        if !matches!(
-            resolutions.get(&call.span),
-            Some(Resolution::MutatingMethod(_))
-        ) {
+        let Some(Resolution::MutatingMethod(method)) = resolutions.get(&call.span) else {
+            return;
+        };
+        if !built_in(method) {
+            if let Some(binding) = root_name(base).and_then(|n| self.lookup(&n.name)) {
+                self.bindings[binding].overwritten = true;
+            } else if on_self(base) {
+                self.self_overwritten = true;
+            }
             return;
         }
         if let Some(binding) = root_name(base).and_then(|n| self.lookup(&n.name)) {
@@ -481,6 +493,16 @@ impl<'a> Index<'a> {
             }
             PatternKind::Wildcard | PatternKind::Literal(_) => {}
         }
+    }
+}
+
+/// Whether a method is the language's own, which writes only what it is
+/// given: an intrinsic, or one whose body is in `std.core`.
+fn built_in(method: &Callee) -> bool {
+    match method {
+        Callee::Intrinsic(_) => true,
+        Callee::Function(name) => name.starts_with("pkg.std.core."),
+        _ => false,
     }
 }
 
@@ -708,22 +730,33 @@ impl<'a, 'f> Paths<'a, 'f> {
 
     /// Whether something flagged may have been written into `self`.
     fn self_written(&self) -> bool {
-        self.any_carries(&self.index.self_writes) || self.any_yields(&self.index.self_mutations)
+        self.index.self_overwritten
+            || self.any_carries(&self.index.self_writes)
+            || self.any_yields(&self.index.self_mutations)
     }
 
     /// Leave the walk unsure when a field of the local that `base` starts
-    /// with was assigned a flagged value.
+    /// with was assigned a flagged value, or a declared mutating method may
+    /// have written it.
     fn written(&self, base: &Expr, walk: &mut Walk) {
         if on_self(base) {
             walk.unsure |= self.self_written();
         }
         let id = root_name(base).and_then(|n| self.index.uses.get(&n.span));
         if let Some(&id) = id {
-            let defs = &self.index.bindings[id].defs;
-            walk.unsure |= defs
-                .iter()
-                .any(|d| d.partial && self.any_carries(&d.values));
+            walk.unsure |= self.field_written(id);
         }
+    }
+
+    /// Whether a field of the binding `id` may hold what its first value
+    /// did not give it.
+    fn field_written(&self, id: usize) -> bool {
+        let binding = &self.index.bindings[id];
+        binding.overwritten
+            || binding
+                .defs
+                .iter()
+                .any(|d| d.partial && self.any_carries(&d.values))
     }
 
     /// The path up to the read of the field `field` at `span`: it starts at
@@ -758,6 +791,10 @@ impl<'a, 'f> Paths<'a, 'f> {
         }
         let binding = &self.index.bindings[id];
         let name = &binding.name.name;
+        if binding.overwritten {
+            walk.unsure = true;
+            return None;
+        }
         if binding.defs.is_empty() {
             let what = format!("the {}", binding.start);
             return Some(self.source(&what, name, binding.name.span));
@@ -800,10 +837,10 @@ impl<'a, 'f> Paths<'a, 'f> {
             false => None,
         };
         if let (false, Some(&id)) = (fields.is_empty(), self.index.uses.get(&first.span)) {
-            let defs = &self.index.bindings[id].defs;
-            walk.unsure |= defs
-                .iter()
-                .any(|d| d.partial && self.any_carries(&d.values));
+            walk.unsure |= self.field_written(id);
+        }
+        if !fields.is_empty() && first.name == "self" {
+            walk.unsure |= self.self_written();
         }
         for field in fields {
             span.end = field.span.end;
