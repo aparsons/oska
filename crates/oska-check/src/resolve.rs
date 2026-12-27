@@ -670,6 +670,14 @@ impl Resolver<'_, '_> {
         self.generics.iter().any(|g| g == name) || (self.self_in_scope && name == ty::SELF)
     }
 
+    /// Whether the program declares its own type or trait `name`, in any
+    /// of its modules.
+    fn program_declares(&self, name: &str) -> bool {
+        self.decls.names().any(|(key, decl)| {
+            !decl.in_prelude && !key.starts_with("pkg.std.") && key.rsplit('.').next() == Some(name)
+        })
+    }
+
     fn unknown(&mut self, ident: &Ident, expect: Expect) {
         let mut candidates: Vec<&str> = self
             .decls
@@ -699,10 +707,11 @@ impl Resolver<'_, '_> {
                 // `Map`, `Set` and `Deque` are declared only once the
                 // program writes them, and need no `use`.
                 *target == "()"
-                    || self.decls.get(target).is_some()
-                    || prelude::PRELUDE_STD
-                        .iter()
-                        .any(|(_, names)| names.contains(target))
+                    || !self.program_declares(target)
+                        && (self.decls.get(target).is_some()
+                            || prelude::PRELUDE_STD
+                                .iter()
+                                .any(|(_, names)| names.contains(target)))
             });
         if let Some(target) = foreign {
             self.diagnostics.push(suggest::foreign(

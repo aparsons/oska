@@ -224,3 +224,83 @@ fn each_case_has_its_golden_file() {
         }
     }
 }
+
+/// The fix writes a method call, which cannot be assigned to.
+#[test]
+fn an_assigned_field_is_not_replaced_by_a_call() {
+    let dir = Scratch::new("foreign-names", "assigned");
+    for source in [
+        "fn f(s: String) { var v = s\n    v.length = 1\n}\n",
+        "struct P { s: String }\nfn f(p: P) { var v = p\n    v.s.length = 1\n}\n",
+    ] {
+        let (passes, errors) = check(dir.path(), source);
+        assert!(!passes && !errors.contains("did you mean `"), "{errors}");
+    }
+}
+
+/// The fix renames only the method, so the arguments must already fit it.
+#[test]
+fn a_method_whose_arguments_do_not_fit_is_not_suggested() {
+    let dir = Scratch::new("foreign-names", "arguments");
+    let add = "fn add(a: Int, b: Int) -> Int { return a + b }\n";
+    for body in [
+        "fn f(v: List<Int>) { let y = v.reduce(|a: Int, b: Int| a + b) }\n",
+        "fn f(v: List<Int>) { let y = v.reduce(|a: Int, b: Int| a + b, 0) }\n",
+        "fn f(v: List<Int>) { let y = v.reduce(add, 0) }\n",
+        "fn f(v: List<Int>) { let y = v.reduce(0, |a: Int| a) }\n",
+        "fn f(v: String) { let y = v.substring(1) }\n",
+        "fn f(v: Option<Int>) { let y = v.orElse(Some(1)) }\n",
+        "fn f(v: Option<Int>) { let y = v.orElse(|| Some(1)) }\n",
+        "fn f(v: String) { let y = v.length(1) }\n",
+    ] {
+        let (passes, errors) = check(dir.path(), &format!("{add}{body}"));
+        assert!(!passes && errors.contains("has no method"), "{errors}");
+        assert!(!errors.contains("did you mean `"), "{body}{errors}");
+    }
+    // A named function and literals of another width fit.
+    for body in [
+        "fn f(v: List<Int>) { let y = v.reduce(0, add) }\n",
+        "fn f(v: List<U8>) { var w = v\n    w.append(1) }\n",
+    ] {
+        let (passes, errors) = check(dir.path(), &format!("{add}{body}"));
+        assert!(!passes && errors.contains("did you mean `"), "{errors}");
+    }
+}
+
+/// A type the program declares is not the one another language means.
+#[test]
+fn a_declared_type_is_not_suggested_for_a_foreign_name() {
+    let dir = Scratch::new("foreign-names", "own-types");
+    for source in [
+        "struct Set { x: Int }\nfn f(v: HashSet<Int>) { }\n",
+        "struct Map { x: Int }\nfn f(v: HashMap<String, Int>) { }\n",
+        "trait Deque { }\nfn f(v: VecDeque<Int>) { }\n",
+    ] {
+        let (passes, errors) = check(dir.path(), source);
+        assert!(!passes && !errors.contains("did you mean `"), "{errors}");
+    }
+    // Nor in a package, where the module's names are linked.
+    let package = Scratch::new("foreign-names", "own-types-package");
+    std::fs::create_dir(package.path().join("src")).expect("should make src");
+    for (file, source) in [
+        (
+            "oska.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/main.osk", "use pkg.a\nfn main() { }\n"),
+        (
+            "src/a.osk",
+            "struct Set { x: Int }\nfn f(v: HashSet<Int>) { }\n",
+        ),
+    ] {
+        std::fs::write(package.path().join(file), source).expect("should write the package");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
+        .args(["check", "."])
+        .current_dir(package.path())
+        .output()
+        .expect("oskac should run");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("unknown type `HashSet`"), "{errors}");
+    assert!(!errors.contains("did you mean `"), "{errors}");
+}
