@@ -49,6 +49,8 @@ mod lower;
 #[doc(hidden)]
 pub mod macho;
 mod optimize;
+#[cfg(test)]
+mod parallel_tests;
 #[doc(hidden)]
 pub mod pe;
 mod regalloc;
