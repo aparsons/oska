@@ -654,6 +654,15 @@ It fails closed. A policy that is missing, unsigned, changed after signing, sign
 
 The gate is only as strong as the key's custody and the command that runs it: keep the private key where the agent's tools cannot read it, and run the check, with its environment (`OSKA_HOME`, `HOME`) and flags, from a place the agent cannot edit, such as CI. `--grant`, `--baseline` and [`--guard`](#weakening-guard) still apply beside the policy. The baseline rules do not fail on a changed attenuation root: a broader one, such as `restrict_to("data")` changed to `restrict_to("/")`, is listed in the diff but does not widen the authority, so **the policy does not catch it**. Review `new_attenuations` yourself.
 
+#### Key custody, rollback and the advisory label
+
+- **Custody.** Keep the private key where the agent's tools cannot read it: another machine or an offline drive, with a passphrase. A security-key (`sk-ssh-ed25519`) key is not supported. Do not leave it unlocked in an SSH agent that the coding agent can reach, since it could then sign through it. Copy only the public key to the machines that verify.
+- **Replacing a key.** Keys do not expire and there is no revocation list. If a key may be stolen, make a new one, sign the policy again and replace `policy.pub` (or `--policy-key`) everywhere.
+- **Rollback.** The record of the highest accepted version is in the Oska home of the machine that verifies. A machine with no record, such as a fresh CI runner, accepts any older signed version.
+- **Advisory.** With no policy key configured nothing is enforced. A `--baseline`, `--update-baseline` or `--grant` result is labelled `advisory`: it informs a reviewer and stops nobody who can write the files.
+
+The [threat model](threat-model.md#approvals-the-signed-policy-and-the-guard) says what these controls do not cover.
+
 ## `oskac audit`
 
 `oskac audit [path] [--format=json]` lists every package the package in `path` (the current directory with none) depends on, directly or not, with its version, its own authority (counted over its `pub` items, as the lockfile records it) and each approval that reaches it: the `[approved]` array of every direct dependency whose subgraph holds the package, and whether that array covers its authority. It checks the package first, as `oskac check` does, and refuses with the diagnostics, such as a widening below an approved dependency (`E0430`), when there are any. The cached packages are verified against `oska.lock` (`E0428`), and `audit` never writes the lockfile or the cache. A package with no dependencies prints `no dependencies`. It then lists each `Declassify.lower` call of the package (ADR 0029), as `path:line:column in `function`: lower`, under `declassification sites:`; the JSON has them in a `declassifications` array. Each lowers a classification, so review each one.
