@@ -26,8 +26,9 @@
 //! moved. A comment's trailing whitespace is dropped.
 
 use crate::ast::{
-    Arg, Attribute, BinaryOp, Block, Expr, ExprKind, Field, Fields, FnDecl, GenericParam, Item,
-    ItemKind, MatchArm, Module, Pattern, PatternKind, Stmt, StmtKind, Type, TypeKind, Visibility,
+    Arg, AssocLength, Attribute, BinaryOp, Block, Expr, ExprKind, Field, Fields, FnDecl,
+    GenericParam, Item, ItemKind, MatchArm, Module, Pattern, PatternKind, Stmt, StmtKind, Type,
+    TypeKind, Visibility,
 };
 use crate::{
     lex_with_comments, module_to_tree, parse_module, Comment, Diagnostic, Punct, Span, Token,
@@ -728,24 +729,36 @@ impl Printer<'_> {
                 }
                 parts.push(self.ty(&decl.target));
                 parts.push(text(" "));
-                parts.push(self.methods(&decl.methods));
+                parts.push(self.methods(&decl.methods, &decl.lengths));
                 cat(parts)
             }
             ItemKind::Trait(decl) => cat(vec![
                 text(format!("trait {}", decl.name.name)),
                 self.generics(&decl.generics),
                 text(" "),
-                self.methods(&decl.methods),
+                self.methods(&decl.methods, &decl.lengths),
             ]),
         });
         cat(parts)
     }
 
-    fn methods(&self, methods: &[Item]) -> Doc {
-        if methods.is_empty() {
+    fn methods(&self, methods: &[Item], lengths: &[AssocLength]) -> Doc {
+        if methods.is_empty() && lengths.is_empty() {
             return text("{}");
         }
-        let entries: Vec<(Span, Doc)> = methods.iter().map(|m| (m.span, self.item(m))).collect();
+        let mut entries: Vec<(Span, Doc)> =
+            methods.iter().map(|m| (m.span, self.item(m))).collect();
+        for length in lengths {
+            let doc = match &length.value {
+                None => text(format!("const {}: Int", length.name.name)),
+                Some(value) => cat(vec![
+                    text(format!("const {} = ", length.name.name)),
+                    self.ty(value),
+                ]),
+            };
+            entries.push((length.span, doc));
+        }
+        entries.sort_by_key(|(span, _)| span.start);
         let (lo, hi) = self.bounds(&entries, 0, 0);
         cat(vec![
             text("{"),

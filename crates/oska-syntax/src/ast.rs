@@ -535,6 +535,19 @@ pub struct TraitDecl {
     pub generics: Vec<GenericParam>,
     /// The methods, in source order. Each is an [`ItemKind::Fn`] item.
     pub methods: Vec<Item>,
+    /// The associated lengths, `const EK: Int` (ADR 0071, amendment), in
+    /// source order. Each has no value here.
+    pub lengths: Vec<AssocLength>,
+}
+
+/// An associated length: `const EK: Int` in a trait (no `value`), or
+/// `const EK = 1184` in an impl (`value` is the length as a type argument:
+/// a literal, an associated length `A.EK`, or a sum or product of them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssocLength {
+    pub name: Ident,
+    pub value: Option<Type>,
+    pub span: Span,
 }
 
 /// `impl<generics> Type { methods }`, or `impl<generics> Trait for Type
@@ -550,6 +563,9 @@ pub struct ImplDecl {
     /// The methods, in source order. Each is an [`ItemKind::Fn`] item, so it
     /// carries its own `pub` and attributes.
     pub methods: Vec<Item>,
+    /// The associated lengths this impl gives, `const EK = 1184`, in source
+    /// order (ADR 0071, amendment).
+    pub lengths: Vec<AssocLength>,
 }
 
 /// `test "a descriptive name" { body }`.

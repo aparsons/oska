@@ -77,10 +77,11 @@
 //! whether the hole's expression is pure (`oska-check`'s `hoist.rs`).
 
 use crate::ast::{
-    Arg, Attribute, BinaryOp, Block, ClosureParam, ConstDecl, Ensures, EnumDecl, Expr, ExprKind,
-    Field, Fields, FnDecl, GenericParam, Ident, ImplDecl, Item, ItemKind, MatchArm, Module, Param,
-    Pattern, PatternArg, PatternKind, Requires, SelfParam, Stmt, StmtKind, StrPart, StructDecl,
-    TestDecl, TraitDecl, Type, TypeKind, UnaryOp, UseDecl, UseOnce, Variant, Visibility,
+    Arg, AssocLength, Attribute, BinaryOp, Block, ClosureParam, ConstDecl, Ensures, EnumDecl, Expr,
+    ExprKind, Field, Fields, FnDecl, GenericParam, Ident, ImplDecl, Item, ItemKind, MatchArm,
+    Module, Param, Pattern, PatternArg, PatternKind, Requires, SelfParam, Stmt, StmtKind, StrPart,
+    StructDecl, TestDecl, TraitDecl, Type, TypeKind, UnaryOp, UseDecl, UseOnce, Variant,
+    Visibility,
 };
 use crate::{
     join, lex_from, lex_recovering, resolve_escape, Diagnostic, Edit, Keyword, Punct, Span, Token,
@@ -1441,12 +1442,13 @@ impl<'a> Parser<'a> {
         } else {
             (None, first)
         };
-        let methods = self.methods(FnContext::Impl)?;
+        let (methods, lengths) = self.methods(FnContext::Impl)?;
         Ok(ImplDecl {
             generics,
             trait_ref,
             target,
             methods,
+            lengths,
         })
     }
 
@@ -1455,23 +1457,32 @@ impl<'a> Parser<'a> {
         self.expect_kw(Keyword::Trait)?;
         let name = self.expect_ident("a trait name")?;
         let generics = self.generics()?;
-        let methods = self.methods(FnContext::Trait)?;
+        let (methods, lengths) = self.methods(FnContext::Trait)?;
         Ok(TraitDecl {
             name,
             generics,
             methods,
+            lengths,
         })
     }
 
     /// `{ methods }` of an `impl` or `trait`: `fn` items, each optionally
     /// `pub` and with attributes, separated by line breaks.
-    fn methods(&mut self, context: FnContext) -> Result<Vec<Item>, Diagnostic> {
+    fn methods(&mut self, context: FnContext) -> Result<(Vec<Item>, Vec<AssocLength>), Diagnostic> {
         self.expect_punct(Punct::LBrace)?;
         let mut methods = Vec::new();
+        let mut lengths = Vec::new();
         loop {
             self.skip_newlines();
             if self.eat_punct(Punct::RBrace) {
-                return Ok(methods);
+                return Ok((methods, lengths));
+            }
+            if self.at_kw(Keyword::Const) {
+                lengths.push(self.assoc_length(context)?);
+                if !self.at_line_end() {
+                    return Err(self.expected("a line break after the associated length"));
+                }
+                continue;
             }
             let prefix = self.item_prefix()?;
             self.check_attributes(&prefix.attributes)?;
@@ -1503,6 +1514,36 @@ impl<'a> Parser<'a> {
                 return Err(self.expected("a line break after the method"));
             }
         }
+    }
+
+    /// An associated length (ADR 0071, amendment): `const EK: Int` in a
+    /// trait, `const EK = <length>` in an impl.
+    fn assoc_length(&mut self, context: FnContext) -> Result<AssocLength, Diagnostic> {
+        let start = self.peek_span();
+        self.expect_kw(Keyword::Const)?;
+        let name = self.expect_ident("an associated length name")?;
+        let value = if matches!(context, FnContext::Trait) {
+            self.expect_punct(Punct::Colon)?;
+            let ty = self.ty()?;
+            let is_int = matches!(&ty.kind, TypeKind::Path { segments, args }
+                if args.is_empty() && segments.len() == 1 && segments[0].name == "Int");
+            if !is_int {
+                return Err(error(
+                    "E0443",
+                    "an associated length is declared `const NAME: Int`",
+                    ty.span,
+                ));
+            }
+            None
+        } else {
+            self.expect_punct(Punct::Eq)?;
+            Some(self.type_argument()?)
+        };
+        Ok(AssocLength {
+            name,
+            value,
+            span: self.span_from(start),
+        })
     }
 
     fn fn_decl(&mut self, context: FnContext) -> Result<FnDecl, Diagnostic> {
@@ -3231,6 +3272,35 @@ mod tests {
         assert_eq!(e("a || b && c"), "(|| a (&& b c))");
         assert_eq!(e("a == b && c < d"), "(&& (== a b) (< c d))");
         assert_eq!(e("!a == b"), "(== (! a) b)");
+    }
+
+    #[test]
+    fn a_trait_declares_associated_lengths_and_an_impl_gives_them() {
+        let module = parse_module(
+            "trait Kem {\n    const EK: Int\n    fn name(self) -> String\n}\n\
+             impl Kem for One {\n    const EK = 2 * A.EK + 32\n    fn name(self) -> String {\n        \"x\"\n    }\n}\n",
+        )
+        .expect("it parses");
+        let ItemKind::Trait(declared) = &module.items[0].kind else {
+            panic!("a trait")
+        };
+        assert_eq!(declared.lengths.len(), 1);
+        assert_eq!(declared.lengths[0].name.name, "EK");
+        assert!(declared.lengths[0].value.is_none());
+        let ItemKind::Impl(given) = &module.items[1].kind else {
+            panic!("an impl")
+        };
+        assert_eq!(given.lengths.len(), 1);
+        assert!(matches!(
+            given.lengths[0].value.as_ref().map(|t| &t.kind),
+            Some(TypeKind::LengthExpr { .. })
+        ));
+    }
+
+    #[test]
+    fn a_trait_length_must_be_an_int() {
+        let error = parse_module("trait Kem {\n    const EK: String\n}\n").unwrap_err();
+        assert_eq!(error.code, "E0443");
     }
 
     #[test]
