@@ -65,6 +65,7 @@ mod effects;
 #[cfg(test)]
 mod error_node_tests;
 pub mod explain_type;
+pub mod foreign_names;
 pub mod hashing;
 mod hoist;
 mod hole;

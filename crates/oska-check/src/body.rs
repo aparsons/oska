@@ -58,6 +58,7 @@ use crate::codes;
 use crate::collect::Decls;
 use crate::decl_rules;
 use crate::infer::{Infer, Mismatch};
+use crate::items::FnSig;
 use crate::items::{Bound, GenericKey, ImplInfo, Items, Lower};
 use crate::prelude::{self, StdModule};
 use crate::program::lower::{Resolution, Resolutions, Signature, Typing};
@@ -402,6 +403,13 @@ pub struct Body<'c, 'd, 'a> {
     /// The name of the field that `let _ = value.field` discards while
     /// its value is checked: discarding a field is not reading it.
     discarded_field: Option<Span>,
+    /// Inferring the target of an assignment, where no method call can
+    /// be written.
+    in_target: bool,
+    /// A method name from another language that was just reported: the
+    /// index of the diagnostic and the Oska method, which is suggested
+    /// only if the call's arguments fit it.
+    foreign_call: Option<(usize, FnSig)>,
     /// Resolutions that depend on a type inference may not have solved
     /// yet, recorded by [`Body::finish`] once the whole body is checked.
     deferred: Vec<(Span, Ty, Deferred)>,
@@ -506,6 +514,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             mentions: Vec::new(),
             in_contract: false,
             discarded_field: None,
+            in_target: false,
+            foreign_call: None,
             deferred: Vec::new(),
             typed: Vec::new(),
             typed_args: Vec::new(),
@@ -1619,6 +1629,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             .map(|info| info.fields.names())
             .unwrap_or_default();
         let message = format!("`{ty}` has no field `{}`", name.name);
+        // Another language's field that is an Oska method, as `.length`.
+        let method = type_name
+            .as_deref()
+            .filter(|_| !self.in_target)
+            .and_then(|t| self.foreign_method(&ty, t, name))
+            .filter(|sig| sig.params.is_empty());
+        if let Some(sig) = method {
+            let call = format!("{}()", sig.name);
+            let diagnostic = suggest::foreign(codes::NO_FIELD, message, name.span, &call);
+            self.out.diagnostics.push(diagnostic);
+            return Ty::Error;
+        }
         self.report_with_suggestion(codes::NO_FIELD, message, name, &fields);
         Ty::Error
     }
@@ -1632,12 +1654,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         ident: &Ident,
         candidates: &[&str],
     ) {
+        // An error never suggests taking the flag off a value (#1321).
+        let candidates: Vec<&str> = candidates
+            .iter()
+            .copied()
+            .filter(|c| !matches!(*c, "assume_trusted" | "expose"))
+            .collect();
         self.out.diagnostics.push(suggest::unknown(
             code,
             message,
             &ident.name,
             ident.span,
-            candidates,
+            &candidates,
         ));
     }
 
@@ -2486,7 +2514,9 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 self.let_stmt(stmt.span, *mutable, name, ty.as_ref(), value);
             }
             StmtKind::Assign { target, value } => {
+                self.in_target = true;
                 let ty = self.infer(target);
+                self.in_target = false;
                 self.require_mutable(target, codes::ASSIGN_TO_LET, "assign to");
                 self.mentioning(target, |body| {
                     body.check(value, &ty);

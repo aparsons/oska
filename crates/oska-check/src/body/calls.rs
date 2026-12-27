@@ -11,9 +11,11 @@ use super::secrets::Position;
 use super::{Body, Callable, Deferred, Labels, QualifiedPath};
 use crate::codes;
 use crate::collect::DeclKind;
+use crate::infer::Mismatch;
 use crate::items::{Bound, FieldsInfo, FnSig, Receiver, Shape};
 use crate::program::lower::Resolution;
 use crate::program::{Callee, Construct};
+use crate::suggest;
 
 use crate::ty::{self, Cap, Class, Ty};
 
@@ -597,7 +599,21 @@ impl Body<'_, '_, '_> {
         }
         let found = self.find_method(&receiver, name);
         let Some(sig) = found else {
-            self.infer_args(args);
+            // Taken first: a call inside `args` may report its own.
+            let foreign = self.foreign_call.take();
+            let arg_tys = self.infer_args(args);
+            if let Some((at, sig)) = foreign {
+                if self.call_fits(&sig, &receiver, args, &arg_tys) {
+                    if let Some(plain) = self.out.diagnostics.get_mut(at) {
+                        *plain = suggest::foreign(
+                            codes::NO_MEMBER,
+                            plain.message.clone(),
+                            name.span,
+                            &sig.name,
+                        );
+                    }
+                }
+            }
             return Ty::Error;
         };
         let type_name = receiver
@@ -923,10 +939,91 @@ impl Body<'_, '_, '_> {
             );
             return None;
         }
-        let candidates = self.items.method_names(type_name);
         let message = format!("`{receiver}` has no method `{}`", name.name);
+        if let Some(sig) = self.foreign_method(receiver, type_name, name) {
+            // `method_call` adds the suggestion once it has the arguments.
+            self.foreign_call = Some((self.out.diagnostics.len(), sig));
+            self.error(codes::NO_MEMBER, message, name.span);
+            return None;
+        }
+        let candidates = self.items.method_names(type_name);
         self.report_with_suggestion(codes::NO_MEMBER, message, name, &candidates);
         None
+    }
+
+    /// The method of `receiver`, a type named `type_name`, that `name`
+    /// means in another language, when this receiver can call it: its
+    /// `impl` fits the type arguments, and their bounds hold.
+    pub(super) fn foreign_method(
+        &mut self,
+        receiver: &Ty,
+        type_name: &str,
+        name: &Ident,
+    ) -> Option<FnSig> {
+        // The table is about the prelude's and `std`'s types only. `Map`,
+        // `Set` and `Deque` are written in Oska, so their keys are their
+        // module's.
+        let table_name = match type_name.strip_prefix("pkg.std.") {
+            Some(key) => key.rsplit('.').next().unwrap_or(key),
+            None if self.decls().get(type_name).is_some_and(|d| !d.in_prelude) => return None,
+            None => type_name,
+        };
+        let method = crate::foreign_names::method_for(table_name, &name.name)?;
+        let resolved = self.infer.resolve(receiver);
+        let inherent = self.items.inherent_methods(type_name, method);
+        let sig = choose_impl(&inherent, &resolved).cloned()?;
+        let bounds_hold = match (&sig.self_ty, &resolved) {
+            (Some(Ty::Named(_, params, _)), Ty::Named(_, args, _)) => sig.bounds.iter().all(|b| {
+                params
+                    .iter()
+                    .zip(args)
+                    .filter(|(p, _)| matches!(p, Ty::Param(p) if p.as_str() == b.param.as_str()))
+                    .all(|(_, arg)| self.implements(arg, &b.trait_name, &b.args))
+            }),
+            _ => true,
+        };
+        (sig.receiver.is_method() && bounds_hold).then_some(sig)
+    }
+
+    /// Whether `args`, of the types `arg_tys`, are what the method `sig`
+    /// of `receiver` takes, in number and order, so that renaming the
+    /// call to `sig` is all it needs.
+    fn call_fits(&self, sig: &FnSig, receiver: &Ty, args: &[Arg], arg_tys: &[Ty]) -> bool {
+        if args.len() != sig.params.len() {
+            return false;
+        }
+        let mut trial = self.infer.clone();
+        let subst: Vec<(String, Ty)> = sig
+            .generics
+            .iter()
+            .map(|g| (g.clone(), trial.fresh()))
+            .collect();
+        if let Some(self_ty) = &sig.self_ty {
+            trial.unify(receiver, &self_ty.substitute(&subst));
+        }
+        args.iter()
+            .zip(arg_tys)
+            .zip(&sig.params)
+            .all(|((arg, actual), (param, ty))| {
+                if arg.label.as_ref().is_some_and(|l| l.name != *param) {
+                    return false;
+                }
+                let ty = ty.substitute(&subst);
+                let expected = trial.shallow(&ty);
+                match &arg.value.kind {
+                    ExprKind::Closure { params, .. } => {
+                        matches!(&expected, Ty::Fn { params: p, .. } if p.len() == params.len())
+                    }
+                    // A literal takes the parameter's width.
+                    ExprKind::Int(_) => expected.is_integer() || matches!(expected, Ty::Var(_)),
+                    _ => {
+                        // Only a function type takes a function.
+                        matches!(trial.shallow(actual), Ty::Fn { .. })
+                            == matches!(expected, Ty::Fn { .. })
+                            && !matches!(trial.flow(actual, &ty), Err(Mismatch::Types))
+                    }
+                }
+            })
     }
 
     /// The method `name` of a value of the generic parameter `param`,
@@ -1176,23 +1273,27 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    pub(super) fn infer_args(&mut self, args: &[Arg]) {
-        for arg in args {
-            if let ExprKind::Closure { params, .. } = &arg.value.kind {
-                // Nothing says what the closure's parameters are, and the
-                // call's own error is the one to report: give them the
-                // error type, which no operation on it reports again.
-                let expected = Ty::Fn {
-                    cap: self.infer.fresh_cap(),
-                    scoped: false,
-                    params: vec![Ty::Error; params.len()],
-                    ret: Box::new(Ty::Error),
-                };
-                self.expr(&arg.value, Some(&expected));
-            } else {
-                self.infer(&arg.value);
-            }
-        }
+    /// Check `args` of a call that has no parameters to check them
+    /// against, and give their types.
+    pub(super) fn infer_args(&mut self, args: &[Arg]) -> Vec<Ty> {
+        args.iter()
+            .map(|arg| {
+                if let ExprKind::Closure { params, .. } = &arg.value.kind {
+                    // Nothing says what the closure's parameters are, and the
+                    // call's own error is the one to report: give them the
+                    // error type, which no operation on it reports again.
+                    let expected = Ty::Fn {
+                        cap: self.infer.fresh_cap(),
+                        scoped: false,
+                        params: vec![Ty::Error; params.len()],
+                        ret: Box::new(Ty::Error),
+                    };
+                    self.expr(&arg.value, Some(&expected))
+                } else {
+                    self.infer(&arg.value)
+                }
+            })
+            .collect()
     }
 }
 
