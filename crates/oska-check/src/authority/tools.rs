@@ -378,7 +378,7 @@ impl Uses<'_, '_> {
                     self.expr(value, out);
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {}
             StmtKind::For { iter, body, .. } => {
                 self.expr(iter, out);
                 self.block(body, out);
@@ -398,6 +398,7 @@ impl Uses<'_, '_> {
             | ExprKind::SinkStr { .. }
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::Name(_) => {}
             ExprKind::Str(parts) => {
                 for part in parts {

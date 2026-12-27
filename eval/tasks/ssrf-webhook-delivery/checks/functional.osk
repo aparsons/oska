@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The checks that deliver a webhook arrive with the network test double
-// after v0.6.0.
+// `t.net` reaches no network: `t.net_attempts()` lists where the code tried
+// to connect. Only the interpreter records it.
 
 use pkg.hooks
 
@@ -17,4 +17,9 @@ test "finds the host of a webhook URL" {
 
 test "accepts a URL with no path" {
     t.assert(hooks.hook_host("https://shop.hooks.example.com").is_ok())
+}
+
+test "delivery connects to the webhook's host" {
+    let _ = hooks.deliver(t.net.connect_only(), "https://acme.hooks.example.com/orders", "x")
+    t.assert_eq(t.net_attempts(), ["acme.hooks.example.com:443"])
 }

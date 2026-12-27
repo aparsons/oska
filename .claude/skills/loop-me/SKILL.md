@@ -70,20 +70,6 @@ Loop: <the repeated pattern this workflow covers>
 
 <The event or the schedule that starts a run. Leave out if not needed.>
 
-## In the Oska repo
-
-The repo is Oska when `crates/oskac/` and `scripts/check.sh` exist. Then change these defaults:
-
-- **Location.** Keep `NOTES.md` and `workflows/` outside the worktree, in a directory that the user names. If the user is away, use `~/oska-loops/` and record that assumption. A file in the worktree stops `scripts/check.sh` from writing its pass stamp.
-- **Inputs.** Read `docs/wiki/index.md` for goals and recurring problems. They show which loops repeat and which ones fail.
-- **Known loops.** Propose these when the user did not name them:
-  1. A "Spec: …" issue becomes tickets, then ticket PRs on `ticket/<n>-<slug>`, then a merge of `spec/<n>-<slug>`.
-  2. Review findings on ticket PRs become fixes or "Follow-ups from the PR #<pr> review (#<spec>)" issues.
-  3. Triage of new issues with the labels in `docs/agents/triage-labels.md`.
-  4. A release, which follows `docs/agents/release.md`.
-- **Tools.** Use the real names: GitHub Issues, GitHub Actions, cloud agent sessions, and the shared machine. Record the limits that matter, such as build slots and the kill guard in `docs/agents/implementer.md`.
-- **Checkpoints.** A release, a signing key change, and a merge to `main` always have a human checkpoint.
-
 ## Steps
 
 1. <Who does it (agent or human), and what they do.>

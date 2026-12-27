@@ -8,7 +8,12 @@ USAGE:
     oskac lex <file.osk> [--format=json]   Print the tokens in a source file
     oskac lex --tables                     Print the lexer's keyword, operator
                                            and literal tables as JSON
-    oskac parse <file.osk> [--format=json] Print the syntax tree of a source file
+    oskac parse <file.osk> [--format=json] [--recover]
+                                           Print the syntax tree of a source
+                                           file; --recover also prints the
+                                           tree of a file with syntax errors,
+                                           with an error node for each broken
+                                           item
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>
@@ -45,8 +50,9 @@ USAGE:
                                            if it has no diagnostics and stays
                                            within the --grant, run it:
                                            natively on aarch64 and x86_64
-                                           Linux, on the interpreter elsewhere
-                                           or with --interpret; stop it with
+                                           Linux and macOS and x86_64
+                                           Windows, on the interpreter
+                                           elsewhere or with --interpret; stop it with
                                            P0038 after the steps --max-steps
                                            gives, with P0039 after the
                                            milliseconds --timeout gives, or
@@ -303,6 +309,10 @@ pub(crate) struct Flags {
     /// `--tables`: `oskac lex` prints the lexer's keyword, operator and
     /// literal tables as JSON instead of a file's tokens.
     pub(crate) tables: bool,
+    /// `--recover`: `oskac parse` prints the tree of a file with syntax
+    /// errors, with an `error` node for each broken item (ADR 0066), and
+    /// lists the errors on stderr.
+    pub(crate) recover: bool,
     /// `--allow-downgrade`: `oskac self update --version X` may install an
     /// older release.
     pub(crate) allow_downgrade: bool,
@@ -341,8 +351,8 @@ pub(crate) struct CommandLine {
     pub(crate) baseline: Option<String>,
     /// `--update-baseline=<file>`: `oskac check` writes it.
     pub(crate) update_baseline: Option<String>,
-    /// `--grant=<file>`: `oskac check` and `oskac run` compare authority
-    /// with it.
+    /// `--grant=<file>`: `oskac check`, `oskac run` and `oskac profile
+    /// --main` compare authority with it.
     pub(crate) grant: Option<String>,
     /// `--guard <base>`: `oskac check` reports what is less checked than
     /// the git revision.
@@ -363,10 +373,11 @@ pub(crate) struct CommandLine {
     /// `--policy-key <file>`: the public key `oskac policy verify` checks
     /// the signature with.
     pub(crate) policy_key: Option<String>,
-    /// `--filter <substring>`: `oskac test` runs only the tests whose
-    /// names contain it.
+    /// `--filter <substring>`: `oskac test` and `oskac profile` run only the
+    /// tests whose names contain it.
     pub(crate) filter: Option<String>,
-    /// `--function <name>`: the function `oskac context` describes.
+    /// `--function <name>`: the function `oskac context` and `oskac effects`
+    /// describe.
     pub(crate) function: Option<String>,
     /// `--at [file:]<line>:<column>`: the position `oskac context` describes.
     pub(crate) at: Option<String>,
@@ -376,7 +387,7 @@ pub(crate) struct CommandLine {
     pub(crate) usage_error: Option<&'static str>,
     /// The run limits (`--max-steps=<n>`, `--timeout=<ms>`,
     /// `--max-output=<bytes>`, `--max-memory=<bytes>`), which only `oskac
-    /// run` takes.
+    /// run` and `oskac profile` take.
     pub(crate) limits: oska_check::limits::Limits,
     /// Why a limit flag is malformed or repeated: a usage error.
     pub(crate) limit_error: Option<String>,
@@ -527,6 +538,7 @@ impl CommandLine {
                 "--update" => line.flags.update = true,
                 "--no-identify" => line.flags.no_identify = true,
                 "--tables" => line.flags.tables = true,
+                "--recover" => line.flags.recover = true,
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
                 "--rollback" => line.flags.rollback = true,
                 "--keep-previous" => line.flags.keep_previous = true,
@@ -657,6 +669,7 @@ mod tests {
                 update: false,
                 no_identify: false,
                 tables: false,
+                recover: false,
                 allow_downgrade: false,
                 rollback: false,
                 keep_previous: false,

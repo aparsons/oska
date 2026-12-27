@@ -95,6 +95,11 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    /// An **error node** for an expression: an operand the parser found
+    /// missing, or a bracket it closed itself (ADR 0066, spec #1222). It
+    /// has the same rules as [`ItemKind::Error`]; its span is the token the
+    /// parser could not use, or the operator that lacks its operand.
+    Error,
 }
 
 /// One `match` arm: `pattern if guard => body`.
@@ -288,6 +293,14 @@ pub enum StmtKind {
         body: Block,
     },
     Expr(Expr),
+    /// An **error node** for a statement: the line text the parser could
+    /// not read (ADR 0066, spec #1222). It has the same rules as
+    /// [`ItemKind::Error`]; its statement's span covers the unread text.
+    Error {
+        /// The variable of a `let` or `var` that failed to parse after its
+        /// name, so later uses of it are not reported as unknown.
+        binds: Option<Ident>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,6 +346,139 @@ pub struct Module {
     pub span: Span,
 }
 
+impl Module {
+    /// Whether the tree holds an [error node](ItemKind::Error). A tree
+    /// that does is for reading only: build, run and test refuse it (ADR
+    /// 0066).
+    pub fn has_error_node(&self) -> bool {
+        !self.error_node_spans().is_empty()
+    }
+
+    /// The span of every [error node](ItemKind::Error), in source order, at
+    /// the top level or among the methods of an `impl` or `trait`. This is
+    /// the one walk; the match names every kind, so a new kind that holds
+    /// items must say here whether it can hold an error node.
+    pub fn error_node_spans(&self) -> Vec<Span> {
+        fn items(list: &[Item], spans: &mut Vec<Span>) {
+            for item in list {
+                match &item.kind {
+                    ItemKind::Error => spans.push(item.span),
+                    ItemKind::Impl(decl) => items(&decl.methods, spans),
+                    ItemKind::Trait(decl) => items(&decl.methods, spans),
+                    ItemKind::Fn(decl) => {
+                        for r in &decl.requires {
+                            expr(&r.cond, spans);
+                        }
+                        for e in &decl.ensures {
+                            expr(&e.cond, spans);
+                        }
+                        if let Some(b) = &decl.body {
+                            block(b, spans);
+                        }
+                    }
+                    ItemKind::Const(decl) => expr(&decl.value, spans),
+                    ItemKind::Test(decl) => block(&decl.body, spans),
+                    ItemKind::Use(_) | ItemKind::Struct(_) | ItemKind::Enum(_) => {}
+                }
+            }
+        }
+        fn block(b: &Block, spans: &mut Vec<Span>) {
+            for s in &b.stmts {
+                match &s.kind {
+                    StmtKind::Error { .. } => spans.push(s.span),
+                    StmtKind::Let { value, .. } => expr(value, spans),
+                    StmtKind::Assign { target, value } => {
+                        expr(target, spans);
+                        expr(value, spans);
+                    }
+                    StmtKind::Return(value) => {
+                        if let Some(v) = value {
+                            expr(v, spans);
+                        }
+                    }
+                    StmtKind::For { iter, body, .. } => {
+                        expr(iter, spans);
+                        block(body, spans);
+                    }
+                    StmtKind::While { cond, body } => {
+                        expr(cond, spans);
+                        block(body, spans);
+                    }
+                    StmtKind::Expr(e) => expr(e, spans),
+                    StmtKind::Break | StmtKind::Continue => {}
+                }
+            }
+        }
+        fn expr(e: &Expr, spans: &mut Vec<Span>) {
+            match &e.kind {
+                ExprKind::Int(_)
+                | ExprKind::Float(_)
+                | ExprKind::Str(_)
+                | ExprKind::SinkStr { .. }
+                | ExprKind::Bool(_)
+                | ExprKind::Unit
+                | ExprKind::Name(_)
+                | ExprKind::SelfValue => {}
+                ExprKind::Error => spans.push(e.span),
+                ExprKind::Field { base, .. } => expr(base, spans),
+                ExprKind::Call { callee, args } => {
+                    expr(callee, spans);
+                    for a in args {
+                        expr(&a.value, spans);
+                    }
+                }
+                ExprKind::Unary { operand, .. } => expr(operand, spans),
+                ExprKind::Binary { lhs, rhs, .. } => {
+                    expr(lhs, spans);
+                    expr(rhs, spans);
+                }
+                ExprKind::Try(inner) => expr(inner, spans),
+                ExprKind::Range { start, end } => {
+                    expr(start, spans);
+                    expr(end, spans);
+                }
+                ExprKind::List(list) => {
+                    for x in list {
+                        expr(x, spans);
+                    }
+                }
+                ExprKind::Closure { body, .. } => expr(body, spans),
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                } => {
+                    expr(cond, spans);
+                    block(then_block, spans);
+                    if let Some(x) = else_branch {
+                        expr(x, spans);
+                    }
+                }
+                ExprKind::Block(b) => block(b, spans),
+                ExprKind::Scope { sched, body, .. } => {
+                    if let Some(x) = sched {
+                        expr(x, spans);
+                    }
+                    block(body, spans);
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    expr(scrutinee, spans);
+                    for arm in arms {
+                        if let Some(g) = &arm.guard {
+                            expr(g, spans);
+                        }
+                        expr(&arm.body, spans);
+                    }
+                }
+            }
+        }
+        let mut spans = Vec::new();
+        items(&self.items, &mut spans);
+        spans.sort_by_key(|s| s.start);
+        spans
+    }
+}
+
 /// A top-level declaration. Modules contain only items: there is no
 /// module-level code that runs on load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +520,11 @@ pub enum ItemKind {
     Enum(EnumDecl),
     Impl(ImplDecl),
     Trait(TraitDecl),
+    /// An **error node**: source text the parser could not read (ADR
+    /// 0066). A tree that holds one is for
+    /// reading only: `oskac build`, `run` and `test` refuse it
+    /// (`E0171`). Its item's span covers the unread text.
+    Error,
 }
 
 /// `trait Name<generics> { methods }`. A method either ends after its

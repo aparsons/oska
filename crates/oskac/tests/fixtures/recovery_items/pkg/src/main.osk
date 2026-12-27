@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+// A package with syntax errors in two files (spec #1222, ticket #1229).
+
+use pkg.util
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println(util.double(21))
+}
+
+fn half_typed(x: Int) -> Int {
+    let y = ;
+    y
+}
+
+fn fine(x: Int) -> Int {
+    x + 1
+}
+
+fn lost_params( {
+    1
+}
+
+test "fine adds one" {
+    t.assert_eq(fine(1), 2)
+}

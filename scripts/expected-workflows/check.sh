@@ -14,8 +14,10 @@
 #   FAILED    a check failed, was cancelled, timed out or needs action. Only
 #             the latest run of a check counts, so a re-run can clear it;
 #   SKIPPED   a check was skipped and nothing excuses it. Two skips are
-#             excused: macos and cross-build jobs, which ci.yml runs only on
-#             main, spec/** and dispatch, never for a pull request (#711),
+#             excused: the macos jobs of macos.yml (pushes to main and
+#             spec/**, dispatch and a daily run) and the cross-build jobs of
+#             ci.yml (pushes to spec/**, dispatch and the daily schedule),
+#             which never run for a pull request (#711),
 #             and the release jobs attest, sign, publish and tag-image, which
 #             release.yml runs only for a pushed tag;
 #             and musl, wasm and gate jobs when the PR changes only files no

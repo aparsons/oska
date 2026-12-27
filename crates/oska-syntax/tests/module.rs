@@ -122,6 +122,7 @@ fn examples_parse() {
                 ItemKind::Enum(decl) => decl.name.name.clone(),
                 ItemKind::Trait(decl) => decl.name.name.clone(),
                 ItemKind::Impl(_) => "impl".to_string(),
+                ItemKind::Error => "error".to_string(),
             })
             .collect()
     };

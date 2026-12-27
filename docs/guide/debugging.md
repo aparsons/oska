@@ -100,7 +100,8 @@ The full table is in the [runtime notes](../runtime.md#panics).
 | --- | --- |
 | `0` | `main` returned `Ok` or `()`. |
 | `1` | The checker refused the program, or `main` returned `Err`. An expected failure. |
-| `2` | The program uses something the interpreter cannot run yet (`E0370`, `E0371`, `E0380`). Nothing ran. |
+| `2` | The program uses something that cannot run yet: `E0370`, `E0371`, `E0380`, or natively `E0390` (`--interpret` runs it). Nothing ran. |
+| `3` | The program goes past its `--grant` ([authority grant](cli-reference.md#authority-grant)). Nothing ran. |
 | `101` | The program panicked. It has a bug. |
 
 When `main` returns `Err(e)`, the runtime prints `e.to_string()` to standard error and exits with 1.

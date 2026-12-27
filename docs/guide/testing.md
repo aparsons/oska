@@ -136,7 +136,7 @@ If the file does not check, no test runs and the report has no tests and the che
 | --- | --- |
 | `0` | No test failed. Skipped tests do not count. |
 | `1` | A test failed, the checker refused the file, or `--filter` matched no test. |
-| `2` | The file uses something the interpreter cannot run yet (`E0371`, `E0380`). No test ran. |
+| `2` | The file uses something that cannot run yet (`E0371`, `E0380`, or natively `E0390`). No test ran. |
 
 ## Running some of the tests
 

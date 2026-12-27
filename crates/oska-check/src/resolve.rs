@@ -355,7 +355,7 @@ fn resolve(module: &Module, decls: &Decls, see_all: bool, diagnostics: &mut Vec<
                 resolver.exit(&imp.generics);
             }
             ItemKind::Use(u) => resolver.use_decl(&u.path, u.names.as_deref()),
-            ItemKind::Test(_) => {}
+            ItemKind::Test(_) | ItemKind::Error => {}
         }
     }
 }

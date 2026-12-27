@@ -207,7 +207,7 @@ impl Target {
             None => Err(Diagnostic::new(
                 codes::UNKNOWN_PLATFORM,
                 format!(
-                    "`{platform}` is not a target platform: `--target` takes {}, or `all`",
+                    "`{platform}` is not a target platform: `--target` takes {}, `all` or `wasm32`",
                     listed(PLATFORMS.iter().map(|(name, _)| *name))
                 ),
                 NOWHERE,

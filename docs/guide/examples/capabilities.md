@@ -4,8 +4,8 @@ A program that passes narrower and narrower authority down, in `examples/capabil
 
 ```oska file=capabilities.osk
 // SPDX-License-Identifier: Apache-2.0
-// Capabilities are ordinary values. `count_lines` can read files under the
-// path it is given and nothing else: no network, no writes, no env access.
+// Capabilities are ordinary values. `count_lines` reads files only under its
+// directory capability. It gets no network, no writes and no env access.
 
 fn count_lines(fs: DirRead, path: Path) -> Result<Int, IoError> {
     // File contents are untrusted: `text` is Untrusted<String>.

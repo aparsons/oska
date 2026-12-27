@@ -14,7 +14,7 @@ The steps below are for aparsons/oska. The repo is Oska when `crates/oskac/` and
 ## Terms
 
 - **Ticket**: one GitHub issue that describes one piece of work. A spec is an issue titled "Spec: …"; its tickets are its sub-issues.
-- **Ticket branch**: `ticket/<number>-<slug>`, for example `ticket/286-dir-list`. A push to it runs CI on Linux, macOS, and Windows.
+- **Ticket branch**: `ticket/<number>-<slug>`, for example `ticket/286-dir-list`. A push to it runs CI on Linux only. macOS and Windows run on a push to `main` or `spec/**`, and on dispatch.
 - **Seam**: the public interface where a test observes behaviour. The `tdd` skill explains seams.
 - **Fast check**: `scripts/check.sh --fast`. It checks only what changed. It never writes a pass stamp.
 - **Full check**: `scripts/check.sh` with no flags. It is the whole CI test job.
@@ -43,7 +43,7 @@ The source of truth for the loop is `docs/agents/implementer.md`. This skill poi
 5. **Build test-first.** Call the Skill tool with `tdd` for each agreed seam. Run `cargo fmt` first. While you iterate, run only the changed crate: `cargo test -p <crate> --test <name>`. Do not run the full check after each edit.
    Done when: every requirement in the ticket has a passing test at an agreed seam.
 
-6. **Push early.** As soon as the tests exist, commit and push the ticket branch, so CI runs on all platforms beside your work. Push again as you go. Use `scripts/check.sh --fast` before a push when you want a quick signal.
+6. **Push early.** As soon as the tests exist, commit and push the ticket branch, so Linux CI runs beside your work. For platform code, also run `gh workflow run macos.yml --ref <branch>`, and the same for `windows.yml`. Push again as you go. Use `scripts/check.sh --fast` before a push when you want a quick signal.
    Done when: the ticket branch is on the remote and CI has started on it.
 
 7. **Run the full check once.** Run the full check detached, as the section "Logs and waiting" of `docs/agents/implementer.md` says. Wait on the result file, not on a process name. If a step fails, fix the code and run the check again.
@@ -55,8 +55,8 @@ The source of truth for the loop is `docs/agents/implementer.md`. This skill poi
 9. **Commit and push.** If you changed code after step 7, run the full check again. Commit what you checked, then push with no edit between. Put `Closes #<n>` or `Part of #<n>` in the message. Use the attribution lines that the session gives.
    Done when: `git status` is clean, `git log -1` shows the ticket reference, and the push did not run the check again.
 
-10. **Report once.** Read CI as the section "Reading CI failures" of `docs/agents/implementer.md` says. Report the branch, the check result, and each platform that CI passed or failed. Name each step that did not run locally, such as PowerShell.
-    Done when: the user has one report with every platform result.
+10. **Report once.** Read CI as the section "Reading CI failures" of `docs/agents/implementer.md` says. Report the branch, the check result, and each platform that CI passed or failed. Name each platform that CI did not run. Name each step that did not run locally, such as PowerShell.
+    Done when: the user has one report with the result of every CI run that started.
 
 To open the pull request, call the Skill tool with `pr`. Merge as `docs/agents/merge-policy.md` says. When it says `Auto-merge: on` and every condition holds, merge the pull request yourself. Otherwise tell the user which condition or exception stops the merge.
 

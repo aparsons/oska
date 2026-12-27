@@ -1,0 +1,13 @@
+$ oskac check crates/oskac/tests/fixtures/recovery_statements/main.osk
+exit: 1
+--- stdout
+fn body: pure
+fn nested: pure
+fn main: pure
+--- stderr
+crates/oskac/tests/fixtures/recovery_statements/main.osk:5:25: error[E0220]: expected `String`, found `Int` (bytes 171..172)
+crates/oskac/tests/fixtures/recovery_statements/main.osk:6:18: error[E0005]: unexpected `;`: Oska has no semicolons, newlines end statements (bytes 190..191)
+    fix: remove `;`
+crates/oskac/tests/fixtures/recovery_statements/main.osk:7:24: error[E0220]: expected `Bool`, found `Int` (bytes 215..216)
+crates/oskac/tests/fixtures/recovery_statements/main.osk:15:5: error[E0101]: expected `)`, found `}` (bytes 301..302)
+crates/oskac/tests/fixtures/recovery_statements/main.osk:16:5: error[E0220]: expected `Int`, found `String` (bytes 307..313)

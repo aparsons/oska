@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The native backend: a checked program to a static executable for a
-//! target platform ([`Target`]), with no assembler, linker or C library
-//! (ADR 0011). `linux-aarch64` and `linux-x86_64` have backends so far.
+//! The native backend: a checked program to an executable for a target
+//! platform ([`Target`]), with no assembler or linker (ADR 0011).
+//! `linux-aarch64`, `linux-x86_64`, `macos-aarch64`, `macos-x86_64` and
+//! `windows-x86_64` have backends. A Linux executable is static, with no
+//! C library.
 //!
 //! [`build`] runs the pipeline:
 //!
@@ -19,7 +21,8 @@
 //! 2. The target's code generator (`target.rs`): `aarch64.rs` or
 //!    `x86_64.rs`, with register allocation (`regalloc.rs`), instruction
 //!    selection and encoding.
-//! 3. `elf.rs`: the file, with the target's machine and page size.
+//! 3. `elf.rs`, `macho.rs` or `pe.rs`: the file, for Linux, macOS or
+//!    Windows.
 //!
 //! The crate reads only the checked program, never the syntax tree, has
 //! no `unsafe`, and its output depends on the program and the target

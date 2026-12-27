@@ -1,0 +1,20 @@
+# Keeps the pinned GitHub Actions current (the review in
+# docs/research/2026-12-ci-review.md, change 6). Every `uses:` in
+# .github/workflows is a full commit SHA with its version in a comment, and
+# Dependabot moves both. It opens one grouped pull request a month, not one
+# for each action. Each such pull request edits .github/workflows/, so Adam
+# merges it (docs/agents/merge-policy.md); scripts/workflow-guard/allowlist.sh
+# still refuses an action outside the allowlist. There is no cargo entry: the
+# crates have no registry dependencies.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "CI"

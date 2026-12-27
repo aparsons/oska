@@ -127,7 +127,7 @@ fn item(item: &Item) -> Option<Symbol> {
                 children: Vec::new(),
             }
         }
-        ItemKind::Use(_) => return None,
+        ItemKind::Use(_) | ItemKind::Error => return None,
     })
 }
 

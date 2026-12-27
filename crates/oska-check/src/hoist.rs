@@ -236,7 +236,9 @@ fn stmt(s: &Stmt, hole: Span) -> Walk {
             walked => walked,
         },
         StmtKind::Return(Some(value)) => expr(value, hole, false),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => Walk::Missing,
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Error { .. } => {
+            Walk::Missing
+        }
         StmtKind::For { iter, body, .. } => match expr(iter, hole, false) {
             Walk::Missing => block(body, hole),
             walked => walked,
@@ -348,6 +350,7 @@ fn expr(e: &Expr, hole: Span, reorders: bool) -> Walk {
         | ExprKind::SinkStr { .. }
         | ExprKind::Bool(_)
         | ExprKind::Unit
+        | ExprKind::Error
         | ExprKind::Name(_)
         | ExprKind::SelfValue => Walk::Missing,
     }
@@ -384,6 +387,7 @@ fn leaves(e: &Expr) -> bool {
         | ExprKind::SinkStr { .. }
         | ExprKind::Bool(_)
         | ExprKind::Unit
+        | ExprKind::Error
         | ExprKind::Name(_)
         | ExprKind::SelfValue => false,
     }
@@ -397,6 +401,7 @@ fn stmt_leaves(s: &Stmt) -> bool {
         StmtKind::For { iter, body, .. } => leaves(iter) || body.stmts.iter().any(stmt_leaves),
         StmtKind::While { cond, body } => leaves(cond) || body.stmts.iter().any(stmt_leaves),
         StmtKind::Expr(e) => leaves(e),
+        StmtKind::Error { .. } => false,
     }
 }
 

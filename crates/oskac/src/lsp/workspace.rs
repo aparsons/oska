@@ -288,7 +288,10 @@ impl Workspace {
         report: &CheckReport,
         texts: BTreeMap<PathBuf, String>,
     ) {
-        match &report.index {
+        // A report checked from a recovered tree has an index for the
+        // intact code only; until the language server answers from it
+        // (spec #1222, #275), such a file counts as one that did not parse.
+        match report.index.as_ref().filter(|_| !report.recovered) {
             Some(index) => {
                 self.snapshots.insert(
                     key,

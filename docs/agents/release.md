@@ -8,15 +8,20 @@ The maintainer runbook for cutting a release, checking it, and keeping the signi
 git tag vX.Y.Z on main ─▶ release.yml
   build      7 native builds: Linux gnu and musl on ubuntu-22.04 / -arm, macOS, Windows
              (check-linux-build.sh: gnu needs glibc ≤ 2.35, musl is static)
-  assemble   image.sh: the image from the two musl builds, its index digest in
+  assemble   build-vsix.sh: the VS Code extension, oska-vscode.vsix
+             image.sh: the image from the two musl builds, its index digest in
              oskac-image-digest; SHA256SUMS: line 1 "# oska-release vX.Y.Z",
-             then "<sha256>  <file>" per binary, for oskac-image-digest and for
+             then "<sha256>  <file>" per binary, for oskac-image-digest, for
              oskac.spdx.json (the SPDX SBOM, sbom.sh, from the tag's Cargo.lock)
+             and for oska-vscode.vsix
              notes.sh: the release notes, release-notes.md beside the release
              (CHANGELOG.md's vX.Y.Z section and a footer); no section fails
   smoke-image  on ubuntu-24.04 / -arm: each musl build in alpine and in the image
              (smoke-image.sh: --version, oskac run and oskac build of hello.osk,
              oskac test of a one-test file)
+  attest     tags only: build provenance for the binaries, oskac-image-digest
+             and the vsix, its bundle oskac.intoto.jsonl added to SHA256SUMS;
+             SHA256SUMS attested too (SHA256SUMS.intoto.jsonl, unlisted)
   sign       env "release": ssh-keygen -Y sign -n oska-release with RELEASE_SIGNING_KEY,
              then sign-index.sh: the next release index, -n oska-index, same key
   publish    env "release": push-image.sh digest pushes the signed image to
@@ -44,7 +49,7 @@ On a pull request, `release.yml` does a dry run: the same builds and image smoke
 
 ## The release assets
 
-`scripts/release/assemble.sh` lists them, and a release ships exactly these, each under its own key in `latest.json`'s `binaries` (the name without `oskac-` and `.exe`):
+`scripts/release/assemble.sh --list` lists the binaries, and a release ships exactly these binaries, each under its own key in `latest.json`'s `binaries` (the name without `oskac-` and `.exe`):
 
 | Asset | Build | Checked in the build job |
 |---|---|---|
@@ -53,7 +58,7 @@ On a pull request, `release.yml` does a dry run: the same builds and image smoke
 | `oskac-macos-x86_64`, `oskac-macos-aarch64` | on `macos-15-intel` / `macos-latest` | |
 | `oskac-windows-x86_64.exe` | on `windows-latest` | |
 
-Every row also checks that `uname -m` is the processor its name says, and that the binary prints its version. `scripts/release/check-linux-build.sh gnu|musl <binary>` does the two Linux checks; run it by hand on a downloaded Linux asset to check it again. `SHA256SUMS` lists all seven, `oskac-image-digest` (see [The container image](#the-container-image)) and `oskac.spdx.json` (see [The SBOM](#the-sbom)), so the signature covers each. ADR 0022 records why Linux has two builds. `scripts/release/check-linux-build-test.sh` tests both checks.
+Every row also checks that `uname -m` is the processor its name says, and that the binary prints its version. `scripts/release/check-linux-build.sh gnu|musl <binary>` does the two Linux checks; run it by hand on a downloaded Linux asset to check it again. `SHA256SUMS` lists all seven, `oskac-image-digest` (see [The container image](#the-container-image)), `oskac.spdx.json` (see [The SBOM](#the-sbom)), `oska-vscode.vsix` (see [The VS Code extension](#the-vs-code-extension)) and, on a tag, the provenance bundle `oskac.intoto.jsonl`, so the signature covers each. ADR 0022 records why Linux has two builds. `scripts/release/check-linux-build-test.sh` tests both checks.
 
 **A breaking rename.** Releases before the two builds shipped `oskac-linux-x86_64` and `oskac-linux-aarch64`. From the first release with them, those files are gone, and `latest.json`'s `binaries` has no `linux-x86_64` or `linux-aarch64` key: it has `linux-x86_64-gnu`, `linux-x86_64-musl`, `linux-aarch64-gnu` and `linux-aarch64-musl` in their place (the macOS and Windows keys are unchanged). Anything that reads the old keys or downloads the old names breaks, an installer saved from before the rename included (`download_failed`); the v0.7.0 notes in the [changelog](../../CHANGELOG.md) say so (under Unreleased until v0.7.0 ships).
 
@@ -73,7 +78,7 @@ Each release ships `oskac.spdx.json`, an SPDX 2.3 JSON document (data license CC
 Each release ships `oska-vscode.vsix` (spec #1223, ADR 0067), the extension in `editors/vscode`.
 
 - **A pre-release tag `vX.Y.Z-rc.N` builds the same extension at version `X.Y.Z`,** marked pre-release for VS Code (`vsce package --pre-release`), because a `.vsix` version has no pre-release part; `check-vsix.sh` checks it against the base version.
-- **Built by `scripts/release/build-vsix.sh <tag> <out>`** in the `build` step before `assemble.sh`: it copies the extension files, runs `npm ci --ignore-scripts` against the pinned lockfile, and runs `@vscode/vsce package` (pinned in `editors/vscode/package-lock.json` like every npm package, ADR 0067; its install scripts do not run, and it only packs). `scripts/release/vsix-normalize.py` then rewrites the zip with sorted entries, the `SOURCE_DATE_EPOCH` time and fixed modes, so two builds of one tag give the same bytes. The package version is the tag's.
+- **Built by `scripts/release/build-vsix.sh <tag> <out>`** in the `assemble` job before `assemble.sh`: it copies the extension files, runs `npm ci --ignore-scripts` against the pinned lockfile, and runs `@vscode/vsce package` (pinned in `editors/vscode/package-lock.json` like every npm package, ADR 0067; its install scripts do not run, and it only packs). `scripts/release/vsix-normalize.py` then rewrites the zip with sorted entries, the `SOURCE_DATE_EPOCH` time and fixed modes, so two builds of one tag give the same bytes. The package version is the tag's.
 - **Not yet installed in VS Code.** No run so far installed the output in VS Code. Do it once by hand before anyone relies on it. `npm audit` reports a moderate `minimatch` advisory in vsce's tree; it affects the build machine only, and nothing of it ships in the `.vsix`.
 - **Signed and attested like a binary.** `assemble.sh` copies it and `SHA256SUMS` lists it; the `attest` job attests it with the binaries and checks the attestation before signing. `stage-site.sh` does not list it in `latest.json`'s `binaries` (the installers never download it).
 - **Checked by `scripts/release/check-vsix.sh <release-dir> [<public-key>]`**, in the dry run and the `sign` job: listed once with its current digest, a zip with the `.vsix` parts, no name that leaves the archive, no symlink, the tag's version, its `main` file present, and the `oska.server.path` setting in the `application` scope. With a key it also runs `verify.sh`.
@@ -232,7 +237,7 @@ Nothing in the repo can check these settings, so verify them before a release.
 ## Checking a published release
 
 - `curl -fsS https://oskalang.dev/latest.json` reports `"version": "X.Y.Z"`, `"tag": "vX.Y.Z"` and the key's `"signing_key_fingerprint"`.
-- `/releases/vX.Y.Z/` serves `SHA256SUMS`, `SHA256SUMS.sig`, the 7 binaries (see [The release assets](#the-release-assets)), `oskac-image-digest`, `oskac.spdx.json` (valid JSON, `spdxVersion` `SPDX-2.3`, and its SHA-256 is in `SHA256SUMS`; see [The SBOM](#the-sbom)), and from v0.7.0 `oskac.intoto.jsonl` and `SHA256SUMS.intoto.jsonl`.
+- `/releases/vX.Y.Z/` serves `SHA256SUMS`, `SHA256SUMS.sig`, the 7 binaries (see [The release assets](#the-release-assets)), `oskac-image-digest`, `oskac.spdx.json` (valid JSON, `spdxVersion` `SPDX-2.3`, and its SHA-256 is in `SHA256SUMS`; see [The SBOM](#the-sbom)), and from v0.7.0 `oska-vscode.vsix` (its SHA-256 is in `SHA256SUMS` too; see [The VS Code extension](#the-vs-code-extension)), `oskac.intoto.jsonl` and `SHA256SUMS.intoto.jsonl`.
 - `ghcr.io/aparsons/oskac:vX.Y.Z` is the signed digest (see [Verify an image by its digest](#verify-an-image-by-its-digest)), and so is `:latest` for a stable release.
 - Verify the signature against the committed key:
   ```

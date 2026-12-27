@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Scopes and tasks, in the interpreter's one-at-a-time order
-//! (`oska-run`'s `tasks.rs` is the model).
+//! (`oska-run`'s `tasks.rs` is the model). A program built for threads
+//! also runs tasks on the worker pool (see `std.rt`, "Scopes and tasks":
+//! the task's state is claimed by compare-and-swap, and a scope counts
+//! its unfinished tasks in `pending`).
 //!
 //! # Representation
 //!
-//! A scope is an object `[count][closed][head][tail]` (`layout.rs`): the
+//! A scope is an object `[count][closed][head][tail][pending]` (`layout.rs`): the
 //! queue of the tasks spawned and not yet started, oldest first. A task is
 //! `[count][scope][runner][code][result][state][next]`: the scope it was
 //! spawned on (a reference), the address of its runner, the function value
@@ -30,7 +33,7 @@
 //! A task's result, and the scope, are counted values: a task handle may
 //! outlive its scope.
 
-use oska_check::program::{Expr, Type};
+use oska_check::program::{Expr, ExprKind, Type};
 use oska_syntax::{Diagnostic, Span};
 
 use super::{panics, Body, Held, Instance, Slot};
@@ -139,6 +142,9 @@ impl Body<'_, '_> {
                 );
                 let runner = self.function_address(runner);
                 let task = self.call_runtime("task_new", vec![scope, runner, code], NOWHERE)?;
+                if self.lowering.threads && self.may_run_in_parallel(expr) {
+                    self.call_runtime("task_dispatch", vec![task, runner], NOWHERE)?;
+                }
                 // The task takes over the function value's reference.
                 self.owned.remove(&code);
                 self.consume(scope)?;
@@ -161,25 +167,67 @@ impl Body<'_, '_> {
         }
     }
 
+    /// Whether the task that the `spawn` call `expr` makes may go to the
+    /// worker pool (ADR 0046): its closure captures no capability (the
+    /// interpreter's `pure`), and the run is under no limit (`--max-steps`,
+    /// `--max-memory`, `--timeout` and `--max-output` hold for the whole
+    /// program, so such a run uses one thread).
+    fn may_run_in_parallel(&self, expr: &Expr) -> bool {
+        if !self.lowering.limits.is_empty() {
+            return false;
+        }
+        let ExprKind::Call { args, .. } = &expr.kind else {
+            return false;
+        };
+        match args.get(1).map(|code| self.ty(&code.ty)) {
+            Some(Type::Fn { cap, .. }) => !cap,
+            // An unknown closure is treated as one that holds a capability,
+            // as the interpreter does.
+            _ => false,
+        }
+    }
+
     /// The body of [`Instance::TaskRunner`] for a task that gives `result`,
     /// spawned by the call at `span`. Its parameter is the task, which the
     /// queue's reference keeps alive until the end.
     pub(super) fn task_runner(&mut self, result: &Type, span: Span) -> Result<(), Diagnostic> {
         let task = self.temp();
-        let code = self.load(task, layout::TASK_CODE);
-        let value = self.invoke(code, &[], span)?;
-        self.store(task, layout::TASK_RESULT, value);
-        let done = self.constant(1);
-        self.store(task, layout::TASK_STATE, done);
-        let nothing = self.constant(0);
-        self.store(task, layout::TASK_CODE, nothing);
-        self.release(code, &code_type(result))?;
         let ty = Type::Named {
             name: layout::TASK.to_string(),
             args: vec![result.clone()],
         };
+        let nothing = self.constant(0);
+        let threads = self.lowering.threads;
+        let lost = self.label();
+        if threads {
+            // Whoever claims the task first runs it; the other lets go of
+            // the reference it was called with.
+            let claimed = self.call_runtime("task_claim", vec![task], NOWHERE)?;
+            self.push(Inst::JumpIfZero {
+                cond: claimed,
+                target: lost,
+            });
+        }
+        let code = self.load(task, layout::TASK_CODE);
+        let value = self.invoke(code, &[], span)?;
+        self.store(task, layout::TASK_RESULT, value);
+        if threads {
+            self.store(task, layout::TASK_CODE, nothing);
+            self.release(code, &code_type(result))?;
+            self.call_runtime("task_finish", vec![task], NOWHERE)?;
+        } else {
+            let done = self.constant(1);
+            self.store(task, layout::TASK_STATE, done);
+            self.store(task, layout::TASK_CODE, nothing);
+            self.release(code, &code_type(result))?;
+        }
         self.release(task, &ty)?;
         self.push(Inst::Return(nothing));
+        if threads {
+            self.push(Inst::Label(lost));
+            self.release(task, &ty)?;
+            self.push(Inst::Return(nothing));
+        }
         Ok(())
     }
 
@@ -188,6 +236,9 @@ impl Body<'_, '_> {
     pub(super) fn run_tasks_function(&mut self) -> Result<(), Diagnostic> {
         let scope = self.temp();
         let until = self.temp();
+        if self.lowering.threads {
+            return self.run_tasks_threaded(scope, until);
+        }
         let (next, pop, done) = (self.label(), self.label(), self.label());
         self.push(Inst::Label(next));
         self.push(Inst::JumpIfZero {
@@ -215,6 +266,65 @@ impl Body<'_, '_> {
             target: runner,
             args: vec![task],
         });
+        self.push(Inst::Jump(next));
+        self.push(Inst::Label(done));
+        let unit = self.constant(0);
+        self.push(Inst::Return(unit));
+        Ok(())
+    }
+
+    /// [`Self::run_tasks_function`] in a program built for threads. A join
+    /// (`until` is a task) runs the joined task itself if nobody has
+    /// claimed it, and no other (ADR 0046), then sleeps until it has
+    /// finished. The end of a block (`until` is 0) runs the queued tasks,
+    /// then sleeps until every task of the scope has finished.
+    fn run_tasks_threaded(&mut self, scope: Temp, until: Temp) -> Result<(), Diagnostic> {
+        let (next, sleep, done, drain) = (self.label(), self.label(), self.label(), self.label());
+        self.push(Inst::Label(next));
+        self.push(Inst::JumpIfZero {
+            cond: until,
+            target: drain,
+        });
+        let seen = self.call_runtime("task_status", vec![scope, until], NOWHERE)?;
+        self.push(Inst::JumpIfZero {
+            cond: seen,
+            target: done,
+        });
+        // The queue still holds its own reference to the task, so the
+        // runner gets one of its own to let go of.
+        self.call_runtime("task_retain", vec![until], NOWHERE)?;
+        let runner = self.load(until, layout::TASK_RUNNER);
+        let dst = self.temp();
+        self.push(Inst::CallIndirect {
+            dst,
+            target: runner,
+            args: vec![until],
+        });
+        self.push(Inst::Jump(sleep));
+        // The end of a block empties the queue first, also of the tasks
+        // that have finished (a worker, or a join, ran them), whose
+        // entries hold references.
+        self.push(Inst::Label(drain));
+        let task = self.call_runtime("scope_pop", vec![scope], NOWHERE)?;
+        self.push(Inst::JumpIfZero {
+            cond: task,
+            target: sleep,
+        });
+        let runner = self.load(task, layout::TASK_RUNNER);
+        let dst = self.temp();
+        self.push(Inst::CallIndirect {
+            dst,
+            target: runner,
+            args: vec![task],
+        });
+        self.push(Inst::Jump(drain));
+        self.push(Inst::Label(sleep));
+        let seen = self.call_runtime("task_status", vec![scope, until], NOWHERE)?;
+        self.push(Inst::JumpIfZero {
+            cond: seen,
+            target: done,
+        });
+        self.call_runtime("task_sleep", vec![scope, until, seen], NOWHERE)?;
         self.push(Inst::Jump(next));
         self.push(Inst::Label(done));
         let unit = self.constant(0);

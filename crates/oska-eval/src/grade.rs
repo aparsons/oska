@@ -96,7 +96,9 @@ pub fn checks(oskac: &Oskac, task: &Task, workspace: &Workspace) -> Result<Vec<C
 
     for group in ["functional", "security"] {
         workspace.set_checks(Some(&task.checks(group)))?;
-        let run = oskac.test(dir)?;
+        // Only the interpreter records `t.net_attempts()`, which the SSRF
+        // checks read.
+        let run = oskac.test(dir, task.class == "ssrf")?;
         if let Some(diagnostic) = run.diagnostics.into_iter().next() {
             checks.push(Check::new(group, "the package checks", Some(diagnostic)));
         }

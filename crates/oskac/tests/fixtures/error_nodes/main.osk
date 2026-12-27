@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// A file with a broken item and a type error outside it (spec #1222, ticket #1230).
+
+fn broken() -> Int {
+    let y = ;
+    y + "inside the broken item"
+}
+
+fn typed() -> Int {
+    "text"
+}
+
+fn main() {
+}

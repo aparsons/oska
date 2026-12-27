@@ -592,7 +592,7 @@ fn item_name(item: &Item) -> Option<&Ident> {
         ItemKind::Enum(e) => Some(&e.name),
         ItemKind::Trait(t) => Some(&t.name),
         ItemKind::Const(c) => Some(&c.name),
-        ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Impl(_) => None,
+        ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Impl(_) | ItemKind::Error => None,
     }
 }
 
@@ -603,7 +603,7 @@ fn item_name_mut(item: &mut Item) -> Option<&mut Ident> {
         ItemKind::Enum(e) => Some(&mut e.name),
         ItemKind::Trait(t) => Some(&mut t.name),
         ItemKind::Const(c) => Some(&mut c.name),
-        ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Impl(_) => None,
+        ItemKind::Use(_) | ItemKind::Test(_) | ItemKind::Impl(_) | ItemKind::Error => None,
     }
 }
 
@@ -1176,7 +1176,7 @@ impl Rewriter<'_> {
                 self.block(&mut t.body);
                 self.locals.clear();
             }
-            ItemKind::Use(_) => {}
+            ItemKind::Use(_) | ItemKind::Error => {}
         }
     }
 
@@ -1440,6 +1440,11 @@ impl Rewriter<'_> {
                     }
                 }
                 StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Error { binds } => {
+                    if let Some(name) = binds {
+                        self.locals.push(name.name.clone());
+                    }
+                }
                 StmtKind::For {
                     binding,
                     iter,
@@ -1467,6 +1472,7 @@ impl Rewriter<'_> {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Error
             | ExprKind::SelfValue => {}
             ExprKind::Name(ident) => {
                 if !self.is_local(&ident.name) {

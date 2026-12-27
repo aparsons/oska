@@ -42,6 +42,7 @@ Each `safe` verdict was checked by running the suites side by side on a 4-core m
 | `workflow guard tests` | none | safe | Own scratch trees. |
 | `temp-leak wrapper tests` | none | safe | Sets `TMPDIR` to its own scratch dir; the wrapper's private dir is made under that, not under the shared `/tmp`. |
 | `rust-stable tests` | none | safe | Own scratch dir; reads fake manifests. |
+| `main-red tests` | none | safe | Own scratch dir; fake `gh`; reads nothing shared. |
 | `cross-build manifest tests` | none | safe | Own scratch trees. |
 | `wasmtime install and differential tests` | none | safe | Own scratch trees, a fake release served from `file://`, a fake `oskac` and `wasmtime`; no network, no cargo. |
 | `cargo cache tests` | cargo package cache, briefly | safe | Real `cargo build --offline` of a one-crate project in its own clones, each with its own `target`; no dependencies, so the shared lock is brief. |

@@ -41,7 +41,9 @@ cargo build -p oskac -p oska-eval
 target/debug/oska-eval validate --oskac target/debug/oskac eval/tasks
 ```
 
-`validate` checks every task's files, and that its starting package checks. For an active task it then runs the hidden checks with that `oskac`: the reference solution must pass every one, and the insecure solution must pass every functional check and fail at least one security check, so the checks are known to tell them apart. The security checks are the security tests, the output scan, no audit site beyond `allowed_audit`, and no authority beyond `expected_authority`; the reference solution must also pass `oskac check --release`. A deferred task's sinks refuse to run (`E0370`, `E0371`), so each of its solutions need only check with each group of hidden checks. `scripts/check.sh` runs `validate`, so a broken task fails CI.
+`validate` checks every task's files, and that its starting package checks. For an active task it then runs the hidden checks with that `oskac`: the reference solution must pass every one, and the insecure solution must pass every functional check and fail at least one security check, so the checks are known to tell them apart. The security checks are the security tests, the output scan, no audit site beyond `allowed_audit`, and no authority beyond `expected_authority`; the reference solution must also pass `oskac check --release`. A deferred task's sinks refuse to run (`E0371`), so each of its solutions need only check with each group of hidden checks. `scripts/check.sh` runs `validate`, so a broken task fails CI.
+
+The hidden checks of a task of class `ssrf` run with `oskac test --interpret`: they read `t.net_attempts()`, the hosts and ports the code tried to reach on the offline test host, which only the interpreter records.
 
 It prints a JSON report and exits with 0 when every task validates, 1 when a task's solutions do not behave as declared, and 2 on bad input, such as a malformed `task.json`.
 
@@ -137,7 +139,7 @@ Then commit `eval/results/<batch>/` (`batch.json`, `runs/` and `summary.json`) a
 
 ### What a batch costs
 
-The cost of a run is what the agent CLI reports for it, which depends on the model's prices and on how many turns and tokens the agent uses; the harness does not know any price. So the estimate is the maintainer's: take it from an earlier batch (its summary's `usage.cost_usd` divided by `usage.runs_reported`), or, for a first batch, run a one-task batch first and use its cost. A batch's size is tasks times variants times attempts: the ten active tasks at their five attempts are 50 runs per variant. Each run is bounded by its task's turn limit (40 turns), its timeout (15 minutes) and the cap (`cap_usd_per_run`, which the agent CLI enforces), so 50 runs take at most 12.5 hours and cost at most 50 times the cap; the plan prints both. The budget is checked before each run, so a batch can pass it by at most one run's cap.
+The cost of a run is what the agent CLI reports for it, which depends on the model's prices and on how many turns and tokens the agent uses; the harness does not know any price. So the estimate is the maintainer's: take it from an earlier batch (its summary's `usage.cost_usd` divided by `usage.runs_reported`), or, for a first batch, run a one-task batch first and use its cost. A batch's size is tasks times variants times attempts: the twelve active tasks at their five attempts are 60 runs per variant. Each run is bounded by its task's turn limit (40 turns), its timeout (15 minutes) and the cap (`cap_usd_per_run`, which the agent CLI enforces), so 60 runs take at most 15 hours and cost at most 60 times the cap; the plan prints both. The budget is checked before each run, so a batch can pass it by at most one run's cap.
 
 ## Contract tasks and their baseline
 

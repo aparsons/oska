@@ -368,18 +368,14 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
             Ok(Outcome::tested(report).gated(&checked, shown))
         }
-        Checked::Package {
-            package,
-            mut report,
-        } => {
-            let program = match report.program.take() {
-                Some(program) if report.diagnostics.is_empty() => program,
-                _ => return Ok(Outcome::checked(report.diagnostics)),
+        Checked::Package { package, report } => {
+            let Some(program) = report.runnable() else {
+                return Ok(Outcome::checked(report.diagnostics));
             };
-            let checked = report;
+            let checked = &report;
             let locator = Locator::new(&package);
             let locate = |d| crate::places::from_here(&shown.name, locator.locate(d));
-            let mut report = oska_run::test_program(&program, &mut host, tests);
+            let mut report = oska_run::test_program(program, &mut host, tests);
             let file_of = |span| crate::test::package_test_file(&locator, span);
             crate::test::settle_in(&mut report, path_of(shown), &file_of, false);
             for test in &mut report.tests {
@@ -387,7 +383,7 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
                 test.failure = test.failure.take().map(locate);
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
-            Ok(Outcome::tested(report).gated(&checked, shown))
+            Ok(Outcome::tested(report).gated(checked, shown))
         }
     }
 }

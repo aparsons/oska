@@ -66,12 +66,17 @@ jobs:
   # other test is split in four (`rest-1` to `rest-4`; `rest-2` ran
   # into its 30-minute limit with three). A dispatch of every
   # crate with no test or filter runs the same shards (one job holding every
-  # test passes the 30-minute limit); a dispatch that selects a crate, a test
+  # test passes the 45-minute limit); a dispatch that selects a crate, a test
   # or a filter runs one job with the inputs below.
   # shards windows: native heavy rest-1 rest-2 rest-3 rest-4
   test:
+    # 45 minutes since 2026-12-24: `rest-4` was cancelled at 30 in 3 of the last
+    # 6 runs on main (12-23 22:01Z, 12-24 05:36Z and 07:24Z), `heavy`, `rest-1`
+    # and `rest-2` ended at 28 or 29, and the same shard takes 15 to 30
+    # minutes from one run to the next, so a re-pin cannot level it (the same
+    # runner variance as `musl`, PR #1413). The workflow guard allows up to 60.
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

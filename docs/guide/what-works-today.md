@@ -40,9 +40,12 @@ A **No** names the code `oskac` refuses the program with, before any of it runs.
 | `std.mcp`: `serve` and `handle`, an MCP server over standard input and output | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 | `std.sql` | Yes | No (`E0371`) | No (`E0371`) | None yet: checks only |
 | `std.proc` and `Spawn` | Yes | No (`E0371`) | No (`E0371`) | None yet: checks only |
+| `std.llm` | Yes | No (`E0371`) | No (`E0371`) | None yet: checks only |
 | `Net`, `NetConnect` and `NetListen` | Yes | Yes | Yes | Every host; native on Linux, macOS and Windows |
 
-`std.sql` and `std.proc` check but do not run. Their signatures are complete, so `oskac check` enforces their rules today: untrusted text cannot reach a query or a command. A program that uses them is refused by `oskac run`, `oskac test` and `oskac build`. Plan around them: keep that code behind a function you can test without it, or wait for a release that runs it.
+`std.sql`, `std.proc` and `std.llm` check but do not run. Their signatures are complete, so `oskac check` enforces their rules today: untrusted text cannot reach a query or a command. A program that uses them is refused by `oskac run`, `oskac test` and `oskac build`. Plan around them: keep that code behind a function you can test without it, or wait for a release that runs it.
+
+Parallel tasks and `par_map` run everywhere and give the same result, but only the interpreter runs them on worker threads. A native program runs them one at a time, in spawn order: running them in parallel natively is Not built yet.
 
 The network runs on both backends. A program connects through a host capability (`net.restrict_to(host, port).connect()`) and listens on the loopback address only; plain `test` blocks reach no network, and `t.net` fails every connect with one stable error. Both backends word every failure the same. A host is an IPv4 or IPv6 address or a DNS name, which both backends resolve with `std.dns`. `t.net_attempts()` runs on the interpreter only.
 

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+
+pub(pkg) fn double(x: Int) -> Int {
+    x * 2
+}
+
+pub(pkg) fn stray() -> Int {
+    $
+}
+
+pub(pkg) fn unfinished() -> Text {
+    "never closed
+}
+
+pub(pkg) fn triple(x: Int) -> Int {
+    x * 3
+}

@@ -23,6 +23,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
+    // Only `parse` recovers from syntax errors.
+    if line.flags.recover && positional.first() != Some(&"parse") {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    }
     // Only `run` and `profile` take a limit: `check` is never mistaken
     // for a run.
     if !line.limits.is_empty() && !matches!(positional.first(), Some(&("run" | "profile"))) {

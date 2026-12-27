@@ -147,7 +147,7 @@ Done when: the lesson file exists, and it follows every rule above.
 3. Write the artifact link next to the lesson number in `NOTES.md`.
 4. If there is no artifact tool, open the local file for the user, for example with `open` or `xdg-open`. If you cannot, give the path.
 5. Answer the user's questions.
-3. Watch for what the user shows they know or do not know.
+6. Watch for what the user shows they know or do not know.
 
 Done when: the user has the artifact link or the local path, and finished the lesson or stopped it.
 

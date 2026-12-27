@@ -23,7 +23,7 @@ The repo is Oska when `crates/oskac/` and `scripts/check.sh` exist. The source i
 
 - **Title.** Name the area, then the behaviour, for example `Unused authority: the release check rejects unread cap struct fields`. Put commands and flags in backticks.
 - **Parent.** Each ticket is a sub-issue of the spec. The body starts with a `## Parent` section that names the spec issue.
-- **Blocking.** Use GitHub's native issue dependencies, as "Wayfinding operations" in `docs/agents/issue-tracker.md` shows. In the body, list each blocker by title only.
+- **Blocking.** Use GitHub's native issue dependencies, as "Blocking" in `docs/agents/issue-tracker.md` shows. In the body, list each blocker by title only.
 - **Label.** `ready-for-agent` on each ticket.
 - **Proof command.** Use `cargo test -p <crate> --test <file>` for the ticket's own integration test file. The ticket also passes `scripts/check.sh`.
 - **Branches.** You create no branches. The implementer works on `ticket/<n>-<slug>`, and a wide change integrates on `spec/<n>-<slug>`, as `docs/agents/implementer.md` says.
