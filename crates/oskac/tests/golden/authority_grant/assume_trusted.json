@@ -15,7 +15,9 @@ exit: 3
   "authority_diff": {
     "grant": "<grant>",
     "grant_oskac": null,
-    "widened": [],
+    "widened": [
+      {"function":"vouch","gained":["assume_trusted"]}
+    ],
     "narrowed": [],
     "became_impure": [],
     "added": [

@@ -363,6 +363,8 @@ An **authority baseline** is a saved record of a program's authority, meant to b
 - a function or method has more audit sites of a kind than before (*new audit site*);
 - an added function reaches a kind that no entry of any function in the baseline covers.
 
+A function outside a `test` with a new `.assume_trusted()` is also listed as *widened*, gaining `assume_trusted` (`+assume_trusted`), beside its `new_audit_sites` entry ([ADR 0079](../adr/0079-trust-assertions-need-approval-and-std-has-validators-and-approvals-come-from-a-trusted-channel.md)). So under a [policy](#policy-enforcement) it needs a new signature. Sites are counted per function: replacing one trust assertion with another in the same function changes no count.
+
 Narrowing, removals, attenuation changes, an added function within the program's existing authority, and anything in a test block are reported and never fail. There is no flag that lets a widening pass: approving one means updating the baseline in the same change, so the approval is a reviewed diff. On its own that approval is **advisory**: whoever can write the program can write the baseline. With no policy key, every authority report (`--baseline`, `--update-baseline` and `--grant`) says so: a warning on standard error, and `"policy": {"status":"advisory"}` in the JSON report. [Policy enforcement](#policy-enforcement) makes the approval one that only a key holder can give. With diagnostics, `check` exits with 1 and compares nothing, since a refused program's report is incomplete. An unreadable or malformed baseline, a `format` other than 1, a file with neither a `format` nor the `diagnostics` of a saved report, a saved report with diagnostics, or two functions of one name in either report is an `error:` and exit code 1. So is a baseline that `--update-baseline` cannot write. Then nothing was compared, so with `--format=json` no check object is printed: standard output is empty and there is no `verdict`.
 
 In the human output a `baseline:` section follows the authority report, one line per change, those that fail the gate first, each marked with what it gained (`+`) or lost (`-`):
@@ -379,7 +381,7 @@ With `--format=json`, the check object gains `authority_diff`, just before `verd
 "authority_diff": {
   "baseline": "authority.json",
   "baseline_oskac": "0.3.0",
-  "widened": [{"function":"main","gained":["Net"]}],
+  "widened": [{"function":"main","gained":["Net"]},{"function":"shout","gained":["assume_trusted"]}],
   "narrowed": [{"function":"notes","gained":["DirRead"],"lost":["Fs"]}],
   "became_impure": [{"function":"total"}],
   "added": [{"function":"fetch","authority":["NetConnect"],"pure":false,"new_kinds":["NetConnect"]}],

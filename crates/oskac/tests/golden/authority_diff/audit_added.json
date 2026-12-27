@@ -14,7 +14,9 @@ exit: 3
   "authority_diff": {
     "baseline": "<baseline>",
     "baseline_oskac": "<version>",
-    "widened": [],
+    "widened": [
+      {"function":"shout","gained":["assume_trusted"]}
+    ],
     "narrowed": [],
     "became_impure": [],
     "added": [],
