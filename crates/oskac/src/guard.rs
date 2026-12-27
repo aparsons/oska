@@ -105,7 +105,10 @@ fn compare(path: &str, base: &str) -> Result<Vec<Weakening>, String> {
     // A single file uses no manifest.
     if Path::new(path).is_dir() {
         let manifest = oska_check::MANIFEST_PATH;
-        let (_, now) = package::read_alone(&format!("{path}/{manifest}"))
+        // Joined as a path: in a Windows `\\?\` path, as the Stop gate
+        // gives, `/` separates nothing.
+        let file = Path::new(path).join(manifest);
+        let (_, now) = package::read_alone(&file.to_string_lossy())
             .map_err(|e| format!("cannot read {manifest}: {e}"))?;
         let before = blobs(dir, manifest, &commit)?.pop();
         let before = before.as_ref().map(|(_, text)| text.as_str());
