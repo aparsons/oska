@@ -1095,6 +1095,9 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0452` | A struct or enum declared `affine` that has a field of a `linear` type declared in the same module, which would let a value that must be consumed be dropped. Spans the field type (ADR 0082). | None: declare the type `linear`. | — |
 | `E0453` | A `ref` parameter that is moved: passed on as an ordinary argument, bound to another name, or returned. A `ref` parameter is read in place for the length of the call (ADR 0082). Spans the use. | None: read it in place, pass it on as another `ref` argument, or take the parameter by value. | — |
 | `E0454` | A local lent to a `ref` parameter and moved by another argument of the same call, as in `both(t, t)` where the first parameter is `ref`. Spans the moving argument (ADR 0082). | None: pass the value to one parameter only, or lend it to both. | — |
+| `E0455` | An associated length (`A.EK`) that cannot be read: `A` is a type parameter bound to no trait that declares the name, `Self.EK` is written outside a trait that declares it, the name is not one the trait declares, or it is written on a concrete type (`MlKem768.EK`), or where a type goes. Spans the length (ADR 0071). | None: bound the parameter with `A: Trait`, declare `const EK: Int` in the trait, or pass the length as a length parameter. | — |
+| `E0456` | An `impl` of a trait that declares lengths that does not give one of them, gives one the trait does not declare, or gives one twice. Spans the trait name, or the length's name (ADR 0071). | None: write `const NAME = <length>` for each length the trait declares, and no other. | — |
+| `E0457` | An `impl` gives a length that is not an integer, or a sum or product of integers and the lengths of its own type parameters, such as `5 - 1` or a type name. Spans the value (ADR 0071). | None: write the length with integers, `+`, `*` and `A.EK` of the impl's own type parameters. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -3569,5 +3572,78 @@ fn main(io: Stdout) {
     let t = Token(id: 1)
     let _ = both(t, t)
     let _ = io
+}
+```
+
+#### `E0455`
+
+```oska error=E0455
+trait Kem {
+    const EK: Int
+}
+
+fn zeros<A>(a: A) -> Array<U8, A.EK> {
+    todo()
+}
+```
+
+```oska fixed=E0455
+trait Kem {
+    const EK: Int
+}
+
+fn zeros<A: Kem>(a: A) -> Array<U8, A.EK> {
+    todo()
+}
+```
+
+#### `E0456`
+
+```oska error=E0456
+trait Kem {
+    const EK: Int
+}
+
+struct One { x: Int }
+
+impl Kem for One {
+}
+```
+
+```oska fixed=E0456
+trait Kem {
+    const EK: Int
+}
+
+struct One { x: Int }
+
+impl Kem for One {
+    const EK = 1184
+}
+```
+
+#### `E0457`
+
+```oska error=E0457
+trait Kem {
+    const EK: Int
+}
+
+struct One { x: Int }
+
+impl Kem for One {
+    const EK = 1200 - 16
+}
+```
+
+```oska fixed=E0457
+trait Kem {
+    const EK: Int
+}
+
+struct One { x: Int }
+
+impl Kem for One {
+    const EK = 1184
 }
 ```

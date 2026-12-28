@@ -300,6 +300,9 @@ pub(crate) mod codes {
     pub const MARKER_TOO_WEAK: &str = "E0452";
     pub const REF_PARAMETER_MOVED: &str = "E0453";
     pub const MOVED_WHILE_BORROWED: &str = "E0454";
+    pub const ASSOCIATED_LENGTH: &str = "E0455";
+    pub const IMPL_LENGTHS: &str = "E0456";
+    pub const IMPL_LENGTH_VALUE: &str = "E0457";
 }
 
 /// Options that change what is checked.

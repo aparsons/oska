@@ -37,6 +37,8 @@ pub struct Decl<'a> {
     pub field_types: Vec<&'a Type>,
     /// Declared in the prelude (or built in), not in the user module.
     pub in_prelude: bool,
+    /// For a trait, the associated lengths it declares (`const EK: Int`).
+    pub lengths: Vec<&'a str>,
 }
 
 /// Every type and trait name in scope. Types and traits share one
@@ -192,6 +194,7 @@ impl<'a> Decls<'a> {
                     const_params: Vec::new(),
                     field_types: Vec::new(),
                     in_prelude: true,
+                    lengths: Vec::new(),
                 },
             );
         }
@@ -205,6 +208,7 @@ impl<'a> Decls<'a> {
                 const_params: Vec::new(),
                 field_types: Vec::new(),
                 in_prelude: true,
+                lengths: Vec::new(),
             },
         );
         // `Classified<String, Confidential>` likewise is the classification
@@ -217,6 +221,7 @@ impl<'a> Decls<'a> {
                 const_params: Vec::new(),
                 field_types: Vec::new(),
                 in_prelude: true,
+                lengths: Vec::new(),
             },
         );
         let prelude_items = decls.prelude_items().collect::<Vec<_>>();
@@ -383,6 +388,10 @@ fn declaration(item: &Item, in_prelude: bool) -> Option<(&str, Span, Decl<'_>)> 
         const_params: generics.iter().map(|g| g.is_const).collect(),
         field_types,
         in_prelude,
+        lengths: match &item.kind {
+            ItemKind::Trait(t) => t.lengths.iter().map(|l| l.name.name.as_str()).collect(),
+            _ => Vec::new(),
+        },
     };
     Some((name.name.as_str(), name.span, decl))
 }

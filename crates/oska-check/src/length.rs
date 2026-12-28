@@ -9,7 +9,8 @@
 //! `2 * K + 2 * K` and `4 * K` are one length. No solver is needed, and
 //! nothing runs a program.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::ty::{Name, Ty};
 
@@ -18,9 +19,60 @@ pub const SUM: &str = "+";
 /// The name of a product in a length.
 pub const PRODUCT: &str = "*";
 
-/// Whether a type named `name` is a sum or a product of lengths.
+/// Whether a type named `name` is a sum or a product of lengths, or an
+/// associated length (`A.EK`, named `.EK`).
 pub fn is_compound(name: &str) -> bool {
-    name == SUM || name == PRODUCT
+    name == SUM || name == PRODUCT || is_assoc(name)
+}
+
+/// Whether a type named `name` is an associated length: `.EK` with the type
+/// it is read from as its one argument (ADR 0071, "associated lengths").
+pub fn is_assoc(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+/// The associated length `name` of the type `of`: `A.EK`.
+pub fn assoc(name: &str, of: Ty) -> Ty {
+    normalize_compound(Ty::generic(&format!(".{name}"), vec![of]))
+}
+
+/// What an impl of a trait that declares a length gives, by the impl
+/// target's head and the length's name: the target's type parameters, and
+/// the length in terms of them.
+type Given = HashMap<(String, String), (Vec<String>, Ty)>;
+
+thread_local! {
+    static GIVEN: RefCell<Given> = RefCell::new(HashMap::new());
+}
+
+/// Forget every given length, before the items of one check are collected.
+pub fn forget_given() {
+    GIVEN.with(|g| g.borrow_mut().clear());
+}
+
+/// Record that the impl for the type `head` gives `value` as its length
+/// `name`, in terms of `params`, the type arguments of the impl's target.
+pub fn give(head: &str, name: &str, params: Vec<String>, value: Ty) {
+    GIVEN.with(|g| {
+        g.borrow_mut()
+            .entry((head.to_string(), name.to_string()))
+            .or_insert((params, value));
+    });
+}
+
+/// The associated length `name` of the type `head<args>`, from the impl that
+/// gives it.
+fn given(head: &str, name: &str, args: &[Ty]) -> Option<Poly> {
+    let (params, value) = GIVEN.with(|g| {
+        g.borrow()
+            .get(&(head.to_string(), name.to_string()))
+            .cloned()
+    })?;
+    if params.len() != args.len() {
+        return None;
+    }
+    let subst: Vec<(String, Ty)> = params.into_iter().zip(args.iter().cloned()).collect();
+    poly(&value.substitute(&subst))
 }
 
 /// A length that is a sum or a product.
@@ -34,6 +86,8 @@ pub fn is_compound_ty(ty: &Ty) -> bool {
 enum Atom {
     Param(String),
     Var(u32),
+    /// An associated length of a type parameter: `.EK` of `A`.
+    Assoc(String, String),
 }
 
 /// A product of atoms, sorted: `K * K` is `[K, K]`, a constant is `[]`.
@@ -116,6 +170,11 @@ fn poly(ty: &Ty) -> Option<Poly> {
         Ty::Named(name, args, _) if args.is_empty() => {
             name.parse::<i128>().ok().map(Poly::constant)
         }
+        Ty::Named(name, args, _) if is_assoc(name) => match args.as_slice() {
+            [Ty::Param(p)] => Some(Poly::atom(Atom::Assoc(name.to_string(), p.to_string()))),
+            [Ty::Named(head, targs, _)] => given(head, &name[1..], targs),
+            _ => None,
+        },
         Ty::Named(name, args, _) if name == SUM => args
             .iter()
             .try_fold(Poly::default(), |sum, a| sum.plus(&poly(a)?, 1)),
@@ -142,6 +201,9 @@ fn to_ty(poly: &Poly) -> Option<Ty> {
             factors.push(match atom {
                 Atom::Param(name) => Ty::Param(Name::from(name.as_str())),
                 Atom::Var(v) => Ty::Var(*v),
+                Atom::Assoc(name, param) => {
+                    Ty::generic(name, vec![Ty::Param(Name::from(param.as_str()))])
+                }
             });
         }
         terms.push(match factors.len() {
@@ -241,6 +303,9 @@ pub fn display(ty: &Ty) -> Option<String> {
     let Ty::Named(name, args, _) = ty else {
         return None;
     };
+    if is_assoc(name) {
+        return Some(format!("{}{name}", args.first()?));
+    }
     if !is_compound(name) {
         return None;
     }

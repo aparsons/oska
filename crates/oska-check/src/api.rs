@@ -268,7 +268,16 @@ fn items_of(path: &str, src: &str, module: &Module, decls: &Decls, items: &Items
                 out.push(item(e.name.name.clone(), Kind::Enum, sig, it, reach));
             }
             ItemKind::Trait(t) if it.is_public() => {
-                let sig = format!("pub trait {}{}", t.name.name, generics(src, &t.generics));
+                let mut sig = format!("pub trait {}{}", t.name.name, generics(src, &t.generics));
+                // A length an implementor must give is part of the contract.
+                if !t.lengths.is_empty() {
+                    let lengths: Vec<String> = t
+                        .lengths
+                        .iter()
+                        .map(|l| format!("const {}: Int", l.name.name))
+                        .collect();
+                    sig.push_str(&format!(" {{ {} }}", lengths.join("; ")));
+                }
                 let none = Reach::pure();
                 out.push(item(t.name.name.clone(), Kind::Trait, sig, it, none));
                 for method in &t.methods {

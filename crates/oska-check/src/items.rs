@@ -373,6 +373,8 @@ pub struct TraitInfo {
     /// Each method, with `Self` as `Ty::Param("Self")` and the trait's
     /// generics as parameters, and whether it has a default body.
     pub methods: Vec<(FnSig, bool)>,
+    /// The associated lengths it declares (`const EK: Int`).
+    pub lengths: Vec<String>,
     /// For a trait the module declares: where it is and who may use it.
     pub declared: Option<Declared>,
 }
@@ -387,6 +389,8 @@ pub struct ImplInfo {
     /// The key of each of `generics`, for an impl the module declares.
     pub generic_keys: Vec<Option<GenericKey>>,
     pub bounds: Vec<Bound>,
+    /// The associated lengths it gives (`const EK = 1184`), by name.
+    pub lengths: Vec<(String, Ty)>,
     /// The target is capability-bearing, so its methods with a receiver
     /// are not pure.
     pub receiver_bearing: bool,
@@ -582,6 +586,7 @@ impl Items {
     /// declarations with one name wins; `Decls` reports the duplicate.
     pub fn collect(module: &Module, decls: &Decls) -> Items {
         let mut items = Items::default();
+        crate::length::forget_given();
         items.add(decls.prelude_items(), decls, true);
         items.add(&module.items, decls, false);
         items.trait_methods();
@@ -694,7 +699,27 @@ impl Items {
         match &imp.trait_ref {
             Some(trait_ref) => {
                 if let Some((trait_name, trait_args)) = lower.bound(trait_ref) {
+                    let lengths: Vec<(String, Ty)> = imp
+                        .lengths
+                        .iter()
+                        .filter_map(|l| Some((l.name.name.clone(), lower.ty(l.value.as_ref()?))))
+                        .collect();
+                    if let Ty::Named(head, targs, _) = &target {
+                        let params: Vec<String> = targs
+                            .iter()
+                            .filter_map(|a| match a {
+                                Ty::Param(p) => Some(p.to_string()),
+                                _ => None,
+                            })
+                            .collect();
+                        if params.len() == targs.len() {
+                            for (name, value) in &lengths {
+                                crate::length::give(head, name, params.clone(), value.clone());
+                            }
+                        }
+                    }
                     self.impls.push(ImplInfo {
+                        lengths,
                         trait_name,
                         trait_args,
                         target,
@@ -755,6 +780,7 @@ impl Items {
             generic_keys: lower.generic_keys(),
             self_key: (!in_prelude).then_some(GenericKey(t.name.span)),
             methods,
+            lengths: t.lengths.iter().map(|l| l.name.name.clone()).collect(),
             declared: (!in_prelude).then(|| Declared::of(item)),
         };
         let key = key_of(decls, &t.name.name, in_prelude);
@@ -1145,6 +1171,18 @@ impl<'d, 'a> Lower<'d, 'a> {
                 ret: Box::new(return_type.as_ref().map_or(Ty::Unit, |r| self.ty(r))),
             },
             TypeKind::Path { segments, args } => {
+                // `A.EK`: an associated length of a type parameter or `Self`.
+                if let [owner, length] = segments.as_slice() {
+                    let name = owner.name.as_str();
+                    if self.generics.iter().any(|g| g == name) {
+                        return crate::length::assoc(&length.name, Ty::Param(name.into()));
+                    }
+                    if name == ty::SELF {
+                        if let Some(own) = &self.self_ty {
+                            return crate::length::assoc(&length.name, own.clone());
+                        }
+                    }
+                }
                 if let [ident] = segments.as_slice() {
                     let name = ident.name.as_str();
                     if self.generics.iter().any(|g| g == name) {

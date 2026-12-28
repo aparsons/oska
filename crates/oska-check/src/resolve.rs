@@ -90,6 +90,8 @@ struct Kinds<'x> {
     is_type_param: &'x dyn Fn(&str) -> bool,
     /// Whether argument `i` of the type is a length.
     const_position: &'x dyn Fn(usize) -> bool,
+    /// Whether the path is an associated length, `A.EK` (ADR 0071).
+    is_assoc: &'x dyn Fn(&[Ident]) -> bool,
 }
 
 fn is_length_syntax(ty: &Type) -> bool {
@@ -134,6 +136,9 @@ fn array_misuse(ty: &Type, kinds: &Kinds) -> Option<Diagnostic> {
         );
     }
     if let TypeKind::Path { segments, args } = &length.kind {
+        if (kinds.is_assoc)(segments) && args.is_empty() {
+            return None;
+        }
         if let ([only], true) = (segments.as_slice(), args.is_empty()) {
             if (kinds.is_const)(&only.name) {
                 return None;
@@ -210,7 +215,9 @@ fn length_misuse(ty: &Type, kinds: &Kinds, out: &mut Vec<Diagnostic>) {
             length_misuse(rhs, kinds, out);
         }
         TypeKind::Path { segments, args } => {
-            let named = matches!(segments.as_slice(), [only] if args.is_empty() && (kinds.is_const)(&only.name));
+            let named = args.is_empty()
+                && (matches!(segments.as_slice(), [only] if (kinds.is_const)(&only.name))
+                    || (kinds.is_assoc)(segments));
             if !named {
                 out.push(Diagnostic::new(
                     codes::LENGTH_EXPRESSION,
@@ -305,6 +312,8 @@ pub fn written_type(
         generics: generics.to_vec(),
         const_generics: const_generics.to_vec(),
         self_in_scope,
+        bound_traits: Vec::new(),
+        self_lengths: Vec::new(),
         see_all: false,
     };
     resolver.ty(ty);
@@ -317,6 +326,8 @@ fn resolve(module: &Module, decls: &Decls, see_all: bool, diagnostics: &mut Vec<
         generics: Vec::new(),
         const_generics: Vec::new(),
         self_in_scope: false,
+        bound_traits: Vec::new(),
+        self_lengths: Vec::new(),
         see_all,
     };
     for item in &module.items {
@@ -341,7 +352,9 @@ fn resolve(module: &Module, decls: &Decls, see_all: bool, diagnostics: &mut Vec<
             }
             ItemKind::Trait(t) => {
                 resolver.enter(&t.generics, true);
+                resolver.self_lengths = t.lengths.iter().map(|l| l.name.name.clone()).collect();
                 resolver.methods(&t.methods);
+                resolver.self_lengths.clear();
                 resolver.exit(&t.generics);
             }
             ItemKind::Impl(imp) => {
@@ -351,7 +364,23 @@ fn resolve(module: &Module, decls: &Decls, see_all: bool, diagnostics: &mut Vec<
                 }
                 resolver.ty(&imp.target);
                 resolver.self_in_scope = true;
+                if let Some(TypeKind::Path { segments, .. }) =
+                    imp.trait_ref.as_ref().map(|t| &t.kind)
+                {
+                    if let Some(name) = decls.path_name(segments, see_all) {
+                        resolver.self_lengths = decls
+                            .get(name)
+                            .map(|d| d.lengths.iter().map(|l| l.to_string()).collect())
+                            .unwrap_or_default();
+                    }
+                }
+                for length in &imp.lengths {
+                    if let Some(value) = &length.value {
+                        resolver.given_length(value);
+                    }
+                }
                 resolver.methods(&imp.methods);
+                resolver.self_lengths.clear();
                 resolver.exit(&imp.generics);
             }
             ItemKind::Use(u) => resolver.use_decl(&u.path, u.names.as_deref()),
@@ -369,6 +398,12 @@ struct Resolver<'d, 'a> {
     const_generics: Vec<String>,
     /// Inside a `trait` or `impl`, where `Self` names the type.
     self_in_scope: bool,
+    /// The trait each type parameter is bound to, as `(parameter, trait)`,
+    /// innermost last.
+    bound_traits: Vec<(String, String)>,
+    /// The associated lengths `Self` has: those of the trait being declared
+    /// or implemented.
+    self_lengths: Vec<String>,
     /// Resolving the prelude or a `std` module: every declared name is in
     /// scope unqualified.
     see_all: bool,
@@ -396,11 +431,19 @@ impl Resolver<'_, '_> {
         for g in generics {
             for bound in &g.bounds {
                 self.trait_ref(bound);
+                if let TypeKind::Path { segments, .. } = &bound.kind {
+                    if let Some(name) = self.decls.path_name(segments, self.see_all) {
+                        self.bound_traits
+                            .push((g.name.name.clone(), name.to_string()));
+                    }
+                }
             }
         }
     }
 
     fn exit(&mut self, generics: &[GenericParam]) {
+        self.bound_traits
+            .retain(|(param, _)| !generics.iter().any(|g| g.name.name == *param));
         self.generics.truncate(self.generics.len() - generics.len());
         let consts = generics.iter().filter(|g| g.is_const).count();
         self.const_generics
@@ -444,6 +487,10 @@ impl Resolver<'_, '_> {
                 if let Some(ret) = return_type {
                     self.ty(ret);
                 }
+            }
+            TypeKind::Path { segments, args } if self.is_assoc_path(segments) => {
+                debug_assert!(args.is_empty());
+                self.assoc_length(segments, ty.span, true);
             }
             TypeKind::Path { segments, args } => {
                 self.path(segments, Expect::Type);
@@ -611,10 +658,12 @@ impl Resolver<'_, '_> {
         let const_position = |i: usize| self.const_position(segments, i);
         let is_const = |n: &str| self.const_generics.iter().any(|g| g == n);
         let is_type_param = |n: &str| self.is_type_variable(n) && !is_const(n);
+        let is_assoc = |segments: &[Ident]| self.is_assoc_path(segments);
         let kinds = Kinds {
             is_const: &is_const,
             is_type_param: &is_type_param,
             const_position: &const_position,
+            is_assoc: &is_assoc,
         };
         let mut found = Vec::new();
         found.extend(array_misuse(ty, &kinds));
@@ -626,7 +675,9 @@ impl Resolver<'_, '_> {
                     let array = matches!(segments.as_slice(), [only] if only.name == ty::ARRAY);
                     if !array && !is_length_syntax(arg) {
                         if let TypeKind::Path { segments: s, .. } = &arg.kind {
-                            if !matches!(s.as_slice(), [only] if is_const(&only.name)) {
+                            if !matches!(s.as_slice(), [only] if is_const(&only.name))
+                                && !(kinds.is_assoc)(s)
+                            {
                                 found.push(Diagnostic::new(
                                     codes::ARRAY_TYPE,
                                     "this argument is a length: write an integer or a \
@@ -648,16 +699,157 @@ impl Resolver<'_, '_> {
 
     /// An argument in a length position: a length is not resolved as a type.
     fn length_argument(&mut self, arg: &Type) {
-        if !is_length_syntax(arg) {
-            if let TypeKind::Path { segments, args } = &arg.kind {
-                if segments.len() == 1
-                    && args.is_empty()
-                    && self.const_generics.contains(&segments[0].name)
-                {
+        match &arg.kind {
+            TypeKind::LengthExpr { lhs, rhs, .. } => {
+                self.assoc_leaves(lhs);
+                self.assoc_leaves(rhs);
+                return;
+            }
+            TypeKind::Path { segments, args } if args.is_empty() => {
+                if self.is_assoc_path(segments) {
+                    self.assoc_length(segments, arg.span, false);
+                    return;
+                }
+                if segments.len() == 1 && self.const_generics.contains(&segments[0].name) {
                     return;
                 }
             }
+            _ => {}
+        }
+        if !is_length_syntax(arg) {
             self.ty(arg);
+        }
+    }
+
+    /// Check the associated lengths among the operands of a length written
+    /// as a sum or product.
+    fn assoc_leaves(&mut self, ty: &Type) {
+        match &ty.kind {
+            TypeKind::LengthExpr { lhs, rhs, .. } => {
+                self.assoc_leaves(lhs);
+                self.assoc_leaves(rhs);
+            }
+            TypeKind::Path { segments, args }
+                if args.is_empty() && self.is_assoc_path(segments) =>
+            {
+                self.assoc_length(segments, ty.span, false);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `segments` is `A.EK`: a type parameter (or `Self`) and a
+    /// name, the form of an associated length (ADR 0071).
+    fn is_assoc_path(&self, segments: &[Ident]) -> bool {
+        matches!(segments, [owner, _]
+            if (self.is_type_variable(&owner.name) && !self.const_generics.contains(&owner.name))
+                || (self.decls.bound_module(&owner.name).is_none()
+                    && self.decls.get(&owner.name).is_some()))
+    }
+
+    /// `E0455` for the associated length `segments` when the parameter it is
+    /// read from is not bound to a trait that declares the name, or `Self`
+    /// is not in a trait that does. `as_type` is set where it is written as
+    /// a type, not as a length.
+    fn assoc_length(&mut self, segments: &[Ident], span: Span, as_type: bool) {
+        let [owner, length] = segments else { return };
+        if !self.is_type_variable(&owner.name) {
+            self.diagnostics.push(Diagnostic::new(
+                codes::ASSOCIATED_LENGTH,
+                format!(
+                    "`{0}.{1}` names a length of a concrete type: a length is read only \
+                     through a type parameter bound to the trait, as `A.{1}` with \
+                     `A: Trait`, or as `Self.{1}` in the trait (ADR 0071)",
+                    owner.name, length.name
+                ),
+                span,
+            ));
+            return;
+        }
+        if as_type {
+            self.diagnostics.push(Diagnostic::new(
+                codes::ASSOCIATED_LENGTH,
+                format!(
+                    "`{}.{}` is a length, not a type: it goes where a length does, as in \
+                     `Array<U8, {}.{}>`",
+                    owner.name, length.name, owner.name, length.name
+                ),
+                span,
+            ));
+            return;
+        }
+        let declared: Vec<String> = if owner.name == ty::SELF {
+            self.self_lengths.clone()
+        } else {
+            self.bound_traits
+                .iter()
+                .filter(|(param, _)| *param == owner.name)
+                .flat_map(|(_, t)| {
+                    self.decls
+                        .get(t)
+                        .map(|d| d.lengths.iter().map(|l| l.to_string()).collect::<Vec<_>>())
+                        .unwrap_or_default()
+                })
+                .collect()
+        };
+        if !declared.contains(&length.name) {
+            let message = if owner.name == ty::SELF {
+                format!(
+                    "`Self.{0}` is not a length of this trait: `Self` has only the lengths \
+                     the trait declares with `const {0}: Int`",
+                    length.name
+                )
+            } else {
+                format!(
+                    "`{0}.{1}` names no length: `{0}` is bound to no trait that declares \
+                     `const {1}: Int`; bound it with `{0}: Trait`",
+                    owner.name, length.name
+                )
+            };
+            self.diagnostics
+                .push(Diagnostic::new(codes::ASSOCIATED_LENGTH, message, span));
+        }
+    }
+
+    /// The value an impl gives a length (`const EK = A.EK + B.EK`): an
+    /// integer, or a sum or product of integers and the lengths of the
+    /// impl's own type parameters; anything else is `E0457`.
+    fn given_length(&mut self, value: &Type) {
+        match &value.kind {
+            TypeKind::Length(digits) => {
+                self.diagnostics.extend(literal_misuse(digits, value.span));
+            }
+            TypeKind::LengthExpr { op, lhs, rhs } => {
+                if !matches!(
+                    op,
+                    oska_syntax::ast::BinaryOp::Add | oska_syntax::ast::BinaryOp::Mul
+                ) {
+                    self.diagnostics.push(Diagnostic::new(
+                        codes::IMPL_LENGTH_VALUE,
+                        format!(
+                            "`{}` is not allowed in a length: an impl gives an integer, or a \
+                             sum or product of integers and the lengths of its own type \
+                             parameters (ADR 0071)",
+                            op.text()
+                        ),
+                        value.span,
+                    ));
+                }
+                self.given_length(lhs);
+                self.given_length(rhs);
+            }
+            TypeKind::Path { segments, args }
+                if args.is_empty() && self.is_assoc_path(segments) =>
+            {
+                self.assoc_length(segments, value.span, false);
+            }
+            _ => self.diagnostics.push(Diagnostic::new(
+                codes::IMPL_LENGTH_VALUE,
+                "an impl gives an integer, or a sum or product of integers and the lengths \
+                 of its own type parameters, as in `const EK = A.EK + 32`"
+                    .to_string(),
+                value.span,
+            )),
         }
     }
 
