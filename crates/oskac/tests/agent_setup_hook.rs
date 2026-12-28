@@ -11,10 +11,13 @@
 mod common;
 
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 use common::agent_setup::*;
+#[cfg(unix)]
 use common::hook::{scratch, write_all};
 use common::Json;
 

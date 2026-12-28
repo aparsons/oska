@@ -864,11 +864,11 @@ fi
 
 if step "oskac type-checks for Windows" --cargo; then
   # `cfg(windows)` code is not compiled on Linux, so a type error in it shows
-  # up only on the Windows CI job. A check-only build needs no linker, and the
+  # up only on the Windows CI job. A warning fails the step. A check-only build needs no linker, and the
   # workspace has no external crates. The target is a one-time local
   # `rustup target add` (docs/agents/rust.md); the ci.yml test job adds it.
   if rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-gnu'; then
-    cargo check -p oskac --tests --target x86_64-pc-windows-gnu
+    RUSTFLAGS="-D warnings" cargo check -p oskac --tests --target x86_64-pc-windows-gnu
   elif [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then
     echo "check.sh: x86_64-pc-windows-gnu target missing in CI; the ci.yml test job must run 'rustup target add x86_64-pc-windows-gnu'" >&2
     exit 1

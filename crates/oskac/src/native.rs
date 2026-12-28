@@ -348,6 +348,7 @@ pub fn windows_exception(code: i32) -> Option<u32> {
     (cfg!(windows) && fault).then_some(code)
 }
 
+#[cfg(unix)]
 /// The host's signals a native process may die of, by number: the name,
 /// and whether only a fault raises it. A program killed by any other
 /// (`SIGKILL`, `SIGPIPE`, `SIGTERM`) was killed from outside, as any
@@ -367,10 +368,12 @@ const SIGNALS: &[(i32, &str, bool)] = &[
     (15, "SIGTERM", false),
 ];
 
+#[cfg(unix)]
 /// `SIGBUS`'s number on the host: 10 on macOS, 7 on Linux. A stack
 /// overflow on macOS is a `SIGBUS`.
 const SIGBUS: i32 = if cfg!(target_os = "macos") { 10 } else { 7 };
 
+#[cfg(unix)]
 /// The name of the host's signal `number`, when [`SIGNALS`] has it.
 pub fn signal_name(number: i32) -> Option<&'static str> {
     SIGNALS
@@ -379,6 +382,7 @@ pub fn signal_name(number: i32) -> Option<&'static str> {
         .map(|(_, name, _)| *name)
 }
 
+#[cfg(unix)]
 /// The name of the host's signal `number`, for the ones a faulty program
 /// dies of; `None` for one sent from outside.
 pub fn fault_signal(number: i32) -> Option<&'static str> {
@@ -488,6 +492,7 @@ impl Drop for Executable {
 /// name no one can predict. An existing entry of that name, a symlink
 /// included, is never used: another name is tried.
 fn private_dir(base: &Path) -> std::io::Result<PathBuf> {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix sets a mode"))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
