@@ -1,0 +1,9 @@
+[package]
+name = "demo_approved"
+version = "0.1.0"
+
+[dependencies]
+wire = "github.com/acme/wire@1.0.0"
+
+[approved]
+wire = ["Net"]

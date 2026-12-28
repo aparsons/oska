@@ -95,6 +95,30 @@ pub fn shown(path: &Path) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
+/// Make the Ed25519 key pair `dir/name` and `dir/name.pub`, without a
+/// passphrase; `false` where `ssh-keygen` is not installed, which this then
+/// says. `ssh-keygen` gets the bare name: on Windows it does not write to
+/// the `\\?\` path a [`Scratch`] has, and still reports success.
+pub fn keygen(dir: &Path, name: &str) -> bool {
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "oska-test", "-f"])
+        .arg(name)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output();
+    match made {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipped: `ssh-keygen` is not installed, and this test needs it");
+            false
+        }
+        made => {
+            let made = made.expect("ssh-keygen should run");
+            assert!(made.status.success(), "ssh-keygen: {made:?}");
+            true
+        }
+    }
+}
+
 /// Run `command`, trying again while the kernel says the executable is
 /// busy (`ETXTBSY`, 26): another test's `fork` can hold a fresh copy's
 /// write handle open for an instant after the copy is made.

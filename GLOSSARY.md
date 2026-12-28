@@ -60,7 +60,7 @@ The property that running a function performs only effects of capability kinds i
 _Avoid_: capability safety, effect soundness
 
 **Widening**:
-A change after which a function's, a program's or a dependency's authority includes a capability kind it did not have, or a broader kind in place of a narrower one. A widening must be approved before the build or the authority gate accepts it.
+A change after which a function's, a program's or a dependency's authority includes a capability kind it did not have, or a broader kind in place of a narrower one. A new trust assertion outside a test is a widening too (ADR 0079). A widening must be approved before the build or the authority gate accepts it.
 _Avoid_: escalation, upgrade (for this concept)
 
 **Unused authority**:
@@ -68,15 +68,22 @@ A capability-bearing parameter, or a field of a `cap struct`, that a function ne
 _Avoid_: dead capability, over-privilege (for this concept)
 
 **Authority baseline**:
-A saved record of a program's authority report that later reports are compared with. It is committed with the program, and updating it is how a widening is approved.
+A saved record of a program's authority report that later reports are compared with. It is committed with the program, and updating it is how a widening is approved. Without an authority policy that approval is advisory.
 _Avoid_: authority snapshot, authority lockfile
 
 **Authority policy**:
-A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings and protected paths. A person signs it with a key that the agent's tools cannot reach, and `check`, `run` and `build` verify it. A project with no policy key is advisory. Decided in ADR 0078. Not built yet.
+A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings, protected paths, a version number that only goes up, the weakening entries a person permits and the guard base of the Stop gate. A person signs it, and `check`, `run`, `build`, `release` and `profile --main` verify it when a policy key is configured. Decided in ADR 0078.
 _Avoid_: permission file, manifest (a manifest is the security manifest)
 
+**Policy key**:
+The SSH Ed25519 key pair of an authority policy. A person keeps the private half where the agent's tools cannot read it. The verifier reads the public half from the Oska home or `--policy-key`; configuring it turns enforcement on.
+
+**Advisory**:
+The label of a result with no policy key: whoever can write the program can also write what it is compared with, so nothing stops them from approving their own change.
+_Avoid_: unenforced mode, soft fail
+
 **Weakening guard**:
-`oskac check --guard <base>`: a syntactic report of changes that make a program less checked without widening its authority, such as removed tests, removed or weakened contracts, or a larger `[approved]` list. It exits 3 unless the authority policy permits the change. Decided in ADR 0078. Not built yet.
+`oskac check --guard <base>`: a syntactic report of changes that make a program less checked, such as removed tests, removed or textually weakened contracts, a larger `[approved]` list or a new audit site. It exits 3 unless every entry is permitted by the signed authority policy. It does not see a rewrite that is weaker in place. Decided in ADR 0078.
 _Avoid_: test protection, anti-cheat
 
 **Agent profile**:

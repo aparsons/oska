@@ -27,7 +27,7 @@ Five read-only commands answer a question without you writing code and reading t
 - `oskac obligations <file.osk>`: what is still open before `oskac check <file.osk> --release` passes, each with a span and a next step. An entry with `needs_human` set is for the user: do not apply a repair for it.
 - `oskac explain-type <Type> [file.osk]`: what a type is, its fields, methods and traits, whether it is a capability, and how trust and classification flow through it. It is not `oskac explain <code>`, which explains a diagnostic code.
 - `oskac effects <file.osk> [--function <name>]`: the authority of the program or of one function, as the authority part of `oskac check <file.osk> --format=json`.
-- `oskac verify <file.osk> [--baseline=authority.json]`: one verdict on whether the program is ready. A part that did not run is `not-run`, and the verdict is then `incomplete`, never `ok`: today the guard is not built, so a program that passes everything else is `incomplete` (exit code 0).
+- `oskac verify <file.osk> [--baseline=authority.json]`: one verdict on whether the program is ready. A part that did not run is `not-run`, and the verdict is then `incomplete`, never `ok`: `verify` takes no base for the guard (run `oskac check --guard <base>` for that), so a program that passes everything else is `incomplete` (exit code 0).
 
 ### The authority baseline
 

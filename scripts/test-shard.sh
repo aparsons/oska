@@ -26,7 +26,7 @@
 # cases of oskac's native_tests (OSKA_CORPUS_PART in the test); slice 0 also
 # runs the file's other tests. A set may name `rest-1`, `rest-2` (and `rest-3` on Linux, Confinement, musl and Windows, `rest-4` on Linux, musl and Windows, `rest-5` and `rest-6` on musl)
 # instead (rest_split_of of them: 6 on musl, 4 on Windows and Linux, 3 on Confinement): each takes every N-th of
-# those leftover targets, by position. `all` runs the whole set in one shard (the macOS arm64 job).
+# those leftover targets, by position. `all` runs the whole set in one shard.
 # ci.yml's matrices name the same shards as `--sets`;
 # scripts/test-shard/test.sh checks that every target runs exactly once.
 

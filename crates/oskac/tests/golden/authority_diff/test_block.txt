@@ -10,3 +10,4 @@ baseline: <baseline>
   new attenuation test "reads a note": Fs -> FsRead: read_only +1
   new attenuation test "reads a note": FsRead -> DirRead: restrict_to "notes" +1
 --- stderr
+warning: `--baseline` without `--policy`: this result is advisory, since whoever can write the baseline file can approve a widening; sign an authority policy (`oskac policy sign`) to enforce it

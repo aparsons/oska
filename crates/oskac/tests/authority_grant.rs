@@ -31,6 +31,11 @@ use common::portable::{json_escape, output_of, output_with_input, Scratch};
 const DIFF_FIXTURES: &str = "crates/oskac/tests/fixtures/authority_diff";
 const FIXTURES: &str = "crates/oskac/tests/fixtures/authority_grant";
 
+/// What a run within its grant says with no policy key.
+const ADVISORY: &str = "warning: `--grant` without `--policy`: this result is advisory, since \
+     whoever can write the authority grant or this command can widen it; sign an authority \
+     policy (`oskac policy sign`) to enforce it\n";
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -285,6 +290,10 @@ fn run_refuses_a_program_past_its_grant_and_runs_nothing() {
     let (_, stderr) = parts(&json);
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.starts_with("{\"authority_diff\":{"), "{stderr}");
+    assert!(
+        stderr.contains("\"policy\":{\"status\":\"advisory\"}"),
+        "{stderr}"
+    );
     assert!(stderr.ends_with("\"verdict\":\"widened\",\"error\":\"authority goes past the grant <grant>: a function gained authority or became impure, an audit site was added, or the program reaches a new kind; a grant is set by whoever runs the code, and oskac never updates it; the program was not run\"}\n"), "{stderr}");
     assert!(
         json.starts_with("exit: 3\n--- stdout\n--- stderr\n"),
@@ -297,11 +306,11 @@ fn run_runs_a_program_within_its_grant() {
     let case = Case::own("main_only_helper_within");
     assert_eq!(
         case.on("run", &[]),
-        "exit: 0\n--- stdout\nhello, grant\n--- stderr\n"
+        format!("exit: 0\n--- stdout\nhello, grant\n--- stderr\n{ADVISORY}")
     );
     assert_eq!(
         case.on("run", &["--interpret"]),
-        "exit: 0\n--- stdout\nhello, grant\n--- stderr\n"
+        format!("exit: 0\n--- stdout\nhello, grant\n--- stderr\n{ADVISORY}")
     );
 }
 
@@ -310,7 +319,7 @@ fn run_dash_with_a_grant_checks_the_snippet_on_stdin_against_it() {
     let within = Case::own("within");
     assert_eq!(
         within.piped("run", &[]),
-        "exit: 0\n--- stdout\nran\n--- stderr\n"
+        format!("exit: 0\n--- stdout\nran\n--- stderr\n{ADVISORY}")
     );
     let past = Case::own("main_only_helper_new_kind");
     let shown = past.piped("run", &[]);
@@ -343,7 +352,10 @@ fn check_and_run_with_a_grant_pass_a_package_within_it() {
     let case = Case::own("package_within");
     assert_eq!(case.golden_check("package_within"), "exit: 0");
     for run in [case.on("run", &[]), case.on("run", &["--interpret"])] {
-        assert_eq!(run, "exit: 0\n--- stdout\nran\n--- stderr\n");
+        assert_eq!(
+            run,
+            format!("exit: 0\n--- stdout\nran\n--- stderr\n{ADVISORY}")
+        );
     }
 }
 
@@ -372,7 +384,7 @@ fn a_saved_check_report_serves_as_the_grant() {
     assert!(checked.contains("\"grant_oskac\": null,"), "{checked}");
     assert_eq!(
         case.on("run", &[]),
-        "exit: 0\n--- stdout\nran\n--- stderr\n"
+        format!("exit: 0\n--- stdout\nran\n--- stderr\n{ADVISORY}")
     );
 
     // A snippet past what the saved report allows is refused.
@@ -564,4 +576,19 @@ fn a_grant_is_never_written() {
     let _ = case.on("check", &[]);
     let _ = case.on("run", &[]);
     assert_eq!(std::fs::read(&case.grant).ok(), Some(before));
+}
+
+/// Story 8: with no policy key, `verify --baseline` says it is advisory.
+#[test]
+fn verify_with_a_baseline_says_it_is_advisory() {
+    let case = Case::own("within");
+    let dir = case.dir.path().to_path_buf();
+    let report = oskac(&dir, &["check", &case.program, "--format=json"]);
+    std::fs::write(&case.grant, &report.stdout).expect("should save the report");
+    let baseline = format!("--baseline={}", case.grant.display());
+    let out = oskac(&dir, &["verify", &case.program, &baseline, "--json"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("advisory"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"advisory\":true"), "{stdout}");
 }
