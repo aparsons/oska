@@ -109,13 +109,13 @@ jobs:
       - run: git ls-files > site/tracked.txt
       - run: ./target/release/oskac run site/check-links.osk
       # `/.well-known/security.txt` is a hidden path. `upload-pages-artifact`
-      # v3 includes hidden files; v4 and later drop them with no option to
-      # keep them, so security.txt would silently not be deployed. Stay on
-      # v3, and see `security_policy.rs`, which fails if this step would
-      # drop hidden files.
+      # v4 and later leave hidden files out unless `include-hidden-files` is
+      # set, so without it security.txt would silently not be deployed. See
+      # `security_policy.rs`, which fails if this step would drop it.
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: _site
+          include-hidden-files: true
 
   deploy:
     needs: build
