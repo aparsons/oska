@@ -570,6 +570,9 @@ pub struct Items {
     /// `Confidential` field cannot launder it by `to_string` or
     /// interpolation (ADR 0029).
     pub class_holders: HashMap<String, Class>,
+    /// For each type with a length parameter, which of its type arguments
+    /// are lengths. A length is not text, so it carries no trust flag.
+    pub length_positions: HashMap<String, Vec<bool>>,
 }
 
 impl Items {
@@ -579,6 +582,7 @@ impl Items {
         Holders {
             untrusted: &self.untrusted_holders,
             class: &self.class_holders,
+            lengths: &self.length_positions,
         }
     }
 
@@ -587,6 +591,7 @@ impl Items {
     pub fn collect(module: &Module, decls: &Decls) -> Items {
         let mut items = Items::default();
         crate::length::forget_given();
+        items.length_positions = decls.length_positions();
         items.add(decls.prelude_items(), decls, true);
         items.add(&module.items, decls, false);
         items.trait_methods();

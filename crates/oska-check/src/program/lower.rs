@@ -889,11 +889,14 @@ impl Lowering<'_> {
         let name = name.strip_prefix("pkg.std.core.array_")?;
         let mut lowered: Vec<Expr> = match (name, receiver) {
             ("to_bytes", Some(base)) => vec![self.expr(base)],
-            ("from_list" | "from_bytes", _) => args.iter().map(|a| self.expr(&a.value)).collect(),
+            ("from_list" | "from_bytes" | "from_bytes_unchecked_length", _) => {
+                args.iter().map(|a| self.expr(&a.value)).collect()
+            }
             _ => return None,
         };
         let mut type_args = Vec::new();
-        if name != "to_bytes" {
+        // The length of `from_bytes_unchecked_length` is its own argument.
+        if name != "to_bytes" && name != "from_bytes_unchecked_length" {
             let array = self
                 .typing
                 .types

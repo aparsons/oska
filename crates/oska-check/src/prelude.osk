@@ -497,6 +497,12 @@ impl<const N: Int> CryptoKey<N> {
     // when `secret` does not have exactly `N` bytes. `N` comes from the type
     // the result is given, as for `Array.from_bytes`.
     pub fn take(secret: Secret<Bytes>) -> Result<CryptoKey<N>, KeyLengthError>
+    // As `take`, with the length `N` of the result's type taken on trust:
+    // the key is made when `secret` has exactly `length` bytes, and the
+    // compiler does not check that `length` is `N`. It is for code generic
+    // over a length, such as `std.kem`. Every call is an audit site
+    // (`unchecked_length`).
+    pub fn take_unchecked_length(secret: Secret<Bytes>, length: Int) -> Result<CryptoKey<N>, KeyLengthError>
     // The key's bytes, as a secret. Every call is an audit site.
     pub fn expose(self) -> Secret<Bytes>
     // A second key with the same bytes. It is the named copy, and every
@@ -809,6 +815,12 @@ impl<const N: Int> Array<U8, N> {
     // The array of `bytes`, or an `ArrayLengthError` when `bytes` does not
     // have exactly `N` bytes. It never panics.
     pub fn from_bytes(bytes: Bytes) -> Result<Array<U8, N>, ArrayLengthError>
+    // The array of `bytes` when it has exactly `length` bytes, with the
+    // length `N` the result's type gives it taken on trust: the compiler does
+    // not check that `length` is `N`. It is for code generic over a length,
+    // such as `std.kem`, which has the number only as a value. Every call is
+    // an audit site (`unchecked_length`).
+    pub fn from_bytes_unchecked_length(bytes: Bytes, length: Int) -> Result<Array<U8, N>, ArrayLengthError>
 }
 
 // Why `Array.from_list` or `Array.from_bytes` refused: the array type

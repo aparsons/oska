@@ -47,6 +47,16 @@ const AUDITED: &[Audited] = &[
         kind: AuditKind::SecretExposure,
     },
     Audited {
+        type_name: "CryptoKey",
+        method: "take_unchecked_length",
+        kind: AuditKind::UncheckedLength,
+    },
+    Audited {
+        type_name: ty::ARRAY,
+        method: "from_bytes_unchecked_length",
+        kind: AuditKind::UncheckedLength,
+    },
+    Audited {
         type_name: crate::builtins::DECLASSIFY,
         method: "lower",
         kind: AuditKind::Declassification,

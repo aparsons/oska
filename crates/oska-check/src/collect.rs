@@ -353,6 +353,16 @@ impl<'a> Decls<'a> {
 
     /// All names the user module can write unqualified, for "did you
     /// mean" suggestions.
+    /// For each declaration with a length parameter (`const N: Int`), which
+    /// of its generic parameters are lengths.
+    pub fn length_positions(&self) -> HashMap<String, Vec<bool>> {
+        self.names
+            .iter()
+            .filter(|(_, decl)| decl.const_params.iter().any(|c| *c))
+            .map(|(name, decl)| (name.clone(), decl.const_params.clone()))
+            .collect()
+    }
+
     pub fn names(&self) -> impl Iterator<Item = (&str, &Decl<'a>)> + '_ {
         self.names
             .iter()

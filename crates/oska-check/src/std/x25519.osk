@@ -17,8 +17,9 @@
 // it (TLS 1.3 does) compares the result with `Bytes.zeroed(32)` by
 // `constant_time_eq`.
 //
-// Every function here is a pure function, and the module has no audit
-// site: no `expose()` and no `.assume_trusted()`.
+// Every function here is a pure function. The functions above have no audit
+// site; `X25519`, the key agreement as a `Kem` (`std.kem`), exposes the
+// public key it sends, the one place the module does.
 //
 // This code is hand-written and has not been audited (ADR 0012). It is
 // held by RFC 7748's test vectors (sections 5.2 and 6.1), on the
@@ -36,6 +37,8 @@
 // overflows. A secret integer wraps instead of panicking, so the bounds
 // are the arithmetic's to keep, and the tests hold them. There are no
 // negative limbs: `sub` adds 2p first.
+
+use std.kem
 
 // The base point's u-coordinate, 9, as 32 little-endian bytes.
 fn base_u() -> Bytes {
@@ -354,4 +357,107 @@ fn field_to_bytes(f: List<Secret<U64>>) -> Secret<Bytes> {
     }
     out.push(acc.wrapping_to_u8())
     out
+}
+
+// ---- X25519 as a `Kem` (`std.kem`) -----------------------------------------
+
+// X25519 as a `Kem`: `X25519()` names it for a generic that takes a `Kem`,
+// such as `kem.Hybrid`. The public key, the "ciphertext" and the secret
+// are 32 bytes each; `keygen` and `encapsulate` take a 32-byte scalar. A peer
+// point of small order gives `SmallOrder`, as TLS 1.3 asks (RFC 8446,
+// section 7.4.2).
+pub struct X25519 {}
+
+// The shared secret of `scalar` and the peer's 32 bytes, or an error when the
+// point has small order.
+fn agree(scalar: Secret<Bytes>, peer: Bytes) -> Result<CryptoKey<32>, kem.KemError> {
+    match scalarmult(scalar, peer) {
+        None => Err(kem.KemError.Size)
+        Some(shared) => {
+            if shared.constant_time_eq(Bytes.zeroed(32)) {
+                return Err(kem.KemError.SmallOrder)
+            }
+            let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(shared)
+            match made {
+                Err(_) => Err(kem.KemError.Size)
+                Ok(key) => Ok(key)
+            }
+        }
+    }
+}
+
+// The 32-byte array of a public key made from `scalar`.
+fn public_array(scalar: Secret<Bytes>) -> Result<Array<U8, 32>, kem.KemError> {
+    match public_key(scalar) {
+        None => Err(kem.KemError.Size)
+        Some(point) => {
+            let made: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(point.expose())
+            match made {
+                Err(_) => Err(kem.KemError.Size)
+                Ok(a) => Ok(a)
+            }
+        }
+    }
+}
+
+impl kem.Kem for X25519 {
+    const EK = 32
+    const DK = 32
+    const CT = 32
+    const SS = 32
+    const KEYGEN = 32
+    const ENCAPS = 32
+
+    fn ek_width(self) -> Int {
+        32
+    }
+
+    fn dk_width(self) -> Int {
+        32
+    }
+
+    fn ct_width(self) -> Int {
+        32
+    }
+
+    fn ss_width(self) -> Int {
+        32
+    }
+
+    fn keygen_width(self) -> Int {
+        32
+    }
+
+    fn encaps_width(self) -> Int {
+        32
+    }
+
+    fn keygen(self, random: CryptoKey<32>) -> Result<kem.KemKeys<32, 32>, kem.KemError> {
+        let scalar = random.expose()
+        match public_array(scalar) {
+            Err(e) => Err(e)
+            Ok(point) => {
+                let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(scalar)
+                match made {
+                    Err(_) => Err(kem.KemError.Size)
+                    Ok(key) => Ok(kem.KemKeys(public: point, secret: key))
+                }
+            }
+        }
+    }
+
+    fn encapsulate(self, share: Array<U8, 32>, random: CryptoKey<32>) -> Result<kem.KemOutput<32, 32>, kem.KemError> {
+        let scalar = random.expose()
+        match public_array(scalar) {
+            Err(e) => Err(e)
+            Ok(point) => match agree(scalar, share.to_bytes()) {
+                Err(e) => Err(e)
+                Ok(key) => Ok(kem.KemOutput(ciphertext: point, shared_secret: key))
+            }
+        }
+    }
+
+    fn decapsulate(self, ref secret: CryptoKey<32>, ciphertext: Array<U8, 32>) -> Result<CryptoKey<32>, kem.KemError> {
+        agree(secret.expose(), ciphertext.to_bytes())
+    }
 }

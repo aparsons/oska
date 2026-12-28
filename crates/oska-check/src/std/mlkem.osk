@@ -21,6 +21,7 @@
 // above a `pub` item is its description in the API reference.
 
 use std.sha3
+use std.kem
 
 // What can go wrong with a key or a ciphertext that has the right length.
 pub enum MlKemError {
@@ -930,4 +931,288 @@ fn decaps_internal(dk: Secret<Bytes>, c: Bytes, k: Int, eta1: Int, eta2: Int, du
         out.push(same.ct_select(good.at(i), rejected.at(i)))
     }
     out.expose()
+}
+
+// ---- The parameter sets as `Kem`s (`std.kem`) ------------------------------
+
+// ML-KEM-512 as a `Kem`: `MlKem512()` names the parameter set for a generic
+// that takes a `Kem`, such as `kem.Hybrid`. The random bytes are `d` then
+// `z` for `keygen` and `m` for `encapsulate`; a ciphertext that was not made
+// for the key gives a pseudorandom secret, not an error.
+pub struct MlKem512 {}
+
+impl kem.Kem for MlKem512 {
+    const EK = 800
+    const DK = 1632
+    const CT = 768
+    const SS = 32
+    const KEYGEN = 64
+    const ENCAPS = 32
+
+    fn ek_width(self) -> Int {
+        800
+    }
+
+    fn dk_width(self) -> Int {
+        1632
+    }
+
+    fn ct_width(self) -> Int {
+        768
+    }
+
+    fn ss_width(self) -> Int {
+        32
+    }
+
+    fn keygen_width(self) -> Int {
+        64
+    }
+
+    fn encaps_width(self) -> Int {
+        32
+    }
+
+    fn keygen(self, random: CryptoKey<64>) -> Result<kem.KemKeys<800, 1632>, kem.KemError> {
+        let all = random.expose()
+        let d: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(all.slice(0, 32).expose())
+        let z: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(all.slice(32, 64).expose())
+        match d {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(seed_d) => match z {
+                Err(_) => Err(kem.KemError.Size)
+                Ok(seed_z) => match keygen_512(seed_d, seed_z) {
+                    Err(_) => Err(kem.KemError.Size)
+                    Ok(pair) => {
+                        let made: Result<CryptoKey<1632>, KeyLengthError> = CryptoKey.take(pair.decapsulation.expose())
+                        match made {
+                            Err(_) => Err(kem.KemError.Size)
+                            Ok(key) => Ok(kem.KemKeys(public: pair.encapsulation.bytes, secret: key))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn encapsulate(self, share: Array<U8, 800>, random: CryptoKey<32>) -> Result<kem.KemOutput<768, 32>, kem.KemError> {
+        let m: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(random.expose().expose())
+        match m {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(message) => match encapsulate_512(EncapsulationKey512(bytes: share), message) {
+                Err(_) => Err(kem.KemError.InvalidKey)
+                Ok(done) => {
+                    let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(Secret.new(done.shared_secret.to_bytes()))
+                    match made {
+                        Err(_) => Err(kem.KemError.Size)
+                        Ok(key) => Ok(kem.KemOutput(ciphertext: done.ciphertext.bytes, shared_secret: key))
+                    }
+                }
+            }
+        }
+    }
+
+    fn decapsulate(self, ref secret: CryptoKey<1632>, ciphertext: Array<U8, 768>) -> Result<CryptoKey<32>, kem.KemError> {
+        match DecapsulationKey512.from_secret(secret.expose()) {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(dk) => match decapsulate_512(dk, Ciphertext512(bytes: ciphertext)) {
+                Err(_) => Err(kem.KemError.InvalidKey)
+                Ok(shared) => {
+                    let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(Secret.new(shared.to_bytes()))
+                    match made {
+                        Err(_) => Err(kem.KemError.Size)
+                        Ok(key) => Ok(key)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ML-KEM-768 as a `Kem`: `MlKem768()` names the parameter set for a generic
+// that takes a `Kem`, such as `kem.Hybrid`. The random bytes are `d` then
+// `z` for `keygen` and `m` for `encapsulate`; a ciphertext that was not made
+// for the key gives a pseudorandom secret, not an error.
+pub struct MlKem768 {}
+
+impl kem.Kem for MlKem768 {
+    const EK = 1184
+    const DK = 2400
+    const CT = 1088
+    const SS = 32
+    const KEYGEN = 64
+    const ENCAPS = 32
+
+    fn ek_width(self) -> Int {
+        1184
+    }
+
+    fn dk_width(self) -> Int {
+        2400
+    }
+
+    fn ct_width(self) -> Int {
+        1088
+    }
+
+    fn ss_width(self) -> Int {
+        32
+    }
+
+    fn keygen_width(self) -> Int {
+        64
+    }
+
+    fn encaps_width(self) -> Int {
+        32
+    }
+
+    fn keygen(self, random: CryptoKey<64>) -> Result<kem.KemKeys<1184, 2400>, kem.KemError> {
+        let all = random.expose()
+        let d: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(all.slice(0, 32).expose())
+        let z: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(all.slice(32, 64).expose())
+        match d {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(seed_d) => match z {
+                Err(_) => Err(kem.KemError.Size)
+                Ok(seed_z) => match keygen_768(seed_d, seed_z) {
+                    Err(_) => Err(kem.KemError.Size)
+                    Ok(pair) => {
+                        let made: Result<CryptoKey<2400>, KeyLengthError> = CryptoKey.take(pair.decapsulation.expose())
+                        match made {
+                            Err(_) => Err(kem.KemError.Size)
+                            Ok(key) => Ok(kem.KemKeys(public: pair.encapsulation.bytes, secret: key))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn encapsulate(self, share: Array<U8, 1184>, random: CryptoKey<32>) -> Result<kem.KemOutput<1088, 32>, kem.KemError> {
+        let m: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(random.expose().expose())
+        match m {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(message) => match encapsulate_768(EncapsulationKey768(bytes: share), message) {
+                Err(_) => Err(kem.KemError.InvalidKey)
+                Ok(done) => {
+                    let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(Secret.new(done.shared_secret.to_bytes()))
+                    match made {
+                        Err(_) => Err(kem.KemError.Size)
+                        Ok(key) => Ok(kem.KemOutput(ciphertext: done.ciphertext.bytes, shared_secret: key))
+                    }
+                }
+            }
+        }
+    }
+
+    fn decapsulate(self, ref secret: CryptoKey<2400>, ciphertext: Array<U8, 1088>) -> Result<CryptoKey<32>, kem.KemError> {
+        match DecapsulationKey768.from_secret(secret.expose()) {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(dk) => match decapsulate_768(dk, Ciphertext768(bytes: ciphertext)) {
+                Err(_) => Err(kem.KemError.InvalidKey)
+                Ok(shared) => {
+                    let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(Secret.new(shared.to_bytes()))
+                    match made {
+                        Err(_) => Err(kem.KemError.Size)
+                        Ok(key) => Ok(key)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ML-KEM-1024 as a `Kem`: `MlKem1024()` names the parameter set for a generic
+// that takes a `Kem`, such as `kem.Hybrid`. The random bytes are `d` then
+// `z` for `keygen` and `m` for `encapsulate`; a ciphertext that was not made
+// for the key gives a pseudorandom secret, not an error.
+pub struct MlKem1024 {}
+
+impl kem.Kem for MlKem1024 {
+    const EK = 1568
+    const DK = 3168
+    const CT = 1568
+    const SS = 32
+    const KEYGEN = 64
+    const ENCAPS = 32
+
+    fn ek_width(self) -> Int {
+        1568
+    }
+
+    fn dk_width(self) -> Int {
+        3168
+    }
+
+    fn ct_width(self) -> Int {
+        1568
+    }
+
+    fn ss_width(self) -> Int {
+        32
+    }
+
+    fn keygen_width(self) -> Int {
+        64
+    }
+
+    fn encaps_width(self) -> Int {
+        32
+    }
+
+    fn keygen(self, random: CryptoKey<64>) -> Result<kem.KemKeys<1568, 3168>, kem.KemError> {
+        let all = random.expose()
+        let d: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(all.slice(0, 32).expose())
+        let z: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(all.slice(32, 64).expose())
+        match d {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(seed_d) => match z {
+                Err(_) => Err(kem.KemError.Size)
+                Ok(seed_z) => match keygen_1024(seed_d, seed_z) {
+                    Err(_) => Err(kem.KemError.Size)
+                    Ok(pair) => {
+                        let made: Result<CryptoKey<3168>, KeyLengthError> = CryptoKey.take(pair.decapsulation.expose())
+                        match made {
+                            Err(_) => Err(kem.KemError.Size)
+                            Ok(key) => Ok(kem.KemKeys(public: pair.encapsulation.bytes, secret: key))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn encapsulate(self, share: Array<U8, 1568>, random: CryptoKey<32>) -> Result<kem.KemOutput<1568, 32>, kem.KemError> {
+        let m: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(random.expose().expose())
+        match m {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(message) => match encapsulate_1024(EncapsulationKey1024(bytes: share), message) {
+                Err(_) => Err(kem.KemError.InvalidKey)
+                Ok(done) => {
+                    let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(Secret.new(done.shared_secret.to_bytes()))
+                    match made {
+                        Err(_) => Err(kem.KemError.Size)
+                        Ok(key) => Ok(kem.KemOutput(ciphertext: done.ciphertext.bytes, shared_secret: key))
+                    }
+                }
+            }
+        }
+    }
+
+    fn decapsulate(self, ref secret: CryptoKey<3168>, ciphertext: Array<U8, 1568>) -> Result<CryptoKey<32>, kem.KemError> {
+        match DecapsulationKey1024.from_secret(secret.expose()) {
+            Err(_) => Err(kem.KemError.Size)
+            Ok(dk) => match decapsulate_1024(dk, Ciphertext1024(bytes: ciphertext)) {
+                Err(_) => Err(kem.KemError.InvalidKey)
+                Ok(shared) => {
+                    let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(Secret.new(shared.to_bytes()))
+                    match made {
+                        Err(_) => Err(kem.KemError.Size)
+                        Ok(key) => Ok(key)
+                    }
+                }
+            }
+        }
+    }
 }

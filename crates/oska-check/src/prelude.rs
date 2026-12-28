@@ -122,6 +122,12 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.kem",
+        source: include_str!("std/kem.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.mldsa",
         source: include_str!("std/mldsa.osk"),
         sink_literal: None,
@@ -366,7 +372,15 @@ pub const PRELUDE_STD: &[(&str, &[&str])] = &[
 /// call of one resolves to that function of `std.core`, so a program whose
 /// text calls one is joined to the module.
 pub const CORE_METHODS: &[(&str, &[&str])] = &[
-    ("Array", &["to_bytes", "from_list", "from_bytes"]),
+    (
+        "Array",
+        &[
+            "to_bytes",
+            "from_list",
+            "from_bytes",
+            "from_bytes_unchecked_length",
+        ],
+    ),
     (
         "List",
         &[

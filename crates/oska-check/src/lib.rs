@@ -392,6 +392,10 @@ pub enum AuditKind {
     TrustAssertion,
     /// Reads a secret's value: `.expose()`.
     SecretExposure,
+    /// A call of `Array.from_bytes_unchecked_length` or
+    /// `CryptoKey.take_unchecked_length`: the length in the result's type is
+    /// taken on trust.
+    UncheckedLength,
     /// Lowers a classification: `Declassify.lower` (ADR 0029).
     Declassification,
     /// A `scope(sched)`: where `Sched` is held, so tasks that hold a
@@ -423,6 +427,7 @@ impl AuditKind {
         match self {
             AuditKind::TrustAssertion => "assume_trusted",
             AuditKind::SecretExposure => "expose",
+            AuditKind::UncheckedLength => "unchecked_length",
             AuditKind::Declassification => "lower",
             AuditKind::SchedScope => "scope_sched",
             AuditKind::OrderedScope => "scope_in_order",

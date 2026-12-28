@@ -779,20 +779,18 @@ impl Resolver<'_, '_> {
             ));
             return;
         }
-        let declared: Vec<String> = if owner.name == ty::SELF {
+        let mut declared: Vec<String> = if owner.name == ty::SELF {
             self.self_lengths.clone()
         } else {
-            self.bound_traits
-                .iter()
-                .filter(|(param, _)| *param == owner.name)
-                .flat_map(|(_, t)| {
-                    self.decls
-                        .get(t)
-                        .map(|d| d.lengths.iter().map(|l| l.to_string()).collect::<Vec<_>>())
-                        .unwrap_or_default()
-                })
-                .collect()
+            Vec::new()
         };
+        for (param, t) in &self.bound_traits {
+            if *param == owner.name {
+                if let Some(d) = self.decls.get(t) {
+                    declared.extend(d.lengths.iter().map(|l| l.to_string()));
+                }
+            }
+        }
         if !declared.contains(&length.name) {
             let message = if owner.name == ty::SELF {
                 format!(

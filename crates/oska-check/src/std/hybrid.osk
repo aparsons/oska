@@ -7,9 +7,11 @@
 // bytes), 64 bytes in all. The sizes are in the types (ADR 0065, ADR 0071).
 // A module sees it only after `use std.hybrid`.
 //
-// The order of the parts is fixed here, for this one group. `std.tls` picks
-// the implementation for a TLS group code from a closed list, so a later
-// hybrid is another module and another entry in that list.
+// X25519MLKEM768 is one instance of `kem.Hybrid` (`std.kem`), which runs any
+// two `Kem`s side by side: `Hybrid(first: mlkem.MlKem768(), second:
+// x25519.X25519())`. This module is its wire format, the TLS group's shares
+// and secret, and nothing else. A later group (a different ML-KEM, or a
+// hybrid with a third part) is another instance, not another algorithm.
 //
 // Randomness is an argument, as for `std.mlkem` and `std.mldsa`, so that
 // known-answer data can drive it: `client_keygen` takes 96 secret random
@@ -25,6 +27,7 @@
 // user code and run as Oska by both backends. The comment block directly
 // above a `pub` item is its description in the API reference.
 
+use std.kem
 use std.mlkem
 use std.x25519
 
@@ -50,7 +53,7 @@ pub struct ClientShare { bytes: Array<U8, 1216> }
 pub struct ServerShare { bytes: Array<U8, 1120> }
 
 // The client's keys: the share to send, and what `client_finish` needs.
-pub affine struct ClientKeys { pub share: ClientShare, decapsulation: mlkem.DecapsulationKey768, x_scalar: Secret<Bytes> }
+pub affine struct ClientKeys { pub share: ClientShare, secret: CryptoKey<2432> }
 
 // What `server_respond` makes: the share to send back, and the shared
 // secret (64 bytes).
@@ -88,53 +91,48 @@ impl ServerShare {
     }
 }
 
-// `n` bytes of `from`, from `at`, as a new buffer.
-fn part(from: Bytes, at: Int, n: Int) -> Bytes {
-    from.slice(at, at + n)
+// X25519MLKEM768: ML-KEM-768 first, then X25519 (RFC 10024, section 3).
+fn group() -> kem.Hybrid<mlkem.MlKem768, x25519.X25519> {
+    kem.Hybrid(first: mlkem.MlKem768(), second: x25519.X25519())
 }
 
-// Whether `secret` is all zeros, which X25519 gives for a point of small
-// order (RFC 8446, section 7.4.2 asks to refuse it).
-fn all_zero(secret: Secret<Bytes>) -> Bool {
-    secret.constant_time_eq(Bytes.zeroed(32))
+// A failure of the combinator, as this module names it.
+fn failed(error: kem.KemError) -> HybridError {
+    match error {
+        kem.KemError.Size => HybridError.Size
+        kem.KemError.BadRandomness => HybridError.BadRandomness
+        kem.KemError.InvalidKey => HybridError.BadEncapsulationKey
+        kem.KemError.SmallOrder => HybridError.SmallOrderPoint
+    }
 }
 
-// The 32-byte array of `bytes`, or `Size`.
-fn arr32(bytes: Bytes) -> Result<Array<U8, 32>, HybridError> {
-    let made: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(bytes)
+// The randomness as a key of 96 bytes, or `BadRandomness`.
+fn client_random(random: Secret<Bytes>) -> Result<CryptoKey<96>, HybridError> {
+    let made: Result<CryptoKey<96>, KeyLengthError> = CryptoKey.take(random)
     match made {
-        Ok(a) => Ok(a)
-        Err(_) => Err(HybridError.Size)
+        Ok(k) => Ok(k)
+        Err(_) => Err(HybridError.BadRandomness)
     }
 }
 
-// The client's keys from 96 bytes of secret randomness.
-pub fn client_keygen(random: Secret<Bytes>) -> Result<ClientKeys, HybridError> {
-    if random.len() != 96 {
-        return Err(HybridError.BadRandomness)
+// The randomness as a key of 64 bytes, or `BadRandomness`.
+fn server_random(random: Secret<Bytes>) -> Result<CryptoKey<64>, HybridError> {
+    let made: Result<CryptoKey<64>, KeyLengthError> = CryptoKey.take(random)
+    match made {
+        Ok(k) => Ok(k)
+        Err(_) => Err(HybridError.BadRandomness)
     }
-    let all = random.expose()
-    match arr32(part(all, 0, 32)) {
+}
+
+// The client's keys from 96 bytes of secret randomness: the seeds `d` and
+// `z` of ML-KEM, then the X25519 scalar.
+pub fn client_keygen(random: Secret<Bytes>) -> Result<ClientKeys, HybridError> {
+    let key = client_random(random)
+    match key {
         Err(e) => Err(e)
-        Ok(d) => match arr32(part(all, 32, 32)) {
-            Err(e) => Err(e)
-            Ok(z) => {
-                let x_scalar = Secret.new(part(all, 64, 32))
-                match mlkem.keygen_768(d, z) {
-                    Err(_) => Err(HybridError.Size)
-                    Ok(pair) => match x25519.public_key(x_scalar) {
-                        None => Err(HybridError.Size)
-                        Some(x_public) => {
-                            var share = pair.encapsulation.to_bytes()
-                            share.append(x_public.expose())
-                            match ClientShare.from_bytes(share) {
-                                Err(_) => Err(HybridError.Size)
-                                Ok(s) => Ok(ClientKeys(share: s, decapsulation: pair.decapsulation, x_scalar: x_scalar))
-                            }
-                        }
-                    }
-                }
-            }
+        Ok(seed) => match group().keygen(seed) {
+            Err(e) => Err(failed(e))
+            Ok(keys) => Ok(ClientKeys(share: ClientShare(bytes: keys.public), secret: keys.secret))
         }
     }
 }
@@ -144,40 +142,12 @@ pub fn client_keygen(random: Secret<Bytes>) -> Result<ClientKeys, HybridError> {
 // whose ML-KEM key is invalid, or whose X25519 part has small order, is an
 // error.
 pub fn server_respond(client: ClientShare, random: Secret<Bytes>) -> Result<ServerReply, HybridError> {
-    if random.len() != 64 {
-        return Err(HybridError.BadRandomness)
-    }
-    let all = random.expose()
-    let share = client.to_bytes()
-    match mlkem.EncapsulationKey768.from_bytes(part(share, 0, 1184)) {
-        Err(_) => Err(HybridError.Size)
-        Ok(ek) => match arr32(part(all, 0, 32)) {
-            Err(e) => Err(e)
-            Ok(m) => match mlkem.encapsulate_768(ek, m) {
-                Err(_) => Err(HybridError.BadEncapsulationKey)
-                Ok(done) => {
-                    let x_scalar = Secret.new(part(all, 32, 32))
-                    match x25519.public_key(x_scalar) {
-                        None => Err(HybridError.Size)
-                        Some(x_public) => match x25519.scalarmult(x_scalar, part(share, 1184, 32)) {
-                            None => Err(HybridError.SmallOrderPoint)
-                            Some(x_secret) => {
-                                if all_zero(x_secret) {
-                                    return Err(HybridError.SmallOrderPoint)
-                                }
-                                var reply = done.ciphertext.to_bytes()
-                                reply.append(x_public.expose())
-                                var secret = done.shared_secret.to_bytes()
-                                secret.append(x_secret.expose())
-                                match ServerShare.from_bytes(reply) {
-                                    Err(_) => Err(HybridError.Size)
-                                    Ok(s) => Ok(ServerReply(share: s, shared_secret: Secret.new(secret)))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    let key = server_random(random)
+    match key {
+        Err(e) => Err(e)
+        Ok(message) => match group().encapsulate(client.bytes, message) {
+            Err(e) => Err(failed(e))
+            Ok(done) => Ok(ServerReply(share: ServerShare(bytes: done.ciphertext), shared_secret: done.shared_secret.expose()))
         }
     }
 }
@@ -187,22 +157,8 @@ pub fn server_respond(client: ClientShare, random: Secret<Bytes>) -> Result<Serv
 // error (implicit rejection, FIPS 203); an X25519 share of small order is
 // an error.
 pub fn client_finish(keys: ClientKeys, server: ServerShare) -> Result<Secret<Bytes>, HybridError> {
-    let share = server.to_bytes()
-    match mlkem.Ciphertext768.from_bytes(part(share, 0, 1088)) {
-        Err(_) => Err(HybridError.Size)
-        Ok(ct) => match mlkem.decapsulate_768(keys.decapsulation, ct) {
-            Err(_) => Err(HybridError.Size)
-            Ok(kem_secret) => match x25519.scalarmult(keys.x_scalar, part(share, 1088, 32)) {
-                None => Err(HybridError.SmallOrderPoint)
-                Some(x_secret) => {
-                    if all_zero(x_secret) {
-                        return Err(HybridError.SmallOrderPoint)
-                    }
-                    var secret = kem_secret.to_bytes()
-                    secret.append(x_secret.expose())
-                    Ok(Secret.new(secret))
-                }
-            }
-        }
+    match group().decapsulate(keys.secret, server.bytes) {
+        Err(e) => Err(failed(e))
+        Ok(shared) => Ok(shared.expose())
     }
 }
