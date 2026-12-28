@@ -11,7 +11,9 @@
 //!
 //! A hook reads its input and the program's files. It writes no file,
 //! starts no program and opens no network connection, so enabling it
-//! gives the agent no new authority.
+//! gives the agent no new authority. One exception: with a policy key
+//! configured, the Stop gate runs `git` to read the base of the weakening
+//! guard, and verifying the policy records its version in the Oska home.
 //!
 //! The exit status is 0 for nothing to report, 2 to hand feedback back
 //! (Claude Code shows standard error to the agent; for the Stop gate, 2

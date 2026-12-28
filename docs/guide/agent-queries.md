@@ -70,7 +70,7 @@ The verdict is one of:
 - `failed` (exit code 1): a release diagnostic, a failed test, an unreadable baseline or a `counterexample` contract.
 - `widened` (exit code 3): the authority went past the baseline, as for `oskac check --baseline`.
 
-**Today the verdict of a passing program is `incomplete`, not `ok`.** The part that compares a change with a base, `oskac check --guard`, is not built yet (spec #1307), so `guard` is always `not-run`. `oskac verify` never prints `ok` while a part did not run. Treat `incomplete` with exit code 0 as "nothing failed that could be checked", not as approval, and do not read exit code 0 alone as ready. Without `--baseline`, the `baseline` part is `not-run` as well.
+**Today the verdict of a passing program is `incomplete`, not `ok`.** `verify` takes no base to compare a change with, so `guard` is always `not-run`; run [`oskac check --guard <base>`](cli-reference.md#weakening-guard) for that part. `oskac verify` never prints `ok` while a part did not run. Treat `incomplete` with exit code 0 as "nothing failed that could be checked", not as approval, and do not read exit code 0 alone as ready. Without `--baseline`, the `baseline` part is `not-run` as well.
 
 ## In the loop
 

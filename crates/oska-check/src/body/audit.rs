@@ -66,6 +66,7 @@ impl Body<'_, '_, '_> {
                 kind: audited.kind,
                 span,
                 location: None,
+                item: None,
             });
         }
     }

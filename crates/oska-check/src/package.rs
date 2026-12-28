@@ -747,6 +747,59 @@ impl Locator<'_> {
     }
 }
 
+/// The items of each module that holds an audit site, read once.
+#[derive(Default)]
+struct ItemTexts(BTreeMap<String, Vec<(Span, String)>>);
+
+impl ItemTexts {
+    /// The text of the innermost function, method or other item of
+    /// `module` that holds `span`: its tokens, one space apart. Line
+    /// breaks count (a run of them as one), comments do not.
+    fn holding(&mut self, module: &ModuleSource, span: Span) -> Option<String> {
+        self.0
+            .entry(module.path.clone())
+            .or_insert_with(|| item_texts(&module.source))
+            .iter()
+            .filter(|(item, _)| item.start <= span.start && span.end <= item.end)
+            .min_by_key(|(item, _)| item.end - item.start)
+            .map(|(_, text)| text.clone())
+    }
+}
+
+/// Each item and method of `source` with its text; none when it cannot
+/// be read, so that no site of it has a text to sign.
+fn item_texts(source: &str) -> Vec<(Span, String)> {
+    let (Ok(module), Ok(tokens)) = (oska_syntax::parse_module(source), oska_syntax::lex(source))
+    else {
+        return Vec::new();
+    };
+    let mut spans = Vec::new();
+    for item in &module.items {
+        spans.push(item.span);
+        let methods = match &item.kind {
+            ItemKind::Impl(imp) => &imp.methods,
+            ItemKind::Trait(t) => &t.methods,
+            _ => continue,
+        };
+        spans.extend(methods.iter().map(|method| method.span));
+    }
+    spans
+        .into_iter()
+        .map(|span| {
+            let mut words: Vec<&str> = tokens
+                .iter()
+                .filter(|t| t.span.start >= span.start && t.span.end <= span.end)
+                .map(|t| match t.kind {
+                    oska_syntax::TokenKind::Newline => "\n",
+                    _ => source.get(t.span.start..t.span.end).unwrap_or_default(),
+                })
+                .collect();
+            words.dedup_by(|a, b| *a == "\n" && *b == "\n");
+            (span, words.join(" "))
+        })
+        .collect()
+}
+
 /// Name the file of every diagnostic, audit site and attenuation of
 /// `report`, whose spans are offsets into `joined`'s text, and make each
 /// span an offset into its file. A fix whose edits are in another file
@@ -764,11 +817,13 @@ fn locate(mut report: CheckReport, joined: &Joined) -> CheckReport {
         report.notes.into_iter().map(|d| joined.locate(d)).collect();
     notes.sort_by_key(|(index, _)| *index);
     report.notes = notes.into_iter().map(|(_, d)| d).collect();
+    let mut items = ItemTexts::default();
     let mut audit: Vec<(usize, AuditSite)> = report
         .audit
         .into_iter()
         .map(|mut site| {
-            let (_, span, index) = joined.local(site.span);
+            let (module, span, index) = joined.local(site.span);
+            site.item = items.holding(module, span);
             site.span = span;
             site.location = Some(joined.location(index, span.start));
             (index, site)

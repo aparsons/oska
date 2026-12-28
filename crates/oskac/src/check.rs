@@ -56,6 +56,8 @@ pub(crate) fn check_source(
     };
     match gate {
         Some(_) => finish_check(&check(), json, path, gate),
+        // A policy is verified on every check, so nothing is reused.
+        None if crate::policy_gate::enforced() => finish_check(&check(), json, path, gate),
         None => cache::Cached::new(store, cache::file_sources(path, src))
             .check(&check_flags(json, release, &today.to_string()), || {
                 render_report(&check(), json, path)
@@ -90,6 +92,9 @@ pub(crate) fn finish_check(
     path: &str,
     gate: Option<Gate>,
 ) -> ExitCode {
+    if crate::policy_gate::enforced() {
+        return crate::policy_gate::check(report, json, path, gate);
+    }
     match gate {
         Some(gate) => authority_gate::check(report, json, path, gate),
         None => print_report(report, json, path),
@@ -110,7 +115,10 @@ pub(crate) fn render_report(
 ) -> cache::Printed {
     let verdict = verdict::Verdict::of(report, None);
     let (stdout, stderr) = if json {
-        (verdict::check_json(report, None, verdict), String::new())
+        (
+            verdict::check_json(report, None, None, verdict),
+            String::new(),
+        )
     } else {
         (
             report.authority_to_human(path),

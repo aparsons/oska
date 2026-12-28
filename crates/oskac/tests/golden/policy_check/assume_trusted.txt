@@ -1,0 +1,10 @@
+exit: 3
+--- stdout
+fn pkg.main.shout: pure
+fn pkg.main.main: Stdout (io)
+src/main.osk:2:5: audit: assume_trusted (bytes 49..69)
+baseline: ./oska-policy.json
+  widened fn pkg.main.shout: +assume_trusted
+  new audit site fn pkg.main.shout: assume_trusted +1
+--- stderr
+error: unauthorized: the signed policy ./oska-policy.json does not cover this change: 1 new `assume_trusted` audit site in `fn pkg.main.shout`; a person approves this by putting the program's baseline (`oskac check --update-baseline=<file>`) under `baseline` in ./oska-policy.json, raising its `version`, and running `oskac policy sign ./oska-policy.json --key <key>`

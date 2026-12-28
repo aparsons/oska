@@ -163,7 +163,7 @@ fn verify_shape_is_documented_and_the_verdict_is_incomplete() {
     std::fs::write(dir.path().join("prog.osk"), source).expect("write the program");
     let args = ["verify", "prog.osk", "--json"];
     let actual = printed_in(dir.path(), &args);
-    // The guard (spec #1307) is not built: nothing is `ok` while it is not run.
+    // `verify` takes no base for the guard: nothing is `ok` while it is not run.
     assert_eq!(actual.get("verdict"), Some(&Json::Str("incomplete".into())));
     pin_json("`oskac verify", &args, &actual);
 }
