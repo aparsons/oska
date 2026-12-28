@@ -36,12 +36,20 @@ pub(crate) fn check_source(
     gate: Option<Gate>,
     store: Option<&cache::Store>,
 ) -> ExitCode {
+    let today = match crate::policy_date::today() {
+        Ok(today) => today,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let check = || {
         oska_check::check_file(
             path,
             src,
             oska_check::CheckOptions {
                 release,
+                policy_date: Some(today),
                 ..oska_check::CheckOptions::default()
             },
         )
@@ -49,18 +57,28 @@ pub(crate) fn check_source(
     match gate {
         Some(_) => finish_check(&check(), json, path, gate),
         None => cache::Cached::new(store, cache::file_sources(path, src))
-            .check(&check_flags(json, release), || {
+            .check(&check_flags(json, release, &today.to_string()), || {
                 render_report(&check(), json, path)
             })
             .emit(),
     }
 }
 
-/// The flags that change what `oskac check` prints, for its cache key.
-pub(crate) fn check_flags(json: bool, release: bool) -> [&'static [u8]; 2] {
-    [
-        if json { b"json" } else { b"text" },
-        if release { b"release" } else { b"debug" },
+/// The flags that change what `oskac check` prints, for its cache key: the
+/// date too, because the algorithm policy has dates.
+pub(crate) fn check_flags(json: bool, release: bool, today: &str) -> Vec<Vec<u8>> {
+    vec![
+        if json {
+            b"json".to_vec()
+        } else {
+            b"text".to_vec()
+        },
+        if release {
+            b"release".to_vec()
+        } else {
+            b"debug".to_vec()
+        },
+        today.as_bytes().to_vec(),
     ]
 }
 

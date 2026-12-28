@@ -29,9 +29,9 @@ use oska_syntax::ast::{
 use oska_syntax::Span;
 
 use super::{
-    Arm, Callee, Clause, Closure, Construct, Contracts, Declaration, DeclarationKind, Ensures,
-    Expr, ExprKind, Field, Function, IntType, Param, Part, Pattern, Place, Program, Stmt, Type,
-    TypeDecl, TypeDeclKind, Variant,
+    Algorithm, Arm, Callee, Clause, Closure, Construct, Contracts, Declaration, DeclarationKind,
+    Ensures, Expr, ExprKind, Field, Function, IntType, Param, Part, Pattern, Place, Program, Stmt,
+    Type, TypeDecl, TypeDeclKind, Variant,
 };
 use crate::items::{FieldsInfo, ImplInfo, Items};
 use crate::ty::{self, Ty};
@@ -283,6 +283,9 @@ pub fn module(
         match &item.kind {
             ItemKind::Fn(f) => {
                 let name = f.name.name.clone();
+                if let Some(tag) = algorithm_tag(&item.attributes) {
+                    program.algorithms.insert(name.clone(), tag);
+                }
                 let contracts = lowering.contracts(f);
                 lowering.function(&mut program, name, f, &[], contracts);
             }
@@ -405,10 +408,29 @@ fn impl_methods(
         };
         let contracts = lowering.with_subst(from_trait.clone(), || lowering.contracts(declared));
         let subst = if default { from_trait } else { Vec::new() };
+        let tag = imp
+            .methods
+            .iter()
+            .find(|m| matches!(&m.kind, ItemKind::Fn(d) if d.name.name == *method))
+            .and_then(|m| algorithm_tag(&m.attributes));
+        if let Some(tag) = tag {
+            program.algorithms.insert(name.clone(), tag);
+        }
         lowering.with_subst(subst, || {
             lowering.function(program, name, f, &impl_generics, contracts)
         });
     }
+}
+
+/// What `#[algorithm("family", "set")]` on an item says, when it has one:
+/// only a `std` module written in Oska may (ADR 0061).
+fn algorithm_tag(attributes: &[ast::Attribute]) -> Option<Algorithm> {
+    let attribute = attributes.iter().find(|a| a.name.name == "algorithm")?;
+    let text = |at: usize| crate::items::literal_text(&attribute.args.get(at)?.value);
+    Some(Algorithm {
+        family: text(0)?,
+        set: text(1)?,
+    })
 }
 
 /// A constant is a function of no parameters that its uses call (#83): the

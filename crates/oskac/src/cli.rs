@@ -14,7 +14,7 @@ USAGE:
                                            tree of a file with syntax errors,
                                            with an error node for each broken
                                            item
-    oskac check [path | -] [--format=json] [--release] [--no-cache]
+    oskac check [path | -] [--format=json] [--release] [--no-cache] [--today DATE]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
@@ -395,6 +395,13 @@ impl CommandLine {
                     // `-o` with no path: the usage error says what is wrong.
                     None => line.positional.push(arg),
                 },
+                "--today" => match args.next() {
+                    Some(date) => crate::policy_date::given(date),
+                    None => line.refuse_usage("--today needs a date after it, such as 2031-01-01"),
+                },
+                date if date.starts_with("--today=") => {
+                    crate::policy_date::given(date["--today=".len()..].to_string());
+                }
                 "--target" => match args.next() {
                     Some(target) => line.target = Some(target),
                     None => line.positional.push(arg),

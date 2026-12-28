@@ -559,12 +559,12 @@ impl<'s> Cached<'s> {
     }
 
     /// The key of a result of `kind` with the output-affecting `flags`.
-    fn key(&self, kind: &str, flags: &[&[u8]]) -> Option<(&'s Store, Digest)> {
+    fn key<F: AsRef<[u8]>>(&self, kind: &str, flags: &[F]) -> Option<(&'s Store, Digest)> {
         let store = self.store?;
         let mut key = store.key(kind)?;
         key.field(&self.sources);
         for flag in flags {
-            key.field(flag);
+            key.field(flag.as_ref());
         }
         Some((store, key.finish()))
     }
@@ -572,7 +572,7 @@ impl<'s> Cached<'s> {
     /// What `oskac check` printed for this program with the
     /// output-affecting `flags`: from the cache, or from `check`, which
     /// is then stored.
-    pub fn check(&self, flags: &[&[u8]], check: impl FnOnce() -> Printed) -> Printed {
+    pub fn check<F: AsRef<[u8]>>(&self, flags: &[F], check: impl FnOnce() -> Printed) -> Printed {
         let Some((store, key)) = self.key("check", flags) else {
             return check();
         };

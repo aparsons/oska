@@ -117,6 +117,19 @@ pub struct Program {
     /// them: the checker writes each implementation's `reached` method
     /// from this list, and `std.mcp`'s `serve` calls it.
     pub toolsets: Vec<Toolset>,
+    /// What the `std` functions that implement a cryptographic algorithm
+    /// say they implement, by function name: the algorithm policy follows
+    /// calls to them (ADR 0061).
+    pub algorithms: BTreeMap<String, Algorithm>,
+}
+
+/// A cryptographic algorithm and the parameter set a function implements,
+/// as the function's `#[algorithm("ML-KEM", "768")]` names it. A `std`
+/// function that takes no parameter set has an empty one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Algorithm {
+    pub family: String,
+    pub set: String,
 }
 
 /// An implementation of `std.mcp`'s `Toolset` and the built-in

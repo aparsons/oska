@@ -124,6 +124,7 @@ impl PublicKey {
 // then `s`, each as a big-endian integer of the curve's width, is `key`'s
 // ECDSA signature of the message whose hash is `digest`. A signature of
 // any other length, or with `r` or `s` outside 1 to n - 1, is `false`.
+#[algorithm("ECDSA", "")]
 pub fn verify(key: PublicKey, digest: Untrusted<Bytes>, signature: Untrusted<Bytes>) -> Bool {
     let c = params(key.curve)
     if signature.len() != 2 * c.width {
@@ -139,6 +140,7 @@ pub fn verify(key: PublicKey, digest: Untrusted<Bytes>, signature: Untrusted<Byt
 // DER encoding is accepted: a long-form or non-minimal length, an integer
 // that is negative or has a redundant leading zero, an integer wider than
 // the curve's order, or any byte after the sequence is `false`.
+#[algorithm("ECDSA", "")]
 pub fn verify_der(key: PublicKey, digest: Untrusted<Bytes>, signature: Untrusted<Bytes>) -> Bool {
     let c = params(key.curve)
     // Both integers of the longest signature (97-byte `r` and `s` of a
@@ -184,6 +186,7 @@ pub fn verify_der(key: PublicKey, digest: Untrusted<Bytes>, signature: Untrusted
 // from them are secret integers, so no branch or memory address depends on
 // them. The signature is returned as a secret, which the caller exposes
 // where it needs it in the clear.
+#[algorithm("ECDSA", "")]
 pub fn sign(key: Secret<Bytes>, digest: Untrusted<Bytes>) -> Option<Secret<Bytes>> {
     if !p256_ops.scalar_in_range(key) {
         return None

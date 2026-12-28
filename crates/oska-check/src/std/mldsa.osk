@@ -106,6 +106,7 @@ impl Signature65 {
 
 // ML-DSA-65 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
 // 32-byte seed.
+#[algorithm("ML-DSA", "65")]
 pub fn keygen_65(seed: Array<U8, 32>) -> Result<KeyPair65, MlDsaError> {
     let made = keygen_internal(Secret.new(seed.to_bytes()), params_65())
     let pk: Result<Array<U8, 1952>, ArrayLengthError> = Array.from_bytes(made.pk)
@@ -133,6 +134,7 @@ fn formatted(message: Bytes, context: Bytes) -> Bytes {
 // An ML-DSA-65 signature of `message` under `context` (at most 255 bytes,
 // FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
 // 32 zero bytes for a deterministic one.
+#[algorithm("ML-DSA", "65")]
 pub fn sign_65(ref key: PrivateKey65, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature65, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
@@ -148,6 +150,7 @@ pub fn sign_65(ref key: PrivateKey65, message: Bytes, context: Bytes, rnd: Array
 // Whether `signature` is a valid ML-DSA-65 signature of `message` under
 // `context` for `key` (FIPS 204, algorithm 3). A context longer than 255
 // bytes is never valid.
+#[algorithm("ML-DSA", "65")]
 pub fn verify_65(key: PublicKey65, message: Bytes, context: Bytes, signature: Signature65) -> Bool {
     if context.len() > 255 {
         return false
@@ -226,6 +229,7 @@ impl Signature44 {
 
 // ML-DSA-44 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
 // 32-byte seed.
+#[algorithm("ML-DSA", "44")]
 pub fn keygen_44(seed: Array<U8, 32>) -> Result<KeyPair44, MlDsaError> {
     let made = keygen_internal(Secret.new(seed.to_bytes()), params_44())
     let pk: Result<Array<U8, 1312>, ArrayLengthError> = Array.from_bytes(made.pk)
@@ -242,6 +246,7 @@ pub fn keygen_44(seed: Array<U8, 32>) -> Result<KeyPair44, MlDsaError> {
 // An ML-DSA-44 signature of `message` under `context` (at most 255 bytes,
 // FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
 // 32 zero bytes for a deterministic one.
+#[algorithm("ML-DSA", "44")]
 pub fn sign_44(ref key: PrivateKey44, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature44, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
@@ -257,6 +262,7 @@ pub fn sign_44(ref key: PrivateKey44, message: Bytes, context: Bytes, rnd: Array
 // Whether `signature` is a valid ML-DSA-44 signature of `message` under
 // `context` for `key` (FIPS 204, algorithm 3). A context longer than 255
 // bytes is never valid.
+#[algorithm("ML-DSA", "44")]
 pub fn verify_44(key: PublicKey44, message: Bytes, context: Bytes, signature: Signature44) -> Bool {
     if context.len() > 255 {
         return false
@@ -335,6 +341,7 @@ impl Signature87 {
 
 // ML-DSA-87 `KeyGen_internal` (FIPS 204, algorithm 6): the key pair for the
 // 32-byte seed.
+#[algorithm("ML-DSA", "87")]
 pub fn keygen_87(seed: Array<U8, 32>) -> Result<KeyPair87, MlDsaError> {
     let made = keygen_internal(Secret.new(seed.to_bytes()), params_87())
     let pk: Result<Array<U8, 2592>, ArrayLengthError> = Array.from_bytes(made.pk)
@@ -351,6 +358,7 @@ pub fn keygen_87(seed: Array<U8, 32>) -> Result<KeyPair87, MlDsaError> {
 // An ML-DSA-87 signature of `message` under `context` (at most 255 bytes,
 // FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
 // 32 zero bytes for a deterministic one.
+#[algorithm("ML-DSA", "87")]
 pub fn sign_87(ref key: PrivateKey87, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature87, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
@@ -366,6 +374,7 @@ pub fn sign_87(ref key: PrivateKey87, message: Bytes, context: Bytes, rnd: Array
 // Whether `signature` is a valid ML-DSA-87 signature of `message` under
 // `context` for `key` (FIPS 204, algorithm 3). A context longer than 255
 // bytes is never valid.
+#[algorithm("ML-DSA", "87")]
 pub fn verify_87(key: PublicKey87, message: Bytes, context: Bytes, signature: Signature87) -> Bool {
     if context.len() > 255 {
         return false

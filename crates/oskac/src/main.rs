@@ -58,6 +58,7 @@ mod package;
 mod package_cache;
 mod parse;
 mod places;
+mod policy_date;
 mod profile;
 mod profile_compare;
 mod release;

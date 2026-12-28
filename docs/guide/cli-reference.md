@@ -15,7 +15,7 @@ USAGE:
                                            tree of a file with syntax errors,
                                            with an error node for each broken
                                            item
-    oskac check [path | -] [--format=json] [--release] [--no-cache]
+    oskac check [path | -] [--format=json] [--release] [--no-cache] [--today DATE]
                 [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
                                            Type-check a source file, a package
@@ -289,6 +289,7 @@ USAGE:
 | `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. Any other command refuses the flag as a usage error (exit code 2). |
 | `--package-cache=<dir>` | `check`, `run`, `test`, `build`, `release`, `audit` | Read dependencies from the package cache in `<dir>`. It beats `OSKA_PACKAGE_CACHE`, which beats `packages` in the Oska home (`$OSKA_HOME/packages`, else `~/.oska/packages`). Reading never writes the cache, so a read-only directory works, such as one mounted into CI. An empty value, a repeated flag, or the flag on any other command is a usage error (exit code 2). |
 | `--no-cache` | `check`, `run`, `test`, `build`, `release` | Neither read nor write the [build cache](#oskac-cache). Any other command refuses it as a usage error (exit code 2). |
+| `--today` | `check` | Hold the program to the algorithm policy of `[crypto]` as of the date after it (such as `--today 2031-01-01`), not the system clock's. The `OSKA_TODAY` variable does the same. Any other command refuses it as a usage error. |
 
 ## `oskac lex`
 
@@ -302,9 +303,11 @@ USAGE:
 
 ## `oskac check`
 
-`oskac check [path | -] [--format=json] [--release] [--baseline=<file> | --update-baseline=<file> | --grant=<file>]` parses and type-checks one file, every module of a package, or one module read from [standard input](#source-from-standard-input), against the prelude and reports each function's authority. Exit code 0 when there are no diagnostics, otherwise 1; with `--baseline` or `--grant`, 3 when the program checks but its authority widened or goes past the grant.
+`oskac check [path | -] [--format=json] [--release] [--today DATE] [--baseline=<file> | --update-baseline=<file> | --grant=<file>]` parses and type-checks one file, every module of a package, or one module read from [standard input](#source-from-standard-input), against the prelude and reports each function's authority. Exit code 0 when there are no diagnostics, otherwise 1; with `--baseline` or `--grant`, 3 when the program checks but its authority widened or goes past the grant.
 
 With `--format=json` the check object ends with `verdict`, which says what the exit code says, so a caller branches on one value: `ok` (exit code 0), `diagnostics` (1) or `widened` (3, every way the [authority baseline](#authority-baseline) or [authority grant](#authority-grant) comparison fails). See [output formats](#output-formats).
+
+`oskac check` also holds the program to the algorithm policy of the `[crypto]` table of `oska.toml` ([packages](packages.md#writing-crypto)). It compares against the system clock's date; `--today DATE` (such as `2031-01-01`) or the `OSKA_TODAY` variable gives another, for a reproducible run.
 
 Human-readable output:
 

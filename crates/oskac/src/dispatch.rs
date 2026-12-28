@@ -87,6 +87,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
+    // Only `check` holds a program to the algorithm policy.
+    if crate::policy_date::was_given() && positional.first() != Some(&"check") {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    }
     // Only `new` lays out a library or leaves out the agent files.
     if (flags.lib || flags.no_agent_files) && positional.first() != Some(&"new") {
         eprint!("{USAGE}");

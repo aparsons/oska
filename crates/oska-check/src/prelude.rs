@@ -811,7 +811,7 @@ mod tests {
                 // prelude names that the program it is joined to sees.
                 // Programs that use it check it (`tests/map_prelude.rs`).
                 if super::prelude_names(std.path).is_empty() {
-                    let report = crate::check_module(std.source);
+                    let report = crate::check_module(&crate::without_std_attributes(std.source));
                     assert!(
                         report.diagnostics.is_empty(),
                         "{}: {:#?}",
@@ -819,7 +819,14 @@ mod tests {
                         report.diagnostics
                     );
                 }
-                let ast = oska_syntax::parse_module(std.source).expect("the module parses");
+                let result = oska_syntax::parse_std_module_result_at(std.source, 0);
+                assert!(
+                    result.errors.is_empty(),
+                    "{}: {:?}",
+                    std.path,
+                    result.errors
+                );
+                let ast = result.module;
                 uses.extend(
                     super::oska_std_imports(&ast, std.source)
                         .iter()

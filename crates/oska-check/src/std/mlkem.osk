@@ -112,6 +112,7 @@ impl Ciphertext512 {
 
 // ML-KEM-512 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
 // the 32-byte seeds `d` and `z`.
+#[algorithm("ML-KEM", "512")]
 pub fn keygen_512(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair512, MlKemError> {
     let made = keygen_internal(d.to_bytes(), z.to_bytes(), 2, 3)
     let ek: Result<Array<U8, 800>, ArrayLengthError> = Array.from_bytes(made.ek)
@@ -127,6 +128,7 @@ pub fn keygen_512(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair512, MlKe
 
 // ML-KEM-512 `Encaps_internal` (FIPS 203, algorithm 17): the ciphertext and
 // shared secret for the 32 bytes `m`. It checks the key first (section 7.2).
+#[algorithm("ML-KEM", "512")]
 pub fn encapsulate_512(key: EncapsulationKey512, m: Array<U8, 32>) -> Result<Encapsulated512, MlKemError> {
     let ek = key.bytes.to_bytes()
     if !ek_is_valid(ek, 2) {
@@ -148,6 +150,7 @@ pub fn encapsulate_512(key: EncapsulationKey512, m: Array<U8, 32>) -> Result<Enc
 // for a ciphertext. A ciphertext that was not made for this key gives a
 // pseudorandom secret, not an error (implicit rejection). It checks the key
 // first (section 7.3).
+#[algorithm("ML-KEM", "512")]
 pub fn decapsulate_512(ref key: DecapsulationKey512, ciphertext: Ciphertext512) -> Result<Array<U8, 32>, MlKemError> {
     let dk = key.key.expose()
     let k = 2
@@ -239,6 +242,7 @@ impl Ciphertext768 {
 
 // ML-KEM-768 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
 // the 32-byte seeds `d` and `z`.
+#[algorithm("ML-KEM", "768")]
 pub fn keygen_768(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair768, MlKemError> {
     let made = keygen_internal(d.to_bytes(), z.to_bytes(), 3, 2)
     let ek: Result<Array<U8, 1184>, ArrayLengthError> = Array.from_bytes(made.ek)
@@ -254,6 +258,7 @@ pub fn keygen_768(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair768, MlKe
 
 // ML-KEM-768 `Encaps_internal` (FIPS 203, algorithm 17): the ciphertext and
 // shared secret for the 32 bytes `m`. It checks the key first (section 7.2).
+#[algorithm("ML-KEM", "768")]
 pub fn encapsulate_768(key: EncapsulationKey768, m: Array<U8, 32>) -> Result<Encapsulated768, MlKemError> {
     let ek = key.bytes.to_bytes()
     if !ek_is_valid(ek, 3) {
@@ -275,6 +280,7 @@ pub fn encapsulate_768(key: EncapsulationKey768, m: Array<U8, 32>) -> Result<Enc
 // for a ciphertext. A ciphertext that was not made for this key gives a
 // pseudorandom secret, not an error (implicit rejection). It checks the key
 // first (section 7.3).
+#[algorithm("ML-KEM", "768")]
 pub fn decapsulate_768(ref key: DecapsulationKey768, ciphertext: Ciphertext768) -> Result<Array<U8, 32>, MlKemError> {
     let dk = key.key.expose()
     let k = 3
@@ -366,6 +372,7 @@ impl Ciphertext1024 {
 
 // ML-KEM-1024 `KeyGen_internal` (FIPS 203, algorithm 16): the key pair for
 // the 32-byte seeds `d` and `z`.
+#[algorithm("ML-KEM", "1024")]
 pub fn keygen_1024(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair1024, MlKemError> {
     let made = keygen_internal(d.to_bytes(), z.to_bytes(), 4, 2)
     let ek: Result<Array<U8, 1568>, ArrayLengthError> = Array.from_bytes(made.ek)
@@ -381,6 +388,7 @@ pub fn keygen_1024(d: Array<U8, 32>, z: Array<U8, 32>) -> Result<KeyPair1024, Ml
 
 // ML-KEM-1024 `Encaps_internal` (FIPS 203, algorithm 17): the ciphertext and
 // shared secret for the 32 bytes `m`. It checks the key first (section 7.2).
+#[algorithm("ML-KEM", "1024")]
 pub fn encapsulate_1024(key: EncapsulationKey1024, m: Array<U8, 32>) -> Result<Encapsulated1024, MlKemError> {
     let ek = key.bytes.to_bytes()
     if !ek_is_valid(ek, 4) {
@@ -402,6 +410,7 @@ pub fn encapsulate_1024(key: EncapsulationKey1024, m: Array<U8, 32>) -> Result<E
 // for a ciphertext. A ciphertext that was not made for this key gives a
 // pseudorandom secret, not an error (implicit rejection). It checks the key
 // first (section 7.3).
+#[algorithm("ML-KEM", "1024")]
 pub fn decapsulate_1024(ref key: DecapsulationKey1024, ciphertext: Ciphertext1024) -> Result<Array<U8, 32>, MlKemError> {
     let dk = key.key.expose()
     let k = 4

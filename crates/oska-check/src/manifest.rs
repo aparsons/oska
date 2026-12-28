@@ -10,7 +10,7 @@
 //!
 //! The subset: `[table]` headers, `key = value` pairs with bare keys,
 //! basic (`"..."`) and literal (`'...'`) single-line strings, arrays of
-//! strings (which may span lines), `#` comments, and `[[embed]]` as the
+//! strings (which may span lines), `true` and `false` in `[crypto]` only, `#` comments, and `[[embed]]` as the
 //! one array-of-tables form (below). Anything else in TOML is `E0401`,
 //! naming the feature. Milestone 1 accepts only
 //! `[package]`, with a required `name` and `version`, and an optional
@@ -121,6 +121,28 @@ pub struct Manifest {
     pub approved: Vec<Approval>,
     /// `[[embed]]`, in the order written.
     pub embeds: Vec<EmbedEntry>,
+    /// `[crypto]`: the algorithm policy (ADR 0061).
+    pub crypto: CryptoSettings,
+}
+
+/// `[crypto]` (ADR 0061): which algorithm policy `oskac check` holds the
+/// program to, and whether TLS offers the post-quantum hybrid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CryptoSettings {
+    /// `policy`: `default`, `cnsa-2.0` or `compat`.
+    pub profile: crate::crypto_policy::Profile,
+    /// `tls_hybrid`: whether `TlsConfig.default()` offers X25519MLKEM768.
+    /// `true` unless the manifest says `false`.
+    pub tls_hybrid: bool,
+}
+
+impl Default for CryptoSettings {
+    fn default() -> CryptoSettings {
+        CryptoSettings {
+            profile: crate::crypto_policy::Profile::Default,
+            tls_hybrid: true,
+        }
+    }
 }
 
 /// Parse `text`, the manifest at `path`. A manifest with any error gives
@@ -168,6 +190,9 @@ pub fn parse_manifest_for(
         approved: Vec::new(),
         dep_table: None,
         approved_table: None,
+        crypto_table: None,
+        crypto: CryptoSettings::default(),
+        crypto_keys: Vec::new(),
         dep_keys: Vec::new(),
         approved_keys: Vec::new(),
         embeds: Vec::new(),
@@ -335,6 +360,8 @@ enum Table {
     Package,
     /// `[dependencies]`.
     Dependencies,
+    /// `[crypto]`.
+    Crypto,
     /// `[approved]`.
     Approved,
     /// The current entry of `[[embed]]`.
@@ -356,6 +383,8 @@ struct EmbedBuilder {
 /// A parsed value.
 enum Value {
     Str(String),
+    /// `true` or `false`, which only `[crypto]` takes.
+    Bool(bool),
     /// The strings of an array, each with where it was written.
     Strings(Vec<(String, Span)>),
 }
@@ -391,6 +420,10 @@ struct Parser<'a> {
     /// Where `[dependencies]` and `[approved]` were written.
     dep_table: Option<Span>,
     approved_table: Option<Span>,
+    /// Where `[crypto]` was written, its settings, and the keys seen.
+    crypto_table: Option<Span>,
+    crypto: CryptoSettings,
+    crypto_keys: Vec<(String, Span)>,
     /// Every key of each table, valid or not, so that a bad entry is not
     /// also reported unpaired.
     dep_keys: Vec<EntryKey>,
@@ -665,15 +698,30 @@ impl Parser<'_> {
                 self.approved_table = Some(span);
                 self.table = Table::Approved;
             }
+            ("crypto", _) if self.crypto_table.is_some() => {
+                let first = self.crypto_table.unwrap_or(span);
+                self.push(
+                    Diagnostic::new(
+                        codes::MANIFEST_DUPLICATE,
+                        "`[crypto]` is written twice",
+                        span,
+                    )
+                    .with_related("first written here", first),
+                );
+            }
+            ("crypto", _) => {
+                self.crypto_table = Some(span);
+                self.table = Table::Crypto;
+            }
             _ => {
                 let d = suggest::unknown(
                     codes::MANIFEST_UNKNOWN,
                     format!(
-                        "unknown table `{name}`; `oska.toml` has `[package]`, `[dependencies]` and `[approved]`"
+                        "unknown table `{name}`; `oska.toml` has `[package]`, `[dependencies]`, `[approved]` and `[crypto]`"
                     ),
                     name,
                     span,
-                    &["package", "dependencies", "approved"],
+                    &["package", "dependencies", "approved", "crypto"],
                 );
                 self.push(d);
             }
@@ -811,9 +859,10 @@ impl Parser<'_> {
             Table::Skipped => {}
             Table::Dependencies => self.dependency(key, key_span, value, value_span),
             Table::Approved => self.approval(key, key_span, value, value_span),
+            Table::Crypto => self.crypto_key(key, key_span, value, value_span),
             Table::None => self.error(
                 codes::MANIFEST_UNKNOWN,
-                format!("`{key}` is outside any table; keys go under `[package]`, `[dependencies]` or `[approved]`"),
+                format!("`{key}` is outside any table; keys go under `[package]`, `[dependencies]`, `[approved]` or `[crypto]`"),
                 key_span,
             ),
             Table::Package => {
@@ -1226,6 +1275,13 @@ impl Parser<'_> {
                 None
             }
             Some(quote @ ('"' | '\'')) => self.string(quote).map(Value::Str),
+            Some('t' | 'f')
+                if !in_array && self.table == Table::Crypto && self.bool_ahead().is_some() =>
+            {
+                let (value, len) = self.bool_ahead()?;
+                self.pos += len;
+                Some(Value::Bool(value))
+            }
             Some('[') if in_array => {
                 self.error(
                     codes::MANIFEST_UNSUPPORTED,
@@ -1265,6 +1321,71 @@ impl Parser<'_> {
                 self.error(code, message, span);
                 None
             }
+        }
+    }
+
+    /// `true` or `false` at the cursor, as a whole word, and its length.
+    fn bool_ahead(&self) -> Option<(bool, usize)> {
+        let rest = self.rest();
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, ',' | ']' | '#'))
+            .unwrap_or(rest.len());
+        match &rest[..end] {
+            "true" => Some((true, 4)),
+            "false" => Some((false, 5)),
+            _ => None,
+        }
+    }
+
+    /// A key of `[crypto]`: `policy` is a profile name, `tls_hybrid` a
+    /// boolean (ADR 0061).
+    fn crypto_key(&mut self, key: &str, key_span: Span, value: Value, value_span: Span) {
+        const KEYS: &[&str] = &["policy", "tls_hybrid"];
+        if !KEYS.contains(&key) {
+            let d = suggest::unknown(
+                codes::MANIFEST_UNKNOWN,
+                format!(
+                    "unknown key `{key}` in `[crypto]`; the keys are `policy` and `tls_hybrid`"
+                ),
+                key,
+                key_span,
+                KEYS,
+            );
+            self.push(d);
+            return;
+        }
+        if let Some(&(_, first)) = self.crypto_keys.iter().find(|(k, _)| k == key) {
+            self.push(
+                Diagnostic::new(
+                    codes::MANIFEST_DUPLICATE,
+                    format!("`{key}` is written twice in `[crypto]`"),
+                    key_span,
+                )
+                .with_related("first written here", first),
+            );
+            return;
+        }
+        self.crypto_keys.push((key.to_string(), key_span));
+        match (key, value) {
+            ("policy", Value::Str(text)) => match crate::crypto_policy::Profile::named(&text) {
+                Some(profile) => self.crypto.profile = profile,
+                None => self.error(
+                    codes::MANIFEST_VALUE,
+                    format!("`policy` must be `default`, `cnsa-2.0` or `compat`, not `{text}`"),
+                    value_span,
+                ),
+            },
+            ("policy", _) => self.error(
+                codes::MANIFEST_VALUE,
+                "`policy` must be a string: `default`, `cnsa-2.0` or `compat`",
+                value_span,
+            ),
+            (_, Value::Bool(on)) => self.crypto.tls_hybrid = on,
+            _ => self.error(
+                codes::MANIFEST_VALUE,
+                "`tls_hybrid` must be `true` or `false`",
+                value_span,
+            ),
         }
     }
 
@@ -1439,6 +1560,7 @@ impl Parser<'_> {
                 dependencies: self.dependencies,
                 approved: self.approved,
                 embeds: self.embeds,
+                crypto: self.crypto,
             }),
             _ => Err(self
                 .errors

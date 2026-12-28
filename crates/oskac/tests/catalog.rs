@@ -301,10 +301,18 @@ fn codes_of(code: &str, example: &Example) -> BTreeSet<String> {
         found.extend(outcome.panic.iter().map(|d| d.code.to_string()));
     } else {
         let release = example.words.iter().any(|w| w == "release");
+        // A word `today=2036-01-01` holds the example to the algorithm
+        // policy on that date, as `oskac check --today` does.
+        let policy_date = example
+            .words
+            .iter()
+            .find_map(|w| w.strip_prefix("today="))
+            .map(|date| oska_check::crypto_policy::Date::parse(date).expect("a date"));
         let report = oska_check::check_module_with(
             src,
             oska_check::CheckOptions {
                 release,
+                policy_date,
                 ..oska_check::CheckOptions::default()
             },
         );

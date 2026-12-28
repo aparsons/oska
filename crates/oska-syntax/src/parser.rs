@@ -155,6 +155,12 @@ pub fn parse_module_result_at(src: &str, start: usize) -> ParseResult {
     recovering(src, start, Mode::User)
 }
 
+/// [`parse_module_result_at`] for a `std` module written in Oska, which
+/// may write the std-only attributes (`#[algorithm(..)]`).
+pub fn parse_std_module_result_at(src: &str, start: usize) -> ParseResult {
+    recovering(src, start, Mode::Std)
+}
+
 /// The keywords and `#` that start an item.
 fn starts_item(kind: &TokenKind) -> bool {
     matches!(
@@ -381,10 +387,19 @@ const CAPABILITY: &str = "capability";
 /// (ADR 0006). User code gets the unknown-attribute error for them.
 const PRELUDE_ATTRIBUTES: &[&str] = &[CAPABILITY, "follows_trust"];
 
+/// The attributes only a `std` module written in Oska may write:
+/// `#[algorithm("ML-KEM", "768")]`, which says what a function implements
+/// for the algorithm policy (ADR 0061). User code gets the unknown-attribute
+/// error for it.
+const STD_ATTRIBUTES: &[&str] = &["algorithm"];
+
 /// Whether the source is user code or the embedded prelude.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     User,
+    /// A `std` module written in Oska: user rules, and the std-only
+    /// attributes are allowed.
+    Std,
     /// Functions may omit their bodies, and the prelude-only attributes
     /// are allowed.
     Prelude,
@@ -1262,8 +1277,10 @@ impl<'a> Parser<'a> {
         let start = self.expect_punct(Punct::Hash)?;
         self.expect_punct(Punct::LBracket)?;
         let name = self.expect_ident("an attribute name")?;
-        let prelude_only =
-            self.mode == Mode::Prelude && PRELUDE_ATTRIBUTES.contains(&name.name.as_str());
+        let prelude_only = (self.mode == Mode::Prelude
+            && PRELUDE_ATTRIBUTES.contains(&name.name.as_str()))
+            || (matches!(self.mode, Mode::Std | Mode::Prelude)
+                && STD_ATTRIBUTES.contains(&name.name.as_str()));
         if !prelude_only && !ATTRIBUTES.contains(&name.name.as_str()) {
             let known: Vec<String> = ATTRIBUTES.iter().map(|a| format!("`#[{a}]`")).collect();
             return Err(error(
