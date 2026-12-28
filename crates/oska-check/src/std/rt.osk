@@ -6384,14 +6384,33 @@ pub fn worker_panicked(frames: Int) {
 // The end of a block is about to start the next queued task of `owner`
 // itself. Wait until no task of the scope runs on a worker, so that a
 // panic of an earlier task comes first; then raise the first panic if
-// there is one.
+// there is one and no queued task is spawned before the task that
+// panicked (such a task may still panic, and would come first).
 pub fn scope_quiet(owner: Int) {
     var running = rt_mem_count_add(rt_mem_add(owner, 56), 0)
     while running != 0 {
         let _ = rt_sys_futex(rt_mem_add(owner, 56), futex_wait_op(), running)
         running = rt_mem_count_add(rt_mem_add(owner, 56), 0)
     }
-    scope_check(owner)
+    let first = rt_mem_load64(rt_mem_add(owner, 40))
+    if first != 0 {
+        if rt_mem_threads() != 0 {
+            mutex_lock(pool_word(0))
+        }
+        let head = rt_mem_load64(rt_mem_add(owner, 16))
+        var earlier = 0
+        if head != 0 {
+            if rt_mem_load64(rt_mem_add(head, 56)) < rt_mem_load64(rt_mem_add(first, 56)) {
+                earlier = 1
+            }
+        }
+        if rt_mem_threads() != 0 {
+            mutex_unlock(pool_word(0))
+        }
+        if earlier == 0 {
+            raise_task_panic(first)
+        }
+    }
 }
 
 // A join of `task`, before it runs the task and after it has waited for
