@@ -84,6 +84,11 @@ pub struct Invocation<'a> {
     pub limits: oska_check::limits::Limits,
     /// Whether the program's standard input is closed (`oskac run -`).
     pub stdin_closed: bool,
+    /// The threads its tasks may run on in all, from `--workers=<n>`, or
+    /// 0 when the flag is not given: a program starts worker threads only
+    /// on that request, on a target and under limits that allow it
+    /// (`oska_native::worker_threads`).
+    pub workers: usize,
 }
 
 /// `oskac run`, natively: compile `program` for `target`, the host's, run
@@ -104,6 +109,7 @@ pub fn run(
         json,
         mut limits,
         stdin_closed,
+        workers,
     } = invocation;
     // A human report is placed in the source by the executable itself; a
     // JSON one is read back unplaced and placed here, as the
@@ -111,17 +117,32 @@ pub fn run(
     // The timeout is `oskac`'s to enforce, not built in: the executable,
     // and its build cache entry, are the ones without it.
     let timeout = limits.timeout.take();
-    let built = cached.native("run", target, json, &crate::limits::flags(&limits), || {
+    // The worker threads are built into the executable, so they are part
+    // of its cache entry; with none the entry is the one it always was.
+    let mut flags = crate::limits::flags(&limits);
+    let threads = oska_native::worker_threads(target, limits, workers);
+    if threads > 0 {
+        flags.push(format!("workers={threads}"));
+    }
+    let built = cached.native("run", target, json, &flags, || {
         if json {
-            oska_native::build_hooked(
+            oska_native::build_parallel(
                 program,
                 target,
                 &oska_native::Unplaced,
                 limits,
                 crate::DNS_TEST_HOOKS,
+                workers,
             )
         } else {
-            oska_native::build_hooked(program, target, places, limits, crate::DNS_TEST_HOOKS)
+            oska_native::build_parallel(
+                program,
+                target,
+                places,
+                limits,
+                crate::DNS_TEST_HOOKS,
+                workers,
+            )
         }
     });
     let bytes = match built {

@@ -305,10 +305,44 @@ pub fn build_embedded(
         lower::Entry::Main,
         limits,
         dns_test_hooks,
+        0,
         assets,
         key_source,
         obscure_key,
     )
+}
+
+/// [`build_hooked`] for a program whose tasks may run on `workers` threads
+/// in all, the main thread among them (`oskac run --workers=<n>`, ADR
+/// 0046): on Linux x86-64, with no limit, a count above 1 builds the
+/// program for threads and lets its pool start `workers - 1` of them;
+/// otherwise this is [`build_hooked`]. See [`worker_threads`].
+pub fn build_parallel(
+    program: &Program,
+    target: Target,
+    locate: &dyn Locate,
+    limits: Limits,
+    dns_test_hooks: bool,
+    workers: usize,
+) -> Result<Vec<u8>, Diagnostic> {
+    compile(
+        program,
+        target,
+        locate,
+        lower::Entry::Main,
+        limits,
+        dns_test_hooks,
+        workers,
+        &[],
+        None,
+        None,
+    )
+}
+
+/// The worker threads [`build_parallel`] gives a program built for
+/// `target` under `limits` with `workers` threads allowed (0 for none).
+pub fn worker_threads(target: Target, limits: Limits, workers: usize) -> usize {
+    lower::worker_threads(target, limits, workers)
 }
 
 /// Compile `program`, which checked with no diagnostic, to a core
@@ -465,6 +499,7 @@ pub fn build_tests_hooked(
         lower::Entry::Tests,
         Limits::NONE,
         dns_test_hooks,
+        0,
         &[],
         None,
         None,
@@ -489,6 +524,7 @@ pub fn build_tests_covered(
         lower::Entry::CoveredTests,
         Limits::NONE,
         dns_test_hooks,
+        0,
         &[],
         None,
         None,
@@ -723,6 +759,7 @@ fn compile(
     entry: lower::Entry,
     limits: Limits,
     dns_test_hooks: bool,
+    workers: usize,
     assets: &[Asset<'_>],
     key_source: Option<KeySource<'_>>,
     obscure_key: Option<&[u8; 16]>,
@@ -738,7 +775,16 @@ fn compile(
             NOWHERE,
         ));
     };
-    let module = lower::program(program, &rt, locate, entry, target, limits, dns_test_hooks)?;
+    let module = lower::program_workers(
+        program,
+        &rt,
+        locate,
+        entry,
+        target,
+        limits,
+        dns_test_hooks,
+        workers,
+    )?;
     let text = target.emit(&module).map_err(|why| {
         Diagnostic::new(
             codes::UNSUPPORTED,

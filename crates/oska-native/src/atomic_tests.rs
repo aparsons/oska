@@ -172,7 +172,7 @@ const CHECKS: i32 = 0xff;
 /// Run `start`, again while Linux says "text file busy": another test's
 /// `fork` may hold the file's write descriptor for a moment after this
 /// test wrote and closed it.
-fn retry_busy<T>(start: impl Fn() -> std::io::Result<T>) -> T {
+pub(super) fn retry_busy<T>(start: impl Fn() -> std::io::Result<T>) -> T {
     let mut tries = 0;
     loop {
         match start() {
