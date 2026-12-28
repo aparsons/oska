@@ -5,7 +5,6 @@
 
 use std.kem
 use std.mlkem
-use std.x25519
 
 fn random(n: Int, seed: Int) -> Secret<Bytes> {
     var out = Bytes.zeroed(n)
@@ -74,7 +73,7 @@ test "the widths of ML-KEM-1024 are its lengths" {
 }
 
 test "the widths of X25519 are its lengths" {
-    let k = x25519.X25519()
+    let k = kem.X25519()
     t.assert_eq(k.ek_width(), 32)
     t.assert_eq(k.dk_width(), 32)
     t.assert_eq(k.ct_width(), 32)
@@ -85,7 +84,7 @@ test "the widths of X25519 are its lengths" {
 
 // X25519MLKEM768 is the sum of its parts, in the types.
 test "a hybrid has the lengths of its parts added" {
-    let h = kem.Hybrid(first: mlkem.MlKem768(), second: x25519.X25519())
+    let h = kem.Hybrid(first: mlkem.MlKem768(), second: kem.X25519())
     t.assert_eq(h.ek_width(), 1216)
     t.assert_eq(h.dk_width(), 2432)
     t.assert_eq(h.ct_width(), 1120)
@@ -98,8 +97,8 @@ test "a hybrid has the lengths of its parts added" {
 
 // Client and server agree, for a hybrid of a hybrid and another part.
 test "a hybrid of hybrids key exchange round-trips" {
-    let inner = kem.Hybrid(first: mlkem.MlKem1024(), second: x25519.X25519())
-    let h = kem.Hybrid(first: inner, second: x25519.X25519())
+    let inner = kem.Hybrid(first: mlkem.MlKem1024(), second: kem.X25519())
+    let h = kem.Hybrid(first: inner, second: kem.X25519())
     t.assert_eq(h.ek_width(), 1568 + 32 + 32)
     let keygen_random: Result<CryptoKey<128>, KeyLengthError> = CryptoKey.take(random(128, 6))
     let encaps_random: Result<CryptoKey<96>, KeyLengthError> = CryptoKey.take(random(96, 7))
@@ -122,7 +121,7 @@ test "a hybrid of hybrids key exchange round-trips" {
 }
 
 test "X25519MLKEM768 round-trips and agrees" {
-    let h = kem.Hybrid(first: mlkem.MlKem768(), second: x25519.X25519())
+    let h = kem.Hybrid(first: mlkem.MlKem768(), second: kem.X25519())
     match h.keygen(key96(8)) {
         Err(_) => t.assert(false)
         Ok(keys) => match h.encapsulate(keys.public, key64(9)) {

@@ -9,7 +9,7 @@
 //
 // X25519MLKEM768 is one instance of `kem.Hybrid` (`std.kem`), which runs any
 // two `Kem`s side by side: `Hybrid(first: mlkem.MlKem768(), second:
-// x25519.X25519())`. This module is its wire format, the TLS group's shares
+// kem.X25519())`. This module is its wire format, the TLS group's shares
 // and secret, and nothing else. A later group (a different ML-KEM, or a
 // hybrid with a third part) is another instance, not another algorithm.
 //
@@ -29,7 +29,6 @@
 
 use std.kem
 use std.mlkem
-use std.x25519
 
 // What can go wrong.
 pub enum HybridError {
@@ -92,8 +91,8 @@ impl ServerShare {
 }
 
 // X25519MLKEM768: ML-KEM-768 first, then X25519 (RFC 10024, section 3).
-fn group() -> kem.Hybrid<mlkem.MlKem768, x25519.X25519> {
-    kem.Hybrid(first: mlkem.MlKem768(), second: x25519.X25519())
+fn group() -> kem.Hybrid<mlkem.MlKem768, kem.X25519> {
+    kem.Hybrid(first: mlkem.MlKem768(), second: kem.X25519())
 }
 
 // A failure of the combinator, as this module names it.
