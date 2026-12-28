@@ -60,10 +60,11 @@ use oska_check::guard::{Weakening, WeakeningKind};
 use oska_check::CheckReport;
 
 use crate::authority_gate::{self, Gate};
+use crate::guard::WorkingCopy;
 use crate::json::{quote, Json};
 use crate::policy::{self, DEFAULT_POLICY};
 use crate::verdict::{check_json, guard_json, Verdict};
-use crate::{policy_scope, self_cmd, sha256};
+use crate::{policy_scope, self_cmd, sha256, workspace};
 
 /// What the command line said: `--policy` and `--policy-key`.
 #[derive(Debug, Default)]
@@ -348,7 +349,11 @@ pub(crate) struct Gated {
 /// any ref, but cannot sign another id, and an id names one tree. `HEAD` is
 /// compared too, which also catches the uncommitted removal of what was
 /// added since `guard_base`; a commit hides that from it.
-pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
+pub(crate) fn stop_gate(
+    report: &CheckReport,
+    path: &str,
+    copy: impl FnOnce() -> Result<WorkingCopy, String>,
+) -> Gated {
     let mut gated = Gated {
         blocks: Vec::new(),
         base: None,
@@ -378,15 +383,24 @@ pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
         return gated;
     };
     // The id itself, never a ref that happens to be named like one.
-    if let Err(why) = crate::guard::pinned(path, &base) {
+    if let Err(why) = crate::base::pinned(path, &base) {
         gated.blocks.push(why);
         return gated;
     }
     gated.base = Some(base.clone());
     let permitted = Permitted::of(Some(&verified));
     let mut seen = Vec::new();
+    let copy = match copy() {
+        Ok(copy) => copy,
+        Err(why) => {
+            gated
+                .blocks
+                .push(format!("cannot guard against {base}: {why}"));
+            return gated;
+        }
+    };
     for against in [base.as_str(), "HEAD"] {
-        let found = match crate::guard::findings(path, against) {
+        let found = match copy.findings(against) {
             Ok(found) => found,
             Err(why) => {
                 gated.blocks.push(why);
@@ -753,24 +767,28 @@ fn in_workspace(key: &Path, path: &str) -> bool {
     let target = target
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let user_home = self_cmd::user_home().and_then(|home| std::fs::canonicalize(home).ok());
-    // A home directory or the file system's root is no workspace, even
-    // when it is a repository or the check runs there.
-    let shared = |dir: &Path| dir.parent().is_none() || Some(dir) == user_home.as_deref();
+    // Not even when the check runs there.
+    let shared = workspace::home_or_root();
     let mut roots = Vec::new();
     let mut above = Vec::new();
     for start in [Path::new("."), target] {
         let Ok(start) = std::fs::canonicalize(start) else {
             continue;
         };
-        for dir in start.ancestors().filter(|dir| !shared(dir)) {
-            if dir == start || dir.join(".git").exists() || dir.join("oska.toml").exists() {
-                roots.push(dir.to_path_buf());
-            }
-            // With no marker, what sits directly in a directory above the
-            // project may still be its to write.
-            above.push(dir.to_path_buf());
-        }
+        roots.extend(
+            std::iter::once(start.as_path())
+                .chain(workspace::repositories_and_packages(&start))
+                .filter(|dir| !shared(dir))
+                .map(Path::to_path_buf),
+        );
+        // With no marker, what sits directly in a directory above the
+        // project may still be its to write.
+        above.extend(
+            start
+                .ancestors()
+                .filter(|dir| !shared(dir))
+                .map(Path::to_path_buf),
+        );
     }
 
     // As named (its directory resolved, the last part not followed), so a

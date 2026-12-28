@@ -6,6 +6,7 @@ Every release's notes, newest first. A change users can see adds its line under 
 
 ### Security fixes
 
+- **A broken `.git` or `oska.toml` link no longer hides a workspace from the policy key check, and the Stop gate reads a package once (#1475).** A policy key in a directory marked only by a link that leads nowhere is now refused as inside the workspace: keep the key in the Oska home, or give a `--policy-key` outside. The Stop gate compares the text it checked with both `guard_base` and `HEAD`, so an edit made while it runs cannot change the answer.
 - **A changed trust assertion no longer passes as the one that was approved (ADR 0079).** A signed policy now records a digest of each function that holds an audit site, and `oskac check --guard` reports an edit of one. An edit of such a function needs a new signature: write the policy's baseline with `oskac check --policy=<file> --update-baseline=<file>` and sign again. Baselines without digests still read with `--baseline`.
 - **The weakening guard hashes every commit, tree and blob of the base again**, so a forged file in `.git/objects` is refused.
 - **A grant wider than the signed policy says what to sign for it**, `oskac run --grant` with no policy key and `oskac verify --baseline` say their result is advisory, and the guard no longer reads a method named `scope` as a task scope.

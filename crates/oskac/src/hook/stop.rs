@@ -37,6 +37,7 @@ use oska_syntax::{json_escape, Diagnostic};
 
 use super::target::{self, json_list, line, one_line, Checked, Shown, SHOWN};
 use super::{Finish, Format, Verdict};
+use crate::guard::WorkingCopy;
 use crate::package::{self, Target};
 
 /// What the gate says about the agent finishing, written as `format` says.
@@ -110,7 +111,7 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
     let mut gone = Vec::new();
     if outcomes.is_empty() {
         for root in roots {
-            match crate::guard::had_sources(root) {
+            match crate::base::had_sources(root) {
                 Ok(false) => {}
                 Ok(true) => gone.push(
                     "weakened: the project's history has Oska source and there is now nothing \
@@ -126,7 +127,7 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
             continue;
         };
         for root in roots {
-            match crate::guard::missing_packages(path_of(shown), root, base) {
+            match crate::base::missing_packages(path_of(shown), root, base) {
                 Ok(missing) => gone.extend(missing.into_iter().map(|dir| {
                     format!(
                         "weakened against {base}: the package at `{dir}` was removed; restore \
@@ -152,11 +153,10 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
 /// root are never taken as a repository's top.
 fn search_roots(cwd: &Path, project: Option<&Path>) -> Vec<PathBuf> {
     let absolute = |dir: &Path| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let user_home = crate::self_cmd::user_home().and_then(|home| std::fs::canonicalize(home).ok());
+    let shared = crate::workspace::home_or_root();
     let tops = |dir: &Path| -> Vec<PathBuf> {
-        dir.ancestors()
-            .filter(|up| std::fs::symlink_metadata(up.join(".git")).is_ok())
-            .filter(|up| up.parent().is_some() && std::fs::canonicalize(up).ok() != user_home)
+        crate::workspace::repositories(dir)
+            .filter(|up| !shared(up))
             .map(Path::to_path_buf)
             .collect()
     };
@@ -292,10 +292,16 @@ impl Outcome {
         !self.check.is_empty() || !self.failed.is_empty()
     }
 
-    /// Ask the policy about a program that checked clean.
-    fn gated(mut self, report: &CheckReport, shown: &Shown) -> Outcome {
+    /// Ask the policy about a program that checked clean. `copy` is the
+    /// text that was checked, which the weakening guard compares.
+    fn gated(
+        mut self,
+        report: &CheckReport,
+        shown: &Shown,
+        copy: impl FnOnce() -> Result<WorkingCopy, String>,
+    ) -> Outcome {
         if crate::policy_gate::enforced() {
-            let gated = crate::policy_gate::stop_gate(report, path_of(shown));
+            let gated = crate::policy_gate::stop_gate(report, path_of(shown), copy);
             self.policy = gated.blocks;
             self.base = gated.base;
         }
@@ -365,7 +371,8 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
                 test.failure = test.failure.take().map(locate);
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
-            Ok(Outcome::tested(report).gated(&checked, shown))
+            let copy = || WorkingCopy::file(path_of(shown), source);
+            Ok(Outcome::tested(report).gated(&checked, shown, copy))
         }
         Checked::Package { package, report } => {
             let Some(program) = report.runnable() else {
@@ -382,7 +389,8 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
                 test.failure = test.failure.take().map(locate);
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
-            Ok(Outcome::tested(report).gated(checked, shown))
+            let copy = || Ok(WorkingCopy::package(path_of(shown), &package));
+            Ok(Outcome::tested(report).gated(checked, shown, copy))
         }
     }
 }
