@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+fn name(raw: Untrusted<String>) -> String {
+    let _ = raw
+    "anyone"
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("hello")
+}
