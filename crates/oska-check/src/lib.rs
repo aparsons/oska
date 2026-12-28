@@ -64,6 +64,7 @@ mod effects;
 #[cfg(test)]
 mod error_node_tests;
 pub mod explain_type;
+pub mod guard;
 pub mod hashing;
 mod hoist;
 mod hole;
@@ -128,6 +129,9 @@ pub use toolchain::{
 };
 /// The name of the prelude's fixed-size array type, `Array` (ADR 0071).
 pub use ty::ARRAY as ARRAY_TYPE_NAME;
+/// The classification levels (ADR 0029) and the capability types that
+/// carry one as a ceiling, for `oskac`'s signed policy.
+pub use ty::{carries_ceiling, Class};
 
 /// The IANA time zone database release that `std.time`'s zone data was
 /// generated from, such as `2026e`. It is what `time.zone_data_version()`
@@ -371,6 +375,10 @@ pub struct AuditSite {
     pub span: Span,
     /// The file the call is in, named by a package check.
     pub location: Option<Location>,
+    /// The text of the function, method or test that holds the call, one
+    /// space between tokens and no comments, as a package check reads it.
+    /// An authority policy signs its digest, so a changed site is seen.
+    pub item: Option<String>,
 }
 
 /// What an audit site does.

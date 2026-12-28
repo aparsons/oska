@@ -5,8 +5,9 @@
 //! given (`--baseline=<file>`), the contract counts by status (ADR 0045)
 //! and the tests (`oskac test`). Each part names its status and the next
 //! command to run. The guard against a base (`oskac check --guard`, ADR
-//! 0078) is not built yet, so its part says `not-run`, and the verdict is
-//! never `ok` while a part did not run: it is `incomplete`, exit code 0.
+//! 0078) needs a base, which `verify` does not take, so its part says
+//! `not-run`, and the verdict is never `ok` while a part did not run: it
+//! is `incomplete`, exit code 0.
 //! A failure keeps `oskac check`'s exit codes: 1 for diagnostics, a failed
 //! test or a counterexample, 3 for an authority that went past the
 //! baseline (3 wins over 1, as in `check`).
@@ -84,8 +85,8 @@ pub(crate) fn command(path: Option<&str>, baseline: Option<&str>, flags: Flags) 
     };
     let guard = Part::not_run(
         "",
-        "oskac check --guard (ADR 0078) is not built yet",
-        "review the diff against the base by hand".to_string(),
+        "oskac check --guard needs a base, which verify does not take (ADR 0078)",
+        format!("oskac check --guard <base> {shown}"),
     );
     let (baseline_part, compared_verdict) = baseline_part(&report, baseline, shown);
     let contracts = contracts_part(&report, shown);
@@ -178,7 +179,13 @@ fn baseline_part(report: &CheckReport, file: Option<&str>, shown: &str) -> (Part
         );
         return (part, Verdict::Ok);
     };
-    let detail = format!(",\"file\":\"{}\"", json_escape(file));
+    // `verify` asks no signed policy, so the comparison approves nothing.
+    eprintln!(
+        "warning: `verify --baseline` asks no signed authority policy: this result is advisory, \
+         since whoever can write the baseline file can approve a widening; `oskac check` \
+         enforces a signed policy"
+    );
+    let detail = format!(",\"file\":\"{}\",\"advisory\":true", json_escape(file));
     if !report.diagnostics.is_empty() {
         let part = Part::new("skipped", &detail, "fix the diagnostics first".to_string());
         return (part, Verdict::Diagnostics);

@@ -57,6 +57,7 @@ fn in_body(function: &str, body: &Expr) -> Vec<AuditSite> {
                             kind,
                             span: expr.span,
                             location: None,
+                            item: None,
                         });
                     }
                     let spawns =
@@ -99,6 +100,7 @@ fn in_body(function: &str, body: &Expr) -> Vec<AuditSite> {
                 kind,
                 span: scope.span,
                 location: None,
+                item: None,
             })
         })
         .collect::<Vec<_>>();

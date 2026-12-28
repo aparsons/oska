@@ -16,7 +16,9 @@ USAGE:
                                            item
     oskac check [path | -] [--format=json] [--release] [--no-cache]
                 [--locked] [--package-cache=<dir>]
-                [--baseline=<file> | --update-baseline=<file> | --grant=<file>]
+                [--baseline=<file> | --update-baseline=<file> | --grant=<file>
+                | --guard <base>]
+                [--policy=<file>] [--policy-key=<public-key>]
                                            Type-check a source file, a package
                                            directory (the current one with no
                                            path), or one module on standard
@@ -24,8 +26,21 @@ USAGE:
                                            function's authority; compare it
                                            with a saved baseline or an
                                            authority grant (exit code 3 when
-                                           it goes past), or write a baseline
+                                           it goes past), or write a baseline;
+                                           or report what is less
+                                           checked than a git
+                                           revision (--guard, exit code 3).
+                                           With a policy key (policy.pub in the
+                                           Oska home, or --policy-key), verify
+                                           the signed authority policy and exit
+                                           3, `unauthorized`, for a program it
+                                           does not cover, with --guard too.
+                                           run, build, release and profile
+                                           --main do the same and take --policy
+                                           and --policy-key, and test
+                                           --integration is always refused
     oskac run [path | -] [--format=json] [--interpret] [--no-cache]
+              [--policy=<file>] [--policy-key=<public-key>]
               [--locked] [--package-cache=<dir>]
               [--grant=<file>] [--max-steps=<n>] [--timeout=<ms>]
               [--max-output=<bytes>] [--max-memory=<bytes>] [--workers=<n>]
@@ -121,6 +136,18 @@ USAGE:
                                            every platform into one directory
                                            (by default <name>-v<X.Y.Z>), with
                                            a SHA256SUMS signed by the SSH key
+    oskac policy sign [file] --key <ssh-key> [--format=json]
+                                           Sign the canonical form of an
+                                           authority policy (default
+                                           oska-policy.json) with the SSH
+                                           Ed25519 key; writes <file>.sig
+    oskac policy verify [file] [--policy-key <public-key>] [--format=json]
+                                           Verify the policy's signature with
+                                           the public key (default policy.pub
+                                           in the Oska home), and refuse a
+                                           version lower than the last accepted
+    oskac policy canonical [file]          Print the canonical form that is
+                                           signed
     oskac audit [path] [--format=json]     List each dependency of a package
                                            with its version, its authority and
                                            the approval that covers it
@@ -327,6 +354,9 @@ pub(crate) struct CommandLine {
     /// `--grant=<file>`: `oskac check`, `oskac run` and `oskac profile
     /// --main` compare authority with it.
     pub(crate) grant: Option<String>,
+    /// `--guard <base>`: `oskac check` reports what is less checked than
+    /// the git revision.
+    pub(crate) guard: Option<String>,
     /// `--package-cache=<dir>`: the package cache, over
     /// `OSKA_PACKAGE_CACHE` and the Oska home (ADR 0042).
     pub(crate) package_cache: Option<String>,
@@ -338,6 +368,11 @@ pub(crate) struct CommandLine {
     pub(crate) version: Option<String>,
     /// `--key <file>`: the SSH signing key, for `oskac release`.
     pub(crate) key: Option<String>,
+    /// `--policy=<file>`: the authority policy `oskac check` enforces.
+    pub(crate) policy: Option<String>,
+    /// `--policy-key <file>`: the public key `oskac policy verify` checks
+    /// the signature with.
+    pub(crate) policy_key: Option<String>,
     /// `--filter <substring>`: `oskac test` and `oskac profile` run only the
     /// tests whose names contain it.
     pub(crate) filter: Option<String>,
@@ -415,6 +450,16 @@ impl CommandLine {
                     Some(key) => line.key = Some(key),
                     None => line.positional.push(arg),
                 },
+                flag if flag.starts_with("--policy=") => {
+                    line.policy = value_unless_repeated(&line.policy, &flag["--policy=".len()..]);
+                }
+                "--policy-key" => match args.next() {
+                    Some(key) => line.policy_key = Some(key),
+                    None => line.positional.push(arg),
+                },
+                key if key.starts_with("--policy-key=") => {
+                    line.policy_key = Some(key["--policy-key=".len()..].to_string());
+                }
                 key if key.starts_with("--key=") => {
                     line.key = Some(key["--key=".len()..].to_string());
                 }
@@ -532,6 +577,14 @@ impl CommandLine {
                         &line.package_cache,
                         &flag["--package-cache=".len()..],
                     );
+                }
+                // An empty value, a usage error, when it has none.
+                "--guard" => {
+                    let base = args.next_if(|next| !next.starts_with('-'));
+                    line.guard = value_unless_repeated(&line.guard, &base.unwrap_or_default());
+                }
+                flag if flag.starts_with("--guard=") => {
+                    line.guard = value_unless_repeated(&line.guard, &flag["--guard=".len()..]);
                 }
                 flag if flag.starts_with("--grant=") => {
                     line.grant = value_unless_repeated(&line.grant, &flag["--grant=".len()..]);

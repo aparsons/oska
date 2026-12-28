@@ -177,10 +177,14 @@ impl Oskac<'_> {
         let mut widened = Vec::new();
         for change in list("widened")? {
             let function = text(change, "function")?;
-            found.push(format!(
-                "{function} has {}",
-                names(change, "gained")?.join(", ")
-            ));
+            // `oskac` lists a new trust assertion here too (ADR 0079); it
+            // is an audit site, judged against the task's allowed ones.
+            let mut gained = names(change, "gained")?;
+            gained.retain(|entry| entry != "assume_trusted");
+            if gained.is_empty() {
+                continue;
+            }
+            found.push(format!("{function} has {}", gained.join(", ")));
             widened.push(function);
         }
         for entry in list("became_impure")? {

@@ -40,7 +40,8 @@
 //! removed until the entries take at most the limit: 1 GiB, or
 //! `OSKA_CACHE_LIMIT` bytes. A hit marks its entry used.
 //!
-//! **Off.** `--no-cache` on a command, or `OSKA_CACHE=off`.
+//! **Off.** `--no-cache` on a command, or `OSKA_CACHE=off`. With a policy
+//! key configured no native entry is read or written (`policy_gate`).
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -590,7 +591,9 @@ impl<'s> Cached<'s> {
     /// <command>` (`run`, `test` or `build`), with `--format=json` or not
     /// and, for `run`, under the `limits` given as flags:
     /// from the cache, or from `build`, which is then stored if it
-    /// succeeds. A refusal is never stored.
+    /// succeeds. A refusal is never stored. With a policy key configured
+    /// the cache is neither read nor written: whoever can write it could
+    /// plant an executable there.
     pub fn native(
         &self,
         command: &str,
@@ -599,6 +602,9 @@ impl<'s> Cached<'s> {
         limits: &[String],
         build: impl FnOnce() -> Result<Vec<u8>, Diagnostic>,
     ) -> Result<Vec<u8>, Diagnostic> {
+        if crate::policy_gate::key_configured() {
+            return build();
+        }
         let format: &[u8] = if json { b"json" } else { b"text" };
         let mut flags = vec![command.as_bytes(), target.name().as_bytes(), format];
         // A run's limits are built into its executable; with none the key
