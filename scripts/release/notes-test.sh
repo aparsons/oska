@@ -355,6 +355,65 @@ MD
   true
 }
 
+# Writes ./CHANGELOG.md with a v3.0.0 section of $1 bullets of about 100
+# bytes each, then a "Security fixes" list of one bullet.
+big_changelog() {
+  {
+    printf '# Changelog\n\n## v3.0.0\n\nReleased 2026-12-01.\n\n'
+    for i in $(seq 1 "$1"); do
+      printf -- '- **Change %04d.** %s\n' "$i" "$(printf 'word %.0s' $(seq 1 14))"
+    done
+    printf '\n### Security fixes\n\n- The installer checks one more thing.\n\n## v2.0.0\n\n- Older.\n'
+  } >CHANGELOG.md
+}
+
+test_notes_drop_the_last_bullets_of_a_section_over_the_limit_and_link_the_full_text() {
+  big_changelog 400
+  throwaway_key key
+  NOTES_MAX_BYTES=20000 "$here/notes.sh" v3.0.0 CHANGELOG.md key.pub >notes.md
+  [ "$(wc -c <notes.md)" -le 21000 ] || fail "the body is $(wc -c <notes.md) bytes, over the limit and the footer"
+  grep -qF -- '- **Change 0001.**' notes.md || fail "dropped the first bullet"
+  grep -qF -- '- **Change 0400.**' notes.md && fail "kept the last bullet"
+  grep -qx -- '- The installer checks one more thing.' notes.md || fail "dropped a security fix"
+  grep -qE '^\*\*[0-9]+ more changes are listed only in the changelog, not here:\*\* https://oskalang.dev/changelog.html#v300$' notes.md ||
+    fail "no notice with the link: $(grep -n 'more changes' notes.md)"
+  # The count is the number of bullets that are gone.
+  kept=$(grep -c -- '^- \*\*Change ' notes.md)
+  said=$(sed -n 's/^\*\*\([0-9]*\) more changes.*/\1/p' notes.md)
+  [ $((kept + said)) -eq 400 ] || fail "kept $kept and said $said, not 400 together"
+  # Nothing is cut in the middle of a bullet.
+  [ "$(grep -c -- '^- \*\*Change ' notes.md)" -eq "$(grep -c -- '^- \*\*Change [0-9]*\.\*\* word word' notes.md)" ] ||
+    fail "a bullet was cut"
+}
+
+test_notes_leave_a_section_under_the_limit_as_it_is() {
+  big_changelog 20
+  throwaway_key key
+  NOTES_MAX_BYTES=20000 "$here/notes.sh" v3.0.0 CHANGELOG.md key.pub >notes.md
+  grep -qF -- '- **Change 0020.**' notes.md || fail "dropped a bullet from a short section"
+  grep -q 'more changes' notes.md && fail "said changes were dropped from a short section"
+  true
+}
+
+test_notes_refuse_a_section_that_cannot_be_cut_to_fit() {
+  big_changelog 5
+  throwaway_key key
+  if NOTES_MAX_BYTES=200 "$here/notes.sh" v3.0.0 CHANGELOG.md key.pub >notes.md 2>err; then
+    fail "printed notes that do not fit: $(wc -c <notes.md) bytes"
+  fi
+  grep -q 'cannot be cut to fit' err || fail "error does not say why: $(cat err)"
+}
+
+test_notes_keep_a_bullet_that_starts_inside_a_code_block_whole() {
+  big_changelog 400
+  # A fenced block in the last bullet that holds a line starting with "- ".
+  sed -i 's/^- \*\*Change 0400\.\*\*.*/&\n  ```\n- not a bullet\n  ```/' CHANGELOG.md
+  throwaway_key key
+  NOTES_MAX_BYTES=20000 "$here/notes.sh" v3.0.0 CHANGELOG.md key.pub >notes.md
+  grep -qx -- '- not a bullet' notes.md && fail "kept the inside of a dropped bullet's code block"
+  true
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_' | grep -E -- "${1:-.}"); do
   run_test "$t"
 done
