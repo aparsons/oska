@@ -23,10 +23,10 @@
 use std::path::Path;
 
 use oska_check::authority_diff::{covers, diff_against, Against, AuthorityRecord};
-use oska_check::{carries_ceiling, Class};
+use oska_check::Class;
 
-use crate::json::Json;
-use crate::{package, policy, sha256};
+use crate::policy::{self, Policy, Protected};
+use crate::{package, sha256};
 
 /// One field of the policy that a person must edit, and the edit.
 pub(crate) struct Edit {
@@ -54,28 +54,23 @@ impl Past {
 }
 
 /// Why the package in `dir`, with the authority `current`, goes past what
-/// the verified policy `canonical` signs (empty: it does not). An error
-/// says why that cannot be told.
+/// the verified `policy` signs (empty: it does not). An error says why that
+/// cannot be told.
 pub(crate) fn violations(
-    canonical: &str,
+    policy: &Policy,
     dir: &str,
     current: &AuthorityRecord,
     grant_file: Option<&str>,
 ) -> Result<Past, String> {
-    let policy = Json::parse(canonical)?;
     let dir = Path::new(dir);
     let approvals = approvals(dir)?;
     let mut out = Past::default();
-    approved(policy.get("approved"), &approvals, &mut out)?;
-    if let Some(grant) = policy.get("grant") {
+    approved(&policy.approved, &approvals, &mut out);
+    if let Some(grant) = &policy.grant {
         granted(grant, current, grant_file, &mut out)?;
     }
-    if let Some(ceilings) = policy.get("ceilings") {
-        ceiling(ceilings, current, &approvals, &mut out)?;
-    }
-    if let Some(protected) = policy.get("protected") {
-        protected_files(protected, dir, &mut out)?;
-    }
+    ceiling(&policy.ceilings, current, &approvals, &mut out);
+    protected_files(&policy.protected, dir, &mut out);
     Ok(out)
 }
 
@@ -93,28 +88,7 @@ fn approvals(dir: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
         .collect())
 }
 
-fn texts(value: &Json) -> Option<Vec<&str>> {
-    match value {
-        Json::Arr(items) => items.iter().map(Json::as_str).collect(),
-        _ => None,
-    }
-}
-
-fn approved(
-    signed: Option<&Json>,
-    approvals: &[(String, Vec<String>)],
-    out: &mut Past,
-) -> Result<(), String> {
-    let shape = "`approved` is an object of capability kind arrays, one per dependency";
-    let signed: Vec<(&str, Vec<&str>)> = match signed {
-        None => Vec::new(),
-        Some(Json::Obj(fields)) => fields
-            .iter()
-            .map(|(alias, kinds)| Some((alias.as_str(), texts(kinds)?)))
-            .collect::<Option<_>>()
-            .ok_or(shape)?,
-        Some(_) => return Err(shape.to_string()),
-    };
+fn approved(signed: &[(String, Vec<String>)], approvals: &[(String, Vec<String>)], out: &mut Past) {
     for (alias, kinds) in approvals {
         let allowed = signed
             .iter()
@@ -133,20 +107,16 @@ fn approved(
             }
         }
     }
-    Ok(())
 }
 
 fn granted(
-    grant: &Json,
+    grant: &AuthorityRecord,
     current: &AuthorityRecord,
     grant_file: Option<&str>,
     out: &mut Past,
 ) -> Result<(), String> {
-    let mut text = String::new();
-    grant.write(&mut text);
-    let grant = AuthorityRecord::read(&text).map_err(|why| format!("the signed `grant`: {why}"))?;
     let mut past = |what: &str, record: &AuthorityRecord| -> Result<(), String> {
-        let widenings = diff_against(Against::Grant, &grant, record)?.widenings();
+        let widenings = diff_against(Against::Grant, grant, record)?.widenings();
         if !widenings.is_empty() {
             let widenings = widenings.join("; ");
             out.add(
@@ -168,28 +138,13 @@ fn granted(
 }
 
 fn ceiling(
-    signed: &Json,
+    caps: &[(String, usize)],
     current: &AuthorityRecord,
     approvals: &[(String, Vec<String>)],
     out: &mut Past,
-) -> Result<(), String> {
-    let shape = "`ceilings` is an object naming a classification for `HostConnect` or \
-                 `Connection`";
-    let Json::Obj(fields) = signed else {
-        return Err(shape.to_string());
-    };
-    let mut caps = Vec::new();
-    for (kind, level) in fields {
-        let level = level.as_str().and_then(Class::named).and_then(Class::level);
-        match level {
-            Some(level) if carries_ceiling(kind) => {
-                caps.push((kind.as_str(), level));
-            }
-            _ => return Err(shape.to_string()),
-        }
-    }
+) {
     let cap = |kind: &str| {
-        let of = |wanted: &str| caps.iter().find(|(k, _)| *k == wanted).map(|(_, l)| *l);
+        let of = |wanted: &str| caps.iter().find(|(k, _)| k == wanted).map(|(_, l)| *l);
         of(kind).or_else(|| of("HostConnect").filter(|_| kind == "Connection"))
     };
     let used = current
@@ -232,27 +187,13 @@ fn ceiling(
             change: format!("setting `ceilings.{kind}` to `{level}`"),
         });
     }
-    Ok(())
 }
 
-fn protected_files(signed: &Json, dir: &Path, out: &mut Past) -> Result<(), String> {
-    let shape = "`protected` is an array of objects with a `path` and its `sha256`";
-    let Json::Arr(entries) = signed else {
-        return Err(shape.to_string());
-    };
-    for (at, entry) in entries.iter().enumerate() {
-        let (Json::Obj(fields), Some(path), Some(digest)) = (
-            entry,
-            entry.get("path").and_then(Json::as_str),
-            entry.get("sha256").and_then(Json::as_str),
-        ) else {
-            return Err(shape.to_string());
-        };
-        if fields.len() != 2 {
-            return Err(shape.to_string());
-        }
+fn protected_files(signed: &[Protected], dir: &Path, out: &mut Past) {
+    for (at, entry) in signed.iter().enumerate() {
+        let (path, digest) = (&entry.path, &entry.sha256);
         match digest_of(dir, path) {
-            Ok(found) if found == digest => {}
+            Ok(found) if found == *digest => {}
             Ok(found) => out.add(
                 format!(
                     "the protected path `{path}` changed: the signed sha256 is `{digest}`, the \
@@ -268,7 +209,6 @@ fn protected_files(signed: &Json, dir: &Path, out: &mut Past) -> Result<(), Stri
             ),
         }
     }
-    Ok(())
 }
 
 /// The SHA-256 of the regular file `path` under `dir`, with no symlink on

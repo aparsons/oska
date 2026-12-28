@@ -360,18 +360,30 @@ fn a_protected_path_outside_the_package_is_refused() {
 #[test]
 fn a_field_of_the_wrong_shape_is_refused() {
     let p = project!("shape", SOURCE);
-    for (version, fields) in [
-        "\"approved\": [\"Net\"]",
-        "\"approved\": {\"wire\": [\"Net\"]}, \"grant\": {}",
-        "\"approved\": {\"wire\": [\"Net\"]}, \"ceilings\": {\"HostConect\": \"Public\"}",
-        "\"approved\": {\"wire\": [\"Net\"]}, \"ceilings\": {\"HostConnect\": \"public\"}",
-        "\"approved\": {\"wire\": [\"Net\"]}, \"protected\": [\"kept.txt\"]",
-    ]
-    .iter()
-    .enumerate()
-    {
-        p.approve(version as u64 + 1, fields);
-        assert_unauthorized(&p.check(), "oska-policy.json: ");
+    for (field, fields) in [
+        ("approved", "\"approved\": [\"Net\"]"),
+        (
+            "grant",
+            "\"approved\": {\"wire\": [\"Net\"]}, \"grant\": {}",
+        ),
+        (
+            "ceilings",
+            "\"approved\": {\"wire\": [\"Net\"]}, \"ceilings\": {\"HostConect\": \"Public\"}",
+        ),
+        (
+            "ceilings",
+            "\"approved\": {\"wire\": [\"Net\"]}, \"ceilings\": {\"HostConnect\": \"public\"}",
+        ),
+        (
+            "protected",
+            "\"approved\": {\"wire\": [\"Net\"]}, \"protected\": [\"kept.txt\"]",
+        ),
+    ] {
+        p.write(
+            "oska-policy.json",
+            &format!("{{\"project\": \"demo\", \"version\": 1, {fields}}}"),
+        );
+        assert_unauthorized(&p.check(), &format!("`{field}`"));
     }
 }
 
@@ -434,8 +446,12 @@ fn a_protected_path_with_a_backslash_or_colon_is_refused() {
 #[test]
 fn a_null_grant_is_refused() {
     let p = project!("grant-null", SOURCE);
-    p.approve(1, &format!("{SIGNED_APPROVED}, \"grant\": null"));
-    assert_unauthorized(&p.check(), "the signed `grant`");
+    // `policy sign` refuses it, so it is not signed here.
+    p.write(
+        "oska-policy.json",
+        &format!("{{\"project\": \"demo\", \"version\": 1, {SIGNED_APPROVED}, \"grant\": null}}"),
+    );
+    assert_unauthorized(&p.check(), "`grant`: expected a JSON object");
 }
 
 /// The refusal names each policy field to edit and the exact edit.

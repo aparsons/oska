@@ -1,1 +1,1 @@
-{"approved":{"std.http":["Net"]},"project":"demo","protected":["authority.json","oska.toml"],"version":1}
+{"approved":{"std.http":["Net"]},"project":"demo","protected":[{"path":"oska.toml","sha256":"00"}],"version":1}
