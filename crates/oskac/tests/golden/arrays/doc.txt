@@ -63,3 +63,11 @@ The same bytes as `Bytes`.
 Authority: pure.
 
 The array of `bytes`, or an `ArrayLengthError` when `bytes` does not have exactly `N` bytes. It never panics.
+
+## method Array.from_bytes_unchecked_length
+
+    pub fn from_bytes_unchecked_length(bytes: Bytes, length: Int) -> Result<Array<U8, N>, ArrayLengthError>
+
+Authority: pure.
+
+The array of `bytes` when it has exactly `length` bytes, with the length `N` the result's type gives it taken on trust: the compiler does not check that `length` is `N`. It is for code generic over a length, such as `std.kem`, which has the number only as a value. Every call is an audit site (`unchecked_length`).
