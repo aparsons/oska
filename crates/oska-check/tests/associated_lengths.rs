@@ -154,3 +154,11 @@ fn an_impl_value_may_not_name_a_type() {
 fn a_trait_without_lengths_is_unchanged() {
     assert_ok("trait Shape {\n    fn area(self) -> Int\n}\n");
 }
+
+#[test]
+fn a_length_may_be_written_in_a_let_annotation_in_a_body() {
+    let src = "trait Kem {\n    const EK: Int\n}\n\
+               fn f<A: Kem>(bytes: Bytes) {\n    \
+               let made: Result<Array<U8, A.EK>, ArrayLengthError> = Array.from_bytes(bytes)\n}\n";
+    assert_eq!(errors(src), vec![]);
+}

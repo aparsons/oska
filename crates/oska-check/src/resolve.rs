@@ -303,6 +303,7 @@ pub fn written_type(
     decls: &Decls,
     generics: &[String],
     const_generics: &[String],
+    bound_traits: Vec<(String, String)>,
     self_in_scope: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -312,7 +313,7 @@ pub fn written_type(
         generics: generics.to_vec(),
         const_generics: const_generics.to_vec(),
         self_in_scope,
-        bound_traits: Vec::new(),
+        bound_traits,
         self_lengths: Vec::new(),
         see_all: false,
     };
