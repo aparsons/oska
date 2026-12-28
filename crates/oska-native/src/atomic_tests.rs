@@ -447,13 +447,13 @@ const ALLOCATING: &str = "fn main(io: Stdout) -> Result<(), IoError> {
 }
 ";
 
-fn build_run(src: &str, threads: bool) -> (i32, String) {
+pub(super) fn build_run(src: &str, threads: bool) -> (i32, String) {
     let (code, out, _) = build_run_all(src, threads);
     (code, out)
 }
 
 /// [`build_run`], and what the program wrote to standard error.
-fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
+pub(super) fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
     let report = oska_check::check_module(src);
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let program = report.program.expect("the program checks");
