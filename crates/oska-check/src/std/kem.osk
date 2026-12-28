@@ -107,20 +107,19 @@ fn part(from: Bytes, at: Int, n: Int) -> Bytes {
     from.slice(at, at + n)
 }
 
-// A key of `N` bytes from `bytes`, or `Size`. `width` is `N` as a number: the
-// type's length is taken on trust (an audit site), and the bytes are checked
-// against `width`.
-fn key_of<const N: Int>(bytes: Secret<Bytes>, width: Int) -> Result<CryptoKey<N>, KemError> {
-    let made: Result<CryptoKey<N>, KeyLengthError> = CryptoKey.take_unchecked_length(bytes, width)
+// A key of `N` bytes from `bytes`, or `Size` when it holds another number.
+// `N` is the length of the type the caller asks for, known at run time.
+fn key_of<const N: Int>(bytes: Secret<Bytes>) -> Result<CryptoKey<N>, KemError> {
+    let made: Result<CryptoKey<N>, KeyLengthError> = CryptoKey.take(bytes)
     match made {
         Ok(k) => Ok(k)
         Err(_) => Err(KemError.Size)
     }
 }
 
-// An array of `N` bytes from `bytes`, or `Size`; `width` is as for `key_of`.
-fn array_of<const N: Int>(bytes: Bytes, width: Int) -> Result<Array<U8, N>, KemError> {
-    let made: Result<Array<U8, N>, ArrayLengthError> = Array.from_bytes_unchecked_length(bytes, width)
+// An array of `N` bytes from `bytes`, or `Size`; `N` is as for `key_of`.
+fn array_of<const N: Int>(bytes: Bytes) -> Result<Array<U8, N>, KemError> {
+    let made: Result<Array<U8, N>, ArrayLengthError> = Array.from_bytes(bytes)
     match made {
         Ok(a) => Ok(a)
         Err(_) => Err(KemError.Size)
@@ -162,8 +161,8 @@ impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
     fn keygen(self, random: CryptoKey<A.KEYGEN + B.KEYGEN>) -> Result<KemKeys<A.EK + B.EK, A.DK + B.DK>, KemError> {
         let all = random.expose()
         let cut = self.first.keygen_width()
-        let ra: Result<CryptoKey<A.KEYGEN>, KemError> = key_of(secret_part(all, 0, cut), cut)
-        let rb: Result<CryptoKey<B.KEYGEN>, KemError> = key_of(secret_part(all, cut, all.len() - cut), self.second.keygen_width())
+        let ra: Result<CryptoKey<A.KEYGEN>, KemError> = key_of(secret_part(all, 0, cut))
+        let rb: Result<CryptoKey<B.KEYGEN>, KemError> = key_of(secret_part(all, cut, all.len() - cut))
         match ra {
             Err(e) => Err(e)
             Ok(random_a) => match rb {
@@ -175,8 +174,8 @@ impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
                         Ok(keys_b) => {
                             var public = keys_a.public.to_bytes()
                             public.append(keys_b.public.to_bytes())
-                            let made: Result<Array<U8, A.EK + B.EK>, KemError> = array_of(public, self.ek_width())
-                            let secret: Result<CryptoKey<A.DK + B.DK>, KemError> = key_of(joined(keys_a.secret.expose(), keys_b.secret.expose()), self.dk_width())
+                            let made: Result<Array<U8, A.EK + B.EK>, KemError> = array_of(public)
+                            let secret: Result<CryptoKey<A.DK + B.DK>, KemError> = key_of(joined(keys_a.secret.expose(), keys_b.secret.expose()))
                             match made {
                                 Err(e) => Err(e)
                                 Ok(array) => match secret {
@@ -196,10 +195,10 @@ impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
         let cut = self.first.encaps_width()
         let at = self.first.ek_width()
         let bytes = share.to_bytes()
-        let ea: Result<Array<U8, A.EK>, KemError> = array_of(part(bytes, 0, at), at)
-        let eb: Result<Array<U8, B.EK>, KemError> = array_of(part(bytes, at, bytes.len() - at), self.second.ek_width())
-        let ra: Result<CryptoKey<A.ENCAPS>, KemError> = key_of(secret_part(all, 0, cut), cut)
-        let rb: Result<CryptoKey<B.ENCAPS>, KemError> = key_of(secret_part(all, cut, all.len() - cut), self.second.encaps_width())
+        let ea: Result<Array<U8, A.EK>, KemError> = array_of(part(bytes, 0, at))
+        let eb: Result<Array<U8, B.EK>, KemError> = array_of(part(bytes, at, bytes.len() - at))
+        let ra: Result<CryptoKey<A.ENCAPS>, KemError> = key_of(secret_part(all, 0, cut))
+        let rb: Result<CryptoKey<B.ENCAPS>, KemError> = key_of(secret_part(all, cut, all.len() - cut))
         match ea {
             Err(e) => Err(e)
             Ok(share_a) => match eb {
@@ -215,8 +214,8 @@ impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
                                 Ok(out_b) => {
                                     var ciphertext = out_a.ciphertext.to_bytes()
                                     ciphertext.append(out_b.ciphertext.to_bytes())
-                                    let made: Result<Array<U8, A.CT + B.CT>, KemError> = array_of(ciphertext, self.ct_width())
-                                    let secret: Result<CryptoKey<A.SS + B.SS>, KemError> = key_of(joined(out_a.shared_secret.expose(), out_b.shared_secret.expose()), self.ss_width())
+                                    let made: Result<Array<U8, A.CT + B.CT>, KemError> = array_of(ciphertext)
+                                    let secret: Result<CryptoKey<A.SS + B.SS>, KemError> = key_of(joined(out_a.shared_secret.expose(), out_b.shared_secret.expose()))
                                     match made {
                                         Err(e) => Err(e)
                                         Ok(array) => match secret {
@@ -238,10 +237,10 @@ impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
         let cut = self.first.dk_width()
         let at = self.first.ct_width()
         let bytes = ciphertext.to_bytes()
-        let ca: Result<Array<U8, A.CT>, KemError> = array_of(part(bytes, 0, at), at)
-        let cb: Result<Array<U8, B.CT>, KemError> = array_of(part(bytes, at, bytes.len() - at), self.second.ct_width())
-        let ka: Result<CryptoKey<A.DK>, KemError> = key_of(secret_part(all, 0, cut), cut)
-        let kb: Result<CryptoKey<B.DK>, KemError> = key_of(secret_part(all, cut, all.len() - cut), self.second.dk_width())
+        let ca: Result<Array<U8, A.CT>, KemError> = array_of(part(bytes, 0, at))
+        let cb: Result<Array<U8, B.CT>, KemError> = array_of(part(bytes, at, bytes.len() - at))
+        let ka: Result<CryptoKey<A.DK>, KemError> = key_of(secret_part(all, 0, cut))
+        let kb: Result<CryptoKey<B.DK>, KemError> = key_of(secret_part(all, cut, all.len() - cut))
         match ca {
             Err(e) => Err(e)
             Ok(ct_a) => match cb {
@@ -254,7 +253,7 @@ impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
                             Err(e) => Err(e)
                             Ok(ss_a) => match self.second.decapsulate(key_b, ct_b) {
                                 Err(e) => Err(e)
-                                Ok(ss_b) => key_of(joined(ss_a.expose(), ss_b.expose()), self.ss_width())
+                                Ok(ss_b) => key_of(joined(ss_a.expose(), ss_b.expose()))
                             }
                         }
                     }

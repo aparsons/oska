@@ -21,7 +21,6 @@ use crate::value::{KeyBytes, Value};
 /// Every `Key` intrinsic, by qualified name.
 pub const INTRINSICS: Table = &[
     ("CryptoKey.take", Plain(take)),
-    ("CryptoKey.take_unchecked_length", Plain(take)),
     ("CryptoKey.expose", Plain(expose)),
     ("CryptoKey.duplicate", Plain(duplicate)),
     ("CryptoKey.constant_time_eq", Plain(constant_time_eq)),

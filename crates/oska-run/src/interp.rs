@@ -951,7 +951,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 clippy::unreachable,
                 reason = "`crate::run` refuses a program with an unsupported node"
             )]
-            ExprKind::Unsupported(_) => {
+            ExprKind::Unsupported(_) | ExprKind::Length(_) => {
                 unreachable!("`crate::run` refuses a program with an unsupported node")
             }
         }

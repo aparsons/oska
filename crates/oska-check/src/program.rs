@@ -62,6 +62,7 @@ use oska_syntax::Span;
 
 pub(crate) mod lower;
 pub mod secrets;
+pub mod specialize;
 
 /// A checked program: its functions, keyed by qualified name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -512,6 +513,11 @@ pub enum ExprKind {
         sched: Box<Expr>,
         body: Box<Expr>,
     },
+    /// The value of a length that names a generic parameter or an
+    /// associated length (`A.EK`), an `Int`. [`specialize`] replaces it
+    /// with a number in every instance a program runs, so a backend
+    /// meets it only in a generic function it never runs.
+    Length(Type),
     /// Something the checked program cannot express yet, named as a
     /// refusal names it, such as "a `From`-bound conversion". A backend
     /// refuses a program that has one.
@@ -1131,6 +1137,7 @@ pub fn walk<'p, B>(
         | ExprKind::Bool(_)
         | ExprKind::Local(_)
         | ExprKind::SelfValue
+        | ExprKind::Length(_)
         | ExprKind::Unsupported(_) => ControlFlow::Continue(()),
         ExprKind::Interpolated(parts) => {
             for part in parts {

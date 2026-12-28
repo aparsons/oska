@@ -889,37 +889,52 @@ impl Lowering<'_> {
         let name = name.strip_prefix("pkg.std.core.array_")?;
         let mut lowered: Vec<Expr> = match (name, receiver) {
             ("to_bytes", Some(base)) => vec![self.expr(base)],
-            ("from_list" | "from_bytes" | "from_bytes_unchecked_length", _) => {
-                args.iter().map(|a| self.expr(&a.value)).collect()
-            }
+            ("from_list" | "from_bytes", _) => args.iter().map(|a| self.expr(&a.value)).collect(),
             _ => return None,
         };
         let mut type_args = Vec::new();
-        // The length of `from_bytes_unchecked_length` is its own argument.
-        if name != "to_bytes" && name != "from_bytes_unchecked_length" {
+        if name != "to_bytes" {
             let array = self
                 .typing
                 .types
                 .get(&span)
                 .and_then(|result| result.args_of(ty::RESULT, 2))
                 .and_then(|a| a.first()?.args_of(ty::ARRAY, 2));
-            let length = array.and_then(|a| a.get(1)?.length_value());
+            let length = array.and_then(|a| self.length_expr(a.get(1), span));
             let (Some(array), Some(length)) = (array, length) else {
                 return Some(self.unsupported(span, "an array whose length is not known"));
             };
             if name == "from_list" {
                 type_args.push(self.convert(array.first(), span));
             }
-            lowered.push(Expr {
-                kind: ExprKind::Int(i128::from(length), IntType::Int),
-                ty: Type::Int(IntType::Int),
-                span,
-            });
+            lowered.push(length);
         }
         Some(ExprKind::Call {
             callee: function.clone(),
             type_args,
             args: lowered,
+        })
+    }
+
+    /// The length `ty` as an expression: its value when it is a number, and
+    /// otherwise [`ExprKind::Length`] when it names a generic parameter or
+    /// an associated length, which [`super::specialize`] gives a value for
+    /// each instance of the function (ADR 0007, "type arguments at run
+    /// time"). `None` when it is neither.
+    fn length_expr(&self, ty: Option<&Ty>, span: Span) -> Option<Expr> {
+        let ty = ty?;
+        let int = Type::Int(IntType::Int);
+        let kind = match ty.length_value() {
+            Some(length) => ExprKind::Int(i128::from(length), IntType::Int),
+            None if matches!(ty, Ty::Param(_)) || crate::length::is_compound_ty(ty) => {
+                ExprKind::Length(self.convert(Some(ty), span))
+            }
+            None => return None,
+        };
+        Some(Expr {
+            kind,
+            ty: int,
+            span,
         })
     }
 
@@ -940,15 +955,11 @@ impl Lowering<'_> {
             .get(&span)
             .and_then(|result| result.args_of(ty::RESULT, 2))
             .and_then(|a| a.first()?.args_of("CryptoKey", 1));
-        let Some(length) = key.and_then(|a| a.first()?.length_value()) else {
+        let Some(length) = key.and_then(|a| self.length_expr(a.first(), span)) else {
             return Some(self.unsupported(span, "a key whose length is not known"));
         };
         let mut lowered: Vec<Expr> = args.iter().map(|a| self.expr(&a.value)).collect();
-        lowered.push(Expr {
-            kind: ExprKind::Int(i128::from(length), IntType::Int),
-            ty: Type::Int(IntType::Int),
-            span,
-        });
+        lowered.push(length);
         Some(ExprKind::Call {
             callee: callee.clone(),
             type_args: Vec::new(),

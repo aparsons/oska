@@ -26,24 +26,25 @@ ADR 0071 (amended) lets a trait declare lengths, so generic code can have a type
 
 ### Decision
 
-The interpreter keeps a **type environment** for each call of generic code, and evaluates a length from it. Dispatch stays on runtime tags; only the types of the generics are added.
+The checker **specializes** the functions that need a length, so no backend has to know a type at run time.
 
-- A call of a generic function binds each of its generics to the call's type argument, with the caller's environment substituted into it. A function with no generics gets no environment, so a call of one costs what it did.
-- A call through a trait (`Callee::Trait`) picks the impl by the receiver's tag, as before. The impl's own generics are then bound by matching the impl's target type against the receiver's static type, which every expression already records, with the caller's environment substituted into it. `self.first.keygen(r)`, with `self.first: A` and `A` bound to `MlKem768`, reaches the impl for `MlKem768` with nothing to bind; with `A` bound to `Hybrid<MlKem768, X25519>` it binds the impl's `A` and `B` to those two.
-- The checked program gains `ExprKind::Length(Type)`, the length of a type as an `Int`. The checker emits it where `Array.from_bytes` or `CryptoKey.take` has a length that is not a literal. A backend substitutes its environment into the type, normalizes it (ADR 0071), and reads each associated length from the impl that gives it. The checked program carries a table of those impls and their values (`Program::lengths`).
-- The native backend already monomorphizes. It substitutes at each instance, so `ExprKind::Length` is a constant there.
+- The checked program gains `ExprKind::Length(Type)`, the length of a type as an `Int`. Lowering emits it where `Array.from_bytes` or `CryptoKey.take` has a length that is not a literal.
+- A function is *length dependent* when it holds a `Length`, calls a length-dependent function, or calls a trait method that a length-dependent impl defines. A pass over the checked program (`program/specialize.rs`) gives each length-dependent generic function one copy for each instantiation that a non-generic function or a test reaches. In the copy the type arguments are put in its types, each `Length` becomes a number (ADR 0071's arithmetic, with each associated length read from the impl that gives it), and a trait call becomes a call of the impl for the receiver's type, as the native backend already resolves it. A generic function that nothing calls any more is removed.
+- Every other function runs as it did. A program with no `Length` is not changed, and neither backend changes: the interpreter still dispatches on runtime tags and ignores types, and the native backend still monomorphizes. A backend refuses a `Length` that is left, which only an uninstantiated generic function holds.
 
-The two unchecked-length calls and the `*_width` methods of `std.kem` are removed. Nothing in the language takes a length on trust.
+The two unchecked-length calls and the audit kind `unchecked_length` are removed. Nothing in the language takes a length on trust: `Array.from_bytes` and `CryptoKey.take` check the byte count against the type's length in every instance. `std.kem` keeps its `*_width` methods, as cut points only; a wrong one makes the hybrid return `Size`.
 
 ### Considered options
 
-- **Pass every length as a hidden `Int` argument.** Rejected. A trait call is dispatched by the callee's impl, whose needs the caller cannot list: `Hybrid<A, B>.keygen` needs `A.KEYGEN`, which its caller does not have. Passing the types is what makes the callee able to ask.
-- **Tag each value with its full type.** Rejected. It costs memory on every value of every program, for a need that only generic code has.
+- **Pass every length as a hidden `Int` argument.** Rejected. A trait call is dispatched by the callee's impl, whose needs the caller cannot list: `Hybrid<A, B>.keygen` needs `A.KEYGEN`, which its caller does not have.
+- **An interpreter type environment** (types bound per call, lengths read from it). Rejected. It adds work to every call of generic code and a second implementation of the length arithmetic in each backend, for the same result as specializing once at check time.
+- **Tag each value with its full type.** Rejected. It costs memory on every value of every program.
 - **Keep the audited unchecked calls.** Rejected by Adam on a card (2026-12-28).
 
 ### Consequences
 
-- ADR 0007's rejection of monomorphization stands: generics are still checked and run once. What changes is that the interpreter ignores types only outside generic code.
-- A call of generic code costs more in the interpreter: an environment is built for it. The cost is measured on `scripts/bench-native.sh` before and after, and recorded in `docs/design.md`.
-- `Program` gains `lengths`, and `ExprKind` gains `Length`; the core IR (ADR 0018) refuses `Length` until it joins Oska Core in a new version.
-- Every backend must evaluate `ExprKind::Length`. A test runs `std.kem`'s fixtures on both.
+- ADR 0007's rejection of monomorphization stands for the interpreter in general: generics are still checked and run once. Only the functions that depend on a length are copied, and only for the instantiations a program reaches.
+- No run-time cost. The interpreter baseline (`scripts/bench-native.sh 3`, x86_64, 2026-12-28) is loop 544 ms, text 39, bulk-text 14, lists 414, recursion 426, array 129; none of those programs holds a `Length`, so none changes.
+- The copies appear in the checked program (`<Type as Trait>.method<Args>`), so a tool that lists functions lists them for a program that has length-dependent generics.
+- `ExprKind` gains `Length`; the core IR (ADR 0018) refuses it until it joins Oska Core in a new version.
+- A fixture runs `std.kem`'s hybrids, including a hybrid of hybrids, on both backends.

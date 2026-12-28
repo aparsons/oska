@@ -315,21 +315,6 @@ pub fn array_from_list<T>(items: List<T>, len: Int) -> Result<List<T>, ArrayLeng
     }
 }
 
-// `Array.from_bytes_unchecked_length`: the same, with `len` given by the
-// caller as an ordinary argument.
-pub fn array_from_bytes_unchecked_length(bytes: Bytes, len: Int) -> Result<List<U8>, ArrayLengthError> {
-    if bytes.len() != len {
-        return Err(ArrayLengthError(expected: len, found: bytes.len()))
-    }
-    var out: List<U8> = []
-    var at = 0
-    while at < len {
-        out.push(bytes.at(at))
-        at = at + 1
-    }
-    Ok(out)
-}
-
 // The bytes as an array of `len` bytes, or the lengths when they differ.
 pub fn array_from_bytes(bytes: Bytes, len: Int) -> Result<List<U8>, ArrayLengthError> {
     if bytes.len() != len {

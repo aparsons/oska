@@ -1003,6 +1003,7 @@ fn describe(kind: &ExprKind) -> String {
         ExprKind::Try { .. } => "`?`".to_string(),
         ExprKind::Match { .. } => "`match`".to_string(),
         ExprKind::Unsupported(what) => what.clone(),
+        ExprKind::Length(_) => "a length that is not known".to_string(),
         _ => "this expression".to_string(),
     }
 }
