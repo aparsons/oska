@@ -1,0 +1,11 @@
+$ oskac check parenthesised_for.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+parenthesised_for.osk:2:9: error[E0101]: an Oska `for` loop is written without parentheses and with `in`, as `for x in xs { }` (bytes 20..21)
+--- file parenthesised_for.osk
+fn main() {
+    for (x in [1]) {
+    }
+}

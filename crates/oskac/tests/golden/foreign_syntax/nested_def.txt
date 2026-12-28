@@ -1,0 +1,11 @@
+$ oskac check nested_def.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+nested_def.osk:2:9: error[E0101]: Oska has no `def` and no nested functions: declare a function with `fn` outside this body, or bind a closure, as `let double = |n: Int| n * 2` (bytes 20..26)
+--- file nested_def.osk
+fn main() {
+    def double(n) {
+    }
+}
