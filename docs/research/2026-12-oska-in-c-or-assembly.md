@@ -6,17 +6,17 @@
 
 ## Short answer
 
-1. **Yes, it could.** Nothing in Oska's design needs Rust.
-2. **A port would not make compiled Oska programs faster.** Oska writes their machine code itself, and their runtime is written in Oska.
-3. **It would make the toolchain less safe,** because the compiler's own memory safety would rest on hand review.
-4. **No language change that makes Oska more AI-first or secure needs C or assembly.** The changes worth making work in Rust.
+1. **Yes, it could.** Inference: nothing in Oska's design needs Rust.
+2. **A port would not by itself make compiled Oska programs faster** (inference). Oska writes their machine code itself, and their runtime is written in Oska.
+3. **It would make the toolchain less safe** (inference), because the compiler's own memory safety would rest on hand review.
+4. **I found no change that makes Oska more AI-first or secure and needs C or assembly** (inference). Section 4 lists the changes worth making.
 
 ## 1. What would be ported
 
 - A compiled program contains code from `oska-native` and a runtime written in Oska ([ADR 0011](../adr/0011-oska-generates-native-code-itself.md)). TLS, git and crypto are also written in Oska ([ADR 0012](../adr/0012-tls-git-and-crypto-are-written-in-oska.md)). No LLVM, system C compiler or linker is used.
-- So a port replaces `oskac`: the parser, checker, interpreter, native backends and command line. That is about 99,000 lines of non-test Rust under `crates/*/src`, comments included (my line count), plus the Rust tests.
+- So a port replaces `oskac`: the parser, checker, interpreter, native backends and command line. That is roughly 90,000 non-blank, non-test lines of Rust under `crates/*/src`, comments included (my rough count, without the `oska-eval` harness), plus the Rust tests.
 - The workspace takes no crates from outside the repository ([ADR 0009](../adr/0009-oska-sys-is-the-only-crate-with-unsafe.md)). Inference: a port loses no third-party library, but loses the Rust standard library (collections, strings, threads, files and processes on every host), which would have to be written by hand.
-- Inference: in assembly, each host needs its own system layer and each of the two processor families its own code. Assembly for the whole toolchain is not a realistic option. It fits only small, hot or trust-critical pieces.
+- Inference: in assembly, each host needs its own system layer and each of the two processor families and `wasm32` ([ADR 0047](../adr/0047-wasm32-is-an-output-target-with-a-refused-capability-set.md)) its own output. Assembly for the whole toolchain is not a realistic option. It fits only small, hot or trust-critical pieces.
 
 ## 2. Security
 
@@ -29,33 +29,45 @@
 
 ### What C or assembly would offer
 
-- **A verified compiler.** CompCert is formally verified: its assembly is guaranteed to behave as the C source says ([CompCert](https://github.com/AbsInt/CompCert)). That does not make the C itself safe, and the public release is for non-commercial use only.
+- **A verified compiler.** CompCert is formally verified: its assembly is guaranteed to behave as the semantics of the C source prescribe ([CompCert](https://github.com/AbsInt/CompCert)). Inference: a program with undefined behaviour gets no useful guarantee, so this does not make the C itself safe. Also, the public release is for non-commercial use only.
 - **Proofs about the program.** CakeML is a verified compiler for an ML language that reaches machine code ([CakeML](https://github.com/CakeML/cakeml)). Inference: proofs of this kind for a C or assembly `oskac` would be a research project, not a port. Oska already has a Lean reference for its core ([ADR 0018](../adr/0018-oska-core-in-lean-is-the-reference-for-the-interpreter.md)).
-- **A small trust root.** The stage0 project builds a toolchain up to GCC from a tiny hex seed ([stage0-posix](https://github.com/oriansj/stage0-posix)).
-- **A second compiler for checking.** Diverse double-compiling detects a subverted compiler by rebuilding it with an independent one and comparing bytes ([Wheeler](https://arxiv.org/abs/1004.5534)). C has several independent compilers. Inference: this is the strongest argument for C, but it needs a threat model that includes a hostile `rustc`, and Oska's is not there today.
+- **A small trust root.** The stage0 project starts a C toolchain from a tiny hex seed ([stage0-posix](https://github.com/oriansj/stage0-posix)), and live-bootstrap carries the chain on to GCC ([live-bootstrap](https://github.com/fosslinux/live-bootstrap)).
+- **A second compiler for checking.** Diverse double-compiling detects a subverted compiler by rebuilding it with an independent one and comparing bytes ([Wheeler](https://arxiv.org/abs/1004.5534)). Inference: C has more independent compilers than Rust, which has few besides `rustc`; [mrustc](https://github.com/thepowersgang/mrustc) exists mainly to bootstrap it and trails the current release. This is the strongest argument for C, but it needs a threat model that includes a hostile `rustc`, and Oska's is not there today.
 
 ## 3. Performance
 
 | What | Effect of a port (inference) |
 | --- | --- |
-| Speed of compiled programs | None, if the backend is ported faithfully. Oska gives the same bytes on every host, so a port can be checked byte for byte. |
-| Interpreter | Perhaps a few percent from better dispatch. |
+| Speed of compiled programs | None by itself, if the backend is ported faithfully. Oska gives the same bytes on every host, so a port can be checked byte for byte. |
+| Interpreter | A guess: a few percent from better dispatch. |
 | Compile time | Unknown. Allocation and copying matter more than the language. |
 | Binary size and start-up | Possibly smaller. Not measured. |
 
 - CPython's tail-calling interpreter, written in C, gained a preliminary 3 to 5% on its benchmark suite ([What's New in 3.14](https://github.com/python/cpython/blob/3.14/Doc/whatsnew/3.14.rst)). Rust's matching feature, `explicit_tail_calls`, is still marked incomplete ([rustc feature list](https://github.com/rust-lang/rust/blob/master/compiler/rustc_feature/src/unstable.rs)).
-- In a profile of the interpreted site build on `b806636f` (2026-12-22, run in the project and not recorded in the repository), operators took 21% of instructions, evaluation 13%, and dropping and cloning values 14%. Inference: these follow from how values are represented, which a port can change but Rust does not force.
-- The musl build's slowness came from its C library's allocator and `memcpy`, and the cheapest fix was to allocate and copy less ([musl note](2026-11-musl-oskac-performance.md)).
+- In a profile of the interpreted site build on `b806636f` (2026-12-22, run in the project and not recorded in the repository), operators took 21% of instructions, evaluation 13%, and dropping and cloning values 14%. Inference: much of this follows from how values are represented, which a port can change but Rust does not force.
+- The musl build's slowness came from its C library's allocator and `memcpy`, and the cheapest fix was to allocate and copy less ([musl note](2026-11-musl-oskac-performance.md)). The project later also wrote its own allocator and `memcpy` in Rust, as `unsafe` code in `oska-sys` (ADR 0009 amendments). Inference: low-level speed work is possible without leaving Rust.
 - Faster compiled programs come from a better optimizer in `oska-native`. ADR 0011 already states that plain code is slower than LLVM output until that work is done.
 
 ## 4. Changes that would make Oska better
 
-These are inferences, ranked. None needs a port. The first two repeat the [Rattle comparison](2026-12-rattle-comparison.md).
+The ranking and the effects are inferences. None needs a port.
 
-1. **Fuzz the checker and the native backend.** The checker is the gate for every guarantee ([threat model](../guide/threat-model.md)). The interpreter is a ready oracle for the backend. The repository has a store fuzzer and no checker or backend fuzzer that I found.
+### For AI-written programs
+
+| Change | Security effect | Performance effect |
+| --- | --- | --- |
+| Run `std.sql` and `std.proc` ([#661](https://github.com/aparsons/oska/issues/661)). They only check today ([what works today](../guide/what-works-today.md)). | The injection rules start to protect running programs. | Adds runtime features; no cost to other programs. |
+| Finish the signed authority policy and guard ([#1307](https://github.com/aparsons/oska/issues/1307)). | An agent can no longer widen its own authority unnoticed. | Check time only. |
+| Better agent feedback: flow paths, a syntax card, rejection of vacuous contracts ([#1449](https://github.com/aparsons/oska/issues/1449)). | Fewer contracts that promise nothing. | Check time only. |
+| List the places that can panic (overflow, index, division) in `oskac obligations`, as the [Rattle comparison](2026-12-rattle-comparison.md) suggests. | An agent and a reviewer see what is unproved. | Check time only. |
+| Run the first evaluation batch ([#217](https://github.com/aparsons/oska/issues/217)). | Shows which of the above helps agents. | None. |
+
+### For trust in the toolchain
+
+1. **Fuzz the checker and the native backend.** The checker is the gate for authority and trust ([threat model](../guide/threat-model.md)). The interpreter is a ready oracle for the backend. The repository has a store fuzzer and no checker or backend fuzzer that I found. No effect on speed.
 2. **Write down the trusted base:** what `oskac`, a compiled program, `std.rt` and the host are assumed to do.
-3. **Check the emitted machine code, not only the source.** The backend already refuses code where a branch or address depends on a secret (`E0398`, [runtime](../runtime.md)). The same kind of pass could confirm that system calls come only from `std.rt` and that each indexed access keeps its bounds check. This gives much of what hand-written assembly is used for, in Rust.
-4. **Keep assembly-level control where it pays:** constant-time crypto routines and hot runtime paths, emitted by Oska's own backend. Languages such as Jasmin show that this can be formally verified ([Jasmin](https://github.com/jasmin-lang/jasmin); the verification claim is from a search summary only).
+3. **Check more of what the backend produces.** The backend already follows secrets through its optimized intermediate code, before it selects instructions, and refuses a secret-dependent branch or address (`E0398`, [runtime](../runtime.md)). A further pass could check the emitted machine code, for example that system calls come only from `std.rt`. It would cost compile time only.
+4. **Keep assembly-level control where it pays:** constant-time crypto routines and hot runtime paths, emitted by Oska's own backend. Jasmin is a language for high-assurance, high-speed cryptography ([Jasmin](https://github.com/jasmin-lang/jasmin)); its compiler is reported to be formally verified (search summary only).
 5. **If Rust is ever replaced, replace it with Oska.** ADR 0011 names self-hosting as a later goal. Oska keeps the safety that C would give up. The [earlier estimate](2026-11-oska-replacing-rust.md) lists what is missing, and notes that a port loses the Rust interpreter as an independent reference.
 
 ## Open questions
