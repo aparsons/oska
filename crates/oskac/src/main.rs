@@ -42,6 +42,7 @@ mod explain;
 mod explain_type;
 mod fence;
 mod fix;
+mod flag_rules;
 mod fmt;
 mod guard;
 mod heap;

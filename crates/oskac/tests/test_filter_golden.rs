@@ -129,7 +129,9 @@ fn a_filter_for_another_command_is_a_usage_error() {
         assert_eq!(output.status.code(), Some(2), "oskac {args:?}");
         assert!(output.stdout.is_empty(), "oskac {args:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).starts_with("oskac - the Oska compiler"),
+            String::from_utf8_lossy(&output.stderr).contains(
+                "does not take --filter, which is taken by `oskac test` and `oskac profile`"
+            ),
             "oskac {args:?}"
         );
     }
