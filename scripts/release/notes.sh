@@ -125,6 +125,64 @@ grep -Evq '^[[:space:]]*$|^Released [0-9]{4}-[0-9]{2}-[0-9]{2}\.$|^[[:space:]]*#
 # with a scheme, an anchor or an absolute path is left as it is.
 section=$(sed -E "s|\]\(([^)#:/][^):]*)\)|]($repo/blob/$tag/\1)|g" <<<"$section")
 
+# GitHub refuses a release body of more than 125,000 characters (HTTP 422).
+# A section that, with its footer, would pass 120,000 bytes (a byte is never
+# less than a character) loses its last top-level bullets, one by one, until
+# it fits, and says so and links the full text on the changelog page. The
+# bullets under `### Security fixes` are never dropped, and nothing is cut
+# in the middle of a bullet or a code block. If that is not enough, it fails.
+max_section=${NOTES_MAX_BYTES:-120000}
+notice_link="$site/changelog.html#$anchor"
+section=$(LC_ALL=C awk -v max="$max_section" -v link="$notice_link" '
+  BEGIN { n = 0; nb = 0; fence = ""; heading = "" }
+  {
+    lines[n] = $0
+    line = $0
+    sub(/^[ \t]+/, "", line)
+    if (fence != "") {
+      if (substr(line, 1, 1) == fence && line ~ /^(```|~~~)/) fence = ""
+      n++; next
+    }
+    if (line ~ /^(```|~~~)/) { fence = substr(line, 1, 1); n++; next }
+    if ($0 ~ /^#+ /) {
+      heading = $0
+      sub(/[[:space:]]+$/, "", heading)
+    }
+    if ($0 ~ /^- /) {
+      if (nb > 0 && bend[nb - 1] == "") bend[nb - 1] = n
+      bstart[nb] = n; bend[nb] = ""
+      keep[nb] = (heading == "### Security fixes")
+      nb++
+    } else if ($0 ~ /^#+ / || $0 ~ /^[ \t]*$/ ) {
+      if (nb > 0 && bend[nb - 1] == "") bend[nb - 1] = n
+    }
+    n++
+  }
+  END {
+    if (nb > 0 && bend[nb - 1] == "") bend[nb - 1] = n
+    total = 0
+    for (i = 0; i < n; i++) total += length(lines[i]) + 1
+    if (total <= max) { for (i = 0; i < n; i++) print lines[i]; exit 0 }
+    # Room for the notice: its text, the link and a count of any size.
+    reserve = 260 + length(link)
+    dropped = 0
+    for (b = nb - 1; b >= 0 && total + reserve > max; b--) {
+      if (keep[b]) continue
+      gone[b] = 1; dropped++
+      for (i = bstart[b]; i < bend[b]; i++) total -= length(lines[i]) + 1
+    }
+    if (dropped == 0 || total + reserve > max) exit 5
+    notice = "**" dropped " more changes are listed only in the changelog, not here:** " link
+    for (i = 0; i < n; i++) {
+      skip = 0
+      for (b = 0; b < nb; b++) if (gone[b] && i >= bstart[b] && i < bend[b]) { skip = 1; break }
+      if (!skip) print lines[i]
+    }
+    print ""
+    print notice
+  }
+' <<<"$section") || die "the section '## $version' of $changelog is over $max_section bytes and cannot be cut to fit"
+
 printf '%s\n' "$section"
 printf '\n---\n\n'
 printf -- '- Download and verify: %s/releases/%s/\n' "$site" "$tag"
