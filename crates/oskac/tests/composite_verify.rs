@@ -66,7 +66,14 @@ fn nothing_signs_a_composite() {
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect();
-    for word in ["fn sign(", "fn sign_", ".sign(", "PrivateKey", "CryptoKey", "Secret"] {
+    for word in [
+        "fn sign(",
+        "fn sign_",
+        ".sign(",
+        "PrivateKey",
+        "CryptoKey",
+        "Secret",
+    ] {
         assert!(
             !code.iter().any(|l| l.contains(word)),
             "std.composite mentions {word}"
