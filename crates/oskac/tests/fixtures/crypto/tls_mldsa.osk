@@ -1,0 +1,14 @@
+use std.mldsa
+use std.tls
+
+fn signature_ok(key: mldsa.PublicKey65, message: Bytes, signature: mldsa.Signature65) -> Bool {
+    mldsa.verify_65(key, message, Bytes.new(), signature)
+}
+
+fn main(io: Stdout, net: Net, random: Random, clock: Clock) -> Result<(), IoError> {
+    let host = net.restrict_to("example.com", 443)
+    match tls.connect(host, tls.TlsConfig.default(), random, clock) {
+        Ok(stream) => io.println(stream.key_exchange())
+        Err(_) => io.println("no connection")
+    }
+}

@@ -61,12 +61,17 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             _ => false,
         },
         // `verify` compares with a baseline, and writes none.
-        Some(Gate::Baseline(_)) => matches!(positional.first(), Some(&("check" | "verify"))),
+        Some(Gate::Baseline(_)) => {
+            matches!(positional.first(), Some(&("check" | "verify" | "crypto")))
+        }
+        // The crypto baseline is written with `--update-baseline` too.
+        Some(Gate::UpdateBaseline(_)) => {
+            matches!(positional.first(), Some(&("check" | "crypto")))
+        }
         // A module on standard input has no base.
         Some(Gate::Guard(_)) => {
             positional.first() == Some(&"check") && positional.get(1) != Some(&stdin::DASH)
         }
-        Some(_) => positional.first() == Some(&"check"),
     };
     if !takes_gate {
         eprint!("{USAGE}");
@@ -94,7 +99,8 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         return ExitCode::from(2);
     }
     // Only `check` holds a program to the algorithm policy.
-    if crate::policy_date::was_given() && positional.first() != Some(&"check") {
+    if crate::policy_date::was_given() && !matches!(positional.first(), Some(&("check" | "crypto")))
+    {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -450,6 +456,16 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         }
         ["effects", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             crate::effects::command(rest.first().copied(), line.function.as_deref(), flags)
+        }
+        ["crypto", rest @ ..]
+            if rest.len() <= 1
+                && line.program_args.is_empty()
+                && matches!(
+                    gate,
+                    None | Some(Gate::Baseline(_) | Gate::UpdateBaseline(_))
+                ) =>
+        {
+            crate::crypto::command(rest.first().copied(), gate)
         }
         ["verify", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             let baseline = match gate {

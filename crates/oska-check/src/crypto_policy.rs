@@ -194,23 +194,25 @@ pub struct Findings {
     pub notes: Vec<Diagnostic>,
 }
 
-/// Hold `program` to `policy`.
-pub fn check(program: &Program, policy: Policy, own: &dyn Fn(usize) -> bool) -> Findings {
-    let mut findings = Findings {
-        errors: Vec::new(),
-        notes: Vec::new(),
-    };
+/// Call `found` for each algorithm a call in the program's own code
+/// reaches: the function (or test) it is called in, the call's span and
+/// the algorithm, once per call and algorithm.
+fn each_reach(
+    program: &Program,
+    own: &dyn Fn(usize) -> bool,
+    found: &mut dyn FnMut(&str, Span, &Algorithm),
+) {
     if program.algorithms.is_empty() {
-        return findings;
+        return;
     }
     let mut reach = Reach::new(program);
     let mut seen: HashSet<(Span, Algorithm)> = HashSet::new();
-    let mut visit = |name: &str, root: &crate::program::Expr, findings: &mut Findings| {
+    let mut visit = |name: &str, root: &crate::program::Expr| {
         let _ = walk(root, &mut |v| {
             if let Visit::Callee(callee, span) = v {
                 for algorithm in reach.of_callee(callee) {
                     if seen.insert((span, algorithm.clone())) {
-                        judge(&algorithm, name, span, policy, findings);
+                        found(name, span, &algorithm);
                     }
                 }
             }
@@ -220,18 +222,115 @@ pub fn check(program: &Program, policy: Policy, own: &dyn Fn(usize) -> bool) -> 
     for (name, function) in &program.functions {
         if own(function.span.start) {
             for code in function.code() {
-                visit(name, code, &mut findings);
+                visit(name, code);
             }
         }
     }
     for test in &program.tests {
-        visit(
-            &format!("test \"{}\"", test.name),
-            &test.body,
-            &mut findings,
-        );
+        visit(&format!("test \"{}\"", test.name), &test.body);
     }
+}
+
+/// Hold `program` to `policy`.
+pub fn check(program: &Program, policy: Policy, own: &dyn Fn(usize) -> bool) -> Findings {
+    let mut findings = Findings {
+        errors: Vec::new(),
+        notes: Vec::new(),
+    };
+    each_reach(program, own, &mut |name, span, algorithm| {
+        judge(algorithm, name, span, policy, &mut findings);
+    });
     findings
+}
+
+/// What the policy says of one algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Allowed, and no date has passed.
+    Allowed,
+    /// A note: deprecated, not yet disallowed.
+    Note,
+    /// An error: not allowed, or disallowed.
+    Error,
+}
+
+impl Verdict {
+    /// The word a report writes.
+    pub fn word(self) -> &'static str {
+        match self {
+            Verdict::Allowed => "allowed",
+            Verdict::Note => "deprecated",
+            Verdict::Error => "disallowed",
+        }
+    }
+}
+
+/// An algorithm the program's own code reaches, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reached {
+    pub algorithm: Algorithm,
+    /// The function or test the call is in.
+    pub function: String,
+    /// The call.
+    pub span: Span,
+    pub verdict: Verdict,
+}
+
+/// Every algorithm the program's own code reaches, in call order, with
+/// the policy's verdict on each (ticket #1371).
+pub fn reached(program: &Program, policy: Policy, own: &dyn Fn(usize) -> bool) -> Vec<Reached> {
+    let mut all = Vec::new();
+    each_reach(program, own, &mut |name, span, algorithm| {
+        all.push(Reached {
+            algorithm: algorithm.clone(),
+            function: name.to_string(),
+            span,
+            verdict: verdict(algorithm, policy),
+        });
+    });
+    all.sort_by_key(|r| r.span.start);
+    all
+}
+
+/// The policy's verdict on `algorithm`.
+pub fn verdict(algorithm: &Algorithm, policy: Policy) -> Verdict {
+    if allowed(policy.profile, algorithm).is_err() {
+        return Verdict::Error;
+    }
+    if !VULNERABLE.contains(&algorithm.family.as_str()) {
+        return Verdict::Allowed;
+    }
+    let (warn, fail) = dates(policy.profile);
+    if policy.today >= fail {
+        Verdict::Error
+    } else if policy.today >= warn {
+        Verdict::Note
+    } else {
+        Verdict::Allowed
+    }
+}
+
+/// The NIST post-quantum security level of a post-quantum algorithm (FIPS
+/// 203 and 204): 1, 3 or 5 for ML-KEM-512, -768 and -1024; 2, 3 or 5 for
+/// ML-DSA-44, -65 and -87. `0` for an algorithm a quantum computer breaks.
+pub fn nist_level(algorithm: &Algorithm) -> u8 {
+    match (algorithm.family.as_str(), algorithm.set.as_str()) {
+        ("ML-KEM", "512") => 1,
+        ("ML-KEM", "768") | ("ML-DSA", "65") => 3,
+        ("ML-KEM", "1024") | ("ML-DSA", "87") => 5,
+        ("ML-DSA", "44") => 2,
+        _ => 0,
+    }
+}
+
+/// Whether a quantum computer breaks `algorithm`.
+pub fn quantum_vulnerable(algorithm: &Algorithm) -> bool {
+    VULNERABLE.contains(&algorithm.family.as_str())
+}
+
+/// `algorithm` as a person writes it: `ML-KEM-768`, `Ed25519`.
+pub fn name_of(algorithm: &Algorithm) -> String {
+    shown(algorithm)
 }
 
 /// Say what the policy thinks of `algorithm`, reached by a call at `span`

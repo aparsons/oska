@@ -195,6 +195,16 @@ USAGE:
                                            or of one function: the same JSON
                                            as the authority part of check
                                            --format=json; read-only
+    oskac crypto [path] [--baseline=<file> | --update-baseline=<file>]
+                 [--today DATE]
+                                           Print the crypto report of the
+                                           program: a CycloneDX CBOM of each
+                                           algorithm and parameter set its
+                                           code reaches, with call sites, NIST
+                                           level, quantum status and the
+                                           policy's verdict; compare it with a
+                                           saved report (exit code 3 on any
+                                           change) or write one
     oskac verify [path] [--baseline=<file>] [--json]
                                            One verdict on whether this is ready:
                                            the release check, the authority

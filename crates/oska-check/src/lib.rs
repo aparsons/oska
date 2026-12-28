@@ -361,6 +361,13 @@ pub struct CheckReport {
     /// recovered form (ADR 0066, spec #1222): the diagnostics hold them,
     /// and `index` covers only the intact code.
     pub recovered: bool,
+    /// The algorithms the program's own code reaches, with the policy's
+    /// verdict on each (ticket #1371). Filled when the options give a
+    /// `policy_date`, empty otherwise.
+    pub crypto: Vec<crypto_policy::Reached>,
+    /// The policy that checked `crypto`: the manifest's profile and the
+    /// date. `None` when the options gave no `policy_date`.
+    pub policy: Option<crypto_policy::Policy>,
 }
 
 impl CheckReport {
@@ -1246,15 +1253,18 @@ fn check_source(
     });
     // The algorithm policy: the program's reach into `std`'s algorithms.
     let mut notes = notes;
+    let mut crypto = Vec::new();
+    let policy_used = options.policy_date.map(|today| crypto_policy::Policy {
+        profile: options.crypto.profile,
+        today,
+    });
     if let (Some(today), Some(checked)) = (options.policy_date, &program) {
-        let found = crypto_policy::check(
-            checked,
-            crypto_policy::Policy {
-                profile: options.crypto.profile,
-                today,
-            },
-            &|offset| !modules.in_std(offset),
-        );
+        let policy = crypto_policy::Policy {
+            profile: options.crypto.profile,
+            today,
+        };
+        crypto = crypto_policy::reached(checked, policy, &|offset| !modules.in_std(offset));
+        let found = crypto_policy::check(checked, policy, &|offset| !modules.in_std(offset));
         if !found.errors.is_empty() {
             program = None;
         }
@@ -1287,6 +1297,8 @@ fn check_source(
         program,
         index,
         recovered: false,
+        crypto,
+        policy: policy_used,
     }
 }
 

@@ -33,6 +33,7 @@ mod cli;
 mod context;
 mod coverage;
 mod crash;
+mod crypto;
 mod dependencies;
 mod dispatch;
 mod doc;
