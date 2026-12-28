@@ -343,6 +343,7 @@ impl Store {
 
 /// Make the folder `path` if it is missing: on Unix with mode 0700.
 fn make_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix sets a mode"))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
