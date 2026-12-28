@@ -1,0 +1,12 @@
+$ oskac check not.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+not.osk:3:12: error[E0101]: Oska writes `not` as `!`: `!done` (bytes 43..47)
+--- file not.osk
+fn main() {
+    let done = true
+    if not done {
+    }
+}
