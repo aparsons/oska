@@ -40,19 +40,22 @@ jobs:
     # checks that macOS accepts each executable's signature (`codesign
     # --verify --strict`).
     #
-    # Intel is the slow one, so its tests run as four parallel shards
-    # (scripts/test-shard.sh, spec #631); Apple silicon runs them whole.
+    # Both run the same four shards (scripts/test-shard.sh, spec #631).
+    # Intel is the slow one, so each shard is a job of its own there. Apple
+    # silicon runs them as two jobs, `native` (native-1 and native-2) and
+    # `rest` (rest-1 and rest-2): as one job it ran into the time limit.
     # shards macos: native-1 native-2 rest-1 rest-2
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-latest, arch: arm64, shard: all}
+          - {os: macos-latest, arch: arm64, shard: native, shards: native-1 native-2}
+          - {os: macos-latest, arch: arm64, shard: rest, shards: rest-1 rest-2}
           - {os: macos-15-intel, arch: x86_64, shard: native-1}
           - {os: macos-15-intel, arch: x86_64, shard: native-2}
           - {os: macos-15-intel, arch: x86_64, shard: rest-1}
           - {os: macos-15-intel, arch: x86_64, shard: rest-2}
-    name: macos (${{ matrix.os }}, ${{ matrix.arch }}${{ matrix.shard != 'all' && format(', {0}', matrix.shard) || '' }})
+    name: macos (${{ matrix.os }}, ${{ matrix.arch }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     # Incremental data about doubles the size of `target`, which is cached
     # (scripts/cargo-cache/mtimes.sh); CI builds each changed crate once.
@@ -63,8 +66,8 @@ jobs:
       # with the same oskac, reuses the executable. Its key holds the oskac
       # executable's hash and every input, so a compiler change misses.
       OSKA_CACHE_DIR: ${{ github.workspace }}/target/oska-cache
-    # The `rest` shard was cancelled at this limit in three runs on main (the
-    # slowest macOS job runs about 40 minutes, queue not counted). 60 is the
+    # An Intel `rest` shard was cancelled at this limit in three runs on main,
+    # and later the whole Apple silicon set in one job reached it. 60 is the
     # workflow guard's ceiling (spec #208), so the fix is a smaller shard (#716).
     timeout-minutes: 60
     steps:
@@ -86,16 +89,20 @@ jobs:
           key: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
           restore-keys: cargo-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
       - run: scripts/cargo-cache/mtimes.sh
-      - run: scripts/test-shard.sh macos "${{ matrix.shard }}"
+      - run: for shard in $SHARDS; do scripts/test-shard.sh macos "$shard"; done
+        env:
+          SHARDS: ${{ matrix.shards || matrix.shard }}
+      # Of the two Apple silicon jobs, which share the cache key, `rest` saves
+      # it: it builds most of the test binaries.
       # The saved list stands for the build only if no tracked file changed
       # meanwhile and every cargo step ran on the tree as checked out (CI
       # always runs them all). target/tmp holds the tests' scratch files,
       # sparse files of terabytes among them: tar would read them in full.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.shard == 'all')
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'rest'
         run: |
           scripts/cargo-cache/mtimes.sh verify
           rm -rf target/tmp
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.shard == 'rest' || matrix.shard == 'all')
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'rest'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: target
