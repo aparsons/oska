@@ -407,6 +407,7 @@ test_notes_refuse_a_section_that_cannot_be_cut_to_fit() {
 test_notes_keep_a_bullet_that_starts_inside_a_code_block_whole() {
   big_changelog 400
   # A fenced block in the last bullet that holds a line starting with "- ".
+  # shellcheck disable=SC2016 # Markdown fences, not command substitutions
   sed -i 's/^- \*\*Change 0400\.\*\*.*/&\n  ```\n- not a bullet\n  ```/' CHANGELOG.md
   throwaway_key key
   NOTES_MAX_BYTES=20000 "$here/notes.sh" v3.0.0 CHANGELOG.md key.pub >notes.md
