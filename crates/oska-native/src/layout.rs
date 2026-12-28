@@ -163,10 +163,10 @@ fn is_task_type(name: &str) -> bool {
     name == SCOPE || name == TASK
 }
 
-/// A scope object: `[count][closed][head][tail][pending]`.
+/// A scope object: `[count][closed][head][tail][pending][first panic][spawned][running]`.
 pub const SCOPE_CLOSED: u32 = WORD;
 
-/// A task object: `[count][scope][runner][code][result][state][next]`.
+/// A task object: `[count][scope][runner][code][result][state][next][seq][capture][prev]`.
 pub const TASK_SCOPE: u32 = WORD;
 /// The address of the function that runs the task.
 pub const TASK_RUNNER: u32 = 2 * WORD;
