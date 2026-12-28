@@ -312,11 +312,11 @@ pub fn build_embedded(
     )
 }
 
-/// [`build_hooked`] for a program whose tasks may run on `workers` threads
-/// in all, the main thread among them (`oskac run --workers=<n>`, ADR
-/// 0046): on Linux x86-64, with no limit, a count above 1 builds the
-/// program for threads and lets its pool start `workers - 1` of them;
-/// otherwise this is [`build_hooked`]. See [`worker_threads`].
+/// [`build_hooked`] for a program whose tasks may run on up to `workers`
+/// worker threads (`oskac run --workers=<n>`, ADR 0046): on Linux x86-64,
+/// with no limit, a count above 1 builds the program for threads and lets
+/// its pool start that many; otherwise this is [`build_hooked`]. See
+/// [`worker_threads`].
 pub fn build_parallel(
     program: &Program,
     target: Target,
@@ -339,8 +339,8 @@ pub fn build_parallel(
     )
 }
 
-/// The worker threads [`build_parallel`] gives a program built for
-/// `target` under `limits` with `workers` threads allowed (0 for none).
+/// The workers [`build_parallel`] gives a program built for `target`
+/// under `limits` when `workers` is the most it may start (0 for none).
 pub fn worker_threads(target: Target, limits: Limits, workers: usize) -> usize {
     lower::worker_threads(target, limits, workers)
 }

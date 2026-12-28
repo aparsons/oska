@@ -238,7 +238,7 @@ fn main(io: Stdout) -> Result<(), IoError> {
 }
 
 /// What `oskac run --workers=<n>` builds: the program built by
-/// [`crate::build_parallel`] for `workers` threads in all, run with its
+/// [`crate::build_parallel`] for up to `workers` workers, run with its
 /// standard input a pipe. It runs pure tasks, prints `done`, then waits for
 /// a line; while it waits the test counts its threads in `/proc`. Returns
 /// the thread count, and what the program printed once its input closed.
@@ -324,16 +324,15 @@ fn a_parallel_build_starts_workers_only_when_asked() {
     let (many, rest) = threads_of_a_parallel_build(4);
     assert_eq!(rest, "closed\n");
     if crate::Target::host() == Some(crate::Target::LinuxX86_64) {
-        assert!((2..=4).contains(&many), "{many} threads");
+        assert!((2..=5).contains(&many), "{many} threads");
     } else {
         // No other target is built for threads yet.
         assert_eq!(many, 1);
     }
 }
 
-/// The worker count: the main thread is one of the threads asked for, a
-/// run under a limit or off Linux x86-64 has none, and the count is
-/// capped.
+/// The worker count: as the interpreter's, 1 means none; a run under a
+/// limit or off Linux x86-64 has none, and the count is capped.
 #[test]
 fn the_worker_threads_of_a_build() {
     use crate::Target;
@@ -341,10 +340,13 @@ fn the_worker_threads_of_a_build() {
     let linux = Target::LinuxX86_64;
     assert_eq!(crate::worker_threads(linux, Limits::NONE, 0), 0);
     assert_eq!(crate::worker_threads(linux, Limits::NONE, 1), 0);
-    assert_eq!(crate::worker_threads(linux, Limits::NONE, 4), 3);
+    assert_eq!(crate::worker_threads(linux, Limits::NONE, 4), 4);
     assert_eq!(crate::worker_threads(linux, Limits::NONE, 100_000), 255);
     assert_eq!(
         crate::worker_threads(Target::LinuxAarch64, Limits::NONE, 4),
         0
     );
+    let mut limited = Limits::NONE;
+    limited.timeout = Some(1000);
+    assert_eq!(crate::worker_threads(linux, limited, 4), 0);
 }

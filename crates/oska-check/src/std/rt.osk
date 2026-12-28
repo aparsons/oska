@@ -1344,15 +1344,15 @@ fn worker_entry(argument: Int) {
     }
 }
 
-// What a build for threads checks before `main` (tests only): 200 items
-// run by at most 3 workers, each adding one to a cell; the jobs allocate
-// and free in their own arenas.
-// Let the pool start up to `count` worker threads (a program built to run
-// its tasks in parallel, when `_start` has set the pool up).
+// Let the pool start up to `count` workers (a program built to run its
+// tasks in parallel, when `_start` has set the pool up).
 fn pool_set_workers(count: Int) {
     rt_mem_store64(pool_word(4), count)
 }
 
+// What a build for threads checks before `main` (tests only): 200 items
+// run by at most 3 workers, each adding one to a cell; the jobs allocate
+// and free in their own arenas.
 fn pool_selftest(job: Int) {
     let cell = map(0, 4096, 3, private_anonymous())
     rt_mem_store64(pool_word(4), 3)

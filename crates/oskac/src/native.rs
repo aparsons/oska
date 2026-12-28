@@ -84,7 +84,7 @@ pub struct Invocation<'a> {
     pub limits: oska_check::limits::Limits,
     /// Whether the program's standard input is closed (`oskac run -`).
     pub stdin_closed: bool,
-    /// The threads its tasks may run on in all, from `--workers=<n>`, or
+    /// The most workers its tasks may use, from `--workers=<n>`, or
     /// 0 when the flag is not given: a program starts worker threads only
     /// on that request, on a target and under limits that allow it
     /// (`oska_native::worker_threads`).
@@ -116,6 +116,8 @@ pub fn run(
     // interpreter's panic is.
     // The timeout is `oskac`'s to enforce, not built in: the executable,
     // and its build cache entry, are the ones without it.
+    // A run under any limit, the timeout too, starts no worker (ADR 0046).
+    let workers = if limits.timeout.is_some() { 0 } else { workers };
     let timeout = limits.timeout.take();
     // The worker threads are built into the executable, so they are part
     // of its cache entry; with none the entry is the one it always was.
