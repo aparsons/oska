@@ -191,7 +191,10 @@ fn hooked_module() -> String {
 /// `std.rsa` with the modulus sizes the RFC's key has: 1024 bits, which the
 /// module refuses (it takes 2048 to 8192).
 fn small_key_rsa() -> String {
-    let module = replaced(RSA_MODULE, "size < 256 ||", "size < 128 ||");
+    // A copy in the package is user code, which may not write the std-only
+    // `#[algorithm]` tags.
+    let module = oska_check::without_std_attributes(RSA_MODULE);
+    let module = replaced(&module, "size < 256 ||", "size < 128 ||");
     replaced(&module, "bits < 2048 ||", "bits < 1024 ||")
 }
 
