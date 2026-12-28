@@ -2,19 +2,7 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
-## v0.7.0
-
-Released 2026-12-28.
-
-v0.7.0 ships two Linux builds of `oskac`, so it runs on any Linux, and publishes a container image ([ADR 0022](docs/adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md)). These are the changes you can see:
-
-### Security fixes
-
-- **A changed trust assertion no longer passes as the one that was approved (ADR 0079).** A signed policy now records a digest of each function that holds an audit site, and `oskac check --guard` reports an edit of one. Baselines without digests still read with `--baseline`.
-- **The weakening guard hashes every commit, tree and blob of the base again**, so a forged file in `.git/objects` is refused.
-- **A grant wider than the signed policy says what to sign for it**, `oskac run --grant` with no policy key and `oskac verify --baseline` say their result is advisory, and the guard no longer reads a method named `scope` as a task scope.
-
-### Changes
+## Unreleased
 
 - **A new `.assume_trusted()` is listed as a widening (ADR 0079, #1314).** The authority diff of `oskac check --baseline` and `--grant`, and the diff an `unauthorized` check asks a person to sign, list a function with a new trust assertion outside a `test` under `widened` (`+assume_trusted`), besides `new_audit_sites`. It already failed the comparison. A tool that reads `widened[].gained` as capability names must allow `assume_trusted`.
 - **The Claude Code Stop gate runs the authority policy and the weakening guard (ADR 0078, #1317).** With a policy key configured, `oskac hook claude --event=stop` blocks a program the signed policy does not cover, and a weakening that `permit_weakening` does not list. The policy must now name `guard_base`, the full id of a reviewed commit, and the gate blocks without it: add it, raise `version` and sign again. The guard also compares with `HEAD`, a removed package blocks, the gate searches from the top of the repository (not only the hook input's `cwd`) and checks packages nested in a package, `git` is run so that repository configuration cannot execute a command, and the hook takes `--policy` and `--policy-key`. With no key the gate is as before. See the CLI reference.
@@ -24,11 +12,6 @@ v0.7.0 ships two Linux builds of `oskac`, so it runs on any Linux, and publishes
 - **`oskac policy sign`, `verify` and `canonical`: a signed authority policy (ADR 0078, #1310).** `oskac policy sign [file] --key <ssh-key>` signs the canonical form of a policy file (JSON with a `version`; default `oska-policy.json`) with your SSH Ed25519 key and writes `<file>.sig`; `oskac policy verify [file] [--policy-key <public-key>]` checks it with `std.sshsig` against a public key from `--policy-key` or `policy.pub` in the Oska home, refuses a changed byte, a wrong or missing key, and a signed version lower than the last accepted one for that key (remembered by the key's fingerprint, so a copy of an old policy at another path is refused too). The default key location, `policy.pub` in the Oska home, is outside the workspace; `--policy-key` accepts any path you give it. A project with no policy stays advisory. See the CLI reference.
 - **`oskac check --guard <base>` reports weakened tests.** It compares the file or package with the git revision `<base>` and reports tests that were removed, renamed, lost assertions, or were newly marked `#[integration]`, in a `weakening` array of the JSON report, with the new verdict `weakened` and exit code 3. With a policy key configured, `--guard` does not replace the policy: both are checked, and either one exits 3. `oskac verify` takes no base, so its guard part still says `not-run`. Nothing to change in a program. See [the CLI reference](docs/guide/cli-reference.md#weakening-guard) (spec #1307, #1315).
 - **The weakening guard reports contracts, `[approved]` and audit sites, and a signed policy can permit a change.** `oskac check --guard` also reports a removed or textually weakened `requires`/`ensures`, a lower contract count, a grown `oska.toml [approved]` and new audit sites. A run that passed before can now exit 3. To approve a flagged refactor, copy its `weakening` entry into `permit_weakening` of the policy and sign it; see [approving a flagged change](docs/guide/cli-reference.md#approving-a-flagged-change) (#1316).
-
-## v0.7.0
-
-Released 2026-12-26.
-
 - **FIPS mode: `oskac check --fips` or `[crypto] fips = true` refuses X25519 used alone (`E0460`).** The hybrid X25519MLKEM768, ML-KEM-768 and ML-KEM-1024 pass; with `tls_hybrid = false`, TLS reaches X25519 alone and is refused. This is the switch and one rule; self-tests, the inventory and the compliance report are spec #569. Oska is not FIPS 140-3 validated.
 - **`oskac crypto`: a CycloneDX crypto report and a crypto baseline (ADR 0062).** `oskac crypto [path]` prints a CBOM of each algorithm and parameter set the program's code can reach, with call sites, NIST quantum level, quantum status and the policy verdict. `--update-baseline=<file>` writes it and `--baseline=<file>` compares: an algorithm added or removed, or a level, status or verdict that changed, exits with 3 until the baseline is updated.
 - **`oskac check` holds a program to an algorithm policy (ADR 0061).** Every std crypto primitive is tagged with its algorithm, and `oskac check` follows the calls from `main` and the tests. `[crypto] policy` in `oska.toml` picks a profile: `default` refuses ML-KEM-512 and ML-DSA-44 (`E0458`), `cnsa-2.0` allows only ML-KEM-1024 and ML-DSA-87, `compat` allows every set. A quantum-vulnerable algorithm (X25519, Ed25519, ECDSA, RSA, ECDH P-256) is a note from 2031-01-01 and an error from 2036-01-01 under `default` and `compat`, and from 2027-01-01 and 2031-01-01 under `cnsa-2.0` (`E0459`). The date is the system clock's; `--today DATE` or `OSKA_TODAY` sets another. `[crypto] tls_hybrid = false` makes `TlsConfig.default()` stop offering X25519MLKEM768. There is no waiver: the profile is the only lever.
@@ -55,6 +38,21 @@ Released 2026-12-26.
 - **`oskac check` lists every syntax error of a broken file and of every file of a package.** The lexer and parser no longer stop at the first syntax error: a broken top-level item is skipped to the next item that starts a line, and each break is one error, so a file with three broken items reports three. A file made of text the lexer cannot read, or an unterminated string, ends at its line, so the items after it still parse. At most 100 errors are listed per file. `oskac build`, `run`, `test`, `fmt` and `fix` still refuse a file with a syntax error (ADR 0066, spec #1222, #1229). Nothing to change in a program; a script that expected one syntax error per run now reads several.
 - **`oskac --help`, `llms.txt`, the guides, the Claude Code plugin's `oska` skill and the `AGENTS.md` template name all five platforms, and `E0393` also lists `wasm32`.** Windows x86_64 builds and runs natively like Linux and macOS. An existing project's `AGENTS.md` keeps the old text until you edit it.
 - **The agent guide, the `AGENTS.md` template and the Claude Code plugin's `oska` skill name `oskac context`, `obligations`, `effects`, `explain-type` and `verify`.** A new guide page, [Asking the checker](docs/guide/agent-queries.md), says when to use each, and the [checker reference](docs/checker.md#agent-queries) documents their JSON shapes, which a test now pins. `oskac verify` prints the verdict `incomplete` (exit code 0), never `ok`, while `oskac check --guard` is not built. To get the new text into a project, update the plugin or re-copy the template section; nothing else to change.
+
+## v0.7.0
+
+Released 2026-12-28.
+
+v0.7.0 ships two Linux builds of `oskac`, so it runs on any Linux, and publishes a container image ([ADR 0022](docs/adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md)). These are the changes you can see:
+
+### Security fixes
+
+- **A changed trust assertion no longer passes as the one that was approved (ADR 0079).** A signed policy now records a digest of each function that holds an audit site, and `oskac check --guard` reports an edit of one. Baselines without digests still read with `--baseline`.
+- **The weakening guard hashes every commit, tree and blob of the base again**, so a forged file in `.git/objects` is refused.
+- **A grant wider than the signed policy says what to sign for it**, `oskac run --grant` with no policy key and `oskac verify --baseline` say their result is advisory, and the guard no longer reads a method named `scope` as a task scope.
+
+### Changes
+
 - **A new `.assume_trusted()` is listed as a widening (ADR 0079, #1314).** The authority diff of `oskac check --baseline` and `--grant`, and the diff an `unauthorized` check asks a person to sign, list a function with a new trust assertion outside a `test` under `widened` (`+assume_trusted`), besides `new_audit_sites`. A tool that reads `widened[].gained` as capability names must allow `assume_trusted`.
 - **The Claude Code Stop gate runs the authority policy and the weakening guard (ADR 0078, #1317).** With a policy key configured, `oskac hook claude --event=stop` blocks a program the signed policy does not cover, and a weakening that `permit_weakening` does not list. The policy must now name `guard_base`, the full id of a reviewed commit, and the gate blocks without it: add it, raise `version` and sign again. The guard also compares with `HEAD`, a removed package blocks, the gate searches from the top of the repository (not only the hook input's `cwd`) and checks packages nested in a package, `git` is run so that repository configuration cannot execute a command, and the hook takes `--policy` and `--policy-key`.
 - **The signed authority policy also covers `[approved]`, the grant, classification ceilings and protected files (ADR 0078, #1312).** With a policy key configured, `oskac check`, `run`, `build`, `release` and `profile --main` exit 3, `unauthorized`, when `oska.toml [approved]` names a kind the policy's `approved` does not, when the program or a `--grant` file goes past its `grant`, when a ceiling is above its `ceilings`, or when a file in `protected` changed or is a symlink. A policy with an unknown top-level field is now refused; remove it.
