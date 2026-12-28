@@ -1,0 +1,10 @@
+$ oskac check const_in_a_body.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+const_in_a_body.osk:2:5: error[E0100]: `const` declares a constant at module level only; inside a function, write `let x = 1` (bytes 16..21)
+--- file const_in_a_body.osk
+fn main() {
+    const x = 1
+}

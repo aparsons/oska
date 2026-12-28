@@ -1,0 +1,11 @@
+$ oskac check method_def.osk
+exit: 1
+--- stdout
+--- stderr
+method_def.osk:3:5: error[E0101]: Oska has no `def`: declare a function with `fn`, giving each parameter a type, as `fn add(a: Int, b: Int) -> Int { return a + b }` (bytes 41..44)
+--- file method_def.osk
+struct Point { x: Int }
+impl Point {
+    def get(self) {
+    }
+}

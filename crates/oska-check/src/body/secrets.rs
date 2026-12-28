@@ -83,7 +83,7 @@ impl Body<'_, '_, '_> {
 
     /// Whether a value of type `ty` holds a `Secret` anywhere inside: in a
     /// type argument, or in a field of a struct or a variant of an enum.
-    fn holds_secret(&self, ty: &Ty) -> bool {
+    pub(super) fn holds_secret(&self, ty: &Ty) -> bool {
         self.holds_secret_in(&self.infer.resolve(ty), &mut Vec::new())
     }
 
@@ -125,6 +125,7 @@ impl Body<'_, '_, '_> {
     /// hold a secret anywhere (`E0350`), and it must be `Display`.
     pub(super) fn interpolated_hole(&mut self, ty: &Ty, span: Span) {
         if self.holds_secret(ty) {
+            self.refused_secrets.push((span, span));
             self.error(
                 codes::SECRET_INTERPOLATED,
                 "a `Secret` cannot be interpolated, nor a value that holds one; read its \
@@ -186,6 +187,9 @@ impl Body<'_, '_, '_> {
         other: &Expr,
         other_secret: bool,
     ) {
+        if !other_secret {
+            self.refused_secrets.push((expr.span, secret.0.span));
+        }
         let (fix, applicability) = self.constant_time_eq(op, secret, other, other_secret);
         self.out.diagnostics.push(
             Diagnostic::new(codes::SECRET_COMPARED, COMPARED, expr.span)
@@ -256,6 +260,14 @@ impl Body<'_, '_, '_> {
     }
 }
 
+/// The one value of two that is a secret, when only one is.
+fn one_of(lhs: Option<Span>, rhs: Option<Span>) -> Option<Span> {
+    match (lhs, rhs) {
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        _ => None,
+    }
+}
+
 /// The operands of an arithmetic, bitwise, shift or ordering operator, as
 /// [`Body::secret_operands`] finds them.
 pub(super) enum Operands {
@@ -317,15 +329,24 @@ impl Body<'_, '_, '_> {
         // call's result as `Bool` where it is a `Secret<Bool>`.
         let ty = self.infer(cond);
         if self.is_secret(&ty) {
-            self.secret_branch(what, cond.span, None);
+            self.secret_branch(what, cond.span, Some(cond.span), None);
             return Ty::Error;
         }
         self.expect(&ty, &Ty::bool(), cond.span)
     }
 
     /// Report a secret that would decide a branch as `what` (`E0353`), at
-    /// `span`, with `fix` as the replacement of the spanned source.
-    pub(super) fn secret_branch(&mut self, what: &str, span: Span, fix: Option<String>) {
+    /// `span`, with `fix` as the replacement of the spanned source. `value`
+    /// is where the secret is, when only one value there is one.
+    pub(super) fn secret_branch(
+        &mut self,
+        what: &str,
+        span: Span,
+        value: Option<Span>,
+        fix: Option<String>,
+    ) {
+        self.refused_secrets
+            .extend(value.map(|value| (span, value)));
         let mut diagnostic = Diagnostic::new(
             codes::SECRET_BRANCH,
             format!(
@@ -366,7 +387,12 @@ impl Body<'_, '_, '_> {
             let argument = &self.src[rhs.span.start..rhs.span.end];
             format!("{receiver}.{method}({argument})")
         });
-        self.secret_branch(&format!("an operand of `{}`", op.text()), expr.span, fix);
+        let value = one_of(
+            lhs_secret.then_some(lhs.span),
+            rhs_secret.then_some(rhs.span),
+        );
+        let what = format!("an operand of `{}`", op.text());
+        self.secret_branch(&what, expr.span, value, fix);
         Ty::Error
     }
 
@@ -376,7 +402,8 @@ impl Body<'_, '_, '_> {
         let ty = self.infer(operand);
         if self.is_secret(&ty) {
             let fix = format!("{}.not()", self.postfix_operand(operand));
-            self.secret_branch("the operand of `!`", expr.span, Some(fix));
+            let value = Some(operand.span);
+            self.secret_branch("the operand of `!`", expr.span, value, Some(fix));
             return Ty::Error;
         }
         self.expect(&ty, &Ty::bool(), operand.span)
@@ -416,6 +443,11 @@ impl Body<'_, '_, '_> {
                 second: second_ty,
             };
         }
+        let only_secret = one_of(
+            first_inner.is_some().then_some(first.span),
+            second_inner.is_some().then_some(second.span),
+        );
+        let refused = only_secret.map(|value| (expr.span, value));
         let text = op.text();
         let rhs_secret = if std::ptr::eq(second, rhs) {
             second_inner.is_some()
@@ -424,6 +456,7 @@ impl Body<'_, '_, '_> {
         };
         match op {
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                self.refused_secrets.extend(refused);
                 self.error(
                     codes::SECRET_ORDERED,
                     format!("`{text}` on a secret: {ORDERED}"),
@@ -432,6 +465,7 @@ impl Body<'_, '_, '_> {
                 return Operands::Error;
             }
             BinaryOp::Div | BinaryOp::Rem => {
+                self.refused_secrets.extend(refused);
                 self.error(
                     codes::SECRET_VARIABLE_TIME,
                     format!(
@@ -444,7 +478,7 @@ impl Body<'_, '_, '_> {
                 return Operands::Error;
             }
             BinaryOp::Shl | BinaryOp::Shr if rhs_secret => {
-                self.secret_amount(expr.span);
+                self.secret_amount(expr.span, rhs.span);
                 return Operands::Error;
             }
             _ => {}
@@ -507,8 +541,10 @@ impl Body<'_, '_, '_> {
         Some(ty.clone())
     }
 
-    /// Report a secret shift or rotation amount at `span` (`E0355`).
-    pub(super) fn secret_amount(&mut self, span: Span) {
+    /// Report the secret shift or rotation amount `value` at `span`
+    /// (`E0355`).
+    pub(super) fn secret_amount(&mut self, span: Span, value: Span) {
+        self.refused_secrets.push((span, value));
         self.error(
             codes::SECRET_VARIABLE_TIME,
             "a secret cannot be a shift or rotation amount: an amount out of range panics, so \
@@ -531,8 +567,9 @@ impl Body<'_, '_, '_> {
             return self.expect(&ty, param, value.span);
         }
         if position == Position::Rotation {
-            self.secret_amount(value.span);
+            self.secret_amount(value.span, value.span);
         } else {
+            self.refused_secrets.push((value.span, value.span));
             self.error(
                 codes::SECRET_ADDRESS,
                 "a secret cannot be an index, an offset or a length: it would decide which \
