@@ -6407,6 +6407,9 @@ pub fn scope_quiet(owner: Int) {
         if rt_mem_threads() != 0 {
             mutex_unlock(pool_word(0))
         }
+        // No task of the scope runs on a worker now (`running` was 0), so
+        // the queue cannot change under this decision, except by tasks
+        // that the block itself starts.
         if earlier == 0 {
             raise_task_panic(first)
         }

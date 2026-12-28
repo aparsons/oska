@@ -130,7 +130,7 @@ fn main(io: Stdout) -> Result<(), IoError> {
 /// leaked, which the run's exit would not show, so this test is only a
 /// guard against a crash or a lost result.
 #[test]
-fn scopes_in_a_loop_finish_every_task_and_keep_the_results() {
+fn scopes_in_a_loop_keep_their_results() {
     let src = "fn main(io: Stdout) -> Result<(), IoError> {
     let big = \"x\".repeat(4096)
     var total = 0
@@ -186,4 +186,44 @@ fn main(io: Stdout) -> Result<(), IoError> {
     // Rounds 1, 2, 4 and 5 add their task's result; round 3 continues
     // and round 6 breaks, each after the scope has waited for its task.
     same_threaded("a scope left early", src, "15990\n");
+}
+
+/// Two panicking tasks nobody joins: the first spawned is slow and the
+/// second is fast, so the second panics first on a worker. The end of the
+/// block must still report the first's panic, as the plain build does.
+/// The race that `scope_quiet` closes is a gap of a few instructions
+/// between a worker taking a task off the pool and counting it as running,
+/// so no program forces it: this test and `atomic_tests`'s first-panic
+/// test catch it only now and then (once in about 20 runs of the second).
+#[test]
+fn a_slow_earlier_panic_comes_before_a_fast_later_one() {
+    let src = "fn slow_boom(n: Int) -> Int {
+    var sum = 0
+    var i = 0
+    while i < 200000 {
+        sum = sum + i % 7
+        i = i + 1
+    }
+    [1, 2].at(n + sum - sum)
+}
+
+fn fast_boom(n: Int) -> Int {
+    [1].at(n)
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    scope |s| {
+        let _ = s.spawn(|| slow_boom(5))
+        let _ = s.spawn(|| fast_boom(6))
+        let _ = s.spawn(|| fast_boom(7))
+    }
+    io.println(\"not reached\")
+}
+";
+    let plain = build_run_all(src, false);
+    assert_eq!(plain.0, 101, "{plain:?}");
+    assert!(plain.2.contains("index 5 is out of bounds"), "{plain:?}");
+    for run in 0..RUNS {
+        assert_eq!(build_run_all(src, true), plain, "threaded run {run}");
+    }
 }
