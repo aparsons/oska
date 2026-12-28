@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::hook::{scratch, symlink_file, write_all, MANIFEST};
-use common::portable::{keygen, output_with_input, set_home, Scratch};
+use common::portable::{keygen, set_home, Scratch};
 
 const PROGRAM: &str = "\
 fn main() {
@@ -163,6 +163,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 #[cfg(unix)]
 #[test]
 fn the_stop_gate_compares_one_copy_of_the_package_with_both_bases() {
+    use common::portable::output_with_input;
     use std::os::unix::fs::PermissionsExt;
 
     let p = keyed!("workspace-one-read");
