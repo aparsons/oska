@@ -934,6 +934,17 @@ fn main(io: Stdout) -> Result<(), IoError> {
 }"#,
     ),
     (
+        "CryptoKey.take_unchecked_length",
+        Run::Main,
+        r#"fn main(io: Stdout) -> Result<(), IoError> {
+    let made: Result<CryptoKey<4>, KeyLengthError> = CryptoKey.take_unchecked_length(Secret.new(Bytes.from_hex("01020304").unwrap_or(Bytes.new())), 4)
+    match made {
+        Ok(_) => io.println("made")
+        Err(_) => io.println("refused")
+    }
+}"#,
+    ),
+    (
         "CryptoKey.expose",
         Run::Main,
         r#"fn main(io: Stdout) -> Result<(), IoError> {
