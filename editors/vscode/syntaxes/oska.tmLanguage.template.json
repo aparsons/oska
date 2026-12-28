@@ -67,7 +67,10 @@
         "2": { "name": "punctuation.definition.attribute.oska" }
       },
       "endCaptures": { "0": { "name": "punctuation.definition.attribute.oska" } },
-      "patterns": [{ "name": "entity.other.attribute-name.oska", "match": "[A-Za-z_][A-Za-z0-9_]*" }]
+      "patterns": [
+        { "include": "#string" },
+        { "name": "entity.other.attribute-name.oska", "match": "[A-Za-z_][A-Za-z0-9_]*" }
+      ]
     },
     "float": {
       "name": "constant.numeric.float.oska",
