@@ -352,19 +352,23 @@ fn the_label_of_a_record_a_wrong_key_cannot_open_is_not_shown() {
 #[test]
 fn the_label_code_adds_no_audit_site() {
     let source = include_str!("../../oska-check/src/std/store.osk");
-    // The one audit site is the approval summary of the agent tools (a key
-    // escaped and cut to 64 bytes, #1074); the label code has none.
+    // Two audit sites, neither in the label code: the approval summary of the
+    // agent tools (a key escaped and cut to 64 bytes, #1074) and the bytes of
+    // an ML-DSA checkpoint signature, which `Signature65.from_bytes` checks
+    // for length and `verify_65` checks for validity (#1373).
     let audits = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".assume_trusted("))
         .count();
-    assert_eq!(audits, 1);
+    assert_eq!(audits, 2);
     assert!(source.contains("let safe = shown.assume_trusted()"));
     let exposures = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".expose("))
         .count();
-    assert_eq!(exposures, 1);
+    // `reveal` (a sealed or opened secret as bytes) and the ML-DSA checkpoint
+    // key, taken out of its `CryptoKey` once per signature (#1373).
+    assert_eq!(exposures, 2);
 }
 
 // ---- reads on demand (#1096) ---------------------------------------------------------
