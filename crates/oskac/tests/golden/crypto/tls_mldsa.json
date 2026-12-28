@@ -27,7 +27,7 @@
       },
       "evidence": {
         "occurrences": [
-          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 10, "offset": 11, "additionalContext": "main"}
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
         ]
       },
       "properties": [
@@ -48,7 +48,7 @@
       },
       "evidence": {
         "occurrences": [
-          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 10, "offset": 11, "additionalContext": "main"}
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
         ]
       },
       "properties": [
@@ -69,7 +69,7 @@
       },
       "evidence": {
         "occurrences": [
-          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 10, "offset": 11, "additionalContext": "main"}
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
         ]
       },
       "properties": [
@@ -91,7 +91,7 @@
       },
       "evidence": {
         "occurrences": [
-          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 5, "offset": 5, "additionalContext": "signature_ok"}
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 6, "offset": 5, "additionalContext": "signature_ok"}
         ]
       },
       "properties": [
@@ -113,7 +113,7 @@
       },
       "evidence": {
         "occurrences": [
-          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 10, "offset": 11, "additionalContext": "main"}
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
         ]
       },
       "properties": [
@@ -134,7 +134,7 @@
       },
       "evidence": {
         "occurrences": [
-          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 10, "offset": 11, "additionalContext": "main"}
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
         ]
       },
       "properties": [
@@ -155,7 +155,7 @@
       },
       "evidence": {
         "occurrences": [
-          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 10, "offset": 11, "additionalContext": "main"}
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
         ]
       },
       "properties": [

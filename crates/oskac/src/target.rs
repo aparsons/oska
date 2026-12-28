@@ -134,7 +134,6 @@ pub(crate) fn on_package(
             fips: flags.fips,
             ..oska_check::CryptoSettings::default()
         },
-        ..oska_check::CheckOptions::default()
     };
     let cached = cache::Cached::new(store, cache::package_sources(dir, &package, &refused));
     if let Command::Check(gate) = command {
