@@ -134,7 +134,10 @@ pub(crate) fn check_package_unfixed(package: &Package, options: CheckOptions) ->
         .as_deref()
         .map(|text| parse_manifest(MANIFEST_PATH, text))
     {
+        let fips = options.crypto.fips;
         options.crypto = manifest.crypto;
+        // `oskac check --fips` adds FIPS mode to the manifest's settings.
+        options.crypto.fips |= fips;
     }
     let manifest_errors = package.manifest.as_deref().and_then(|text| {
         match parse_manifest(MANIFEST_PATH, text) {

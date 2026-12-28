@@ -313,6 +313,10 @@ fn codes_of(code: &str, example: &Example) -> BTreeSet<String> {
             oska_check::CheckOptions {
                 release,
                 policy_date,
+                crypto: oska_check::CryptoSettings {
+                    fips: example.words.iter().any(|w| w == "fips"),
+                    ..oska_check::CryptoSettings::default()
+                },
                 ..oska_check::CheckOptions::default()
             },
         );

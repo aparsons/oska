@@ -1058,7 +1058,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0360` | A name declared by an imported `std` module but not exported by it, written unqualified; or something private to a `std` module written in Oska, such as `std.json`, used from a program: an item, a field, or a struct with private fields, built or matched. Spans the name, or the constructor or pattern. | None: the module keeps it private. | — |
 | `E0400` | `oska.toml` is malformed: a table header with no `]`, a key with no `=`, no value after `=`, a string that is not closed or has an unknown escape (`\u` and `\U` take exactly 4 and 8 hex digits), text after a value, a carriage return not followed by a line feed, a byte-order mark, or text that is not UTF-8. Spans the offending text; the manifest's path, line and column are in the report. A byte-order mark, or a bare carriage return, is reported alone. | Remove a byte-order mark. | machine |
 | `E0401` | `oska.toml` uses TOML outside the strict subset (tables, single-line strings, arrays of strings, comments). The message names the feature: dotted keys, dates, multiline strings, inline tables, arrays of tables, quoted keys, integers, floats, booleans, or nested arrays. Spans the unsupported text. | None. | — |
-| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version`, `oska` and `edition`), `[dependencies]`, `[approved]` and `[crypto]` (keys `policy` and `tls_hybrid`). A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
+| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version`, `oska` and `edition`), `[dependencies]`, `[approved]` and `[crypto]` (keys `policy`, `tls_hybrid` and `fips`). A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
 | `E0404` | `oska.toml` has no `[package]` table (spans the start of the file), or `[package]` has no `name` or no `version` (spans the table's name). | None. | — |
 | `E0405` | A value of the wrong kind: in `[package]`, `name`, `version` or `oska` given as an array; a dependency that is an array, not a string; in `[crypto]`, a `policy` that is not `default`, `cnsa-2.0` or `compat`, or a `tls_hybrid` that is not `true` or `false`; an approval that is a string, not an array of kinds; in `[package]`, a `name` that is not snake_case, or a `version` or `oska` that is not semver (`MAJOR.MINOR.PATCH`, with an optional `-prerelease` and `+build`). Spans the value. | None. | — |
 | `E0406` | A key written twice in `[package]`, an alias written twice in `[dependencies]` or in `[approved]`, or a table written twice. Spans the second one's name. | None. | — |
@@ -1102,6 +1102,7 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0457` | An `impl` gives a length that is not an integer, or a sum or product of integers and the lengths of its own type parameters, such as `5 - 1` or a type name. Spans the value (ADR 0071). | None: write the length with integers, `+`, `*` and `A.EK` of the impl's own type parameters. | — |
 | `E0458` | `oskac check` found a call that reaches a parameter set the project's `[crypto] policy` does not allow: ML-KEM-512 and ML-DSA-44 under `default`, anything but ML-KEM-1024 and ML-DSA-87 under `cnsa-2.0`. Spans the call that reaches it; the message names the function that does (ADR 0061). | None: use the parameter set the message names, or set `[crypto] policy = "compat"` in `oska.toml`. | — |
 | `E0459` | `oskac check` found a call that reaches a quantum-vulnerable algorithm (X25519, Ed25519, ECDSA, RSA, ECDH P-256) on or after the date the policy disallows it: 2036-01-01 under `default` and `compat`, 2031-01-01 under `cnsa-2.0`. From the earlier deprecation date it is a note and refuses nothing. The date is the system clock's, or `--today DATE` or `OSKA_TODAY` (ADR 0061). Spans the call that reaches it. | None: move to ML-KEM or ML-DSA, with the hybrid until peers support it. | — |
+| `E0460` | FIPS mode (`[crypto] fips = true` in `oska.toml`, or `oskac check --fips`) found a call that reaches X25519 with no ML-KEM beside it, which the mode refuses; with `[crypto] tls_hybrid = false`, a call that reaches X25519 through TLS is one too. The hybrid X25519MLKEM768, ML-KEM-768 and ML-KEM-1024 pass. Spans the call. FIPS mode uses only approved algorithms, implemented in Oska: Oska is not FIPS 140-3 validated (ADR 0061). | None: use the hybrid (`std.hybrid`, or `tls_hybrid = true`) or ML-KEM. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -3708,5 +3709,31 @@ fn main(io: Stdout) -> Result<(), IoError> {
 ```oska fixed=E0459 today=2036-01-01
 fn main(io: Stdout) -> Result<(), IoError> {
     io.println("no signature to check")
+}
+```
+
+#### `E0460`
+
+```oska error=E0460 fips
+use std.x25519
+
+fn main(io: Stdout, env: Env) -> Result<(), IoError> {
+    let secret = env.secret("KEY").to_bytes()
+    match x25519.public_key(secret) {
+        Some(_) => io.println("ok")
+        None => io.println("no")
+    }
+}
+```
+
+```oska fixed=E0460 fips
+use std.hybrid
+
+fn main(io: Stdout, env: Env) -> Result<(), IoError> {
+    let random = env.secret("KEY").to_bytes()
+    match hybrid.client_keygen(random) {
+        Ok(_) => io.println("ok")
+        Err(_) => io.println("no")
+    }
 }
 ```

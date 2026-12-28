@@ -98,6 +98,11 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
+    // Only `check` holds a program to FIPS mode.
+    if flags.fips && positional.first() != Some(&"check") {
+        eprint!("{USAGE}");
+        return ExitCode::from(2);
+    }
     // Only `check` holds a program to the algorithm policy.
     if crate::policy_date::was_given() && !matches!(positional.first(), Some(&("check" | "crypto")))
     {

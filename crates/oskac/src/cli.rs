@@ -15,7 +15,7 @@ USAGE:
                                            with an error node for each broken
                                            item
     oskac check [path | -] [--format=json] [--release] [--no-cache] [--today DATE]
-                [--locked] [--package-cache=<dir>]
+                [--fips] [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>
                 | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
@@ -316,6 +316,9 @@ pub(crate) struct Flags {
     /// `--no-identify`: `oskac self check` does not compare this binary with
     /// the release's signed checksums.
     pub(crate) no_identify: bool,
+    /// `--fips`: `oskac check` also holds the program to FIPS mode, which
+    /// refuses X25519 used alone (ADR 0061, ticket #1374).
+    pub(crate) fips: bool,
     /// `--tables`: `oskac lex` prints the lexer's keyword, operator and
     /// literal tables as JSON instead of a file's tokens.
     pub(crate) tables: bool,
@@ -554,6 +557,7 @@ impl CommandLine {
                 "--no-agent-files" => line.flags.no_agent_files = true,
                 "--update" => line.flags.update = true,
                 "--no-identify" => line.flags.no_identify = true,
+                "--fips" => line.flags.fips = true,
                 "--tables" => line.flags.tables = true,
                 "--recover" => line.flags.recover = true,
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
@@ -685,6 +689,7 @@ mod tests {
                 no_agent_files: false,
                 update: false,
                 no_identify: false,
+                fips: false,
                 tables: false,
                 recover: false,
                 allow_downgrade: false,

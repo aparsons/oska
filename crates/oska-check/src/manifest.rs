@@ -134,6 +134,9 @@ pub struct CryptoSettings {
     /// `tls_hybrid`: whether `TlsConfig.default()` offers X25519MLKEM768.
     /// `true` unless the manifest says `false`.
     pub tls_hybrid: bool,
+    /// `fips`: FIPS mode, which refuses X25519 used alone (ticket #1374).
+    /// `false` unless the manifest says `true` or `oskac check --fips`.
+    pub fips: bool,
 }
 
 impl Default for CryptoSettings {
@@ -141,6 +144,7 @@ impl Default for CryptoSettings {
         CryptoSettings {
             profile: crate::crypto_policy::Profile::Default,
             tls_hybrid: true,
+            fips: false,
         }
     }
 }
@@ -1340,12 +1344,12 @@ impl Parser<'_> {
     /// A key of `[crypto]`: `policy` is a profile name, `tls_hybrid` a
     /// boolean (ADR 0061).
     fn crypto_key(&mut self, key: &str, key_span: Span, value: Value, value_span: Span) {
-        const KEYS: &[&str] = &["policy", "tls_hybrid"];
+        const KEYS: &[&str] = &["policy", "tls_hybrid", "fips"];
         if !KEYS.contains(&key) {
             let d = suggest::unknown(
                 codes::MANIFEST_UNKNOWN,
                 format!(
-                    "unknown key `{key}` in `[crypto]`; the keys are `policy` and `tls_hybrid`"
+                    "unknown key `{key}` in `[crypto]`; the keys are `policy`, `tls_hybrid` and `fips`"
                 ),
                 key,
                 key_span,
@@ -1380,10 +1384,11 @@ impl Parser<'_> {
                 "`policy` must be a string: `default`, `cnsa-2.0` or `compat`",
                 value_span,
             ),
-            (_, Value::Bool(on)) => self.crypto.tls_hybrid = on,
+            ("tls_hybrid", Value::Bool(on)) => self.crypto.tls_hybrid = on,
+            ("fips", Value::Bool(on)) => self.crypto.fips = on,
             _ => self.error(
                 codes::MANIFEST_VALUE,
-                "`tls_hybrid` must be `true` or `false`",
+                format!("`{key}` must be `true` or `false`"),
                 value_span,
             ),
         }

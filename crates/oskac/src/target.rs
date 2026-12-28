@@ -130,6 +130,10 @@ pub(crate) fn on_package(
         embedded_assets,
         // Only `oskac check` holds the program to the algorithm policy.
         policy_date: matches!(command, Command::Check(_)).then_some(today),
+        crypto: oska_check::CryptoSettings {
+            fips: flags.fips,
+            ..oska_check::CryptoSettings::default()
+        },
         ..oska_check::CheckOptions::default()
     };
     let cached = cache::Cached::new(store, cache::package_sources(dir, &package, &refused));
@@ -153,7 +157,7 @@ pub(crate) fn on_package(
             None if !package.dependencies.is_empty() => render_report(&check(), json, dir).emit(),
             None => cached
                 .check(
-                    &check_flags(json, flags.release, &today.to_string()),
+                    &check_flags(json, flags.release, flags.fips, &today.to_string()),
                     || render_report(&check(), json, dir),
                 )
                 .emit(),

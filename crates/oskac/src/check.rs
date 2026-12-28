@@ -32,7 +32,12 @@ pub(crate) fn check_file(
 pub(crate) fn check_source(
     path: &str,
     src: &str,
-    Flags { json, release, .. }: Flags,
+    Flags {
+        json,
+        release,
+        fips: flags_fips,
+        ..
+    }: Flags,
     gate: Option<Gate>,
     store: Option<&cache::Store>,
 ) -> ExitCode {
@@ -50,6 +55,10 @@ pub(crate) fn check_source(
             oska_check::CheckOptions {
                 release,
                 policy_date: Some(today),
+                crypto: oska_check::CryptoSettings {
+                    fips: flags_fips,
+                    ..oska_check::CryptoSettings::default()
+                },
                 ..oska_check::CheckOptions::default()
             },
         )
@@ -59,16 +68,17 @@ pub(crate) fn check_source(
         // A policy is verified on every check, so nothing is reused.
         None if crate::policy_gate::enforced() => finish_check(&check(), json, path, gate),
         None => cache::Cached::new(store, cache::file_sources(path, src))
-            .check(&check_flags(json, release, &today.to_string()), || {
-                render_report(&check(), json, path)
-            })
+            .check(
+                &check_flags(json, release, flags_fips, &today.to_string()),
+                || render_report(&check(), json, path),
+            )
             .emit(),
     }
 }
 
 /// The flags that change what `oskac check` prints, for its cache key: the
 /// date too, because the algorithm policy has dates.
-pub(crate) fn check_flags(json: bool, release: bool, today: &str) -> Vec<Vec<u8>> {
+pub(crate) fn check_flags(json: bool, release: bool, fips: bool, today: &str) -> Vec<Vec<u8>> {
     vec![
         if json {
             b"json".to_vec()
@@ -81,6 +91,11 @@ pub(crate) fn check_flags(json: bool, release: bool, today: &str) -> Vec<Vec<u8>
             b"debug".to_vec()
         },
         today.as_bytes().to_vec(),
+        if fips {
+            b"fips".to_vec()
+        } else {
+            b"open".to_vec()
+        },
     ]
 }
 

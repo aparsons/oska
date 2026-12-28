@@ -16,7 +16,7 @@ USAGE:
                                            with an error node for each broken
                                            item
     oskac check [path | -] [--format=json] [--release] [--no-cache] [--today DATE]
-                [--locked] [--package-cache=<dir>]
+                [--fips] [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>
                 | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
@@ -330,6 +330,7 @@ USAGE:
 | `--package-cache=<dir>` | `check`, `run`, `test`, `build`, `release`, `audit` | Read dependencies from the package cache in `<dir>`. It beats `OSKA_PACKAGE_CACHE`, which beats `packages` in the Oska home (`$OSKA_HOME/packages`, else `~/.oska/packages`). Reading never writes the cache, so a read-only directory works, such as one mounted into CI. An empty value, a repeated flag, or the flag on any other command is a usage error (exit code 2). |
 | `--no-cache` | `check`, `run`, `test`, `build`, `release` | Neither read nor write the [build cache](#oskac-cache). Any other command refuses it as a usage error (exit code 2). |
 | `--today` | `check`, `crypto` | Hold the program to the algorithm policy of `[crypto]` as of the date after it (such as `--today 2031-01-01`), not the system clock's. The `OSKA_TODAY` variable does the same. Any other command refuses it as a usage error. |
+| `--fips` | `check` | Also hold the program to FIPS mode, as `[crypto] fips = true` does: X25519 used alone is `E0460`. Oska is not FIPS 140-3 validated. Any other command refuses it as a usage error. |
 
 ## `oskac lex`
 

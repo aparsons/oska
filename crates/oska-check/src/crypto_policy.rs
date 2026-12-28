@@ -243,6 +243,47 @@ pub fn check(program: &Program, policy: Policy, own: &dyn Fn(usize) -> bool) -> 
     findings
 }
 
+/// FIPS mode (ticket #1374): the call sites in the program's own code that
+/// reach X25519 and no ML-KEM, which the mode refuses (`E0460`); with the
+/// TLS hybrid off (`tls_hybrid = false`), every call that reaches X25519
+/// is one, because TLS then offers X25519 alone. A call that reaches the
+/// hybrid reaches ML-KEM too, so it passes.
+pub fn fips_findings(
+    program: &Program,
+    tls_hybrid: bool,
+    own: &dyn Fn(usize) -> bool,
+) -> Vec<Diagnostic> {
+    let mut sites: BTreeMap<(usize, usize), (String, Span, bool, bool)> = BTreeMap::new();
+    each_reach(program, own, &mut |name, span, algorithm| {
+        let entry = sites
+            .entry((span.start, span.end))
+            .or_insert_with(|| (name.to_string(), span, false, false));
+        match algorithm.family.as_str() {
+            "X25519" => entry.2 = true,
+            "ML-KEM" => entry.3 = true,
+            _ => {}
+        }
+    });
+    sites
+        .into_values()
+        .filter(|(_, _, x25519, ml_kem)| *x25519 && (!*ml_kem || !tls_hybrid))
+        .map(|(name, span, _, _)| {
+            let why = if tls_hybrid {
+                "with no ML-KEM beside it"
+            } else {
+                "because `[crypto] tls_hybrid = false` leaves it alone"
+            };
+            Diagnostic::new(
+                crate::codes::FIPS_X25519_ALONE,
+                format!(
+                    "`{name}` reaches X25519 {why}, and FIPS mode refuses X25519 alone; fix: use the hybrid X25519MLKEM768 (`std.hybrid`, or `tls_hybrid = true`) or ML-KEM-768 or ML-KEM-1024. FIPS mode uses only approved algorithms, implemented in Oska: Oska is not FIPS 140-3 validated"
+                ),
+                span,
+            )
+        })
+        .collect()
+}
+
 /// What the policy says of one algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {

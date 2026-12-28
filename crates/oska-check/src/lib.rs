@@ -310,6 +310,7 @@ pub(crate) mod codes {
     pub const IMPL_LENGTH_VALUE: &str = "E0457";
     pub const PARAMETER_SET_NOT_ALLOWED: &str = "E0458";
     pub const QUANTUM_VULNERABLE: &str = "E0459";
+    pub const FIPS_X25519_ALONE: &str = "E0460";
 }
 
 /// Options that change what is checked.
@@ -1270,6 +1271,19 @@ fn check_source(
         }
         diagnostics.extend(found.errors);
         notes.extend(found.notes);
+    }
+    // FIPS mode: X25519 used alone is refused (ticket #1374).
+    if options.crypto.fips {
+        if let Some(checked) = &program {
+            let found =
+                crypto_policy::fips_findings(checked, options.crypto.tls_hybrid, &|offset| {
+                    !modules.in_std(offset)
+                });
+            if !found.is_empty() {
+                program = None;
+            }
+            diagnostics.extend(found);
+        }
     }
     // An intrinsic name is also an unknown name; E0209 says it better.
     let refused: Vec<_> = diagnostics

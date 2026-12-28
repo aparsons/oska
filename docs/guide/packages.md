@@ -80,11 +80,12 @@ A dependency is a package that another package uses. Dependencies work offline o
 [crypto]
 policy = "default"
 tls_hybrid = true
+fips = false
 ```
 
 `policy` is `default`, `cnsa-2.0` or `compat`. `default` refuses ML-KEM-512 and ML-DSA-44 (`E0458`); `cnsa-2.0` allows only ML-KEM-1024 and ML-DSA-87; `compat` allows every parameter set. Under `default` and `compat`, a quantum-vulnerable algorithm (X25519, Ed25519, ECDSA, RSA, ECDH P-256) is a note from 2031-01-01 and an error from 2036-01-01 (`E0459`); under `cnsa-2.0` the dates are 2027-01-01 and 2031-01-01. The check uses the system clock's date; `oskac check --today 2031-01-01` or the `OSKA_TODAY` variable gives another. No finding can be waived: change the profile, or the code.
 
-`tls_hybrid` is `true` unless the manifest says `false`. With `false`, `TlsConfig.default()` does not offer X25519MLKEM768 and a handshake uses X25519 alone, which the policy dates. A value that is not one of these is `E0405`, and any other key in `[crypto]` is `E0402`. `[crypto]` is the one table that takes a boolean.
+`tls_hybrid` is `true` unless the manifest says `false`. With `false`, `TlsConfig.default()` does not offer X25519MLKEM768 and a handshake uses X25519 alone, which the policy dates. A value that is not one of these is `E0405`, and any other key in `[crypto]` is `E0402`. `fips` is `false` unless the manifest says `true`, or `oskac check --fips` is given. FIPS mode refuses X25519 used alone (`E0460`): a call that reaches X25519 with no ML-KEM beside it, or any call that reaches it through TLS when `tls_hybrid = false`. The hybrid X25519MLKEM768, ML-KEM-768 and ML-KEM-1024 pass. FIPS mode uses only approved algorithms, implemented in Oska. **Oska is not FIPS 140-3 validated**: it has no CMVP certificate, and the mode is a check, not a validation. `[crypto]` is the one table that takes a boolean.
 
 ### Writing `[dependencies]` and `[approved]`
 
