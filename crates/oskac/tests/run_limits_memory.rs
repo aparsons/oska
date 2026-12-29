@@ -154,9 +154,12 @@ fn max_memory_on_any_command_but_run_is_a_usage_error() {
     for command in ["check", "test", "build", "fix"] {
         let output = oskac_in(&dir, &[command, "main.osk", "--max-memory=67108864"]);
         assert_eq!(output.status.code(), Some(2), "{command}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("\nUSAGE:\n"),
-            "{command}: {output:?}"
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "error: `oskac {command}` does not take --max-memory, which is taken by \
+                 `oskac run` and `oskac profile`\n"
+            )
         );
     }
 }

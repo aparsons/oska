@@ -92,7 +92,7 @@ pub(crate) fn command(request: &Request<'_>) -> ExitCode {
     }
 }
 
-fn usage(json: bool) -> ExitCode {
+pub(crate) fn usage(json: bool) -> ExitCode {
     let message = "usage: oskac policy sign [file] --key <ssh-key>, oskac policy verify [file] \
                    [--policy-key <public-key>], or oskac policy canonical [file]";
     if json {

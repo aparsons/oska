@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The command line: the usage text, the flags and their parser.
+//! The command line: the usage text, the flags and their parser. Which
+//! command takes which flag is in `flag_rules.rs`.
+
+use crate::flag_rules::{self, Flag, Mode, MODES};
 
 pub(crate) const USAGE: &str = "\
 oskac - the Oska compiler
@@ -398,6 +401,8 @@ pub(crate) struct CommandLine {
     /// empty when it was given with no `=<key-source>`.
     pub(crate) embed_encrypt: Option<String>,
     pub(crate) program_args: Vec<String>,
+    /// Every flag given, in order, whether or not its value is good.
+    pub(crate) given: Vec<Flag>,
 }
 
 impl CommandLine {
@@ -418,21 +423,24 @@ impl CommandLine {
         };
         let mut args = args.into_iter().peekable();
         while let Some(arg) = args.next() {
+            let flag = written(&arg);
             if let Some(taken) = crate::limits::take_flag(&mut line.limits, &arg) {
+                line.given.extend(flag);
                 if let Err(error) = taken {
                     line.limit_error.get_or_insert(error);
                 }
                 continue;
             }
+            let positionals = line.positional.len();
             match arg.as_str() {
                 "-o" => match args.next() {
                     Some(output) => line.output = Some(output),
                     // `-o` with no path: the usage error says what is wrong.
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 "--target" => match args.next() {
                     Some(target) => line.target = Some(target),
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 "--version"
                     if line.positional.first().is_some_and(|c| c == "release")
@@ -440,22 +448,24 @@ impl CommandLine {
                 {
                     match args.next_if(|next| !next.starts_with("--")) {
                         Some(version) => line.version = Some(version),
-                        None => line.positional.push(arg),
+                        None => line.missing_value(arg),
                     }
                 }
+                // Any other command's `--version`, a flag it may not take.
+                "--version" => line.missing_value(arg),
                 version if version.starts_with("--version=") => {
                     line.version = Some(version["--version=".len()..].to_string());
                 }
                 "--key" => match args.next() {
                     Some(key) => line.key = Some(key),
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 flag if flag.starts_with("--policy=") => {
                     line.policy = value_unless_repeated(&line.policy, &flag["--policy=".len()..]);
                 }
                 "--policy-key" => match args.next() {
                     Some(key) => line.policy_key = Some(key),
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 key if key.starts_with("--policy-key=") => {
                     line.policy_key = Some(key["--policy-key=".len()..].to_string());
@@ -547,7 +557,7 @@ impl CommandLine {
                 "--allow-variable-time" => line.flags.allow_variable_time = true,
                 "--embed" => match args.next() {
                     Some(value) => line.embed.push(value),
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 embed if embed.starts_with("--embed=") => {
                     line.embed.push(embed["--embed=".len()..].to_string());
@@ -597,6 +607,11 @@ impl CommandLine {
                 }
                 _ => line.positional.push(arg),
             }
+            // An argument left positional is not a flag: an operand, or an
+            // unknown one.
+            if line.positional.len() == positionals {
+                line.given.extend(flag);
+            }
         }
         line
     }
@@ -615,9 +630,80 @@ impl CommandLine {
         }
     }
 
+    /// Leave `arg`, a flag with no value, positional, for the usage text
+    /// to answer. After a command it is a flag given all the same.
+    fn missing_value(&mut self, arg: String) {
+        if !self.positional.is_empty() {
+            self.given.extend(written(&arg));
+        }
+        self.positional.push(arg);
+    }
+
     /// Record why a flag is a usage error, if it is not one already.
     fn refuse_usage(&mut self, error: &'static str) {
         self.usage_error.get_or_insert(error);
+    }
+}
+
+/// The flag `arg` is written as, if it is one.
+fn written(arg: &str) -> Option<Flag> {
+    let (name, value) = match arg.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (arg, None),
+    };
+    // Any other `--format=` means the default output, which every command has.
+    if name == "--format" {
+        return (value == Some("json")).then_some(Flag::FormatJson);
+    }
+    Flag::ALL.iter().copied().find(|flag| flag.name() == name)
+}
+
+impl CommandLine {
+    /// The command and mode the line chooses, if it names one. `dispatch`
+    /// runs nothing for a line with none.
+    pub(crate) fn mode(&self) -> Option<&'static Mode> {
+        let positional: Vec<&str> = self.positional.iter().map(String::as_str).collect();
+        let mode = match positional.as_slice() {
+            ["--version" | "-V"] => &flag_rules::PRINT_VERSION,
+            ["--help" | "-h"] => &flag_rules::PRINT_HELP,
+            ["lex", ..] if self.flags.tables => &flag_rules::LEX_TABLES,
+            ["check", crate::stdin::DASH] => &flag_rules::CHECK_STDIN,
+            ["fmt", crate::stdin::DASH] => &flag_rules::FMT_STDIN,
+            ["test", ..] if self.flags.integration => &flag_rules::TEST_INTEGRATION,
+            ["profile", ..] if self.flags.compare => &flag_rules::PROFILE_COMPARE,
+            ["profile", ..] if self.flags.main => &flag_rules::PROFILE_MAIN,
+            ["build", ..] if self.target.as_deref() == Some("wasm32") => {
+                &flag_rules::BUILD_TARGET_WASM32
+            }
+            ["hook", ..] => match self.event.as_deref() {
+                Some("stop") => &flag_rules::HOOK_CLAUDE_EVENT_STOP,
+                Some("post-edit") => &flag_rules::HOOK_CLAUDE_EVENT_POST_EDIT,
+                _ => &flag_rules::HOOK,
+            },
+            ["self", "update", ..] if self.flags.rollback => &flag_rules::SELF_UPDATE_ROLLBACK,
+            ["self", "update", ..] if self.version.is_some() => &flag_rules::SELF_UPDATE_VERSION,
+            [group @ ("policy" | "cache" | "self"), action, ..] => {
+                return MODES
+                    .iter()
+                    .find(|mode| mode.name.split_once(' ') == Some((*group, *action)));
+            }
+            [command, ..] => return MODES.iter().find(|mode| mode.name == *command),
+            [] => return None,
+        };
+        Some(mode)
+    }
+
+    /// Why the command does not take one of the flags given: one line that
+    /// names the first such flag and the commands that take it.
+    pub(crate) fn refused_flag(&self) -> Option<String> {
+        let mode = self.mode()?;
+        let flag = self.given.iter().copied().find(|&flag| !mode.takes(flag))?;
+        Some(format!(
+            "`oskac {}` does not take {}, which is taken by {}",
+            mode.name,
+            flag.name(),
+            flag_rules::taken_by(flag, mode.name)
+        ))
     }
 }
 
@@ -632,7 +718,7 @@ pub(crate) fn value_unless_repeated(previous: &Option<String>, value: &str) -> O
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandLine, Flags};
+    use super::{CommandLine, Flag, Flags};
 
     fn parse(args: &[&str]) -> CommandLine {
         CommandLine::parse(args.iter().map(|a| a.to_string()).collect())
@@ -739,6 +825,205 @@ mod tests {
         assert_eq!(line.embed_encrypt.as_deref(), Some(""));
         let line = parse(&["build", "--embed-encrypt=env:MY_KEY", "f.osk"]);
         assert_eq!(line.embed_encrypt.as_deref(), Some("env:MY_KEY"));
+    }
+
+    /// Every flag, as an argument or two.
+    const SAMPLES: &[&[&str]] = &[
+        &["--format=json"],
+        &["--json"],
+        &["--release"],
+        &["--integration"],
+        &["--interpret"],
+        &["--coverage"],
+        &["--coverage-lcov=out.info"],
+        &["--dry-run"],
+        &["--placeholders"],
+        &["--check"],
+        &["--no-cache"],
+        &["--locked"],
+        &["--package-cache=dir"],
+        &["--lib"],
+        &["--no-agent-files"],
+        &["--update"],
+        &["--no-identify"],
+        &["--tables"],
+        &["--recover"],
+        &["--allow-downgrade"],
+        &["--rollback"],
+        &["--keep-previous"],
+        &["--main"],
+        &["--compare"],
+        &["--allow-variable-time"],
+        &["--embed", "a.txt"],
+        &["--embed-compress"],
+        &["--embed-encrypt=env:K"],
+        &["--embed-obscure"],
+        &["--seed=1"],
+        &["--workers=1"],
+        &["--filter", "x"],
+        &["--function", "main"],
+        &["--at", "1:1"],
+        &["--max-steps=1"],
+        &["--timeout=1"],
+        &["--max-output=1"],
+        &["--max-memory=1"],
+        &["-o", "out"],
+        &["--target", "all"],
+        &["--version=1.0.0"],
+        &["--key", "k"],
+        &["--policy=p.json"],
+        &["--policy-key", "k.pub"],
+        &["--baseline=b.json"],
+        &["--update-baseline=b.json"],
+        &["--grant=g.json"],
+        &["--guard", "HEAD"],
+        &["--event=stop"],
+    ];
+
+    /// Each command and mode, whether the policy gates it, and the flags it
+    /// takes besides `--format=json` and `--json`, which all but `fmt -` and
+    /// `lsp` take.
+    #[rustfmt::skip]
+    const TAKEN: &[(&str, bool, &str)] = &[
+        ("lex f.osk", false, "--tables"),
+        ("lex --tables", false, "--tables"),
+        ("parse f.osk", false, "--recover"),
+        ("check f.osk", true, "--release --no-cache --baseline --update-baseline --grant --guard --locked --package-cache --policy --policy-key"),
+        ("check -", true, "--release --no-cache --baseline --update-baseline --grant --locked --package-cache --policy --policy-key"),
+        ("run f.osk", true, "--interpret --no-cache --grant --max-steps --timeout --max-output --max-memory --workers --locked --package-cache --policy --policy-key"),
+        ("test f.osk", false, "--integration --interpret --no-cache --filter --seed --workers --update --coverage --coverage-lcov --locked --package-cache"),
+        ("test f.osk --integration", true, "--integration --interpret --no-cache --filter --seed --workers --update --coverage --coverage-lcov --locked --package-cache --policy --policy-key"),
+        ("profile f.osk", false, "--main --compare --filter --max-steps --timeout --max-output --max-memory"),
+        ("profile f.osk --main", true, "--main --grant --max-steps --timeout --max-output --max-memory --policy --policy-key"),
+        ("profile a b --compare", false, "--compare"),
+        ("build f.osk", true, "-o --target --no-cache --embed --embed-compress --embed-encrypt --embed-obscure --locked --package-cache --policy --policy-key"),
+        ("build f.osk --target=wasm32", true, "-o --target --no-cache --embed --embed-compress --embed-encrypt --embed-obscure --allow-variable-time --locked --package-cache --policy --policy-key"),
+        ("release", true, "-o --version --key --no-cache --locked --package-cache --policy --policy-key"),
+        ("policy sign", false, "--key"),
+        ("policy verify", false, "--policy-key"),
+        ("policy canonical", false, ""),
+        ("audit", false, "--locked --package-cache"),
+        ("fix", false, "--dry-run --placeholders --release"),
+        ("fmt", false, "--check"),
+        ("fmt -", false, "--check"),
+        ("lsp", false, ""),
+        ("context", false, "--function --at"),
+        ("obligations", false, ""),
+        ("explain-type T", false, ""),
+        ("effects", false, "--function"),
+        ("verify", false, "--baseline"),
+        ("explain E0001", false, ""),
+        ("doc", false, ""),
+        ("new app", false, "--lib --no-agent-files"),
+        ("hook claude", false, "--event"),
+        ("hook claude --event=post-edit", false, "--event"),
+        ("hook claude --event=stop", true, "--event --policy --policy-key"),
+        ("cache info", false, ""),
+        ("cache clean", false, ""),
+        ("self info", false, ""),
+        ("self uninstall", false, ""),
+        ("self check", false, "--no-identify"),
+        ("self update", false, "--version --rollback --keep-previous"),
+        ("self update --version=1.0.0", false, "--version --keep-previous --allow-downgrade"),
+        ("self update --rollback", false, "--rollback --keep-previous"),
+        ("--version", false, ""),
+        ("--help", false, ""),
+    ];
+
+    #[test]
+    fn every_flag_is_taken_or_refused_by_every_command() {
+        let names: Vec<&str> = SAMPLES
+            .iter()
+            .filter_map(|sample| sample[0].split('=').next())
+            .collect();
+        for flag in Flag::ALL {
+            assert!(
+                *flag == Flag::FormatJson || names.contains(&flag.name()),
+                "no sample of {}",
+                flag.name()
+            );
+        }
+        for &(command, gated, taken) in TAKEN {
+            let command: Vec<&str> = command.split(' ').collect();
+            assert_eq!(
+                parse(&command).mode().map(|mode| mode.gated()),
+                Some(gated),
+                "{command:?}"
+            );
+            for sample in SAMPLES {
+                let line = parse(&[command.as_slice(), sample].concat());
+                let name = sample[0].split('=').next().unwrap_or_default();
+                let expected = (["--format", "--json"].contains(&name)
+                    && !["fmt -", "lsp"].contains(&command.join(" ").as_str()))
+                    || taken.split(' ').any(|flag| flag == name);
+                let refusal = line.refused_flag();
+                assert_eq!(
+                    refusal.is_none(),
+                    expected,
+                    "{command:?} {sample:?}: {refusal:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_language_server_and_a_formatter_of_standard_input_give_no_json() {
+        for command in [&["lsp"][..], &["fmt", "-"][..]] {
+            for flag in ["--json", "--format=json"] {
+                let line = parse(&[command, &[flag]].concat());
+                assert!(line.refused_flag().is_some(), "{command:?} {flag}");
+            }
+            assert_eq!(
+                parse(&[command, &["--format=text"]].concat()).refused_flag(),
+                None
+            );
+        }
+        assert_eq!(parse(&["fmt", "-", "--check"]).refused_flag(), None);
+        assert!(parse(&["lsp", "--check"]).refused_flag().is_some());
+    }
+
+    #[test]
+    fn a_refusal_names_the_flag_and_the_commands_that_take_it() {
+        let refusal = |args: &[&str]| parse(args).refused_flag().unwrap_or_default();
+        assert_eq!(
+            refusal(&["fmt", "f.osk", "--dry-run"]),
+            "`oskac fmt` does not take --dry-run, which is taken by `oskac fix`"
+        );
+        assert_eq!(
+            refusal(&["test", "--grant=a.json"]),
+            "`oskac test` does not take --grant, which is taken by `oskac check`, `oskac run` \
+             and `oskac profile --main`"
+        );
+        assert_eq!(
+            refusal(&["lsp", "--json"]),
+            "`oskac lsp` does not take --json, which is taken by every command but `oskac fmt -` \
+             and `oskac lsp`"
+        );
+        // A command is not named as a taker of what its mode refuses.
+        assert_eq!(
+            refusal(&["self", "update", "--rollback", "--version", "1.0.0"]),
+            "`oskac self update --rollback` does not take --version, which is taken by \
+             `oskac release` and `oskac self update` without --rollback"
+        );
+        assert_eq!(
+            refusal(&["profile", "--main", "--filter", "x"]),
+            "`oskac profile --main` does not take --filter, which is taken by `oskac test` \
+             and `oskac profile` without --main"
+        );
+        // A flag with no value is refused all the same.
+        assert!(refusal(&["check", "-o"]).contains("does not take -o"));
+        assert!(refusal(&["check", "--version"]).contains("does not take --version"));
+    }
+
+    #[test]
+    fn unknown_flags_and_commands_are_left_to_the_usage_text() {
+        assert_eq!(
+            parse(&["check", "--nope", "--dry-run=x"]).refused_flag(),
+            None
+        );
+        assert_eq!(parse(&["bogus", "--release"]).refused_flag(), None);
+        assert_eq!(parse(&["self", "bogus", "--release"]).refused_flag(), None);
+        assert_eq!(parse(&["--release"]).refused_flag(), None);
     }
 
     #[test]

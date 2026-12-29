@@ -315,9 +315,12 @@ fn a_timeout_on_any_command_but_run_is_a_usage_error() {
     for command in ["check", "test", "build", "fix"] {
         let output = oskac_in(&dir, &[command, "main.osk", "--timeout=1000"]);
         assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).starts_with("oskac "),
-            "{command}: the usage, {output:?}"
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "error: `oskac {command}` does not take --timeout, which is taken by \
+                 `oskac run` and `oskac profile`\n"
+            )
         );
     }
 }
