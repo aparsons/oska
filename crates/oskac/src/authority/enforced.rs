@@ -63,41 +63,12 @@ use oska_check::guard::{Weakening, WeakeningKind};
 use oska_check::CheckReport;
 
 use super::advisory::{self, Gate};
-use super::{Authority, Gated};
+use super::{Authority, StopDecision};
 use crate::guard::WorkingCopy;
 use crate::json::{quote, Json};
 use crate::policy::{self, DEFAULT_POLICY};
 use crate::verdict::{check_json, guard_json, Verdict};
 use crate::{policy_scope, sha256, workspace};
-
-/// The `policy` object of an authority report made with no key.
-pub(super) const ADVISORY: &str = "{\"status\":\"advisory\"}";
-
-/// Why a grant with no policy key is only advisory.
-pub(super) const GRANT_ADVISORY: &str = "`--grant` without `--policy`: this result is advisory, \
-     since whoever can write the authority grant or this command can widen it; sign an authority \
-     policy (`oskac policy sign`) to enforce it";
-
-/// An authority report with no key: say that the result approves nothing.
-pub(super) fn warn_advisory(gate: Gate) {
-    let why = match gate {
-        Gate::Baseline(_) => {
-            "`--baseline` without `--policy`: this result is advisory, since whoever can write \
-             the baseline file can approve a widening"
-        }
-        Gate::UpdateBaseline(_) => {
-            "`--update-baseline` without `--policy`: this baseline is advisory, since whoever \
-             can write it can approve a widening"
-        }
-        Gate::Grant(_) => {
-            eprintln!("warning: {GRANT_ADVISORY}");
-            return;
-        }
-        // The guard is no authority report: it approves nothing.
-        Gate::Guard(_) => return,
-    };
-    eprintln!("warning: {why}; sign an authority policy (`oskac policy sign`) to enforce it");
-}
 
 /// Why the gate does not pass, and what a person would have to sign.
 struct Denial {
@@ -330,8 +301,8 @@ pub(super) fn stop_gate(
     path: &str,
     manifest: Option<&str>,
     copy: impl FnOnce() -> Result<WorkingCopy, String>,
-) -> Gated {
-    let mut gated = Gated {
+) -> StopDecision {
+    let mut gated = StopDecision {
         blocks: Vec::new(),
         base: None,
     };
@@ -814,5 +785,35 @@ fn policy_json(file: &str, outcome: &Result<policy::Verified, Denial>) -> String
                 widenings.join(",")
             )
         }
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+mod tests {
+    use super::{within, AuthorityRecord};
+    use oska_check::{check_file, CheckOptions};
+
+    fn record(params: &str) -> AuthorityRecord {
+        let source = format!("fn main({params}) {{\n}}\n");
+        AuthorityRecord::of(&check_file("a.osk", &source, CheckOptions::default()))
+    }
+
+    #[test]
+    fn a_grant_wider_than_the_signed_baseline_is_found() {
+        let approved = record("io: Stdout");
+        let file = std::env::temp_dir().join(format!("oska-1474-within-{}", std::process::id()));
+        let name = file.to_string_lossy().into_owned();
+        for (params, wider) in [("io: Stdout", false), ("io: Stdout, clock: Clock", true)] {
+            let grant = record(params).to_baseline("0").expect("a grant");
+            std::fs::write(&file, grant).expect("should write");
+            let diff = within(&approved, &name).expect("a diff");
+            assert_eq!(diff.fails(), wider, "{params}");
+        }
+        std::fs::remove_file(&file).expect("remove");
+        assert!(within(&approved, &name).is_err());
     }
 }

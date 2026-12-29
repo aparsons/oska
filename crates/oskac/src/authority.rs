@@ -10,18 +10,23 @@
 //!   the comparison its [`Gate`] asks for. With a policy key the signed
 //!   policy decides (`enforced.rs`); with none every authority report is
 //!   advisory (`advisory.rs`).
-//! - [`Authority::clear`]: the only maker of a [`Cleared`], which whatever
-//!   runs a program on the real OS or makes an executable of it takes. The
-//!   policy is asked first, then the `--grant` file.
+//! - [`Authority::clear`]: the only maker of a [`Cleared`], which the
+//!   functions of `oskac` that run a program on the real OS or make an
+//!   executable of it take. The policy is asked first, then the `--grant`
+//!   file.
 //! - [`Authority::test_scope`]: the only maker of a [`TestScope`], which
 //!   says whether `#[integration]` tests run.
-//! - [`Authority::stop_gate`]: the only maker of a [`Gated`], which the
+//! - [`Authority::stop_gate`]: the only maker of a [`StopDecision`], which the
 //!   Stop hook's outcome of a tested target takes.
 //! - [`Authority::may_reuse_check`] and
 //!   [`Authority::may_reuse_executables`]: the rule for the build cache.
 //!
-//! A new way to run or emit a program takes a [`Cleared`], so it cannot
-//! leave the gate out and still compile.
+//! A new function of `oskac` that runs or emits a program should take a
+//! [`Cleared`] too, so that no caller of it can leave the gate out. The
+//! types do not seal every way past the gate: `oska_run` takes a plain
+//! `Program` and a `TestOptions { integration: true }`, so code here can
+//! call it directly, and `check` and the Stop hook are gated only because
+//! they call [`Authority::check`] and [`Authority::stop_gate`].
 //!
 //! Two things are kept apart. A command is **enforced** when the policy
 //! gates its mode and a key is configured. A key is **configured** also
@@ -94,12 +99,12 @@ impl TestScope {
 
 /// What the Stop gate learns from the policy about one package: why it
 /// blocks (empty when it does not), and the signed `guard_base`.
-pub(crate) struct Gated {
+pub(crate) struct StopDecision {
     blocks: Vec<String>,
     base: Option<String>,
 }
 
-impl Gated {
+impl StopDecision {
     pub(crate) fn blocks(&self) -> &[String] {
         &self.blocks
     }
@@ -239,9 +244,9 @@ impl Authority {
         path: &str,
         manifest: Option<&str>,
         copy: impl FnOnce() -> Result<WorkingCopy, String>,
-    ) -> Gated {
+    ) -> StopDecision {
         if !self.enforced() {
-            return Gated {
+            return StopDecision {
                 blocks: Vec::new(),
                 base: None,
             };
@@ -366,6 +371,62 @@ mod tests {
         let missing = home.file("grant.json");
         assert!(!Path::new(&missing).exists());
         assert_eq!(cleared(&authority, Some(&missing)), Err(ExitCode::FAILURE));
+    }
+
+    /// A report of `main` taking `params`.
+    fn report_of(params: &str) -> CheckReport {
+        let source = format!("fn main({params}) {{\n}}\n");
+        check_file(PATH, &source, CheckOptions::default())
+    }
+
+    /// The file `name` in `home`, holding the authority of `report`.
+    fn record_of(home: &Home, name: &str, report: &CheckReport) -> String {
+        let file = home.file(name);
+        super::advisory::write(report, &file, false).expect("a baseline");
+        file
+    }
+
+    #[test]
+    fn check_with_no_key_compares_with_the_baseline_or_grant() {
+        let home = Home::new("check", false);
+        let authority = home.authority(&flag_rules::CHECK, None, None);
+        let narrow = report_of("io: Stdout");
+        let wide = report_of("io: Stdout, clock: Clock");
+        let file = record_of(&home, "narrow.json", &narrow);
+        for gate in [Gate::Baseline(&file), Gate::Grant(&file)] {
+            let code = |report| authority.check(report, false, PATH, Some(gate));
+            assert_eq!(code(&narrow), ExitCode::SUCCESS, "{gate:?}");
+            assert_eq!(code(&wide), ExitCode::from(3), "{gate:?}");
+        }
+        assert_eq!(authority.check(&wide, false, PATH, None), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn check_with_a_key_and_no_policy_passes_nothing() {
+        let home = Home::new("check-key", true);
+        let authority = home.authority(&flag_rules::CHECK, None, None);
+        let report = report_of("io: Stdout");
+        let file = record_of(&home, "own.json", &report);
+        for gate in [None, Some(Gate::Baseline(&file)), Some(Gate::Grant(&file))] {
+            let code = authority.check(&report, false, PATH, gate);
+            assert_eq!(code, ExitCode::from(3), "{gate:?}");
+        }
+    }
+
+    #[test]
+    fn a_grant_narrower_than_the_program_stops_it() {
+        let home = Home::new("narrow", false);
+        let authority = home.authority(&flag_rules::RUN, None, None);
+        let narrow = report_of("io: Stdout");
+        let wide = report_of("io: Stdout, clock: Clock");
+        let file = record_of(&home, "grant.json", &narrow);
+        let code = |report| {
+            authority
+                .clear(report, false, PATH, Some(&file), Stopped::Run)
+                .map(|_| ())
+        };
+        assert_eq!(code(&narrow), Ok(()));
+        assert_eq!(code(&wide), Err(ExitCode::from(3)));
     }
 
     #[test]

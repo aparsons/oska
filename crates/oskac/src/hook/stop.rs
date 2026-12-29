@@ -37,7 +37,7 @@ use oska_syntax::{json_escape, Diagnostic};
 
 use super::target::{self, json_list, line, one_line, Checked, Shown, SHOWN};
 use super::{Finish, Format, Verdict};
-use crate::authority::{Authority, Gated};
+use crate::authority::{Authority, StopDecision};
 use crate::guard::WorkingCopy;
 use crate::package::{self, Target};
 
@@ -129,7 +129,7 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
         }
     }
     for (shown, outcome) in outcomes {
-        let Some(base) = outcome.gate.as_ref().and_then(Gated::base) else {
+        let Some(base) = outcome.gate.as_ref().and_then(StopDecision::base) else {
             continue;
         };
         for root in roots {
@@ -285,7 +285,7 @@ struct Outcome {
     unrunnable: Vec<Diagnostic>,
     /// What the authority policy and the weakening guard said; `None` for
     /// a program that was not tested, which its diagnostics block.
-    gate: Option<Gated>,
+    gate: Option<StopDecision>,
     /// Why the gate blocks for what was removed.
     removed: Vec<String>,
 }
@@ -301,7 +301,7 @@ impl Outcome {
 
     /// Why the authority policy or the weakening guard blocks.
     fn policy(&self) -> Vec<&String> {
-        let gate = self.gate.iter().flat_map(Gated::blocks);
+        let gate = self.gate.iter().flat_map(StopDecision::blocks);
         gate.chain(&self.removed).collect()
     }
 
@@ -315,7 +315,7 @@ impl Outcome {
 
     /// The outcome of `report`, whose failures are located already, of a
     /// program that checked clean and that `gate` judged.
-    fn tested(report: TestReport, gate: Gated) -> Outcome {
+    fn tested(report: TestReport, gate: StopDecision) -> Outcome {
         let mut outcome = Outcome {
             gate: Some(gate),
             ..Outcome::default()

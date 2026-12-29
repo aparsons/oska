@@ -25,7 +25,6 @@ use oska_check::authority_diff::{diff_against, Against, AuthorityDiff, Authority
 use oska_check::CheckReport;
 use oska_syntax::json_escape;
 
-use super::enforced::{warn_advisory, ADVISORY, GRANT_ADVISORY};
 use crate::package::{self, Files};
 use crate::verdict::{check_json, Verdict};
 
@@ -43,6 +42,35 @@ pub(crate) enum Gate<'a> {
     /// `--guard <base>`: report what is less checked than the git
     /// revision (`guard.rs`).
     Guard(&'a str),
+}
+
+/// The `policy` object of an authority report made with no key.
+const ADVISORY: &str = "{\"status\":\"advisory\"}";
+
+/// Why a grant with no policy key is only advisory.
+const GRANT_ADVISORY: &str = "`--grant` without `--policy`: this result is advisory, \
+     since whoever can write the authority grant or this command can widen it; sign an authority \
+     policy (`oskac policy sign`) to enforce it";
+
+/// An authority report with no key: say that the result approves nothing.
+fn warn_advisory(gate: Gate) {
+    let why = match gate {
+        Gate::Baseline(_) => {
+            "`--baseline` without `--policy`: this result is advisory, since whoever can write \
+             the baseline file can approve a widening"
+        }
+        Gate::UpdateBaseline(_) => {
+            "`--update-baseline` without `--policy`: this baseline is advisory, since whoever \
+             can write it can approve a widening"
+        }
+        Gate::Grant(_) => {
+            eprintln!("warning: {GRANT_ADVISORY}");
+            return;
+        }
+        // The guard is no authority report: it approves nothing.
+        Gate::Guard(_) => return,
+    };
+    eprintln!("warning: {why}; sign an authority policy (`oskac policy sign`) to enforce it");
 }
 
 /// Print `report` as `oskac check` does, then apply `gate`, and return
