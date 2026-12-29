@@ -387,27 +387,29 @@ fn the_pages_workflow_writes_security_txt_and_checks_it_after_the_deploy() {
 }
 
 /// `/.well-known/security.txt` is deployed only because the upload step
-/// keeps hidden files: `actions/upload-pages-artifact` v3 does, and v4 and
-/// later leave out every path that starts with a dot, with no option to
-/// keep them. If the step moves to a version that drops them, the deploy
-/// still succeeds, and the file is silently gone until the post-deploy
-/// check fails. Fail here instead, and say so in the workflow.
+/// keeps hidden files: `actions/upload-pages-artifact` v4 and later leave out
+/// every path that starts with a dot unless `include-hidden-files` is true.
+/// Without it the deploy still succeeds, and the file is silently gone until
+/// the post-deploy check fails. Fail here instead, and say so in the workflow.
 #[test]
 fn the_pages_upload_keeps_hidden_files_so_security_txt_is_deployed() {
     let at = PAGES_WORKFLOW
         .find("uses: actions/upload-pages-artifact@")
         .expect("pages.yml uploads the site with actions/upload-pages-artifact");
-    // The action is pinned by commit SHA, with its version in the trailing
-    // comment (`@<sha> # v3.0.1`, #290); the major version is in the comment.
-    let line = PAGES_WORKFLOW[at..].lines().next().unwrap_or("");
-    let version = line
-        .split_once('#')
-        .map_or("", |(_, comment)| comment.trim());
+    // The step ends where the next step or the next job begins.
+    let step = &PAGES_WORKFLOW[at..];
+    let end = step
+        .find("\n      - ")
+        .into_iter()
+        .chain(step.find("\n\n"))
+        .min()
+        .unwrap_or(step.len());
     assert!(
-        version == "v3" || version.starts_with("v3."),
-        "upload-pages-artifact {version:?} may drop hidden files, which would drop \
-         /.well-known/security.txt; use v3, which keeps them, and keep this test \
-         in step if a later version offers an option that does"
+        step[..end]
+            .lines()
+            .any(|line| line.trim() == "include-hidden-files: true"),
+        "the upload step must set `include-hidden-files: true`, or \
+         /.well-known/security.txt is not deployed"
     );
     // The reason is written where the version is chosen.
     let line_start = PAGES_WORKFLOW[..at].rfind('\n').map_or(0, |n| n + 1);
