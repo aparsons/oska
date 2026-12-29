@@ -55,7 +55,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
-use oska_check::authority_diff::{diff_against, Against, AuthorityDiff, AuthorityRecord};
+use oska_check::authority_diff::{
+    diff_against, diff_signed, Against, AuthorityDiff, AuthorityRecord,
+};
 use oska_check::guard::{Weakening, WeakeningKind};
 use oska_check::CheckReport;
 
@@ -562,7 +564,7 @@ fn assess(
     file: &str,
     grant: Option<&str>,
 ) -> Result<policy::Verified, Denial> {
-    let current = AuthorityRecord::sealed(report, sha256::digest);
+    let current = AuthorityRecord::of(report);
     // Against nothing: what a person has to sign when no policy verifies.
     let nothing = |reason: String| Denial {
         reason,
@@ -610,8 +612,7 @@ fn assess(
         )));
     }
     let approved = &policy.baseline;
-    let mut diff = diff_against(Against::Baseline, approved, &current).map_err(&nothing)?;
-    diff.check_digests(approved, &current);
+    let diff = diff_signed(approved, report, sha256::digest).map_err(&nothing)?;
     let mut scope = policy_scope::violations(policy, path, &current, grant)
         .map_err(|why| nothing(format!("{file}: {why}")))?;
     let program = diff.widenings();
