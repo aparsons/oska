@@ -26,6 +26,7 @@ pub(crate) const DNS_TEST_HOOKS: bool = cfg!(debug_assertions);
 
 mod audit;
 mod authority_gate;
+mod base;
 mod build;
 mod cache;
 mod check;
@@ -78,6 +79,7 @@ mod test;
 mod update_checker;
 mod verdict;
 mod verify;
+mod workspace;
 
 fn main() -> ExitCode {
     crash::install();

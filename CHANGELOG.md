@@ -13,6 +13,10 @@ Every release's notes, newest first. A change users can see adds its line under 
 - **The secret errors, `E0350` to `E0356`, list the flow path of the secret.** As for `E0300`, the human report prints a `flow:` line for each place, from where the value became a secret to the refused use, and the JSON report and language server carry the same `related` spans. A path holds names and places, never a value. Nothing to change in a program (spec #1449, #1452).
 - **An unknown method or type with another language's name suggests the Oska one.** `s.length` or `s.size()` names `len`, `list.append` names `push`, `dir.read_text` names `read_to_string`, `Unit` names `()`, `Vec` names `List`, and others, with a `maybe` fix. What is accepted is unchanged. The "did you mean" name suggestions never offer `assume_trusted` or `expose`. Nothing to change in a program (spec #1449, #1456).
 
+### Security fixes
+
+- **A broken `.git` or `oska.toml` link no longer hides a workspace from the policy key check, and the Stop gate reads a package once (#1475).** A policy key in a directory marked only by a link that leads nowhere is now refused as inside the workspace: keep the key in the Oska home, or give a `--policy-key` outside. The Stop gate compares the text it checked with both `guard_base` and `HEAD`, so an edit made while it runs cannot change the answer.
+
 ## v0.7.0
 
 Released 2026-12-28.

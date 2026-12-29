@@ -62,10 +62,11 @@ use oska_check::guard::{Weakening, WeakeningKind};
 use oska_check::CheckReport;
 
 use crate::authority_gate::{self, Gate};
+use crate::guard::WorkingCopy;
 use crate::json::{quote, Json};
 use crate::policy::{self, DEFAULT_POLICY};
 use crate::verdict::{check_json, guard_json, Verdict};
-use crate::{policy_scope, self_cmd, sha256};
+use crate::{policy_scope, self_cmd, sha256, workspace};
 
 /// What the command line said: `--policy` and `--policy-key`.
 #[derive(Debug, Default)]
@@ -232,7 +233,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         Some(Gate::Grant(grant)) => Some(grant),
         _ => None,
     };
-    let outcome = assess(report, path, &file, grant);
+    let outcome = assess(report, path, &file, grant, manifest_of(path).as_deref());
     let guard = match gate {
         Some(Gate::Guard(base)) => Some((base, crate::guard::findings(path, base))),
         _ => None,
@@ -343,20 +344,27 @@ pub(crate) struct Gated {
 }
 
 /// The Stop gate's policy check and weakening guard for the target `path`,
-/// whose check is `report`, with a policy key configured.
+/// whose check is `report`, with a policy key configured. `manifest` is the
+/// `oska.toml` that was checked, which the policy judges; `None` for a
+/// single file.
 ///
 /// The base the guard compares with is `guard_base` of the verified policy,
 /// a full commit id: whoever can write the workspace can commit and move
 /// any ref, but cannot sign another id, and an id names one tree. `HEAD` is
 /// compared too, which also catches the uncommitted removal of what was
 /// added since `guard_base`; a commit hides that from it.
-pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
+pub(crate) fn stop_gate(
+    report: &CheckReport,
+    path: &str,
+    manifest: Option<&str>,
+    copy: impl FnOnce() -> Result<WorkingCopy, String>,
+) -> Gated {
     let mut gated = Gated {
         blocks: Vec::new(),
         base: None,
     };
     let file = policy_file(path);
-    let verified = match assess(report, path, &file, None) {
+    let verified = match assess(report, path, &file, None, manifest) {
         Ok(verified) => verified,
         Err(denial) => {
             gated.blocks.push(unauthorized_message(&denial, &file));
@@ -374,15 +382,22 @@ pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
         return gated;
     };
     // The id itself, never a ref that happens to be named like one.
-    if let Err(why) = crate::guard::pinned(path, &base) {
+    if let Err(why) = crate::base::pinned(path, &base) {
         gated.blocks.push(why);
         return gated;
     }
     gated.base = Some(base.clone());
     let permitted = Permitted::of(Some(&verified));
     let mut seen = Vec::new();
+    let copy = match copy() {
+        Ok(copy) => copy,
+        Err(why) => {
+            gated.blocks.push(crate::guard::cannot(&base, why));
+            return gated;
+        }
+    };
     for against in [base.as_str(), "HEAD"] {
-        let found = match crate::guard::findings(path, against) {
+        let found = match copy.findings(against) {
             Ok(found) => found,
             Err(why) => {
                 gated.blocks.push(why);
@@ -468,7 +483,7 @@ pub(crate) fn refuse(
         return Some(ExitCode::FAILURE);
     }
     let file = policy_file(path);
-    let outcome = assess(report, path, &file, grant);
+    let outcome = assess(report, path, &file, grant, manifest_of(path).as_deref());
     let Err(denial) = &outcome else {
         return None;
     };
@@ -563,6 +578,7 @@ fn assess(
     path: &str,
     file: &str,
     grant: Option<&str>,
+    manifest: Option<&str>,
 ) -> Result<policy::Verified, Denial> {
     let current = AuthorityRecord::of(report);
     // Against nothing: what a person has to sign when no policy verifies.
@@ -598,7 +614,7 @@ fn assess(
     let verified = policy::verified(file, key)
         .map_err(|refusal| nothing(format!("{} ({})", refusal.message, refusal.kind)))?;
     let policy = &verified.policy;
-    let Some(name) = project_name(path) else {
+    let Some((manifest, name)) = manifest.and_then(|text| Some((text, project_name(text)?))) else {
         return Err(nothing(format!(
             "a single file or standard input has no project name, so no policy covers it; check \
              a package directory whose oska.toml names the project `{}`",
@@ -613,7 +629,7 @@ fn assess(
     }
     let approved = &policy.baseline;
     let diff = diff_signed(approved, report, sha256::digest).map_err(&nothing)?;
-    let mut scope = policy_scope::violations(policy, path, &current, grant)
+    let mut scope = policy_scope::violations(policy, path, manifest, &current, grant)
         .map_err(|why| nothing(format!("{file}: {why}")))?;
     let program = diff.widenings();
     let program_past = !program.is_empty() || !scope.said.is_empty();
@@ -668,16 +684,19 @@ fn within(approved: &AuthorityRecord, grant: &str) -> Result<AuthorityDiff, Stri
     diff_against(Against::Baseline, approved, &granted)
 }
 
-/// The project a policy must name: the package name of the checked
-/// directory. `None` for a file, standard input, or an `oska.toml` with no
-/// readable name.
-fn project_name(path: &str) -> Option<String> {
+/// The `oska.toml` of the checked directory `path`. `None` for a file,
+/// standard input, or a manifest that cannot be read.
+fn manifest_of(path: &str) -> Option<String> {
     if !Path::new(path).is_dir() {
         return None;
     }
-    let file = Path::new(path).join(oska_check::MANIFEST_PATH);
-    let text = std::fs::read_to_string(file).ok()?;
-    let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, &text).ok()?;
+    std::fs::read_to_string(Path::new(path).join(oska_check::MANIFEST_PATH)).ok()
+}
+
+/// The project a policy must name: the package name in `manifest`, if it
+/// has a readable one.
+fn project_name(manifest: &str) -> Option<String> {
+    let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, manifest).ok()?;
     Some(manifest.name)
 }
 
@@ -731,24 +750,28 @@ fn in_workspace(key: &Path, path: &str) -> bool {
     let target = target
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let user_home = self_cmd::user_home().and_then(|home| std::fs::canonicalize(home).ok());
-    // A home directory or the file system's root is no workspace, even
-    // when it is a repository or the check runs there.
-    let shared = |dir: &Path| dir.parent().is_none() || Some(dir) == user_home.as_deref();
+    // Not even when the check runs there.
+    let shared = workspace::home_or_root();
     let mut roots = Vec::new();
     let mut above = Vec::new();
     for start in [Path::new("."), target] {
         let Ok(start) = std::fs::canonicalize(start) else {
             continue;
         };
-        for dir in start.ancestors().filter(|dir| !shared(dir)) {
-            if dir == start || dir.join(".git").exists() || dir.join("oska.toml").exists() {
-                roots.push(dir.to_path_buf());
-            }
-            // With no marker, what sits directly in a directory above the
-            // project may still be its to write.
-            above.push(dir.to_path_buf());
-        }
+        roots.extend(
+            std::iter::once(start.as_path())
+                .chain(workspace::repositories_and_packages(&start))
+                .filter(|dir| !shared(dir))
+                .map(Path::to_path_buf),
+        );
+        // With no marker, what sits directly in a directory above the
+        // project may still be its to write.
+        above.extend(
+            start
+                .ancestors()
+                .filter(|dir| !shared(dir))
+                .map(Path::to_path_buf),
+        );
     }
 
     // As named (its directory resolved, the last part not followed), so a

@@ -53,17 +53,18 @@ impl Past {
     }
 }
 
-/// Why the package in `dir`, with the authority `current`, goes past what
-/// the verified `policy` signs (empty: it does not). An error says why that
-/// cannot be told.
+/// Why the package in `dir`, with the `oska.toml` text `manifest` and the
+/// authority `current`, goes past what the verified `policy` signs (empty:
+/// it does not). An error says why that cannot be told.
 pub(crate) fn violations(
     policy: &Policy,
     dir: &str,
+    manifest: &str,
     current: &AuthorityRecord,
     grant_file: Option<&str>,
 ) -> Result<Past, String> {
     let dir = Path::new(dir);
-    let approvals = approvals(dir)?;
+    let approvals = approvals(dir, manifest)?;
     let mut out = Past::default();
     approved(&policy.approved, &approvals, &mut out);
     if let Some(grant) = &policy.grant {
@@ -74,13 +75,14 @@ pub(crate) fn violations(
     Ok(out)
 }
 
-/// `[approved]` of the manifest in `dir`: each alias and its kinds.
-fn approvals(dir: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
-    let file = dir.join(oska_check::MANIFEST_PATH);
-    let text = std::fs::read_to_string(&file)
-        .map_err(|err| format!("cannot read {}: {err}", file.display()))?;
-    let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, &text)
-        .map_err(|_| format!("{} is not a valid manifest", file.display()))?;
+/// `[approved]` of `manifest`, that of the package in `dir`: each alias and
+/// its kinds.
+fn approvals(dir: &Path, manifest: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let manifest =
+        oska_check::parse_manifest(oska_check::MANIFEST_PATH, manifest).map_err(|_| {
+            let file = dir.join(oska_check::MANIFEST_PATH);
+            format!("{} is not a valid manifest", file.display())
+        })?;
     Ok(manifest
         .approved
         .into_iter()
