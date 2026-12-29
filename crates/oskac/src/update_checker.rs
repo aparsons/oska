@@ -157,6 +157,8 @@ fn test_site() -> Result<Vec<String>, Failure> {
         var("OSKAC_TEST_SITE_PORT")?,
         var("OSKAC_TEST_SITE_ROOT")?,
         var("OSKAC_TEST_SITE_KEY")?,
+        // The ML-DSA-65 test key line, empty when a test serves none.
+        std::env::var("OSKAC_TEST_SITE_MLDSA_KEY").unwrap_or_default(),
     ])
 }
 
@@ -653,6 +655,11 @@ mod tests {
         assert!(
             src.contains(&format!("\"{}\"", key.trim_end())),
             "the pinned key is not site/oska-release.pub"
+        );
+        let mldsa = include_str!("../../../site/oska-release-mldsa.pub");
+        assert!(
+            src.contains(&format!("\"{}\"", mldsa.trim_end())),
+            "the pinned ML-DSA key is not site/oska-release-mldsa.pub"
         );
         assert!(!super::source().contains("args.get(12)"));
     }

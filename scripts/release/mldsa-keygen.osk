@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+// Make an ML-DSA-65 release key (ticket #1372, ADR 0061).
+//
+//   (umask 077; mldsa-keygen > key.txt)
+//   head -n 1 key.txt > site/oska-release-mldsa.pub   # the public line
+//   tail -n 1 key.txt                                  # the seed: the secret
+//
+// Prints two lines: the public key line, `oska-mldsa65 <3904 hex digits>
+// oska-release`, and the seed, 64 hex digits from the operating system's
+// secure random source. The seed is the whole private key (FIPS 204's
+// KeyGen takes it), so keep it in the `release` environment's secret
+// RELEASE_MLDSA_SEED and in one offline copy, and nowhere else.
+
+use std.mldsa
+
+fn fail(message: String) -> IoError {
+    IoError(message: "mldsa-keygen: {message}")
+}
+
+fn main(random: Random, out: Stdout) -> Result<(), IoError> {
+    let seed_secret = random.secure_bytes(32)
+    let seed_bytes = seed_secret.expose()
+    let made: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(seed_bytes)
+    let seed = match made {
+        Ok(array) => array
+        Err(_) => { return Err(fail("the random source gave the wrong length")) }
+    }
+    let hex = seed_bytes.to_hex()
+    let pair = match mldsa.keygen_65(seed) {
+        Ok(key) => key
+        Err(_) => { return Err(fail("key generation failed")) }
+    }
+    let public = pair.public_key.to_bytes().to_hex()
+    out.println("oska-mldsa65 {public} oska-release")?
+    out.println(hex)?
+    Ok(())
+}

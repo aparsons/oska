@@ -41,7 +41,13 @@
 //      verify-index.sh checks (`bad_index`). Its expiry and serial policy
 //      belong to the installers, as they do to verify-index.sh. A release
 //      directory as sign.sh leaves it has no index; the release run attaches
-//      one beside the files, and stage-site.sh takes it out before verify.sh.
+//      one beside the files, and stage-site.sh takes it out before verify.sh;
+//   7. SHA256SUMS.mldsa.sig, if there, is a pure ML-DSA-65 signature of
+//      SHA256SUMS by the pinned ML-DSA key, with the namespace
+//      `oska-release` as its context (`bad_signature`). A release from
+//      v0.8.2 on (mldsa_required_*) must have it; earlier ones need only
+//      the Ed25519 signature (ADR 0061, ticket #1372). verify.sh cannot
+//      check it: `ssh-keygen` cannot read ML-DSA.
 //
 // Anything that cannot be checked refuses: a file that cannot be read is
 // `unreadable`, never skipped. Success prints what it checked and exits
@@ -63,6 +69,7 @@
 // This code is hand-written crypto on top of hand-written crypto, and it is
 // a second check: it is never the only one (ADR 0012).
 
+use std.mldsa
 use std.sha2
 use std.sshsig
 
@@ -73,6 +80,21 @@ use std.sshsig
 fn release_key() -> String {
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK1mgi1PCfr+Xc7xB/1TjH8haBMmfNwJO0VSKdmFyPWL oska-release"
 }
+
+// The ML-DSA-65 release key, pinned as a literal: the whole line of
+// site/oska-release-mldsa.pub (`oska-mldsa65 <hex> oska-release`). A test
+// (scripts/release/test.sh) fails unless it is that file's line.
+fn mldsa_key() -> String {
+    "oska-mldsa65 2914a5d14bd1b48e5ce375c7f8afa004a6a467014e17633dee2a898ab0deb9ba17052ba2ec80b9ab6d7411453bfa8db4822a35b687f1346e5673fb9baf7707579488c0eb9346b142ed148f14bcc0746afd6f98c48108ce59d999d9f82c9f3e3b78e37a3727464600bcc45d96474db091dcc5f4c1be1dfbc430455425833f3b94cf559fe41e078c0047ce147cb82f5ecdac74574a315179323be26519cee0b248663b04af66644914b4fd85697a1b1088b3dfde47ca44ff10c86db75e398ba2c196b8e586cc92f684b4bbce3968dba895fefae88e28f99d94b55cab4d336dc08b5c18d33c98e8767f835f83c24d5db2d00519adca9a617f8430fd418c43b680d2c985b7f86cd0221ec1beb2b0be5cbd50b700aad14fd4f95e0865ea5a5ec90e1336a693bec6b87fe05272bf896f54cb6e31b69c5a927ebac8142c0a158cdb62a535d53d8941a4044012d4b97cb2f3f2037b62777de2dd5914b2ff615c1209c791599845fb37c773bdabf4fdd8b7bd367917ee49af543c56e76ba46af2d9f39b386c843c0cc227145aedcdd4527fd8853541f83cd296d3d411f7c2f7497086d84a20a79b2ac031e5d390fa5ab60f7bcce79364f62a4a691eeb0c4618cb2388c8e1687549d9ee3845f53ee1f6440e561189d1ae63c6d50835a0379bbf32296b3a10a65333748a4d074860ecabf765faa74cc2c67c88f148f46485bd5ad0494c3768e855d9f82f5e88487e5cc499436afb6f1bf4545e975da34a859a426870e3d1c599c0e35c32bf26e595c277f947573421a4c14460d7cf4033177f84b145102e69b295abbd7aee75b03d6bc80ab7cfe7ef45ee6c6f56f98a215674ac3b006618f9cbf189481abb80308867aecc6da65517d6145eed81d37297007f3d89db17a5a6cc3403df60c2a87f4126aa639ea315a78e8ab58e40406a5a4f33ef54a93169d89d31d93598df813ea7497c98fb320ee1356c2ae696fa4260da79872f0401880ad272e7b4bf9617341ea804270397195a0c3008881f81eed2609235d49bdb195bd004ca206193b5ec00dc776e072c3f2bc7529cbf545f087d411fd9bc1e00ba52c3289ac29be8ef5bca9baee4a76140c5fca84c6aee6728d5b5a61842404b323c56e50b5e4895a8583f293c0cf1beedfc6197f5da60fd73c495fe0033a7aed4f57d784d2fb099ee029a80947089c82ea37b39e22dbea6b05fd77aadfdf7ac9a5d56af2b3d62e987fbacf9a27f814aee908d04f8d96d755415fcc2150269d1d23cd4b1011df783d82b4d7af42632705f47ae8523f60289fe45d51cb58818715238497cce8612132fdd745bc8bcc1fa4a1ad928b4651478356d9e8ef6440c9c57fd1c55d77d6b9e6df651e6243dc59e5932c22d220f7fe6279f81b507b5bd0229f78179010a47f4472eb3d4060b46acb85124f3a8fc8f5b7b1c513cb97149e5b38b8efe69b82571d697ab944eb322c8f5a2a8f96bc3960fed9a8453cf878ea30eedf7c8523fb823debd956d56b248497becd318ddafb3fae5e2900c1e355278525a347974245de4dc2e4b2f53885869138d268b5c29b74087bac6013744ad9a1433b84a248bb86b50004055a2d51108072eaf824ab116d6fec98bc375ae6a0404acd74e9751a82dd9759f24250f7edd9ab772943291bd9aa2b21354a8e3253f263168cee745ff845aefdbc294486bbf34b7cf8d35b607566c629920c854c8184349762a7bd911766b22ed54f457b1ca4454cc2070d60d85e6ec2cacf80fd5356b262eb2e830d2817d636d7863608e580346f65b3c68295f91ffa76e83b0dbee1f6958e5d8c24fc2b2448d83ef8ce2b761afd61a31eaa9789495d4cea4d5305669192ab36d0b4bf31ce699e14017041b161ac04335d92442179932cdc6fc9fd48f93fdbd4dde15e9542cf74f613a43dc1739ada64c05a7f25ee15b924d4595f418a50e7d8160c49aa41c1c5d82ff1482c4bb585bda4c5200beea29b4d1d01cc9397ec4a0e0ebbbafd96ec1e31f724918a598f783f1082e28f7289dc03e88599e5cc47955d13b4a8fc236f8ffdf5482372c69522ede80929e6cb0ea6e21767215dbf338e536f7b353e4a2f4cb2d7faefd3b6aee16e61997d66b59d42623aea5c6f872d812ac42e9231a54c440b9c4a0b28dedd92e1689a5116733fab4ed8fcdaa7d9c7189145be7fd9533e982f4fbdee75263df23618c72b047f9f028a8a803819898bf7c960935d7160f5624675f43cc65b8fd1e0e950b9729aee328ca6a94db1e27dbb78cddd78d3615a0a09c4d387885c152f9bc2a61e68f6b87616099d9ad220829a9be900632c82d4a450f7816d95f67f512f5a5424817eec5900ca3183df0ef32b86200251ea171e21557931e7437b475d92425dd0f365b9eceaf989c9fa81e7bab77a1eee157d1af4d72b8aecb881cb8fe292c8a31a5a5c903f40f6f2c67e1e1c006cbf48cf90dee096beeed6b7d1b0220a79ab0173187dd575b3bd38d468d559605995b5e84e733c1ad0075d43e6d39a881c4be22e6b797dded21de768e2042747b3420890790e6eec0761321ddaaebf5191b3003b3cd125fba513700a0ec178b6c4d5ddb64ea194d48c892533f3d3890df33d7ec3cdae1c35b506f72a67ad862f9ea680ddeca685a56d07d333a9b89041f06a6b85c19e883c34168343521b2e2fe133c00148a44bb4c698b9a49391f8e966e488883177f178967f5346d05716dc4b335be5286c76175d0ce751d4aec6637e90249df53bff16651d414c13b oska-release"
+}
+
+// The first release that must carry SHA256SUMS.mldsa.sig (ADR 0061, ticket
+// #1372). Releases before it are dual-signed from v0.8.0 on and may lack the
+// file; a release from this one on that lacks it, or whose file does not
+// verify, is refused. Releases that have the file always verify it.
+fn mldsa_required_major() -> Int { 0 }
+fn mldsa_required_minor() -> Int { 8 }
+fn mldsa_required_patch() -> Int { 2 }
 
 // Why a release was refused: a stable code, and what was wrong.
 struct Refusal { code: String, why: Untrusted<String> }
@@ -98,6 +120,9 @@ struct Report {
     files: Int,
     image_digest: Option<Untrusted<String>>,
     index: Option<Index>,
+    // The SHA-256 of the ML-DSA-65 key that signed it, when the release
+    // carries SHA256SUMS.mldsa.sig.
+    mldsa_key: Option<String>,
 }
 
 // One line of SHA256SUMS after the first.
@@ -150,7 +175,11 @@ fn report_json(report: Report) -> Untrusted<String> {
     let files = report.files
     let digest = quoted_or_null(report.image_digest)
     let index = index_json(report.index)
-    "\{\"ok\":true,\"tag\":{tag},\"key\":{key},\"namespace\":\"oska-release\",\"files\":{files},\"image_digest\":{digest},\"index\":{index}\}"
+    let mldsa = match report.mldsa_key {
+        Some(found) => "\"{found}\""
+        None => "null"
+    }
+    "\{\"ok\":true,\"tag\":{tag},\"key\":{key},\"namespace\":\"oska-release\",\"files\":{files},\"image_digest\":{digest},\"index\":{index},\"mldsa_key\":{mldsa}\}"
 }
 
 fn refusal_json(refusal: Refusal) -> Untrusted<String> {
@@ -165,6 +194,10 @@ fn print_report(out: Stdout, report: Report) -> Result<(), IoError> {
     let files = report.files
     out.println("oska-release {tag}: verified")?
     out.println("  signature: ok, namespace oska-release, key {key}")?
+    match report.mldsa_key {
+        Some(found) => out.println("  ML-DSA-65 signature: ok, namespace oska-release, key {found}")?
+        None => out.println("  ML-DSA-65 signature: none (not required for this release)")?
+    }
     out.println("  files: {files} checked, none unlisted")?
     match report.image_digest {
         Some(digest) => {
@@ -309,6 +342,153 @@ fn check_signature(
             )
         }
     }
+}
+
+// ---- The ML-DSA-65 signature -----------------------------------------------------
+
+// The digits of `tag`, `vMAJOR.MINOR.PATCH` with anything after the patch
+// number ignored (`-rc.1`), or `None` for a tag of another shape.
+fn tag_numbers(tag: Untrusted<String>) -> Option<List<Int>> {
+    if !tag.starts_with("v") { return None }
+    var numbers: List<Int> = List.new()
+    for part in tag.slice(1, tag.len()).split(".") {
+        if numbers.len() < 3 {
+            // `2-rc` is the patch number 2 of a pre-release.
+            let first = part.split("-").at(0)
+            match first.parse_int() {
+                Some(number) => numbers.push(number)
+                None => { return None }
+            }
+        }
+    }
+    if numbers.len() == 3 { Some(numbers) } else { None }
+}
+
+// Whether a release of this tag must carry SHA256SUMS.mldsa.sig. A tag of
+// another shape (a branch name in a test, say) must.
+fn mldsa_required(tag: Untrusted<String>) -> Bool {
+    match tag_numbers(tag) {
+        None => true
+        Some(numbers) => {
+            let wanted = [mldsa_required_major(), mldsa_required_minor(), mldsa_required_patch()]
+            for i in 0..3 {
+                if numbers.at(i) > wanted.at(i) { return true }
+                if numbers.at(i) < wanted.at(i) { return false }
+            }
+            true
+        }
+    }
+}
+
+fn pinned_mldsa() -> Result<mldsa.PublicKey65, Refusal> {
+    let line = mldsa_key()
+    let parts = line.split(" ")
+    if parts.len() != 3 || parts.at(0) != "oska-mldsa65" || parts.at(2) != "oska-release" {
+        return Err(refuse("bad_signature", "the pinned ML-DSA-65 key is unusable"))
+    }
+    let bytes = match Bytes.from_hex(parts.at(1)) {
+        Some(found) => found
+        None => { return Err(refuse("bad_signature", "the pinned ML-DSA-65 key is not hexadecimal")) }
+    }
+    match mldsa.PublicKey65.from_bytes(bytes) {
+        Ok(key) => Ok(key)
+        Err(_) => Err(refuse("bad_signature", "the pinned ML-DSA-65 key has the wrong length"))
+    }
+}
+
+// The value of a lower-case hex digit.
+fn hex_value(byte: U8) -> Int {
+    if byte <= 57 { byte.to_int() - 48 } else { byte.to_int() - 87 }
+}
+
+// The bytes that the hex digits of `text` from `start` on spell, or `None`
+// for an odd count or a byte that is not a lower-case hex digit. It builds
+// trusted bytes from checked digits, so verify.osk keeps no audit site.
+fn decode_hex(text: Untrusted<String>, start: Int) -> Option<Bytes> {
+    let digits = text.to_bytes()
+    if (digits.len() - start) % 2 != 0 { return None }
+    var out = Bytes.new()
+    var i = start
+    while i < digits.len() {
+        if !is_hex(digits.at(i)) || !is_hex(digits.at(i + 1)) { return None }
+        out.push((hex_value(digits.at(i)) * 16 + hex_value(digits.at(i + 1))).to_u8())
+        i = i + 2
+    }
+    Some(out)
+}
+
+// `bytes` as trusted bytes, copied one by one.
+fn copied(bytes: Untrusted<Bytes>) -> Bytes {
+    var out = Bytes.new()
+    for i in 0..bytes.len() { out.push(bytes.at(i)) }
+    out
+}
+
+// Checks SHA256SUMS.mldsa.sig over `message` when the release has it, and
+// refuses a release that lacks it when its tag requires it. The file is
+// four lines (`scripts/release/mldsa-sign.osk` writes it): the format
+// name, the namespace, the SHA-256 of the signing key, and the signature
+// as hex. The signature is pure ML-DSA-65 with the namespace as context.
+// Returns the key's fingerprint when the file is there and verifies.
+fn check_mldsa(
+    dir: DirRead,
+    message: Untrusted<Bytes>,
+    names: List<Untrusted<String>>,
+    tag: Untrusted<String>,
+) -> Result<Option<String>, Refusal> {
+    var present = false
+    for name in names {
+        if name == "SHA256SUMS.mldsa.sig" { present = true }
+    }
+    if !present {
+        if mldsa_required(tag) {
+            let shown = safe(tag)
+            return Err(
+                refuse(
+                    "bad_signature",
+                    "{shown} must carry SHA256SUMS.mldsa.sig, an ML-DSA-65 signature, and has none",
+                ),
+            )
+        }
+        return Ok(None)
+    }
+    let key = pinned_mldsa()?
+    let armored = load(dir, "SHA256SUMS.mldsa.sig")?
+    let text = match armored.to_text() {
+        Some(found) => found
+        None => { return Err(refuse("bad_signature", "SHA256SUMS.mldsa.sig is not text")) }
+    }
+    let lines = sums_lines(text)
+    let fingerprint = sha2.sha256(key.to_bytes()).to_hex()
+    if lines.len() != 4 ||
+        lines.at(0) != "oska-mldsa-sig-v1" ||
+        lines.at(1) != "namespace: oska-release" ||
+        lines.at(2) != "key: {fingerprint}" ||
+        !lines.at(3).starts_with("signature: ") {
+        return Err(
+            refuse(
+                "bad_signature",
+                "SHA256SUMS.mldsa.sig is not an oska-mldsa-sig-v1 signature in the namespace oska-release by the pinned key",
+            ),
+        )
+    }
+    let raw = match decode_hex(lines.at(3), 11) {
+        Some(found) => found
+        None => { return Err(refuse("bad_signature", "SHA256SUMS.mldsa.sig has a signature that is not hexadecimal")) }
+    }
+    let signature = match mldsa.Signature65.from_bytes(raw) {
+        Ok(found) => found
+        Err(_) => { return Err(refuse("bad_signature", "SHA256SUMS.mldsa.sig has a signature of the wrong length")) }
+    }
+    if !mldsa.verify_65(key, copied(message), "oska-release".to_bytes(), signature) {
+        return Err(
+            refuse(
+                "bad_signature",
+                "SHA256SUMS.mldsa.sig is not a valid ML-DSA-65 signature by the release key in the namespace oska-release",
+            ),
+        )
+    }
+    Ok(Some(fingerprint))
 }
 
 // ---- The release index ----------------------------------------------------------
@@ -651,6 +831,7 @@ fn verify_release(root: DirRead, name: Untrusted<String>) -> Result<Report, Refu
     for name in names {
         var listed = name == "SHA256SUMS" ||
             name == "SHA256SUMS.sig" ||
+            name == "SHA256SUMS.mldsa.sig" ||
             name == "release-index.json" ||
             name == "release-index.json.sig" ||
             name == "SHA256SUMS.intoto.jsonl"
@@ -666,6 +847,8 @@ fn verify_release(root: DirRead, name: Untrusted<String>) -> Result<Report, Refu
     // 5. The image digest, and 6. the index.
     let image_digest = check_image_digest(dir, names)?
     let index = check_index(dir, names)?
+    // 7. The ML-DSA-65 signature, beside the Ed25519 one.
+    let mldsa_fingerprint = check_mldsa(dir, sums, names, tag)?
     let key = pinned_key()?
     Ok(
         Report(
@@ -674,6 +857,7 @@ fn verify_release(root: DirRead, name: Untrusted<String>) -> Result<Report, Refu
             files: entries.len(),
             image_digest: image_digest,
             index: index,
+            mldsa_key: mldsa_fingerprint,
         ),
     )
 }

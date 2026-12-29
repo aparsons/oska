@@ -20,6 +20,11 @@ fn release_key(args: Args) -> String {
     args.get(15).unwrap_or("").assume_trusted()
 }
 
+// The ML-DSA-65 test key, `""` when a test serves no ML-DSA signature.
+fn mldsa_key(args: Args) -> String {
+    args.get(16).unwrap_or("").assume_trusted()
+}
+
 fn trust_config(args: Args) -> Result<x509.TrustConfig, String> {
     let root = Bytes.from_hex(args.get(14).unwrap_or("").assume_trusted()).unwrap_or(Bytes.new())
     match x509.TrustConfig.only_roots([]).with_root_der(root) {

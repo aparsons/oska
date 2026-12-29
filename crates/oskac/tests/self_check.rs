@@ -66,6 +66,10 @@ fn genuine_digest() -> String {
 
 const NOW: &str = "1800000000";
 
+/// Requests of a check against an `mldsa_*` site: the index, SHA256SUMS and
+/// its two signatures.
+const MLDSA_REQUESTS: usize = 5;
+
 impl Run {
     fn new(name: &str, port: u16, exe: &str) -> Run {
         let home = Scratch::new("self-check", name);
@@ -112,6 +116,12 @@ impl Run {
             .env("OSKAC_TEST_SITE_PORT", self.port.to_string())
             .env("OSKAC_TEST_SITE_ROOT", &self.chain_root)
             .env("OSKAC_TEST_SITE_KEY", key.trim())
+            .env(
+                "OSKAC_TEST_SITE_MLDSA_KEY",
+                std::fs::read_to_string(here("tests/fixtures/update/test_mldsa_key.pub"))
+                    .expect("the ML-DSA test key")
+                    .trim(),
+            )
             .env("OSKAC_TEST_NOW", self.now)
             .env("OSKAC_TEST_VERSION", self.version)
             .env("OSKAC_TEST_EXE", &self.exe)
@@ -391,6 +401,72 @@ fn an_index_changed_after_signing_is_a_bad_index() {
 #[test]
 fn tampered_checksums_are_refused_before_any_line_is_read() {
     refused("sums", "bad_checksums", 1, 4, "bad_checksums", "SHA256SUMS");
+}
+
+// ---- ML-DSA-65 (ADR 0061, ticket #1372) ----------------------------------------------
+//
+// A release from v0.8.2 on must carry SHA256SUMS.mldsa.sig, signed by the
+// pinned ML-DSA-65 key; v0.8.0 and v0.8.1 may lack it; one that has it must
+// verify; releases before v0.8.0 are not asked for it at all.
+
+#[test]
+fn a_release_signed_with_both_keys_is_genuine() {
+    let (_, (code, out, _)) = check(
+        "mldsa-ok",
+        "mldsa_ok",
+        "genuine",
+        Some(3),
+        MLDSA_REQUESTS,
+        &["check", "--format=json"],
+        |run| run.version = "0.8.2",
+    );
+    assert_eq!(code, 0, "{out}");
+    let who = identity(&json(&out)).clone();
+    assert_eq!(str_of(&who, "state"), "genuine", "{out}");
+}
+
+#[test]
+fn a_release_inside_the_window_may_have_only_the_ed25519_signature() {
+    let (_, (code, out, _)) = check(
+        "mldsa-window",
+        "mldsa_window",
+        "genuine",
+        Some(3),
+        MLDSA_REQUESTS,
+        &["check", "--format=json"],
+        |run| run.version = "0.8.0",
+    );
+    assert_eq!(code, 0, "{out}");
+}
+
+fn mldsa_refused(name: &str, site: &str, wording: &str) {
+    let (_, (status, out, _)) = check(
+        name,
+        site,
+        "genuine",
+        Some(3),
+        MLDSA_REQUESTS,
+        &["check", "--format=json"],
+        |run| run.version = "0.8.2",
+    );
+    assert_eq!(status, 1, "{out}");
+    let v = json(&out);
+    assert_eq!(str_of(&v, "error"), "bad_checksums", "{out}");
+    assert!(str_of(&v, "message").contains(wording), "{out}");
+}
+
+#[test]
+fn a_release_after_the_window_without_the_ml_dsa_signature_is_refused() {
+    mldsa_refused(
+        "mldsa-missing",
+        "mldsa_missing",
+        "must carry SHA256SUMS.mldsa.sig",
+    );
+}
+
+#[test]
+fn an_ml_dsa_signature_changed_after_signing_is_refused() {
+    mldsa_refused("mldsa-bad", "mldsa_bad", "not signed with ML-DSA-65");
 }
 
 #[test]

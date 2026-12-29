@@ -72,8 +72,12 @@ The second command exits with 3 when an algorithm is added, removed or changed. 
 
 A store's checkpoint can be signed with ML-DSA-65 instead of Ed25519; see [signing a checkpoint with ML-DSA](store.md#signing-a-checkpoint-with-ml-dsa).
 
+## Releases
+
+Oska's own releases carry a second signature, `SHA256SUMS.mldsa.sig`, a pure ML-DSA-65 signature of `SHA256SUMS` beside the Ed25519 SSH signature. The key is published as `https://oskalang.dev/oska-release-mldsa.pub`. `oskac self check` and `oskac self update` check it, and so does the Oska release verifier (`scripts/release/verify.osk`); `ssh-keygen`, the shell installers and `verify.sh` cannot, and keep checking the Ed25519 signature. Releases before v0.8.0 have only the Ed25519 signature; v0.8.0 and v0.8.1 carry both; from v0.8.2 on a release without a valid ML-DSA signature is refused. The maintainer's side is in `docs/agents/release.md`.
+
 ## What is not built yet
 
-- Oska's own release signatures are Ed25519 (SSH signatures). The move to ML-DSA-65 is ticket #1372 and is not decided yet.
+- A post-quantum bootstrap for the first install: the installers run before any Oska exists, so they trust the Ed25519 signature alone.
 - Signing with a composite signature: Oska verifies them (RFC 10073) but does not make them.
 - HQC and FN-DSA are not included ([ADR 0065](../adr/0065-ml-kem-and-ml-dsa-ship-all-their-parameter-sets-and-the-algorithm-is-swappable.md)).
