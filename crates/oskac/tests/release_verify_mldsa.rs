@@ -14,6 +14,7 @@
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"
 )]
+#![expect(clippy::panic, reason = "test code: a panic is a failed assertion")]
 
 mod common;
 
@@ -26,8 +27,24 @@ use std::sync::OnceLock;
 const OSKAC: &str = env!("CARGO_BIN_EXE_oskac");
 const BINARY: &str = "oska test binary\n";
 
-fn scripts() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/release")
+/// A file of `scripts/release`. Each is written out as a literal, so that
+/// `scripts/check.sh` knows these files are inputs of this test.
+fn script(name: &str) -> PathBuf {
+    match name {
+        "mldsa-keygen.osk" => {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/release/mldsa-keygen.osk")
+        }
+        "mldsa-sign.osk" => {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/release/mldsa-sign.osk")
+        }
+        "verify.osk" => {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/release/verify.osk")
+        }
+        "build-verifier.sh" => {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/release/build-verifier.sh")
+        }
+        other => panic!("{other} is not a script this test reads"),
+    }
 }
 
 fn run(command: &mut Command) -> (bool, String) {
@@ -40,7 +57,7 @@ fn run(command: &mut Command) -> (bool, String) {
 fn build(source: &str, out: &Path) {
     let (ok, text) = run(Command::new(OSKAC)
         .args(["build"])
-        .arg(scripts().join(source))
+        .arg(script(source))
         .arg("-o")
         .arg(out));
     assert!(ok, "building {source}: {text}");
@@ -102,7 +119,7 @@ fn tools() -> &'static Tools {
         std::fs::write(dir.join("mldsa.pub"), format!("{}\n", mldsa.public)).expect("a key file");
         let verifier = dir.join("verify-release");
         let (ok, text) = run(Command::new("bash")
-            .arg(scripts().join("build-verifier.sh"))
+            .arg(script("build-verifier.sh"))
             .arg(OSKAC)
             .arg(dir.join("ed25519.pub"))
             .arg(&verifier)
@@ -322,6 +339,6 @@ fn a_release_inside_the_window_that_has_a_bad_ml_dsa_signature_is_still_refused(
 fn the_pinned_ml_dsa_key_is_the_one_the_site_publishes() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let site = std::fs::read_to_string(root.join("site/oska-release-mldsa.pub")).expect("a key");
-    let source = std::fs::read_to_string(scripts().join("verify.osk")).expect("verify.osk");
+    let source = std::fs::read_to_string(script("verify.osk")).expect("verify.osk");
     assert!(source.contains(&format!("\"{}\"", site.trim())));
 }
