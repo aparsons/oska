@@ -55,7 +55,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
-use oska_check::authority_diff::{diff_against, Against, AuthorityDiff, AuthorityRecord};
+use oska_check::authority_diff::{
+    diff_against, diff_signed, Against, AuthorityDiff, AuthorityRecord,
+};
 use oska_check::guard::{Weakening, WeakeningKind};
 use oska_check::CheckReport;
 
@@ -299,7 +301,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         match &outcome {
             Ok(verified) => outln!(
                 "policy: verified {file}, version {}, signed with key {}",
-                verified.version,
+                verified.policy.version,
                 verified.fingerprint
             ),
             Err(denial) => {
@@ -361,13 +363,7 @@ pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
             return gated;
         }
     };
-    let base = Json::parse(&verified.canonical)
-        .ok()
-        .and_then(|policy| Some(policy.get("guard_base")?.as_str()?.to_string()))
-        .filter(|id| {
-            matches!(id.len(), 40 | 64)
-                && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
+    let base = verified.policy.guard_base.clone();
     let Some(base) = base else {
         gated.blocks.push(format!(
             "unauthorized: the signed policy {file} has no `guard_base` (the full id of a \
@@ -517,11 +513,7 @@ struct Permitted {
 impl Permitted {
     fn of(verified: Option<&policy::Verified>) -> Permitted {
         let entries = verified
-            .and_then(|v| Json::parse(&v.canonical).ok())
-            .and_then(|policy| match policy.get("permit_weakening") {
-                Some(Json::Arr(entries)) => Some(entries.clone()),
-                _ => None,
-            })
+            .map(|v| v.policy.permit_weakening.clone())
             .unwrap_or_default();
         Permitted {
             verified: verified.is_some(),
@@ -572,7 +564,7 @@ fn assess(
     file: &str,
     grant: Option<&str>,
 ) -> Result<policy::Verified, Denial> {
-    let current = AuthorityRecord::sealed(report, sha256::digest);
+    let current = AuthorityRecord::of(report);
     // Against nothing: what a person has to sign when no policy verifies.
     let nothing = |reason: String| Denial {
         reason,
@@ -605,24 +597,23 @@ fn assess(
     }
     let verified = policy::verified(file, key)
         .map_err(|refusal| nothing(format!("{} ({})", refusal.message, refusal.kind)))?;
+    let policy = &verified.policy;
     let Some(name) = project_name(path) else {
         return Err(nothing(format!(
             "a single file or standard input has no project name, so no policy covers it; check \
              a package directory whose oska.toml names the project `{}`",
-            verified.project
+            policy.project
         )));
     };
-    if name != verified.project {
+    if name != policy.project {
         return Err(nothing(format!(
             "the signed policy {file} is for the project `{}`, not `{name}`",
-            verified.project
+            policy.project
         )));
     }
-    let approved = approved(&verified.canonical)
-        .map_err(|why| nothing(format!("the `baseline` of {file}: {why}")))?;
-    let mut diff = diff_against(Against::Baseline, &approved, &current).map_err(&nothing)?;
-    diff.check_digests(&approved, &current);
-    let mut scope = policy_scope::violations(&verified.canonical, path, &current, grant)
+    let approved = &policy.baseline;
+    let diff = diff_signed(approved, report, sha256::digest).map_err(&nothing)?;
+    let mut scope = policy_scope::violations(policy, path, &current, grant)
         .map_err(|why| nothing(format!("{file}: {why}")))?;
     let program = diff.widenings();
     let program_past = !program.is_empty() || !scope.said.is_empty();
@@ -631,7 +622,7 @@ fn assess(
     let mut shown = diff;
     let mut grant_past = false;
     if let Some(grant) = grant {
-        let wider = within(&approved, grant).map_err(|why| {
+        let wider = within(approved, grant).map_err(|why| {
             nothing(format!(
                 "the grant {grant} cannot be compared with the signed policy: {why}"
             ))
@@ -688,19 +679,6 @@ fn project_name(path: &str) -> Option<String> {
     let text = std::fs::read_to_string(file).ok()?;
     let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, &text).ok()?;
     Some(manifest.name)
-}
-
-/// What the verified policy approves: its `baseline`, or nothing.
-fn approved(canonical: &str) -> Result<AuthorityRecord, String> {
-    let policy = Json::parse(canonical)?;
-    match policy.get("baseline") {
-        Some(baseline) => {
-            let mut text = String::new();
-            baseline.write(&mut text);
-            AuthorityRecord::read(&text)
-        }
-        None => Ok(AuthorityRecord::default()),
-    }
 }
 
 /// The key file that would be read.
@@ -796,8 +774,8 @@ fn policy_json(file: &str, outcome: &Result<policy::Verified, Denial>) -> String
         Ok(verified) => format!(
             "{{\"status\":\"verified\",\"file\":{},\"project\":{},\"version\":{},\"key\":{},\"key_file\":{}}}",
             quote(file),
-            quote(&verified.project),
-            verified.version,
+            quote(&verified.policy.project),
+            verified.policy.version,
             quote(&verified.fingerprint),
             quote(&verified.key_file)
         ),

@@ -887,8 +887,16 @@ fn the_stop_gate_blocks_without_a_base_that_cannot_be_moved() {
     let p = keyed!("stop-no-base");
     p.sign_in(".", 1, "");
     p.blocks("no `guard_base`");
-    p.sign_in(".", 2, ", \"guard_base\": \"HEAD\"");
-    p.blocks("no `guard_base`");
+    // A malformed `guard_base` is not a missing one. `policy sign` refuses
+    // it, and the gate refuses it before it looks at a signature.
+    write_all(
+        &p.ws(),
+        &[(
+            "oska-policy.json",
+            "{\"guard_base\":\"HEAD\",\"project\":\"app\",\"version\":2}\n",
+        )],
+    );
+    p.blocks("`guard_base` is the full id");
     // A ref named like a commit id that does not exist is not that commit.
     let id = "a".repeat(40);
     p.git(&["update-ref", &format!("refs/heads/{id}"), "HEAD"]);

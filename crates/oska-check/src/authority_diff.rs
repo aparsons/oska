@@ -28,6 +28,10 @@
 //! attenuation methods (`body/attenuation.rs`). Every other entry covers
 //! only itself. Anything the reader cannot account for is an error, never
 //! a pass.
+//!
+//! [`diff_signed`] compares a program with a **signed record**, such as an
+//! authority policy's `baseline`, which also holds the digest of each item
+//! with an audit site.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -560,8 +564,7 @@ pub struct AuthorityDiff {
     pub removed: Vec<FunctionRecord>,
     pub new_audit_sites: Vec<(AuditKey, u64)>,
     pub removed_audit_sites: Vec<(AuditKey, u64)>,
-    /// Sites whose item is not the one signed
-    /// ([`AuthorityDiff::check_digests`]).
+    /// Sites whose item is not the one signed; only [`diff_signed`] looks.
     pub changed_audit_sites: Vec<(AuditKey, u64)>,
     pub new_attenuations: Vec<(AttenuationKey, u64)>,
     pub removed_attenuations: Vec<(AttenuationKey, u64)>,
@@ -670,6 +673,21 @@ pub fn diff_against(
     Ok(out)
 }
 
+/// Compare the program of `report` with `signed`, a record a person signed,
+/// by [`diff`]'s rules, and require each audit site outside a test to be one
+/// whose digest `signed` holds, beyond those listed as new: a changed site
+/// keeps its count. A site signed with no digest is reported as changed.
+pub fn diff_signed(
+    signed: &AuthorityRecord,
+    report: &CheckReport,
+    sha256: Sha256,
+) -> Result<AuthorityDiff, String> {
+    let current = AuthorityRecord::sealed(report, sha256);
+    let mut out = diff(signed, &current)?;
+    out.check_digests(signed, &current);
+    Ok(out)
+}
+
 /// The keys whose count grew from `old` to `new`, by how much, and those
 /// whose count fell.
 type Counted<K> = (Vec<(K, u64)>, Vec<(K, u64)>);
@@ -758,11 +776,10 @@ impl AuthorityDiff {
         out
     }
 
-    /// Require each audit site of `current` outside a test to be one whose
-    /// digest `signed` holds, beyond those already listed as new. `current`
-    /// is [`AuthorityRecord::sealed`]. A site with no digest on either side
-    /// is not one that was signed.
-    pub fn check_digests(&mut self, signed: &AuthorityRecord, current: &AuthorityRecord) {
+    /// List as changed each audit site of `current` outside a test whose
+    /// digest `signed` does not hold, beyond those already listed as new.
+    /// A site with no digest on either side is not one that was signed.
+    fn check_digests(&mut self, signed: &AuthorityRecord, current: &AuthorityRecord) {
         for (key, &count) in &current.audit {
             if is_test(&key.function) {
                 continue;
@@ -1117,7 +1134,7 @@ fn attenuation_counts(items: &[(AttenuationKey, u64)]) -> Vec<String> {
     reason = "test code: a failed expect fails the test"
 )]
 mod tests {
-    use super::{covers, diff, AuthorityRecord};
+    use super::{covers, diff, diff_signed, AuthorityDiff, AuthorityRecord};
     use crate::{AuditKind, AuditSite, CheckReport, FunctionAuthority};
     use oska_syntax::Span;
 
@@ -1233,6 +1250,71 @@ mod tests {
         let once = report(vec![function("f", &[])], &[]);
         assert!(diff(&AuthorityRecord::of(&once), &AuthorityRecord::of(&twice)).is_err());
         assert!(diff(&AuthorityRecord::of(&twice), &AuthorityRecord::of(&once)).is_err());
+    }
+
+    /// Stands for SHA-256: it tells the items of these tests apart.
+    fn digest(item: &[u8]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for (i, byte) in item.iter().enumerate() {
+            out[i % 32] = out[i % 32].wrapping_mul(31).wrapping_add(*byte);
+        }
+        out
+    }
+
+    /// A report with one trust assertion per `(function, item)`.
+    fn sites(sites: &[(&str, &str)]) -> CheckReport {
+        let audit: Vec<_> = sites
+            .iter()
+            .map(|(function, _)| (*function, AuditKind::TrustAssertion))
+            .collect();
+        let mut report = report(vec![], &audit);
+        for (site, (_, item)) in report.audit.iter_mut().zip(sites) {
+            site.item = Some(item.to_string());
+        }
+        report
+    }
+
+    fn against_signed(signed: &AuthorityRecord, now: &CheckReport) -> AuthorityDiff {
+        diff_signed(signed, now, digest).expect("the names are unique")
+    }
+
+    #[test]
+    fn a_signed_record_is_compared_with_the_digest_of_each_audit_site() {
+        let before = sites(&[("f", "fn f ( ) { a }")]);
+        let signed = AuthorityRecord::sealed(&before, digest);
+        assert_eq!(
+            against_signed(&signed, &before).widenings(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            against_signed(&signed, &sites(&[("f", "fn f ( ) { b }")])).widenings(),
+            [
+                "1 `assume_trusted` audit site in `fn f` changed since it was signed, or was \
+              signed with no digest"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_site_signed_with_no_digest_is_reported_as_changed() {
+        let now = sites(&[("f", "fn f ( ) { a }")]);
+        let diff = against_signed(&AuthorityRecord::of(&now), &now);
+        assert_eq!(diff.changed_audit_sites.len(), 1);
+        assert!(diff.fails());
+    }
+
+    #[test]
+    fn a_new_site_is_not_also_changed_and_a_tests_site_is_neither() {
+        let signed = AuthorityRecord::sealed(&sites(&[("f", "one")]), digest);
+        let diff = against_signed(
+            &signed,
+            &sites(&[("f", "one"), ("f", "two"), ("test \"t\"", "three")]),
+        );
+        assert_eq!(diff.changed_audit_sites, []);
+        assert_eq!(
+            diff.widenings(),
+            ["1 new `assume_trusted` audit site in `fn f`"]
+        );
     }
 
     #[test]
