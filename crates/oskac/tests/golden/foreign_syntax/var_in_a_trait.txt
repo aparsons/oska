@@ -1,0 +1,9 @@
+$ oskac check var_in_a_trait.osk
+exit: 1
+--- stdout
+--- stderr
+var_in_a_trait.osk:2:5: error[E0101]: `var` cannot stand in an `impl` or `trait`: declare a constant outside it, at module level, as `const LIMIT: Int = 10` (bytes 17..20)
+--- file var_in_a_trait.osk
+trait Area {
+    var limit = 10
+}

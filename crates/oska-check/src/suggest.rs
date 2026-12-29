@@ -37,22 +37,39 @@ pub fn unknown_written(
         .and_then(|n| candidates.iter().find(|(c, _)| *c == n))
         .map(|(_, written)| *written);
     match suggestion {
-        Some(suggestion) => Diagnostic::new(
-            code,
-            format!("{message}; did you mean `{suggestion}`?"),
-            span,
-        )
-        .with_fix(
-            format!("replace with `{suggestion}`"),
-            vec![Edit {
-                span,
-                replacement: suggestion.to_string(),
-            }],
-        )
-        // The closest name is a guess at what was meant.
-        .applicable(Applicability::Maybe),
+        Some(suggestion) => replacing(code, &message, span, suggestion),
         None => Diagnostic::new(code, message, span),
     }
+}
+
+/// A diagnostic `code` about the unknown name at `span`, which another
+/// language uses for `suggestion` (see [`crate::foreign_names`]).
+pub(crate) fn foreign(
+    code: &'static str,
+    message: impl Into<String>,
+    span: Span,
+    suggestion: &str,
+) -> Diagnostic {
+    replacing(code, &message.into(), span, suggestion)
+}
+
+/// `message` asking whether `suggestion` was meant, with the fix that
+/// writes it at `span`.
+fn replacing(code: &'static str, message: &str, span: Span, suggestion: &str) -> Diagnostic {
+    Diagnostic::new(
+        code,
+        format!("{message}; did you mean `{suggestion}`?"),
+        span,
+    )
+    .with_fix(
+        format!("replace with `{suggestion}`"),
+        vec![Edit {
+            span,
+            replacement: suggestion.to_string(),
+        }],
+    )
+    // The name is a guess at what was meant.
+    .applicable(Applicability::Maybe)
 }
 
 /// `name` at `span` written unqualified, though it is declared by

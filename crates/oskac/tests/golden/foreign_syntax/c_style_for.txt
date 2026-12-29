@@ -1,0 +1,13 @@
+$ oskac check c_style_for.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+c_style_for.osk:2:9: error[E0101]: Oska has no C-style `for` loop: count with a range, as `for i in 0..10 { }`, or test a condition with `while`, as `while i < 10 { i = i + 1 }` (bytes 20..21)
+c_style_for.osk:2:19: error[E0005]: unexpected `;`: Oska has no semicolons, newlines end statements (bytes 30..31)
+c_style_for.osk:2:27: error[E0005]: unexpected `;`: Oska has no semicolons, newlines end statements (bytes 38..39)
+--- file c_style_for.osk
+fn main() {
+    for (var i = 0; i < 10; i++) {
+    }
+}

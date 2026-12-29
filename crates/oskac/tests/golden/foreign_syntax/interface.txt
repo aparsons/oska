@@ -1,0 +1,8 @@
+$ oskac check interface.osk
+exit: 1
+--- stdout
+--- stderr
+interface.osk:1:1: error[E0107]: Oska has no `interface`: declare a trait, as `trait Area { fn area(self) -> Int }` (bytes 0..9)
+--- file interface.osk
+interface Area {
+}

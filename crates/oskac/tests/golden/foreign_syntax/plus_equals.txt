@@ -1,0 +1,11 @@
+$ oskac check plus_equals.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+plus_equals.osk:3:12: error[E0100]: Oska has no `+=`: write the assignment in full, which for `Int` values is `total = total + 2`; strings are joined by interpolation, as `"{a}{b}"` (bytes 41..42)
+--- file plus_equals.osk
+fn main() {
+    var total = 1
+    total += 2
+}

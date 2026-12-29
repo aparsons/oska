@@ -1,0 +1,10 @@
+$ oskac check or.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+or.osk:2:18: error[E0101]: Oska writes `or` as `||`: `a || b` (bytes 29..31)
+--- file or.osk
+fn main() {
+    let c = true or false
+}
