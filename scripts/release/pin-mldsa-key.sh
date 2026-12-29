@@ -29,7 +29,7 @@ line=$(tr -d '\n' <"$1")
   die "$1 is not one line 'oska-mldsa65 <3904 hex digits> oska-release'"
 
 for file in "$here/verify.osk" "$root/crates/oskac/update/checker.osk"; do
-  [ -f "$file" ] || continue
+  [ -f "$file" ] || die "$file is missing"
   old=$(sed -n 's/^    "\(oska-mldsa65 [^"]*\)"$/\1/p' "$file")
   [ "$(printf '%s\n' "$old" | grep -c .)" -eq 1 ] || die "$file does not pin exactly one ML-DSA key line"
   src=$(<"$file")

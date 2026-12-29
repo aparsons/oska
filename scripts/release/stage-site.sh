@@ -140,7 +140,8 @@ fi
 cp "$public" "$site/oska-release.pub"
 # The ML-DSA-65 release key (ADR 0061, ticket #1372) is published beside it
 # when the key file next to <public-key> (or $OSKA_MLDSA_PUBLIC) is there; a release that carries
-# SHA256SUMS.mldsa.sig needs it, so a missing one stops the build.
+# SHA256SUMS.mldsa.sig needs it, so a missing key then stops the build (below);
+# a release without that file does not need it.
 mldsa_public=${OSKA_MLDSA_PUBLIC:-$(dirname "$public")/oska-release-mldsa.pub}
 if [ -f "$mldsa_public" ]; then
   cp "$mldsa_public" "$site/oska-release-mldsa.pub"

@@ -46,6 +46,10 @@ if [ -n "$mldsa_pub" ]; then
   new_mldsa=$(tr -d '\n' <"$mldsa_pub")
   src=$(<"$tmp/verify.osk")
   printf '%s\n' "${src/"$pinned_mldsa"/"$new_mldsa"}" >"$tmp/verify.osk"
+  if [ "$pinned_mldsa" != "$new_mldsa" ] && cmp -s "$here/verify.osk" "$tmp/verify.osk"; then
+    echo "build-verifier.sh: the ML-DSA key was not replaced" >&2
+    exit 1
+  fi
 fi
 "$oskac" build "$tmp/verify.osk" -o "$out" ||
   { echo "build-verifier.sh: oskac build of verify.osk failed" >&2; exit 1; }

@@ -257,7 +257,7 @@ Nothing in the repo can check these settings, so verify them before a release.
 
 ## The ML-DSA signature
 
-Every release is signed twice: `SHA256SUMS.sig`, an Ed25519 SSH signature that the installers and `verify.sh` check, and `SHA256SUMS.mldsa.sig`, a pure ML-DSA-65 signature (FIPS 204) that the Oska verifier checks. Adam decided the design on 2026-12-29 (ticket #1372, [ADR 0061](../adr/0061-tls-offers-ml-kem-by-default-and-the-algorithm-policy-follows-nist-ir-8547.md)).
+Every release is signed twice: `SHA256SUMS.sig`, an Ed25519 SSH signature that the installers and `verify.sh` check, and `SHA256SUMS.mldsa.sig`, a pure ML-DSA-65 signature (FIPS 204) that the Oska verifier checks. The maintainer decided the design on 2026-12-29 (ticket #1372, [ADR 0061](../adr/0061-tls-offers-ml-kem-by-default-and-the-algorithm-policy-follows-nist-ir-8547.md)).
 
 - **The file.** Four lines: `oska-mldsa-sig-v1`, `namespace: oska-release`, `key: <SHA-256 of the public key, hex>`, `signature: <3309 bytes, hex>`. The signature covers the bytes of `SHA256SUMS`, and the namespace `oska-release` is the ML-DSA context, so it cannot pass for a signature of anything else. `SHA256SUMS` does not list it (as it does not list `SHA256SUMS.sig`); `verify.sh` allows it by name and does not check it, because `ssh-keygen` reads no ML-DSA.
 - **The key.** `site/oska-release-mldsa.pub` holds one line, `oska-mldsa65 <3904 hex digits> oska-release`. `verify.osk` pins that line as a literal and a test (`test_the_oska_verifier_pins_the_committed_ml_dsa_release_key`) fails unless they agree. The private key is a 32-byte seed in the secret `RELEASE_MLDSA_SEED` of the environment `release`, with one offline copy kept by the maintainer.
