@@ -11,6 +11,7 @@ use std::fmt;
 pub mod ast;
 pub mod edits;
 mod export;
+mod foreign;
 mod format;
 mod json;
 mod parser;

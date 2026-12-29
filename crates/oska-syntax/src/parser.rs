@@ -281,6 +281,7 @@ fn recovering(src: &str, start: usize, mode: Mode) -> ParseResult {
         true
     });
     errors.truncate(MAX_SYNTAX_ERRORS);
+    crate::foreign::explain(src, start, &mut errors);
     ParseResult {
         module: Module {
             items,

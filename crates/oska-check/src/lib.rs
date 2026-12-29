@@ -55,6 +55,7 @@ mod collect;
 mod const_cycles;
 pub mod context;
 pub mod contracts;
+mod contradiction;
 pub mod core_ir;
 pub mod coverage;
 pub mod crypto_policy;
@@ -65,6 +66,7 @@ mod effects;
 #[cfg(test)]
 mod error_node_tests;
 pub mod explain_type;
+pub mod foreign_names;
 pub mod guard;
 pub mod hashing;
 mod hoist;
@@ -95,6 +97,7 @@ mod traits;
 mod ty;
 mod unused_authority;
 mod usefulness;
+mod vacuous;
 pub mod wasm_refusal;
 
 pub use coverage::{CoverableFunction, CoverageTable, FunctionHits};
@@ -163,6 +166,32 @@ pub fn needs_newer_oskac(report: &CheckReport) -> bool {
         .diagnostics
         .iter()
         .any(|d| d.code == codes::MANIFEST_TOOLCHAIN)
+}
+
+/// Whether the related places of a diagnostic with `code` are a **flow
+/// path**, which the human report prints.
+pub fn has_flow_path(code: &str) -> bool {
+    matches!(
+        code,
+        codes::UNTRUSTED_TEXT
+            | codes::CLASSIFICATION_LOST
+            | codes::SINK_CEILING
+            | codes::HOST_CEILING
+    ) || is_secret_use(code)
+}
+
+/// Whether `code` refuses a use of a secret, whose flow path is of secrecy.
+fn is_secret_use(code: &str) -> bool {
+    matches!(
+        code,
+        codes::SECRET_INTERPOLATED
+            | codes::SECRET_COMPARED
+            | codes::SECRET_DISPLAYED
+            | codes::SECRET_BRANCH
+            | codes::SECRET_ADDRESS
+            | codes::SECRET_VARIABLE_TIME
+            | codes::SECRET_ORDERED
+    )
 }
 
 /// The diagnostic codes this crate reports.
@@ -264,6 +293,10 @@ pub(crate) mod codes {
     pub const SECRET_ORDERED: &str = "E0356";
     pub const SECRET_FLOAT: &str = "E0357";
     pub const PRIVATE_TO_MODULE: &str = "E0360";
+    pub const CONSTANT_CONTRACT: &str = "E0361";
+    pub const SELF_COMPARISON_CONTRACT: &str = "E0362";
+    pub const ENSURES_IGNORES_RESULT: &str = "E0363";
+    pub const CONTRADICTORY_REQUIRES: &str = "E0364";
     pub const MANIFEST_SYNTAX: &str = "E0400";
     pub const MANIFEST_UNSUPPORTED: &str = "E0401";
     pub const MANIFEST_UNKNOWN: &str = "E0402";
@@ -1225,6 +1258,9 @@ fn check_source(
     } = findings;
     instantiation::module(module, &decls, &items, assumed, instances, &mut diagnostics);
     const_cycles::module(module, &resolutions, &mut diagnostics);
+    if options.release {
+        vacuous::module(module, &items, &typing.types, &mut diagnostics);
+    }
     // Fields are judged only on an otherwise clean program: a body that
     // failed to check may read a field the checker could not resolve.
     if options.release && diagnostics.iter().all(|d| release::CODES.contains(&d.code)) {

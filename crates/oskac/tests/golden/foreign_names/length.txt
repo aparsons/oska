@@ -1,0 +1,11 @@
+$ oskac check length.osk
+exit: 1
+--- stdout
+fn f: pure
+--- stderr
+length.osk:2:14: error[E0227]: `String` has no field `length`; did you mean `len()`? (bytes 38..44)
+    fix (maybe): replace with `len()`
+--- file length.osk
+fn f(s: String) -> Int {
+    return s.length
+}

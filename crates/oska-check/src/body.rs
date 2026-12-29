@@ -58,6 +58,7 @@ use crate::codes;
 use crate::collect::Decls;
 use crate::decl_rules;
 use crate::infer::{Infer, Mismatch};
+use crate::items::FnSig;
 use crate::items::{Bound, GenericKey, ImplInfo, Items, Lower};
 use crate::prelude::{self, StdModule};
 use crate::program::lower::{Resolution, Resolutions, Signature, Typing};
@@ -72,6 +73,7 @@ mod audit;
 mod calls;
 mod ceiling;
 mod derived;
+mod flow_path;
 mod patterns;
 mod privacy;
 mod purity;
@@ -183,7 +185,7 @@ pub fn module(src: &str, module: &Module, decls: &Decls, items: &Items, out: &mu
                 let ty = lower.ty(&c.ty);
                 let mut body = Body::new(src, items, lower, Ty::Unit, out);
                 body.check(&c.value, &ty);
-                body.finish();
+                body.finish(flow_path::Root::Const(&c.value));
             }
             ItemKind::Test(test) => {
                 // The report names a test by its name (#150), or by its
@@ -201,7 +203,7 @@ pub fn module(src: &str, module: &Module, decls: &Decls, items: &Items, out: &mu
                 // A test produces no value: its last expression is a
                 // statement like the others.
                 body.block(&test.body, None, false);
-                body.finish();
+                body.finish(flow_path::Root::Test(&test.body));
             }
             // The checker says nothing about the text of an error node.
             ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Use(_) | ItemKind::Error => {}
@@ -250,7 +252,7 @@ fn function(src: &str, f: &FnDecl, lower: Lower, items: &Items, out: &mut Findin
     if let Some(block) = &f.body {
         body.block(block, Some(&ret), true);
     }
-    body.finish();
+    body.finish(flow_path::Root::Fn(f));
     let found = crate::moves::check(items, f, &out.typing);
     out.diagnostics.extend(found.diagnostics);
     out.typing.moves.extend(found.moves);
@@ -389,12 +391,28 @@ pub struct Body<'c, 'd, 'a> {
     /// local resolved while one is open is added to every one
     /// ([`Body::mentioning`]).
     mentions: Vec<Vec<usize>>,
+    /// Where this body's diagnostics start in `out`.
+    first_diagnostic: usize,
+    /// What flow paths need to know about each call.
+    calls: flow_path::Calls,
+    /// Each refused classification: where, and the level refused.
+    refused_levels: Vec<(Span, crate::ty::Class)>,
+    /// For each secret error whose value is known: the error's span and
+    /// the value's, for its flow path.
+    refused_secrets: Vec<(Span, Span)>,
     /// Checking a contract clause, where only pure functions may be
     /// called.
     in_contract: bool,
     /// The name of the field that `let _ = value.field` discards while
     /// its value is checked: discarding a field is not reading it.
     discarded_field: Option<Span>,
+    /// Inferring the target of an assignment, where no method call can
+    /// be written.
+    in_target: bool,
+    /// A method name from another language that was just reported: the
+    /// index of the diagnostic and the Oska method, which is suggested
+    /// only if the call's arguments fit it.
+    foreign_call: Option<(usize, FnSig)>,
     /// Resolutions that depend on a type inference may not have solved
     /// yet, recorded by [`Body::finish`] once the whole body is checked.
     deferred: Vec<(Span, Ty, Deferred)>,
@@ -484,6 +502,10 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             items,
             lower,
             infer: Infer::default(),
+            first_diagnostic: out.diagnostics.len(),
+            calls: Default::default(),
+            refused_levels: Vec::new(),
+            refused_secrets: Vec::new(),
             out,
             locals: Vec::new(),
             receiver: None,
@@ -495,6 +517,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             mentions: Vec::new(),
             in_contract: false,
             discarded_field: None,
+            in_target: false,
+            foreign_call: None,
             deferred: Vec::new(),
             typed: Vec::new(),
             typed_args: Vec::new(),
@@ -670,10 +694,11 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
 
     /// Report bindings whose types inference could not work out, and
     /// record the deferred resolutions.
-    fn finish(&mut self) {
+    fn finish(&mut self, root: flow_path::Root) {
         self.close_closures();
         self.settle_uses();
         self.record_deferred();
+        self.flow_paths(root);
         self.record_types();
         for (name, ty) in std::mem::take(&mut self.inferred_lets) {
             let ty = self.infer.resolve(&ty);
@@ -690,6 +715,61 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         }
     }
 
+    /// Give each of the body's trust, classification and secret errors its
+    /// flow path.
+    fn flow_paths(&mut self, root: flow_path::Root) {
+        // The diagnostic, the flag, and the span of the refused value.
+        let mut wanted: Vec<(usize, flow_path::Flag, Span)> = Vec::new();
+        let diagnostics = self.out.diagnostics.iter().enumerate();
+        for (at, diagnostic) in diagnostics.skip(self.first_diagnostic) {
+            if !crate::has_flow_path(diagnostic.code) {
+                continue;
+            }
+            let wants = if diagnostic.code == codes::UNTRUSTED_TEXT {
+                Some((flow_path::Flag::Untrusted, diagnostic.span))
+            } else if crate::is_secret_use(diagnostic.code) {
+                let mut values = self
+                    .refused_secrets
+                    .iter()
+                    .filter(|(span, _)| *span == diagnostic.span)
+                    .map(|(_, value)| *value);
+                let value = values.next();
+                value
+                    .filter(|first| values.all(|other| other == *first))
+                    .map(|value| (flow_path::Flag::Secret, value))
+            } else {
+                self.refused_levels
+                    .iter()
+                    .find(|(span, _)| *span == diagnostic.span)
+                    .map(|(_, level)| (flow_path::Flag::Classified(*level), diagnostic.span))
+            };
+            let Some((flag, value)) = wants else { continue };
+            wanted.push((at, flag, value));
+        }
+        let holders = self.items.holders();
+        while let Some(&(_, flag, _)) = wanted.first() {
+            let mut facts = flow_path::Facts::new(flag);
+            for (span, ty) in &self.typed {
+                let ty = self.infer.settled(ty);
+                if flag == flow_path::Flag::Secret {
+                    facts.note_secret(*span, &ty, &|ty| self.holds_secret(ty));
+                } else {
+                    facts.note(*span, &ty, &holders);
+                }
+            }
+            let paths = flow_path::Paths::new(root, &facts, &self.calls, &self.out.resolutions);
+            let found: Vec<_> = wanted
+                .iter()
+                .filter(|(_, f, _)| *f == flag)
+                .map(|&(at, _, value)| (at, paths.to(value, self.out.diagnostics[at].span)))
+                .collect();
+            for (at, path) in found {
+                self.out.diagnostics[at].related = path;
+            }
+            wanted.retain(|(_, f, _)| *f != flag);
+        }
+    }
+
     // ---- Contracts ------------------------------------------------------
 
     /// A `requires` or `ensures` condition: it must be `Bool`, and while
@@ -699,7 +779,8 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         let ty = self.infer(cond);
         self.in_contract = outer;
         if self.is_secret(&ty) {
-            self.secret_branch(&format!("a `{keyword}` condition"), cond.span, None);
+            let what = format!("a `{keyword}` condition");
+            self.secret_branch(&what, cond.span, Some(cond.span), None);
             return;
         }
         if !self.infer.unify(&ty, &Ty::bool()) {
@@ -985,6 +1066,9 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 // the highest the value holds and the lowest the slot takes.
                 let value = self.src.get(span.start..span.end).unwrap_or("this value");
                 let (held, ceiling) = self.class_names(&actual, &expected);
+                if let Some(level) = crate::ty::Class::named(held) {
+                    self.refused_levels.push((span, level));
+                }
                 self.error(
                     codes::CLASSIFICATION_LOST,
                     format!(
@@ -1099,13 +1183,13 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
     fn range_expr(&mut self, expr: &Expr, start: &Expr, end: &Expr) -> Ty {
         let ty = self.infer(start);
         if self.is_secret(&ty) {
-            self.secret_branch("a range bound", start.span, None);
+            self.secret_branch("a range bound", start.span, Some(start.span), None);
             self.infer(end);
             return Ty::Error;
         }
         let end_ty = self.expr(end, Some(&ty));
         if self.is_secret(&end_ty) {
-            self.secret_branch("a range bound", end.span, None);
+            self.secret_branch("a range bound", end.span, Some(end.span), None);
             return Ty::Error;
         }
         let ty = self.expect(&end_ty, &ty, end.span);
@@ -1511,6 +1595,7 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                             self.out
                                 .resolutions
                                 .insert(name.span, Resolution::Field(index));
+                            self.calls.fields.insert(name.span, field_ty.clone());
                             if self.discarded_field != Some(name.span) {
                                 self.out.field_reads.insert((type_name.to_string(), index));
                             }
@@ -1552,6 +1637,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             .map(|info| info.fields.names())
             .unwrap_or_default();
         let message = format!("`{ty}` has no field `{}`", name.name);
+        // Another language's field that is an Oska method, as `.length`.
+        let method = type_name
+            .as_deref()
+            .filter(|_| !self.in_target)
+            .and_then(|t| self.foreign_method(&ty, t, name))
+            .filter(|sig| sig.params.is_empty());
+        if let Some(sig) = method {
+            let call = format!("{}()", sig.name);
+            let diagnostic = suggest::foreign(codes::NO_FIELD, message, name.span, &call);
+            self.out.diagnostics.push(diagnostic);
+            return Ty::Error;
+        }
         self.report_with_suggestion(codes::NO_FIELD, message, name, &fields);
         Ty::Error
     }
@@ -1565,12 +1662,18 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
         ident: &Ident,
         candidates: &[&str],
     ) {
+        // An error never suggests taking the flag off a value (#1321).
+        let candidates: Vec<&str> = candidates
+            .iter()
+            .copied()
+            .filter(|c| !matches!(*c, "assume_trusted" | "expose"))
+            .collect();
         self.out.diagnostics.push(suggest::unknown(
             code,
             message,
             &ident.name,
             ident.span,
-            candidates,
+            &candidates,
         ));
     }
 
@@ -2419,7 +2522,9 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
                 self.let_stmt(stmt.span, *mutable, name, ty.as_ref(), value);
             }
             StmtKind::Assign { target, value } => {
+                self.in_target = true;
                 let ty = self.infer(target);
+                self.in_target = false;
                 self.require_mutable(target, codes::ASSIGN_TO_LET, "assign to");
                 self.mentioning(target, |body| {
                     body.check(value, &ty);

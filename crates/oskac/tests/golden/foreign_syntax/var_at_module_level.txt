@@ -1,0 +1,7 @@
+$ oskac check var_at_module_level.osk
+exit: 1
+--- stdout
+--- stderr
+var_at_module_level.osk:1:1: error[E0107]: `var` declares a variable inside a function only; at module level, declare a constant, as `const LIMIT: Int = 10` (bytes 0..14)
+--- file var_at_module_level.osk
+var limit = 10

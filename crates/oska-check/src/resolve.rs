@@ -316,6 +316,7 @@ pub fn written_type(
         bound_traits,
         self_lengths: Vec::new(),
         see_all: false,
+        written_args: 0,
     };
     resolver.ty(ty);
 }
@@ -330,6 +331,7 @@ fn resolve(module: &Module, decls: &Decls, see_all: bool, diagnostics: &mut Vec<
         bound_traits: Vec::new(),
         self_lengths: Vec::new(),
         see_all,
+        written_args: 0,
     };
     for item in &module.items {
         match &item.kind {
@@ -408,6 +410,8 @@ struct Resolver<'d, 'a> {
     /// Resolving the prelude or a `std` module: every declared name is in
     /// scope unqualified.
     see_all: bool,
+    /// How many type arguments the type being resolved is written with.
+    written_args: usize,
 }
 
 /// Which namespace a name is expected in.
@@ -494,6 +498,7 @@ impl Resolver<'_, '_> {
                 self.assoc_length(segments, ty.span, true);
             }
             TypeKind::Path { segments, args } => {
+                self.written_args = args.len();
                 self.path(segments, Expect::Type);
                 let known =
                     |name: &str| self.is_type_variable(name) || self.decls.get(name).is_some();
@@ -856,6 +861,14 @@ impl Resolver<'_, '_> {
         self.generics.iter().any(|g| g == name) || (self.self_in_scope && name == ty::SELF)
     }
 
+    /// Whether the program declares its own type or trait `name`, in any
+    /// of its modules.
+    fn program_declares(&self, name: &str) -> bool {
+        self.decls.names().any(|(key, decl)| {
+            !decl.in_prelude && !key.starts_with("pkg.std.") && key.rsplit('.').next() == Some(name)
+        })
+    }
+
     fn unknown(&mut self, ident: &Ident, expect: Expect) {
         let mut candidates: Vec<&str> = self
             .decls
@@ -875,6 +888,29 @@ impl Resolver<'_, '_> {
             suggest::needs_import(codes::UNKNOWN_NAME, expect.noun(), name, ident.span)
         {
             self.diagnostics.push(diagnostic);
+            return;
+        }
+        // A name from another language says which type was meant better
+        // than the closest spelling does.
+        let foreign = crate::foreign_names::type_for(name, self.written_args)
+            .filter(|_| expect == Expect::Type)
+            .filter(|target| {
+                // `Map`, `Set` and `Deque` are declared only once the
+                // program writes them, and need no `use`.
+                *target == "()"
+                    || !self.program_declares(target)
+                        && (self.decls.get(target).is_some()
+                            || prelude::PRELUDE_STD
+                                .iter()
+                                .any(|(_, names)| names.contains(target)))
+            });
+        if let Some(target) = foreign {
+            self.diagnostics.push(suggest::foreign(
+                codes::UNKNOWN_NAME,
+                message,
+                ident.span,
+                target,
+            ));
             return;
         }
         self.diagnostics.push(suggest::unknown(

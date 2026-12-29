@@ -1,0 +1,10 @@
+$ oskac check unit.osk
+exit: 1
+--- stdout
+fn f: pure
+--- stderr
+unit.osk:1:11: error[E0200]: unknown type `Unit`; did you mean `()`? (bytes 10..14)
+    fix (maybe): replace with `()`
+--- file unit.osk
+fn f() -> Unit {
+}

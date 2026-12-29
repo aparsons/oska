@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+// Each function below passes untrusted text where `run` requires trusted
+// text, so each gets one `E0300` with its flow path.
+
+struct Request {
+    path: Untrusted<String>,
+    id: Int,
+}
+
+fn run(command: String) -> Int {
+    command.len()
+}
+
+// Through `let`, interpolation and a branch.
+fn through(raw: Untrusted<String>, formal: Bool) -> Int {
+    let name = raw
+    let line = "hello {name}"
+    let shown = if formal {
+        line
+    } else {
+        "hello"
+    }
+    run(shown)
+}
+
+// From a parameter, directly.
+fn direct(raw: Untrusted<String>) -> Int {
+    run(raw)
+}
+
+// From a field.
+fn field(request: Request) -> Int {
+    run(request.path)
+}
+
+// From a call of another function: the path stops at the call.
+fn load() -> Untrusted<String> {
+    "x"
+}
+
+fn called() -> Int {
+    let loaded = load()
+    run(loaded)
+}
+
+// From a call of a capability, through `?` and a method.
+fn read_file(read: FsRead) -> Result<Int, IoError> {
+    let text = read.restrict_to_file("name.txt").read_to_string()?
+    Ok(run(text.trim()))
+}
+
+// Through a `var`, a list and a `for` loop.
+fn looped(raw: Untrusted<String>) -> Int {
+    var seen = []
+    seen.push(raw)
+    var total = 0
+    for item in seen {
+        var last = ""
+        last = item
+        total = total + run(last)
+    }
+    total
+}
+
+// Through a `match` pattern.
+fn matched(maybe: Option<Untrusted<String>>) -> Int {
+    match maybe {
+        Some(found) => run(found)
+        None => 0
+    }
+}
+
+// Through a generic function: the path goes on through its argument.
+fn keep<T>(value: T) -> T {
+    value
+}
+
+fn kept(raw: Untrusted<String>) -> Int {
+    let same = keep(raw)
+    run(same)
+}

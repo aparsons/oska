@@ -1,0 +1,83 @@
+$ oskac check app.osk
+exit: 0
+--- stdout
+fn Counter.get: pure
+fn <Counter as Sized>.size: pure
+fn always: pure
+fn never: pure
+fn folded: pure
+fn itself: pure
+fn silent: pure
+fn main: Stdout (out)
+--- stderr
+--- file app.osk
+struct Counter {
+    n: Int,
+}
+
+impl Counter {
+    fn get(self) -> Int
+        ensures |r| self.n == self.n
+    {
+        self.n
+    }
+}
+
+trait Sized {
+    fn size(self) -> Int
+        ensures |_| true
+}
+
+impl Sized for Counter {
+    fn size(self) -> Int {
+        self.n
+    }
+}
+
+fn always(n: Int) -> Int
+    requires true
+    ensures |r| true
+{
+    n
+}
+
+fn never(n: Int) -> Int
+    requires false
+    ensures |r| r > n && false
+{
+    n
+}
+
+fn folded(n: Int) -> Int
+    requires 1 < 2
+    requires !(n > 0 && false)
+    requires "a" != "b"
+    requires "b" < "a"
+    requires () == ()
+    ensures |r| r > 0 || true
+{
+    n
+}
+
+fn itself(n: Int, xs: List<Int>) -> Int
+    requires n >= n
+    requires xs != xs
+    requires n + 1 > 0 && n + 1 < n + 1
+    ensures |r| r == r
+{
+    n
+}
+
+fn silent(n: Int) -> Int
+    ensures |r| n > 0
+    ensures |_| n > 1
+    ensures |r| [1].all(|r| r > 0)
+{
+    n
+}
+
+fn main(out: Stdout) -> Result<(), IoError> {
+    let c = Counter(n: 1)
+    let total = c.get() + c.size() + always(1) + never(1) + folded(1) + itself(1, []) + silent(2)
+    out.println("{total}")
+}

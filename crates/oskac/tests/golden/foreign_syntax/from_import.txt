@@ -1,0 +1,7 @@
+$ oskac check from_import.osk
+exit: 1
+--- stdout
+--- stderr
+from_import.osk:1:1: error[E0107]: Oska has no `from` imports: name what to import with `use`, as `use std.sql.{Db}` (bytes 0..4)
+--- file from_import.osk
+from std.sql import Db

@@ -1,0 +1,11 @@
+$ oskac check decrement.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+decrement.osk:4:1: error[E0100]: Oska has no `--`: write the assignment in full, as `i = i - 1` for an `Int` or `i = i - 1.0` for a `Float` (bytes 34..35)
+--- file decrement.osk
+fn main() {
+    var i = 1
+    i--
+}
