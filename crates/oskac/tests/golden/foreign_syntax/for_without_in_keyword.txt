@@ -1,0 +1,13 @@
+$ oskac check for_without_in_keyword.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+for_without_in_keyword.osk:2:11: error[E0101]: Oska has no C-style `for` loop: count with a range, as `for i in 0..10 { }`, or test a condition with `while`, as `while i < 10 { i = i + 1 }` (bytes 22..23)
+for_without_in_keyword.osk:2:15: error[E0005]: unexpected `;`: Oska has no semicolons, newlines end statements (bytes 26..27)
+for_without_in_keyword.osk:2:23: error[E0005]: unexpected `;`: Oska has no semicolons, newlines end statements (bytes 34..35)
+--- file for_without_in_keyword.osk
+fn main() {
+    for i := 0; i < 10; i++ {
+    }
+}

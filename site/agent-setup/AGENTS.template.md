@@ -2,6 +2,96 @@
 
 This project is written in [Oska](https://oskalang.dev), a language where a function can reach only the capabilities it is handed, and text from outside is tracked as `Untrusted`. The compiler `oskac` is built for this loop.
 
+### Syntax card
+
+No `;`: a line break ends a statement. A block's value is its last expression. A `let` cannot be assigned again; a `var` can. Types and variants start uppercase; functions, parameters and variables lowercase. Comments are `//`.
+
+```oska
+struct User { name: String, age: Int }
+
+enum Shape {
+    Circle { radius: Int },
+    Rect(Int, Int),
+    Empty,
+}
+
+impl User {
+    fn greet(self) -> String {
+        "hi {self.name}"
+    }
+
+    fn birthday(var self) {
+        self.age = self.age + 1
+    }
+}
+
+fn area(shape: Shape) -> Int {
+    match shape {
+        Shape.Circle(radius: r) => 3 * r * r
+        Shape.Rect(w, h) => w * h
+        Shape.Empty => 0
+    }
+}
+```
+
+`match` must cover every case. No commas between arms. Build values with calls: `User(name: "Ada", age: 36)`, `Shape.Rect(3, 4)`.
+
+There are no exceptions and no `null`: use `Option<T>` and `Result<T, E>`. `?` returns a `None` or `Err` early. There is no `unwrap`: use `?`, `unwrap_or` or `match`. Ignoring a `Result` is an error; `let _ = f()` discards one.
+
+```oska
+fn sum(line: String) -> Result<Int, String> {
+    var total = 0
+    for part in line.split(",") {
+        let n = part.trim().parse_int().ok_or("not a number")?
+        total = total + n
+    }
+    Ok(total)
+}
+
+fn doubled(count: Int) -> List<Int> {
+    var out: List<Int> = List.new()
+    var i = 0
+    while i < count {
+        out.push(i)
+        i = i + 1
+    }
+    out.map(|x| x * 2)
+}
+
+test "sums and doubles" {
+    t.assert_eq(sum("1, 2"), Ok(3))
+    t.assert_eq(doubled(2), [0, 2])
+}
+```
+
+Loops are `for x in list`, `for i in 0..n` (without `n`) and `while`. A string hole holds only a name or a field path, such as `{user.name}`: compute with `let` first. `+` is for numbers only, so build text with holes. `len()` counts characters; also `trim`, `split`, `contains`, `starts_with`, `replace` and `parse_int`.
+
+A function reads or writes the outside world only through capabilities in its parameters (the debug print `dbg`, refused by `--release`, aside), and `main` gets those it declares, such as `Stdout`, `Fs`, `Env` or `Net`. Narrow one before you pass it on. `Args` is plain input.
+
+Text read from files, arguments, standard input or `env.get` is `Untrusted<String>`. A plain `String` is trusted, and untrusted text in its place is `E0300`. Check the text in a validator, and only there call `.assume_trusted()`.
+
+```oska
+struct FileName { raw: String }
+
+fn file_name(raw: Untrusted<String>) -> Option<FileName> {
+    if raw.is_empty() || raw.contains("/") { return None }
+    Some(FileName(raw: raw.assume_trusted()))
+}
+
+fn show(io: Stdout, docs: DirRead, name: FileName) -> Result<(), IoError> {
+    let text = docs.read_to_string(Path.from(name.raw))?
+    io.println(text)
+}
+
+fn main(io: Stdout, fs: Fs, args: Args) -> Result<(), IoError> {
+    let docs = fs.restrict_to("public").read_only()
+    match file_name(args.get(1).unwrap_or("index.txt")) {
+        Some(name) => show(io, docs, name)
+        None => io.println("bad name")
+    }
+}
+```
+
 ### The loop
 
 1. Check: `oskac check <file.osk> --format=json`. Read `diagnostics`, and match on each `code`, not on the message.
@@ -10,7 +100,7 @@ This project is written in [Oska](https://oskalang.dev), a language where a func
 4. Run: `oskac run <file.osk> -- args`. It compiles the program natively and runs it, on Linux, macOS and Windows. A program the native backend cannot compile yet is refused with `E0390`; `oskac run --interpret` runs it on the interpreter. Output, reports and exit codes are the same on both. If a native result looks wrong, compare with `oskac run --interpret` and report any difference as a bug.
 5. Test: `oskac test <file.osk>` (native or interpreted, as `run`). Add a test for every behavior you add.
 6. Compare the authority: `oskac check <file.osk> --baseline=authority.json` compares what each function can reach with the project's committed baseline (see below), and lists the functions that gained a capability, the new audit sites, and the functions that stopped being pure. It exits with exit code 3 when authority widened. Without a baseline, save the report before you change anything (`oskac check <file.osk> --format=json > before.json`) and compare with `oskac check <file.osk> --baseline=before.json`. The authority report is in `functions` and `audit` of `oskac check <file.osk> --format=json`.
-7. Before you finish, `oskac check <file.osk> --release`, the release check, must pass: no `dbg(...)`, no `todo()`, and no unused authority, a capability-bearing parameter that its function never uses (`E0296`) or a capability-bearing `cap struct` field that no code reads (`E0297`). Remove such a parameter or field rather than use it for show; `oskac fix <file.osk> --release` removes an unused parameter from `main`.
+7. Before you finish, `oskac check <file.osk> --release`, the release check, must pass: no `dbg(...)`, no `todo()`, and no unused authority, a capability-bearing parameter that its function never uses (`E0296`) or a capability-bearing `cap struct` field that no code reads (`E0297`). Remove such a parameter or field rather than use it for show; `oskac fix <file.osk> --release` removes an unused parameter from `main`. It also rejects a vacuous contract: a `requires` or `ensures` clause that is constant (`E0361`) or compares a value with itself (`E0362`), an `ensures` that never uses the result (`E0363`), and `requires` clauses that contradict each other (`E0364`). Write what the function promises.
 8. Format: `oskac fmt <file.osk>` rewrites a file into the one canonical style (no options; `oskac fmt` with no file formats a package's `src/` and `tests/`), and `oskac fmt --check` lists what is not formatted and exits 1. Run it before you commit. It refuses a file that does not parse, and a comment it cannot place without changing which code it describes (inside an expression, say): move that comment to its own line above the statement, or to the end of the line.
 
 ### Ask the checker

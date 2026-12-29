@@ -1,0 +1,11 @@
+$ oskac check template_string.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+template_string.osk:2:13: error[E0001]: Oska strings take double quotes only, and `{name}` interpolates without a `$`: write `"hello {name}"` (bytes 24..25)
+template_string.osk:2:19: error[E0001]: Oska strings take double quotes only, and `{name}` interpolates without a `$`: write `"hello {name}"` (bytes 30..31)
+--- file template_string.osk
+fn main() {
+    let s = `hello`
+}

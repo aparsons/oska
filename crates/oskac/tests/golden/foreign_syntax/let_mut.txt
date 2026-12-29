@@ -1,0 +1,10 @@
+$ oskac check let_mut.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+let_mut.osk:2:5: error[E0104]: Oska has no `let mut`: a variable that changes is declared with `var`, as `var x = 1` (bytes 16..23)
+--- file let_mut.osk
+fn main() {
+    let mut x = 1
+}

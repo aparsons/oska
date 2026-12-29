@@ -1,0 +1,7 @@
+$ oskac check import.osk
+exit: 1
+--- stdout
+--- stderr
+import.osk:1:1: error[E0107]: Oska has no `import`: bring a module into scope with `use`, as `use std.sql` (bytes 0..6)
+--- file import.osk
+import std.sql

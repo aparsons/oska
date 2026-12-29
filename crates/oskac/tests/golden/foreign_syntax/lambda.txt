@@ -1,0 +1,10 @@
+$ oskac check lambda.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+lambda.osk:2:20: error[E0101]: Oska has no `lambda`: write a closure, as `|n: Int| n * 2` (bytes 31..32)
+--- file lambda.osk
+fn main() {
+    let f = lambda x: x
+}
