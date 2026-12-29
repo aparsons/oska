@@ -70,8 +70,8 @@ struct MlDsaKey {
 }
 
 struct Tools {
-    /// Keeps the programs and keys until the process ends.
-    _dir: Scratch,
+    /// The directory of the programs and keys; the last test removes it.
+    dir: PathBuf,
     signer: PathBuf,
     verifier: PathBuf,
     ssh_key: PathBuf,
@@ -90,11 +90,36 @@ fn make_key(keygen: &Path) -> MlDsaKey {
     MlDsaKey { public, seed }
 }
 
+/// Dropped at the end of every test; the last one removes the tools, so the
+/// temp-leak check finds nothing behind.
+struct Last;
+
+const TESTS: usize = 9;
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        static LEFT: AtomicUsize = AtomicUsize::new(TESTS);
+        if LEFT.fetch_sub(1, Ordering::SeqCst) == 1 {
+            if let Some(tools) = tools_if_built() {
+                let _ = std::fs::remove_dir_all(&tools.dir);
+            }
+        }
+    }
+}
+
+static TOOLS: OnceLock<Tools> = OnceLock::new();
+
+fn tools_if_built() -> Option<&'static Tools> {
+    TOOLS.get()
+}
+
 /// The programs, built once for the file.
 fn tools() -> &'static Tools {
-    static TOOLS: OnceLock<Tools> = OnceLock::new();
     TOOLS.get_or_init(|| {
-        let dir = Scratch::new("oska-release-mldsa", "tools");
+        let scratch = Scratch::new("oska-release-mldsa", "tools");
+        let dir = scratch.to_path_buf();
+        // A static is never dropped: `Last` removes the directory instead.
+        std::mem::forget(scratch);
         let keygen = dir.join("mldsa-keygen");
         let signer = dir.join("mldsa-sign");
         build("mldsa-keygen.osk", &keygen);
@@ -126,7 +151,7 @@ fn tools() -> &'static Tools {
             .arg(dir.join("mldsa.pub")));
         assert!(ok, "build-verifier.sh: {text}");
         Tools {
-            _dir: dir,
+            dir,
             signer,
             verifier,
             ssh_key,
@@ -210,6 +235,7 @@ fn sign_ok(parent: &Path, tag: &str) {
 
 #[test]
 fn a_release_signed_with_both_keys_verifies_and_says_so() {
+    let _last = Last;
     let (parent, _) = release("v0.8.2");
     sign_ok(&parent, "v0.8.2");
     let (ok, text) = verify(&parent, "v0.8.2");
@@ -226,6 +252,7 @@ fn a_release_signed_with_both_keys_verifies_and_says_so() {
 
 #[test]
 fn a_tampered_ml_dsa_signature_is_refused() {
+    let _last = Last;
     let (parent, dir) = release("v0.8.2");
     sign_ok(&parent, "v0.8.2");
     let file = dir.join("SHA256SUMS.mldsa.sig");
@@ -243,6 +270,7 @@ fn a_tampered_ml_dsa_signature_is_refused() {
 
 #[test]
 fn a_signature_by_another_ml_dsa_key_is_refused() {
+    let _last = Last;
     let tools = tools();
     let (parent, _) = release("v0.8.2");
     let (ok, text) = sign(&parent, "v0.8.2", &tools.other, &tools.other.public);
@@ -253,6 +281,7 @@ fn a_signature_by_another_ml_dsa_key_is_refused() {
 
 #[test]
 fn the_signer_refuses_a_seed_that_is_not_the_published_key() {
+    let _last = Last;
     let tools = tools();
     let (parent, dir) = release("v0.8.2");
     let (ok, text) = sign(&parent, "v0.8.2", &tools.other, &tools.mldsa.public);
@@ -265,6 +294,7 @@ fn the_signer_refuses_a_seed_that_is_not_the_published_key() {
 
 #[test]
 fn a_release_changed_after_signing_is_refused() {
+    let _last = Last;
     let (parent, dir) = release("v0.8.2");
     sign_ok(&parent, "v0.8.2");
     // The list changes: the Ed25519 signature no longer covers it.
@@ -287,6 +317,7 @@ fn a_release_changed_after_signing_is_refused() {
 
 #[test]
 fn the_signature_is_bound_to_its_namespace() {
+    let _last = Last;
     let (parent, dir) = release("v0.8.2");
     sign_ok(&parent, "v0.8.2");
     let file = dir.join("SHA256SUMS.mldsa.sig");
@@ -302,6 +333,7 @@ fn the_signature_is_bound_to_its_namespace() {
 
 #[test]
 fn an_ed25519_only_release_verifies_in_the_window_and_not_after_it() {
+    let _last = Last;
     for tag in ["v0.7.0", "v0.8.0", "v0.8.1", "v0.8.2-rc.1x"] {
         let (parent, _) = release(tag);
         let (ok, text) = verify(&parent, tag);
@@ -327,6 +359,7 @@ fn an_ed25519_only_release_verifies_in_the_window_and_not_after_it() {
 
 #[test]
 fn a_release_inside_the_window_that_has_a_bad_ml_dsa_signature_is_still_refused() {
+    let _last = Last;
     let tools = tools();
     let (parent, _) = release("v0.8.0");
     let (ok, text) = sign(&parent, "v0.8.0", &tools.other, &tools.other.public);
@@ -337,6 +370,7 @@ fn a_release_inside_the_window_that_has_a_bad_ml_dsa_signature_is_still_refused(
 
 #[test]
 fn the_pinned_ml_dsa_key_is_the_one_the_site_publishes() {
+    let _last = Last;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let site = std::fs::read_to_string(root.join("site/oska-release-mldsa.pub")).expect("a key");
     let source = std::fs::read_to_string(script("verify.osk")).expect("verify.osk");
