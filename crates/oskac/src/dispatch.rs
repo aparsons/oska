@@ -65,7 +65,20 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     // The commands the policy gates: `check`, whatever runs a program on
     // the real OS or makes an executable of it, and the Stop gate, which
     // asks the policy and runs the guard (ADR 0078).
-    if line.mode().is_some_and(|mode| mode.gated) {
+    // A line with no mode has had no flag checked and no gate asked for,
+    // so it runs nothing: it gets its usage text.
+    let Some(mode) = line.mode() else {
+        return match positional.as_slice() {
+            ["self", ..] => self_cmd::usage(flags.json),
+            ["cache", ..] => cache::usage(),
+            ["policy", ..] if line.program_args.is_empty() => crate::policy::usage(flags.json),
+            _ => {
+                eprint!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    };
+    if mode.gated() {
         crate::policy_gate::configure(line.policy.as_deref(), line.policy_key.as_deref());
     }
     if positional.first() == Some(&"test") && crate::policy_gate::enforced() {

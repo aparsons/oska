@@ -1,0 +1,10 @@
+$ oskac check arrow_function.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+arrow_function.osk:2:17: error[E0101]: Oska has no `=>` functions: write a closure, as `|n: Int| n * 2` (bytes 28..30)
+--- file arrow_function.osk
+fn main() {
+    let f = (x) => x
+}

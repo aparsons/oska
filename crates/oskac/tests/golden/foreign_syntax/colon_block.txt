@@ -1,0 +1,11 @@
+$ oskac check colon_block.osk
+exit: 1
+--- stdout
+fn main: pure
+--- stderr
+colon_block.osk:2:12: error[E0101]: Oska opens a block with a brace, not `:`, as `if x > 0 { }` (bytes 23..24)
+--- file colon_block.osk
+fn main() {
+    if true:
+        main()
+}

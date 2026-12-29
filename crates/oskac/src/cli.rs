@@ -436,11 +436,11 @@ impl CommandLine {
                 "-o" => match args.next() {
                     Some(output) => line.output = Some(output),
                     // `-o` with no path: the usage error says what is wrong.
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 "--target" => match args.next() {
                     Some(target) => line.target = Some(target),
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 "--version"
                     if line.positional.first().is_some_and(|c| c == "release")
@@ -448,22 +448,24 @@ impl CommandLine {
                 {
                     match args.next_if(|next| !next.starts_with("--")) {
                         Some(version) => line.version = Some(version),
-                        None => line.positional.push(arg),
+                        None => line.missing_value(arg),
                     }
                 }
+                // Any other command's `--version`, a flag it may not take.
+                "--version" => line.missing_value(arg),
                 version if version.starts_with("--version=") => {
                     line.version = Some(version["--version=".len()..].to_string());
                 }
                 "--key" => match args.next() {
                     Some(key) => line.key = Some(key),
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 flag if flag.starts_with("--policy=") => {
                     line.policy = value_unless_repeated(&line.policy, &flag["--policy=".len()..]);
                 }
                 "--policy-key" => match args.next() {
                     Some(key) => line.policy_key = Some(key),
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 key if key.starts_with("--policy-key=") => {
                     line.policy_key = Some(key["--policy-key=".len()..].to_string());
@@ -555,7 +557,7 @@ impl CommandLine {
                 "--allow-variable-time" => line.flags.allow_variable_time = true,
                 "--embed" => match args.next() {
                     Some(value) => line.embed.push(value),
-                    None => line.positional.push(arg),
+                    None => line.missing_value(arg),
                 },
                 embed if embed.starts_with("--embed=") => {
                     line.embed.push(embed["--embed=".len()..].to_string());
@@ -628,6 +630,15 @@ impl CommandLine {
         }
     }
 
+    /// Leave `arg`, a flag with no value, positional, for the usage text
+    /// to answer. After a command it is a flag given all the same.
+    fn missing_value(&mut self, arg: String) {
+        if !self.positional.is_empty() {
+            self.given.extend(written(&arg));
+        }
+        self.positional.push(arg);
+    }
+
     /// Record why a flag is a usage error, if it is not one already.
     fn refuse_usage(&mut self, error: &'static str) {
         self.usage_error.get_or_insert(error);
@@ -648,64 +659,50 @@ fn written(arg: &str) -> Option<Flag> {
 }
 
 impl CommandLine {
-    /// The command and mode the line chooses, if it names one.
+    /// The command and mode the line chooses, if it names one. `dispatch`
+    /// runs nothing for a line with none.
     pub(crate) fn mode(&self) -> Option<&'static Mode> {
         let positional: Vec<&str> = self.positional.iter().map(String::as_str).collect();
-        let name = match positional.as_slice() {
-            ["--version" | "-V"] => "--version",
-            ["--help" | "-h"] => "--help",
-            ["lex", ..] if self.flags.tables => "lex --tables",
-            ["check", crate::stdin::DASH] => "check -",
-            ["fmt", crate::stdin::DASH] => "fmt -",
-            ["test", ..] if self.flags.integration => "test --integration",
-            ["profile", ..] if self.flags.compare => "profile --compare",
-            ["profile", ..] if self.flags.main => "profile --main",
-            ["build", ..] if self.target.as_deref() == Some("wasm32") => "build --target wasm32",
+        let mode = match positional.as_slice() {
+            ["--version" | "-V"] => &flag_rules::PRINT_VERSION,
+            ["--help" | "-h"] => &flag_rules::PRINT_HELP,
+            ["lex", ..] if self.flags.tables => &flag_rules::LEX_TABLES,
+            ["check", crate::stdin::DASH] => &flag_rules::CHECK_STDIN,
+            ["fmt", crate::stdin::DASH] => &flag_rules::FMT_STDIN,
+            ["test", ..] if self.flags.integration => &flag_rules::TEST_INTEGRATION,
+            ["profile", ..] if self.flags.compare => &flag_rules::PROFILE_COMPARE,
+            ["profile", ..] if self.flags.main => &flag_rules::PROFILE_MAIN,
+            ["build", ..] if self.target.as_deref() == Some("wasm32") => {
+                &flag_rules::BUILD_TARGET_WASM32
+            }
             ["hook", ..] => match self.event.as_deref() {
-                Some("stop") => "hook claude --event=stop",
-                Some("post-edit") => "hook claude --event=post-edit",
-                _ => "hook",
+                Some("stop") => &flag_rules::HOOK_CLAUDE_EVENT_STOP,
+                Some("post-edit") => &flag_rules::HOOK_CLAUDE_EVENT_POST_EDIT,
+                _ => &flag_rules::HOOK,
             },
-            ["self", "update", ..] if self.flags.rollback => "self update --rollback",
-            ["self", "update", ..] if self.version.is_some() => "self update --version",
+            ["self", "update", ..] if self.flags.rollback => &flag_rules::SELF_UPDATE_ROLLBACK,
+            ["self", "update", ..] if self.version.is_some() => &flag_rules::SELF_UPDATE_VERSION,
             [group @ ("policy" | "cache" | "self"), action, ..] => {
                 return MODES
                     .iter()
                     .find(|mode| mode.name.split_once(' ') == Some((*group, *action)));
             }
-            [command, ..] => command,
+            [command, ..] => return MODES.iter().find(|mode| mode.name == *command),
             [] => return None,
         };
-        MODES.iter().find(|mode| mode.name == name)
+        Some(mode)
     }
 
     /// Why the command does not take one of the flags given: one line that
     /// names the first such flag and the commands that take it.
     pub(crate) fn refused_flag(&self) -> Option<String> {
         let mode = self.mode()?;
-        // A flag left positional for want of its value, such as `check -o`,
-        // is refused too where the command takes no such flag.
-        let bare = self
-            .positional
-            .iter()
-            .skip(1)
-            .filter_map(|arg| match arg.as_str() {
-                "-o" | "--target" | "--version" | "--key" | "--policy-key" | "--embed" => {
-                    written(arg)
-                }
-                _ => None,
-            });
-        let flag = self
-            .given
-            .iter()
-            .copied()
-            .chain(bare)
-            .find(|&flag| !mode.takes(flag))?;
+        let flag = self.given.iter().copied().find(|&flag| !mode.takes(flag))?;
         Some(format!(
             "`oskac {}` does not take {}, which is taken by {}",
             mode.name,
             flag.name(),
-            flag_rules::taken_by(flag)
+            flag_rules::taken_by(flag, mode.name)
         ))
     }
 }
@@ -884,7 +881,8 @@ mod tests {
     ];
 
     /// Each command and mode, whether the policy gates it, and the flags it
-    /// takes besides `--format=json` and `--json`.
+    /// takes besides `--format=json` and `--json`, which all but `fmt -` and
+    /// `lsp` take.
     #[rustfmt::skip]
     const TAKEN: &[(&str, bool, &str)] = &[
         ("lex f.osk", false, "--tables"),
@@ -907,6 +905,8 @@ mod tests {
         ("audit", false, "--locked --package-cache"),
         ("fix", false, "--dry-run --placeholders --release"),
         ("fmt", false, "--check"),
+        ("fmt -", false, "--check"),
+        ("lsp", false, ""),
         ("context", false, "--function --at"),
         ("obligations", false, ""),
         ("explain-type T", false, ""),
@@ -917,6 +917,7 @@ mod tests {
         ("new app", false, "--lib --no-agent-files"),
         ("hook claude", false, "--event"),
         ("hook claude --event=post-edit", false, "--event"),
+        ("hook claude --event=stop", true, "--event --policy --policy-key"),
         ("cache info", false, ""),
         ("cache clean", false, ""),
         ("self info", false, ""),
@@ -945,14 +946,15 @@ mod tests {
         for &(command, gated, taken) in TAKEN {
             let command: Vec<&str> = command.split(' ').collect();
             assert_eq!(
-                parse(&command).mode().map(|mode| mode.gated),
+                parse(&command).mode().map(|mode| mode.gated()),
                 Some(gated),
                 "{command:?}"
             );
             for sample in SAMPLES {
                 let line = parse(&[command.as_slice(), sample].concat());
                 let name = sample[0].split('=').next().unwrap_or_default();
-                let expected = ["--format", "--json"].contains(&name)
+                let expected = (["--format", "--json"].contains(&name)
+                    && !["fmt -", "lsp"].contains(&command.join(" ").as_str()))
                     || taken.split(' ').any(|flag| flag == name);
                 let refusal = line.refused_flag();
                 assert_eq!(
@@ -996,6 +998,17 @@ mod tests {
             refusal(&["lsp", "--json"]),
             "`oskac lsp` does not take --json, which is taken by every command but `oskac fmt -` \
              and `oskac lsp`"
+        );
+        // A command is not named as a taker of what its mode refuses.
+        assert_eq!(
+            refusal(&["self", "update", "--rollback", "--version", "1.0.0"]),
+            "`oskac self update --rollback` does not take --version, which is taken by \
+             `oskac release` and `oskac self update` without --rollback"
+        );
+        assert_eq!(
+            refusal(&["profile", "--main", "--filter", "x"]),
+            "`oskac profile --main` does not take --filter, which is taken by `oskac test` \
+             and `oskac profile` without --main"
         );
         // A flag with no value is refused all the same.
         assert!(refusal(&["check", "-o"]).contains("does not take -o"));
