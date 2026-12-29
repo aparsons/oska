@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The one search for the repositories and packages at and above a
-//! directory. An entry marks its directory whatever it is: a link is
+//! The search for the repositories and packages at and above a directory
+//! that decides what is in the workspace, and which repository the guard
+//! and the Stop gate take. (`package` finds the package of a file by its
+//! own rules.) An entry marks its directory whatever it is: a link is
 //! looked at and never followed, so one that leads nowhere still counts.
 //! Each caller chooses among what is found: the weakening guard takes the
 //! nearest repository (`base`), the Stop gate the nearest and the

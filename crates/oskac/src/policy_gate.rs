@@ -231,7 +231,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         Some(Gate::Grant(grant)) => Some(grant),
         _ => None,
     };
-    let outcome = assess(report, path, &file, grant);
+    let outcome = assess(report, path, &file, grant, manifest_of(path).as_deref());
     let guard = match gate {
         Some(Gate::Guard(base)) => Some((base, crate::guard::findings(path, base))),
         _ => None,
@@ -342,7 +342,9 @@ pub(crate) struct Gated {
 }
 
 /// The Stop gate's policy check and weakening guard for the target `path`,
-/// whose check is `report`, with a policy key configured.
+/// whose check is `report`, with a policy key configured. `manifest` is the
+/// `oska.toml` that was checked, which the policy judges; `None` for a
+/// single file.
 ///
 /// The base the guard compares with is `guard_base` of the verified policy,
 /// a full commit id: whoever can write the workspace can commit and move
@@ -352,6 +354,7 @@ pub(crate) struct Gated {
 pub(crate) fn stop_gate(
     report: &CheckReport,
     path: &str,
+    manifest: Option<&str>,
     copy: impl FnOnce() -> Result<WorkingCopy, String>,
 ) -> Gated {
     let mut gated = Gated {
@@ -359,7 +362,7 @@ pub(crate) fn stop_gate(
         base: None,
     };
     let file = policy_file(path);
-    let verified = match assess(report, path, &file, None) {
+    let verified = match assess(report, path, &file, None, manifest) {
         Ok(verified) => verified,
         Err(denial) => {
             gated.blocks.push(unauthorized_message(&denial, &file));
@@ -393,9 +396,7 @@ pub(crate) fn stop_gate(
     let copy = match copy() {
         Ok(copy) => copy,
         Err(why) => {
-            gated
-                .blocks
-                .push(format!("cannot guard against {base}: {why}"));
+            gated.blocks.push(crate::guard::cannot(&base, why));
             return gated;
         }
     };
@@ -486,7 +487,7 @@ pub(crate) fn refuse(
         return Some(ExitCode::FAILURE);
     }
     let file = policy_file(path);
-    let outcome = assess(report, path, &file, grant);
+    let outcome = assess(report, path, &file, grant, manifest_of(path).as_deref());
     let Err(denial) = &outcome else {
         return None;
     };
@@ -585,6 +586,7 @@ fn assess(
     path: &str,
     file: &str,
     grant: Option<&str>,
+    manifest: Option<&str>,
 ) -> Result<policy::Verified, Denial> {
     let current = AuthorityRecord::sealed(report, sha256::digest);
     // Against nothing: what a person has to sign when no policy verifies.
@@ -619,7 +621,7 @@ fn assess(
     }
     let verified = policy::verified(file, key)
         .map_err(|refusal| nothing(format!("{} ({})", refusal.message, refusal.kind)))?;
-    let Some(name) = project_name(path) else {
+    let Some((manifest, name)) = manifest.and_then(|text| Some((text, project_name(text)?))) else {
         return Err(nothing(format!(
             "a single file or standard input has no project name, so no policy covers it; check \
              a package directory whose oska.toml names the project `{}`",
@@ -636,7 +638,7 @@ fn assess(
         .map_err(|why| nothing(format!("the `baseline` of {file}: {why}")))?;
     let mut diff = diff_against(Against::Baseline, &approved, &current).map_err(&nothing)?;
     diff.check_digests(&approved, &current);
-    let mut scope = policy_scope::violations(&verified.canonical, path, &current, grant)
+    let mut scope = policy_scope::violations(&verified.canonical, path, manifest, &current, grant)
         .map_err(|why| nothing(format!("{file}: {why}")))?;
     let program = diff.widenings();
     let program_past = !program.is_empty() || !scope.said.is_empty();
@@ -691,16 +693,19 @@ fn within(approved: &AuthorityRecord, grant: &str) -> Result<AuthorityDiff, Stri
     diff_against(Against::Baseline, approved, &granted)
 }
 
-/// The project a policy must name: the package name of the checked
-/// directory. `None` for a file, standard input, or an `oska.toml` with no
-/// readable name.
-fn project_name(path: &str) -> Option<String> {
+/// The `oska.toml` of the checked directory `path`. `None` for a file,
+/// standard input, or a manifest that cannot be read.
+fn manifest_of(path: &str) -> Option<String> {
     if !Path::new(path).is_dir() {
         return None;
     }
-    let file = Path::new(path).join(oska_check::MANIFEST_PATH);
-    let text = std::fs::read_to_string(file).ok()?;
-    let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, &text).ok()?;
+    std::fs::read_to_string(Path::new(path).join(oska_check::MANIFEST_PATH)).ok()
+}
+
+/// The project a policy must name: the package name in `manifest`, if it
+/// has a readable one.
+fn project_name(manifest: &str) -> Option<String> {
+    let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, manifest).ok()?;
     Some(manifest.name)
 }
 

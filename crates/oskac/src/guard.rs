@@ -73,7 +73,9 @@ pub(crate) fn findings(path: &str, base: &str) -> Result<Vec<Weakening>, String>
         .findings(base)
 }
 
-fn cannot(base: &str, why: String) -> String {
+/// Why `base` cannot be compared with, as the guard and the Stop gate say
+/// it.
+pub(crate) fn cannot(base: &str, why: String) -> String {
     format!("cannot guard against {base}: {why}")
 }
 

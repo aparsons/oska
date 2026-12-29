@@ -9,13 +9,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::workspace;
+use crate::{guard, workspace};
 
 /// Whether `base`, a full commit id, is that commit in the repository of
 /// `path`, and git's work tree is the one `path` is in: a `core.worktree`
 /// setting would choose which directory of the base is compared.
 pub(crate) fn pinned(path: &str, base: &str) -> Result<(), String> {
-    let why = |why: String| format!("cannot guard against {base}: {why}");
+    let why = |why: String| guard::cannot(base, why);
     let top = work_tree(path).map_err(why)?;
     let found = commit_of(&top.to_string_lossy(), base).map_err(why)?;
     if found == base {
@@ -51,7 +51,7 @@ pub(crate) fn missing_packages(
     root: &Path,
     base: &str,
 ) -> Result<Vec<String>, String> {
-    let why = |why: String| format!("cannot guard against {base}: {why}");
+    let why = |why: String| guard::cannot(base, why);
     let top = work_tree(package).map_err(why)?;
     let root = std::fs::canonicalize(root).map_err(|e| why(e.to_string()))?;
     let repository = top.to_string_lossy();

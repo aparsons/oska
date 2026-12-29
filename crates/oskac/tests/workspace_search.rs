@@ -229,3 +229,79 @@ fn the_stop_gate_compares_one_copy_of_the_package_with_both_bases() {
         "{out:?}"
     );
 }
+
+/// The policy file is a FIFO, so it is read when a thread writes it: after
+/// the gate has read and checked the package. That thread first replaces
+/// `oska.toml` with `edited`. The project name and `[approved]` must come
+/// from the manifest that was checked.
+#[cfg(unix)]
+fn the_stop_gate_keeps_the_checked_manifest(case: &str, edited: &'static str) {
+    use common::portable::output_with_input;
+
+    let p = keyed!(case);
+    write_all(
+        &p.ws(),
+        &[("oska.toml", MANIFEST), ("src/main.osk", PROGRAM)],
+    );
+    git(&p.ws(), &["init", "--quiet"]);
+    git(&p.ws(), &["add", "--all"]);
+    git(&p.ws(), &["commit", "--quiet", "-m", "c"]);
+    let base = git(&p.ws(), &["rev-parse", "HEAD"]);
+    p.sign(".", &format!(", \"guard_base\": \"{base}\""));
+
+    let policy = p.ws().join("oska-policy.json");
+    let signed = std::fs::read(&policy).expect("the policy");
+    std::fs::remove_file(&policy).expect("remove");
+    let made = Command::new("mkfifo")
+        .arg(&policy)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success(), "mkfifo");
+    let manifest = p.ws().join("oska.toml");
+    let writer = {
+        let manifest = manifest.clone();
+        // Not joined: it waits for ever if the gate never reads the policy.
+        std::thread::spawn(move || {
+            let mut pipe = std::fs::File::options()
+                .write(true)
+                .open(&policy)
+                .expect("open");
+            std::fs::write(&manifest, edited).expect("edit");
+            std::io::Write::write_all(&mut pipe, &signed).expect("the policy");
+        })
+    };
+
+    let mut command = p.command(&["hook", "claude", "--event=stop"], &p.ws());
+    let input = format!(
+        "{{\"session_id\":\"s\",\"cwd\":{},\"hook_event_name\":\"Stop\",\
+         \"stop_hook_active\":false}}",
+        common::portable::json_path(&p.ws())
+    );
+    let out = output_with_input(&mut command, input.as_bytes());
+    drop(writer);
+    let now = std::fs::read_to_string(&manifest).expect("the manifest");
+    assert_eq!(now, edited, "the edit was made: {out:?}");
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (Some(0), ""),
+        "{out:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_stop_gate_takes_the_project_name_from_the_checked_manifest() {
+    the_stop_gate_keeps_the_checked_manifest(
+        "workspace-checked-name",
+        "[package]\nname = \"other\"\nversion = \"0.1.0\"\n",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_stop_gate_takes_the_approvals_from_the_checked_manifest() {
+    the_stop_gate_keeps_the_checked_manifest("workspace-checked-approvals", "not a manifest\n");
+}

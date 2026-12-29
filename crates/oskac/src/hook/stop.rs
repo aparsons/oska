@@ -298,10 +298,11 @@ impl Outcome {
         mut self,
         report: &CheckReport,
         shown: &Shown,
+        manifest: Option<&str>,
         copy: impl FnOnce() -> Result<WorkingCopy, String>,
     ) -> Outcome {
         if crate::policy_gate::enforced() {
-            let gated = crate::policy_gate::stop_gate(report, path_of(shown), copy);
+            let gated = crate::policy_gate::stop_gate(report, path_of(shown), manifest, copy);
             self.policy = gated.blocks;
             self.base = gated.base;
         }
@@ -372,7 +373,7 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
             let copy = || WorkingCopy::file(path_of(shown), source);
-            Ok(Outcome::tested(report).gated(&checked, shown, copy))
+            Ok(Outcome::tested(report).gated(&checked, shown, None, copy))
         }
         Checked::Package { package, report } => {
             let Some(program) = report.runnable() else {
@@ -390,7 +391,7 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
             let copy = || Ok(WorkingCopy::package(path_of(shown), &package));
-            Ok(Outcome::tested(report).gated(checked, shown, copy))
+            Ok(Outcome::tested(report).gated(checked, shown, package.manifest.as_deref(), copy))
         }
     }
 }
