@@ -97,7 +97,10 @@ fi
 
 # The chains are what the CA's root vouches for, and name the host.
 for n in 1 2; do
-  openssl verify -CAfile "$work/run/root.crt" "$work/run/out/cert$n.pem" >/dev/null
+  # The file is a chain: its intermediate is offered as untrusted, so only the
+  # root is trusted.
+  openssl verify -CAfile "$work/run/root.crt" -untrusted "$work/run/out/cert$n.pem" \
+    "$work/run/out/cert$n.pem" >/dev/null
   openssl x509 -in "$work/run/out/cert$n.pem" -noout -ext subjectAltName | grep -q 'acme-ci.test'
 done
 echo "step-ca: issued and renewed a certificate for acme-ci.test; both verify against the CA root"
