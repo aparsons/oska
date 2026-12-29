@@ -9,7 +9,9 @@
     reason = "test code: a failed expect fails the test"
 )]
 
-use std::path::PathBuf;
+mod common;
+use common::portable::Scratch;
+use std::path::Path;
 use std::process::{Command, Output};
 
 const ML_KEM_512: &str = r#"use std.mlkem
@@ -59,9 +61,8 @@ fn main(io: Stdout) -> Result<(), IoError> {
 "#;
 
 /// A package with this `[crypto]` table (none when empty) and `main.osk`.
-fn package(name: &str, crypto: &str, main: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("oska-policy-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn package(name: &str, crypto: &str, main: &str) -> Scratch {
+    let dir = Scratch::new("oska-policy", name);
     std::fs::create_dir_all(dir.join("src")).expect("a directory");
     let manifest = format!("[package]\nname = \"policy_test\"\nversion = \"0.1.0\"\n\n{crypto}\n");
     std::fs::write(dir.join("oska.toml"), manifest).expect("a manifest");
@@ -69,7 +70,7 @@ fn package(name: &str, crypto: &str, main: &str) -> PathBuf {
     dir
 }
 
-fn check(dir: &PathBuf, today: &str) -> (bool, String) {
+fn check(dir: &Path, today: &str) -> (bool, String) {
     let output: Output = Command::new(env!("CARGO_BIN_EXE_oskac"))
         .args(["check", "--no-cache", "--today", today])
         .current_dir(dir)
@@ -177,9 +178,7 @@ fn a_bad_crypto_value_is_refused_with_its_code() {
 
 #[test]
 fn a_single_file_without_a_manifest_is_held_to_the_default_profile() {
-    let dir = std::env::temp_dir().join(format!("oska-policy-{}-single", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a directory");
+    let dir = Scratch::new("oska-policy", "single");
     let file = dir.join("alone.osk");
     std::fs::write(&file, ML_KEM_512).expect("a program");
     let output = Command::new(env!("CARGO_BIN_EXE_oskac"))

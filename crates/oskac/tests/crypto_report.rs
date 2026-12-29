@@ -8,6 +8,8 @@
     reason = "test code: a failed expect fails the test"
 )]
 
+mod common;
+use common::portable::Scratch;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -60,11 +62,8 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("oska-crypto-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a directory");
-    dir
+fn scratch(name: &str) -> Scratch {
+    Scratch::new("oska-crypto", name)
 }
 
 fn program(dir: &Path, text: &str) -> PathBuf {

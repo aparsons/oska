@@ -9,7 +9,9 @@
     reason = "test code: a failed expect fails the test"
 )]
 
-use std::path::PathBuf;
+mod common;
+use common::portable::Scratch;
+use std::path::Path;
 use std::process::{Command, Output};
 
 const X25519_ALONE: &str = r#"use std.x25519
@@ -54,9 +56,8 @@ fn main(io: Stdout) -> Result<(), IoError> {
 
 const TLS: &str = include_str!("fixtures/crypto/tls_mldsa.osk");
 
-fn package(name: &str, crypto: &str, main: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("oska-fips-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn package(name: &str, crypto: &str, main: &str) -> Scratch {
+    let dir = Scratch::new("oska-fips", name);
     std::fs::create_dir_all(dir.join("src")).expect("a directory");
     let manifest = format!("[package]\nname = \"fips_test\"\nversion = \"0.1.0\"\n\n{crypto}\n");
     std::fs::write(dir.join("oska.toml"), manifest).expect("a manifest");
@@ -64,7 +65,7 @@ fn package(name: &str, crypto: &str, main: &str) -> PathBuf {
     dir
 }
 
-fn check(dir: &PathBuf, extra: &[&str]) -> (Option<i32>, String) {
+fn check(dir: &Path, extra: &[&str]) -> (Option<i32>, String) {
     let output: Output = Command::new(env!("CARGO_BIN_EXE_oskac"))
         .args(["check", "--no-cache", "--today", "2026-12-28"])
         .args(extra)
