@@ -138,7 +138,7 @@ fn granted(
 }
 
 fn ceiling(
-    caps: &[(String, usize)],
+    caps: &[(String, Class)],
     current: &AuthorityRecord,
     approvals: &[(String, Vec<String>)],
     out: &mut Past,
@@ -169,10 +169,10 @@ fn ceiling(
         let level = Class::named(level)
             .and_then(Class::level)
             .unwrap_or(usize::MAX);
-        if level > max {
+        if level > max.level().unwrap_or(0) {
             out.said.push(format!(
                 "`{owner}` names `{entry}`, above the signed ceiling `{}` of `{kind}`",
-                Class::at(max).name()
+                max.name()
             ));
             match needed.iter_mut().find(|(k, _)| *k == kind) {
                 Some((_, l)) => *l = (*l).max(level),
@@ -214,13 +214,8 @@ fn protected_files(signed: &[Protected], dir: &Path, out: &mut Past) {
 /// The SHA-256 of the regular file `path` under `dir`, with no symlink on
 /// the way.
 fn digest_of(dir: &Path, path: &str) -> Result<String, String> {
-    let names: Vec<&str> = path.split('/').collect();
-    if names
-        .iter()
-        .any(|n| matches!(*n, "" | "." | "..") || n.contains(['\\', ':']))
-    {
-        return Err("is not a relative path inside the package, written with `/`".to_string());
-    }
+    let names = policy::protected_names(path)
+        .ok_or("is not a relative path inside the package, written with `/`")?;
     let mut at = dir.to_path_buf();
     for name in &names {
         at.push(name);

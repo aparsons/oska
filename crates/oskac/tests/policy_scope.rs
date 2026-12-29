@@ -91,6 +91,21 @@ impl Project {
         assert_eq!(code(&out), 0, "sign: {}", said(&out));
     }
 
+    /// Write a policy with `fields` that `policy sign` refuses, saying
+    /// `why`: the gate refuses it too, before any signature.
+    fn refused(&self, fields: &str, why: &str) {
+        self.write(
+            "oska-policy.json",
+            &format!("{{\"project\": \"demo\", \"version\": 1, {fields}}}\n"),
+        );
+        let key = self.dir.join("keys").join("key");
+        let key = key.to_str().expect("a UTF-8 path");
+        let out = self.oskac(&["policy", "sign", "oska-policy.json", "--key", key]);
+        assert_eq!(code(&out), 1, "{}", said(&out));
+        assert!(said(&out).contains(why), "{}", said(&out));
+        assert_unauthorized(&self.check(), why);
+    }
+
     fn check(&self) -> Output {
         self.oskac(&["check", ".", "--format=json"])
     }
@@ -348,13 +363,16 @@ fn a_protected_path_that_is_a_symlink_is_refused() {
 fn a_protected_path_outside_the_package_is_refused() {
     let p = project!("outside", SOURCE);
     std::fs::write(p.dir.join("outside.txt"), "kept\n").expect("write");
-    for (version, path) in ["../outside.txt", "/etc/hostname", "src"]
-        .iter()
-        .enumerate()
-    {
-        protect(&p, version as u64 + 1, path, &"0".repeat(64));
-        assert_unauthorized(&p.check(), path);
+    for path in ["../outside.txt", "/etc/hostname"] {
+        let digest = "0".repeat(64);
+        p.refused(
+            &format!("\"protected\": [{{\"path\": \"{path}\", \"sha256\": \"{digest}\"}}]"),
+            path,
+        );
     }
+    // A directory is only found out in the tree.
+    protect(&p, 1, "src", &"0".repeat(64));
+    assert_unauthorized(&p.check(), "src");
 }
 
 #[test]
@@ -437,9 +455,11 @@ fn a_protected_path_with_a_backslash_or_colon_is_refused() {
     for name in ["a\\b", "a:b"] {
         p.write(name, "kept\n");
     }
-    for (version, path) in ["a\\\\b", "a:b"].iter().enumerate() {
-        protect(&p, version as u64 + 1, path, KEPT);
-        assert_unauthorized(&p.check(), "is not a relative path inside the package");
+    for path in ["a\\\\b", "a:b"] {
+        p.refused(
+            &format!("\"protected\": [{{\"path\": \"{path}\", \"sha256\": \"{KEPT}\"}}]"),
+            "is not a relative path inside the package",
+        );
     }
 }
 

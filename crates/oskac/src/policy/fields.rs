@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The typed authority policy (spec #1471, ticket #1472, ADR 0078): every
-//! field of a policy is read here, once, and a field of the wrong shape
-//! refuses the whole policy, naming the field. `policy sign`, `policy
-//! verify` and every gated command read a policy through [`Policy::read`],
-//! so they refuse the same ones.
+//! The typed authority policy (spec #1471, ticket #1472, ADR 0078): each
+//! field of a policy is read once, here (`version` in `policy.rs`, before
+//! the canonical form is made), and a field of the wrong shape refuses the
+//! whole policy, naming the field. `policy sign`, `policy verify` and every
+//! gated command read a policy through [`Policy::read`], so they refuse the
+//! same ones.
 
 use oska_check::authority_diff::{diff_against, Against, AuthorityRecord};
 use oska_check::{carries_ceiling, Class};
@@ -36,8 +37,8 @@ pub(crate) struct Policy {
     /// The signed kinds of each dependency alias.
     pub(crate) approved: Vec<(String, Vec<String>)>,
     pub(crate) grant: Option<AuthorityRecord>,
-    /// The highest [`Class::level`] a capability kind may name.
-    pub(crate) ceilings: Vec<(String, usize)>,
+    /// The highest classification a capability kind may name.
+    pub(crate) ceilings: Vec<(String, Class)>,
     pub(crate) protected: Vec<Protected>,
     /// The `weakening` entries a person permits, keys in byte order.
     pub(crate) permit_weakening: Vec<Json>,
@@ -96,7 +97,7 @@ impl Policy {
 
 fn known_fields(value: &Json) -> Result<(), String> {
     let Json::Obj(fields) = value else {
-        return Ok(());
+        return Err("a policy is a JSON object".to_string());
     };
     match fields.iter().find(|(k, _)| !FIELDS.contains(&k.as_str())) {
         Some((field, _)) => Err(format!(
@@ -142,7 +143,7 @@ fn approved(value: &Json) -> Result<Vec<(String, Vec<String>)>, String> {
         .collect()
 }
 
-fn ceilings(value: &Json) -> Result<Vec<(String, usize)>, String> {
+fn ceilings(value: &Json) -> Result<Vec<(String, Class)>, String> {
     let shape = "`ceilings` is an object naming a classification for `HostConnect` or \
                  `Connection`";
     let Json::Obj(fields) = value else {
@@ -151,8 +152,10 @@ fn ceilings(value: &Json) -> Result<Vec<(String, usize)>, String> {
     fields
         .iter()
         .map(
-            |(kind, level)| match level.as_str().and_then(Class::named).and_then(Class::level) {
-                Some(level) if carries_ceiling(kind) => Ok((kind.clone(), level)),
+            |(kind, level)| match level.as_str().and_then(Class::named) {
+                Some(class) if class.level().is_some() && carries_ceiling(kind) => {
+                    Ok((kind.clone(), class))
+                }
                 _ => Err(shape.to_string()),
             },
         )
@@ -177,6 +180,17 @@ fn protected(value: &Json) -> Result<Vec<Protected>, String> {
             if fields.len() != 2 {
                 return Err(shape.to_string());
             }
+            if protected_names(path).is_none() {
+                return Err(format!(
+                    "`protected`: `{path}` is not a relative path inside the package, written \
+                     with `/`"
+                ));
+            }
+            if !lower_hex(sha256, &[64]) {
+                return Err(format!(
+                    "`protected`: the `sha256` of `{path}` is not 64 lowercase hex digits"
+                ));
+            }
             Ok(Protected {
                 path: path.to_string(),
                 sha256: sha256.to_string(),
@@ -185,26 +199,71 @@ fn protected(value: &Json) -> Result<Vec<Protected>, String> {
         .collect()
 }
 
+/// The names of the protected path `path`, if it is relative, written with
+/// `/`, and stays inside the package.
+pub(crate) fn protected_names(path: &str) -> Option<Vec<&str>> {
+    let names: Vec<&str> = path.split('/').collect();
+    let bad = |n: &&str| matches!(*n, "" | "." | "..") || n.contains(['\\', ':']);
+    (!names.iter().any(bad)).then_some(names)
+}
+
+/// Whether `text` is lowercase hex digits, of one of the `lengths`.
+fn lower_hex(text: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&text.len()) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn permit_weakening(value: &Json) -> Result<Vec<Json>, String> {
     match value {
-        Json::Arr(entries) if entries.iter().all(|e| matches!(e, Json::Obj(_))) => {
-            Ok(entries.clone())
-        }
+        Json::Arr(entries) if entries.iter().all(is_weakening) => Ok(entries.clone()),
         _ => Err(
             "`permit_weakening` is an array of `weakening` entries, each an object \
-                  copied whole from `oskac check --guard <base> --format=json`"
+                  copied whole from `oskac check --guard <base> --format=json` (without \
+                  `permitted`)"
                 .to_string(),
         ),
     }
 }
 
+/// Whether `entry` has the fields, and no others, that the guard's report
+/// gives an entry of its `kind` (`Weakening::to_json` and the `id`). Any
+/// other could never equal a finding, so would silently permit nothing.
+fn is_weakening(entry: &Json) -> bool {
+    let text = |name: &str| matches!(entry.get(name), Some(Json::Str(_)));
+    let number = |name: &str| matches!(entry.get(name), Some(Json::Num(_)));
+    let texts = |name: &str| {
+        matches!(entry.get(name), Some(Json::Arr(items))
+            if items.iter().all(|item| item.as_str().is_some()))
+    };
+    let (Json::Obj(fields), Some(kind)) = (entry, entry.get("kind").and_then(Json::as_str)) else {
+        return false;
+    };
+    // How many fields the kind adds, and whether they are all there.
+    let (more, there) = match kind {
+        "test_removed" | "test_marked_integration" => (0, true),
+        "test_renamed" => (1, text("new_name")),
+        "assertions_lost" | "contract_count_lower" => (2, number("before") && number("after")),
+        "contract_removed" | "contract_trivial" => (2, text("clause") && text("text")),
+        "contract_disjunct" => (3, text("clause") && text("text") && text("now")),
+        "new_audit_site" => (3, text("call") && number("before") && number("after")),
+        "approved_grown" => (1, texts("gained")),
+        _ => return false,
+    };
+    let id = entry
+        .get("id")
+        .and_then(Json::as_str)
+        .and_then(|id| id.strip_prefix("sha256:"));
+    // `kind`, `name`, `path` and `id`, and the kind's own.
+    fields.len() == 4 + more
+        && there
+        && text("name")
+        && text("path")
+        && id.is_some_and(|id| lower_hex(id, &[64]))
+}
+
 fn guard_base(value: &Json) -> Result<String, String> {
     value
         .as_str()
-        .filter(|id| {
-            matches!(id.len(), 40 | 64)
-                && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        })
+        .filter(|id| lower_hex(id, &[40, 64]))
         .map(str::to_string)
         .ok_or_else(|| {
             "`guard_base` is the full id (40 or 64 lowercase hex digits) of a reviewed commit"
@@ -219,6 +278,7 @@ fn guard_base(value: &Json) -> Result<String, String> {
 )]
 mod tests {
     use super::*;
+    use oska_check::guard::{Weakening, WeakeningKind};
 
     fn read(fields: &str) -> Result<Policy, String> {
         let text = format!("{{\"project\":\"demo\"{fields}}}");
@@ -227,14 +287,129 @@ mod tests {
 
     const EMPTY_RECORD: &str = "{\"format\":1,\"functions\":[],\"audit\":[],\"attenuations\":[]}";
 
+    /// A `permit_weakening` entry: `fields` and an `id`.
+    fn entry(fields: &str) -> String {
+        format!("{{{fields},\"id\":\"sha256:{}\"}}", "c".repeat(64))
+    }
+
+    #[test]
+    fn every_entry_the_guard_reports_can_be_permitted() {
+        let text = || "x".to_string();
+        let kinds = [
+            WeakeningKind::TestRemoved,
+            WeakeningKind::TestRenamed { new_name: text() },
+            WeakeningKind::AssertionsLost {
+                before: 2,
+                after: 1,
+            },
+            WeakeningKind::TestMarkedIntegration,
+            WeakeningKind::ContractRemoved {
+                clause: "requires",
+                text: text(),
+            },
+            WeakeningKind::ContractTrivial {
+                clause: "requires",
+                text: text(),
+            },
+            WeakeningKind::ContractDisjunct {
+                clause: "ensures",
+                text: text(),
+                now: text(),
+            },
+            WeakeningKind::ContractCountLower {
+                before: 2,
+                after: 1,
+            },
+            WeakeningKind::NewAuditSite {
+                call: text(),
+                before: 0,
+                after: 1,
+            },
+            WeakeningKind::ApprovedGrown {
+                gained: vec![text()],
+            },
+        ];
+        for kind in kinds {
+            let json = Weakening {
+                kind,
+                name: String::new(),
+                path: text(),
+                subject: text(),
+            }
+            .to_json();
+            let entry = entry(&json[1..json.len() - 1]);
+            let said = read(&format!(",\"permit_weakening\":[{entry}]"));
+            assert!(said.is_ok(), "{entry}: {:?}", said.err());
+        }
+    }
+
+    #[test]
+    fn an_entry_the_guard_cannot_have_written_is_refused() {
+        let removed = "\"kind\":\"test_removed\",\"name\":\"t\",\"path\":\"a\"";
+        let lost = "\"kind\":\"assertions_lost\",\"name\":\"t\",\"path\":\"a\"";
+        let grown = "\"kind\":\"approved_grown\",\"name\":\"t\",\"path\":\"a\"";
+        let cases = [
+            "{}".to_string(),
+            format!("{{{removed}}}"),
+            format!("{{{removed},\"id\":\"x\"}}"),
+            entry("\"kind\":\"test_removd\",\"name\":\"t\",\"path\":\"a\""),
+            entry("\"kind\":\"test_removed\",\"nme\":\"t\",\"path\":\"a\""),
+            entry("\"kind\":\"test_removed\",\"name\":1,\"path\":\"a\""),
+            entry(&format!("{removed},\"permitted\":true")),
+            entry(&format!("{lost},\"before\":2")),
+            entry(&format!("{lost},\"before\":\"2\",\"after\":1")),
+            entry(&format!("{grown},\"gained\":[1]")),
+        ];
+        for value in cases {
+            let why = read(&format!(",\"permit_weakening\":[{value}]"))
+                .err()
+                .unwrap_or_default();
+            assert!(why.contains("`permit_weakening`"), "{value}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_protected_entry_no_gate_could_match_is_refused() {
+        let digest = "a".repeat(64);
+        let cases = [
+            ("../x", digest.clone()),
+            ("/etc/hostname", digest.clone()),
+            ("a//b", digest.clone()),
+            ("", digest.clone()),
+            ("./a", digest.clone()),
+            ("a\\\\b", digest.clone()),
+            ("a:b", digest.clone()),
+            ("a", "00".to_string()),
+            ("a", "A".repeat(64)),
+            ("a", "g".repeat(64)),
+        ];
+        for (path, sha256) in cases {
+            let why = read(&format!(
+                ",\"protected\":[{{\"path\":\"{path}\",\"sha256\":\"{sha256}\"}}]"
+            ))
+            .err()
+            .unwrap_or_default();
+            assert!(why.contains("`protected`"), "{path} {sha256}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_policy_that_is_no_object_is_refused() {
+        for text in ["[]", "1", "null"] {
+            assert!(Policy::read(&Json::parse(text).expect("JSON"), 1).is_err());
+        }
+    }
+
     #[test]
     fn every_field_is_read() {
         let id = "a".repeat(40);
+        let digest = "b".repeat(64);
+        let entry = entry("\"kind\":\"test_removed\",\"name\":\"t\",\"path\":\"a\"");
         let policy = read(&format!(
             ",\"baseline\":{EMPTY_RECORD},\"grant\":{EMPTY_RECORD},\
              \"approved\":{{\"wire\":[\"Net\"]}},\"ceilings\":{{\"HostConnect\":\"Internal\"}},\
-             \"protected\":[{{\"path\":\"a\",\"sha256\":\"b\"}}],\
-             \"permit_weakening\":[{{\"id\":\"x\"}}],\"guard_base\":\"{id}\""
+             \"protected\":[{{\"path\":\"a\",\"sha256\":\"{digest}\"}}],\
+             \"permit_weakening\":[{entry}],\"guard_base\":\"{id}\""
         ))
         .expect("a policy");
         assert_eq!(policy.project, "demo");
@@ -243,7 +418,10 @@ mod tests {
             [("wire".to_string(), vec!["Net".to_string()])]
         );
         assert!(policy.grant.is_some());
-        assert_eq!(policy.ceilings.len(), 1);
+        assert_eq!(
+            policy.ceilings,
+            [("HostConnect".to_string(), Class::Internal)]
+        );
         assert_eq!(policy.protected[0].path, "a");
         assert_eq!(policy.permit_weakening.len(), 1);
         assert_eq!(policy.guard_base, Some(id));

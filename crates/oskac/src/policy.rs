@@ -29,7 +29,7 @@ use crate::json::{quote, Json};
 use crate::{release, self_cmd, sha256};
 
 mod fields;
-pub(crate) use fields::{Policy, Protected};
+pub(crate) use fields::{protected_names, Policy, Protected};
 
 /// The default policy file, in the current directory.
 pub(crate) const DEFAULT_POLICY: &str = "oska-policy.json";
@@ -125,6 +125,12 @@ fn canonicalize(text: &str) -> Result<Canonical, String> {
             .map_err(|_| "`version` is too large".to_string())?,
         _ => return Err("a policy needs a `version`, a whole number from 0 up".to_string()),
     };
+    // `sorted` refuses a number that is not whole: say which field holds it.
+    if let Json::Obj(fields) = &parsed {
+        for (field, item) in fields {
+            sorted(item).map_err(|why| format!("`{field}`: {why}"))?;
+        }
+    }
     let value = sorted(&parsed)?;
     let policy = Policy::read(&value, version)?;
     let mut bytes = String::new();
@@ -567,5 +573,33 @@ mod tests {
         assert!(canonicalize("{\"version\": 01}").is_err());
         assert!(canonicalize("{\"version\": 1e0}").is_err());
         assert!(canonicalize("{\"version\": 1, \"x\": -2}").is_err());
+    }
+
+    fn refusal(text: &str) -> String {
+        canonicalize(text).err().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_version_of_the_wrong_type_is_refused_by_name() {
+        for version in ["\"1\"", "null", "[1]", "-1", "1.5"] {
+            let why = refusal(&format!("{{\"project\":\"p\",\"version\":{version}}}"));
+            assert!(why.contains("`version`"), "{version}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_is_not_whole_is_refused_by_field_name() {
+        for (field, value) in [
+            ("guard_base", "-1"),
+            ("ceilings", "{\"HostConnect\":1.5}"),
+            ("approved", "{\"wire\":[-1]}"),
+            ("protected", "1e3"),
+        ] {
+            let why = refusal(&format!(
+                "{{\"project\":\"p\",\"version\":1,\"{field}\":{value}}}"
+            ));
+            assert!(why.contains(&format!("`{field}`")), "{field}: {why}");
+            assert!(why.contains("whole number"), "{field}: {why}");
+        }
     }
 }

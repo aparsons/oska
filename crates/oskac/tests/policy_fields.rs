@@ -19,7 +19,7 @@ use std::process::{Command, Output, Stdio};
 use common::portable::{keygen, set_home, Scratch};
 
 /// Each field with a wrong shape, as compact JSON.
-const MALFORMED: [(&str, &str); 10] = [
+const MALFORMED: [(&str, &str); 15] = [
     ("project", "7"),
     ("version", "\"1\""),
     ("baseline", "[]"),
@@ -30,6 +30,14 @@ const MALFORMED: [(&str, &str); 10] = [
     ("permit_weakening", "{}"),
     ("permit_weakening", "[\"test_removed\"]"),
     ("guard_base", "\"main\""),
+    ("guard_base", "-1"),
+    ("ceilings", "{\"HostConnect\":1.5}"),
+    ("permit_weakening", "[{}]"),
+    (
+        "protected",
+        "[{\"path\":\"../x\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]",
+    ),
+    ("protected", "[{\"path\":\"x\",\"sha256\":\"00\"}]"),
 ];
 
 /// The canonical text of a policy whose `field` is `value`.
