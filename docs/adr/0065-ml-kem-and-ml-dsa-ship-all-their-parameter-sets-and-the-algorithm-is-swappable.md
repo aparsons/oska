@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed.
+Accepted. Built in the post-quantum spec (#1358).
 
 ## Decision
 

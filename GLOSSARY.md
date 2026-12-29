@@ -240,7 +240,7 @@ A secret value of a fixed-width unsigned integer type: `Secret<U8>`, `Secret<U32
 _Avoid_: constant-time int, CtU32
 
 **Cryptographic key**:
-A secret value of the prelude's key type, which can be neither copied nor shared and is wiped when it goes out of scope. Reading its bytes is an audit site, and so is a named copy. Decided in ADR 0063; the use-once rule and the `Key<N>` type are in ADR 0082. Not built yet.
+A secret value of the prelude's key type, which can be neither copied nor shared and is wiped when it goes out of scope. Reading its bytes is an audit site, and so is a named copy. Decided in ADR 0063; the use-once rule is in ADR 0082. The prelude type is `CryptoKey` until user-defined `Key` types can coexist (ticket #1058); `CryptoKey` is built.
 _Avoid_: key bytes, secret buffer (for a private or symmetric key)
 
 **Constant time**:
@@ -735,15 +735,15 @@ The share of a program's lines that a test run executed, counted per function, w
 _Avoid_: test coverage, code coverage (they suggest it grades the tests)
 
 **Algorithm policy**:
-A manifest-level list of the cryptographic algorithms a program may use, each with the date after which it warns and the date after which it fails. The default follows NIST IR 8547, and the `cnsa-2.0` profile follows CNSA 2.0. Decided in ADR 0061 and not built yet.
+A manifest-level list of the cryptographic algorithms a program may use, each with the date after which it warns and the date after which it fails. The default follows NIST IR 8547, and the `cnsa-2.0` profile follows CNSA 2.0. Decided in ADR 0061; built as `[crypto] policy` and checked by `oskac check`.
 _Avoid_: crypto config, cipher list
 
 **Crypto report**:
-The compiler's CycloneDX CBOM of every cryptographic algorithm and parameter set that a program can reach, each with its call site, its quantum status and the policy's verdict. Like the authority report, it is an output of the compiler, not a self-assessment. Decided in ADR 0062 and not built yet.
+The compiler's CycloneDX CBOM of every cryptographic algorithm and parameter set that a program can reach, each with its call site, its quantum status and the policy's verdict. Like the authority report, it is an output of the compiler, not a self-assessment. Decided in ADR 0062; built as `oskac crypto`.
 _Avoid_: crypto inventory, CBOM (for the report as a whole)
 
 **Crypto baseline**:
-A saved crypto report that later reports are compared with. It is committed with the program, and updating it is how a new or changed algorithm is approved. Decided in ADR 0062 and not built yet.
+A saved crypto report that later reports are compared with. It is committed with the program, and updating it is how a new or changed algorithm is approved. Decided in ADR 0062; built as `oskac crypto --baseline` and `--update-baseline`, and any change fails the comparison.
 _Avoid_: crypto snapshot, authority baseline (a different file)
 
 **Flaky test**:
@@ -775,6 +775,14 @@ _Avoid_: rating, score, grade (for the headline verdict)
 **Parameter set**:
 One fixed choice of sizes and security strength within a post-quantum algorithm, such as ML-KEM-768 or ML-DSA-87. A parameter set fixes the lengths of its keys, ciphertexts and signatures, and a value of one set is never accepted where another is expected. The ML-KEM and ML-DSA sets are listed in ADR 0065.
 _Avoid_: key size, security level, variant (for the set itself)
+
+**Associated length**:
+A length that a trait declares, such as `const EK: Int` in `Kem`, and that each impl gives a value. Generic code reads it as `A.EK` where `A` is a type parameter bound to the trait, or as `Self.EK` inside the trait. A value may be a literal, a sum or product, or another associated length of the impl's own type parameters, so `Hybrid<A, B>` has `A.EK + B.EK`. Decided in the amendment to ADR 0071; built.
+_Avoid_: const generic (for a length declared in a trait)
+
+**Length specialization**:
+The checker's pass that copies a function that depends on a length once per concrete type, with each length replaced by a literal. The interpreter and the native backends never see a length that is not a literal. Decided in the amendment to ADR 0007; built.
+_Avoid_: monomorphization (outside this term)
 
 **Policy profile**:
 A named list of the algorithms and parameter sets that a program may offer or accept, in order of preference. The `default`, `cnsa-2.0` and `compat` profiles are policy profiles, and a planned opt-in `hedge` profile would be the only one to offer HQC. Not the **Profile** of `oskac profile`.
