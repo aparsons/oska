@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `oskac run`: check a program, then run it.
 
-use crate::authority_gate;
+use crate::authority::{Authority, Stopped};
 use crate::cache;
 use crate::check::print_diagnostics;
 use crate::cli::Flags;
 use crate::places::Places;
-use crate::policy_gate::{self, Stopped};
 use crate::source::read_source;
 use crate::test::finish_test;
 use crate::{native, DNS_TEST_HOOKS};
@@ -34,6 +33,7 @@ pub(crate) struct RunOptions<'a> {
 /// line with `--format=json`. The exit code is the program's: 101 after
 /// a panic (see `docs/runtime.md`).
 pub(crate) fn run_file(
+    authority: &Authority,
     path: &str,
     flags: Flags,
     run: RunOptions,
@@ -43,14 +43,19 @@ pub(crate) fn run_file(
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
-    run_source(path, &src, flags, run, args, store, false)
+    run_source(authority, path, &src, flags, run, args, store, false)
 }
 
 /// [`run_file`] on `src`, the text of the module `path` names; with
 /// `stdin_closed`, every read of the program's standard input is end of
 /// file at once. The program is checked once, and that one check decides
 /// both the grant and what runs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what one run of one module takes: its authority, text, options and cache"
+)]
 pub(crate) fn run_source(
+    authority: &Authority,
     path: &str,
     src: &str,
     flags: Flags,
@@ -64,7 +69,7 @@ pub(crate) fn run_source(
     stdin_closed: bool,
 ) -> ExitCode {
     let json = flags.json;
-    let cached = cache::Cached::new(store, cache::file_sources(path, src));
+    let cached = cache::Cached::new(authority, store, cache::file_sources(path, src));
     let places = Places::File { path, src };
     let embedded_assets: Vec<String> = embedding
         .assets
@@ -79,28 +84,24 @@ pub(crate) fn run_source(
             ..oska_check::CheckOptions::default()
         },
     );
-    let program = match checked.runnable() {
-        Some(program) => program,
-        None => {
-            let outcome = oska_run::RunOutcome {
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: 1,
-                panic: None,
-                diagnostics: checked.diagnostics,
-            };
-            return finish_run(outcome, json, &places);
-        }
+    if checked.runnable().is_none() {
+        let outcome = oska_run::RunOutcome {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 1,
+            panic: None,
+            diagnostics: checked.diagnostics,
+        };
+        return finish_run(outcome, json, &places);
+    }
+    let cleared = match authority.clear(&checked, json, path, grant, Stopped::Run) {
+        Ok(cleared) => cleared,
+        Err(code) => return code,
     };
-    if let Some(code) = policy_gate::refuse(&checked, json, path, grant, Stopped::Run) {
-        return code;
-    }
-    if let Some(code) = grant.and_then(|file| authority_gate::refuse_run(&checked, json, file)) {
-        return code;
-    }
+    let program = cleared.program();
     if let Some(target) = native::native_target(flags) {
         match native::run(
-            program,
+            &cleared,
             target,
             &places,
             native::Invocation {

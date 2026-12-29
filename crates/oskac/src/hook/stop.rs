@@ -19,7 +19,7 @@
 //! With a policy key configured it searches from the top of the repository
 //! of `CLAUDE_PROJECT_DIR` and of the input's `cwd` ([`search_roots`]),
 //! finds the packages beneath a package too, and also asks the authority policy and runs
-//! the weakening guard (`policy_gate::stop_gate`, ADR 0078), which runs
+//! the weakening guard (`Authority::stop_gate`, ADR 0078), which runs
 //! `git`.
 //!
 //! Any diagnostic or failed test blocks, on every attempt, and so does a
@@ -31,18 +31,24 @@
 
 use std::path::{Path, PathBuf};
 
-use oska_check::{CheckOptions, CheckReport, Locator};
+use oska_check::{CheckOptions, Locator};
 use oska_run::{codes, FakeHost, TestOptions, TestReport, TestStatus};
 use oska_syntax::{json_escape, Diagnostic};
 
 use super::target::{self, json_list, line, one_line, Checked, Shown, SHOWN};
 use super::{Finish, Format, Verdict};
+use crate::authority::{Authority, Gated};
 use crate::guard::WorkingCopy;
 use crate::package::{self, Target};
 
 /// What the gate says about the agent finishing, written as `format` says.
-pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
-    let keyed = crate::policy_gate::enforced();
+pub(super) fn verdict_for(
+    authority: &Authority,
+    finish: &Finish,
+    named: &[&str],
+    format: Format,
+) -> Verdict {
+    let keyed = authority.enforced();
     let cwd = finish.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
     // The input's `cwd` follows the agent's `cd`, so with a policy key the
     // gate does not let it choose what is searched.
@@ -80,7 +86,7 @@ pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
     let mut outcomes = Vec::new();
     for target in targets {
         let shown = Shown::new(target, Some(&base));
-        match run(&shown) {
+        match run(authority, &shown) {
             Ok(outcome) => outcomes.push((shown, outcome)),
             Err(reason) => unreadable.push(reason),
         }
@@ -96,7 +102,7 @@ pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
         .collect();
     if !gone.is_empty() {
         let outcome = Outcome {
-            policy: gone,
+            removed: gone,
             ..Outcome::default()
         };
         outcomes.push((".".to_string(), outcome));
@@ -123,7 +129,7 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
         }
     }
     for (shown, outcome) in outcomes {
-        let Some(base) = &outcome.base else {
+        let Some(base) = outcome.gate.as_ref().and_then(Gated::base) else {
             continue;
         };
         for root in roots {
@@ -277,36 +283,26 @@ struct Outcome {
     failed: Vec<(String, Diagnostic)>,
     /// What the interpreter refused to run, so no test did.
     unrunnable: Vec<Diagnostic>,
-    /// Why the authority policy or the weakening guard blocks.
-    policy: Vec<String>,
-    /// The `guard_base` of the target's verified policy.
-    base: Option<String>,
+    /// What the authority policy and the weakening guard said; `None` for
+    /// a program that was not tested, which its diagnostics block.
+    gate: Option<Gated>,
+    /// Why the gate blocks for what was removed.
+    removed: Vec<String>,
 }
 
 impl Outcome {
     fn blocks(&self) -> bool {
-        self.failed_checks() || !self.policy.is_empty()
+        self.failed_checks() || !self.policy().is_empty()
     }
 
     fn failed_checks(&self) -> bool {
         !self.check.is_empty() || !self.failed.is_empty()
     }
 
-    /// Ask the policy about a program that checked clean. `copy` is the
-    /// text that was checked, which the weakening guard compares.
-    fn gated(
-        mut self,
-        report: &CheckReport,
-        shown: &Shown,
-        manifest: Option<&str>,
-        copy: impl FnOnce() -> Result<WorkingCopy, String>,
-    ) -> Outcome {
-        if crate::policy_gate::enforced() {
-            let gated = crate::policy_gate::stop_gate(report, path_of(shown), manifest, copy);
-            self.policy = gated.blocks;
-            self.base = gated.base;
-        }
-        self
+    /// Why the authority policy or the weakening guard blocks.
+    fn policy(&self) -> Vec<&String> {
+        let gate = self.gate.iter().flat_map(Gated::blocks);
+        gate.chain(&self.removed).collect()
     }
 
     /// The outcome of a release check that reported `check`.
@@ -317,9 +313,13 @@ impl Outcome {
         }
     }
 
-    /// The outcome of `report`, whose failures are located already.
-    fn tested(report: TestReport) -> Outcome {
-        let mut outcome = Outcome::default();
+    /// The outcome of `report`, whose failures are located already, of a
+    /// program that checked clean and that `gate` judged.
+    fn tested(report: TestReport, gate: Gated) -> Outcome {
+        let mut outcome = Outcome {
+            gate: Some(gate),
+            ..Outcome::default()
+        };
         for test in &report.tests {
             if test.status == TestStatus::Failed {
                 if let Some(failure) = &test.failure {
@@ -340,7 +340,7 @@ impl Outcome {
 
 /// Check the target for release and, when that is clean, run its tests.
 /// An error says what could not be read.
-fn run(shown: &Shown) -> Result<Outcome, String> {
+fn run(authority: &Authority, shown: &Shown) -> Result<Outcome, String> {
     let tests = TestOptions {
         integration: false,
         filter: None,
@@ -372,8 +372,11 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
                 test.failure = test.failure.take().map(locate);
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
+            // `copy` is the text that was checked, which the weakening
+            // guard compares.
             let copy = || WorkingCopy::file(path_of(shown), source);
-            Ok(Outcome::tested(report).gated(&checked, shown, None, copy))
+            let gate = authority.stop_gate(&checked, path_of(shown), None, copy);
+            Ok(Outcome::tested(report, gate))
         }
         Checked::Package { package, report } => {
             let Some(program) = report.runnable() else {
@@ -391,7 +394,9 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
             let copy = || Ok(WorkingCopy::package(path_of(shown), &package));
-            Ok(Outcome::tested(report).gated(checked, shown, package.manifest.as_deref(), copy))
+            let manifest = package.manifest.as_deref();
+            let gate = authority.stop_gate(checked, path_of(shown), manifest, copy);
+            Ok(Outcome::tested(report, gate))
         }
     }
 }
@@ -464,12 +469,13 @@ fn blocked_text(blocking: &[&(String, Outcome)], unreadable: &[String], failed: 
                 outcome.failed.len() - SHOWN
             ));
         }
-        for reason in outcome.policy.iter().take(SHOWN) {
+        let policy = outcome.policy();
+        for reason in policy.iter().take(SHOWN) {
             out.push_str(&one_line(&format!("{name}: {reason}")));
             out.push('\n');
         }
-        if outcome.policy.len() > SHOWN {
-            out.push_str(&format!("and {} more\n", outcome.policy.len() - SHOWN));
+        if policy.len() > SHOWN {
+            out.push_str(&format!("and {} more\n", policy.len() - SHOWN));
         }
     }
     for reason in unreadable {
@@ -478,7 +484,7 @@ fn blocked_text(blocking: &[&(String, Outcome)], unreadable: &[String], failed: 
     if failed {
         out.push_str("the release check or a test failed: fix it before you finish\n");
     }
-    if blocking.iter().any(|(_, o)| !o.policy.is_empty()) {
+    if blocking.iter().any(|(_, o)| !o.policy().is_empty()) {
         out.push_str(
             "the authority policy or the weakening guard refuses the work: undo the change, or \
              ask a person, before you finish\n",
@@ -513,8 +519,8 @@ fn blocked_json(blocking: &[&(String, Outcome)], unreadable: &[String]) -> Strin
                     )
                 })
                 .collect();
-            let policy: Vec<String> = outcome
-                .policy
+            let reasons = outcome.policy();
+            let policy: Vec<String> = reasons
                 .iter()
                 .take(SHOWN)
                 .map(|reason| format!("\"{}\"", json_escape(reason)))
@@ -526,7 +532,7 @@ fn blocked_json(blocking: &[&(String, Outcome)], unreadable: &[String]) -> Strin
                 format!(
                     ",\"policy\":[{}],\"more_policy\":{}",
                     policy.join(","),
-                    outcome.policy.len().saturating_sub(SHOWN)
+                    reasons.len().saturating_sub(SHOWN)
                 )
             };
             format!(

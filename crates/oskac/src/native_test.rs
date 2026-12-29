@@ -429,7 +429,8 @@ mod tests {
             filter: None,
             seed: None,
         };
-        let cached = Cached::new(None, crate::cache::file_sources(&name, &src));
+        let authority = crate::authority::Authority::new(&crate::flag_rules::TEST, None, None);
+        let cached = Cached::new(&authority, None, crate::cache::file_sources(&name, &src));
         let (tested, native) = test_program_covered(
             &program,
             oska_native::Target::host().ok_or("the host runs native tests")?,

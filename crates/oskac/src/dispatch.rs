@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Check the command line as a whole and call the subcommand it names.
 
-use crate::authority_gate::Gate;
+use crate::authority::{Authority, Gate};
 use crate::cli::{CommandLine, USAGE};
 use crate::run::RunOptions;
 use crate::target::{on_target, Command};
@@ -62,9 +62,6 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     if let Some(count) = flags.workers {
         oska_run::set_workers(count);
     }
-    // The commands the policy gates: `check`, whatever runs a program on
-    // the real OS or makes an executable of it, and the Stop gate, which
-    // asks the policy and runs the guard (ADR 0078).
     // A line with no mode has had no flag checked and no gate asked for,
     // so it runs nothing: it gets its usage text.
     let Some(mode) = line.mode() else {
@@ -78,12 +75,15 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             }
         };
     };
-    if mode.gated() {
-        crate::policy_gate::configure(line.policy.as_deref(), line.policy_key.as_deref());
-    }
-    if positional.first() == Some(&"test") && crate::policy_gate::enforced() {
-        return crate::policy_gate::refuse_integration_tests(flags.json);
-    }
+    // The policy settings, which the commands the policy gates ask: `check`,
+    // whatever runs a program on the real OS or makes an executable of it,
+    // and the Stop gate (ADR 0078).
+    let authority = Authority::new(mode, line.policy.as_deref(), line.policy_key.as_deref());
+    // Refused before anything is read.
+    let tests = match authority.test_scope(flags.integration, flags.json) {
+        Ok(tests) => tests,
+        Err(code) => return code,
+    };
     let filter = line.filter.as_deref();
     match positional.as_slice() {
         ["--version" | "-V"] => {
@@ -137,8 +137,8 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             ExitCode::from(2)
         }
         ["fmt", stdin::DASH] => fmt::stdin(flags),
-        ["check", stdin::DASH] => stdin::check(flags, gate),
-        ["run", stdin::DASH] => stdin::run(flags, run, &line.program_args),
+        ["check", stdin::DASH] => stdin::check(&authority, flags, gate),
+        ["run", stdin::DASH] => stdin::run(&authority, flags, run, &line.program_args),
         ["lex"] if flags.tables => lex::tables(),
         ["lex", _] if flags.tables => {
             eprint!("{USAGE}");
@@ -147,6 +147,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         ["lex", path] => lex::command(path, flags),
         ["parse", path] => parse::command(path, flags),
         ["check", rest @ ..] if rest.len() <= 1 => on_target(
+            &authority,
             Command::Check(gate),
             rest.first(),
             flags,
@@ -179,10 +180,17 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 embedding: &embedding,
                 ..run
             };
-            on_target(Command::Run(run), rest.first(), flags, &line.program_args)
+            on_target(
+                &authority,
+                Command::Run(run),
+                rest.first(),
+                flags,
+                &line.program_args,
+            )
         }
         ["test", rest @ ..] if rest.len() <= 1 => on_target(
-            Command::Test(filter),
+            &authority,
+            Command::Test(filter, tests),
             rest.first(),
             flags,
             &line.program_args,
@@ -199,7 +207,13 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 filter,
                 main: flags.main,
             };
-            on_target(Command::Profile(options), rest.first(), flags, &[])
+            on_target(
+                &authority,
+                Command::Profile(options),
+                rest.first(),
+                flags,
+                &[],
+            )
         }
         ["build", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             let target = match build::TargetChoice::named(line.target.as_deref()) {
@@ -223,7 +237,13 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 allow_variable_time: flags.allow_variable_time,
                 embedding: &embedding,
             };
-            on_target(Command::Build(options), rest.first(), flags, &[])
+            on_target(
+                &authority,
+                Command::Build(options),
+                rest.first(),
+                flags,
+                &[],
+            )
         }
         ["release", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             let options = match release::options(
@@ -234,7 +254,13 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 Ok(options) => options,
                 Err((refusal, code)) => return release::refuse(&[refusal], flags.json, code),
             };
-            on_target(Command::Release(options), rest.first(), flags, &[])
+            on_target(
+                &authority,
+                Command::Release(options),
+                rest.first(),
+                flags,
+                &[],
+            )
         }
         ["policy", rest @ ..] if line.program_args.is_empty() => {
             crate::policy::command(&crate::policy::Request {
@@ -245,7 +271,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             })
         }
         ["audit", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
-            crate::audit::command(rest.first().copied(), flags.json)
+            crate::audit::command(&authority, rest.first().copied(), flags.json)
         }
         ["fix", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             fix::command(rest.first().copied(), flags)
@@ -291,7 +317,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         ["new", ..] => new::usage(flags.json),
         ["lsp"] if line.program_args.is_empty() => crate::lsp::run(),
         ["hook", "claude", targets @ ..] if line.program_args.is_empty() => {
-            hook::run(line.event.as_deref(), targets, flags.json)
+            hook::run(&authority, line.event.as_deref(), targets, flags.json)
         }
         _ => {
             eprint!("{USAGE}");
