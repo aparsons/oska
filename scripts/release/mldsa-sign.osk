@@ -91,7 +91,10 @@ fn main(
     let fingerprint = sha2.sha256(pair.public_key.to_bytes()).to_hex()
     let hex = signature.to_bytes().to_hex()
     let text = "oska-mldsa-sig-v1\nnamespace: oska-release\nkey: {fingerprint}\nsignature: {hex}\n"
-    write.restrict_to(".").restrict_to(Path.from(dir)).write(Path.new("SHA256SUMS.mldsa.sig"), text)?
+    write.restrict_to(".").restrict_to(Path.from(dir)).write(
+        Path.new("SHA256SUMS.mldsa.sig"),
+        text,
+    )?
     out.println("mldsa-sign: signed {dir} with key {fingerprint}")?
     Ok(())
 }

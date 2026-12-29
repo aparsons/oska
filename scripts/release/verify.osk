@@ -92,9 +92,15 @@ fn mldsa_key() -> String {
 // #1372). Releases before it are dual-signed from v0.8.0 on and may lack the
 // file; a release from this one on that lacks it, or whose file does not
 // verify, is refused. Releases that have the file always verify it.
-fn mldsa_required_major() -> Int { 0 }
-fn mldsa_required_minor() -> Int { 8 }
-fn mldsa_required_patch() -> Int { 2 }
+fn mldsa_required_major() -> Int {
+    0
+}
+fn mldsa_required_minor() -> Int {
+    8
+}
+fn mldsa_required_patch() -> Int {
+    2
+}
 
 // Why a release was refused: a stable code, and what was wrong.
 struct Refusal { code: String, why: Untrusted<String> }
@@ -195,7 +201,9 @@ fn print_report(out: Stdout, report: Report) -> Result<(), IoError> {
     out.println("oska-release {tag}: verified")?
     out.println("  signature: ok, namespace oska-release, key {key}")?
     match report.mldsa_key {
-        Some(found) => out.println("  ML-DSA-65 signature: ok, namespace oska-release, key {found}")?
+        Some(found) => out.println(
+            "  ML-DSA-65 signature: ok, namespace oska-release, key {found}",
+        )?
         None => out.println("  ML-DSA-65 signature: none (not required for this release)")?
     }
     out.println("  files: {files} checked, none unlisted")?
@@ -388,7 +396,9 @@ fn pinned_mldsa() -> Result<mldsa.PublicKey65, Refusal> {
     }
     let bytes = match Bytes.from_hex(parts.at(1)) {
         Some(found) => found
-        None => { return Err(refuse("bad_signature", "the pinned ML-DSA-65 key is not hexadecimal")) }
+        None => {
+            return Err(refuse("bad_signature", "the pinned ML-DSA-65 key is not hexadecimal"))
+        }
     }
     match mldsa.PublicKey65.from_bytes(bytes) {
         Ok(key) => Ok(key)
@@ -420,7 +430,9 @@ fn decode_hex(text: Untrusted<String>, start: Int) -> Option<Bytes> {
 // `bytes` as trusted bytes, copied one by one.
 fn copied(bytes: Untrusted<Bytes>) -> Bytes {
     var out = Bytes.new()
-    for i in 0..bytes.len() { out.push(bytes.at(i)) }
+    for i in 0..bytes.len() {
+        out.push(bytes.at(i))
+    }
     out
 }
 
@@ -474,11 +486,22 @@ fn check_mldsa(
     }
     let raw = match decode_hex(lines.at(3), 11) {
         Some(found) => found
-        None => { return Err(refuse("bad_signature", "SHA256SUMS.mldsa.sig has a signature that is not hexadecimal")) }
+        None => {
+            return Err(
+                refuse(
+                    "bad_signature",
+                    "SHA256SUMS.mldsa.sig has a signature that is not hexadecimal",
+                ),
+            )
+        }
     }
     let signature = match mldsa.Signature65.from_bytes(raw) {
         Ok(found) => found
-        Err(_) => { return Err(refuse("bad_signature", "SHA256SUMS.mldsa.sig has a signature of the wrong length")) }
+        Err(_) => {
+            return Err(
+                refuse("bad_signature", "SHA256SUMS.mldsa.sig has a signature of the wrong length"),
+            )
+        }
     }
     if !mldsa.verify_65(key, copied(message), "oska-release".to_bytes(), signature) {
         return Err(

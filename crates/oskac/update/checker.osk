@@ -593,9 +593,15 @@ fn check_signature(
 // The first release that must carry SHA256SUMS.mldsa.sig, as in
 // scripts/release/verify.osk (ADR 0061, ticket #1372). Earlier releases need
 // only the Ed25519 signature; a release that has the file always verifies it.
-fn mldsa_required_major() -> Int { 0 }
-fn mldsa_required_minor() -> Int { 8 }
-fn mldsa_required_patch() -> Int { 2 }
+fn mldsa_required_major() -> Int {
+    0
+}
+fn mldsa_required_minor() -> Int {
+    8
+}
+fn mldsa_required_patch() -> Int {
+    2
+}
 
 // Whether a release of this tag may carry SHA256SUMS.mldsa.sig, so that the
 // checker asks for it: from v0.8.0, the first dual-signed release. An earlier
@@ -661,7 +667,9 @@ fn decode_hex(text: Untrusted<String>, start: Int) -> Option<Bytes> {
 
 fn copied(bytes: Untrusted<Bytes>) -> Bytes {
     var out = Bytes.new()
-    for i in 0..bytes.len() { out.push(bytes.at(i)) }
+    for i in 0..bytes.len() {
+        out.push(bytes.at(i))
+    }
     out
 }
 
@@ -673,7 +681,9 @@ fn pinned_mldsa(args: Args) -> Result<mldsa.PublicKey65, Refusal> {
     }
     let bytes = match Bytes.from_hex(parts.at(1)) {
         Some(found) => found
-        None => { return Err(refuse("internal", "the pinned ML-DSA-65 release key is not hexadecimal")) }
+        None => {
+            return Err(refuse("internal", "the pinned ML-DSA-65 release key is not hexadecimal"))
+        }
     }
     match mldsa.PublicKey65.from_bytes(bytes) {
         Ok(key) => Ok(key)
@@ -693,7 +703,9 @@ fn check_mldsa(
     let key = pinned_mldsa(args)?
     let text = match file.to_text() {
         Some(found) => found
-        None => { return Err(refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS is not text")) }
+        None => {
+            return Err(refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS is not text"))
+        }
     }
     let lines = sums_lines(text)
     let fingerprint = sha2.sha256(key.to_bytes()).to_hex()
@@ -711,11 +723,19 @@ fn check_mldsa(
     }
     let raw = match decode_hex(lines.at(3), 11) {
         Some(found) => found
-        None => { return Err(refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS is not hexadecimal")) }
+        None => {
+            return Err(
+                refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS is not hexadecimal"),
+            )
+        }
     }
     let signature = match mldsa.Signature65.from_bytes(raw) {
         Ok(found) => found
-        Err(_) => { return Err(refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS has the wrong length")) }
+        Err(_) => {
+            return Err(
+                refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS has the wrong length"),
+            )
+        }
     }
     if !mldsa.verify_65(key, copied(message), "oska-release".to_bytes(), signature) {
         return Err(
