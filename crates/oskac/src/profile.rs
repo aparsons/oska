@@ -8,6 +8,7 @@
 //! on every run and platform. A profile never fails a build: the exit code
 //! is 0 whenever the program checked and ran, whatever its tests did.
 
+use crate::authority::{Authority, Cleared, Stopped};
 use crate::check::print_diagnostics;
 use crate::cli::Flags;
 use crate::places::Places;
@@ -33,9 +34,40 @@ pub(crate) struct Options<'a> {
     pub(crate) main: bool,
 }
 
+/// What a profile runs: the tests, on stand-ins, or `main` with real
+/// capabilities, which the gate has to clear.
+pub(crate) enum Subject<'a> {
+    Tests(&'a oska_check::program::Program),
+    Main(Cleared<'a>),
+}
+
+/// The subject `options` asks for of `program`, checked as `report`. With
+/// `--main` the gate is asked, with the run's grant, as `oskac run` asks it.
+pub(crate) fn subject<'a>(
+    authority: &Authority,
+    report: &'a oska_check::CheckReport,
+    program: &'a oska_check::program::Program,
+    path: &str,
+    flags: Flags,
+    options: Options,
+) -> Result<Subject<'a>, ExitCode> {
+    if options.main {
+        authority
+            .clear(report, flags.json, path, options.grant, Stopped::Run)
+            .map(Subject::Main)
+    } else {
+        Ok(Subject::Tests(program))
+    }
+}
+
 /// `oskac profile <file>`: check the file and profile its tests, or with
 /// `--main` its `main`.
-pub(crate) fn profile_file(path: &str, flags: Flags, options: Options) -> ExitCode {
+pub(crate) fn profile_file(
+    authority: &Authority,
+    path: &str,
+    flags: Flags,
+    options: Options,
+) -> ExitCode {
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
@@ -44,79 +76,28 @@ pub(crate) fn profile_file(path: &str, flags: Flags, options: Options) -> ExitCo
     let Some(program) = checked.runnable() else {
         return finish_refused(checked.diagnostics, flags, &places);
     };
-    if let Some(code) = crate::policy_gate::refuse(
-        &checked,
-        flags.json,
-        path,
-        options.grant,
-        crate::policy_gate::Stopped::Run,
-    ) {
-        return code;
+    match subject(authority, &checked, program, path, flags, options) {
+        Ok(subject) => on_package(subject, path, &places, flags, options),
+        Err(code) => code,
     }
-    profile_checked(&checked, program, path, &places, flags, options)
 }
 
-/// `oskac profile` on the package in `dir`, already checked as `oskac
-/// test` (or with `--main`, `oskac run`) checks it.
+/// `oskac profile` of `subject`: the package in `argv0`, already checked as
+/// `oskac test` (or with `--main`, `oskac run`) checks it, or the file.
 pub(crate) fn on_package(
-    report: &oska_check::CheckReport,
-    program: &oska_check::program::Program,
-    dir: &str,
-    places: &Places,
-    flags: Flags,
-    options: Options,
-) -> ExitCode {
-    profile_checked(report, program, dir, places, flags, options)
-}
-
-fn profile_checked(
-    checked: &oska_check::CheckReport,
-    program: &oska_check::program::Program,
+    subject: Subject,
     argv0: &str,
     places: &Places,
     flags: Flags,
     options: Options,
 ) -> ExitCode {
-    let Options {
-        limits,
-        grant,
-        filter,
-        main,
-    } = options;
-    if main {
-        // The same grant as `oskac run` compares with, before anything runs.
-        if let Some(code) =
-            grant.and_then(|file| crate::authority_gate::refuse_run(checked, flags.json, file))
-        {
-            return code;
+    let Options { limits, filter, .. } = options;
+    let program = match subject {
+        Subject::Tests(program) => program,
+        Subject::Main(cleared) => {
+            return profile_main(&cleared, argv0, places, flags, limits);
         }
-        let mut host = oska_run::RealHost::new().with_dns_test_hooks(crate::DNS_TEST_HOOKS);
-        let profiled =
-            oska_run::profile::profile_main(program, &mut host, &[argv0.to_string()], limits);
-        if !profiled.report.diagnostics.is_empty() {
-            return finish_refused(profiled.report.diagnostics, flags, places);
-        }
-        // What the program wrote is already out, as for `oskac run`; its
-        // failure is reported there too, and the profile, the last line
-        // of stdout, is still the profile of the run it was.
-        eprint!("{}", profiled.outcome.stderr);
-        let reported: Vec<Diagnostic> = profiled
-            .outcome
-            .panic
-            .into_iter()
-            .map(|d| places.locate(d))
-            .collect();
-        print_diagnostics(&reported);
-        outln!(
-            "{}",
-            to_json(
-                &profiled.report,
-                places,
-                Target::Main(profiled.outcome.exit_code)
-            )
-        );
-        return ExitCode::SUCCESS;
-    }
+    };
     let options = oska_run::TestOptions {
         integration: false,
         filter,
@@ -135,6 +116,43 @@ fn profile_checked(
         };
     }
     print_report(&report, places, flags, Target::Tests);
+    ExitCode::SUCCESS
+}
+
+/// `oskac profile --main` of the program the gate cleared.
+fn profile_main(
+    cleared: &Cleared,
+    argv0: &str,
+    places: &Places,
+    flags: Flags,
+    limits: Limits,
+) -> ExitCode {
+    let program = cleared.program();
+    let mut host = oska_run::RealHost::new().with_dns_test_hooks(crate::DNS_TEST_HOOKS);
+    let profiled =
+        oska_run::profile::profile_main(program, &mut host, &[argv0.to_string()], limits);
+    if !profiled.report.diagnostics.is_empty() {
+        return finish_refused(profiled.report.diagnostics, flags, places);
+    }
+    // What the program wrote is already out, as for `oskac run`; its
+    // failure is reported there too, and the profile, the last line
+    // of stdout, is still the profile of the run it was.
+    eprint!("{}", profiled.outcome.stderr);
+    let reported: Vec<Diagnostic> = profiled
+        .outcome
+        .panic
+        .into_iter()
+        .map(|d| places.locate(d))
+        .collect();
+    print_diagnostics(&reported);
+    outln!(
+        "{}",
+        to_json(
+            &profiled.report,
+            places,
+            Target::Main(profiled.outcome.exit_code)
+        )
+    );
     ExitCode::SUCCESS
 }
 

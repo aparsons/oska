@@ -25,7 +25,7 @@ macro_rules! outln {
 pub(crate) const DNS_TEST_HOOKS: bool = cfg!(debug_assertions);
 
 mod audit;
-mod authority_gate;
+mod authority;
 mod base;
 mod build;
 mod cache;
@@ -62,7 +62,6 @@ mod package_cache;
 mod parse;
 mod places;
 mod policy;
-mod policy_gate;
 mod policy_scope;
 mod profile;
 mod profile_compare;

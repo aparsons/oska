@@ -18,7 +18,7 @@ use crate::verdict::{guard_json, Verdict};
 /// Print `report`, which has no diagnostics, with its `weakening` section
 /// against `base`; exit code 3 when the guard reports anything. `path` is
 /// the file or package directory that was checked. With a policy key
-/// configured, `policy_gate` prints the check instead, with these findings.
+/// configured, `authority` prints the check instead, with these findings.
 pub(crate) fn check(report: &CheckReport, json: bool, path: &str, base: &str) -> ExitCode {
     let found = match findings(path, base) {
         Ok(found) => found,

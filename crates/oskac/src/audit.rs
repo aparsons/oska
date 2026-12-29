@@ -18,7 +18,11 @@ use crate::target::{refuse, Command};
 
 /// `oskac audit [path]`: the dependencies of the package in `path` (the
 /// current directory with none).
-pub(crate) fn command(path: Option<&str>, json: bool) -> ExitCode {
+pub(crate) fn command(
+    authority: &crate::authority::Authority,
+    path: Option<&str>,
+    json: bool,
+) -> ExitCode {
     let dir = match package::target(path) {
         Target::Dir(dir) => dir,
         Target::File(_) => {
@@ -31,7 +35,7 @@ pub(crate) fn command(path: Option<&str>, json: bool) -> ExitCode {
             package, refused, ..
         } => (package, refused),
         Loaded::Refused(diagnostics) => {
-            return refuse(Command::Check(None), diagnostics, json, &dir);
+            return refuse(authority, Command::Check(None), diagnostics, json, &dir);
         }
         Loaded::Unreadable(message) => {
             eprintln!("error: {message}");
@@ -40,7 +44,13 @@ pub(crate) fn command(path: Option<&str>, json: bool) -> ExitCode {
     };
     let report = package::check(&package, &refused, CheckOptions::default());
     if !report.diagnostics.is_empty() {
-        return refuse(Command::Check(None), report.diagnostics, json, &dir);
+        return refuse(
+            authority,
+            Command::Check(None),
+            report.diagnostics,
+            json,
+            &dir,
+        );
     }
     let manifest = package
         .manifest

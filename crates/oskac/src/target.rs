@@ -2,16 +2,13 @@
 //! The commands that take a file or a package: `check`, `run`, `test`,
 //! `build` and `release` on it.
 
-use crate::authority_gate::Gate;
-use crate::check::{check_file, check_flags, finish_check, render_report};
+use crate::authority::{Authority, Cleared, Gate, Stopped, TestScope};
+use crate::check::{check_file, check_flags, render_report};
 use crate::cli::Flags;
 use crate::places::{from_here, report_from_here, Places};
-use crate::policy_gate::{self, Stopped};
 use crate::run::{finish_run, refuse_unsupported, run_file, Gated, RunOptions};
 use crate::test::{finish_test, settle_snapshots, test_file};
-use crate::{
-    authority_gate, build, cache, lock, native, native_test, package, release, DNS_TEST_HOOKS,
-};
+use crate::{build, cache, lock, native, native_test, package, release, DNS_TEST_HOOKS};
 use oska_syntax::Diagnostic;
 use std::process::ExitCode;
 
@@ -22,8 +19,9 @@ pub(crate) enum Command<'a> {
     Check(Option<Gate<'a>>),
     /// `oskac run`, under its limits and within its grant.
     Run(RunOptions<'a>),
-    /// `oskac test`, with its `--filter`, if any.
-    Test(Option<&'a str>),
+    /// `oskac test`, with its `--filter`, if any, and what its tests may
+    /// reach.
+    Test(Option<&'a str>, TestScope),
     /// `oskac profile`, under its run limits.
     Profile(crate::profile::Options<'a>),
     /// `oskac build`, with the output path `-o` gives and its target platforms.
@@ -37,7 +35,7 @@ impl Command<'_> {
         match self {
             Command::Check(_) => "check",
             Command::Run(..) => "run",
-            Command::Test(_) => "test",
+            Command::Test(..) => "test",
             Command::Profile(_) => "profile",
             Command::Build(_) => "build",
             Command::Release(_) => "release",
@@ -51,6 +49,7 @@ impl Command<'_> {
 /// current one with no path), or a file, which keeps its single-file
 /// behaviour, with a hint when it is part of a package.
 pub(crate) fn on_target(
+    authority: &Authority,
     command: Command,
     path: Option<&&str>,
     flags: Flags,
@@ -61,27 +60,36 @@ pub(crate) fn on_target(
     match package::target(path.copied()) {
         package::Target::File(file) => {
             let code = match command {
-                Command::Check(gate) => check_file(&file, flags, gate, store),
-                Command::Run(run) => run_file(&file, flags, run, args, store),
-                Command::Test(filter) => test_file(&file, flags, filter, store),
-                Command::Profile(options) => crate::profile::profile_file(&file, flags, options),
+                Command::Check(gate) => check_file(authority, &file, flags, gate, store),
+                Command::Run(run) => run_file(authority, &file, flags, run, args, store),
+                Command::Test(filter, scope) => {
+                    test_file(authority, &file, flags, filter, scope, store)
+                }
+                Command::Profile(options) => {
+                    crate::profile::profile_file(authority, &file, flags, options)
+                }
                 Command::Build(options) => {
-                    build::file(&file, flags, build::Goal::Build(options), store)
+                    build::file(authority, &file, flags, build::Goal::Build(options), store)
                 }
-                Command::Release(options) => {
-                    build::file(&file, flags, build::Goal::Release(options), store)
-                }
+                Command::Release(options) => build::file(
+                    authority,
+                    &file,
+                    flags,
+                    build::Goal::Release(options),
+                    store,
+                ),
             };
             hint_package(&file, command.name());
             code
         }
-        package::Target::Dir(dir) => on_package(command, &dir, flags, args, store),
+        package::Target::Dir(dir) => on_package(authority, command, &dir, flags, args, store),
     }
 }
 
 /// `command` on the package in `dir`. `oskac run` refuses a library, a
 /// package without `src/main.osk`.
 pub(crate) fn on_package(
+    authority: &Authority,
     command: Command,
     dir: &str,
     flags: Flags,
@@ -96,7 +104,7 @@ pub(crate) fn on_package(
             locking,
         } => (package, refused, locking),
         package::Loaded::Refused(diagnostics) => {
-            return refuse(command, diagnostics, json, dir);
+            return refuse(authority, command, diagnostics, json, dir);
         }
         package::Loaded::Unreadable(message) => {
             eprintln!("error: {message}");
@@ -122,7 +130,11 @@ pub(crate) fn on_package(
         release: matches!(command, Command::Check(_)) && flags.release,
         embedded_assets,
     };
-    let cached = cache::Cached::new(store, cache::package_sources(dir, &package, &refused));
+    let cached = cache::Cached::new(
+        authority,
+        store,
+        cache::package_sources(dir, &package, &refused),
+    );
     if let Command::Check(gate) = command {
         let check = || {
             let mut report = package::check(&package, &refused, options.clone());
@@ -137,16 +149,17 @@ pub(crate) fn on_package(
                 report_from_here(dir, report)
             }
         };
-        return match gate {
-            Some(_) => finish_check(&check(), json, dir, gate),
-            None if crate::policy_gate::enforced() => finish_check(&check(), json, dir, gate),
-            None if !package.dependencies.is_empty() => render_report(&check(), json, dir).emit(),
-            None => cached
-                .check(&check_flags(json, flags.release), || {
-                    render_report(&check(), json, dir)
-                })
-                .emit(),
-        };
+        if !authority.may_reuse_check(gate) {
+            return authority.check(&check(), json, dir, gate);
+        }
+        if !package.dependencies.is_empty() {
+            return render_report(&check(), json, dir).emit();
+        }
+        return cached
+            .check(&check_flags(json, flags.release), || {
+                render_report(&check(), json, dir)
+            })
+            .emit();
     }
     let report = if matches!(
         command,
@@ -158,134 +171,140 @@ pub(crate) fn on_package(
         package::check(&package, &refused, options)
     };
     let Some(program) = report.runnable() else {
-        return refuse(command, report.diagnostics, json, dir);
+        return refuse(authority, command, report.diagnostics, json, dir);
     };
     if let Err(d) = lock::settle(dir, &package, &locking, &report) {
-        return refuse(command, vec![d], json, dir);
+        return refuse(authority, command, vec![d], json, dir);
     }
     let places = Places::Package {
         locator: oska_check::Locator::new(&package),
         dir,
         json,
     };
-    // Ask the policy before anything runs or is written.
-    let (stopped, grant) = match command {
-        Command::Build(_) => (Stopped::Build, None),
-        Command::Release(_) => (Stopped::Release, None),
-        Command::Run(run) => (Stopped::Run, run.grant),
-        Command::Profile(options) => (Stopped::Run, options.grant),
-        _ => (Stopped::Run, None),
-    };
-    if let Some(code) = policy_gate::refuse(&report, json, dir, grant, stopped) {
-        return code;
-    }
-    if let Command::Profile(options) = command {
-        return crate::profile::on_package(&report, program, dir, &places, flags, options);
-    }
+    // What runs or is written is what the gate cleared.
+    let clear = |grant, stopped| authority.clear(&report, json, dir, grant, stopped);
     match command {
-        Command::Build(options) => {
-            return build::package(
-                program,
+        Command::Run(run) => match clear(run.grant, Stopped::Run) {
+            Ok(cleared) => run_package(&cleared, run, &places, dir, flags, args, &cached),
+            Err(code) => code,
+        },
+        Command::Build(options) => match clear(None, Stopped::Build) {
+            Ok(cleared) => build::package(
+                &cleared,
                 &places,
                 dir,
                 build::Goal::Build(options),
                 json,
                 &cached,
-            );
-        }
-        Command::Release(options) => {
-            return build::package(
-                program,
+            ),
+            Err(code) => code,
+        },
+        Command::Release(options) => match clear(None, Stopped::Release) {
+            Ok(cleared) => build::package(
+                &cleared,
                 &places,
                 dir,
                 build::Goal::Release(options),
                 json,
                 &cached,
-            );
+            ),
+            Err(code) => code,
+        },
+        Command::Profile(options) => {
+            match crate::profile::subject(authority, &report, program, dir, flags, options) {
+                Ok(subject) => crate::profile::on_package(subject, dir, &places, flags, options),
+                Err(code) => code,
+            }
         }
-        _ => {}
+        Command::Test(filter, scope) => {
+            let options = scope.options(filter, flags.seed);
+            let locator = oska_check::Locator::new(&package);
+            test_package(program, &locator, dir, &places, flags, options, &cached)
+        }
+        // Returned above.
+        Command::Check(gate) => authority.check(&report, json, dir, gate),
+    }
+}
+
+/// `oskac run` on the package in `dir`, which the gate cleared.
+fn run_package(
+    cleared: &Cleared,
+    RunOptions {
+        limits, embedding, ..
+    }: RunOptions,
+    places: &Places,
+    dir: &str,
+    flags: Flags,
+    args: &[String],
+    cached: &cache::Cached,
+) -> ExitCode {
+    let json = flags.json;
+    let program = cleared.program();
+    let mut host = oska_run::RealHost::new()
+        .with_dns_test_hooks(DNS_TEST_HOOKS)
+        .with_embedded_assets(crate::embed::asset_paths(embedding, places.base_dir()));
+    if let Some(target) = native::native_target(flags) {
+        match native::run(
+            cleared,
+            target,
+            places,
+            native::Invocation {
+                argv0: dir,
+                args,
+                json,
+                limits,
+                stdin_closed: false,
+            },
+            cached,
+        ) {
+            native::Run::Ran(code) => return code,
+            native::Run::Refused(refusal) => {
+                if let Some(refusal) = native::gate(refusal, oska_run::refusal(program), places) {
+                    return refuse_unsupported(Gated::Run, refusal, json);
+                }
+            }
+        }
+    }
+    let mut argv = vec![dir.to_string()];
+    argv.extend_from_slice(args);
+    let outcome = oska_run::run_program_with_limits(program, &mut host, &argv, limits);
+    finish_run(outcome, json, places)
+}
+
+/// `oskac test` on the package in `dir`, which checked as `program`.
+fn test_package(
+    program: &oska_check::program::Program,
+    locator: &oska_check::Locator,
+    dir: &str,
+    places: &Places,
+    flags: Flags,
+    options: oska_run::TestOptions,
+    cached: &cache::Cached,
+) -> ExitCode {
+    let json = flags.json;
+    if flags.coverage {
+        return crate::test::covered(program, locator, dir, flags, options, places, cached);
+    }
+    if let Some(target) = native::native_target(flags) {
+        match native_test::test_program(program, target, options, json, cached) {
+            native_test::Tested::Report(mut tests) => {
+                settle_snapshots(&mut tests, dir, places, flags);
+                return finish_test(tests, json, places);
+            }
+            native_test::Tested::Ended(code) => return code,
+            native_test::Tested::Refused(refusal) => {
+                if let Some(refusal) =
+                    native::gate(refusal, oska_run::test_refusal(program), places)
+                {
+                    return refuse_unsupported(Gated::Test, refusal, json);
+                }
+            }
+        }
     }
     let mut host = oska_run::RealHost::new().with_dns_test_hooks(DNS_TEST_HOOKS);
-    if let Command::Run(RunOptions {
-        limits,
-        grant,
-        embedding,
-    }) = command
-    {
-        host = host.with_embedded_assets(crate::embed::asset_paths(embedding, places.base_dir()));
-        // The package's one check decides both the grant and what runs.
-        if let Some(code) = grant.and_then(|file| authority_gate::refuse_run(&report, json, file)) {
-            return code;
-        }
-        if let Some(target) = native::native_target(flags) {
-            match native::run(
-                program,
-                target,
-                &places,
-                native::Invocation {
-                    argv0: dir,
-                    args,
-                    json,
-                    limits,
-                    stdin_closed: false,
-                },
-                &cached,
-            ) {
-                native::Run::Ran(code) => return code,
-                native::Run::Refused(refusal) => {
-                    if let Some(refusal) =
-                        native::gate(refusal, oska_run::refusal(program), &places)
-                    {
-                        return refuse_unsupported(Gated::Run, refusal, json);
-                    }
-                }
-            }
-        }
-        let mut argv = vec![dir.to_string()];
-        argv.extend_from_slice(args);
-        let outcome = oska_run::run_program_with_limits(program, &mut host, &argv, limits);
-        finish_run(outcome, json, &places)
-    } else {
-        let filter = match command {
-            Command::Test(filter) => filter,
-            _ => None,
-        };
-        let options = oska_run::TestOptions {
-            integration: flags.integration,
-            filter,
-            seed: flags.seed,
-        };
-        if flags.coverage {
-            return crate::test::covered(
-                program,
-                &oska_check::Locator::new(&package),
-                dir,
-                flags,
-                options,
-                &places,
-                &cached,
-            );
-        }
-        if let Some(target) = native::native_target(flags) {
-            match native_test::test_program(program, target, options, json, &cached) {
-                native_test::Tested::Report(mut tests) => {
-                    settle_snapshots(&mut tests, dir, &places, flags);
-                    return finish_test(tests, json, &places);
-                }
-                native_test::Tested::Ended(code) => return code,
-                native_test::Tested::Refused(refusal) => {
-                    if let Some(refusal) =
-                        native::gate(refusal, oska_run::test_refusal(program), &places)
-                    {
-                        return refuse_unsupported(Gated::Test, refusal, json);
-                    }
-                }
-            }
-        }
-        let mut tests = oska_run::test_program(program, &mut host, options);
-        settle_snapshots(&mut tests, dir, &places, flags);
-        finish_test(tests, json, &places)
-    }
+    let mut tests = oska_run::test_program(program, &mut host, options);
+    settle_snapshots(&mut tests, dir, places, flags);
+    finish_test(tests, json, places)
 }
 
 /// Refuse `command` on the package in `dir` with `diagnostics`, already
@@ -293,6 +312,7 @@ pub(crate) fn on_package(
 /// report, as a run's refusal, or as a test report's diagnostics. Their
 /// paths are written from the current directory in the human output.
 pub(crate) fn refuse(
+    authority: &Authority,
     command: Command,
     diagnostics: Vec<Diagnostic>,
     json: bool,
@@ -310,7 +330,7 @@ pub(crate) fn refuse(
                 diagnostics,
                 ..oska_check::CheckReport::default()
             };
-            finish_check(&report, json, dir, gate)
+            authority.check(&report, json, dir, gate)
         }
         Command::Run(..) => {
             let outcome = oska_run::RunOutcome {
@@ -322,7 +342,7 @@ pub(crate) fn refuse(
             };
             finish_run(outcome, json, &places)
         }
-        Command::Test(_) => {
+        Command::Test(..) => {
             let report = oska_run::TestReport {
                 tests: Vec::new(),
                 diagnostics,

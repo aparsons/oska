@@ -7,7 +7,7 @@
 //! Each caller chooses among what is found: the weakening guard takes the
 //! nearest repository (`base`), the Stop gate the nearest and the
 //! outermost (`hook::stop`), and the policy key check every repository
-//! and package (`policy_gate`).
+//! and package (`authority`).
 
 use std::path::Path;
 
