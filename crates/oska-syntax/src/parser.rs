@@ -1538,8 +1538,17 @@ impl<'a> Parser<'a> {
     /// trait, `const EK = <length>` in an impl.
     fn assoc_length(&mut self, context: FnContext) -> Result<AssocLength, Diagnostic> {
         let start = self.peek_span();
+        let at = self.pos;
         self.expect_kw(Keyword::Const)?;
         let name = self.expect_ident("an associated length name")?;
+        // `const LIMIT: Int = 10` in an impl is the habit of other languages,
+        // not an associated length (`const EK = ...`): refuse it at the
+        // `const`, as before associated lengths, so the foreign-habit hint
+        // says where a constant goes.
+        if !matches!(context, FnContext::Trait) && self.at_punct(Punct::Colon) {
+            self.pos = at;
+            return Err(self.expected("a method declared with `fn`"));
+        }
         let value = if matches!(context, FnContext::Trait) {
             self.expect_punct(Punct::Colon)?;
             let ty = self.ty()?;
