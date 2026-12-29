@@ -344,21 +344,21 @@ pub(crate) struct Flags {
 
 /// A command line, parsed: the command and its operands, the flags, the
 /// output path `-o` gives, the target platform `--target` names, and the
-/// arguments after `--`, which belong to the program being run.
+/// arguments after `--`, which belong to the program being run. Which
+/// command takes which flag is stated in `flag_rules.rs` alone.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct CommandLine {
     pub(crate) positional: Vec<String>,
     pub(crate) flags: Flags,
     pub(crate) output: Option<String>,
-    /// `--baseline=<file>`: `oskac check` compares authority with it.
+    /// `--baseline=<file>`: the authority baseline to compare with.
     pub(crate) baseline: Option<String>,
-    /// `--update-baseline=<file>`: `oskac check` writes it.
+    /// `--update-baseline=<file>`: where to write the authority baseline.
     pub(crate) update_baseline: Option<String>,
-    /// `--grant=<file>`: `oskac check`, `oskac run` and `oskac profile
-    /// --main` compare authority with it.
+    /// `--grant=<file>`: the authority grant to compare with.
     pub(crate) grant: Option<String>,
-    /// `--guard <base>`: `oskac check` reports what is less checked than
-    /// the git revision.
+    /// `--guard <base>`: the git revision the weakening guard compares
+    /// with.
     pub(crate) guard: Option<String>,
     /// `--package-cache=<dir>`: the package cache, over
     /// `OSKA_PACKAGE_CACHE` and the Oska home (ADR 0042).
@@ -366,18 +366,17 @@ pub(crate) struct CommandLine {
     /// The name `--event=` gives, for `oskac hook`.
     pub(crate) event: Option<String>,
     pub(crate) target: Option<String>,
-    /// `--version <X.Y.Z>`, for `oskac release`; for any other command
-    /// `--version` is the command that prints `oskac`'s own.
+    /// `--version <X.Y.Z>`, for a command that takes a version; for any
+    /// other, `--version` is the command that prints `oskac`'s own.
     pub(crate) version: Option<String>,
-    /// `--key <file>`: the SSH signing key, for `oskac release`.
+    /// `--key <file>`: the SSH signing key.
     pub(crate) key: Option<String>,
-    /// `--policy=<file>`: the authority policy `oskac check` enforces.
+    /// `--policy=<file>`: the authority policy to enforce.
     pub(crate) policy: Option<String>,
-    /// `--policy-key <file>`: the public key `oskac policy verify` checks
-    /// the signature with.
+    /// `--policy-key <file>`: the public key a policy's signature is
+    /// checked with.
     pub(crate) policy_key: Option<String>,
-    /// `--filter <substring>`: `oskac test` and `oskac profile` run only the
-    /// tests whose names contain it.
+    /// `--filter <substring>`: run only the tests whose names contain it.
     pub(crate) filter: Option<String>,
     /// `--function <name>`: the function `oskac context` and `oskac effects`
     /// describe.

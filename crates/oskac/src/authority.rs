@@ -41,6 +41,7 @@ use oska_check::CheckReport;
 
 use crate::flag_rules::Mode;
 use crate::guard::WorkingCopy;
+use crate::policy;
 use crate::self_cmd;
 
 mod advisory;
@@ -153,8 +154,8 @@ impl Authority {
 
     /// Whether there is a `policy.pub` in the Oska home.
     fn home_key(&self) -> bool {
-        self.home.as_ref().is_some_and(|home| {
-            match std::fs::symlink_metadata(home.join("policy.pub")) {
+        policy::key_path(None, self.home.as_deref()).is_some_and(|key| {
+            match std::fs::symlink_metadata(key) {
                 Ok(_) => true,
                 Err(err) => err.kind() != std::io::ErrorKind::NotFound,
             }

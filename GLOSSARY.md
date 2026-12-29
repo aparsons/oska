@@ -72,7 +72,7 @@ A saved record of a program's authority report that later reports are compared w
 _Avoid_: authority snapshot, authority lockfile
 
 **Authority policy**:
-A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings, protected paths, a version number that only goes up, the weakening entries a person permits and the guard base of the Stop gate. A person signs it, and `check`, `run`, `build`, `release` and `profile --main` verify it when a policy key is configured. Decided in ADR 0078.
+A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings, protected paths, a version number that only goes up, the weakening entries a person permits and the guard base of the Stop gate. A person signs it, and `check`, `run`, `test --integration`, `build`, `release`, `profile --main` and the Stop hook verify it when a policy key is configured. Decided in ADR 0078.
 _Avoid_: permission file, manifest (a manifest is the security manifest)
 
 **Policy key**:

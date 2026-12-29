@@ -279,20 +279,24 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// The public key line, from `--policy-key` or the Oska home.
-fn public_key(flag: Option<&str>) -> Result<(String, String), Refusal> {
-    let path: PathBuf =
-        match flag {
-            Some(path) => PathBuf::from(path),
-            None => match self_cmd::oska_home() {
-                Some(home) => home.join("policy.pub"),
-                None => return Err(refuse(
-                    "key_missing",
-                    "no policy key: neither OSKA_HOME nor a home directory is set; set OSKA_HOME \
-                     or give --policy-key <public-key>",
-                )),
-            },
-        };
+/// The public key file: the one `--policy-key` names, else `policy.pub` in
+/// the Oska home. `None` with neither.
+pub(crate) fn key_path(flag: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+    match flag {
+        Some(path) => Some(PathBuf::from(path)),
+        None => home.map(|home| home.join("policy.pub")),
+    }
+}
+
+/// The public key line of [`key_path`], and that path as shown.
+fn public_key(flag: Option<&str>, home: Option<&Path>) -> Result<(String, String), Refusal> {
+    let path = key_path(flag, home).ok_or_else(|| {
+        refuse(
+            "key_missing",
+            "no policy key: neither OSKA_HOME nor a home directory is set; set OSKA_HOME \
+             or give --policy-key <public-key>",
+        )
+    })?;
     let shown = path.to_string_lossy().into_owned();
     let bytes = std::fs::read(&path).map_err(|err| {
         refuse(
@@ -373,8 +377,8 @@ fn check_signature(key: &str, signature: &str, canonical: &str) -> Result<String
 /// public key that verified the policy and the signed project name. The path
 /// of the policy file plays no part, so a copy of an old signed policy at
 /// another path meets the same state.
-fn state_file(fingerprint: &str, project: &str) -> Result<PathBuf, Refusal> {
-    let home = self_cmd::oska_home().ok_or_else(|| {
+fn state_file(fingerprint: &str, project: &str, home: Option<&Path>) -> Result<PathBuf, Refusal> {
+    let home = home.ok_or_else(|| {
         refuse(
             "no_home",
             "cannot remember the last accepted version: neither OSKA_HOME nor a home \
@@ -510,10 +514,15 @@ pub(crate) struct Verified {
 }
 
 /// Verify `file` as `policy verify` does, against the public key from
-/// `policy_key` or the Oska home.
-pub(crate) fn verified(file: &str, policy_key: Option<&str>) -> Result<Verified, Refusal> {
+/// `policy_key` or the Oska home `home`, where the last accepted version is
+/// kept too.
+pub(crate) fn verified(
+    file: &str,
+    policy_key: Option<&str>,
+    home: Option<&Path>,
+) -> Result<Verified, Refusal> {
     let Canonical { bytes, policy } = read_policy(file)?;
-    let (key, key_path) = public_key(policy_key)?;
+    let (key, key_path) = public_key(policy_key, home)?;
     let sig_file = signature_path(file);
     let signature = std::fs::read_to_string(&sig_file).map_err(|err| {
         refuse(
@@ -522,7 +531,8 @@ pub(crate) fn verified(file: &str, policy_key: Option<&str>) -> Result<Verified,
         )
     })?;
     let fingerprint = check_signature(&key, &signature, &bytes)?;
-    accept(&state_file(&fingerprint, &policy.project)?, policy.version)?;
+    let state = state_file(&fingerprint, &policy.project, home)?;
+    accept(&state, policy.version)?;
     Ok(Verified {
         policy,
         fingerprint,
@@ -535,7 +545,7 @@ fn verify(file: &str, policy_key: Option<&str>, json: bool) -> Result<(), Refusa
         policy,
         fingerprint,
         key_file: key_path,
-    } = verified(file, policy_key)?;
+    } = verified(file, policy_key, self_cmd::oska_home().as_deref())?;
     let version = policy.version;
     if json {
         outln!(

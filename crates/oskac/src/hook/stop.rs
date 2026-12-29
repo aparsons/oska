@@ -292,15 +292,16 @@ struct Outcome {
 
 impl Outcome {
     fn blocks(&self) -> bool {
-        self.failed_checks() || !self.policy().is_empty()
+        self.failed_checks() || !self.policy_and_removals().is_empty()
     }
 
     fn failed_checks(&self) -> bool {
         !self.check.is_empty() || !self.failed.is_empty()
     }
 
-    /// Why the authority policy or the weakening guard blocks.
-    fn policy(&self) -> Vec<&String> {
+    /// Why the authority policy or the weakening guard blocks, then why
+    /// the gate blocks for what was removed.
+    fn policy_and_removals(&self) -> Vec<&String> {
         let gate = self.gate.iter().flat_map(StopDecision::blocks);
         gate.chain(&self.removed).collect()
     }
@@ -469,7 +470,7 @@ fn blocked_text(blocking: &[&(String, Outcome)], unreadable: &[String], failed: 
                 outcome.failed.len() - SHOWN
             ));
         }
-        let policy = outcome.policy();
+        let policy = outcome.policy_and_removals();
         for reason in policy.iter().take(SHOWN) {
             out.push_str(&one_line(&format!("{name}: {reason}")));
             out.push('\n');
@@ -484,7 +485,10 @@ fn blocked_text(blocking: &[&(String, Outcome)], unreadable: &[String], failed: 
     if failed {
         out.push_str("the release check or a test failed: fix it before you finish\n");
     }
-    if blocking.iter().any(|(_, o)| !o.policy().is_empty()) {
+    if blocking
+        .iter()
+        .any(|(_, o)| !o.policy_and_removals().is_empty())
+    {
         out.push_str(
             "the authority policy or the weakening guard refuses the work: undo the change, or \
              ask a person, before you finish\n",
@@ -519,7 +523,7 @@ fn blocked_json(blocking: &[&(String, Outcome)], unreadable: &[String]) -> Strin
                     )
                 })
                 .collect();
-            let reasons = outcome.policy();
+            let reasons = outcome.policy_and_removals();
             let policy: Vec<String> = reasons
                 .iter()
                 .take(SHOWN)

@@ -537,7 +537,7 @@ fn assess(
         grant_only: false,
     };
     let key = authority.signed.as_ref().and_then(|s| s.key.as_deref());
-    if let Some(key_path) = key_path(authority, key) {
+    if let Some(key_path) = policy::key_path(key, authority.home.as_deref()) {
         if in_workspace(&key_path, path) {
             return Err(nothing(format!(
                 "the policy key {} is inside the workspace (or cannot be resolved), where the tools it limits can \
@@ -557,7 +557,7 @@ fn assess(
             )));
         }
     }
-    let verified = policy::verified(file, key)
+    let verified = policy::verified(file, key, authority.home.as_deref())
         .map_err(|refusal| nothing(format!("{} ({})", refusal.message, refusal.kind)))?;
     let policy = &verified.policy;
     let Some((manifest, name)) = manifest.and_then(|text| Some((text, project_name(text)?))) else {
@@ -644,14 +644,6 @@ fn manifest_of(path: &str) -> Option<String> {
 fn project_name(manifest: &str) -> Option<String> {
     let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, manifest).ok()?;
     Some(manifest.name)
-}
-
-/// The key file that would be read.
-fn key_path(authority: &Authority, flag: Option<&str>) -> Option<PathBuf> {
-    match flag {
-        Some(path) => Some(PathBuf::from(path)),
-        None => authority.home.as_ref().map(|home| home.join("policy.pub")),
-    }
 }
 
 /// `path` with every link followed, also when its end does not exist yet.

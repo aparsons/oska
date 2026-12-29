@@ -61,10 +61,11 @@ fn the_cli_reference_flag_table_matches_the_rules() {
     // with several values.
     let rows: Vec<(&str, &str)> = reference
         .lines()
-        .filter_map(|line| line.strip_prefix("| `--"))
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter(|row| row.starts_with('-'))
         .filter_map(|row| {
             let mut cells = row.split(" | ");
-            let flag = cells.next()?.split(['`', '=']).next()?;
+            let flag = cells.next()?.split(['`', '=', ' ']).next()?;
             Some((flag, cells.next()?))
         })
         .collect();
@@ -74,19 +75,14 @@ fn the_cli_reference_flag_table_matches_the_rules() {
         let flag = Flag::ALL
             .iter()
             .copied()
-            .find(|flag| flag.name().split('=').next() == Some(&format!("--{name}")))
+            .find(|flag| flag.name().split('=').next() == Some(*name))
             .expect("every row of the table is a flag of the rules");
-        assert_eq!(
-            *documented,
-            used_by(flag),
-            "the \"Used by\" cell of --{name}"
-        );
+        assert_eq!(*documented, used_by(flag), "the \"Used by\" cell of {name}");
     }
-    // `-o` is not a `--` flag, so the table has no row for it.
-    for flag in Flag::ALL.iter().filter(|flag| **flag != Flag::Output) {
+    for flag in Flag::ALL {
         let name = flag.name().split('=').next().expect("a name");
         assert!(
-            rows.iter().any(|(row, _)| format!("--{row}") == name),
+            rows.iter().any(|(row, _)| *row == name),
             "the flag table has no row for {name}"
         );
     }
