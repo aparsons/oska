@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `oskac check`: report diagnostics, authority and audit sites.
 
-use crate::authority_gate::{self, Gate};
+use crate::authority::{Authority, Gate};
 use crate::cache;
 use crate::cli::Flags;
 use crate::source::read_source;
@@ -17,6 +17,7 @@ use std::process::ExitCode;
 /// A result with no diagnostics is reused from the build cache, `store`,
 /// when its inputs are unchanged; with a baseline or a grant it is always checked.
 pub(crate) fn check_file(
+    authority: &Authority,
     path: &str,
     flags: Flags,
     gate: Option<Gate>,
@@ -25,11 +26,12 @@ pub(crate) fn check_file(
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
-    check_source(path, &src, flags, gate, store)
+    check_source(authority, path, &src, flags, gate, store)
 }
 
 /// [`check_file`] on `src`, the text of the module `path` names.
 pub(crate) fn check_source(
+    authority: &Authority,
     path: &str,
     src: &str,
     Flags {
@@ -63,17 +65,15 @@ pub(crate) fn check_source(
             },
         )
     };
-    match gate {
-        Some(_) => finish_check(&check(), json, path, gate),
-        // A policy is verified on every check, so nothing is reused.
-        None if crate::policy_gate::enforced() => finish_check(&check(), json, path, gate),
-        None => cache::Cached::new(store, cache::file_sources(path, src))
-            .check(
-                &check_flags(json, release, flags_fips, &today.to_string()),
-                || render_report(&check(), json, path),
-            )
-            .emit(),
+    if !authority.may_reuse_check(gate) {
+        return authority.check(&check(), json, path, gate);
     }
+    cache::Cached::new(authority, store, cache::file_sources(path, src))
+        .check(
+            &check_flags(json, release, flags_fips, &today.to_string()),
+            || render_report(&check(), json, path),
+        )
+        .emit()
 }
 
 /// The flags that change what `oskac check` prints, for its cache key: the
@@ -97,23 +97,6 @@ pub(crate) fn check_flags(json: bool, release: bool, fips: bool, today: &str) ->
             b"open".to_vec()
         },
     ]
-}
-
-/// Print a check report, then compare it with a baseline or write one
-/// when `gate` says so, and return the exit code.
-pub(crate) fn finish_check(
-    report: &oska_check::CheckReport,
-    json: bool,
-    path: &str,
-    gate: Option<Gate>,
-) -> ExitCode {
-    if crate::policy_gate::enforced() {
-        return crate::policy_gate::check(report, json, path, gate);
-    }
-    match gate {
-        Some(gate) => authority_gate::check(report, json, path, gate),
-        None => print_report(report, json, path),
-    }
 }
 
 /// Print a check report as `oskac check` does, and return its exit code.

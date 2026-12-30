@@ -31,6 +31,7 @@ mod post_edit;
 mod stop;
 mod target;
 
+use crate::authority::Authority;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -136,7 +137,12 @@ impl Verdict {
 /// verdict says: its text to standard error, as JSON when `json` says so,
 /// and its note for the user to standard output. Only the Stop gate takes
 /// `targets`.
-pub fn run(event: Option<&str>, targets: &[&str], json: bool) -> ExitCode {
+pub(crate) fn run(
+    authority: &Authority,
+    event: Option<&str>,
+    targets: &[&str],
+    json: bool,
+) -> ExitCode {
     let format = if json { Format::Json } else { Format::Text };
     let verdict = match event {
         None => Verdict::failed("`oskac hook claude` needs --event=post-edit or --event=stop"),
@@ -144,7 +150,7 @@ pub fn run(event: Option<&str>, targets: &[&str], json: bool) -> ExitCode {
             Some(Event::PostEdit) if !targets.is_empty() => {
                 Verdict::failed("--event=post-edit takes no targets")
             }
-            Some(event) => on_event(event, targets, format),
+            Some(event) => on_event(authority, event, targets, format),
             None => Verdict::failed(&format!(
                 "unknown hook event `{name}`; the events are post-edit and stop"
             )),
@@ -156,7 +162,7 @@ pub fn run(event: Option<&str>, targets: &[&str], json: bool) -> ExitCode {
     ExitCode::from(verdict.status)
 }
 
-fn on_event(event: Event, targets: &[&str], format: Format) -> Verdict {
+fn on_event(authority: &Authority, event: Event, targets: &[&str], format: Format) -> Verdict {
     let input = match read_input() {
         Ok(input) => input,
         Err(reason) => return Verdict::failed(&reason),
@@ -167,7 +173,7 @@ fn on_event(event: Event, targets: &[&str], format: Format) -> Verdict {
             Err(reason) => Verdict::failed(&reason),
         },
         Event::Stop => match claude::stop_input(&input) {
-            Ok(finish) => stop::verdict_for(&finish, targets, format),
+            Ok(finish) => stop::verdict_for(authority, &finish, targets, format),
             Err(reason) => Verdict::failed(&reason),
         },
     }

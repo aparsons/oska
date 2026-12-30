@@ -399,9 +399,11 @@ fn only_build_takes_a_target() {
         let output = oskac(&dir, &[command, "hello.osk", "--target", "linux-aarch64"]);
         assert_eq!(output.status.code(), Some(2), "{command}");
         assert!(output.stdout.is_empty(), "{command}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).starts_with("oskac - the Oska compiler"),
-            "{command}"
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "error: `oskac {command}` does not take --target, which is taken by `oskac build`\n"
+            )
         );
     }
 }

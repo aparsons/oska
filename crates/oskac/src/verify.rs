@@ -12,7 +12,7 @@
 //! test or a counterexample, 3 for an authority that went past the
 //! baseline (3 wins over 1, as in `check`).
 
-use crate::authority_gate::compared;
+use crate::authority::compared;
 use crate::cli::Flags;
 use crate::effects::checked;
 use crate::verdict::Verdict;

@@ -39,11 +39,11 @@ use oska_check::program::Program;
 use oska_native::Target;
 use oska_syntax::{json_escape, Diagnostic, Span};
 
+use crate::authority::{Authority, Cleared, Stopped};
 use crate::cache::{self, Cached};
 use crate::check::print_diagnostics;
 use crate::cli::Flags;
 use crate::places::Places;
-use crate::policy_gate::{self, Stopped};
 use crate::release;
 use crate::source::read_source;
 
@@ -115,19 +115,19 @@ impl Goal<'_> {
         }
     }
 
-    /// Make the goal of `program`, named `name`.
+    /// Make the goal of the cleared program, named `name`.
     fn make(
         self,
-        program: &Program,
+        cleared: &Cleared,
         places: &Places,
         name: &str,
         json: bool,
         cached: &Cached,
     ) -> ExitCode {
         match self {
-            Goal::Build(options) => compile(program, places, name, options, json, cached),
+            Goal::Build(options) => compile(cleared, places, name, options, json, cached),
             Goal::Release(options) => {
-                release::release(program, places, name, options, json, cached)
+                release::release(cleared, places, name, options, json, cached)
             }
         }
     }
@@ -142,7 +142,8 @@ impl Goal<'_> {
 }
 
 /// `oskac build` or `oskac release` on the source file `path`.
-pub fn file(
+pub(crate) fn file(
+    authority: &Authority,
     path: &str,
     Flags { json, .. }: Flags,
     goal: Goal,
@@ -151,7 +152,7 @@ pub fn file(
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
-    let cached = Cached::new(store, cache::file_sources(path, &src));
+    let cached = Cached::new(authority, store, cache::file_sources(path, &src));
     let report = oska_check::check_file(
         path,
         &src,
@@ -160,13 +161,14 @@ pub fn file(
             ..oska_check::CheckOptions::default()
         },
     );
-    build_report(report, path, &src, json, goal, &cached)
+    build_report(authority, report, path, &src, json, goal, &cached)
 }
 
 /// [`file`] after the check: build what `report` checked, or refuse it
 /// with the report's diagnostics and write nothing. A report with no
 /// program (an error node, ADR 0066, or any error) builds nothing.
 pub(crate) fn build_report(
+    authority: &Authority,
     report: oska_check::CheckReport,
     path: &str,
     src: &str,
@@ -175,31 +177,32 @@ pub(crate) fn build_report(
     cached: &Cached,
 ) -> ExitCode {
     let places = Places::File { path, src };
-    let Some(program) = report.runnable() else {
+    if report.runnable().is_none() {
         let diagnostics: Vec<Diagnostic> = report
             .diagnostics
             .into_iter()
             .map(|d| places.locate(d))
             .collect();
         return goal.refuse(&diagnostics, json, ExitCode::FAILURE);
-    };
+    }
     let stopped = match goal {
         Goal::Build(_) => Stopped::Build,
         Goal::Release(_) => Stopped::Release,
     };
-    if let Some(code) = policy_gate::refuse(&report, json, path, None, stopped) {
-        return code;
-    }
+    let cleared = match authority.clear(&report, json, path, None, stopped) {
+        Ok(cleared) => cleared,
+        Err(code) => return code,
+    };
     let stem = Path::new(path)
         .file_stem()
         .map_or_else(|| path.to_string(), |s| s.to_string_lossy().into_owned());
-    goal.make(program, &places, &stem, json, cached)
+    goal.make(&cleared, &places, &stem, json, cached)
 }
 
-/// `oskac build` or `oskac release` on the package in `dir`, which
-/// checked as `program`.
-pub fn package(
-    program: &Program,
+/// `oskac build` or `oskac release` on the package in `dir`, whose program
+/// the gate cleared.
+pub(crate) fn package(
+    cleared: &Cleared,
     places: &Places,
     dir: &str,
     goal: Goal,
@@ -210,20 +213,21 @@ pub fn package(
         .ok()
         .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "main".to_string());
-    goal.make(program, places, &name, json, cached)
+    goal.make(cleared, places, &name, json, cached)
 }
 
-/// Compile `program`, named `name`, for each target `options` asks for,
+/// Compile the cleared program, named `name`, for each target `options` asks for,
 /// and write the executables. An executable whose inputs are unchanged is
 /// reused from the build cache (`cached`).
 fn compile(
-    program: &Program,
+    cleared: &Cleared,
     places: &Places,
     name: &str,
     options: Options,
     json: bool,
     cached: &Cached,
 ) -> ExitCode {
+    let program = cleared.program();
     if options.target == TargetChoice::Wasm32 {
         if !options.embedding.assets.is_empty() {
             return refuse(
@@ -613,6 +617,7 @@ fn unwritable(path: &str, err: &std::io::Error) -> Diagnostic {
 #[cfg(test)]
 mod error_node_tests {
     use super::{build_report, Goal, Options, TargetChoice};
+    use crate::authority::Authority;
     use crate::cache::{self, Cached};
     use oska_check::{check_tree, CheckOptions};
     use oska_syntax::ast::{Item, ItemKind, Visibility};
@@ -640,8 +645,9 @@ mod error_node_tests {
             allow_variable_time: false,
             embedding: &embedding,
         });
-        let cached = Cached::new(None, cache::file_sources("a.osk", src));
-        let code = build_report(report, "a.osk", src, false, goal, &cached);
+        let authority = Authority::new(&crate::flag_rules::BUILD, None, None);
+        let cached = Cached::new(&authority, None, cache::file_sources("a.osk", src));
+        let code = build_report(&authority, report, "a.osk", src, false, goal, &cached);
         assert_eq!(code, ExitCode::FAILURE);
         assert!(!out.exists(), "a refused build writes no file");
     }

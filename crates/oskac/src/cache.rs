@@ -41,7 +41,7 @@
 //! `OSKA_CACHE_LIMIT` bytes. A hit marks its entry used.
 //!
 //! **Off.** `--no-cache` on a command, or `OSKA_CACHE=off`. With a policy
-//! key configured no native entry is read or written (`policy_gate`).
+//! key configured no native entry is read or written (`authority.rs`).
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use oska_check::Package;
+
+use crate::authority::Authority;
 use oska_native::Target;
 use oska_syntax::Diagnostic;
 
@@ -551,13 +553,23 @@ impl Printed {
 /// The build cache as one command on one program uses it: the store,
 /// when the cache is on, and the digest of the program's inputs.
 pub struct Cached<'s> {
+    /// Whether executables may be reused is its decision.
+    authority: &'s Authority,
     store: Option<&'s Store>,
     sources: Digest,
 }
 
 impl<'s> Cached<'s> {
-    pub fn new(store: Option<&'s Store>, sources: Digest) -> Cached<'s> {
-        Cached { store, sources }
+    pub(crate) fn new(
+        authority: &'s Authority,
+        store: Option<&'s Store>,
+        sources: Digest,
+    ) -> Cached<'s> {
+        Cached {
+            authority,
+            store,
+            sources,
+        }
     }
 
     /// The key of a result of `kind` with the output-affecting `flags`.
@@ -603,7 +615,7 @@ impl<'s> Cached<'s> {
         limits: &[String],
         build: impl FnOnce() -> Result<Vec<u8>, Diagnostic>,
     ) -> Result<Vec<u8>, Diagnostic> {
-        if crate::policy_gate::key_configured() {
+        if !self.authority.may_reuse_executables() {
             return build();
         }
         let format: &[u8] = if json { b"json" } else { b"text" };

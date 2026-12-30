@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `oskac test`: run a program's tests and settle their snapshots.
 
+use crate::authority::{Authority, TestScope};
 use crate::cache;
 use crate::check::print_diagnostics;
 use crate::cli::Flags;
@@ -19,23 +20,19 @@ use std::process::ExitCode;
 /// as `oskac check` prints them, or into the JSON report. The exit code
 /// is 1 when a test failed (see `docs/runtime.md`).
 pub(crate) fn test_file(
+    authority: &Authority,
     path: &str,
     flags: Flags,
     filter: Option<&str>,
+    scope: TestScope,
     store: Option<&cache::Store>,
 ) -> ExitCode {
-    let Flags {
-        json, integration, ..
-    } = flags;
+    let Flags { json, .. } = flags;
     let Some(src) = read_source(path) else {
         return ExitCode::FAILURE;
     };
-    let cached = cache::Cached::new(store, cache::file_sources(path, &src));
-    let options = oska_run::TestOptions {
-        integration,
-        filter,
-        seed: flags.seed,
-    };
+    let cached = cache::Cached::new(authority, store, cache::file_sources(path, &src));
+    let options = scope.options(filter, flags.seed);
     let places = Places::File { path, src: &src };
     if flags.coverage {
         return covered_file(path, &src, flags, options, &places, &cached);

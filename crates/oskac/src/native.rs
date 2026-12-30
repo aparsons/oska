@@ -27,10 +27,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use oska_check::program::Program;
 use oska_native::Target;
 use oska_syntax::{Diagnostic, Span};
 
+use crate::authority::Cleared;
 use crate::cache::Cached;
 use crate::cli::Flags;
 use crate::places::Places;
@@ -97,12 +97,13 @@ pub struct Invocation<'a> {
 /// The executable is reused from the build cache (`cached`) when the
 /// program's inputs are unchanged.
 pub fn run(
-    program: &Program,
+    cleared: &Cleared,
     target: Target,
     places: &Places,
     invocation: Invocation,
     cached: &Cached,
 ) -> Run {
+    let program = cleared.program();
     let Invocation {
         argv0,
         args,

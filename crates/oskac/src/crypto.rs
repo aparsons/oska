@@ -11,7 +11,7 @@
 //! anything differs: an algorithm added or removed, or its level, quantum
 //! status or verdict changed. A call site moving is no difference.
 
-use crate::authority_gate::Gate;
+use crate::authority::Gate;
 use crate::json::{quote, Json};
 use oska_check::crypto_policy::{self, Reached, Verdict};
 use oska_check::CheckOptions;

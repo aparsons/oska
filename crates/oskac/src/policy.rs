@@ -28,6 +28,9 @@ use std::process::{ExitCode, Stdio};
 use crate::json::{quote, Json};
 use crate::{release, self_cmd, sha256};
 
+mod fields;
+pub(crate) use fields::{protected_names, Policy, Protected};
+
 /// The default policy file, in the current directory.
 pub(crate) const DEFAULT_POLICY: &str = "oska-policy.json";
 
@@ -89,7 +92,7 @@ pub(crate) fn command(request: &Request<'_>) -> ExitCode {
     }
 }
 
-fn usage(json: bool) -> ExitCode {
+pub(crate) fn usage(json: bool) -> ExitCode {
     let message = "usage: oskac policy sign [file] --key <ssh-key>, oskac policy verify [file] \
                    [--policy-key <public-key>], or oskac policy canonical [file]";
     if json {
@@ -103,42 +106,14 @@ fn usage(json: bool) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// The top-level fields of a policy. Any other is refused, so a
-/// misspelled one (`protect`) does not silently sign nothing.
-const FIELDS: [&str; 9] = [
-    "project",
-    "version",
-    "baseline",
-    "approved",
-    "grant",
-    "ceilings",
-    "protected",
-    "permit_weakening",
-    "guard_base",
-];
-
-fn known_fields(parsed: &Json) -> Result<(), String> {
-    let Json::Obj(fields) = parsed else {
-        return Ok(());
-    };
-    match fields.iter().find(|(k, _)| !FIELDS.contains(&k.as_str())) {
-        Some((field, _)) => Err(format!(
-            "unknown field `{field}`; a policy holds {}",
-            FIELDS.map(|f| format!("`{f}`")).join(", ")
-        )),
-        None => Ok(()),
-    }
-}
-
-/// The canonical bytes of a policy, and the two fields the verifier reads.
-#[derive(Debug, PartialEq, Eq)]
+/// The canonical bytes of a policy, and the policy read from them.
+#[derive(Debug)]
 struct Canonical {
     bytes: String,
-    version: u64,
-    project: String,
+    policy: Policy,
 }
 
-/// The canonical form of the policy text `text`.
+/// The canonical form of the policy text `text`, and its fields.
 fn canonicalize(text: &str) -> Result<Canonical, String> {
     let parsed = Json::parse(text)?;
     let Json::Obj(_) = parsed else {
@@ -150,23 +125,18 @@ fn canonicalize(text: &str) -> Result<Canonical, String> {
             .map_err(|_| "`version` is too large".to_string())?,
         _ => return Err("a policy needs a `version`, a whole number from 0 up".to_string()),
     };
-    let mut out = String::new();
-    sorted(&parsed)?.write(&mut out);
-    let project = match parsed.get("project") {
-        Some(Json::Str(name)) if !name.is_empty() => name.clone(),
-        _ => {
-            return Err(
-                "a policy needs a `project`, the package name in the oska.toml it covers"
-                    .to_string(),
-            )
+    // `sorted` refuses a number that is not whole: say which field holds it.
+    if let Json::Obj(fields) = &parsed {
+        for (field, item) in fields {
+            sorted(item).map_err(|why| format!("`{field}`: {why}"))?;
         }
-    };
-    out.push('\n');
-    Ok(Canonical {
-        bytes: out,
-        version,
-        project,
-    })
+    }
+    let value = sorted(&parsed)?;
+    let policy = Policy::read(&value, version)?;
+    let mut bytes = String::new();
+    value.write(&mut bytes);
+    bytes.push('\n');
+    Ok(Canonical { bytes, policy })
 }
 
 /// Whether `digits` is a whole number from 0 up, written plainly.
@@ -204,17 +174,12 @@ fn read_policy(file: &str) -> Result<Canonical, Refusal> {
         .map_err(|err| refuse("unreadable", format!("cannot read {file}: {err}")))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| refuse("invalid_policy", format!("{file} is not UTF-8 text")))?;
-    canonicalize(&text)
-        .and_then(|made| {
-            known_fields(&Json::parse(&text)?)?;
-            Ok(made)
-        })
-        .map_err(|why| {
-            refuse(
-                "invalid_policy",
-                format!("{file} is not a valid policy: {why}"),
-            )
-        })
+    canonicalize(&text).map_err(|why| {
+        refuse(
+            "invalid_policy",
+            format!("{file} is not a valid policy: {why}"),
+        )
+    })
 }
 
 fn canonical(file: &str) -> Result<(), Refusal> {
@@ -229,7 +194,8 @@ fn signature_path(file: &str) -> String {
 
 /// Sign `file`'s canonical form with the private key `key`.
 fn sign(file: &str, key: &str, json: bool) -> Result<(), Refusal> {
-    let Canonical { bytes, version, .. } = read_policy(file)?;
+    let Canonical { bytes, policy } = read_policy(file)?;
+    let version = policy.version;
     let key_bytes = std::fs::read(key).map_err(|err| {
         refuse(
             "key_missing",
@@ -313,20 +279,24 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// The public key line, from `--policy-key` or the Oska home.
-fn public_key(flag: Option<&str>) -> Result<(String, String), Refusal> {
-    let path: PathBuf =
-        match flag {
-            Some(path) => PathBuf::from(path),
-            None => match self_cmd::oska_home() {
-                Some(home) => home.join("policy.pub"),
-                None => return Err(refuse(
-                    "key_missing",
-                    "no policy key: neither OSKA_HOME nor a home directory is set; set OSKA_HOME \
-                     or give --policy-key <public-key>",
-                )),
-            },
-        };
+/// The public key file: the one `--policy-key` names, else `policy.pub` in
+/// the Oska home. `None` with neither.
+pub(crate) fn key_path(flag: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+    match flag {
+        Some(path) => Some(PathBuf::from(path)),
+        None => home.map(|home| home.join("policy.pub")),
+    }
+}
+
+/// The public key line of [`key_path`], and that path as shown.
+fn public_key(flag: Option<&str>, home: Option<&Path>) -> Result<(String, String), Refusal> {
+    let path = key_path(flag, home).ok_or_else(|| {
+        refuse(
+            "key_missing",
+            "no policy key: neither OSKA_HOME nor a home directory is set; set OSKA_HOME \
+             or give --policy-key <public-key>",
+        )
+    })?;
     let shown = path.to_string_lossy().into_owned();
     let bytes = std::fs::read(&path).map_err(|err| {
         refuse(
@@ -407,8 +377,8 @@ fn check_signature(key: &str, signature: &str, canonical: &str) -> Result<String
 /// public key that verified the policy and the signed project name. The path
 /// of the policy file plays no part, so a copy of an old signed policy at
 /// another path meets the same state.
-fn state_file(fingerprint: &str, project: &str) -> Result<PathBuf, Refusal> {
-    let home = self_cmd::oska_home().ok_or_else(|| {
+fn state_file(fingerprint: &str, project: &str, home: Option<&Path>) -> Result<PathBuf, Refusal> {
+    let home = home.ok_or_else(|| {
         refuse(
             "no_home",
             "cannot remember the last accepted version: neither OSKA_HOME nor a home \
@@ -536,25 +506,23 @@ fn accept(state: &Path, version: u64) -> Result<(), Refusal> {
 
 /// A policy whose signature and version were accepted.
 pub(crate) struct Verified {
-    /// The canonical text that was verified: read the policy from this,
-    /// never from the file again.
-    pub(crate) canonical: String,
-    /// The signed `project`.
-    pub(crate) project: String,
-    pub(crate) version: u64,
+    /// The fields of the text that was verified: read the policy from
+    /// these, never from the file again.
+    pub(crate) policy: Policy,
     pub(crate) fingerprint: String,
     pub(crate) key_file: String,
 }
 
 /// Verify `file` as `policy verify` does, against the public key from
-/// `policy_key` or the Oska home.
-pub(crate) fn verified(file: &str, policy_key: Option<&str>) -> Result<Verified, Refusal> {
-    let Canonical {
-        bytes,
-        version,
-        project,
-    } = read_policy(file)?;
-    let (key, key_path) = public_key(policy_key)?;
+/// `policy_key` or the Oska home `home`, where the last accepted version is
+/// kept too.
+pub(crate) fn verified(
+    file: &str,
+    policy_key: Option<&str>,
+    home: Option<&Path>,
+) -> Result<Verified, Refusal> {
+    let Canonical { bytes, policy } = read_policy(file)?;
+    let (key, key_path) = public_key(policy_key, home)?;
     let sig_file = signature_path(file);
     let signature = std::fs::read_to_string(&sig_file).map_err(|err| {
         refuse(
@@ -563,11 +531,10 @@ pub(crate) fn verified(file: &str, policy_key: Option<&str>) -> Result<Verified,
         )
     })?;
     let fingerprint = check_signature(&key, &signature, &bytes)?;
-    accept(&state_file(&fingerprint, &project)?, version)?;
+    let state = state_file(&fingerprint, &policy.project, home)?;
+    accept(&state, policy.version)?;
     Ok(Verified {
-        canonical: bytes,
-        project,
-        version,
+        policy,
         fingerprint,
         key_file: key_path,
     })
@@ -575,11 +542,11 @@ pub(crate) fn verified(file: &str, policy_key: Option<&str>) -> Result<Verified,
 
 fn verify(file: &str, policy_key: Option<&str>, json: bool) -> Result<(), Refusal> {
     let Verified {
-        version,
+        policy,
         fingerprint,
         key_file: key_path,
-        ..
-    } = verified(file, policy_key)?;
+    } = verified(file, policy_key, self_cmd::oska_home().as_deref())?;
+    let version = policy.version;
     if json {
         outln!(
             "{{\"ok\":true,\"policy\":{},\"version\":{version},\"key\":{},\"key_file\":{}}}",
@@ -600,17 +567,14 @@ mod tests {
     #[test]
     fn the_canonical_form_sorts_keys_and_drops_layout() {
         let made = canonicalize(
-            "{ \"version\": 7, \"project\": \"p\",\r\n \"b\": [1, 2], \"a\": {\"z\": true, \"y\": null} }",
+            "{ \"version\": 7, \"project\": \"p\",\r\n \"approved\": {\"z\": [\"Net\"], \"a\": []} }",
         );
         assert_eq!(
-            made,
-            Ok(Canonical {
-                bytes:
-                    "{\"a\":{\"y\":null,\"z\":true},\"b\":[1,2],\"project\":\"p\",\"version\":7}\n"
-                        .to_string(),
-                version: 7,
-                project: "p".to_string(),
-            })
+            made.map(|made| made.bytes),
+            Ok(
+                "{\"approved\":{\"a\":[],\"z\":[\"Net\"]},\"project\":\"p\",\"version\":7}\n"
+                    .to_string()
+            )
         );
     }
 
@@ -619,5 +583,33 @@ mod tests {
         assert!(canonicalize("{\"version\": 01}").is_err());
         assert!(canonicalize("{\"version\": 1e0}").is_err());
         assert!(canonicalize("{\"version\": 1, \"x\": -2}").is_err());
+    }
+
+    fn refusal(text: &str) -> String {
+        canonicalize(text).err().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_version_of_the_wrong_type_is_refused_by_name() {
+        for version in ["\"1\"", "null", "[1]", "-1", "1.5"] {
+            let why = refusal(&format!("{{\"project\":\"p\",\"version\":{version}}}"));
+            assert!(why.contains("`version`"), "{version}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_is_not_whole_is_refused_by_field_name() {
+        for (field, value) in [
+            ("guard_base", "-1"),
+            ("ceilings", "{\"HostConnect\":1.5}"),
+            ("approved", "{\"wire\":[-1]}"),
+            ("protected", "1e3"),
+        ] {
+            let why = refusal(&format!(
+                "{{\"project\":\"p\",\"version\":1,\"{field}\":{value}}}"
+            ));
+            assert!(why.contains(&format!("`{field}`")), "{field}: {why}");
+            assert!(why.contains("whole number"), "{field}: {why}");
+        }
     }
 }

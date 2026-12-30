@@ -19,7 +19,7 @@
 //! With a policy key configured it searches from the top of the repository
 //! of `CLAUDE_PROJECT_DIR` and of the input's `cwd` ([`search_roots`]),
 //! finds the packages beneath a package too, and also asks the authority policy and runs
-//! the weakening guard (`policy_gate::stop_gate`, ADR 0078), which runs
+//! the weakening guard (`Authority::stop_gate`, ADR 0078), which runs
 //! `git`.
 //!
 //! Any diagnostic or failed test blocks, on every attempt, and so does a
@@ -31,17 +31,24 @@
 
 use std::path::{Path, PathBuf};
 
-use oska_check::{CheckOptions, CheckReport, Locator};
+use oska_check::{CheckOptions, Locator};
 use oska_run::{codes, FakeHost, TestOptions, TestReport, TestStatus};
 use oska_syntax::{json_escape, Diagnostic};
 
 use super::target::{self, json_list, line, one_line, Checked, Shown, SHOWN};
 use super::{Finish, Format, Verdict};
+use crate::authority::{Authority, StopDecision};
+use crate::guard::WorkingCopy;
 use crate::package::{self, Target};
 
 /// What the gate says about the agent finishing, written as `format` says.
-pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
-    let keyed = crate::policy_gate::enforced();
+pub(super) fn verdict_for(
+    authority: &Authority,
+    finish: &Finish,
+    named: &[&str],
+    format: Format,
+) -> Verdict {
+    let keyed = authority.enforced();
     let cwd = finish.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
     // The input's `cwd` follows the agent's `cd`, so with a policy key the
     // gate does not let it choose what is searched.
@@ -79,7 +86,7 @@ pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
     let mut outcomes = Vec::new();
     for target in targets {
         let shown = Shown::new(target, Some(&base));
-        match run(&shown) {
+        match run(authority, &shown) {
             Ok(outcome) => outcomes.push((shown, outcome)),
             Err(reason) => unreadable.push(reason),
         }
@@ -95,7 +102,7 @@ pub fn verdict_for(finish: &Finish, named: &[&str], format: Format) -> Verdict {
         .collect();
     if !gone.is_empty() {
         let outcome = Outcome {
-            policy: gone,
+            removed: gone,
             ..Outcome::default()
         };
         outcomes.push((".".to_string(), outcome));
@@ -110,7 +117,7 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
     let mut gone = Vec::new();
     if outcomes.is_empty() {
         for root in roots {
-            match crate::guard::had_sources(root) {
+            match crate::base::had_sources(root) {
                 Ok(false) => {}
                 Ok(true) => gone.push(
                     "weakened: the project's history has Oska source and there is now nothing \
@@ -122,11 +129,11 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
         }
     }
     for (shown, outcome) in outcomes {
-        let Some(base) = &outcome.base else {
+        let Some(base) = outcome.gate.as_ref().and_then(StopDecision::base) else {
             continue;
         };
         for root in roots {
-            match crate::guard::missing_packages(path_of(shown), root, base) {
+            match crate::base::missing_packages(path_of(shown), root, base) {
                 Ok(missing) => gone.extend(missing.into_iter().map(|dir| {
                     format!(
                         "weakened against {base}: the package at `{dir}` was removed; restore \
@@ -152,11 +159,10 @@ fn deleted(roots: &[PathBuf], outcomes: &[(Shown, Outcome)]) -> Vec<String> {
 /// root are never taken as a repository's top.
 fn search_roots(cwd: &Path, project: Option<&Path>) -> Vec<PathBuf> {
     let absolute = |dir: &Path| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let user_home = crate::self_cmd::user_home().and_then(|home| std::fs::canonicalize(home).ok());
+    let shared = crate::workspace::home_or_root();
     let tops = |dir: &Path| -> Vec<PathBuf> {
-        dir.ancestors()
-            .filter(|up| std::fs::symlink_metadata(up.join(".git")).is_ok())
-            .filter(|up| up.parent().is_some() && std::fs::canonicalize(up).ok() != user_home)
+        crate::workspace::repositories(dir)
+            .filter(|up| !shared(up))
             .map(Path::to_path_buf)
             .collect()
     };
@@ -277,29 +283,27 @@ struct Outcome {
     failed: Vec<(String, Diagnostic)>,
     /// What the interpreter refused to run, so no test did.
     unrunnable: Vec<Diagnostic>,
-    /// Why the authority policy or the weakening guard blocks.
-    policy: Vec<String>,
-    /// The `guard_base` of the target's verified policy.
-    base: Option<String>,
+    /// What the authority policy and the weakening guard said; `None` for
+    /// a program that was not tested, which its diagnostics block.
+    gate: Option<StopDecision>,
+    /// Why the gate blocks for what was removed.
+    removed: Vec<String>,
 }
 
 impl Outcome {
     fn blocks(&self) -> bool {
-        self.failed_checks() || !self.policy.is_empty()
+        self.failed_checks() || !self.policy_and_removals().is_empty()
     }
 
     fn failed_checks(&self) -> bool {
         !self.check.is_empty() || !self.failed.is_empty()
     }
 
-    /// Ask the policy about a program that checked clean.
-    fn gated(mut self, report: &CheckReport, shown: &Shown) -> Outcome {
-        if crate::policy_gate::enforced() {
-            let gated = crate::policy_gate::stop_gate(report, path_of(shown));
-            self.policy = gated.blocks;
-            self.base = gated.base;
-        }
-        self
+    /// Why the authority policy or the weakening guard blocks, then why
+    /// the gate blocks for what was removed.
+    fn policy_and_removals(&self) -> Vec<&String> {
+        let gate = self.gate.iter().flat_map(StopDecision::blocks);
+        gate.chain(&self.removed).collect()
     }
 
     /// The outcome of a release check that reported `check`.
@@ -310,9 +314,13 @@ impl Outcome {
         }
     }
 
-    /// The outcome of `report`, whose failures are located already.
-    fn tested(report: TestReport) -> Outcome {
-        let mut outcome = Outcome::default();
+    /// The outcome of `report`, whose failures are located already, of a
+    /// program that checked clean and that `gate` judged.
+    fn tested(report: TestReport, gate: StopDecision) -> Outcome {
+        let mut outcome = Outcome {
+            gate: Some(gate),
+            ..Outcome::default()
+        };
         for test in &report.tests {
             if test.status == TestStatus::Failed {
                 if let Some(failure) = &test.failure {
@@ -333,7 +341,7 @@ impl Outcome {
 
 /// Check the target for release and, when that is clean, run its tests.
 /// An error says what could not be read.
-fn run(shown: &Shown) -> Result<Outcome, String> {
+fn run(authority: &Authority, shown: &Shown) -> Result<Outcome, String> {
     let tests = TestOptions {
         integration: false,
         filter: None,
@@ -365,7 +373,11 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
                 test.failure = test.failure.take().map(locate);
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
-            Ok(Outcome::tested(report).gated(&checked, shown))
+            // `copy` is the text that was checked, which the weakening
+            // guard compares.
+            let copy = || WorkingCopy::file(path_of(shown), source);
+            let gate = authority.stop_gate(&checked, path_of(shown), None, copy);
+            Ok(Outcome::tested(report, gate))
         }
         Checked::Package { package, report } => {
             let Some(program) = report.runnable() else {
@@ -382,7 +394,10 @@ fn run(shown: &Shown) -> Result<Outcome, String> {
                 test.failure = test.failure.take().map(locate);
             }
             report.diagnostics = report.diagnostics.into_iter().map(locate).collect();
-            Ok(Outcome::tested(report).gated(checked, shown))
+            let copy = || Ok(WorkingCopy::package(path_of(shown), &package));
+            let manifest = package.manifest.as_deref();
+            let gate = authority.stop_gate(checked, path_of(shown), manifest, copy);
+            Ok(Outcome::tested(report, gate))
         }
     }
 }
@@ -455,12 +470,13 @@ fn blocked_text(blocking: &[&(String, Outcome)], unreadable: &[String], failed: 
                 outcome.failed.len() - SHOWN
             ));
         }
-        for reason in outcome.policy.iter().take(SHOWN) {
+        let policy = outcome.policy_and_removals();
+        for reason in policy.iter().take(SHOWN) {
             out.push_str(&one_line(&format!("{name}: {reason}")));
             out.push('\n');
         }
-        if outcome.policy.len() > SHOWN {
-            out.push_str(&format!("and {} more\n", outcome.policy.len() - SHOWN));
+        if policy.len() > SHOWN {
+            out.push_str(&format!("and {} more\n", policy.len() - SHOWN));
         }
     }
     for reason in unreadable {
@@ -469,7 +485,10 @@ fn blocked_text(blocking: &[&(String, Outcome)], unreadable: &[String], failed: 
     if failed {
         out.push_str("the release check or a test failed: fix it before you finish\n");
     }
-    if blocking.iter().any(|(_, o)| !o.policy.is_empty()) {
+    if blocking
+        .iter()
+        .any(|(_, o)| !o.policy_and_removals().is_empty())
+    {
         out.push_str(
             "the authority policy or the weakening guard refuses the work: undo the change, or \
              ask a person, before you finish\n",
@@ -504,8 +523,8 @@ fn blocked_json(blocking: &[&(String, Outcome)], unreadable: &[String]) -> Strin
                     )
                 })
                 .collect();
-            let policy: Vec<String> = outcome
-                .policy
+            let reasons = outcome.policy_and_removals();
+            let policy: Vec<String> = reasons
                 .iter()
                 .take(SHOWN)
                 .map(|reason| format!("\"{}\"", json_escape(reason)))
@@ -517,7 +536,7 @@ fn blocked_json(blocking: &[&(String, Outcome)], unreadable: &[String]) -> Strin
                 format!(
                     ",\"policy\":[{}],\"more_policy\":{}",
                     policy.join(","),
-                    outcome.policy.len().saturating_sub(SHOWN)
+                    reasons.len().saturating_sub(SHOWN)
                 )
             };
             format!(

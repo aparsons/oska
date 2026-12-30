@@ -16,11 +16,6 @@ pub(crate) fn given(text: String) {
     let _ = GIVEN.set(text);
 }
 
-/// Whether `--today` was given.
-pub(crate) fn was_given() -> bool {
-    GIVEN.get().is_some()
-}
-
 /// Today's date: `--today`, else `OSKA_TODAY`, else the system clock's
 /// (UTC). An unreadable date is the message to print.
 pub(crate) fn today() -> Result<Date, String> {
