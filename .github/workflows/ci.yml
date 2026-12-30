@@ -15,8 +15,9 @@ on:
     branches: [main, "spec/**", "ticket/**", "review-fixes-*"]
   pull_request:
   workflow_dispatch:
-  # Once a day on main: the cross-build comparison (spec #1211, below). The
-  # other jobs skip a scheduled run, which exists only for that comparison.
+  # Once a day on main: the cross-build comparison (spec #1211, below) and
+  # the native parallel-tasks stress test (spec #963, `native-stress`). The
+  # other jobs skip a scheduled run, which exists only for those two.
   schedule:
     - cron: "17 7 * * *"
 
@@ -326,6 +327,32 @@ jobs:
         with:
           name: cross-build-${{ matrix.os }}
           path: manifest-*.txt
+
+  native-stress:
+    # Spec #963, ticket #970: the stress test of parallel tasks on the
+    # native backend. Each program of crates/oska-native/src/parallel_tests.rs
+    # (and the task programs of atomic_tests.rs) is built once plain and once
+    # for threads, and the threaded executable runs 500 times (or
+    # OSKA_STRESS_RUNS); every run must give the plain run's exit code,
+    # output and report. A race that shows once in a thousand runs shows
+    # here, not in a pull request. Dispatch and the daily schedule only.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    name: native-stress (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # A build of oska-native's tests and about five minutes of runs. A red
+    # nightly run blocks nothing (`gate` does not wait for it): read the
+    # scheduled runs of this workflow.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: cargo test -p oska-native --lib parallel_stress
+        env:
+          OSKA_STRESS_RUNS: "500"
 
   wasm:
     # Spec #974 (ADR 0047), ticket #982: the WASM column of the differential
