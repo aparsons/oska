@@ -899,6 +899,8 @@ mod tests {
         &["--grant=g.json"],
         &["--guard", "HEAD"],
         &["--event=stop"],
+        &["--today", "2031-01-01"],
+        &["--fips"],
     ];
 
     /// Each command and mode, whether the policy gates it, and the flags it
@@ -909,8 +911,8 @@ mod tests {
         ("lex f.osk", false, "--tables"),
         ("lex --tables", false, "--tables"),
         ("parse f.osk", false, "--recover"),
-        ("check f.osk", true, "--release --no-cache --baseline --update-baseline --grant --guard --locked --package-cache --policy --policy-key"),
-        ("check -", true, "--release --no-cache --baseline --update-baseline --grant --locked --package-cache --policy --policy-key"),
+        ("check f.osk", true, "--release --no-cache --baseline --update-baseline --grant --today --fips --guard --locked --package-cache --policy --policy-key"),
+        ("check -", true, "--release --no-cache --baseline --update-baseline --grant --today --fips --locked --package-cache --policy --policy-key"),
         ("run f.osk", true, "--interpret --no-cache --grant --max-steps --timeout --max-output --max-memory --workers --locked --package-cache --policy --policy-key"),
         ("test f.osk", false, "--integration --interpret --no-cache --filter --seed --workers --update --coverage --coverage-lcov --locked --package-cache"),
         ("test f.osk --integration", true, "--integration --interpret --no-cache --filter --seed --workers --update --coverage --coverage-lcov --locked --package-cache --policy --policy-key"),
@@ -933,6 +935,7 @@ mod tests {
         ("explain-type T", false, ""),
         ("effects", false, "--function"),
         ("verify", false, "--baseline"),
+        ("crypto", false, "--baseline --update-baseline --today"),
         ("explain E0001", false, ""),
         ("doc", false, ""),
         ("new app", false, "--lib --no-agent-files"),
