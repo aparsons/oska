@@ -323,16 +323,11 @@ fn a_parallel_build_starts_workers_only_when_asked() {
     assert_eq!((none, rest.as_str()), (1, "closed\n"));
     let (many, rest) = threads_of_a_parallel_build(4);
     assert_eq!(rest, "closed\n");
-    if crate::Target::host() == Some(crate::Target::LinuxX86_64) {
-        assert!((2..=5).contains(&many), "{many} threads");
-    } else {
-        // No other target is built for threads yet.
-        assert_eq!(many, 1);
-    }
+    assert!((2..=5).contains(&many), "{many} threads");
 }
 
 /// The worker count: as the interpreter's, 1 means none; a run under a
-/// limit or off Linux x86-64 has none, and the count is capped.
+/// limit or off Linux has none, and the count is capped.
 #[test]
 fn the_worker_threads_of_a_build() {
     use crate::Target;
@@ -344,6 +339,14 @@ fn the_worker_threads_of_a_build() {
     assert_eq!(crate::worker_threads(linux, Limits::NONE, 100_000), 255);
     assert_eq!(
         crate::worker_threads(Target::LinuxAarch64, Limits::NONE, 4),
+        4
+    );
+    assert_eq!(
+        crate::worker_threads(Target::MacosAarch64, Limits::NONE, 4),
+        0
+    );
+    assert_eq!(
+        crate::worker_threads(Target::WindowsX86_64, Limits::NONE, 4),
         0
     );
     let mut limited = Limits::NONE;
