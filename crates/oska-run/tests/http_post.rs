@@ -20,6 +20,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Mutex, PoisonError};
 
 use oska_run::{run, Host, Output, RealHost, RootHandle};
 
@@ -120,9 +121,17 @@ impl Host for Channelled {
     }
 }
 
+/// Held for each exchange with a server, so that only one TLS handshake runs
+/// at a time. Both ends of it are interpreted, and in an instrumented build
+/// (`scripts/coverage.sh`) several at once take so long that the client's
+/// read passes its 60 second limit.
+static ONE_EXCHANGE: Mutex<()> = Mutex::new(());
+
 /// What the client printed for `mode` (and the arguments after it) against
 /// the server's `scenario`, which serves `connections` connections.
 fn client_says(scenario: &str, mode: &str, extra: &[&str], connections: usize) -> String {
+    // A test that failed while holding the lock says nothing about this one.
+    let _turn = ONE_EXCHANGE.lock().unwrap_or_else(PoisonError::into_inner);
     let (port_tx, port_rx) = channel();
     let server = (connections > 0).then(|| {
         let args: Vec<String> = [
