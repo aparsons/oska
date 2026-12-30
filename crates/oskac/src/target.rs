@@ -228,6 +228,7 @@ pub(crate) fn on_package(
                     json,
                     limits,
                     stdin_closed: false,
+                    workers: oska_run::workers_flag(),
                 },
                 &cached,
             ) {

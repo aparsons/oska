@@ -487,7 +487,7 @@ A bare `-` as the path makes `check` and `run` read one module from standard inp
 
 ### Workers
 
-With `--interpret`, a task that captures no capability may run on another thread (ADR 0046). A native run, the default, starts no worker threads and runs every task in spawn order: parallel tasks on the native backend are Not built yet. An interpreted run starts at most `--workers=<n>` worker threads, else `OSKA_WORKERS` when it is a positive whole number, else one per core; one worker runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
+With `--interpret`, a task that captures no capability may run on another thread (ADR 0046). A native run, the default, starts no worker threads and runs every task in spawn order, unless `--workers=<n>` gives a count above 1 on Linux x86-64: then a task that captures no capability may run on one of at most `n` worker threads (parallel tasks on the other native targets are Not built yet, and `oskac test` runs every task in order natively). The native count is never the number of cores or `OSKA_WORKERS`: only the flag asks for it. An interpreted run starts at most `--workers=<n>` worker threads, else `OSKA_WORKERS` when it is a positive whole number, else one per core; one worker runs every task in order on one thread. A run with `--max-steps`, `--max-memory` or `--timeout` starts none, so a limit cannot be got around by a thread and the count of steps is the same every time.
 
 ## `oskac test`
 

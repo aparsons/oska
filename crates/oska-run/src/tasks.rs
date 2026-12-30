@@ -78,6 +78,13 @@ pub fn set_workers(count: usize) {
     WORKERS_FLAG.store(count, Ordering::Relaxed);
 }
 
+/// The count `--workers=<n>` gave, or 0 when it was not given (neither
+/// `OSKA_WORKERS` nor the number of cores): a native run starts worker
+/// threads only on this explicit request.
+pub fn workers_flag() -> usize {
+    WORKERS_FLAG.load(Ordering::Relaxed)
+}
+
 /// The most worker threads a run starts: the count `--workers` gave, else
 /// `OSKA_WORKERS` when it is a positive number, else the number of cores.
 /// At 1 nothing runs in parallel.

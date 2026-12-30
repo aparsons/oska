@@ -320,6 +320,7 @@ enum Instance {
 
 /// Lower `user`, with `rt`, the checked `std.rt`, to a module. `locate`
 /// gives a user span its file, line and column, for panic reports.
+#[cfg(test)]
 pub fn program(
     user: &Program,
     rt: &Program,
@@ -329,6 +330,32 @@ pub fn program(
     limits: Limits,
     dns_test_hooks: bool,
 ) -> Result<ir::Module, Diagnostic> {
+    program_workers(user, rt, locate, kind, target, limits, dns_test_hooks, 0)
+}
+
+/// [`program`] for a run that may use `workers` threads in all (the main
+/// thread among them).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a distinct piece of lowering state; a struct would only rename them"
+)]
+pub fn program_workers(
+    user: &Program,
+    rt: &Program,
+    locate: &dyn Locate,
+    kind: Entry,
+    target: Target,
+    limits: Limits,
+    dns_test_hooks: bool,
+    workers: usize,
+) -> Result<ir::Module, Diagnostic> {
+    // Only a run of `main` on Linux x86-64 without a limit is built for
+    // threads (ADR 0046); a count of 1 or less runs everything in order.
+    let extra = if kind == Entry::Main {
+        worker_threads(target, limits, workers)
+    } else {
+        0
+    };
     program_for(
         user,
         rt,
@@ -338,8 +365,25 @@ pub fn program(
         limits,
         dns_test_hooks,
         false,
-        false,
+        extra > 0,
+        extra,
     )
+}
+
+/// The most worker threads a program can ask for.
+const MOST_WORKERS: usize = 255;
+
+/// The workers a build of `main` for `target` under `limits` gets when
+/// `workers` is the most it may start, as the interpreter's `--workers`
+/// counts them (1 means none): 0 when the build is not for threads (not
+/// Linux x86-64, or a run under a limit, or `workers` is 1 or less); the
+/// count is capped at [`MOST_WORKERS`].
+pub fn worker_threads(target: Target, limits: Limits, workers: usize) -> usize {
+    if target == Target::LinuxX86_64 && limits.is_empty() && workers > 1 {
+        workers.min(MOST_WORKERS)
+    } else {
+        0
+    }
 }
 
 /// [`program`], built for threads (`Lowering::threads`): for tests, until
@@ -365,7 +409,9 @@ pub(crate) fn program_threaded_under(
     target: Target,
     limits: Limits,
 ) -> Result<ir::Module, Diagnostic> {
-    program_for(user, rt, locate, kind, target, limits, false, false, true)
+    program_for(
+        user, rt, locate, kind, target, limits, false, false, true, 0,
+    )
 }
 
 /// [`program`] for `wasm32` (ADR 0047): the IR is lowered as for Linux on
@@ -390,6 +436,7 @@ pub fn wasm_program(
         false,
         true,
         false,
+        0,
     )
 }
 
@@ -407,6 +454,7 @@ fn program_for(
     dns_test_hooks: bool,
     wasm: bool,
     threads: bool,
+    workers: usize,
 ) -> Result<ir::Module, Diagnostic> {
     let counters = if kind == Entry::CoveredTests {
         crate::coverage_offsets(user)
@@ -427,7 +475,8 @@ fn program_for(
         limits,
         dns_test_hooks,
         threads,
-        arena_selftest: cfg!(test) && threads,
+        workers,
+        arena_selftest: cfg!(test) && threads && workers == 0,
         uncounted: false,
         human: locate.places(),
         frame: "main".to_string(),
@@ -562,6 +611,9 @@ struct Lowering<'p> {
     /// (`rt_mem_arena`), and `_start` sets the first thread's pointer.
     /// Off for every program until native threads run tasks (ADR 0046).
     threads: bool,
+    /// The most worker threads the pool starts in a program built for
+    /// threads (0: none, or the tests' own pool of three).
+    workers: usize,
     /// Whether `_start` runs `std.rt`'s `arena_selftest` (two arenas, a free
     /// across them) before `main`: in the tests' threaded builds only,
     /// until a worker pool does the same for real.
