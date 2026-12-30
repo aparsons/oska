@@ -33,7 +33,8 @@
 
 use oska_check::builtins;
 use oska_check::hashing;
-use oska_check::program::{trait_method, Callee, Expr, Function, Place, Type};
+use oska_check::program::specialize::{impl_type_args, type_tag};
+use oska_check::program::{trait_method, Callee, Expr, Place, Type};
 use oska_syntax::{Diagnostic, Span};
 
 use super::{Body, Instance};
@@ -55,42 +56,6 @@ const PRELUDE_HASH: &[&str] = &[
 
 /// The intrinsic a struct or enum that derives `Hash` is hashed by.
 const DERIVED_HASH: &str = "(derived).hash";
-
-/// The interpreter's type tag of values of the concrete type `ty`, which
-/// names the impls that apply to them.
-fn type_tag(ty: &Type) -> Option<&str> {
-    match ty {
-        Type::Unit => Some("()"),
-        Type::Bool => Some(builtins::BOOL),
-        Type::Int(int) => Some(int.name()),
-        Type::Float => Some(builtins::FLOAT),
-        Type::String => Some(builtins::STRING),
-        Type::Named { name, .. } => Some(name),
-        _ => None,
-    }
-}
-
-/// The type arguments of `function`, an impl's method, for a receiver of
-/// the concrete type `ty`: the impl's generics bound by matching its
-/// `Self` type against `ty`, then `own`, the method's own.
-fn impl_type_args(function: &Function, ty: &Type, own: Vec<Type>) -> Vec<Type> {
-    let mut bound = Vec::new();
-    if let Some(self_ty) = &function.self_ty {
-        self_ty.bind(ty, &mut bound);
-    }
-    let impl_generics = function.generics.len().saturating_sub(own.len());
-    let mut args: Vec<Type> = function.generics[..impl_generics]
-        .iter()
-        .map(|g| {
-            bound
-                .iter()
-                .find(|(name, _)| name == g)
-                .map_or(Type::Unit, |(_, t)| t.clone())
-        })
-        .collect();
-    args.extend(own);
-    args
-}
 
 impl Body<'_, '_> {
     /// What `callee`, instantiated with `type_args`, reaches when its

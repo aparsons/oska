@@ -296,6 +296,16 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         ["effects", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             crate::effects::command(rest.first().copied(), line.function.as_deref(), flags)
         }
+        ["crypto", rest @ ..]
+            if rest.len() <= 1
+                && line.program_args.is_empty()
+                && matches!(
+                    gate,
+                    None | Some(Gate::Baseline(_) | Gate::UpdateBaseline(_))
+                ) =>
+        {
+            crate::crypto::command(rest.first().copied(), gate)
+        }
         ["verify", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             let baseline = match gate {
                 Some(Gate::Baseline(file)) => Some(file),

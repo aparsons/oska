@@ -16,7 +16,9 @@
 #      provenance attestation of SHA256SUMS itself, which the list cannot
 #      name (its digest would change the list) and which is allowed by name;
 #      any other attestation bundle (oskac.intoto.jsonl) is listed like a
-#      binary;
+#      binary. SHA256SUMS.mldsa.sig, the ML-DSA-65 signature (ADR 0061), is
+#      allowed by name too and is NOT checked here: `ssh-keygen` reads no
+#      ML-DSA, so only verify.osk checks it;
 #   5. oskac-image-digest, if the release has one (releases before the
 #      container image do not), is exactly one line `sha256:<64 hex>`: the
 #      digest of the image index users pull by, and the one the release
@@ -59,7 +61,7 @@ fi
   die "a file in $dir does not match SHA256SUMS"
 
 listed=$(tail -n +2 "$dir/SHA256SUMS" | awk '{print $2}' | LC_ALL=C sort)
-present=$(find "$dir" -mindepth 1 -maxdepth 1 ! -name SHA256SUMS ! -name SHA256SUMS.sig ! -name SHA256SUMS.intoto.jsonl \
+present=$(find "$dir" -mindepth 1 -maxdepth 1 ! -name SHA256SUMS ! -name SHA256SUMS.sig ! -name SHA256SUMS.mldsa.sig ! -name SHA256SUMS.intoto.jsonl \
   -printf '%P\n' | LC_ALL=C sort)
 [ "$listed" = "$present" ] ||
   die "$dir holds files that SHA256SUMS does not list"

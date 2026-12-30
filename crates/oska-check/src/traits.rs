@@ -46,6 +46,7 @@ pub fn module(
             declaration: declared_trait(module, &trait_name),
             lower: &lower,
         };
+        check.lengths(imp, trait_ref, diagnostics);
         let provided = check.methods(imp, diagnostics);
         check.missing(src, item, imp, trait_ref, &provided, diagnostics);
     }
@@ -63,6 +64,48 @@ struct ImplCheck<'a> {
 }
 
 impl ImplCheck<'_> {
+    /// Check the associated lengths of the impl against the trait's
+    /// (`E0456`): each declared length is given once, and none other is.
+    fn lengths(&self, imp: &ImplDecl, trait_ref: &Type, diagnostics: &mut Vec<Diagnostic>) {
+        let trait_name = self.trait_name;
+        let mut given: Vec<&str> = Vec::new();
+        for length in &imp.lengths {
+            let name = length.name.name.as_str();
+            if !self.info.lengths.iter().any(|l| l == name) {
+                diagnostics.push(Diagnostic::new(
+                    codes::IMPL_LENGTHS,
+                    format!("`{name}` is not a length of the trait `{trait_name}`"),
+                    length.name.span,
+                ));
+            } else if given.contains(&name) {
+                diagnostics.push(Diagnostic::new(
+                    codes::IMPL_LENGTHS,
+                    format!("this `impl {trait_name}` gives the length `{name}` twice"),
+                    length.name.span,
+                ));
+            }
+            given.push(name);
+        }
+        let missing: Vec<String> = self
+            .info
+            .lengths
+            .iter()
+            .filter(|l| !given.contains(&l.as_str()))
+            .map(|l| format!("`{l}`"))
+            .collect();
+        if !missing.is_empty() {
+            diagnostics.push(Diagnostic::new(
+                codes::IMPL_LENGTHS,
+                format!(
+                    "this `impl {trait_name}` does not give the length(s) {}: write \
+                     `const NAME = <length>` for each",
+                    missing.join(", ")
+                ),
+                trait_ref.span,
+            ));
+        }
+    }
+
     /// Check each method of the impl against the trait's declaration
     /// (`E0263`, `E0262`). Returns the names of the methods it provides.
     fn methods<'i>(&self, imp: &'i ImplDecl, diagnostics: &mut Vec<Diagnostic>) -> Vec<&'i str> {
@@ -332,6 +375,7 @@ fn render(sig: &FnSig) -> String {
     match sig.receiver {
         Receiver::VarSelf => params.push("var self".to_string()),
         Receiver::Self_ => params.push("self".to_string()),
+        Receiver::Own => params.push("own self".to_string()),
         Receiver::None => {}
     }
     params.extend(sig.params.iter().map(|(n, t)| format!("{n}: {t}")));

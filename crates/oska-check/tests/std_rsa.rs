@@ -157,7 +157,9 @@ fn every_function_is_pure_and_the_module_has_no_audit_site() {
     );
     assert!(program.audit.is_empty(), "{:#?}", program.audit);
     assert!(!function(&program, "main").pure);
-    let report = check(include_str!("../src/std/rsa.osk"));
+    let report = check(&oska_check::without_std_attributes(include_str!(
+        "../src/std/rsa.osk"
+    )));
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
     for name in FUNCTIONS {
         let name = name.strip_prefix("std.rsa.").unwrap_or(name);
@@ -172,7 +174,7 @@ fn every_function_is_pure_and_the_module_has_no_audit_site() {
 
 #[test]
 fn the_module_checks_cleanly_under_the_rules_for_user_code() {
-    let source = include_str!("../src/std/rsa.osk");
+    let source = &oska_check::without_std_attributes(include_str!("../src/std/rsa.osk"));
     let report = check(source);
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
     assert!(report.audit.is_empty(), "{:#?}", report.audit);

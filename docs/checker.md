@@ -274,6 +274,12 @@ A `std.*` module is a file `crates/oska-check/src/std/<name>.osk`, registered in
 | `std.llm` | `Model` (`ask`, `restrict_classification`), `connect`, `LlmError` | None |
 | `std.html` | `Html` (`raw`, `concat`, `render`), `text`, `TrustedHtml` (`new`) | None |
 | `std.sha2` | `sha256`, `sha384`, `sha512`, `sha256_secret`, `Sha256`, `Sha512`, `Sha256Secret` (each `new`, `update`, `finish`) | None |
+| `std.sha3` | `sha3_256`, `sha3_512`, `shake128`, `shake256`, `Shake` (`shake128`, `shake256`, `absorb`, `squeeze`) | None |
+| `std.mlkem` | ML-KEM (FIPS 203) in three parameter sets, each as `keygen_N`, `encapsulate_N`, `decapsulate_N` with `EncapsulationKeyN`, `DecapsulationKeyN`, `CiphertextN`, `KeyPairN` and `EncapsulatedN`, for `N` of 512, 768 and 1024; and `MlKemError` | None |
+| `std.composite` | Verifying a composite ML-DSA signature (RFC 10073): `verify(algorithm, public_key, message, signature, context)` for `Algorithm`s `MlDsa44Ed25519`, `MlDsa44EcdsaP256`, `MlDsa65Ed25519`, `MlDsa65EcdsaP256`, `MlDsa65EcdsaP384` and `MlDsa87EcdsaP384`; there is no signing function | None |
+| `std.mldsa` | ML-DSA (FIPS 204) in three parameter sets, each as `keygen_N`, `sign_N`, `verify_N` with `PublicKeyN`, `PrivateKeyN`, `SignatureN` and `KeyPairN`, for `N` of 44, 65 and 87; and `MlDsaError` | None |
+| `std.kem` | A key encapsulation mechanism as a trait with associated lengths (`Kem`, ADR 0071) and the hybrid of any two (`Hybrid<A, B>`): `Kem`, `Hybrid`, `KemKeys`, `KemOutput`, `KemError`; implemented by `mlkem.MlKem512`, `mlkem.MlKem768`, `mlkem.MlKem1024` and `kem.X25519` | None |
+| `std.hybrid` | X25519MLKEM768 (RFC 10024): `client_keygen`, `server_respond`, `client_finish`, `ClientShare`, `ServerShare`, `ClientKeys`, `ServerReply`, `HybridError` | None |
 | `std.dns` | `resolve`, `Exchange` (`query_id`, `datagram`, `stream`), `NetExchange` (`new`, `on_port`), `Config` (`new`), `load_config`, `build_query`, `parse_response`, `Answer`, `DnsError`, `parse_ip`, `Ip`, `parse_hosts`, `lookup_hosts`, `HostsEntry`, `parse_resolv_conf`, `ResolvConf`, `candidates`, `valid_name`, and the constants `TYPE_A`, `TYPE_AAAA` and `MAX_CONFIG_BYTES` | None |
 | `std.jws` | `sign_jwk`, `sign_kid`, `sign_hs256`, `jwk`, `thumbprint`, `thumbprint_of_jwk`, `public_key`, `JwsError` | None |
 | `std.acme` | `parse_url`, `parse_directory`, `parse_account`, `parse_order`, `parse_authorization`, `parse_challenge`, `parse_problem`, `error_from_response`, `new_account_body`, `new_account_body_with_eab`, `new_order_body`, `new_order_body_replacing`, `parse_renewal_info`, `parse_rfc3339`, `ari_url`, `choose_renewal_time`, `backstop_time`, `plan_renewal`, `next_check`, `failure_wait`, `may_attempt`, `key_authorization`, `dns01_value`, `poll_order`, `poll_authorization`, `fetch_directory`, `Eab` (`new`), `Client` (`new`, `with_account`, `account_url`, `thumbprint`, `new_account`, `new_account_with_eab`, `new_order`, `fetch_order`, `fetch_authorization`, `respond_to_challenge`, `finalize`, `download_certificate`, `issue`, `renewal_info`, `plan`, `new_order_replacing`, `renew`), `http01_path`, `dns01_name`, `proof_for`, `finalize_body`, `check_csr`, `parse_certificate_chain`, `Proof`, `CertChain`, `Issued`, `RenewalWindow`, `RenewalInfo`, `RenewalPlan`, `PlanSource`, `Planned`, `Responder`, `Waiter`, `Transport`, `HttpsTransport`, `Directory`, `Account`, `Order`, `Authorization`, `Challenge`, `Identifier`, `Url`, `Problem`, `ProblemKind`, `AcmeError`, `Poll`, `Polled`, `Store` (`new`, `load_account_key`, `save_account_key`, `load_account_url`, `save_account_url`, `open_client`, `save_certificate`, `load_certificate`), `StoreError`, and the constants `MAX_RESPONSE`, `MAX_URL`, `MAX_IDENTIFIER` and `MAX_ITEMS`, `DAY`, `SHORT_LIFETIME`, `DEFAULT_CHECK` and `MIN_CHECK`; the account key and an issued certificate's private key are `Secret` values (a `Store` writes them through `FileWrite.write_private_bytes`, its one `expose`), and the one trust assertion is in a validator | None |
@@ -1056,9 +1062,9 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0364` | **Vacuous contract**, when checking with `--release`: the `requires` clauses of one function that no integers can meet, as `x > 0` with `x < 0`, or `x < 0` for a `U8`. Judged are comparisons of an integer name, or a field of one, with an integer literal, combined with `!`, `&&`, `\|\|` and `implies`, within the range of the type; every other condition is taken to allow any value, so clauses that some input meets are never refused, and some that none meets are accepted. A call or method call may change a value, so a name used in one is not judged, and in a function whose `requires` clauses hold a call no field is. A block, `if`, `match` or `scope` in a clause stops judging the same way. A clause already reported as `E0361` or `E0362` is left out. To fix it, change or remove one of the comparisons. Spans the first clause that contradicts those before it. | None: only the author knows which bound is wrong. | — |
 | `E0400` | `oska.toml` is malformed: a table header with no `]`, a key with no `=`, no value after `=`, a string that is not closed or has an unknown escape (`\u` and `\U` take exactly 4 and 8 hex digits), text after a value, a carriage return not followed by a line feed, a byte-order mark, or text that is not UTF-8. Spans the offending text; the manifest's path, line and column are in the report. A byte-order mark, or a bare carriage return, is reported alone. | Remove a byte-order mark. | machine |
 | `E0401` | `oska.toml` uses TOML outside the strict subset (tables, single-line strings, arrays of strings, comments). The message names the feature: dotted keys, dates, multiline strings, inline tables, arrays of tables, quoted keys, integers, floats, booleans, or nested arrays. Spans the unsupported text. | None. | — |
-| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version`, `oska` and `edition`), `[dependencies]` and `[approved]`. A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
+| `E0402` | An unknown key or table in `oska.toml`: `oska.toml` has the tables `[package]` (keys `name`, `version`, `oska` and `edition`), `[dependencies]`, `[approved]` and `[crypto]` (keys `policy`, `tls_hybrid` and `fips`). A key outside any table is also unknown. Spans the key, or the table's name. | Replace the name with the single closest known name, when one is close enough. | maybe |
 | `E0404` | `oska.toml` has no `[package]` table (spans the start of the file), or `[package]` has no `name` or no `version` (spans the table's name). | None. | — |
-| `E0405` | A value of the wrong kind: in `[package]`, `name`, `version` or `oska` given as an array; a dependency that is an array, not a string; an approval that is a string, not an array of kinds; in `[package]`, a `name` that is not snake_case, or a `version` or `oska` that is not semver (`MAJOR.MINOR.PATCH`, with an optional `-prerelease` and `+build`). Spans the value. | None. | — |
+| `E0405` | A value of the wrong kind: in `[package]`, `name`, `version` or `oska` given as an array; a dependency that is an array, not a string; in `[crypto]`, a `policy` that is not `default`, `cnsa-2.0` or `compat`, or a `tls_hybrid` that is not `true` or `false`; an approval that is a string, not an array of kinds; in `[package]`, a `name` that is not snake_case, or a `version` or `oska` that is not semver (`MAJOR.MINOR.PATCH`, with an optional `-prerelease` and `+build`). Spans the value. | None. | — |
 | `E0406` | A key written twice in `[package]`, an alias written twice in `[dependencies]` or in `[approved]`, or a table written twice. Spans the second one's name. | None. | — |
 | `E0407` | `oska` in `[package]` names a newer `oskac` than the one running: the package needs that version or newer. `oska` is a minimum, never an exact pin, so a newer `oskac` always accepts it; versions are compared by semver precedence, pre-releases included, so `0.5.0-rc.1` is older than `0.5.0`. The message names both versions and how to install a newer `oskac`. Every command that reads the manifest (`check`, `run`, `test` and `build`) reports it, and reports nothing else: the manifest's other keys and the package's modules may be written for the newer toolchain, so none is checked. Spans the value. | None: install a newer `oskac`, or lower `oska` if the package does not need the newer one. | — |
 | `E0408` | A dependency alias in `[dependencies]` that cannot be one: it is not snake_case, it is `pkg` or `std` (which start `use` paths), or it is the first name of a module of the package, so `use <alias>.x` would be ambiguous (the package loader reports this one, `check_alias_clashes`). Spans the alias. | Rename the alias: to its snake_case spelling when the only problem is case or `-`, and, for a module clash, to `<alias>_dep` in `[dependencies]` and `[approved]` (the `use` lines are the author's). | maybe |
@@ -1087,6 +1093,20 @@ A code's fix has an applicability, as a diagnostic's `fix` says: `machine` when 
 | `E0441` | `std.embedded.asset`'s literal argument names no asset the build embeds: no `--embed` flag and no `[[embed]]` entry in `oska.toml` gives that name (ADR 0060, ticket #1172). The message names the unknown asset. It needs `--embed`, so it has no example. | None: add a `--embed` flag or a `[[embed]]` entry with that name, or fix the typo. | — |
 | `E0443` | An `Array` type that is not `Array<T, N>`: not exactly two type arguments, a number as the item type (`Array<3, Int>`), a type as the length (`Array<Int, String>`), a length that is not a decimal integer (`0x10`) or does not fit an `Int`, or a number as a type argument of any other type (`List<3>`). Also a length parameter used as a type (`fn f<const N: Int>(a: N)`) and a type parameter used as a length (`fn f<N>(a: Array<U8, N>)`). A length is a decimal integer literal, a length parameter, or a sum or product of those (`2 * K + 1`); a module `const` is not a length (`Array<U8, K>` is refused), and a type with a length parameter takes the same lengths. The length of an `Array` is part of its type (ADR 0071). The message says which rule failed. Spans the type. | None: write `Array<T, N>` with a type `T` and a length `N`: a decimal integer from 0 to 9223372036854775807, a `const N: Int` parameter, or a sum or product of them. | — |
 | `E0446` | A length that is not an integer literal, a length parameter (`const N: Int`), or a sum or product of those: `Array<U8, N - 1>`, `N / 2`, `N % 2`, a name that is not a length parameter (a module `const` included). A length is written with `+` and `*` only (ADR 0071). The message names the operator or name that is refused. Spans the length. | None: write the length with integers, length parameters, `+` and `*`, or name a length parameter. | — |
+| `E0447` | A value of a use-once type placed where a copy would happen without a word: a list literal item. The message says why. Spans the item (ADR 0082). | None: keep the value in a variable, or in a struct that is moved. | — |
+| `E0448` | A value of a use-once type (`affine` or `linear`, or a struct or enum that holds one) used after it moved: it was bound to another name, passed as an argument, returned, or consumed by an `own self` method, and then named again. The message gives the byte where it moved. A move inside a branch counts after the branch. Spans the later use (ADR 0082). | None: use the value once, borrow it (a method with `self`, or a `ref` parameter), or bind a new value. | — |
+| `E0449` | A closure that mentions a local of a use-once type, which would capture it. Spans the name inside the closure (ADR 0082). | None: pass the value to the closure as a parameter. | — |
+| `E0450` | A value of a use-once type declared outside a loop and moved in the loop body, so that it is gone on the next round. The message gives the byte of the move. Spans the use on the next round (ADR 0082). | None: move the value before the loop, or bind a new value inside the body. | — |
+| `E0451` | A value of a `linear` type that a path ends without consuming: a `linear` local, parameter or struct that is never moved on some path, a `return` before it is used, or an `if` or `match` where only some branches consume it. To consume it, pass it on, return it, or call an `own self` method. The message names the value. Spans the declaration of the value (ADR 0082). | None: consume the value on every path. | — |
+| `E0452` | A struct or enum declared `affine` that has a field of a `linear` type declared in the same module, which would let a value that must be consumed be dropped. Spans the field type (ADR 0082). | None: declare the type `linear`. | — |
+| `E0453` | A `ref` parameter that is moved: passed on as an ordinary argument, bound to another name, or returned. A `ref` parameter is read in place for the length of the call (ADR 0082). Spans the use. | None: read it in place, pass it on as another `ref` argument, or take the parameter by value. | — |
+| `E0454` | A local lent to a `ref` parameter and moved by another argument of the same call, as in `both(t, t)` where the first parameter is `ref`. Spans the moving argument (ADR 0082). | None: pass the value to one parameter only, or lend it to both. | — |
+| `E0455` | An associated length (`A.EK`) that cannot be read: `A` is a type parameter bound to no trait that declares the name, `Self.EK` is written outside a trait that declares it, the name is not one the trait declares, or it is written on a concrete type (`MlKem768.EK`), or where a type goes. Spans the length (ADR 0071). | None: bound the parameter with `A: Trait`, declare `const EK: Int` in the trait, or pass the length as a length parameter. | — |
+| `E0456` | An `impl` of a trait that declares lengths that does not give one of them, gives one the trait does not declare, or gives one twice. Spans the trait name, or the length's name (ADR 0071). | None: write `const NAME = <length>` for each length the trait declares, and no other. | — |
+| `E0457` | An `impl` gives a length that is not an integer, or a sum or product of integers and the lengths of its own type parameters, such as `5 - 1` or a type name. Spans the value (ADR 0071). | None: write the length with integers, `+`, `*` and `A.EK` of the impl's own type parameters. | — |
+| `E0458` | `oskac check` found a call that reaches a parameter set the project's `[crypto] policy` does not allow: ML-KEM-512 and ML-DSA-44 under `default`, anything but ML-KEM-1024 and ML-DSA-87 under `cnsa-2.0`. Spans the call that reaches it; the message names the function that does (ADR 0061). | None: use the parameter set the message names, or set `[crypto] policy = "compat"` in `oska.toml`. | — |
+| `E0459` | `oskac check` found a call that reaches a quantum-vulnerable algorithm (X25519, Ed25519, ECDSA, RSA, ECDH P-256) on or after the date the policy disallows it: 2036-01-01 under `default` and `compat`, 2031-01-01 under `cnsa-2.0`. From the earlier deprecation date it is a note and refuses nothing. The date is the system clock's, or `--today DATE` or `OSKA_TODAY` (ADR 0061). Spans the call that reaches it. | None: move to ML-KEM or ML-DSA, with the hybrid until peers support it. | — |
+| `E0460` | FIPS mode (`[crypto] fips = true` in `oska.toml`, or `oskac check --fips`) found a call that reaches X25519 with no ML-KEM beside it, which the mode refuses; with `[crypto] tls_hybrid = false`, a call that reaches X25519 through TLS is one too. The hybrid X25519MLKEM768, ML-KEM-768 and ML-KEM-1024 pass. Spans the call. FIPS mode uses only approved algorithms, implemented in Oska: Oska is not FIPS 140-3 validated (ADR 0061). | None: use the hybrid (`std.hybrid`, or `tls_hybrid = true`) or ML-KEM. | — |
 
 `E0403`, which refused a `[dependencies]` table, is retired: the table is read now, and its code is never reused.
 
@@ -3414,5 +3434,398 @@ fn first<const N: Int>(a: Array<U8, N + 1>) -> U8 {
 
 fn main(io: Stdout) {
     let _ = io
+}
+```
+
+#### `E0448`
+
+```oska error=E0448
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let n = take(a) + a.id
+    let _ = io
+}
+```
+
+```oska fixed=E0448
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let n = take(a)
+    let _ = io
+}
+```
+
+#### `E0449`
+
+```oska error=E0449
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let f = || a.id
+    let _ = f()
+    let _ = io
+}
+```
+
+```oska fixed=E0449
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let f = |t: Token| t.id
+    let _ = f(a)
+    let _ = io
+}
+```
+
+#### `E0453`
+
+```oska error=E0453
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn look(ref t: Token) -> Int {
+    take(t)
+}
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+```oska fixed=E0453
+affine struct Token { id: Int }
+
+fn look(ref t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+#### `E0447`
+
+```oska error=E0447
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let items = [a]
+    let _ = io
+}
+```
+
+```oska fixed=E0447
+affine struct Token { id: Int }
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let _ = a
+    let _ = io
+}
+```
+
+#### `E0451`
+
+```oska error=E0451
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+fn main(io: Stdout) {
+    let t = Ticket(id: 1)
+    let _ = io
+}
+```
+
+```oska fixed=E0451
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+fn main(io: Stdout) {
+    let t = Ticket(id: 1)
+    let _ = t.redeem()
+    let _ = io
+}
+```
+
+#### `E0452`
+
+```oska error=E0452
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+affine struct Wallet { ticket: Ticket }
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+```oska fixed=E0452
+linear struct Ticket { id: Int }
+
+impl Ticket {
+    pub fn redeem(own self) -> Int {
+        self.id
+    }
+}
+
+linear struct Wallet { ticket: Ticket }
+
+fn main(io: Stdout) {
+    let _ = io
+}
+```
+
+#### `E0450`
+
+```oska error=E0450
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    for i in 0..3 {
+        let _ = take(a)
+    }
+    let _ = io
+}
+```
+
+```oska fixed=E0450
+affine struct Token { id: Int }
+
+fn take(t: Token) -> Int {
+    t.id
+}
+
+fn main(io: Stdout) {
+    let a = Token(id: 1)
+    let _ = take(a)
+    let _ = io
+}
+```
+
+#### `E0454`
+
+```oska error=E0454
+affine struct Token { id: Int }
+
+fn both(ref a: Token, b: Token) -> Int {
+    a.id + b.id
+}
+
+fn main(io: Stdout) {
+    let t = Token(id: 1)
+    let _ = both(t, t)
+    let _ = io
+}
+```
+
+```oska fixed=E0454
+affine struct Token { id: Int }
+
+fn both(ref a: Token, ref b: Token) -> Int {
+    a.id + b.id
+}
+
+fn main(io: Stdout) {
+    let t = Token(id: 1)
+    let _ = both(t, t)
+    let _ = io
+}
+```
+
+#### `E0455`
+
+```oska error=E0455
+trait Kem {
+    const EK: Int
+}
+
+fn zeros<A>(a: A) -> Array<U8, A.EK> {
+    todo()
+}
+```
+
+```oska fixed=E0455
+trait Kem {
+    const EK: Int
+}
+
+fn zeros<A: Kem>(a: A) -> Array<U8, A.EK> {
+    todo()
+}
+```
+
+#### `E0456`
+
+```oska error=E0456
+trait Kem {
+    const EK: Int
+}
+
+struct One { x: Int }
+
+impl Kem for One {
+}
+```
+
+```oska fixed=E0456
+trait Kem {
+    const EK: Int
+}
+
+struct One { x: Int }
+
+impl Kem for One {
+    const EK = 1184
+}
+```
+
+#### `E0457`
+
+```oska error=E0457
+trait Kem {
+    const EK: Int
+}
+
+struct One { x: Int }
+
+impl Kem for One {
+    const EK = 1200 - 16
+}
+```
+
+```oska fixed=E0457
+trait Kem {
+    const EK: Int
+}
+
+struct One { x: Int }
+
+impl Kem for One {
+    const EK = 1184
+}
+```
+
+#### `E0458`
+
+```oska error=E0458 today=2026-12-28
+use std.mlkem
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let d: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(Bytes.zeroed(32))
+    let z: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(Bytes.zeroed(32))
+    match d {
+        Ok(dd) => match z {
+            Ok(zz) => match mlkem.keygen_512(dd, zz) {
+                Ok(_) => io.println("ok")
+                Err(_) => io.println("err")
+            }
+            Err(_) => io.println("z")
+        }
+        Err(_) => io.println("d")
+    }
+}
+```
+
+```oska fixed=E0458 today=2026-12-28
+use std.mlkem
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let d: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(Bytes.zeroed(32))
+    let z: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(Bytes.zeroed(32))
+    match d {
+        Ok(dd) => match z {
+            Ok(zz) => match mlkem.keygen_768(dd, zz) {
+                Ok(_) => io.println("ok")
+                Err(_) => io.println("err")
+            }
+            Err(_) => io.println("z")
+        }
+        Err(_) => io.println("d")
+    }
+}
+```
+
+#### `E0459`
+
+```oska error=E0459 today=2036-01-01
+use std.ed25519
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    match ed25519.PublicKey.from_bytes(Bytes.zeroed(32)) {
+        Some(k) => io.println(if ed25519.verify(k, Bytes.new(), Bytes.zeroed(64)) { "y" } else { "n" })
+        None => io.println("none")
+    }
+}
+```
+
+```oska fixed=E0459 today=2036-01-01
+fn main(io: Stdout) -> Result<(), IoError> {
+    io.println("no signature to check")
+}
+```
+
+#### `E0460`
+
+```oska error=E0460 fips
+use std.x25519
+
+fn main(io: Stdout, env: Env) -> Result<(), IoError> {
+    let secret = env.secret("KEY").to_bytes()
+    match x25519.public_key(secret) {
+        Some(_) => io.println("ok")
+        None => io.println("no")
+    }
+}
+```
+
+```oska fixed=E0460 fips
+use std.hybrid
+
+fn main(io: Stdout, env: Env) -> Result<(), IoError> {
+    let random = env.secret("KEY").to_bytes()
+    match hybrid.client_keygen(random) {
+        Ok(_) => io.println("ok")
+        Err(_) => io.println("no")
+    }
 }
 ```

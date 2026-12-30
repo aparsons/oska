@@ -339,6 +339,8 @@ skip_step() {
 cargo_input() {
   case $1 in
     .github/workflows/pages.yml | scripts/install/* | scripts/temp-leak/* | scripts/docs-tests/* | scripts/eval-tasks/* | scripts/eval-batch/fixtures/* | scripts/check.sh) return 0 ;;
+    # Read by crates/oskac/tests/release_verify_mldsa.rs, which builds and runs them.
+    scripts/release/mldsa-keygen.osk | scripts/release/mldsa-sign.osk | scripts/release/verify.osk | scripts/release/build-verifier.sh) return 0 ;;
     CLAUDE.md | CODING_STANDARDS.md | LICENSE | .gitignore) return 1 ;;
     .githooks/* | .claude/* | .github/* | scripts/*) return 1 ;;
   esac

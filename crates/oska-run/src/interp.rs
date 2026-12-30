@@ -834,7 +834,14 @@ impl<'p, 'h> Interpreter<'p, 'h> {
             ExprKind::Int(n, int) => Ok(Value::Int(*n, *int)),
             ExprKind::Bool(b) => Ok(Value::Bool(*b)),
             ExprKind::Float(bits) => Ok(Value::Float(*bits)),
-            ExprKind::Local(slot) => Ok(frame.slots[*slot].clone()),
+            ExprKind::Local(slot) => {
+                // A name that moves a use-once value takes it out of its
+                // slot, so the owner is the only holder (ADR 0082).
+                if !self.program.moves.is_empty() && self.program.moves.contains(&expr.span) {
+                    return Ok(std::mem::replace(&mut frame.slots[*slot], Value::Unit));
+                }
+                Ok(frame.slots[*slot].clone())
+            }
             ExprKind::Binary { .. } => self.binary(expr, frame),
             ExprKind::If {
                 cond,
@@ -944,7 +951,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
                 clippy::unreachable,
                 reason = "`crate::run` refuses a program with an unsupported node"
             )]
-            ExprKind::Unsupported(_) => {
+            ExprKind::Unsupported(_) | ExprKind::Length(_) => {
                 unreachable!("`crate::run` refuses a program with an unsupported node")
             }
         }

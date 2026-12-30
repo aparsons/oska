@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.hybrid`: the hybrid key exchange X25519MLKEM768 (RFC 10024, TLS group
+// 0x11EC). Its client share is the ML-KEM-768 encapsulation key (1184 bytes)
+// then the X25519 public key (32 bytes); its server share is the ML-KEM-768
+// ciphertext (1088 bytes) then the X25519 public key (32 bytes); and its
+// shared secret is the ML-KEM secret (32 bytes) then the X25519 secret (32
+// bytes), 64 bytes in all. The sizes are in the types (ADR 0065, ADR 0071).
+// A module sees it only after `use std.hybrid`.
+//
+// X25519MLKEM768 is one instance of `kem.Hybrid` (`std.kem`), which runs any
+// two `Kem`s side by side: `Hybrid(first: mlkem.MlKem768(), second:
+// kem.X25519())`. This module is its wire format, the TLS group's shares
+// and secret, and nothing else. A later group (a different ML-KEM, or a
+// hybrid with a third part) is another instance, not another algorithm.
+//
+// Randomness is an argument, as for `std.mlkem` and `std.mldsa`, so that
+// known-answer data can drive it: `client_keygen` takes 96 secret random
+// bytes (the seeds `d` and `z` of ML-KEM, then the X25519 scalar) and
+// `server_respond` takes 64 (the message `m` of ML-KEM, then the X25519
+// scalar).
+//
+// FOR NOW this code is as `std.mlkem` is: NOT constant time (the ticket
+// that makes it so comes before the TLS default). This code is hand-written
+// and has not been audited (ADR 0012).
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference.
+
+use std.kem
+use std.mlkem
+
+// What can go wrong.
+pub enum HybridError {
+    // The randomness has the wrong length.
+    BadRandomness,
+    // The peer's ML-KEM encapsulation key is not valid (FIPS 203,
+    // section 7.2).
+    BadEncapsulationKey,
+    // The peer's X25519 share is a point of small order, so the secret
+    // would not depend on our key.
+    SmallOrderPoint,
+    // An internal size did not match its type. This cannot happen; it is a
+    // variant so that no function here has to panic.
+    Size
+}
+
+// A client share: 1216 bytes.
+pub struct ClientShare { bytes: Array<U8, 1216> }
+
+// A server share: 1120 bytes.
+pub struct ServerShare { bytes: Array<U8, 1120> }
+
+// The client's keys: the share to send, and what `client_finish` needs.
+pub affine struct ClientKeys { pub share: ClientShare, secret: CryptoKey<2432> }
+
+// What `server_respond` makes: the share to send back, and the shared
+// secret (64 bytes).
+pub struct ServerReply { pub share: ServerShare, pub shared_secret: Secret<Bytes> }
+
+impl ClientShare {
+    // The share as 1216 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The share from 1216 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<ClientShare, ArrayLengthError> {
+        let array: Result<Array<U8, 1216>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(ClientShare(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+impl ServerShare {
+    // The share as 1120 bytes.
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes.to_bytes()
+    }
+
+    // The share from 1120 bytes. A wrong length is an error.
+    pub fn from_bytes(bytes: Bytes) -> Result<ServerShare, ArrayLengthError> {
+        let array: Result<Array<U8, 1120>, ArrayLengthError> = Array.from_bytes(bytes)
+        match array {
+            Ok(a) => Ok(ServerShare(bytes: a))
+            Err(e) => Err(e)
+        }
+    }
+}
+
+// X25519MLKEM768: ML-KEM-768 first, then X25519 (RFC 10024, section 3).
+fn group() -> kem.Hybrid<mlkem.MlKem768, kem.X25519> {
+    kem.Hybrid(first: mlkem.MlKem768(), second: kem.X25519())
+}
+
+// A failure of the combinator, as this module names it.
+fn failed(error: kem.KemError) -> HybridError {
+    match error {
+        kem.KemError.Size => HybridError.Size
+        kem.KemError.BadRandomness => HybridError.BadRandomness
+        kem.KemError.InvalidKey => HybridError.BadEncapsulationKey
+        kem.KemError.SmallOrder => HybridError.SmallOrderPoint
+    }
+}
+
+// The randomness as a key of 96 bytes, or `BadRandomness`.
+fn client_random(random: Secret<Bytes>) -> Result<CryptoKey<96>, HybridError> {
+    let made: Result<CryptoKey<96>, KeyLengthError> = CryptoKey.take(random)
+    match made {
+        Ok(k) => Ok(k)
+        Err(_) => Err(HybridError.BadRandomness)
+    }
+}
+
+// The randomness as a key of 64 bytes, or `BadRandomness`.
+fn server_random(random: Secret<Bytes>) -> Result<CryptoKey<64>, HybridError> {
+    let made: Result<CryptoKey<64>, KeyLengthError> = CryptoKey.take(random)
+    match made {
+        Ok(k) => Ok(k)
+        Err(_) => Err(HybridError.BadRandomness)
+    }
+}
+
+// The client's keys from 96 bytes of secret randomness: the seeds `d` and
+// `z` of ML-KEM, then the X25519 scalar.
+pub fn client_keygen(random: Secret<Bytes>) -> Result<ClientKeys, HybridError> {
+    let key = client_random(random)
+    match key {
+        Err(e) => Err(e)
+        Ok(seed) => match group().keygen(seed) {
+            Err(e) => Err(failed(e))
+            Ok(keys) => Ok(ClientKeys(share: ClientShare(bytes: keys.public), secret: keys.secret))
+        }
+    }
+}
+
+// The server's side: from the client's share and 64 bytes of secret
+// randomness, the share to send back and the shared secret. A client share
+// whose ML-KEM key is invalid, or whose X25519 part has small order, is an
+// error.
+pub fn server_respond(client: ClientShare, random: Secret<Bytes>) -> Result<ServerReply, HybridError> {
+    let key = server_random(random)
+    match key {
+        Err(e) => Err(e)
+        Ok(message) => match group().encapsulate(client.bytes, message) {
+            Err(e) => Err(failed(e))
+            Ok(done) => Ok(ServerReply(share: ServerShare(bytes: done.ciphertext), shared_secret: done.shared_secret.expose()))
+        }
+    }
+}
+
+// The client's side: the shared secret (64 bytes) from the server's share.
+// An ML-KEM ciphertext that was altered gives a different secret, not an
+// error (implicit rejection, FIPS 203); an X25519 share of small order is
+// an error.
+pub fn client_finish(keys: ClientKeys, server: ServerShare) -> Result<Secret<Bytes>, HybridError> {
+    match group().decapsulate(keys.secret, server.bytes) {
+        Err(e) => Err(failed(e))
+        Ok(shared) => Ok(shared.expose())
+    }
+}

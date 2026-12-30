@@ -1,0 +1,167 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "tools": {
+      "components": [
+        {"type": "application", "name": "oskac"}
+      ]
+    },
+    "properties": [
+      {"name": "oska:policy-profile", "value": "default"},
+      {"name": "oska:policy-date", "value": "2026-12-28"}
+    ]
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ECDH P-256",
+      "name": "ECDH P-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
+        ]
+      },
+      "properties": [
+        {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
+        {"name": "oska:policy-verdict", "value": "allowed"}
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ECDSA",
+      "name": "ECDSA",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
+        ]
+      },
+      "properties": [
+        {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
+        {"name": "oska:policy-verdict", "value": "allowed"}
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/Ed25519",
+      "name": "Ed25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
+        ]
+      },
+      "properties": [
+        {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
+        {"name": "oska:policy-verdict", "value": "allowed"}
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ML-DSA-65",
+      "name": "ML-DSA-65",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "65",
+          "nistQuantumSecurityLevel": 3
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 6, "offset": 5, "additionalContext": "signature_ok"}
+        ]
+      },
+      "properties": [
+        {"name": "oska:quantum-status", "value": "quantum-safe"},
+        {"name": "oska:policy-verdict", "value": "allowed"}
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/ML-KEM-768",
+      "name": "ML-KEM-768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "768",
+          "nistQuantumSecurityLevel": 3
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
+        ]
+      },
+      "properties": [
+        {"name": "oska:quantum-status", "value": "quantum-safe"},
+        {"name": "oska:policy-verdict", "value": "allowed"}
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/RSA",
+      "name": "RSA",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
+        ]
+      },
+      "properties": [
+        {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
+        {"name": "oska:policy-verdict", "value": "allowed"}
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "crypto/algorithm/X25519",
+      "name": "X25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "nistQuantumSecurityLevel": 0
+        }
+      },
+      "evidence": {
+        "occurrences": [
+          {"location": "tests/fixtures/crypto/tls_mldsa.osk", "line": 11, "offset": 11, "additionalContext": "main"}
+        ]
+      },
+      "properties": [
+        {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
+        {"name": "oska:policy-verdict", "value": "allowed"}
+      ]
+    }
+  ]
+}

@@ -221,7 +221,7 @@ fn every_module_checks_cleanly_has_no_audit_site_and_is_pure() {
         "the report lists only the program's own functions"
     );
     for (path, _, source) in MODULES {
-        let report = check(source);
+        let report = check(&oska_check::without_std_attributes(source));
         assert!(
             report.diagnostics.is_empty(),
             "{path}: {:#?}",
@@ -259,7 +259,7 @@ fn each_module_names_the_pure_functions_it_offers() {
     ];
     for ((path, _, source), (same, names)) in MODULES.iter().zip(offered) {
         assert_eq!(*path, same);
-        let report = check(source);
+        let report = check(&oska_check::without_std_attributes(source));
         for name in names {
             let f = report
                 .functions

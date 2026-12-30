@@ -15,8 +15,8 @@ USAGE:
                                            tree of a file with syntax errors,
                                            with an error node for each broken
                                            item
-    oskac check [path | -] [--format=json] [--release] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac check [path | -] [--format=json] [--release] [--no-cache] [--today DATE]
+                [--fips] [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>
                 | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
@@ -196,6 +196,16 @@ USAGE:
                                            or of one function: the same JSON
                                            as the authority part of check
                                            --format=json; read-only
+    oskac crypto [path] [--baseline=<file> | --update-baseline=<file>]
+                 [--today DATE]
+                                           Print the crypto report of the
+                                           program: a CycloneDX CBOM of each
+                                           algorithm and parameter set its
+                                           code reaches, with call sites, NIST
+                                           level, quantum status and the
+                                           policy's verdict; compare it with a
+                                           saved report (exit code 3 on any
+                                           change) or write one
     oskac verify [path] [--baseline=<file>] [--json]
                                            One verdict on whether this is ready:
                                            the release check, the authority
@@ -278,8 +288,8 @@ A command takes only the flags that name it under "Used by". Any other flag of t
 | `--function` | `context`, `effects` | `--function <name>`: the function to describe, named as the authority report names it, or the end of that name when it is unambiguous (`main` for `pkg.main.main`). Also written `--function=<name>`. Required by `context` unless `--at` is given. |
 | `--at` | `context` | `--at [file:]<line>:<column>`: the position to describe instead of a function, both counted from 1, the column in characters; `file` is needed only for a package of several files. Also written `--at=<position>`. `context` takes `--function` or `--at`, not both. |
 | `--release` | `check`, `fix` | Run the release check: reject `dbg(...)` (`E0216`), `todo()` (`E0293`) and unused authority, a capability-bearing parameter its function never uses (`E0296`) or a capability-bearing `cap struct` field no code reads (`E0297`), and vacuous contracts: a constant clause (`E0361`), a comparison of a value with itself (`E0362`), an `ensures` that never uses the result (`E0363`), or `requires` clauses that contradict each other (`E0364`). `oskac fix --release` checks the same way, so it applies the release check's `machine` fixes too, such as removing an unused parameter of `main`. |
-| `--baseline=<file>` | `check`, `verify` | Compare the program's authority with the [authority baseline](#authority-baseline) in `<file>`, and exit with 3 when it widened. |
-| `--update-baseline=<file>` | `check` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`. |
+| `--baseline=<file>` | `check`, `verify`, `crypto` | Compare the program's authority with the [authority baseline](#authority-baseline) in `<file>`, and exit with 3 when it widened. `oskac crypto` takes it too, for the [crypto baseline](#oskac-crypto). |
+| `--update-baseline=<file>` | `check`, `crypto` | Write the program's [authority baseline](#authority-baseline) to `<file>`, only when there are no diagnostics. Not with `--baseline`. `oskac crypto` writes its crypto baseline the same way. |
 | `--grant=<file>` | `check`, `run`, `profile --main` | Compare the program's authority with the [authority grant](#authority-grant) in `<file>`, and exit with 3 when it goes past it; `run` then runs nothing. Not with `--baseline` or `--update-baseline`; a repeated flag or an empty file name is a usage error (exit code 2). |
 | `--guard=<base>` | `check` | Report what is [less checked](#weakening-guard) than the git revision `<base>`, and exit with 3 when anything is. Also written `--guard <base>`. Not with `--baseline`, `--update-baseline`, `--grant` or standard input; a missing or repeated value is a usage error (exit code 2). |
 | `--integration` | `test` | Also run the tests marked `#[integration]`, on the real operating system. |
@@ -322,6 +332,8 @@ A command takes only the flags that name it under "Used by". Any other flag of t
 | `--locked` | `check`, `run`, `test`, `build`, `release`, `audit` | Never write `oska.lock`. A command that finds no `oska.lock`, or one that does not match the dependency graph, writes it unless `--locked` is given; with it the command fails with `E0435`, which says what would change and how to write the file. `--locked` is the default when the environment variable `CI` is set and not empty. A lockfile that is current is left alone. |
 | `--package-cache=<dir>` | `check`, `run`, `test`, `build`, `release`, `audit` | Read dependencies from the package cache in `<dir>`. It beats `OSKA_PACKAGE_CACHE`, which beats `packages` in the Oska home (`$OSKA_HOME/packages`, else `~/.oska/packages`). Reading never writes the cache, so a read-only directory works, such as one mounted into CI. An empty value or a repeated flag is a usage error (exit code 2). |
 | `--no-cache` | `check`, `run`, `test`, `build`, `release` | Neither read nor write the [build cache](#oskac-cache). |
+| `--today` | `check`, `crypto` | Hold the program to the algorithm policy of `[crypto]` as of the date after it (such as `--today 2031-01-01`), not the system clock's. The `OSKA_TODAY` variable does the same. |
+| `--fips` | `check` | Also hold the program to FIPS mode, as `[crypto] fips = true` does: X25519 used alone is `E0460`. Oska is not FIPS 140-3 validated. |
 
 ## `oskac lex`
 
@@ -335,9 +347,11 @@ A command takes only the flags that name it under "Used by". Any other flag of t
 
 ## `oskac check`
 
-`oskac check [path | -] [--format=json] [--release] [--baseline=<file> | --update-baseline=<file> | --grant=<file> | --guard <base>]` parses and type-checks one file, every module of a package, or one module read from [standard input](#source-from-standard-input), against the prelude and reports each function's authority. Exit code 0 when there are no diagnostics, otherwise 1; with `--baseline` or `--grant`, 3 when the program checks but its authority widened or goes past the grant; with `--guard`, 3 when the program checks but the [weakening guard](#weakening-guard) reports something.
+`oskac check [path | -] [--format=json] [--release] [--today DATE] [--baseline=<file> | --update-baseline=<file> | --grant=<file> | --guard <base>]` parses and type-checks one file, every module of a package, or one module read from [standard input](#source-from-standard-input), against the prelude and reports each function's authority. Exit code 0 when there are no diagnostics, otherwise 1; with `--baseline` or `--grant`, 3 when the program checks but its authority widened or goes past the grant; with `--guard`, 3 when the program checks but the [weakening guard](#weakening-guard) reports something.
 
 With `--format=json` the check object ends with `verdict`, which says what the exit code says, so a caller branches on one value: `ok` (exit code 0), `diagnostics` (1), `widened` (3, every way the [authority baseline](#authority-baseline) or [authority grant](#authority-grant) comparison fails), `weakened` (3, the [weakening guard](#weakening-guard) reports something) or `unauthorized` (3, the [authority policy](#policy-enforcement) does not cover the program; it wins over `widened` and `weakened`). See [output formats](#output-formats).
+
+`oskac check` also holds the program to the algorithm policy of the `[crypto]` table of `oska.toml` ([packages](packages.md#writing-crypto)). It compares against the system clock's date; `--today DATE` (such as `2031-01-01`) or the `OSKA_TODAY` variable gives another, for a reproducible run.
 
 Human-readable output:
 
@@ -984,6 +998,12 @@ A name that is no type exits with 2 and gives the closest names (`unknown_type`,
 ## `oskac effects`
 
 `oskac effects [path] [--function <name>]` prints the authority of the program, or of one function: the `functions`, `audit` and `attenuations` keys of `oskac check --format=json`, as an object of their own, byte for byte the lines the check report has (one code builds both). `--function` takes a name of the report or the end of one, as `context` does. It always prints JSON. It writes no file, runs nothing, uses no network, and works on a program with errors. See the [checker reference](../checker.md#agent-queries).
+
+## `oskac crypto`
+
+`oskac crypto [path] [--baseline=<file> | --update-baseline=<file>] [--today DATE]` prints the **crypto report** of the program: a [CycloneDX 1.6](https://cyclonedx.org/specification/overview/) CBOM (cryptographic bill of materials) of each algorithm and parameter set the program's own code can reach through the static call graph (ADR 0062). Each algorithm is a `cryptographic-asset` component with its `primitive`, `parameterSetIdentifier` and `nistQuantumSecurityLevel` (0 for an algorithm a quantum computer breaks), its call sites as `evidence.occurrences`, and two properties: `oska:quantum-status` (`quantum-safe` or `quantum-vulnerable`) and `oska:policy-verdict` (`allowed`, `deprecated` or `disallowed`, by the [`[crypto]` policy](packages.md#writing-crypto) at the date of the check: the system clock's, or `--today`). The metadata names the profile and the date. The report is the same bytes on every run for the same program and date. A policy finding is a verdict in the report, not a failure of the command; any other diagnostic stops it with exit code 1.
+
+`--update-baseline=<file>` writes the report to `<file>`: commit it beside the program. `--baseline=<file>` compares the new report with it and exits with 3 when anything differs: an algorithm added or removed, or its NIST level, quantum status or verdict changed. It prints each difference to standard error (`added Ed25519 (...)`, `removed ML-KEM-768 (...)`, `changed X25519: ... -> ...`). A call site that moves is no difference. Updating the baseline is how a reviewer approves a change. A baseline that is missing or is not a crypto report exits with 2.
 
 ## `oskac verify`
 

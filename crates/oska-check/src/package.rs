@@ -127,6 +127,18 @@ pub fn check_package(package: &Package, options: CheckOptions) -> CheckReport {
 /// [`check_package`], without the fixes that need the program checked
 /// again (`hoist.rs`), which is how those fixes check it.
 pub(crate) fn check_package_unfixed(package: &Package, options: CheckOptions) -> CheckReport {
+    // The manifest's `[crypto]` is part of what is checked (ADR 0061).
+    let mut options = options;
+    if let Some(Ok(manifest)) = package
+        .manifest
+        .as_deref()
+        .map(|text| parse_manifest(MANIFEST_PATH, text))
+    {
+        let fips = options.crypto.fips;
+        options.crypto = manifest.crypto;
+        // `oskac check --fips` adds FIPS mode to the manifest's settings.
+        options.crypto.fips |= fips;
+    }
     let manifest_errors = package.manifest.as_deref().and_then(|text| {
         match parse_manifest(MANIFEST_PATH, text) {
             Err(errors) => Some(errors),
@@ -482,7 +494,11 @@ fn check_linked<'p>(
         } else {
             // The parser recovers per item, so a broken module lists
             // every syntax error in it (spec #1222).
-            let result = oska_syntax::parse_module_result_at(&joined.text[..end], *start);
+            let result = if link::is_std_path(&module.module) {
+                oska_syntax::parse_std_module_result_at(&joined.text[..end], *start)
+            } else {
+                oska_syntax::parse_module_result_at(&joined.text[..end], *start)
+            };
             if result.errors.is_empty() && !result.module.has_error_node() {
                 Ok(result.module)
             } else {
@@ -596,10 +612,14 @@ impl<'p> Locator<'p> {
             .iter()
             .flat_map(|joined| &joined.modules)
             .filter_map(|(m, _)| {
-                Some((
-                    m.module.as_str(),
-                    oska_syntax::parse_module(&m.source).ok()?,
-                ))
+                Some((m.module.as_str(), {
+                    let result = if link::is_std_path(&m.module) {
+                        oska_syntax::parse_std_module_result_at(&m.source, 0)
+                    } else {
+                        oska_syntax::parse_module_result_at(&m.source, 0)
+                    };
+                    result.errors.is_empty().then_some(result.module)?
+                }))
             })
             .collect();
         let keys =

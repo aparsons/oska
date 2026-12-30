@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+// A fake key exchange with the sizes of HQC-256 (a client share of 7245
+// bytes, a server share of 14485), standing in for `std.hybrid` in the test
+// that no size is hard-coded in `std.tls`'s key-share path (ADR 0065). It has
+// the same names as `std.hybrid` and NO security at all: a share is 32 bytes
+// of its secret and then filler, and the shared secret is a hash of both
+// parts. It is used by a copy of `std.tls` and of the test server, never by
+// a program.
+
+use std.sha2
+
+pub enum HybridError { BadRandomness, BadEncapsulationKey, SmallOrderPoint, Size }
+
+pub struct ClientShare { bytes: Bytes }
+pub struct ServerShare { bytes: Bytes }
+pub struct ClientKeys { pub share: ClientShare, secret: Bytes }
+pub struct ServerReply { pub share: ServerShare, pub shared_secret: Secret<Bytes> }
+
+fn filler(first: Bytes, size: Int) -> Bytes {
+    var out = first
+    var at = out.len()
+    while at < size {
+        out.push((at % 251).to_u8())
+        at = at + 1
+    }
+    out
+}
+
+impl ClientShare {
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes
+    }
+
+    pub fn from_bytes(bytes: Bytes) -> Result<ClientShare, ArrayLengthError> {
+        if bytes.len() != 7245 {
+            return Err(ArrayLengthError(expected: 7245, found: bytes.len()))
+        }
+        Ok(ClientShare(bytes: bytes))
+    }
+}
+
+impl ServerShare {
+    pub fn to_bytes(self) -> Bytes {
+        self.bytes
+    }
+
+    pub fn from_bytes(bytes: Bytes) -> Result<ServerShare, ArrayLengthError> {
+        if bytes.len() != 14485 {
+            return Err(ArrayLengthError(expected: 14485, found: bytes.len()))
+        }
+        Ok(ServerShare(bytes: bytes))
+    }
+}
+
+fn combined(a: Bytes, b: Bytes) -> Secret<Bytes> {
+    var both = a
+    both.append(b)
+    let first = sha2.sha256(both)
+    var again = first
+    again.append(b)
+    var out = first
+    out.append(sha2.sha256(again))
+    Secret.new(out)
+}
+
+pub fn client_keygen(random: Secret<Bytes>) -> Result<ClientKeys, HybridError> {
+    if random.len() != 96 {
+        return Err(HybridError.BadRandomness)
+    }
+    let secret = random.expose().slice(0, 32)
+    Ok(ClientKeys(share: ClientShare(bytes: filler(secret, 7245)), secret: secret))
+}
+
+pub fn server_respond(client: ClientShare, random: Secret<Bytes>) -> Result<ServerReply, HybridError> {
+    if random.len() != 64 {
+        return Err(HybridError.BadRandomness)
+    }
+    let m = random.expose().slice(0, 32)
+    let theirs = client.to_bytes().slice(0, 32)
+    Ok(ServerReply(share: ServerShare(bytes: filler(m, 14485)), shared_secret: combined(theirs, m)))
+}
+
+pub fn client_finish(keys: ClientKeys, server: ServerShare) -> Result<Secret<Bytes>, HybridError> {
+    Ok(combined(keys.secret, server.to_bytes().slice(0, 32)))
+}

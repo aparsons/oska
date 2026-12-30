@@ -267,6 +267,7 @@ fn impl_item(item: &Item, decl: &ImplDecl) -> Json {
 fn enum_item(item: &Item, decl: &EnumDecl) -> Json {
     item_node("EnumItem", item)
         .field("cap", Json::Bool(decl.cap))
+        .opt("useOnce", use_once_json(decl.use_once))
         .field("name", ident(&decl.name))
         .field("generics", list(&decl.generics, generic_param))
         .field("variants", list(&decl.variants, variant))
@@ -286,6 +287,7 @@ fn struct_item(item: &Item, decl: &StructDecl) -> Json {
     let (form, fields) = fields_json(&decl.fields);
     item_node("StructItem", item)
         .field("cap", Json::Bool(decl.cap))
+        .opt("useOnce", use_once_json(decl.use_once))
         .field("name", ident(&decl.name))
         .field("generics", list(&decl.generics, generic_param))
         .field("form", str_json(form))
@@ -366,6 +368,7 @@ fn test_item(item: &Item, decl: &TestDecl) -> Json {
 fn self_param(param: &SelfParam) -> Json {
     Node::new("SelfParam", param.span)
         .field("mutable", Json::Bool(param.mutable))
+        .opt("consuming", param.consuming.then_some(Json::Bool(true)))
         .done()
 }
 
@@ -394,6 +397,7 @@ fn ensures(clause: &Ensures) -> Json {
 
 fn param(param: &Param) -> Json {
     Node::new("Param", param.span)
+        .opt("byRef", param.by_ref.then_some(Json::Bool(true)))
         .field("name", ident(&param.name))
         .field("type", ty(&param.ty))
         .done()
@@ -612,4 +616,13 @@ fn ty(ty: &Type) -> Json {
             .opt("return_type", return_type.as_deref().map(self::ty))
             .done(),
     }
+}
+
+fn use_once_json(marker: Option<crate::ast::UseOnce>) -> Option<Json> {
+    marker.map(|m| {
+        Json::Str(match m {
+            crate::ast::UseOnce::Affine => "affine".into(),
+            crate::ast::UseOnce::Linear => "linear".into(),
+        })
+    })
 }

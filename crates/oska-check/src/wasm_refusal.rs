@@ -211,6 +211,11 @@ fn holds<'p>(
 ) -> Result<Option<&'static Refused>, &'p str> {
     match ty {
         Type::Named { name, args } => {
+            // A length written as a type argument (`CryptoKey<4032>`) is a
+            // number, not a type of the program.
+            if name.bytes().all(|b| b.is_ascii_digit()) && !name.is_empty() {
+                return Ok(None);
+            }
             if let Some(hit) = refused(name) {
                 return Ok(Some(hit));
             }

@@ -217,6 +217,12 @@ impl Scene {
             .env("OSKAC_TEST_SITE_PORT", port.to_string())
             .env("OSKAC_TEST_SITE_ROOT", root.trim())
             .env("OSKAC_TEST_SITE_KEY", key.trim())
+            .env(
+                "OSKAC_TEST_SITE_MLDSA_KEY",
+                std::fs::read_to_string(here("tests/fixtures/update/test_mldsa_key.pub"))
+                    .expect("the ML-DSA test key")
+                    .trim(),
+            )
             .env("OSKAC_TEST_NOW", NOW)
             .env("OSKAC_TEST_VERSION", self.version)
             .env("OSKAC_TEST_EXE", &self.exe)

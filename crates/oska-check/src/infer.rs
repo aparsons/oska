@@ -169,6 +169,8 @@ pub struct Holders<'a> {
     /// The types that hold classified text, with the highest
     /// classification held.
     pub class: &'a HashMap<String, Class>,
+    /// Which type arguments of a type are lengths.
+    pub lengths: &'a HashMap<String, Vec<bool>>,
 }
 
 /// The flag of bit `bit` of the fixed or variable classification `class`.
@@ -332,7 +334,15 @@ impl Infer {
                 if let Some(held) = holders.class.get(name.as_str()) {
                     self.class_flow(*held, into.class);
                 }
-                for arg in &args {
+                // A length (`32`, `N`, `A.EK + B.EK`) is not text.
+                if crate::length::is_compound(&name) {
+                    return;
+                }
+                let lengths = holders.lengths.get(name.as_str());
+                for (i, arg) in args.iter().enumerate() {
+                    if lengths.is_some_and(|l| l.get(i) == Some(&true)) {
+                        continue;
+                    }
                     self.join_into(arg, into, holders);
                 }
             }

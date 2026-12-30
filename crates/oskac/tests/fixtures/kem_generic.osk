@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.kem` (spec #1358, ADR 0071 "associated lengths"): every instance's
+// widths match its lengths, a key exchange round-trips for each instance, and
+// a hybrid of hybrids has the sum of the lengths of its parts.
+
+use std.kem
+use std.mlkem
+
+fn random(n: Int, seed: Int) -> Secret<Bytes> {
+    var out = Bytes.zeroed(n)
+    var at = 0
+    while at < n {
+        out.set(at, ((at * 7 + seed) % 251).to_u8())
+        at = at + 1
+    }
+    Secret.new(out)
+}
+
+// The random bytes as a key of 32, 64 or 96 bytes.
+fn key32(seed: Int) -> CryptoKey<32> {
+    let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(random(32, seed))
+    match made {
+        Ok(k) => k
+        Err(_) => todo()
+    }
+}
+
+fn key64(seed: Int) -> CryptoKey<64> {
+    let made: Result<CryptoKey<64>, KeyLengthError> = CryptoKey.take(random(64, seed))
+    match made {
+        Ok(k) => k
+        Err(_) => todo()
+    }
+}
+
+fn key96(seed: Int) -> CryptoKey<96> {
+    let made: Result<CryptoKey<96>, KeyLengthError> = CryptoKey.take(random(96, seed))
+    match made {
+        Ok(k) => k
+        Err(_) => todo()
+    }
+}
+
+// The widths of each instance are the lengths its types carry.
+test "the widths of ML-KEM-768 are its lengths" {
+    let k = mlkem.MlKem768()
+    t.assert_eq(k.ek_width(), 1184)
+    t.assert_eq(k.dk_width(), 2400)
+    t.assert_eq(k.ct_width(), 1088)
+    t.assert_eq(k.ss_width(), 32)
+    t.assert_eq(k.keygen_width(), 64)
+    t.assert_eq(k.encaps_width(), 32)
+    let made: Result<kem.KemKeys<1184, 2400>, kem.KemError> = k.keygen(key64(1))
+    t.assert(made.is_ok())
+}
+
+test "the widths of ML-KEM-512 are its lengths" {
+    let k = mlkem.MlKem512()
+    t.assert_eq(k.ek_width(), 800)
+    t.assert_eq(k.dk_width(), 1632)
+    t.assert_eq(k.ct_width(), 768)
+    let made: Result<kem.KemKeys<800, 1632>, kem.KemError> = k.keygen(key64(2))
+    t.assert(made.is_ok())
+}
+
+test "the widths of ML-KEM-1024 are its lengths" {
+    let k = mlkem.MlKem1024()
+    t.assert_eq(k.ek_width(), 1568)
+    t.assert_eq(k.dk_width(), 3168)
+    t.assert_eq(k.ct_width(), 1568)
+    let made: Result<kem.KemKeys<1568, 3168>, kem.KemError> = k.keygen(key64(3))
+    t.assert(made.is_ok())
+}
+
+test "the widths of X25519 are its lengths" {
+    let k = kem.X25519()
+    t.assert_eq(k.ek_width(), 32)
+    t.assert_eq(k.dk_width(), 32)
+    t.assert_eq(k.ct_width(), 32)
+    t.assert_eq(k.ss_width(), 32)
+    let made: Result<kem.KemKeys<32, 32>, kem.KemError> = k.keygen(key32(4))
+    t.assert(made.is_ok())
+}
+
+// X25519MLKEM768 is the sum of its parts, in the types.
+test "a hybrid has the lengths of its parts added" {
+    let h = kem.Hybrid(first: mlkem.MlKem768(), second: kem.X25519())
+    t.assert_eq(h.ek_width(), 1216)
+    t.assert_eq(h.dk_width(), 2432)
+    t.assert_eq(h.ct_width(), 1120)
+    t.assert_eq(h.ss_width(), 64)
+    t.assert_eq(h.keygen_width(), 96)
+    t.assert_eq(h.encaps_width(), 64)
+    let made: Result<kem.KemKeys<1216, 2432>, kem.KemError> = h.keygen(key96(5))
+    t.assert(made.is_ok())
+}
+
+// Client and server agree, for a hybrid of a hybrid and another part.
+test "a hybrid of hybrids key exchange round-trips" {
+    let inner = kem.Hybrid(first: mlkem.MlKem1024(), second: kem.X25519())
+    let h = kem.Hybrid(first: inner, second: kem.X25519())
+    t.assert_eq(h.ek_width(), 1568 + 32 + 32)
+    let keygen_random: Result<CryptoKey<128>, KeyLengthError> = CryptoKey.take(random(128, 6))
+    let encaps_random: Result<CryptoKey<96>, KeyLengthError> = CryptoKey.take(random(96, 7))
+    match keygen_random {
+        Err(_) => t.assert(false)
+        Ok(r1) => match encaps_random {
+            Err(_) => t.assert(false)
+            Ok(r2) => match h.keygen(r1) {
+                Err(_) => t.assert(false)
+                Ok(keys) => match h.encapsulate(keys.public, r2) {
+                    Err(_) => t.assert(false)
+                    Ok(done) => match h.decapsulate(keys.secret, done.ciphertext) {
+                        Err(_) => t.assert(false)
+                        Ok(back) => t.assert(done.shared_secret.constant_time_eq(back))
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "X25519MLKEM768 round-trips and agrees" {
+    let h = kem.Hybrid(first: mlkem.MlKem768(), second: kem.X25519())
+    match h.keygen(key96(8)) {
+        Err(_) => t.assert(false)
+        Ok(keys) => match h.encapsulate(keys.public, key64(9)) {
+            Err(_) => t.assert(false)
+            Ok(done) => match h.decapsulate(keys.secret, done.ciphertext) {
+                Err(_) => t.assert(false)
+                Ok(back) => t.assert(done.shared_secret.constant_time_eq(back))
+            }
+        }
+    }
+}

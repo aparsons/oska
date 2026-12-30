@@ -228,15 +228,40 @@ pinned_line() {
   sed -n 's/^    "\(ssh-ed25519 [^"]*\)"$/\1/p' "$here/verify.osk"
 }
 
+# A throwaway ML-DSA-65 release key (ADR 0061, ticket #1372), made once with
+# the real mldsa-keygen.osk and signed with by the real mldsa-sign.osk: every
+# sign.sh call below also writes SHA256SUMS.mldsa.sig, and every verifier is
+# built to pin this key's public line, so each release these tests make is
+# dual-signed as a real one is. Sets OSKA_MLDSA_SIGNER, OSKA_MLDSA_PUBLIC and
+# MLDSA_SEED, which sign.sh and stage-site.sh read.
+mldsa_ready=
+mldsa_setup() {
+  [ -z "$mldsa_ready" ] || return 0
+  local builder dir keys
+  builder=$(oskac_bin) || return 1
+  dir=$scratch/mldsa
+  mkdir -p "$dir"
+  "$builder" build "$here/mldsa-keygen.osk" -o "$dir/mldsa-keygen" >/dev/null || fail "building mldsa-keygen failed"
+  "$builder" build "$here/mldsa-sign.osk" -o "$dir/mldsa-sign" >/dev/null || fail "building mldsa-sign failed"
+  keys=$("$dir/mldsa-keygen") || fail "mldsa-keygen failed"
+  printf '%s\n' "$keys" | sed -n 1p >"$dir/oska-release-mldsa.pub"
+  MLDSA_SEED=$(printf '%s\n' "$keys" | sed -n 2p)
+  OSKA_MLDSA_SIGNER=$dir/mldsa-sign
+  OSKA_MLDSA_PUBLIC=$dir/oska-release-mldsa.pub
+  export MLDSA_SEED OSKA_MLDSA_SIGNER OSKA_MLDSA_PUBLIC
+  mldsa_ready=yes
+}
+
 # Prints the path of the Oska verifier built for the public key file $1.
 verifier_for() {
   local pub=$1 id dir builder
+  mldsa_setup || return 1
   id=$(sha256sum <"$pub" | cut -c1-16)
   dir=$scratch/verifiers/$id
   if [ ! -x "$dir/verify-release" ]; then
     builder=$(oskac_bin) || return 1
     mkdir -p "$dir"
-    "$here/build-verifier.sh" "$builder" "$pub" "$dir/verify-release" || fail "building the verifier for $pub failed"
+    "$here/build-verifier.sh" "$builder" "$pub" "$dir/verify-release" "$OSKA_MLDSA_PUBLIC" || fail "building the verifier for $pub failed"
   fi
   printf '%s\n' "$dir/verify-release"
 }
@@ -861,6 +886,14 @@ test_verify_allows_the_attestation_of_the_checksums_by_name_only() {
 
 # ---- The Oska verifier on its own (verify.osk) -----------------------------------
 
+test_the_oska_verifier_pins_the_committed_ml_dsa_release_key() {
+  local pinned
+  pinned=$(sed -n 's/^    "\(oska-mldsa65 [^"]*\)"$/\1/p' "$here/verify.osk")
+  [ "$(printf '%s\n' "$pinned" | grep -c .)" -eq 1 ] || fail "verify.osk does not pin exactly one ML-DSA key line"
+  [ "$pinned" = "$(cat "$root/site/oska-release-mldsa.pub")" ] ||
+    fail "the ML-DSA key pinned in verify.osk is not site/oska-release-mldsa.pub"
+}
+
 test_the_oska_verifier_pins_the_committed_release_key() {
   [ "$(pinned_line | wc -l)" -eq 1 ] || fail "verify.osk does not pin exactly one key line"
   [ "$(pinned_line)" = "$(cat "$root/site/oska-release.pub")" ] ||
@@ -1153,6 +1186,8 @@ test_stage_site_publishes_releases_and_points_latest_at_the_newest() {
   "signature_url": "https://example.test/releases/v1.10.0/SHA256SUMS.sig",
   "signing_key_url": "https://example.test/oska-release.pub",
   "signing_namespace": "oska-release",
+  "mldsa_signature_url": "https://example.test/releases/v1.10.0/SHA256SUMS.mldsa.sig",
+  "mldsa_signing_key_url": "https://example.test/oska-release-mldsa.pub",
   "installers": {
     "sh": "https://example.test/install.sh",
     "ps1": "https://example.test/install.ps1"
@@ -2032,6 +2067,10 @@ test_check_security_txt_fails_on_an_expires_it_cannot_read() {
     fail "passed with an Expires that is not a time"
   fi
 }
+
+# The throwaway ML-DSA key is made here, in the main shell, so that every
+# test sees OSKA_MLDSA_SIGNER, OSKA_MLDSA_PUBLIC and MLDSA_SEED.
+mldsa_setup
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_' | grep -E -- "${1:-.}"); do
   run_test "$t"

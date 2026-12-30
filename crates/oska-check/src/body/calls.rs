@@ -641,7 +641,7 @@ impl Body<'_, '_, '_> {
                 codes::MUTATING_CALL_ON_LET,
                 &format!("call the mutating method `{}` on", name.name),
             ),
-            Receiver::Self_ => {}
+            Receiver::Self_ | Receiver::Own => {}
         }
         self.audit_call(&type_name, &name.name, span);
         self.constant_array_index(&receiver, &name.name, args);
@@ -1201,6 +1201,16 @@ impl Body<'_, '_, '_> {
         }
         if let Some(joined) = callable.joined {
             for ty in &callable.type_args {
+                // A length (`N`, `A.EK`, `32`) is not text: it carries no
+                // trust flag.
+                let resolved = self.infer.resolve(ty);
+                let is_length = match &resolved {
+                    Ty::Param(name) => self.lower.const_generics.iter().any(|g| g == &**name),
+                    other => crate::length::is_compound_ty(other) || other.length_value().is_some(),
+                };
+                if is_length {
+                    continue;
+                }
                 let holders = self.items.holders();
                 self.infer.join_into(ty, joined, &holders);
             }

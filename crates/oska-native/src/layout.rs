@@ -111,6 +111,12 @@ pub fn is_counted(program: &Program, ty: &Type) -> bool {
     }
 }
 
+/// Whether `ty` is a `CryptoKey`: a bytes object that `std.rt`'s `key_drop`
+/// overwrites before it frees it (ADR 0082).
+pub fn is_key(ty: &Type) -> bool {
+    matches!(ty, Type::Named { name, .. } if name == "CryptoKey")
+}
+
 /// Whether `ty` is a directory or file capability: an object holding an
 /// open directory handle (`std.rt`'s `Root`), released by `std.rt`'s
 /// `root_drop` rather than a generated drop function.

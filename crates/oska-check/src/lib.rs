@@ -58,6 +58,7 @@ pub mod contracts;
 mod contradiction;
 pub mod core_ir;
 pub mod coverage;
+pub mod crypto_policy;
 mod decl_rules;
 mod dependencies;
 mod dependency_authority;
@@ -78,6 +79,7 @@ pub mod limits;
 mod link;
 mod lockfile;
 mod manifest;
+mod moves;
 pub mod obligations;
 mod package;
 mod package_cache;
@@ -111,7 +113,7 @@ pub use lockfile::{
 };
 pub use manifest::{
     check_alias_clashes, compare_semver, decode_manifest, parse_manifest, parse_manifest_for,
-    Approval, Dependency, EmbedEntry, Manifest, CURRENT_EDITION, EDITIONS,
+    Approval, CryptoSettings, Dependency, EmbedEntry, Manifest, CURRENT_EDITION, EDITIONS,
 };
 pub use package::{
     check_file, check_package, not_a_package, run_of_library, symlink_refused, Locator,
@@ -328,6 +330,20 @@ pub(crate) mod codes {
     pub const EMBEDDED_ASSET_UNKNOWN: &str = "E0441";
     pub const ARRAY_TYPE: &str = "E0443";
     pub const LENGTH_EXPRESSION: &str = "E0446";
+    pub const USE_ONCE_COPIED: &str = "E0447";
+    pub const USED_AFTER_MOVE: &str = "E0448";
+    pub const USE_ONCE_CAPTURED: &str = "E0449";
+    pub const USE_ONCE_IN_LOOP: &str = "E0450";
+    pub const LINEAR_NOT_CONSUMED: &str = "E0451";
+    pub const MARKER_TOO_WEAK: &str = "E0452";
+    pub const REF_PARAMETER_MOVED: &str = "E0453";
+    pub const MOVED_WHILE_BORROWED: &str = "E0454";
+    pub const ASSOCIATED_LENGTH: &str = "E0455";
+    pub const IMPL_LENGTHS: &str = "E0456";
+    pub const IMPL_LENGTH_VALUE: &str = "E0457";
+    pub const PARAMETER_SET_NOT_ALLOWED: &str = "E0458";
+    pub const QUANTUM_VULNERABLE: &str = "E0459";
+    pub const FIPS_X25519_ALONE: &str = "E0460";
 }
 
 /// Options that change what is checked.
@@ -335,6 +351,12 @@ pub(crate) mod codes {
 pub struct CheckOptions {
     /// Checking for a release build: `--release`.
     pub release: bool,
+    /// The manifest's `[crypto]` (ADR 0061): `tls_hybrid` changes the
+    /// program, and the profile is the policy `policy_date` enforces.
+    pub crypto: CryptoSettings,
+    /// Hold the program to the algorithm policy as of this date
+    /// (`oskac check`): `None` checks nothing against it.
+    pub policy_date: Option<crypto_policy::Date>,
     /// The build's embedded-asset names (ADR 0060, `--embed` and
     /// `[[embed]]`, ticket #1172), which `std.embedded.asset`'s literal
     /// argument is checked against. Empty when the build embeds nothing.
@@ -373,6 +395,13 @@ pub struct CheckReport {
     /// recovered form (ADR 0066, spec #1222): the diagnostics hold them,
     /// and `index` covers only the intact code.
     pub recovered: bool,
+    /// The algorithms the program's own code reaches, with the policy's
+    /// verdict on each (ticket #1371). Filled when the options give a
+    /// `policy_date`, empty otherwise.
+    pub crypto: Vec<crypto_policy::Reached>,
+    /// The policy that checked `crypto`: the manifest's profile and the
+    /// date. `None` when the options gave no `policy_date`.
+    pub policy: Option<crypto_policy::Policy>,
 }
 
 impl CheckReport {
@@ -1052,6 +1081,17 @@ fn json_lines(items: &[String]) -> String {
     format!("[\n    {}\n  ]", items.join(",\n    "))
 }
 
+/// `src` without its std-only `#[algorithm(..)]` lines. A `std` module
+/// that is checked as user code, to hold it to user rules, needs them
+/// gone: user code may not write them (ADR 0061).
+#[doc(hidden)]
+pub fn without_std_attributes(src: &str) -> String {
+    src.lines()
+        .filter(|line| !line.trim_start().starts_with("#[algorithm("))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Check `src` as a module, with default options.
 pub fn check_module(src: &str) -> CheckReport {
     check_module_with(src, CheckOptions::default())
@@ -1241,11 +1281,46 @@ fn check_source(
     if let Some(program) = &program {
         audit.extend(parallel_sites::of(program));
     }
-    let program = program.map(|mut program| {
+    let mut program = program.map(|mut program| {
         program.toolsets = toolsets(&functions);
+        program::specialize::run(&mut program);
         fill_reached(&mut program);
+        crypto_policy::apply_tls_hybrid(&mut program, options.crypto.tls_hybrid);
         program
     });
+    // The algorithm policy: the program's reach into `std`'s algorithms.
+    let mut notes = notes;
+    let mut crypto = Vec::new();
+    let policy_used = options.policy_date.map(|today| crypto_policy::Policy {
+        profile: options.crypto.profile,
+        today,
+    });
+    if let (Some(today), Some(checked)) = (options.policy_date, &program) {
+        let policy = crypto_policy::Policy {
+            profile: options.crypto.profile,
+            today,
+        };
+        crypto = crypto_policy::reached(checked, policy, &|offset| !modules.in_std(offset));
+        let found = crypto_policy::check(checked, policy, &|offset| !modules.in_std(offset));
+        if !found.errors.is_empty() {
+            program = None;
+        }
+        diagnostics.extend(found.errors);
+        notes.extend(found.notes);
+    }
+    // FIPS mode: X25519 used alone is refused (ticket #1374).
+    if options.crypto.fips {
+        if let Some(checked) = &program {
+            let found =
+                crypto_policy::fips_findings(checked, options.crypto.tls_hybrid, &|offset| {
+                    !modules.in_std(offset)
+                });
+            if !found.is_empty() {
+                program = None;
+            }
+            diagnostics.extend(found);
+        }
+    }
     // An intrinsic name is also an unknown name; E0209 says it better.
     let refused: Vec<_> = diagnostics
         .iter()
@@ -1272,6 +1347,8 @@ fn check_source(
         program,
         index,
         recovered: false,
+        crypto,
+        policy: policy_used,
     }
 }
 

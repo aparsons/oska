@@ -382,17 +382,21 @@ fn a_plain_text_key_is_not_accepted() {
 }
 
 #[test]
-fn the_module_has_one_secret_exposure() {
+fn the_module_has_two_secret_exposures() {
     let source = include_str!("../../oska-check/src/std/store.osk");
     let uses: Vec<&str> = source
         .lines()
         .filter(|line| !line.trim_start().starts_with("//") && line.contains(".expose("))
         .collect();
-    assert_eq!(uses.len(), 1, "{uses:?}");
-    // The one audit site is the approval summary of the agent tools (#1074).
+    // `reveal` (a sealed or opened secret) and the ML-DSA checkpoint key,
+    // taken out of its `CryptoKey` once to be kept as a `Secret` (#1373).
+    assert_eq!(uses.len(), 2, "{uses:?}");
+    assert!(uses.iter().any(|l| l.contains("private_key.expose()")));
+    // Two audit sites: the approval summary of the agent tools (#1074) and
+    // the ML-DSA checkpoint signature bytes (#1373).
     let audits = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".assume_trusted("))
         .count();
-    assert_eq!(audits, 1);
+    assert_eq!(audits, 2);
 }

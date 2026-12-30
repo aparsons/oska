@@ -53,6 +53,11 @@ fn first_in(program: &Program, expr: &Expr) -> Option<(Span, String)> {
             span,
             ..
         }) => ControlFlow::Break((*span, what.clone())),
+        Visit::Expr(Expr {
+            kind: ExprKind::Length(_),
+            span,
+            ..
+        }) => ControlFlow::Break((*span, "a length that is not known".to_string())),
         Visit::Expr(_) => ControlFlow::Continue(()),
         Visit::Callee(target, span) => match callee(program, target, span) {
             Some(found) => ControlFlow::Break(found),

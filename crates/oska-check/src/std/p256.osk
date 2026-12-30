@@ -47,6 +47,7 @@ use std.p256_ops
 // The public point `[k]G` of the secret scalar `scalar`, in SEC1
 // uncompressed form (65 bytes), as a secret, or `None` unless `scalar` is
 // 32 bytes and in 1 to n - 1. The length is public.
+#[algorithm("ECDH P-256", "")]
 pub fn public_key(scalar: Secret<Bytes>) -> Option<Secret<Bytes>> {
     if !p256_ops.scalar_in_range(scalar) {
         return None
@@ -67,6 +68,7 @@ pub fn public_key(scalar: Secret<Bytes>) -> Option<Secret<Bytes>> {
 // validation SP 800-56A requires. Whether it is `None` depends on the
 // lengths, the peer's point and the scalar's range, never on anything else
 // about the scalar.
+#[algorithm("ECDH P-256", "")]
 pub fn shared_secret(scalar: Secret<Bytes>, peer: Untrusted<Bytes>) -> Option<Secret<Bytes>> {
     if !p256_ops.scalar_in_range(scalar) {
         return None

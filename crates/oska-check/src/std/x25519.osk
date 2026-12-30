@@ -18,7 +18,8 @@
 // `constant_time_eq`.
 //
 // Every function here is a pure function, and the module has no audit
-// site: no `expose()` and no `.assume_trusted()`.
+// site: no `expose()` and no `.assume_trusted()`. `kem.X25519` (`std.kem`)
+// is this key agreement as a `Kem`.
 //
 // This code is hand-written and has not been audited (ADR 0012). It is
 // held by RFC 7748's test vectors (sections 5.2 and 6.1), on the
@@ -47,6 +48,7 @@ fn base_u() -> Bytes {
 // The 32 bytes that `scalar` and the base point give: the public key for
 // the secret `scalar`, or `None` unless `scalar` is 32 bytes. The scalar
 // is clamped as RFC 7748 says, so any 32 random bytes are a key.
+#[algorithm("X25519", "")]
 pub fn public_key(scalar: Secret<Bytes>) -> Option<Secret<Bytes>> {
     scalarmult(scalar, base_u())
 }
@@ -55,6 +57,7 @@ pub fn public_key(scalar: Secret<Bytes>) -> Option<Secret<Bytes>> {
 // with u-coordinate `u`, as 32 bytes, in constant time. `None` unless the
 // scalar and `u` are each 32 bytes. The top bit of `u` is ignored, and a
 // `u` of p or more is reduced, as the RFC says. The scalar is clamped.
+#[algorithm("X25519", "")]
 pub fn scalarmult(scalar: Secret<Bytes>, u: Untrusted<Bytes>) -> Option<Secret<Bytes>> {
     if scalar.len() != 32 || u.len() != 32 {
         return None

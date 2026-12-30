@@ -126,9 +126,22 @@ pub(crate) fn on_package(
             .collect(),
         _ => Vec::new(),
     };
+    let today = match crate::policy_date::today() {
+        Ok(today) => today,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let options = oska_check::CheckOptions {
         release: matches!(command, Command::Check(_)) && flags.release,
         embedded_assets,
+        // Only `oskac check` holds the program to the algorithm policy.
+        policy_date: matches!(command, Command::Check(_)).then_some(today),
+        crypto: oska_check::CryptoSettings {
+            fips: flags.fips,
+            ..oska_check::CryptoSettings::default()
+        },
     };
     let cached = cache::Cached::new(
         authority,
@@ -156,9 +169,10 @@ pub(crate) fn on_package(
             return render_report(&check(), json, dir).emit();
         }
         return cached
-            .check(&check_flags(json, flags.release), || {
-                render_report(&check(), json, dir)
-            })
+            .check(
+                &check_flags(json, flags.release, flags.fips, &today.to_string()),
+                || render_report(&check(), json, dir),
+            )
             .emit();
     }
     let report = if matches!(

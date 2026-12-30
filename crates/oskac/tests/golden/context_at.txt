@@ -21,7 +21,7 @@ imports:
   none
 
 prelude:
-  Stdin, Stdout, Stderr, Fs, FsRead, FsWrite, Dir, DirRead, DirWrite, FileRead, FileWrite, FileKind, Metadata, Net, NetConnect, HostConnect, Connection, NetListen, LoopbackListen, Acme, AcmeDomain, Env, Secret, Clock, Random, ClassLevel, Declassify, Option, Result, Array, ArrayLengthError, List, Bytes, Range, Path, Args, IoError, Scope, Task, dbg, todo, Eq, Ordering, Ord, Hash, Display, From
+  Stdin, Stdout, Stderr, Fs, FsRead, FsWrite, Dir, DirRead, DirWrite, FileRead, FileWrite, FileKind, Metadata, Net, NetConnect, HostConnect, Connection, NetListen, LoopbackListen, Acme, AcmeDomain, Env, Secret, CryptoKey, KeyLengthError, Clock, Random, ClassLevel, Declassify, Option, Result, Array, ArrayLengthError, List, Bytes, Range, Path, Args, IoError, Scope, Task, dbg, todo, Eq, Ordering, Ord, Hash, Display, From
 
 std:
   none

@@ -37,6 +37,8 @@ pub struct Decl<'a> {
     pub field_types: Vec<&'a Type>,
     /// Declared in the prelude (or built in), not in the user module.
     pub in_prelude: bool,
+    /// For a trait, the associated lengths it declares (`const EK: Int`).
+    pub lengths: Vec<&'a str>,
 }
 
 /// Every type and trait name in scope. Types and traits share one
@@ -192,6 +194,7 @@ impl<'a> Decls<'a> {
                     const_params: Vec::new(),
                     field_types: Vec::new(),
                     in_prelude: true,
+                    lengths: Vec::new(),
                 },
             );
         }
@@ -205,6 +208,7 @@ impl<'a> Decls<'a> {
                 const_params: Vec::new(),
                 field_types: Vec::new(),
                 in_prelude: true,
+                lengths: Vec::new(),
             },
         );
         // `Classified<String, Confidential>` likewise is the classification
@@ -217,6 +221,7 @@ impl<'a> Decls<'a> {
                 const_params: Vec::new(),
                 field_types: Vec::new(),
                 in_prelude: true,
+                lengths: Vec::new(),
             },
         );
         let prelude_items = decls.prelude_items().collect::<Vec<_>>();
@@ -348,6 +353,16 @@ impl<'a> Decls<'a> {
 
     /// All names the user module can write unqualified, for "did you
     /// mean" suggestions.
+    /// For each declaration with a length parameter (`const N: Int`), which
+    /// of its generic parameters are lengths.
+    pub fn length_positions(&self) -> HashMap<String, Vec<bool>> {
+        self.names
+            .iter()
+            .filter(|(_, decl)| decl.const_params.iter().any(|c| *c))
+            .map(|(name, decl)| (name.clone(), decl.const_params.clone()))
+            .collect()
+    }
+
     pub fn names(&self) -> impl Iterator<Item = (&str, &Decl<'a>)> + '_ {
         self.names
             .iter()
@@ -383,6 +398,10 @@ fn declaration(item: &Item, in_prelude: bool) -> Option<(&str, Span, Decl<'_>)> 
         const_params: generics.iter().map(|g| g.is_const).collect(),
         field_types,
         in_prelude,
+        lengths: match &item.kind {
+            ItemKind::Trait(t) => t.lengths.iter().map(|l| l.name.name.as_str()).collect(),
+            _ => Vec::new(),
+        },
     };
     Some((name.name.as_str(), name.span, decl))
 }

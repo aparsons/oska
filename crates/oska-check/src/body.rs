@@ -253,6 +253,9 @@ fn function(src: &str, f: &FnDecl, lower: Lower, items: &Items, out: &mut Findin
         body.block(block, Some(&ret), true);
     }
     body.finish(flow_path::Root::Fn(f));
+    let found = crate::moves::check(items, f, &out.typing);
+    out.diagnostics.extend(found.diagnostics);
+    out.typing.moves.extend(found.moves);
 }
 
 /// How a local was introduced, which decides whether it can be mutated.
@@ -534,6 +537,11 @@ impl<'c, 'd, 'a> Body<'c, 'd, 'a> {
             self.lower.decls(),
             &self.lower.generics,
             &self.lower.const_generics,
+            self.lower
+                .bounds
+                .iter()
+                .map(|b| (b.param.clone(), b.trait_name.clone()))
+                .collect(),
             self.lower.self_ty.is_some() || self.lower.generics.iter().any(|g| g == ty::SELF),
             &mut self.out.diagnostics,
         );
