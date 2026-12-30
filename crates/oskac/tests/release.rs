@@ -434,7 +434,11 @@ fn only_release_takes_a_key_or_a_version() {
     ] {
         let output = oskac(&dir, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(text(&output.stderr).contains("USAGE:"), "{args:?}");
+        let stderr = text(&output.stderr);
+        assert!(
+            stderr.starts_with("error: `oskac ") && stderr.contains("` does not take --"),
+            "{args:?}: {stderr}"
+        );
     }
     let version = oskac(&dir, &["--version"]);
     assert_eq!(version.status.code(), Some(0));

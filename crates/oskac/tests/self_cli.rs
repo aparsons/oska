@@ -383,13 +383,6 @@ fn unknown_self_commands_and_flags_are_json_usage_errors_with_format_json() {
         &["self", "--format=json"][..],
         &["self", "upgrade", "--format=json"],
         &["self", "info", "--bogus", "--format=json"],
-        &[
-            "self",
-            "uninstall",
-            "--target",
-            "linux-x86_64",
-            "--format=json",
-        ],
     ] {
         let output = oskac(scratch.path(), args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -405,6 +398,24 @@ fn unknown_self_commands_and_flags_are_json_usage_errors_with_format_json() {
         };
         assert!(message.contains("oskac self info"), "{args:?}: {message}");
     }
+    // A known flag the command does not use names the commands that take it.
+    let args = [
+        "self",
+        "uninstall",
+        "--target",
+        "linux-x86_64",
+        "--format=json",
+    ];
+    let output = oskac(scratch.path(), &args);
+    assert_eq!(output.status.code(), Some(2));
+    let error = json_of(&output);
+    assert_eq!(error.get("error"), Some(&Json::Str("usage".into())));
+    assert_eq!(
+        error.get("message"),
+        Some(&Json::Str(
+            "`oskac self uninstall` does not take --target, which is taken by `oskac build`".into()
+        ))
+    );
 }
 
 #[test]

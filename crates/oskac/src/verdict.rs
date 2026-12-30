@@ -24,7 +24,7 @@ pub(crate) enum Verdict {
     Widened,
     /// The program checks, but the signed authority policy does not cover
     /// it, or cannot be verified: exit code 3. Only
-    /// [`crate::policy_gate`] decides it.
+    /// [`crate::authority`] decides it.
     Unauthorized,
     /// The program checks, but the weakening guard reports that the tree
     /// is less checked than its base: exit code 3.

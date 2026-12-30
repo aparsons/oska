@@ -25,7 +25,8 @@ macro_rules! outln {
 pub(crate) const DNS_TEST_HOOKS: bool = cfg!(debug_assertions);
 
 mod audit;
-mod authority_gate;
+mod authority;
+mod base;
 mod build;
 mod cache;
 mod check;
@@ -42,6 +43,7 @@ mod explain;
 mod explain_type;
 mod fence;
 mod fix;
+mod flag_rules;
 mod fmt;
 mod guard;
 mod heap;
@@ -60,7 +62,6 @@ mod package_cache;
 mod parse;
 mod places;
 mod policy;
-mod policy_gate;
 mod policy_scope;
 mod profile;
 mod profile_compare;
@@ -78,6 +79,7 @@ mod test;
 mod update_checker;
 mod verdict;
 mod verify;
+mod workspace;
 
 fn main() -> ExitCode {
     crash::install();

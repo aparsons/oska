@@ -173,9 +173,11 @@ fn an_unknown_build_flag_belongs_to_build_alone() {
     for command in ["run", "test", "check"] {
         let output = oskac(&dir, &[command, "hello.osk", "--embed", "a.txt"]);
         assert_eq!(output.status.code(), Some(2), "{command}");
-        assert!(
-            stderr(&output).starts_with("oskac - the Oska compiler"),
-            "{command}"
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "error: `oskac {command}` does not take --embed, which is taken by `oskac build`\n"
+            )
         );
     }
 }

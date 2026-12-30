@@ -72,11 +72,15 @@ A saved record of a program's authority report that later reports are compared w
 _Avoid_: authority snapshot, authority lockfile
 
 **Authority policy**:
-A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings, protected paths, a version number that only goes up, the weakening entries a person permits and the guard base of the Stop gate. A person signs it, and `check`, `run`, `build`, `release` and `profile --main` verify it when a policy key is configured. Decided in ADR 0078.
+A signed file that holds the authority baseline, the approved dependencies, the grant, classification ceilings, protected paths, a version number that only goes up, the weakening entries a person permits and the guard base of the Stop gate. A person signs it, and `check`, `run`, `test --integration`, `build`, `release`, `profile --main` and the Stop hook verify it when a policy key is configured. Decided in ADR 0078.
 _Avoid_: permission file, manifest (a manifest is the security manifest)
 
 **Policy key**:
 The SSH Ed25519 key pair of an authority policy. A person keeps the private half where the agent's tools cannot read it. The verifier reads the public half from the Oska home or `--policy-key`; configuring it turns enforcement on.
+
+**Workspace**:
+The directories that the tools a policy limits are assumed to be able to write: the current directory, the checked directory, and every repository or package around either. Whatever sits directly in any directory above the current or checked directory is inside too. The home directory and the file system's root are never a workspace. A policy key inside the workspace is refused.
+_Avoid_: project directory, sandbox (for this concept)
 
 **Advisory**:
 The label of a result with no policy key: whoever can write the program can also write what it is compared with, so nothing stops them from approving their own change.

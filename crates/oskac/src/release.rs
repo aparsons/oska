@@ -26,10 +26,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use oska_check::program::Program;
 use oska_native::Target;
 use oska_syntax::{json_escape, Diagnostic, Span};
 
+use crate::authority::Cleared;
 use crate::cache::Cached;
 use crate::check::print_diagnostics;
 use crate::places::Places;
@@ -158,16 +158,17 @@ fn is_release_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
-/// Build `program`, named `name`, for every platform, and write, hash and
-/// sign the release.
-pub fn release(
-    program: &Program,
+/// Build the cleared program, named `name`, for every platform, and write,
+/// hash and sign the release.
+pub(crate) fn release(
+    cleared: &Cleared,
     places: &Places,
     name: &str,
     options: Options,
     json: bool,
     cached: &Cached,
 ) -> ExitCode {
+    let program = cleared.program();
     if !is_release_name(name) {
         return refuse(
             &[refusal(

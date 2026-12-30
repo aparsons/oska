@@ -25,13 +25,13 @@ fn main() {
 ";
 
 #[test]
-fn a_broken_postcondition_under_release_is_a_json_panic_exiting_101() {
+fn a_broken_postcondition_is_a_json_panic_exiting_101() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("postcondition.osk");
     std::fs::write(&path, SRC).expect("should write the source file");
     let output = Command::new(env!("CARGO_BIN_EXE_oskac"))
         .arg("run")
         .arg(&path)
-        .args(["--release", "--format=json"])
+        .arg("--format=json")
         .output()
         .expect("oskac should run");
     let start = SRC.find("ensures").expect("the clause");

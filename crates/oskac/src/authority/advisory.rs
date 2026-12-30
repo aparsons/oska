@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The authority gate: what a program's authority report is compared
+//! The advisory path of the authority decision, and the baseline and grant
+//! both paths use: what a program's authority report is compared
 //! with, or written to, before `oskac` lets it pass
 //! (`oska_check::authority_diff` owns the comparison).
 //!
@@ -43,10 +44,39 @@ pub(crate) enum Gate<'a> {
     Guard(&'a str),
 }
 
+/// The `policy` object of an authority report made with no key.
+const ADVISORY: &str = "{\"status\":\"advisory\"}";
+
+/// Why a grant with no policy key is only advisory.
+const GRANT_ADVISORY: &str = "`--grant` without `--policy`: this result is advisory, \
+     since whoever can write the authority grant or this command can widen it; sign an authority \
+     policy (`oskac policy sign`) to enforce it";
+
+/// An authority report with no key: say that the result approves nothing.
+fn warn_advisory(gate: Gate) {
+    let why = match gate {
+        Gate::Baseline(_) => {
+            "`--baseline` without `--policy`: this result is advisory, since whoever can write \
+             the baseline file can approve a widening"
+        }
+        Gate::UpdateBaseline(_) => {
+            "`--update-baseline` without `--policy`: this baseline is advisory, since whoever \
+             can write it can approve a widening"
+        }
+        Gate::Grant(_) => {
+            eprintln!("warning: {GRANT_ADVISORY}");
+            return;
+        }
+        // The guard is no authority report: it approves nothing.
+        Gate::Guard(_) => return,
+    };
+    eprintln!("warning: {why}; sign an authority policy (`oskac policy sign`) to enforce it");
+}
+
 /// Print `report` as `oskac check` does, then apply `gate`, and return
 /// the exit code. `path` names the unlocated entries' file in the human
 /// report.
-pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) -> ExitCode {
+pub(super) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) -> ExitCode {
     if !report.diagnostics.is_empty() {
         let code = crate::check::print_report(report, json, path);
         if let Gate::UpdateBaseline(file) = gate {
@@ -57,10 +87,10 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
     match gate {
         Gate::UpdateBaseline(file) => match write(report, file, false) {
             Ok(()) => {
-                crate::policy_gate::warn_advisory(gate);
+                warn_advisory(gate);
                 let verdict = Verdict::of(report, None);
                 if json {
-                    let policy = Some(crate::policy_gate::ADVISORY);
+                    let policy = Some(ADVISORY);
                     out!("{}", check_json(report, None, policy, verdict));
                 } else {
                     let _ = crate::check::print_report(report, json, path);
@@ -90,7 +120,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Gate) ->
 /// `file`. The directories on the way are the user's choice, and followed.
 /// With `sealed`, for a policy to sign, each audit entry has the digests of
 /// the items that hold its sites.
-pub(crate) fn write(report: &CheckReport, file: &str, sealed: bool) -> Result<(), String> {
+pub(super) fn write(report: &CheckReport, file: &str, sealed: bool) -> Result<(), String> {
     let record = if sealed {
         AuthorityRecord::sealed(report, crate::sha256::digest)
     } else {
@@ -121,7 +151,7 @@ pub(crate) fn compared(
 
 /// Why a program whose authority goes past the baseline or grant (`kind`)
 /// in `file` fails the gate, without `error: `.
-pub(crate) fn widened_message(kind: Against, file: &str) -> String {
+pub(super) fn widened_message(kind: Against, file: &str) -> String {
     let what = "a function gained authority or became impure, an audit site was added, or \
                 the program reaches a new kind";
     match kind {
@@ -139,7 +169,7 @@ pub(crate) fn widened_message(kind: Against, file: &str) -> String {
 /// The diff, as `oskac` shows it for the baseline or grant (`kind`) in
 /// `file`: the JSON value of `authority_diff` with `json`, else the
 /// human report's `baseline:` or `grant:` section.
-pub(crate) fn shown_diff(
+pub(super) fn shown_diff(
     difference: &AuthorityDiff,
     json: bool,
     kind: Against,
@@ -152,13 +182,18 @@ pub(crate) fn shown_diff(
     }
 }
 
-/// `oskac run --grant=<file>`: compare `report`, the one check of the
+/// `--grant=<file>` of `run` and `profile --main`: compare `report`, the one check of the
 /// program about to run, with the grant in `file`. `None` when it may
 /// run. Otherwise the exit code that ends the run before it starts: 1
 /// for a report with diagnostics (the caller reports those before it
 /// asks) or a grant that cannot be read or compared; 3, with the diff on
 /// standard error, for a program past its grant.
-pub(crate) fn refuse_run(report: &CheckReport, json: bool, file: &str) -> Option<ExitCode> {
+pub(super) fn refuse_run(
+    report: &CheckReport,
+    json: bool,
+    file: &str,
+    enforced: bool,
+) -> Option<ExitCode> {
     // Fail closed: nothing with diagnostics passes a grant.
     if !report.diagnostics.is_empty() {
         return Some(ExitCode::FAILURE);
@@ -171,25 +206,25 @@ pub(crate) fn refuse_run(report: &CheckReport, json: bool, file: &str) -> Option
         }
     };
     // No policy key: the grant limits the run, and approves nothing.
-    let advisory = !crate::policy_gate::enforced();
+    let advisory = !enforced;
     let verdict = Verdict::of(report, Some(&difference));
     if verdict != Verdict::Widened {
         if advisory && json {
             eprintln!(
                 "{{\"policy\":{},\"warning\":\"{}\"}}",
-                crate::policy_gate::ADVISORY,
-                json_escape(crate::policy_gate::GRANT_ADVISORY)
+                ADVISORY,
+                json_escape(GRANT_ADVISORY)
             );
         } else if advisory {
-            crate::policy_gate::warn_advisory(Gate::Grant(file));
+            warn_advisory(Gate::Grant(file));
         }
         return None;
     }
     if advisory && !json {
-        crate::policy_gate::warn_advisory(Gate::Grant(file));
+        warn_advisory(Gate::Grant(file));
     }
     let label = if advisory {
-        format!("\"policy\":{},", crate::policy_gate::ADVISORY)
+        format!("\"policy\":{},", ADVISORY)
     } else {
         String::new()
     };
@@ -240,19 +275,14 @@ fn compare(
     };
     let verdict = Verdict::of(report, Some(&difference));
     let shown = shown_diff(&difference, json, kind, file);
-    // No policy key is configured here (`policy_gate` takes the check
+    // No policy key is configured here (`enforced` takes the check
     // otherwise), so the result approves nothing. `verify` does not come
     // this way.
-    crate::policy_gate::warn_advisory(gate);
+    warn_advisory(gate);
     if json {
         out!(
             "{}",
-            check_json(
-                report,
-                Some(&shown),
-                Some(crate::policy_gate::ADVISORY),
-                verdict
-            )
+            check_json(report, Some(&shown), Some(ADVISORY), verdict)
         );
     } else {
         let _ = crate::check::print_report(report, json, path);

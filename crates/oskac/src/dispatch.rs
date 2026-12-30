@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Check the command line as a whole and call the subcommand it names.
 
-use crate::authority_gate::Gate;
+use crate::authority::{Authority, Gate};
 use crate::cli::{CommandLine, USAGE};
 use crate::run::RunOptions;
 use crate::target::{on_target, Command};
@@ -14,24 +14,12 @@ use std::process::ExitCode;
 pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     let flags = line.flags;
     let positional: Vec<&str> = line.positional.iter().map(String::as_str).collect();
+    // A flag the command does not use is refused before anything else.
+    if let Some(message) = line.refused_flag() {
+        return usage_error(&message, flags.json);
+    }
     if let Some(error) = &line.limit_error {
         eprintln!("error: {error}");
-        return ExitCode::from(2);
-    }
-    // Only `profile` profiles `main` or compares profiles.
-    if (line.flags.main || line.flags.compare) && positional.first() != Some(&"profile") {
-        eprint!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    // Only `parse` recovers from syntax errors.
-    if line.flags.recover && positional.first() != Some(&"parse") {
-        eprint!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    // Only `run` and `profile` take a limit: `check` is never mistaken
-    // for a run.
-    if !line.limits.is_empty() && !matches!(positional.first(), Some(&("run" | "profile"))) {
-        eprint!("{USAGE}");
         return ExitCode::from(2);
     }
     let gate = match (
@@ -51,27 +39,6 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // `check` and `verify` take a baseline; `check` and `run` take a grant.
-    let takes_gate = match gate {
-        None => true,
-        Some(Gate::Grant(_)) => match positional.first() {
-            Some(&("check" | "run")) => true,
-            // A grant is for the real run of `main`.
-            Some(&"profile") => flags.main,
-            _ => false,
-        },
-        // `verify` compares with a baseline, and writes none.
-        Some(Gate::Baseline(_)) => matches!(positional.first(), Some(&("check" | "verify"))),
-        // A module on standard input has no base.
-        Some(Gate::Guard(_)) => {
-            positional.first() == Some(&"check") && positional.get(1) != Some(&stdin::DASH)
-        }
-        Some(_) => positional.first() == Some(&"check"),
-    };
-    if !takes_gate {
-        eprint!("{USAGE}");
-        return ExitCode::from(2);
-    }
     let no_embedding = crate::embed::Embedding::default();
     let run = RunOptions {
         limits: line.limits,
@@ -84,162 +51,40 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         // (`check`, `profile`, `oskac run -`) embeds nothing.
         embedding: &no_embedding,
     };
-    if flags.no_cache
-        && !matches!(
-            positional.first(),
-            Some(&("check" | "run" | "test" | "build" | "release"))
-        )
-    {
-        eprint!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    // Only `new` lays out a library or leaves out the agent files.
-    if (flags.lib || flags.no_agent_files) && positional.first() != Some(&"new") {
-        eprint!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    // Only the commands that read a package's dependencies take these.
-    let reads_dependencies = matches!(
-        positional.first(),
-        Some(&("check" | "run" | "test" | "build" | "release" | "audit"))
-    );
-    if (flags.locked || line.package_cache.is_some()) && !reads_dependencies
-        || line.package_cache.as_deref() == Some("")
-    {
+    if line.package_cache.as_deref() == Some("") || line.policy.as_deref() == Some("") {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     }
     crate::dependencies::configure(line.package_cache.as_deref(), flags.locked);
-    let updating = positional.as_slice() == ["self", "update"];
-    // The commands the policy gates: `check`, and whatever runs a program
-    // on the real OS or makes an executable of it.
-    let gated = match positional.first() {
-        Some(&("check" | "run" | "build" | "release")) => true,
-        Some(&"test") => flags.integration,
-        Some(&"profile") => flags.main,
-        // The Stop gate asks the policy and runs the guard (ADR 0078).
-        Some(&"hook") => line.event.as_deref() == Some("stop"),
-        _ => false,
-    };
-    // Only `release` has a version; only `release` and `policy` have a key.
-    if (line.key.is_some() && !matches!(positional.first(), Some(&("release" | "policy"))))
-        || (line.version.is_some() && !updating && positional.first() != Some(&"release"))
-        || (line.policy_key.is_some() && !gated && positional.first() != Some(&"policy"))
-        || (line.policy.is_some() && !gated)
-        || line.policy.as_deref() == Some("")
-    {
-        eprint!("{USAGE}");
-        return ExitCode::from(2);
-    }
     if let Some(error) = line.usage_error {
-        if flags.json {
-            outln!(
-                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"{}\"}}",
-                oska_syntax::json_escape(error)
-            );
-        } else {
-            eprintln!("error: {error}");
-        }
-        return ExitCode::from(2);
+        return usage_error(error, flags.json);
     }
-    // Only `self check` skips the identity check.
-    if flags.no_identify && positional.as_slice() != ["self", "check"] {
-        if flags.json {
-            outln!(
-                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--no-identify belongs to `oskac self check` alone\"}}"
-            );
-        } else {
-            eprint!("{USAGE}");
-        }
-        return ExitCode::from(2);
-    }
-    // Only `self update` takes `--version X` (besides `release`) and
-    // `--allow-downgrade`, which needs `--version`.
-    if flags.allow_downgrade && (!updating || line.version.is_none()) {
-        if flags.json {
-            outln!(
-                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--allow-downgrade belongs to `oskac self update --version X` alone\"}}"
-            );
-        } else {
-            eprint!("{USAGE}");
-        }
-        return ExitCode::from(2);
-    }
-    // Only `self update` rolls back or keeps the binary it replaces, and a
-    // rollback names its release itself.
-    if (flags.rollback || flags.keep_previous)
-        && (!updating || (flags.rollback && (line.version.is_some() || flags.allow_downgrade)))
-    {
-        if flags.json {
-            outln!(
-                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--rollback and --keep-previous belong to `oskac self update` alone, and --rollback takes no --version or --allow-downgrade\"}}"
-            );
-        } else {
-            eprint!("{USAGE}");
-        }
-        return ExitCode::from(2);
-    }
-    // Only `build --target wasm32` takes `--allow-variable-time`.
-    if flags.allow_variable_time
-        && (positional.first() != Some(&"build") || line.target.as_deref() != Some("wasm32"))
-    {
-        if flags.json {
-            outln!(
-                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--allow-variable-time belongs to `oskac build --target wasm32` alone\"}}"
-            );
-        } else {
-            eprint!("{USAGE}");
-        }
-        return ExitCode::from(2);
-    }
-    // Only `build` takes the embedded-asset flags (ADR 0060, ticket
-    // #1172): `oskac run` embeds a package's `[[embed]]` manifest alone
-    // (ticket #1179), never a `--embed` flag of its own.
-    let has_embed_flags = !line.embed.is_empty()
-        || flags.embed_compress
-        || flags.embed_obscure
-        || line.embed_encrypt.is_some();
-    if has_embed_flags && positional.first() != Some(&"build") {
-        if flags.json {
-            outln!(
-                "{{\"ok\":false,\"error\":\"usage\",\"message\":\"--embed, --embed-compress, --embed-encrypt and --embed-obscure belong to `oskac build` alone\"}}"
-            );
-        } else {
-            eprint!("{USAGE}");
-        }
-        return ExitCode::from(2);
-    }
-    // Only `test` and `profile` take a filter, and only `test` writes
-    // snapshots or takes a seed.
-    if (line.filter.is_some() && !matches!(positional.first(), Some(&("test" | "profile"))))
-        || ((flags.update || flags.seed.is_some()) && positional.first() != Some(&"test"))
-    {
-        eprint!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    // Only `run` and `test` run tasks.
     if let Some(count) = flags.workers {
-        if !matches!(positional.first(), Some(&"run" | &"test")) {
-            eprint!("{USAGE}");
-            return ExitCode::from(2);
-        }
         oska_run::set_workers(count);
     }
-    if gated {
-        crate::policy_gate::configure(line.policy.as_deref(), line.policy_key.as_deref());
-    }
-    if positional.first() == Some(&"test") && crate::policy_gate::enforced() {
-        return crate::policy_gate::refuse_integration_tests(flags.json);
-    }
+    // A line with no mode has had no flag checked and no gate asked for,
+    // so it runs nothing: it gets its usage text.
+    let Some(mode) = line.mode() else {
+        return match positional.as_slice() {
+            ["self", ..] => self_cmd::usage(flags.json),
+            ["cache", ..] => cache::usage(),
+            ["policy", ..] if line.program_args.is_empty() => crate::policy::usage(flags.json),
+            _ => {
+                eprint!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    };
+    // The policy settings, which the commands the policy gates ask: `check`,
+    // whatever runs a program on the real OS or makes an executable of it,
+    // and the Stop gate (ADR 0078).
+    let authority = Authority::new(mode, line.policy.as_deref(), line.policy_key.as_deref());
+    // Refused before anything is read.
+    let tests = match authority.test_scope(flags.integration, flags.json) {
+        Ok(tests) => tests,
+        Err(code) => return code,
+    };
     let filter = line.filter.as_deref();
-    // Only `context` and `effects` take a function; only `context` takes a position.
-    let first = positional.first();
-    if (line.function.is_some() && !matches!(first, Some(&("context" | "effects"))))
-        || (line.at.is_some() && first != Some(&"context"))
-    {
-        eprint!("{USAGE}");
-        return ExitCode::from(2);
-    }
     match positional.as_slice() {
         ["--version" | "-V"] => {
             if flags.json {
@@ -258,15 +103,14 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             out!("{USAGE}");
             ExitCode::SUCCESS
         }
-        // `self` takes no operand, -o, --target or program arguments.
+        // `self` takes no operand or program arguments.
         ["self", rest @ ..] => {
-            let bare =
-                line.output.is_none() && line.target.is_none() && line.program_args.is_empty();
+            let bare = line.program_args.is_empty();
             match rest {
                 ["info"] if bare => self_cmd::info(flags.json),
                 ["uninstall"] if bare => self_cmd::uninstall(flags.json),
                 ["check"] if bare => self_check::check(flags.json, !flags.no_identify),
-                ["update"] if bare && !flags.no_identify => self_update::update(
+                ["update"] if bare => self_update::update(
                     flags.json,
                     &self_update::Request {
                         version: line.version.clone(),
@@ -278,34 +122,23 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 _ => self_cmd::usage(flags.json),
             }
         }
-        // `cache` takes no operand, -o, --target or program arguments.
+        // `cache` takes no operand or program arguments.
         ["cache", rest @ ..] => {
-            let bare =
-                line.output.is_none() && line.target.is_none() && line.program_args.is_empty();
+            let bare = line.program_args.is_empty();
             match rest {
                 ["info"] if bare => cache::info(flags.json),
                 ["clean"] if bare => cache::clean(flags.json),
                 _ => cache::usage(),
             }
         }
-        // Only `build` has a target platform: `run` and `test` use the
-        // host's.
-        [command, ..] if line.target.is_some() && *command != "build" => {
-            eprint!("{USAGE}");
-            ExitCode::from(2)
-        }
         // Only `check` and `run` read a module from standard input.
         ["lex" | "parse" | "test" | "profile" | "build" | "fix", stdin::DASH] => {
             eprint!("{USAGE}");
             ExitCode::from(2)
         }
-        ["fmt", stdin::DASH] if !flags.json => fmt::stdin(flags),
-        ["fmt", stdin::DASH] => {
-            eprint!("{USAGE}");
-            ExitCode::from(2)
-        }
-        ["check", stdin::DASH] => stdin::check(flags, gate),
-        ["run", stdin::DASH] => stdin::run(flags, run, &line.program_args),
+        ["fmt", stdin::DASH] => fmt::stdin(flags),
+        ["check", stdin::DASH] => stdin::check(&authority, flags, gate),
+        ["run", stdin::DASH] => stdin::run(&authority, flags, run, &line.program_args),
         ["lex"] if flags.tables => lex::tables(),
         ["lex", _] if flags.tables => {
             eprint!("{USAGE}");
@@ -314,14 +147,15 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         ["lex", path] => lex::command(path, flags),
         ["parse", path] => parse::command(path, flags),
         ["check", rest @ ..] if rest.len() <= 1 => on_target(
+            &authority,
             Command::Check(gate),
             rest.first(),
             flags,
             &line.program_args,
         ),
         ["run", rest @ ..] if rest.len() <= 1 => {
-            // `oskac run` takes no `--embed` flag of its own (rejected
-            // above): a package's `[[embed]]` manifest alone decides
+            // `oskac run` takes no `--embed` flag of its own
+            // (`flag_rules.rs`): a package's `[[embed]]` manifest alone decides
             // what it embeds (ADR 0060, ticket #1179), so the same
             // program embeds the same assets whichever command builds
             // or runs it.
@@ -346,36 +180,40 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 embedding: &embedding,
                 ..run
             };
-            on_target(Command::Run(run), rest.first(), flags, &line.program_args)
+            on_target(
+                &authority,
+                Command::Run(run),
+                rest.first(),
+                flags,
+                &line.program_args,
+            )
         }
         ["test", rest @ ..] if rest.len() <= 1 => on_target(
-            Command::Test(filter),
+            &authority,
+            Command::Test(filter, tests),
             rest.first(),
             flags,
             &line.program_args,
         ),
-        ["profile", before, after]
-            if flags.compare
-                && !flags.main
-                && line.limits.is_empty()
-                && line.program_args.is_empty() =>
-        {
+        ["profile", before, after] if flags.compare && line.program_args.is_empty() => {
             crate::profile_compare::command(before, after, flags.json)
         }
         ["profile", rest @ ..]
             if rest.len() <= 1 && !flags.compare && line.program_args.is_empty() =>
         {
-            if flags.main && filter.is_some() {
-                eprint!("{USAGE}");
-                return ExitCode::from(2);
-            }
             let options = crate::profile::Options {
                 limits: line.limits,
                 grant: run.grant,
                 filter,
                 main: flags.main,
             };
-            on_target(Command::Profile(options), rest.first(), flags, &[])
+            on_target(
+                &authority,
+                Command::Profile(options),
+                rest.first(),
+                flags,
+                &[],
+            )
         }
         ["build", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             let target = match build::TargetChoice::named(line.target.as_deref()) {
@@ -399,7 +237,13 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 allow_variable_time: flags.allow_variable_time,
                 embedding: &embedding,
             };
-            on_target(Command::Build(options), rest.first(), flags, &[])
+            on_target(
+                &authority,
+                Command::Build(options),
+                rest.first(),
+                flags,
+                &[],
+            )
         }
         ["release", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             let options = match release::options(
@@ -410,7 +254,13 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
                 Ok(options) => options,
                 Err((refusal, code)) => return release::refuse(&[refusal], flags.json, code),
             };
-            on_target(Command::Release(options), rest.first(), flags, &[])
+            on_target(
+                &authority,
+                Command::Release(options),
+                rest.first(),
+                flags,
+                &[],
+            )
         }
         ["policy", rest @ ..] if line.program_args.is_empty() => {
             crate::policy::command(&crate::policy::Request {
@@ -421,7 +271,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             })
         }
         ["audit", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
-            crate::audit::command(rest.first().copied(), flags.json)
+            crate::audit::command(&authority, rest.first().copied(), flags.json)
         }
         ["fix", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             fix::command(rest.first().copied(), flags)
@@ -457,7 +307,7 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
         ["doc", rest @ ..] if rest.len() <= 1 && line.program_args.is_empty() => {
             doc::command(rest.first().copied(), flags)
         }
-        ["new", name] if line.output.is_none() && line.program_args.is_empty() => {
+        ["new", name] if line.program_args.is_empty() => {
             let options = new::Options {
                 lib: flags.lib,
                 no_agent_files: flags.no_agent_files,
@@ -465,9 +315,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
             new::command(name, options, flags.json)
         }
         ["new", ..] => new::usage(flags.json),
-        ["lsp"] if line.program_args.is_empty() && !flags.json => crate::lsp::run(),
+        ["lsp"] if line.program_args.is_empty() => crate::lsp::run(),
         ["hook", "claude", targets @ ..] if line.program_args.is_empty() => {
-            hook::run(line.event.as_deref(), targets, flags.json)
+            hook::run(&authority, line.event.as_deref(), targets, flags.json)
         }
         _ => {
             eprint!("{USAGE}");
@@ -476,9 +326,9 @@ pub(crate) fn dispatch(line: CommandLine) -> ExitCode {
     }
 }
 
-/// Print `message` as a build error (the embedded-asset flags and
-/// `[[embed]]` manifest's, ADR 0060, ticket #1172), and return exit code
-/// 2, as every other usage error before the program is read does.
+/// Print `message` as a usage error, a line or the JSON usage object, and
+/// return exit code 2: a refused flag, a flag's bad value, or what the
+/// embedded-asset flags and `[[embed]]` manifest ask for (ADR 0060).
 fn usage_error(message: &str, json: bool) -> ExitCode {
     if json {
         outln!(

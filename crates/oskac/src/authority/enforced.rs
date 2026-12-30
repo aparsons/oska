@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The policy gate (spec #1307, tickets #1311 and #1313, ADR 0078) of
-//! `oskac check`, of the Stop hook ([`stop_gate`]), and of every command that runs a program on the real OS
-//! or makes an executable of it: `run`, `build`, `release` and `profile
-//! --main` ([`refuse`]; `dispatch` turns it on for them). `test
+//! The enforced path of the authority decision (spec #1307, tickets #1311
+//! and #1313, ADR 0078): the signed policy's verdict for `oskac check`,
+//! for the Stop hook ([`stop_gate`]), and for every command that runs a
+//! program on the real OS or makes an executable of it: `run`, `build`,
+//! `release` and `profile --main` ([`refuse`]). `test
 //! --integration` is always refused under a key
 //! ([`refuse_integration_tests`]): the authority of `test` blocks is not
 //! among the functions a policy compares, so no policy can cover them yet.
 //! Plain `test` and `profile` reach only stand-ins and are not gated. No
 //! command takes a native executable from the build cache under a key
-//! ([`key_configured`]), since whoever can write the cache could plant one.
+//! (`Authority::may_reuse_executables`), since whoever can write the cache
+//! could plant one.
 //!
 //! A policy key is **configured** when `--policy-key` or `--policy` is
 //! given, or `policy.pub` is in the Oska home. Then every check compares
@@ -53,88 +55,20 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::OnceLock;
 
-use oska_check::authority_diff::{diff_against, Against, AuthorityDiff, AuthorityRecord};
+use oska_check::authority_diff::{
+    diff_against, diff_signed, Against, AuthorityDiff, AuthorityRecord,
+};
 use oska_check::guard::{Weakening, WeakeningKind};
 use oska_check::CheckReport;
 
-use crate::authority_gate::{self, Gate};
+use super::advisory::{self, Gate};
+use super::{Authority, StopDecision};
+use crate::guard::WorkingCopy;
 use crate::json::{quote, Json};
 use crate::policy::{self, DEFAULT_POLICY};
 use crate::verdict::{check_json, guard_json, Verdict};
-use crate::{policy_scope, self_cmd, sha256};
-
-/// What the command line said: `--policy` and `--policy-key`.
-#[derive(Debug, Default)]
-struct Flags {
-    policy: Option<String>,
-    key: Option<String>,
-}
-
-static FLAGS: OnceLock<Flags> = OnceLock::new();
-
-/// Turn the gate on for this run of `oskac`.
-pub(crate) fn configure(policy: Option<&str>, key: Option<&str>) {
-    let _ = FLAGS.set(Flags {
-        policy: policy.map(str::to_string),
-        key: key.map(str::to_string),
-    });
-}
-
-/// Whether this run is a gated command with a policy key configured. A
-/// `policy.pub` that cannot be looked at counts as configured.
-pub(crate) fn enforced() -> bool {
-    let Some(flags) = FLAGS.get() else {
-        return false;
-    };
-    flags.policy.is_some() || flags.key.is_some() || home_key()
-}
-
-/// Whether a policy key is configured, also for a command that is not
-/// gated (it takes no policy flags, so only the Oska home can say).
-pub(crate) fn key_configured() -> bool {
-    enforced() || home_key()
-}
-
-/// Whether there is a `policy.pub` in the Oska home.
-fn home_key() -> bool {
-    self_cmd::oska_home().is_some_and(|home| {
-        match std::fs::symlink_metadata(home.join("policy.pub")) {
-            Ok(_) => true,
-            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
-        }
-    })
-}
-
-/// The `policy` object of an authority report made with no key.
-pub(crate) const ADVISORY: &str = "{\"status\":\"advisory\"}";
-
-/// Why a grant with no policy key is only advisory.
-pub(crate) const GRANT_ADVISORY: &str = "`--grant` without `--policy`: this result is advisory, \
-     since whoever can write the authority grant or this command can widen it; sign an authority \
-     policy (`oskac policy sign`) to enforce it";
-
-/// An authority report with no key: say that the result approves nothing.
-pub(crate) fn warn_advisory(gate: Gate) {
-    let why = match gate {
-        Gate::Baseline(_) => {
-            "`--baseline` without `--policy`: this result is advisory, since whoever can write \
-             the baseline file can approve a widening"
-        }
-        Gate::UpdateBaseline(_) => {
-            "`--update-baseline` without `--policy`: this baseline is advisory, since whoever \
-             can write it can approve a widening"
-        }
-        Gate::Grant(_) => {
-            eprintln!("warning: {GRANT_ADVISORY}");
-            return;
-        }
-        // The guard is no authority report: it approves nothing.
-        Gate::Guard(_) => return,
-    };
-    eprintln!("warning: {why}; sign an authority policy (`oskac policy sign`) to enforce it");
-}
+use crate::{policy_scope, sha256, workspace};
 
 /// Why the gate does not pass, and what a person would have to sign.
 struct Denial {
@@ -152,7 +86,7 @@ struct Denial {
 
 impl Denial {
     /// What a person does to the policy `file` to approve the program.
-    fn how_to_approve(&self, file: &str) -> String {
+    fn how_to_approve(&self, authority: &Authority, file: &str) -> String {
         // An audit site is signed by its digest, which only a check under
         // the policy writes: with no `policy.pub` in the Oska home, the
         // command must name the policy to be one.
@@ -160,7 +94,7 @@ impl Denial {
             .diff
             .as_ref()
             .is_some_and(|d| !d.changed_audit_sites.is_empty());
-        let flag = if changed || !home_key() {
+        let flag = if changed || !authority.home_key() {
             format!(" --policy={file}")
         } else {
             String::new()
@@ -188,11 +122,17 @@ impl Denial {
 
 /// `oskac check` with a policy key configured: the report, the comparison
 /// `gate` asks for, and the policy's verdict.
-pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<Gate>) -> ExitCode {
+pub(super) fn check(
+    authority: &Authority,
+    report: &CheckReport,
+    json: bool,
+    path: &str,
+    gate: Option<Gate>,
+) -> ExitCode {
     // A refused program's report is incomplete: nothing is compared.
     if !report.diagnostics.is_empty() {
         return match gate {
-            Some(gate) => authority_gate::check(report, json, path, gate),
+            Some(gate) => advisory::check(report, json, path, gate),
             None => crate::check::print_report(report, json, path),
         };
     }
@@ -200,7 +140,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         Some(Gate::Baseline(file)) => Some((Against::Baseline, file)),
         Some(Gate::Grant(file)) => Some((Against::Grant, file)),
         Some(Gate::UpdateBaseline(file)) => {
-            if let Err(message) = authority_gate::write(report, file, true) {
+            if let Err(message) = advisory::write(report, file, true) {
                 eprintln!("error: cannot write the baseline {file}: {message}");
                 return ExitCode::FAILURE;
             }
@@ -209,7 +149,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         Some(Gate::Guard(_)) | None => None,
     };
     let compared = match compared {
-        Some((kind, file)) => match authority_gate::compared(report, kind, file) {
+        Some((kind, file)) => match advisory::compared(report, kind, file) {
             Ok(difference) => Some((kind, file, difference)),
             Err(message) => {
                 eprintln!("error: {message}");
@@ -218,19 +158,31 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         },
         None => None,
     };
-    if matches!(gate, Some(Gate::Baseline(_))) && FLAGS.get().is_some_and(|f| f.policy.is_none()) {
+    if matches!(gate, Some(Gate::Baseline(_)))
+        && authority
+            .signed
+            .as_ref()
+            .is_some_and(|s| s.policy.is_none())
+    {
         eprintln!(
             "warning: `--baseline` without `--policy`: the policy key is configured, so the \
              signed policy {DEFAULT_POLICY} decides; the baseline file alone approves nothing"
         );
     }
 
-    let file = policy_file(path);
+    let file = policy_file(authority, path);
     let grant = match gate {
         Some(Gate::Grant(grant)) => Some(grant),
         _ => None,
     };
-    let outcome = assess(report, path, &file, grant);
+    let outcome = assess(
+        authority,
+        report,
+        path,
+        &file,
+        grant,
+        manifest_of(path).as_deref(),
+    );
     let guard = match gate {
         Some(Gate::Guard(base)) => Some((base, crate::guard::findings(path, base))),
         _ => None,
@@ -268,7 +220,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
     };
     let shown = compared
         .as_ref()
-        .map(|(kind, f, d)| authority_gate::shown_diff(d, json, *kind, f));
+        .map(|(kind, f, d)| advisory::shown_diff(d, json, *kind, f));
     if json {
         let section = policy_json(&file, &outcome);
         let written: Vec<String> = entries.iter().map(|(_, json, _)| json.clone()).collect();
@@ -299,14 +251,14 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         match &outcome {
             Ok(verified) => outln!(
                 "policy: verified {file}, version {}, signed with key {}",
-                verified.version,
+                verified.policy.version,
                 verified.fingerprint
             ),
             Err(denial) => {
                 if let Some(diff) = &denial.diff {
                     out!(
                         "{}",
-                        authority_gate::shown_diff(diff, false, Against::Baseline, &file)
+                        advisory::shown_diff(diff, false, Against::Baseline, &file)
                     );
                 }
             }
@@ -314,7 +266,7 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
     }
     if let Some((kind, f, _)) = &compared {
         if baseline_verdict == Verdict::Widened {
-            eprintln!("error: {}", authority_gate::widened_message(*kind, f));
+            eprintln!("error: {}", advisory::widened_message(*kind, f));
         }
     }
     if let Some((base, _)) = found {
@@ -328,46 +280,43 @@ pub(crate) fn check(report: &CheckReport, json: bool, path: &str, gate: Option<G
         }
     }
     if let Err(denial) = &outcome {
-        eprintln!("error: {}", unauthorized_message(denial, &file));
+        eprintln!("error: {}", unauthorized_message(authority, denial, &file));
     }
     ExitCode::from(verdict.exit_code())
 }
 
-/// What the Stop gate learns from the policy about one package: why it
-/// blocks (empty when it does not), and the signed `guard_base`.
-pub(crate) struct Gated {
-    pub(crate) blocks: Vec<String>,
-    pub(crate) base: Option<String>,
-}
-
 /// The Stop gate's policy check and weakening guard for the target `path`,
-/// whose check is `report`, with a policy key configured.
+/// whose check is `report`, with a policy key configured. `manifest` is the
+/// `oska.toml` that was checked, which the policy judges; `None` for a
+/// single file.
 ///
 /// The base the guard compares with is `guard_base` of the verified policy,
 /// a full commit id: whoever can write the workspace can commit and move
 /// any ref, but cannot sign another id, and an id names one tree. `HEAD` is
 /// compared too, which also catches the uncommitted removal of what was
 /// added since `guard_base`; a commit hides that from it.
-pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
-    let mut gated = Gated {
+pub(super) fn stop_gate(
+    authority: &Authority,
+    report: &CheckReport,
+    path: &str,
+    manifest: Option<&str>,
+    copy: impl FnOnce() -> Result<WorkingCopy, String>,
+) -> StopDecision {
+    let mut gated = StopDecision {
         blocks: Vec::new(),
         base: None,
     };
-    let file = policy_file(path);
-    let verified = match assess(report, path, &file, None) {
+    let file = policy_file(authority, path);
+    let verified = match assess(authority, report, path, &file, None, manifest) {
         Ok(verified) => verified,
         Err(denial) => {
-            gated.blocks.push(unauthorized_message(&denial, &file));
+            gated
+                .blocks
+                .push(unauthorized_message(authority, &denial, &file));
             return gated;
         }
     };
-    let base = Json::parse(&verified.canonical)
-        .ok()
-        .and_then(|policy| Some(policy.get("guard_base")?.as_str()?.to_string()))
-        .filter(|id| {
-            matches!(id.len(), 40 | 64)
-                && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
+    let base = verified.policy.guard_base.clone();
     let Some(base) = base else {
         gated.blocks.push(format!(
             "unauthorized: the signed policy {file} has no `guard_base` (the full id of a \
@@ -378,15 +327,22 @@ pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
         return gated;
     };
     // The id itself, never a ref that happens to be named like one.
-    if let Err(why) = crate::guard::pinned(path, &base) {
+    if let Err(why) = crate::base::pinned(path, &base) {
         gated.blocks.push(why);
         return gated;
     }
     gated.base = Some(base.clone());
     let permitted = Permitted::of(Some(&verified));
     let mut seen = Vec::new();
+    let copy = match copy() {
+        Ok(copy) => copy,
+        Err(why) => {
+            gated.blocks.push(crate::guard::cannot(&base, why));
+            return gated;
+        }
+    };
     for against in [base.as_str(), "HEAD"] {
-        let found = match crate::guard::findings(path, against) {
+        let found = match copy.findings(against) {
             Ok(found) => found,
             Err(why) => {
                 gated.blocks.push(why);
@@ -410,12 +366,12 @@ pub(crate) fn stop_gate(report: &CheckReport, path: &str) -> Gated {
 }
 
 /// Why the policy refuses, and how a person approves it, without `error: `.
-fn unauthorized_message(denial: &Denial, file: &str) -> String {
+fn unauthorized_message(authority: &Authority, denial: &Denial, file: &str) -> String {
     format!(
         "unauthorized: {}; a person approves this by {}, raising its \
          `version`, and running `oskac policy sign {file} --key <key>`",
         denial.reason,
-        denial.how_to_approve(file)
+        denial.how_to_approve(authority, file)
     )
 }
 
@@ -431,7 +387,7 @@ pub(crate) enum Stopped {
 /// Refuse `test --integration` under a policy key: exit 3, `unauthorized`.
 /// Its tests use real capabilities (`t.fs`, `t.net`, ...), and the policy
 /// compares no authority of a `test` block.
-pub(crate) fn refuse_integration_tests(json: bool) -> ExitCode {
+pub(super) fn refuse_integration_tests(json: bool) -> ExitCode {
     let message = "unauthorized: `test --integration` runs tests on the real operating system, \
                    and the signed authority policy does not cover what `test` blocks can do; \
                    no test was run. Run `oskac test` without `--integration`";
@@ -448,31 +404,31 @@ pub(crate) fn refuse_integration_tests(json: bool) -> ExitCode {
     ExitCode::from(verdict.exit_code())
 }
 
-/// Ask the policy before a program is run or an executable written.
-/// `report` is the one check of that program, with no diagnostics (the
-/// caller reports those first), and `grant` the run's `--grant` file.
-/// `None` when the command may go on: the gate is off, or the policy covers
-/// the program and the grant. Otherwise the exit code that ends the command,
-/// 3 as for `check`, with the diff to sign and why on standard error, and
-/// with `--format=json` one object with `policy` and `verdict`: on standard
-/// error for a run, as its refusals are, and on standard output for a build
-/// or release.
-pub(crate) fn refuse(
+/// Ask the policy before a program is run or an executable written, when it
+/// is enforced. `report` is the one check of that program, with no
+/// diagnostics, and `grant` the run's `--grant` file. `None` when the
+/// policy covers the program and the grant. Otherwise the exit code that
+/// ends the command, 3 as for `check`, with the diff to sign and why on
+/// standard error, and with `--format=json` one object with `policy` and
+/// `verdict`: on standard error for a run, as its refusals are, and on
+/// standard output for a build or release.
+pub(super) fn refuse(
+    authority: &Authority,
     report: &CheckReport,
     json: bool,
     path: &str,
     grant: Option<&str>,
     stopped: Stopped,
 ) -> Option<ExitCode> {
-    if !enforced() {
-        return None;
-    }
-    // Fail closed: a refused program's authority is incomplete.
-    if !report.diagnostics.is_empty() {
-        return Some(ExitCode::FAILURE);
-    }
-    let file = policy_file(path);
-    let outcome = assess(report, path, &file, grant);
+    let file = policy_file(authority, path);
+    let outcome = assess(
+        authority,
+        report,
+        path,
+        &file,
+        grant,
+        manifest_of(path).as_deref(),
+    );
     let Err(denial) = &outcome else {
         return None;
     };
@@ -481,7 +437,7 @@ pub(crate) fn refuse(
         Stopped::Build => "nothing was built",
         Stopped::Release => "nothing was released",
     };
-    let message = format!("{}; {done}", unauthorized_message(denial, &file));
+    let message = format!("{}; {done}", unauthorized_message(authority, denial, &file));
     let verdict = Verdict::Unauthorized;
     if json {
         // One object on one line: the diff's strings escape line breaks.
@@ -498,7 +454,7 @@ pub(crate) fn refuse(
     } else if let Some(diff) = &denial.diff {
         eprint!(
             "{}",
-            authority_gate::shown_diff(diff, false, Against::Baseline, &file)
+            advisory::shown_diff(diff, false, Against::Baseline, &file)
         );
     }
     if !json || !matches!(stopped, Stopped::Run) {
@@ -517,11 +473,7 @@ struct Permitted {
 impl Permitted {
     fn of(verified: Option<&policy::Verified>) -> Permitted {
         let entries = verified
-            .and_then(|v| Json::parse(&v.canonical).ok())
-            .and_then(|policy| match policy.get("permit_weakening") {
-                Some(Json::Arr(entries)) => Some(entries.clone()),
-                _ => None,
-            })
+            .map(|v| v.policy.permit_weakening.clone())
             .unwrap_or_default();
         Permitted {
             verified: verified.is_some(),
@@ -553,9 +505,9 @@ impl Permitted {
     }
 }
 
-fn policy_file(path: &str) -> String {
-    match &FLAGS.get().and_then(|f| f.policy.clone()) {
-        Some(file) => file.clone(),
+fn policy_file(authority: &Authority, path: &str) -> String {
+    match authority.signed.as_ref().and_then(|s| s.policy.clone()) {
+        Some(file) => file,
         None if Path::new(path).is_dir() => Path::new(path)
             .join(DEFAULT_POLICY)
             .to_string_lossy()
@@ -567,12 +519,14 @@ fn policy_file(path: &str) -> String {
 /// Verify the policy `file` and compare the program, and the `grant` file
 /// if any, with what it approves.
 fn assess(
+    authority: &Authority,
     report: &CheckReport,
     path: &str,
     file: &str,
     grant: Option<&str>,
+    manifest: Option<&str>,
 ) -> Result<policy::Verified, Denial> {
-    let current = AuthorityRecord::sealed(report, sha256::digest);
+    let current = AuthorityRecord::of(report);
     // Against nothing: what a person has to sign when no policy verifies.
     let nothing = |reason: String| Denial {
         reason,
@@ -582,8 +536,8 @@ fn assess(
         past: policy_scope::Past::default(),
         grant_only: false,
     };
-    let key = FLAGS.get().and_then(|f| f.key.as_deref());
-    if let Some(key_path) = key_path(key) {
+    let key = authority.signed.as_ref().and_then(|s| s.key.as_deref());
+    if let Some(key_path) = policy::key_path(key, authority.home.as_deref()) {
         if in_workspace(&key_path, path) {
             return Err(nothing(format!(
                 "the policy key {} is inside the workspace (or cannot be resolved), where the tools it limits can \
@@ -593,7 +547,7 @@ fn assess(
         }
     }
     // Whoever can delete the last accepted version can roll the policy back.
-    if let Some(state) = self_cmd::oska_home().map(|home| home.join("policy")) {
+    if let Some(state) = authority.home.as_ref().map(|home| home.join("policy")) {
         if in_workspace(&state, path) {
             return Err(nothing(format!(
                 "the rollback state directory {} is inside the workspace (or cannot be \
@@ -603,26 +557,25 @@ fn assess(
             )));
         }
     }
-    let verified = policy::verified(file, key)
+    let verified = policy::verified(file, key, authority.home.as_deref())
         .map_err(|refusal| nothing(format!("{} ({})", refusal.message, refusal.kind)))?;
-    let Some(name) = project_name(path) else {
+    let policy = &verified.policy;
+    let Some((manifest, name)) = manifest.and_then(|text| Some((text, project_name(text)?))) else {
         return Err(nothing(format!(
             "a single file or standard input has no project name, so no policy covers it; check \
              a package directory whose oska.toml names the project `{}`",
-            verified.project
+            policy.project
         )));
     };
-    if name != verified.project {
+    if name != policy.project {
         return Err(nothing(format!(
             "the signed policy {file} is for the project `{}`, not `{name}`",
-            verified.project
+            policy.project
         )));
     }
-    let approved = approved(&verified.canonical)
-        .map_err(|why| nothing(format!("the `baseline` of {file}: {why}")))?;
-    let mut diff = diff_against(Against::Baseline, &approved, &current).map_err(&nothing)?;
-    diff.check_digests(&approved, &current);
-    let mut scope = policy_scope::violations(&verified.canonical, path, &current, grant)
+    let approved = &policy.baseline;
+    let diff = diff_signed(approved, report, sha256::digest).map_err(&nothing)?;
+    let mut scope = policy_scope::violations(policy, path, manifest, &current, grant)
         .map_err(|why| nothing(format!("{file}: {why}")))?;
     let program = diff.widenings();
     let program_past = !program.is_empty() || !scope.said.is_empty();
@@ -631,7 +584,7 @@ fn assess(
     let mut shown = diff;
     let mut grant_past = false;
     if let Some(grant) = grant {
-        let wider = within(&approved, grant).map_err(|why| {
+        let wider = within(approved, grant).map_err(|why| {
             nothing(format!(
                 "the grant {grant} cannot be compared with the signed policy: {why}"
             ))
@@ -677,38 +630,20 @@ fn within(approved: &AuthorityRecord, grant: &str) -> Result<AuthorityDiff, Stri
     diff_against(Against::Baseline, approved, &granted)
 }
 
-/// The project a policy must name: the package name of the checked
-/// directory. `None` for a file, standard input, or an `oska.toml` with no
-/// readable name.
-fn project_name(path: &str) -> Option<String> {
+/// The `oska.toml` of the checked directory `path`. `None` for a file,
+/// standard input, or a manifest that cannot be read.
+fn manifest_of(path: &str) -> Option<String> {
     if !Path::new(path).is_dir() {
         return None;
     }
-    let file = Path::new(path).join(oska_check::MANIFEST_PATH);
-    let text = std::fs::read_to_string(file).ok()?;
-    let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, &text).ok()?;
+    std::fs::read_to_string(Path::new(path).join(oska_check::MANIFEST_PATH)).ok()
+}
+
+/// The project a policy must name: the package name in `manifest`, if it
+/// has a readable one.
+fn project_name(manifest: &str) -> Option<String> {
+    let manifest = oska_check::parse_manifest(oska_check::MANIFEST_PATH, manifest).ok()?;
     Some(manifest.name)
-}
-
-/// What the verified policy approves: its `baseline`, or nothing.
-fn approved(canonical: &str) -> Result<AuthorityRecord, String> {
-    let policy = Json::parse(canonical)?;
-    match policy.get("baseline") {
-        Some(baseline) => {
-            let mut text = String::new();
-            baseline.write(&mut text);
-            AuthorityRecord::read(&text)
-        }
-        None => Ok(AuthorityRecord::default()),
-    }
-}
-
-/// The key file that would be read.
-fn key_path(flag: Option<&str>) -> Option<PathBuf> {
-    match flag {
-        Some(path) => Some(PathBuf::from(path)),
-        None => self_cmd::oska_home().map(|home| home.join("policy.pub")),
-    }
 }
 
 /// `path` with every link followed, also when its end does not exist yet.
@@ -753,24 +688,28 @@ fn in_workspace(key: &Path, path: &str) -> bool {
     let target = target
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let user_home = self_cmd::user_home().and_then(|home| std::fs::canonicalize(home).ok());
-    // A home directory or the file system's root is no workspace, even
-    // when it is a repository or the check runs there.
-    let shared = |dir: &Path| dir.parent().is_none() || Some(dir) == user_home.as_deref();
+    // Not even when the check runs there.
+    let shared = workspace::home_or_root();
     let mut roots = Vec::new();
     let mut above = Vec::new();
     for start in [Path::new("."), target] {
         let Ok(start) = std::fs::canonicalize(start) else {
             continue;
         };
-        for dir in start.ancestors().filter(|dir| !shared(dir)) {
-            if dir == start || dir.join(".git").exists() || dir.join("oska.toml").exists() {
-                roots.push(dir.to_path_buf());
-            }
-            // With no marker, what sits directly in a directory above the
-            // project may still be its to write.
-            above.push(dir.to_path_buf());
-        }
+        roots.extend(
+            std::iter::once(start.as_path())
+                .chain(workspace::repositories_and_packages(&start))
+                .filter(|dir| !shared(dir))
+                .map(Path::to_path_buf),
+        );
+        // With no marker, what sits directly in a directory above the
+        // project may still be its to write.
+        above.extend(
+            start
+                .ancestors()
+                .filter(|dir| !shared(dir))
+                .map(Path::to_path_buf),
+        );
     }
 
     // As named (its directory resolved, the last part not followed), so a
@@ -796,8 +735,8 @@ fn policy_json(file: &str, outcome: &Result<policy::Verified, Denial>) -> String
         Ok(verified) => format!(
             "{{\"status\":\"verified\",\"file\":{},\"project\":{},\"version\":{},\"key\":{},\"key_file\":{}}}",
             quote(file),
-            quote(&verified.project),
-            verified.version,
+            quote(&verified.policy.project),
+            verified.policy.version,
             quote(&verified.fingerprint),
             quote(&verified.key_file)
         ),
@@ -812,7 +751,7 @@ fn policy_json(file: &str, outcome: &Result<policy::Verified, Denial>) -> String
                 .collect();
             let sign = denial.diff.as_ref().map_or_else(
                 || "null".to_string(),
-                |d| authority_gate::shown_diff(d, true, Against::Baseline, file),
+                |d| advisory::shown_diff(d, true, Against::Baseline, file),
             );
             let fields: Vec<String> = denial
                 .past
@@ -838,5 +777,35 @@ fn policy_json(file: &str, outcome: &Result<policy::Verified, Denial>) -> String
                 widenings.join(",")
             )
         }
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+mod tests {
+    use super::{within, AuthorityRecord};
+    use oska_check::{check_file, CheckOptions};
+
+    fn record(params: &str) -> AuthorityRecord {
+        let source = format!("fn main({params}) {{\n}}\n");
+        AuthorityRecord::of(&check_file("a.osk", &source, CheckOptions::default()))
+    }
+
+    #[test]
+    fn a_grant_wider_than_the_signed_baseline_is_found() {
+        let approved = record("io: Stdout");
+        let file = std::env::temp_dir().join(format!("oska-1474-within-{}", std::process::id()));
+        let name = file.to_string_lossy().into_owned();
+        for (params, wider) in [("io: Stdout", false), ("io: Stdout, clock: Clock", true)] {
+            let grant = record(params).to_baseline("0").expect("a grant");
+            std::fs::write(&file, grant).expect("should write");
+            let diff = within(&approved, &name).expect("a diff");
+            assert_eq!(diff.fails(), wider, "{params}");
+        }
+        std::fs::remove_file(&file).expect("remove");
+        assert!(within(&approved, &name).is_err());
     }
 }

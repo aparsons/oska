@@ -205,7 +205,10 @@ fn the_flag_belongs_to_the_wasm32_target_alone() {
         let out = oskac(&dir, &args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("USAGE:"),
+            String::from_utf8_lossy(&out.stderr).contains(
+                "does not take --allow-variable-time, which is taken by \
+                 `oskac build --target wasm32`"
+            ),
             "{args:?}"
         );
         assert_eq!(written(&dir), BTreeSet::from(["app.osk".to_string()]));

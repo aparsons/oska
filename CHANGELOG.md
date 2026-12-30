@@ -2,6 +2,15 @@
 
 Every release's notes, newest first. A change users can see adds its line under "Unreleased" in the pull request that makes it.
 
+## Unreleased
+
+- **A signed policy with a malformed field is refused (#1472).** `oskac policy sign`, `verify` and `canonical` refuse it, and every command that asks the policy exits 3, `unauthorized`, naming the field. This now includes a `protected` path that is not relative, written with `/`, inside the package, a `sha256` that is not 64 lowercase hex digits, and a `permit_weakening` entry that is not a whole entry of the guard's report without `permitted`. Before, `sign` accepted some, a malformed `permit_weakening` permitted nothing without saying so, and a malformed `guard_base` was reported as missing. Correct the named field, raise `version` and sign again; valid policies and their signatures are unchanged.
+- **A flag that a command does not use is refused (#1476).** `oskac` exits 2 with one line that names the flag and the commands that take it (with `--format=json`, the `usage` object), before it reads or writes anything, where it often ignored the flag: `oskac fmt --dry-run` used to rewrite the file. A script that passes a flag its command does not use must remove it. See [flags](docs/guide/cli-reference.md#flags).
+
+### Security fixes
+
+- **A broken `.git` or `oska.toml` link no longer hides a workspace from the policy key check, and the Stop gate reads a package once (#1475).** A policy key in a directory marked only by a link that leads nowhere is now refused as inside the workspace: keep the key in the Oska home, or give a `--policy-key` outside. The Stop gate compares the text it checked with both `guard_base` and `HEAD`, so an edit made while it runs cannot change the answer.
+
 ## v0.7.0
 
 Released 2026-12-29.
