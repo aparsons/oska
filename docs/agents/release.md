@@ -272,9 +272,10 @@ The key committed in `site/oska-release-mldsa.pub` is a placeholder made on 2026
 
 1. Build the key generator: `oskac build scripts/release/mldsa-keygen.osk -o mldsa-keygen`.
 2. `(umask 077; ./mldsa-keygen > key.txt)`. The first line is the public key, the second the seed.
-3. Store the second line as the secret `RELEASE_MLDSA_SEED` in the environment `release`, and keep one offline copy. Then delete `key.txt`.
-4. `scripts/release/pin-mldsa-key.sh <(head -n 1 key.txt)` writes `site/oska-release-mldsa.pub` and the pinned lines of `verify.osk` and `crates/oskac/update/checker.osk`. Commit them in a pull request (a change to a pinned key is a human merge).
-5. Run `bash scripts/release/test.sh` and merge. The next release is signed with both keys.
+3. Store the second line as the secret `RELEASE_MLDSA_SEED` in the environment `release`, and keep one offline copy.
+4. `scripts/release/pin-mldsa-key.sh <(head -n 1 key.txt)` writes `site/oska-release-mldsa.pub` and the pinned lines of `verify.osk` and `crates/oskac/update/checker.osk`.
+5. Delete `key.txt`: nothing else needs it.
+6. Run `bash scripts/release/test.sh`, commit the three files in a pull request (a change to a pinned key is a human merge) and merge. The next release is signed with both keys.
 
 To rotate the key, repeat the steps with a new key. A verifier built before the rotation does not accept a release signed with the new key, as with the Ed25519 key (see [The signing key](#the-signing-key)).
 
