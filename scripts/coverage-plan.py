@@ -16,7 +16,7 @@ scripts/test-shard.sh (OSKA_SHARD_LINES).
 import json
 import subprocess
 
-REST_JOBS = 6
+REST_JOBS = 12
 
 
 def plan(shard):
