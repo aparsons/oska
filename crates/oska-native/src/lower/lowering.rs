@@ -287,6 +287,10 @@ impl<'p> Lowering<'p> {
             let hook = body.function_address(hook);
             body.call_runtime("panic_hook_set", vec![hook], NOWHERE)?;
         }
+        if body.lowering.threads && body.lowering.workers > 0 {
+            let most = body.constant(body.lowering.workers as i64);
+            body.call_runtime("pool_set_workers", vec![most], NOWHERE)?;
+        }
         if body.lowering.arena_selftest {
             let job = body.lowering.request(
                 Instance::Function {

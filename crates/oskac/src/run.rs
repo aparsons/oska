@@ -110,6 +110,7 @@ pub(crate) fn run_source(
                 json,
                 limits,
                 stdin_closed,
+                workers: oska_run::workers_flag(),
             },
             &cached,
         ) {

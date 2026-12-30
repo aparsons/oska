@@ -12,6 +12,15 @@
 //! [`RUNS`] times: a race shows as one run in many, so a program that
 //! passes once proves little.
 
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
+
 use super::atomic_tests::build_run_all;
 
 /// Runs of the threaded build for each program.
@@ -226,4 +235,118 @@ fn main(io: Stdout) -> Result<(), IoError> {
     for run in 0..RUNS {
         assert_eq!(build_run_all(src, true), plain, "threaded run {run}");
     }
+}
+
+/// What `oskac run --workers=<n>` builds: the program built by
+/// [`crate::build_parallel`] for up to `workers` workers, run with its
+/// standard input a pipe. It runs pure tasks, prints `done`, then waits for
+/// a line; while it waits the test counts its threads in `/proc`. Returns
+/// the thread count, and what the program printed once its input closed.
+fn threads_of_a_parallel_build(workers: usize) -> (usize, String) {
+    use std::io::{BufRead, Read};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    let src = "fn square(n: Int) -> Int {
+    n * n
+}
+
+fn main(io: Stdout, input: Stdin) -> Result<(), IoError> {
+    let total = scope |s| {
+        let a = s.spawn(|| square(3))
+        let b = s.spawn(|| square(4))
+        let c = s.spawn(|| square(5))
+        let d = s.spawn(|| square(6))
+        a.join() + b.join() + c.join() + d.join()
+    }
+    io.println(\"done {total}\")?
+    let _ = input.read_line()?
+    io.println(\"closed\")
+}
+";
+    let report = oska_check::check_module(src);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let program = report.program.expect("the program checks");
+    let target = crate::Target::host().expect("a Linux host with a target");
+    let bytes = crate::build_parallel(
+        &program,
+        target,
+        &crate::Unplaced,
+        oska_check::limits::Limits::NONE,
+        false,
+        workers,
+    )
+    .expect("the program builds");
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "oska-parallel-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let path = dir.join("main");
+    super::atomic_tests::retry_busy(|| std::fs::write(&path, &bytes));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("the executable is marked executable");
+    let mut child = super::atomic_tests::retry_busy(|| {
+        Command::new(&path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+    });
+    let mut out = std::io::BufReader::new(child.stdout.take().expect("a stdout pipe"));
+    let mut line = String::new();
+    out.read_line(&mut line).expect("the program prints");
+    assert_eq!(line, "done 86\n");
+    let status = std::fs::read_to_string(format!("/proc/{}/status", child.id()))
+        .expect("the process's status");
+    let threads = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Threads:"))
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .expect("a thread count");
+    drop(child.stdin.take());
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).expect("the rest of stdout");
+    assert!(child.wait().expect("the program ends").success());
+    let _ = std::fs::remove_dir_all(&dir);
+    (threads, rest)
+}
+
+/// A program built for four threads starts workers for its pure tasks; one
+/// built for one, or with no count, stays on its main thread.
+#[test]
+fn a_parallel_build_starts_workers_only_when_asked() {
+    let (alone, rest) = threads_of_a_parallel_build(1);
+    assert_eq!((alone, rest.as_str()), (1, "closed\n"));
+    let (none, rest) = threads_of_a_parallel_build(0);
+    assert_eq!((none, rest.as_str()), (1, "closed\n"));
+    let (many, rest) = threads_of_a_parallel_build(4);
+    assert_eq!(rest, "closed\n");
+    if crate::Target::host() == Some(crate::Target::LinuxX86_64) {
+        assert!((2..=5).contains(&many), "{many} threads");
+    } else {
+        // No other target is built for threads yet.
+        assert_eq!(many, 1);
+    }
+}
+
+/// The worker count: as the interpreter's, 1 means none; a run under a
+/// limit or off Linux x86-64 has none, and the count is capped.
+#[test]
+fn the_worker_threads_of_a_build() {
+    use crate::Target;
+    use oska_check::limits::Limits;
+    let linux = Target::LinuxX86_64;
+    assert_eq!(crate::worker_threads(linux, Limits::NONE, 0), 0);
+    assert_eq!(crate::worker_threads(linux, Limits::NONE, 1), 0);
+    assert_eq!(crate::worker_threads(linux, Limits::NONE, 4), 4);
+    assert_eq!(crate::worker_threads(linux, Limits::NONE, 100_000), 255);
+    assert_eq!(
+        crate::worker_threads(Target::LinuxAarch64, Limits::NONE, 4),
+        0
+    );
+    let mut limited = Limits::NONE;
+    limited.timeout = Some(1000);
+    assert_eq!(crate::worker_threads(linux, limited, 4), 0);
 }
