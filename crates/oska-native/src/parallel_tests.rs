@@ -92,6 +92,16 @@ fn a_scope_left_early_waits_for_its_tasks() {
     same_threaded("a scope left early", src, "15990\n");
 }
 
+/// Forty tasks share one list and one text, each reading both and building
+/// a result from them, so every task retains and releases the same two
+/// reference counts at once; the program sums the results. A count that
+/// lost an update would free a value too early (a crash or a wrong sum) or
+/// never.
+#[test]
+fn many_tasks_share_one_value() {
+    same_threaded("one value shared", SHARED, "6880\n");
+}
+
 /// Two panicking tasks nobody joins: the first spawned is slow and the
 /// second is fast, so the second panics first on a worker. The end of the
 /// block must still report the first's panic, as the plain build does.
@@ -227,11 +237,11 @@ fn the_worker_threads_of_a_build() {
 /// The nightly stress test (`ci.yml`, job `native-stress`): every program
 /// of this file and of `atomic_tests` is built once for threads and once
 /// plain, and the threaded executable is run `OSKA_STRESS_RUNS` times
-/// (500 by default), each run's exit code, output and report equal to the
-/// plain run's. A race that shows once in a thousand runs shows here.
-/// Ignored in a plain `cargo test`: it takes minutes.
+/// (5 by default, so `cargo test` and `scripts/check.sh` run it; the
+/// nightly job sets 500), each run's exit code, output and report equal to
+/// the plain run's. A race that shows once in a thousand runs shows in the
+/// nightly job, not in a pull request.
 #[test]
-#[ignore = "the nightly stress test: `cargo test -p oska-native --lib parallel_stress -- --ignored`"]
 fn parallel_stress() {
     use super::atomic_tests::{
         build_exe, run_exe, CHAIN, EARLIER_PANIC_AT_A_LATER_JOIN, FIRST_PANIC, TASKS,
@@ -239,7 +249,7 @@ fn parallel_stress() {
     let runs = std::env::var("OSKA_STRESS_RUNS")
         .ok()
         .and_then(|n| n.parse::<usize>().ok())
-        .unwrap_or(500);
+        .unwrap_or(5);
     let programs = [
         ("counted results", COUNTED),
         ("join in a task", JOIN_IN_TASK),
@@ -247,6 +257,7 @@ fn parallel_stress() {
         ("scopes in a loop", SCOPES_IN_A_LOOP),
         ("a scope left early", LEFT_EARLY),
         ("slow earlier panic", SLOW_PANIC),
+        ("one value shared by many tasks", SHARED),
         ("tasks that allocate", TASKS),
         ("a chain of joins", CHAIN),
         ("first panic in spawn order", FIRST_PANIC),
@@ -413,5 +424,33 @@ fn main(io: Stdout) -> Result<(), IoError> {
         let _ = s.spawn(|| fast_boom(7))
     }
     io.println(\"not reached\")
+}
+";
+
+const SHARED: &str = "fn weigh(items: List<Int>, label: String, n: Int) -> Int {
+    var sum = 0
+    for item in items {
+        sum = sum + item
+    }
+    sum + label.len() * n
+}
+
+fn main(io: Stdout) -> Result<(), IoError> {
+    let items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    let label = \"shared\"
+    let total = scope |s| {
+        var tasks: List<Task<Int>> = []
+        var n = 0
+        while n < 40 {
+            tasks.push(s.spawn(|| weigh(items, label, n)))
+            n = n + 1
+        }
+        var all = 0
+        for t in tasks {
+            all = all + t.join()
+        }
+        all
+    }
+    io.println(\"{total}\")
 }
 ";

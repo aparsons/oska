@@ -337,13 +337,20 @@ jobs:
     # output and report. A race that shows once in a thousand runs shows
     # here, not in a pull request. Dispatch and the daily schedule only.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    # A build of oska-native's tests and about five minutes of runs.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    name: native-stress (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # A build of oska-native's tests and about five minutes of runs. A red
+    # nightly run blocks nothing (`gate` does not wait for it): read the
+    # scheduled runs of this workflow.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - run: cargo test -p oska-native --lib parallel_stress -- --ignored
+      - run: cargo test -p oska-native --lib parallel_stress
         env:
           OSKA_STRESS_RUNS: "500"
 
