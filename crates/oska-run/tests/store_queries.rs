@@ -609,6 +609,7 @@ fn the_query_code_adds_no_audit_site() {
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".expose("))
         .count();
-    // `reveal`, and the ML-DSA checkpoint key out of its `CryptoKey` (#1373).
-    assert_eq!(exposures, 2);
+    // `reveal`, and the ML-DSA-65 and -87 checkpoint keys out of their
+    // `CryptoKey` (#1373, #1372).
+    assert_eq!(exposures, 3);
 }
