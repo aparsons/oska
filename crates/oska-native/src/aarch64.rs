@@ -230,7 +230,7 @@ struct Emitter {
     lse: bool,
     /// For each function emitted, the words each of its instructions
     /// became (`trace`).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "inspect"))]
     ranges: Vec<Vec<std::ops::Range<usize>>>,
 }
 
@@ -270,10 +270,10 @@ impl Emitter {
         }
         let mut labels = vec![0usize; function.labels as usize];
         self.jumps.clear();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "inspect"))]
         self.ranges.push(Vec::new());
         for inst in &function.insts {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "inspect"))]
             let start = self.words.len();
             match inst {
                 Inst::Label(label) => {
@@ -283,7 +283,7 @@ impl Emitter {
                 }
                 other => self.inst(other),
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "inspect"))]
             if let Some(ranges) = self.ranges.last_mut() {
                 ranges.push(start..self.words.len());
             }
@@ -1176,7 +1176,7 @@ fn fits(offset: i64, bits: u32) -> bool {
 /// machine code does that a secret must not decide: its conditional
 /// branches (`b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`) and its loads and
 /// stores, by whether `sp` or the frame pointer addresses them.
-#[cfg(test)]
+#[cfg(any(test, feature = "inspect"))]
 #[expect(
     clippy::expect_used,
     reason = "test code: a failed expect fails the test"

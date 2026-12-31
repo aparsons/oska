@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+// The subject of `tests/mldsa_constant_time.rs`: a program that reaches
+// every operation of `std.mldsa` that handles a secret. It is compiled and
+// its machine code inspected, never run.
+
+use std.mldsa
+
+fn seed() -> Array<U8, 32> {
+    let made: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(Bytes.zeroed(32))
+    match made {
+        Ok(a) => a
+        Err(_) => todo()
+    }
+}
+
+fn run_44() -> Int {
+    match mldsa.keygen_44(seed()) {
+        Err(_) => 1
+        Ok(pair) => match mldsa.sign_44(pair.private_key, Bytes.new(), Bytes.new(), seed()) {
+            Err(_) => 2
+            Ok(sig) => if mldsa.verify_44(pair.public_key, Bytes.new(), Bytes.new(), sig) { 0 } else { 3 }
+        }
+    }
+}
+
+fn run_65() -> Int {
+    match mldsa.keygen_65(seed()) {
+        Err(_) => 1
+        Ok(pair) => match mldsa.sign_65(pair.private_key, Bytes.new(), Bytes.new(), seed()) {
+            Err(_) => 2
+            Ok(sig) => if mldsa.verify_65(pair.public_key, Bytes.new(), Bytes.new(), sig) { 0 } else { 3 }
+        }
+    }
+}
+
+fn run_87() -> Int {
+    match mldsa.keygen_87(seed()) {
+        Err(_) => 1
+        Ok(pair) => match mldsa.sign_87(pair.private_key, Bytes.new(), Bytes.new(), seed()) {
+            Err(_) => 2
+            Ok(sig) => if mldsa.verify_87(pair.public_key, Bytes.new(), Bytes.new(), sig) { 0 } else { 3 }
+        }
+    }
+}
+
+fn main(io: Stdout) {
+    let sum = run_44() + run_65() + run_87()
+    let _ = io.println("{sum}")
+}

@@ -18,7 +18,7 @@ use oska_check::program::{Callee, Expr, ExprKind, Type};
 use oska_syntax::Diagnostic;
 
 use super::Body;
-#[cfg(test)]
+#[cfg(any(test, feature = "inspect"))]
 use crate::ir::Inst;
 use crate::ir::{BinOp, Temp};
 
@@ -47,7 +47,7 @@ impl Body<'_, '_> {
         let pick = self.expr(cond)?;
         let a = self.expr(if_true)?;
         let b = self.expr(if_false)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "inspect"))]
         if BRANCHY.with(std::cell::Cell::get) {
             return Ok(self.branchy_select(pick, a, b));
         }
@@ -59,7 +59,7 @@ impl Body<'_, '_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "inspect"))]
 thread_local! {
     /// Whether this thread's lowering is deliberately broken: a choice is
     /// a branch on its condition, for the tests that show the guard
@@ -67,7 +67,7 @@ thread_local! {
     pub(crate) static BRANCHY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "inspect"))]
 impl Body<'_, '_> {
     /// The broken choice: `a` when `pick` is not 0, else `b`, by a branch.
     fn branchy_select(&mut self, pick: Temp, a: Temp, b: Temp) -> Temp {

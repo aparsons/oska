@@ -284,7 +284,7 @@ impl Target {
     /// For each function of `module`, for each of its instructions, what
     /// this target's machine code for it does that a secret must not
     /// decide (`constant_time.rs`'s tests).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "inspect"))]
     pub(crate) fn trace(self, module: &Module) -> Vec<Vec<Selected>> {
         match self {
             Target::LinuxAarch64 | Target::MacosAarch64 => aarch64::trace(module),
@@ -492,7 +492,7 @@ pub trait Code {
 
 /// The machine code of one instruction of the backend's code, as the
 /// constant-time tests see it ([`Target::trace`]).
-#[cfg(test)]
+#[cfg(any(test, feature = "inspect"))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Selected {
     /// Conditional branches.
