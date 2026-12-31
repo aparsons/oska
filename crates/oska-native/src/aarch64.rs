@@ -1179,7 +1179,7 @@ fn fits(offset: i64, bits: u32) -> bool {
 #[cfg(any(test, feature = "inspect"))]
 #[expect(
     clippy::expect_used,
-    reason = "test code: a failed expect fails the test"
+    reason = "inspection code, only in tests: a failed expect fails the test"
 )]
 pub(crate) fn trace(module: &Module) -> Vec<Vec<crate::target::Selected>> {
     let mut emitter = Emitter {

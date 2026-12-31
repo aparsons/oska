@@ -68,11 +68,7 @@ pub fn inspect(
         for (inst, code) in function.insts.iter().zip(selected) {
             report.conditional_branches += code.conditional_branches;
             report.other_accesses += code.other_accesses;
-            if !inst
-                .uses()
-                .iter()
-                .any(|&t| marked.get(t as usize) == Some(&true))
-            {
+            if !inst.uses().iter().any(|&t| marked[t as usize]) {
                 continue;
             }
             *report.functions.entry(function.name.clone()).or_default() += 1;
