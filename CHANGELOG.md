@@ -53,6 +53,7 @@ Every release's notes, newest first. A change users can see adds its line under 
 
 ### Security fixes
 
+- **A native program no longer leaves a piece of a `CryptoKey` in its stack after the key is wiped (#1361).** `CryptoKey.take`, `duplicate` and `expose` could leave 8 bytes of the key in a stack slot. Rebuild programs that hold keys. The `Secret<Bytes>` given to `CryptoKey.take` is still not wiped.
 - **A broken `.git` or `oska.toml` link no longer hides a workspace from the policy key check, and the Stop gate reads a package once (#1475).** A policy key in a directory marked only by a link that leads nowhere is now refused as inside the workspace: keep the key in the Oska home, or give a `--policy-key` outside. The Stop gate compares the text it checked with both `guard_base` and `HEAD`, so an edit made while it runs cannot change the answer.
 
 ## v0.7.0
