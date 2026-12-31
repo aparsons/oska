@@ -1,4 +1,5 @@
 import OskaFormal.Core.Syntax
+import OskaFormal.Core.Semantics
 
 /-!
 # Oska Core: the use-once rule (ADR 0082, ticket #1386)
@@ -33,7 +34,7 @@ mutual
     | .block ss v => Expr.usesStmts R s ss + Expr.usesOpt R s v
     | .match_ sc arms =>
       Expr.uses R s sc + Expr.usesGuards R s arms + Expr.usesBodies R s arms
-    | .closure _ _ caps _ _ _ => if caps.contains s then 1 else 0
+    | .closure _ h caps _ _ _ => if caps.contains s && decide (s < h) then 1 else 0
     | .result _ v => Expr.uses R s v
     | .try_ v _ => Expr.uses R s v
     | .neg v => Expr.uses R s v
@@ -135,7 +136,7 @@ mutual
     | .if_ c t e => Expr.lowUses R s c + min (Expr.lowUses R s t) (Expr.lowUsesOpt R s e)
     | .block ss v => Expr.lowUsesStmts R s ss + Expr.lowUsesOpt R s v
     | .match_ sc arms => Expr.lowUses R s sc + (Expr.lowUsesBodies R s arms).getD 0
-    | .closure _ _ caps _ _ _ => if caps.contains s then 1 else 0
+    | .closure _ h caps _ _ _ => if caps.contains s && decide (s < h) then 1 else 0
     | .result _ v => Expr.lowUses R s v
     | .try_ v _ => Expr.lowUses R s v
     | .neg v => Expr.lowUses R s v
@@ -356,6 +357,172 @@ mutual
       simp only [Expr.lowUsesBodies, Expr.usesBodies, Expr.usesGuards]
       cases hh : Expr.lowUsesBodies R s arms <;> simp [hh] at h2 ⊢ <;> omega
 end
+
+/-- A closed value reads no slot: no count of it is above 0. -/
+def Closed (R : RefParams) (v : Expr) : Prop :=
+  ∀ i, Expr.uses R i v = 0 ∧ Expr.lowUses R i v = 0
+
+theorem usesBorrowed_closed (R : RefParams) {v : Expr} (h : Closed R v) (s : Nat) :
+    Expr.usesBorrowed R s v = 0 := by
+  cases v <;> first | rfl | (simp only [Expr.usesBorrowed]; try exact (h s).1)
+
+theorem lowUsesBorrowed_closed (R : RefParams) {v : Expr} (h : Closed R v) (s : Nat) :
+    Expr.lowUsesBorrowed R s v = 0 := by
+  cases v <;> first | rfl | (simp only [Expr.lowUsesBorrowed]; try exact (h s).2)
+
+theorem shiftCaptures_contains (cs : List Nat) (i : Nat) :
+    (shiftCaptures cs).contains i = cs.contains (i + 1) := by
+  apply Bool.eq_iff_iff.2
+  simp only [List.contains_iff_exists_mem_beq, shiftCaptures, List.mem_filterMap]
+  constructor
+  · rintro ⟨a, ⟨c, hc, hca⟩, hb⟩
+    by_cases h0 : c = 0
+    · simp [h0] at hca
+    · simp [h0] at hca
+      subst hca
+      simp at hb
+      exact ⟨c, hc, by simp; omega⟩
+  · rintro ⟨a, ha, hb⟩
+    simp at hb
+    subst hb
+    exact ⟨i, ⟨i + 1, ha, by simp⟩, by simp⟩
+
+theorem usesBorrowed_nonlocal (R : RefParams) (s : Nat) {a : Expr}
+    (h : ∀ n, a ≠ .local_ n) : Expr.usesBorrowed R s a = Expr.uses R s a := by
+  cases a with
+  | local_ n => exact absurd rfl (h n)
+  | _ => simp [Expr.usesBorrowed]
+
+theorem subst_nonlocal (v : Expr) {a : Expr} (h : ∀ n, a ≠ .local_ n) :
+    ∀ n, Expr.subst v a ≠ .local_ n := by
+  intro n
+  cases a with
+  | local_ m => exact absurd rfl (h m)
+  | closure ps hh cs cf ret body => cases hh <;> simp [Expr.subst]
+  | _ => simp [Expr.subst]
+
+mutual
+  /-- Putting a closed value for slot 0 keeps the move count of every other
+  slot, which the substitution renumbers: a call or a `let` step does not
+  change what the rest of the body moves. -/
+  theorem Expr.uses_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ e : Expr, Expr.uses R i (Expr.subst v e) = Expr.uses R (i + 1) e
+    | .unit | .int _ | .bool _ | .str _ | .path _ | .cap _ _ | .ioError
+    | .var_ _ | .scopeHandle | .taskHandle _ => by simp [Expr.subst, Expr.uses]
+    | .local_ 0 => by simp [Expr.subst, Expr.uses, (hv i).1]
+    | .local_ (n + 1) => by simp [Expr.subst, Expr.uses]
+    | .result _ e => by simp only [Expr.subst, Expr.uses]; exact Expr.uses_subst R hv i e
+    | .try_ e _ => by simp only [Expr.subst, Expr.uses]; exact Expr.uses_subst R hv i e
+    | .frame e => by simp only [Expr.subst, Expr.uses]; exact Expr.uses_subst R hv i e
+    | .neg e => by simp only [Expr.subst, Expr.uses]; exact Expr.uses_subst R hv i e
+    | .not e => by simp only [Expr.subst, Expr.uses]; exact Expr.uses_subst R hv i e
+    | .field e _ => by simp only [Expr.subst, Expr.uses]; exact Expr.uses_subst R hv i e
+    | .scope e => by simp only [Expr.subst, Expr.uses]; exact Expr.uses_subst R hv i e
+    | .binary _ l r => by
+      simp only [Expr.subst, Expr.uses, Expr.uses_subst R hv i l, Expr.uses_subst R hv i r]
+    | .cell w b => by
+      simp only [Expr.subst, Expr.uses, Expr.uses_subst R hv i w, Expr.uses_subst R hv i b]
+    | .method _ w b => by
+      simp only [Expr.subst, Expr.uses, Expr.uses_subst R hv i w, Expr.uses_subst R hv i b]
+    | .call f args => by
+      simp only [Expr.subst, Expr.uses]
+      exact Expr.usesCall_subst R hv i f 0 args
+    | .construct _ _ fs => by
+      simp only [Expr.subst, Expr.uses]; exact Expr.usesList_subst R hv i fs
+    | .builtin _ args => by
+      simp only [Expr.subst, Expr.uses]; exact Expr.usesList_subst R hv i args
+    | .mutCall _ _ args => by
+      simp only [Expr.subst, Expr.uses]; exact Expr.usesList_subst R hv i args
+    | .callValue c args => by
+      simp only [Expr.subst, Expr.uses, Expr.uses_subst R hv i c, Expr.usesList_subst R hv i args]
+    | .scopeRun ts b => by
+      simp only [Expr.subst, Expr.uses, Expr.usesList_subst R hv i ts, Expr.uses_subst R hv i b]
+    | .if_ c t e => by
+      simp only [Expr.subst, Expr.uses, Expr.uses_subst R hv i c, Expr.uses_subst R hv i t,
+        Expr.usesOpt_subst R hv i e]
+    | .block ss val => by
+      simp only [Expr.subst, Expr.uses, Expr.usesStmts_subst R hv i ss,
+        Expr.usesOpt_subst R hv i val]
+    | .match_ sc arms => by
+      simp only [Expr.subst, Expr.uses, Expr.uses_subst R hv i sc,
+        Expr.usesGuards_subst R hv i arms, Expr.usesBodies_subst R hv i arms]
+    | .closure ps 0 cs cf ret body => by
+      simp [Expr.subst, Expr.uses]
+    | .closure ps (h + 1) cs cf ret body => by
+      simp only [Expr.subst, Expr.uses, shiftCaptures_contains]
+      by_cases hc : cs.contains (i + 1) = true
+      · by_cases hl : i < h
+        · have : i + 1 < h + 1 := by omega
+          simp [hl, this]
+        · have : ¬ i + 1 < h + 1 := by omega
+          simp [hl, this]
+      · simp
+
+  theorem Expr.usesCall_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat)
+      (f : String) :
+      ∀ (k : Nat) (args : List Expr),
+        Expr.usesCall R i f k (Expr.substList v args) = Expr.usesCall R (i + 1) f k args
+    | _, [] => by simp [Expr.substList, Expr.usesCall]
+    | k, a :: rest => by
+      simp only [Expr.substList, Expr.usesCall, Expr.usesCall_subst R hv i f (k + 1) rest]
+      have hb : Expr.usesBorrowed R i (Expr.subst v a) = Expr.usesBorrowed R (i + 1) a := by
+        by_cases hl : ∃ n, a = .local_ n
+        · obtain ⟨n, rfl⟩ := hl
+          cases n <;> simp [Expr.subst, Expr.usesBorrowed, usesBorrowed_closed R hv]
+        · have hn : ∀ n, a ≠ .local_ n := fun n h => hl ⟨n, h⟩
+          rw [usesBorrowed_nonlocal R _ (subst_nonlocal v hn), usesBorrowed_nonlocal R _ hn]
+          exact Expr.uses_subst R hv i a
+      rw [hb, Expr.uses_subst R hv i a]
+
+  theorem Expr.usesList_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ es : List Expr, Expr.usesList R i (Expr.substList v es) = Expr.usesList R (i + 1) es
+    | [] => by simp [Expr.substList, Expr.usesList]
+    | e :: es => by
+      simp only [Expr.substList, Expr.usesList, Expr.uses_subst R hv i e,
+        Expr.usesList_subst R hv i es]
+
+  theorem Expr.usesOpt_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ e : Option Expr, Expr.usesOpt R i (Expr.substOpt v e) = Expr.usesOpt R (i + 1) e
+    | none => by simp [Expr.substOpt, Expr.usesOpt]
+    | some e => by simp only [Expr.substOpt, Expr.usesOpt]; exact Expr.uses_subst R hv i e
+
+  theorem Expr.usesStmts_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ ss : List Stmt, Expr.usesStmts R i (Expr.substStmts v ss) = Expr.usesStmts R (i + 1) ss
+    | [] => by simp [Expr.substStmts, Expr.usesStmts]
+    | .let_ _ _ e :: ss => by
+      simp only [Expr.substStmts, Expr.usesStmts, Expr.uses_subst R hv i e,
+        Expr.usesStmts_subst R hv i ss]
+    | .expr e :: ss => by
+      simp only [Expr.substStmts, Expr.usesStmts, Expr.uses_subst R hv i e,
+        Expr.usesStmts_subst R hv i ss]
+    | .var_ _ e :: ss => by
+      simp only [Expr.substStmts, Expr.usesStmts, Expr.uses_subst R hv i e,
+        Expr.usesStmts_subst R hv i ss]
+    | .assign _ e :: ss => by
+      simp only [Expr.substStmts, Expr.usesStmts, Expr.uses_subst R hv i e,
+        Expr.usesStmts_subst R hv i ss]
+
+  theorem Expr.usesGuards_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ arms : List Arm, Expr.usesGuards R i (Expr.substArms v arms) = Expr.usesGuards R (i + 1) arms
+    | [] => by simp [Expr.substArms, Expr.usesGuards]
+    | .mk _ g _ :: arms => by
+      simp only [Expr.substArms, Expr.usesGuards, Expr.usesOpt_subst R hv i g,
+        Expr.usesGuards_subst R hv i arms]
+
+  theorem Expr.usesBodies_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ arms : List Arm, Expr.usesBodies R i (Expr.substArms v arms) = Expr.usesBodies R (i + 1) arms
+    | [] => by simp [Expr.substArms, Expr.usesBodies]
+    | .mk _ _ b :: arms => by
+      simp only [Expr.substArms, Expr.usesBodies, Expr.uses_subst R hv i b,
+        Expr.usesBodies_subst R hv i arms]
+end
+
+/-- A closed value put for slot 0 keeps every other slot's affine rule. -/
+theorem AffineOk.subst {R : RefParams} {v : Expr} (hv : Closed R v) {i : Nat} {e : Expr}
+    (h : AffineOk R (i + 1) e) : AffineOk R i (Expr.subst v e) := by
+  unfold AffineOk at *
+  rw [Expr.uses_subst R hv i e]
+  exact h
 
 end Ownership
 end OskaFormal.Core
