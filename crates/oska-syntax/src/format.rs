@@ -26,8 +26,9 @@
 //! moved. A comment's trailing whitespace is dropped.
 
 use crate::ast::{
-    Arg, Attribute, BinaryOp, Block, Expr, ExprKind, Field, Fields, FnDecl, GenericParam, Item,
-    ItemKind, MatchArm, Module, Pattern, PatternKind, Stmt, StmtKind, Type, TypeKind, Visibility,
+    Arg, AssocLength, Attribute, BinaryOp, Block, Expr, ExprKind, Field, Fields, FnDecl,
+    GenericParam, Item, ItemKind, MatchArm, Module, Pattern, PatternKind, Stmt, StmtKind, Type,
+    TypeKind, Visibility,
 };
 use crate::{
     lex_with_comments, module_to_tree, parse_module, Comment, Diagnostic, Punct, Span, Token,
@@ -668,6 +669,7 @@ impl Printer<'_> {
             ]),
             ItemKind::Struct(decl) => {
                 let mut parts = vec![
+                    text(use_once_prefix(decl.use_once)),
                     text(if decl.cap { "cap struct " } else { "struct " }),
                     text(&decl.name.name),
                     self.generics(&decl.generics),
@@ -684,6 +686,7 @@ impl Printer<'_> {
             }
             ItemKind::Enum(decl) => {
                 let mut parts = vec![
+                    text(use_once_prefix(decl.use_once)),
                     text(if decl.cap { "cap enum " } else { "enum " }),
                     text(&decl.name.name),
                     self.generics(&decl.generics),
@@ -726,24 +729,36 @@ impl Printer<'_> {
                 }
                 parts.push(self.ty(&decl.target));
                 parts.push(text(" "));
-                parts.push(self.methods(&decl.methods));
+                parts.push(self.methods(&decl.methods, &decl.lengths));
                 cat(parts)
             }
             ItemKind::Trait(decl) => cat(vec![
                 text(format!("trait {}", decl.name.name)),
                 self.generics(&decl.generics),
                 text(" "),
-                self.methods(&decl.methods),
+                self.methods(&decl.methods, &decl.lengths),
             ]),
         });
         cat(parts)
     }
 
-    fn methods(&self, methods: &[Item]) -> Doc {
-        if methods.is_empty() {
+    fn methods(&self, methods: &[Item], lengths: &[AssocLength]) -> Doc {
+        if methods.is_empty() && lengths.is_empty() {
             return text("{}");
         }
-        let entries: Vec<(Span, Doc)> = methods.iter().map(|m| (m.span, self.item(m))).collect();
+        let mut entries: Vec<(Span, Doc)> =
+            methods.iter().map(|m| (m.span, self.item(m))).collect();
+        for length in lengths {
+            let doc = match &length.value {
+                None => text(format!("const {}: Int", length.name.name)),
+                Some(value) => cat(vec![
+                    text(format!("const {} = ", length.name.name)),
+                    self.ty(value),
+                ]),
+            };
+            entries.push((length.span, doc));
+        }
+        entries.sort_by_key(|(span, _)| span.start);
         let (lo, hi) = self.bounds(&entries, 0, 0);
         cat(vec![
             text("{"),
@@ -817,14 +832,24 @@ impl Printer<'_> {
         if let Some(receiver) = &decl.receiver {
             items.push((
                 receiver.span,
-                text(if receiver.mutable { "var self" } else { "self" }),
+                text(if receiver.consuming {
+                    "own self"
+                } else if receiver.mutable {
+                    "var self"
+                } else {
+                    "self"
+                }),
             ));
         }
         for param in &decl.params {
             items.push((
                 param.span,
                 cat(vec![
-                    text(format!("{}: ", param.name.name)),
+                    text(format!(
+                        "{}{}: ",
+                        if param.by_ref { "ref " } else { "" },
+                        param.name.name
+                    )),
                     self.ty(&param.ty),
                 ]),
             ));
@@ -1293,5 +1318,14 @@ fn length_precedence(op: BinaryOp) -> u8 {
     match op {
         BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 2,
         _ => 1,
+    }
+}
+
+/// The text that starts a declaration with a use-once marker (ADR 0082).
+fn use_once_prefix(marker: Option<crate::ast::UseOnce>) -> &'static str {
+    match marker {
+        Some(crate::ast::UseOnce::Affine) => "affine ",
+        Some(crate::ast::UseOnce::Linear) => "linear ",
+        None => "",
     }
 }

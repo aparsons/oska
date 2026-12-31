@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. It reopens the "fixed-size arrays" item that [ADR 0031](0031-list-gets-set-pop-and-truncate-and-no-fixed-arrays-iterators-tuples-or-literals-yet.md) put off, and ADR 0031 named FFI and packed buffers as the reasons to reopen it.
+Accepted. Built in the post-quantum spec (#1358). It reopens the "fixed-size arrays" item that [ADR 0031](0031-list-gets-set-pop-and-truncate-and-no-fixed-arrays-iterators-tuples-or-literals-yet.md) put off, and ADR 0031 named FFI and packed buffers as the reasons to reopen it.
 
 ## Decision
 

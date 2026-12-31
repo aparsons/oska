@@ -17,8 +17,8 @@ USAGE:
                                            tree of a file with syntax errors,
                                            with an error node for each broken
                                            item
-    oskac check [path | -] [--format=json] [--release] [--no-cache]
-                [--locked] [--package-cache=<dir>]
+    oskac check [path | -] [--format=json] [--release] [--no-cache] [--today DATE]
+                [--fips] [--locked] [--package-cache=<dir>]
                 [--baseline=<file> | --update-baseline=<file> | --grant=<file>
                 | --guard <base>]
                 [--policy=<file>] [--policy-key=<public-key>]
@@ -198,6 +198,16 @@ USAGE:
                                            or of one function: the same JSON
                                            as the authority part of check
                                            --format=json; read-only
+    oskac crypto [path] [--baseline=<file> | --update-baseline=<file>]
+                 [--today DATE]
+                                           Print the crypto report of the
+                                           program: a CycloneDX CBOM of each
+                                           algorithm and parameter set its
+                                           code reaches, with call sites, NIST
+                                           level, quantum status and the
+                                           policy's verdict; compare it with a
+                                           saved report (exit code 3 on any
+                                           change) or write one
     oskac verify [path] [--baseline=<file>] [--json]
                                            One verdict on whether this is ready:
                                            the release check, the authority
@@ -309,6 +319,9 @@ pub(crate) struct Flags {
     /// `--no-identify`: `oskac self check` does not compare this binary with
     /// the release's signed checksums.
     pub(crate) no_identify: bool,
+    /// `--fips`: `oskac check` also holds the program to FIPS mode, which
+    /// refuses X25519 used alone (ADR 0061, ticket #1374).
+    pub(crate) fips: bool,
     /// `--tables`: `oskac lex` prints the lexer's keyword, operator and
     /// literal tables as JSON instead of a file's tokens.
     pub(crate) tables: bool,
@@ -437,6 +450,13 @@ impl CommandLine {
                     // `-o` with no path: the usage error says what is wrong.
                     None => line.missing_value(arg),
                 },
+                "--today" => match args.next() {
+                    Some(date) => crate::policy_date::given(date),
+                    None => line.refuse_usage("--today needs a date after it, such as 2031-01-01"),
+                },
+                date if date.starts_with("--today=") => {
+                    crate::policy_date::given(date["--today=".len()..].to_string());
+                }
                 "--target" => match args.next() {
                     Some(target) => line.target = Some(target),
                     None => line.missing_value(arg),
@@ -546,6 +566,7 @@ impl CommandLine {
                 "--no-agent-files" => line.flags.no_agent_files = true,
                 "--update" => line.flags.update = true,
                 "--no-identify" => line.flags.no_identify = true,
+                "--fips" => line.flags.fips = true,
                 "--tables" => line.flags.tables = true,
                 "--recover" => line.flags.recover = true,
                 "--allow-downgrade" => line.flags.allow_downgrade = true,
@@ -753,6 +774,7 @@ mod tests {
                 no_agent_files: false,
                 update: false,
                 no_identify: false,
+                fips: false,
                 tables: false,
                 recover: false,
                 allow_downgrade: false,
@@ -877,6 +899,8 @@ mod tests {
         &["--grant=g.json"],
         &["--guard", "HEAD"],
         &["--event=stop"],
+        &["--today", "2031-01-01"],
+        &["--fips"],
     ];
 
     /// Each command and mode, whether the policy gates it, and the flags it
@@ -887,8 +911,8 @@ mod tests {
         ("lex f.osk", false, "--tables"),
         ("lex --tables", false, "--tables"),
         ("parse f.osk", false, "--recover"),
-        ("check f.osk", true, "--release --no-cache --baseline --update-baseline --grant --guard --locked --package-cache --policy --policy-key"),
-        ("check -", true, "--release --no-cache --baseline --update-baseline --grant --locked --package-cache --policy --policy-key"),
+        ("check f.osk", true, "--release --no-cache --baseline --update-baseline --grant --today --fips --guard --locked --package-cache --policy --policy-key"),
+        ("check -", true, "--release --no-cache --baseline --update-baseline --grant --today --fips --locked --package-cache --policy --policy-key"),
         ("run f.osk", true, "--interpret --no-cache --grant --max-steps --timeout --max-output --max-memory --workers --locked --package-cache --policy --policy-key"),
         ("test f.osk", false, "--integration --interpret --no-cache --filter --seed --workers --update --coverage --coverage-lcov --locked --package-cache"),
         ("test f.osk --integration", true, "--integration --interpret --no-cache --filter --seed --workers --update --coverage --coverage-lcov --locked --package-cache --policy --policy-key"),
@@ -911,6 +935,7 @@ mod tests {
         ("explain-type T", false, ""),
         ("effects", false, "--function"),
         ("verify", false, "--baseline"),
+        ("crypto", false, "--baseline --update-baseline --today"),
         ("explain E0001", false, ""),
         ("doc", false, ""),
         ("new app", false, "--lib --no-agent-files"),

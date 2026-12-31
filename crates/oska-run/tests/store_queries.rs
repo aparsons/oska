@@ -598,15 +598,17 @@ fn text_from_a_scanned_row_stays_untrusted() {
 #[test]
 fn the_query_code_adds_no_audit_site() {
     let source = include_str!("../../oska-check/src/std/store.osk");
-    // The one audit site is the approval summary of the agent tools (#1074).
+    // Two audit sites, neither in the query code: the approval summary of the
+    // agent tools (#1074) and the ML-DSA checkpoint signature bytes (#1373).
     let audits = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".assume_trusted("))
         .count();
-    assert_eq!(audits, 1);
+    assert_eq!(audits, 2);
     let exposures = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".expose("))
         .count();
-    assert_eq!(exposures, 1);
+    // `reveal`, and the ML-DSA checkpoint key out of its `CryptoKey` (#1373).
+    assert_eq!(exposures, 2);
 }

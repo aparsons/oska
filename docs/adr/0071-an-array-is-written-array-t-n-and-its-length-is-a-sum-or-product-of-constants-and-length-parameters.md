@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. It carries out [ADR 0064](0064-fixed-size-arrays-and-const-generics-are-built-before-the-post-quantum-algorithms.md) (spec #1255) and reopens the "fixed-size arrays" item of [ADR 0031](0031-list-gets-set-pop-and-truncate-and-no-fixed-arrays-iterators-tuples-or-literals-yet.md).
+Accepted. Amended 2026-12-27 by the section "Amendment: associated lengths" below (decided by Adam, cards of 2026-12-27; needs his yes on the pull request). It carries out [ADR 0064](0064-fixed-size-arrays-and-const-generics-are-built-before-the-post-quantum-algorithms.md) (spec #1255) and reopens the "fixed-size arrays" item of [ADR 0031](0031-list-gets-set-pop-and-truncate-and-no-fixed-arrays-iterators-tuples-or-literals-yet.md).
 
 ## Decision
 
@@ -43,3 +43,28 @@ A `+` and `*` rule keeps the checker decidable and keeps error messages short. N
 - `GLOSSARY.md` defines **Array** and **Length parameter**, and `docs/design.md` has a section on both. ADR 0031 and ADR 0064 carry a note that points here.
 - Core IR export refuses a program with an array, with the reason that arrays are outside Oska Core.
 - #645 (canary placement for local arrays under `--harden`) may apply to a packed array; the native ticket checks it.
+
+## Amendment: associated lengths
+
+Spec #1358 builds a generic hybrid key exchange, one combinator that joins any two key-encapsulation mechanisms. Its shares need exact array types such as `Array<U8, A.EK + B.EK>`. The length rule above cannot read a length from a trait, so a combinator over a `Kem` trait would lose its static size checks. Adam decided on 2026-12-27 to widen the rule rather than check lengths at run time.
+
+- **Syntax.** A trait may declare associated lengths: `trait Kem { const EK: Int; const CT: Int; const SS: Int }`. An impl gives each a value: `impl Kem for MlKem768 { const EK = 1184 }`. The name is upper snake case. A length may then be written `A.EK`, which is a new kind of atom beside a literal and a length parameter, and it may be summed and multiplied as before.
+- **Where `A.EK` may be written.** Only on a type parameter that is bound to a trait declaring `EK` (`fn f<A: Kem>(...) -> Array<U8, A.EK>`), and as `Self.EK` inside that trait and its impls. A concrete type is not allowed (`MlKem768.EK` in a length is `E0455`); widen the rule by a further amendment when an algorithm needs it.
+- **An impl's value.** A literal, or a sum or product of literals and of associated lengths of the impl's own type parameters: `impl<A: Kem, B: Kem> Kem for Hybrid<A, B> { const EK = A.EK + B.EK }`. So a hybrid can itself be a `Kem`, and hybrids nest. Anything else (subtraction, division, a call, a run-time value) is `E0457`.
+- **Equality.** The checker keeps `A.EK` as an atom in the normal form of ADR 0071. Two lengths that differ in the normal form are different types, as before. When a type argument becomes a concrete type, the atom is replaced by that impl's value (a finite substitution: an impl value reads only its own parameters, so there is no cycle) and the sum or product is normalized again. A generic body is still checked once, against its parameters.
+- **Errors.** `E0455`: an associated length written on something other than a bound type parameter or `Self`, or a name the bound trait does not declare. `E0456`: an impl that gives no value for a length its trait declares, or gives one the trait does not declare. `E0457`: an impl value outside the rule.
+- **Not changed.** Arrays remain outside Oska Core. There is no `where` clause. A trait's methods can use `A.EK` in their signatures, and a default method can use `Self.EK`.
+
+### Why
+
+- **Associated lengths, not length parameters on the trait (`trait Kem<const EK: Int, ...>`).** Rejected for this use: every user of the combinator would carry six or more named lengths, and the errors would show them all. Associated lengths state each size once, on the impl.
+- **Literals only in an impl.** Rejected: a hybrid could not itself be a `Kem`, so hybrids could not nest and TLS could not treat all groups alike.
+- **Concrete names in lengths (`MlKem768.EK`).** Rejected for now: a type name in a length needs the module-path resolution that a type does, a new parser and formatter case, and a refactor of `std.mlkem` and `std.mldsa`, for no gain the hybrid needs.
+
+### Consequences
+
+- `oska-syntax` parses `const NAME: Int` in a trait, `const NAME = <length>` in an impl, and `A.NAME` in a length; `oskac fmt`, `oskac doc` and the language server show them.
+- `oska-check`'s `length.rs` gains one atom kind and the substitution at instantiation; impl checking reports `E0455` to `E0457`.
+- `std.hybrid` is rebuilt as the generic combinator over a `Kem` trait that `std.mlkem` and `std.x25519` implement, and X25519MLKEM768 becomes an instance of it. `std.tls` picks the implementation for a group code from the groups it lists, and a fake HQC-sized KEM is another instance.
+- `GLOSSARY.md` and `docs/design.md` describe associated lengths.
+

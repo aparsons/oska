@@ -952,6 +952,7 @@ impl Core<'_> {
             ExprKind::Scope(body) => self.scope_expr(e, span, body)?,
             ExprKind::SchedScope { .. } => return refuse("a `scope` that holds `Sched`", span),
             ExprKind::Unsupported(what) => return refuse(what.clone(), span),
+            ExprKind::Length(_) => return refuse("a length that is not known".to_string(), span),
         })
     }
 

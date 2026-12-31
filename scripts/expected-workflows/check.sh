@@ -15,8 +15,9 @@
 #             the latest run of a check counts, so a re-run can clear it;
 #   SKIPPED   a check was skipped and nothing excuses it. Two skips are
 #             excused: the macos jobs of macos.yml (pushes to main and
-#             spec/**, dispatch and a daily run) and the cross-build jobs of
-#             ci.yml (pushes to spec/**, dispatch and the daily schedule),
+#             spec/**, dispatch and a daily run), the cross-build jobs of
+#             ci.yml (pushes to spec/**, dispatch and the daily schedule)
+#             and its native-stress job (dispatch and the daily schedule),
 #             which never run for a pull request (#711),
 #             and the release jobs attest, sign, publish and tag-image, which
 #             release.yml runs only for a pushed tag;
@@ -127,7 +128,7 @@ import json, re, sys
 
 checks = json.load(open(sys.argv[1]))
 docs_only = sys.argv[2] == "true"
-by_design = re.compile(r"^(macos|cross-build|attest|sign|publish|tag-image)\b")  # never run for a pull request
+by_design = re.compile(r"^(macos|cross-build|native-stress|attest|sign|publish|tag-image)\b")  # never run for a pull request
 gated = re.compile(r"^(musl|wasm|gate)\b")  # skipped for a docs-only change
 latest = {}
 for c in sorted(checks, key=lambda c: c["id"]):

@@ -18,11 +18,26 @@
 #                           a script that prints `oskac X.Y.Z`: update is the
 #                           good site (releases 0.5.0, 0.6.0 and 0.7.0, the
 #                           latest), the others differ in one way each
+#   test_mldsa_key.pub      the ML-DSA-65 key line the test build pins (ADR
+#                           0061, ticket #1372); site/mldsa_*/ hold releases
+#                           v0.8.0 to v0.8.2 signed with both keys, or not
+#
+# Needs OSKAC, an oskac binary: it builds scripts/release/mldsa-keygen.osk and
+# mldsa-sign.osk, which make and use the throwaway ML-DSA key.
 set -euo pipefail
 cd "$(dirname "$0")"
+root=$(git rev-parse --show-toplevel)
+oskac=${OSKAC:?set OSKAC to an oskac binary}
+tools=$(mktemp -d)
+trap 'rm -rf "$tools"' EXIT
 
-rm -rf site exe test_key test_key.pub
+rm -rf site exe test_key test_key.pub test_mldsa_key.pub
 ssh-keygen -q -t ed25519 -N '' -C oska-test-key -f test_key
+"$oskac" build "$root/scripts/release/mldsa-keygen.osk" -o "$tools/mldsa-keygen" >/dev/null
+"$oskac" build "$root/scripts/release/mldsa-sign.osk" -o "$tools/mldsa-sign" >/dev/null
+mldsa_keys=$("$tools/mldsa-keygen")
+printf '%s\n' "$mldsa_keys" | sed -n 1p > test_mldsa_key.pub
+mldsa_seed=$(printf '%s\n' "$mldsa_keys" | sed -n 2p)
 mkdir -p exe
 printf 'a stand-in for the running oskac, as released\n' > exe/genuine
 printf 'a stand-in for the running oskac, as released, then edited\n' > exe/modified
@@ -89,5 +104,27 @@ binary site/update_wrong_version 0.7.0 0.9.9
 # A SHA256SUMS changed after it was signed.
 update_site update_bad_sums
 sed -i "s/$(sha256sum site/update_bad_sums/releases/v0.7.0/oskac-fixture | cut -d' ' -f1)/$(printf '%064d' 0)/" site/update_bad_sums/releases/v0.7.0/SHA256SUMS
+
+# ---- ML-DSA-65 (ADR 0061, ticket #1372) ----------------------------------
+# mldsa_sign <release-dir>: SHA256SUMS.mldsa.sig with the throwaway key.
+mldsa_sign() {
+  printf '%s\n' "$mldsa_seed" | "$tools/mldsa-sign" "$1" test_mldsa_key.pub >/dev/null
+}
+mldsa_site() {
+  index "site/$1" 5 2019-12-01T00:00:00Z 2099-01-01T00:00:00Z "$2" oska-index
+  release "site/$1" "$2"
+}
+# Both signatures, at the first release that must have both.
+mldsa_site mldsa_ok 0.8.2
+mldsa_sign site/mldsa_ok/releases/v0.8.2
+# The Ed25519 signature only, inside the window and at its end.
+mldsa_site mldsa_window 0.8.0
+mldsa_site mldsa_missing 0.8.2
+# A signature that was changed after signing (one hex digit).
+mldsa_site mldsa_bad 0.8.2
+mldsa_sign site/mldsa_bad/releases/v0.8.2
+sig=site/mldsa_bad/releases/v0.8.2/SHA256SUMS.mldsa.sig
+first=$(sed -n 's/^signature: \(.\).*/\1/p' "$sig")
+if [ "$first" = 0 ]; then sed -i 's/^signature: 0/signature: 1/' "$sig"; else sed -i "s/^signature: $first/signature: 0/" "$sig"; fi
 
 rm test_key # the private half is never committed

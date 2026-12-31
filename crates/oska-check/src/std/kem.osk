@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.kem`: a key encapsulation mechanism as a trait, and the hybrid of two
+// of them. A module sees it only after `use std.kem`.
+//
+// A `Kem` is a value that names a parameter set, such as `mlkem.MlKem768()`
+// or `X25519()`. The trait declares six lengths (ADR 0071,
+// "associated lengths"): `EK` (the public key, which a hybrid exchange calls
+// the client share), `DK` (the secret key), `CT` (the ciphertext, the server
+// share), `SS` (the shared secret), `KEYGEN` (the secret random bytes
+// `keygen` takes) and `ENCAPS` (the secret random bytes `encapsulate` takes).
+// Every value in the three methods has its length in its type, so a key of
+// one set cannot be given to another.
+//
+// `Hybrid<A, B>` is itself a `Kem`, with each length the sum of its parts:
+// its public key is `A`'s then `B`'s, its ciphertext likewise, and its
+// shared secret is `A`'s then `B`'s (RFC 10024 for X25519MLKEM768). A hybrid
+// of hybrids is a hybrid.
+//
+// Randomness is an argument, so that known-answer data can drive it. It
+// arrives as a `CryptoKey`: one owner, wiped when the last owner goes out of
+// scope. A shared secret leaves as one too.
+//
+// This code is hand-written and has not been audited (ADR 0012). The audit
+// sites are the `expose()` calls that split and join key bytes.
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference.
+
+use std.x25519
+
+// What can go wrong.
+pub enum KemError {
+    // A key, share or ciphertext has the wrong length for its type.
+    Size,
+    // The random bytes have the wrong length.
+    BadRandomness,
+    // A public key is not valid for its algorithm.
+    InvalidKey,
+    // A point of small order, which gives a shared secret of all zeros.
+    SmallOrder,
+}
+
+// A key pair: the public key (`EK` bytes) to send, and the secret key
+// (`DK` bytes), which is moved, never copied.
+pub affine struct KemKeys<const EK: Int, const DK: Int> { pub public: Array<U8, EK>, pub secret: CryptoKey<DK> }
+
+// What `encapsulate` makes: the ciphertext (`CT` bytes) to send back, and
+// the shared secret (`SS` bytes).
+pub affine struct KemOutput<const CT: Int, const SS: Int> { pub ciphertext: Array<U8, CT>, pub shared_secret: CryptoKey<SS> }
+
+// A key encapsulation mechanism: the key pair from randomness, the
+// ciphertext and shared secret from a peer's public key and randomness, and
+// the shared secret from a ciphertext and the secret key.
+pub trait Kem {
+    const EK: Int
+    const DK: Int
+    const CT: Int
+    const SS: Int
+    const KEYGEN: Int
+    const ENCAPS: Int
+
+    // A key pair from `KEYGEN` secret random bytes.
+    fn keygen(self, random: CryptoKey<Self.KEYGEN>) -> Result<KemKeys<Self.EK, Self.DK>, KemError>
+
+    // The ciphertext and shared secret for the public key `share`, from
+    // `ENCAPS` secret random bytes. An invalid public key is an error.
+    fn encapsulate(self, share: Array<U8, Self.EK>, random: CryptoKey<Self.ENCAPS>) -> Result<KemOutput<Self.CT, Self.SS>, KemError>
+
+    // The shared secret from `ciphertext` and the secret key. The secret key
+    // is only read.
+    fn decapsulate(self, ref secret: CryptoKey<Self.DK>, ciphertext: Array<U8, Self.CT>) -> Result<CryptoKey<Self.SS>, KemError>
+
+    // The lengths above as numbers, for code generic over a `Kem`, which
+    // has them only as types: a hybrid splits and joins buffers at these
+    // points. Each is the value of the length of the same name, and a test
+    // holds them to it for every instance in `std`. An instance of your own
+    // that gets one wrong makes its hybrids fail with `Size`, not read out of
+    // bounds.
+    fn ek_width(self) -> Int
+    fn dk_width(self) -> Int
+    fn ct_width(self) -> Int
+    fn ss_width(self) -> Int
+    fn keygen_width(self) -> Int
+    fn encaps_width(self) -> Int
+}
+
+// Two `Kem`s run side by side: `first`'s bytes come before `second`'s in
+// every key, ciphertext and shared secret. X25519MLKEM768 is
+// `Hybrid(first: mlkem.MlKem768(), second: X25519())`.
+pub struct Hybrid<A, B> { pub first: A, pub second: B }
+
+// `n` bytes of `from`, from `at`.
+fn secret_part(from: Secret<Bytes>, at: Int, n: Int) -> Secret<Bytes> {
+    from.slice(at, at + n)
+}
+
+// `first`, then `second`.
+fn joined(first: Secret<Bytes>, second: Secret<Bytes>) -> Secret<Bytes> {
+    var all = first
+    all.append(second)
+    all
+}
+
+// `n` bytes of `from`, from `at`, as a new buffer.
+fn part(from: Bytes, at: Int, n: Int) -> Bytes {
+    from.slice(at, at + n)
+}
+
+// A key of `N` bytes from `bytes`, or `Size` when it holds another number.
+// `N` is the length of the type the caller asks for, known at run time.
+fn key_of<const N: Int>(bytes: Secret<Bytes>) -> Result<CryptoKey<N>, KemError> {
+    let made: Result<CryptoKey<N>, KeyLengthError> = CryptoKey.take(bytes)
+    match made {
+        Ok(k) => Ok(k)
+        Err(_) => Err(KemError.Size)
+    }
+}
+
+// An array of `N` bytes from `bytes`, or `Size`; `N` is as for `key_of`.
+fn array_of<const N: Int>(bytes: Bytes) -> Result<Array<U8, N>, KemError> {
+    let made: Result<Array<U8, N>, ArrayLengthError> = Array.from_bytes(bytes)
+    match made {
+        Ok(a) => Ok(a)
+        Err(_) => Err(KemError.Size)
+    }
+}
+
+impl<A: Kem, B: Kem> Kem for Hybrid<A, B> {
+    const EK = A.EK + B.EK
+    const DK = A.DK + B.DK
+    const CT = A.CT + B.CT
+    const SS = A.SS + B.SS
+    const KEYGEN = A.KEYGEN + B.KEYGEN
+    const ENCAPS = A.ENCAPS + B.ENCAPS
+
+    fn ek_width(self) -> Int {
+        self.first.ek_width() + self.second.ek_width()
+    }
+
+    fn dk_width(self) -> Int {
+        self.first.dk_width() + self.second.dk_width()
+    }
+
+    fn ct_width(self) -> Int {
+        self.first.ct_width() + self.second.ct_width()
+    }
+
+    fn ss_width(self) -> Int {
+        self.first.ss_width() + self.second.ss_width()
+    }
+
+    fn keygen_width(self) -> Int {
+        self.first.keygen_width() + self.second.keygen_width()
+    }
+
+    fn encaps_width(self) -> Int {
+        self.first.encaps_width() + self.second.encaps_width()
+    }
+
+    fn keygen(self, random: CryptoKey<A.KEYGEN + B.KEYGEN>) -> Result<KemKeys<A.EK + B.EK, A.DK + B.DK>, KemError> {
+        let all = random.expose()
+        let cut = self.first.keygen_width()
+        let ra: Result<CryptoKey<A.KEYGEN>, KemError> = key_of(secret_part(all, 0, cut))
+        let rb: Result<CryptoKey<B.KEYGEN>, KemError> = key_of(secret_part(all, cut, all.len() - cut))
+        match ra {
+            Err(e) => Err(e)
+            Ok(random_a) => match rb {
+                Err(e) => Err(e)
+                Ok(random_b) => match self.first.keygen(random_a) {
+                    Err(e) => Err(e)
+                    Ok(keys_a) => match self.second.keygen(random_b) {
+                        Err(e) => Err(e)
+                        Ok(keys_b) => {
+                            var public = keys_a.public.to_bytes()
+                            public.append(keys_b.public.to_bytes())
+                            let made: Result<Array<U8, A.EK + B.EK>, KemError> = array_of(public)
+                            let secret: Result<CryptoKey<A.DK + B.DK>, KemError> = key_of(joined(keys_a.secret.expose(), keys_b.secret.expose()))
+                            match made {
+                                Err(e) => Err(e)
+                                Ok(array) => match secret {
+                                    Err(e) => Err(e)
+                                    Ok(sk) => Ok(KemKeys(public: array, secret: sk))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn encapsulate(self, share: Array<U8, A.EK + B.EK>, random: CryptoKey<A.ENCAPS + B.ENCAPS>) -> Result<KemOutput<A.CT + B.CT, A.SS + B.SS>, KemError> {
+        let all = random.expose()
+        let cut = self.first.encaps_width()
+        let at = self.first.ek_width()
+        let bytes = share.to_bytes()
+        let ea: Result<Array<U8, A.EK>, KemError> = array_of(part(bytes, 0, at))
+        let eb: Result<Array<U8, B.EK>, KemError> = array_of(part(bytes, at, bytes.len() - at))
+        let ra: Result<CryptoKey<A.ENCAPS>, KemError> = key_of(secret_part(all, 0, cut))
+        let rb: Result<CryptoKey<B.ENCAPS>, KemError> = key_of(secret_part(all, cut, all.len() - cut))
+        match ea {
+            Err(e) => Err(e)
+            Ok(share_a) => match eb {
+                Err(e) => Err(e)
+                Ok(share_b) => match ra {
+                    Err(e) => Err(e)
+                    Ok(random_a) => match rb {
+                        Err(e) => Err(e)
+                        Ok(random_b) => match self.first.encapsulate(share_a, random_a) {
+                            Err(e) => Err(e)
+                            Ok(out_a) => match self.second.encapsulate(share_b, random_b) {
+                                Err(e) => Err(e)
+                                Ok(out_b) => {
+                                    var ciphertext = out_a.ciphertext.to_bytes()
+                                    ciphertext.append(out_b.ciphertext.to_bytes())
+                                    let made: Result<Array<U8, A.CT + B.CT>, KemError> = array_of(ciphertext)
+                                    let secret: Result<CryptoKey<A.SS + B.SS>, KemError> = key_of(joined(out_a.shared_secret.expose(), out_b.shared_secret.expose()))
+                                    match made {
+                                        Err(e) => Err(e)
+                                        Ok(array) => match secret {
+                                            Err(e) => Err(e)
+                                            Ok(ss) => Ok(KemOutput(ciphertext: array, shared_secret: ss))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn decapsulate(self, ref secret: CryptoKey<A.DK + B.DK>, ciphertext: Array<U8, A.CT + B.CT>) -> Result<CryptoKey<A.SS + B.SS>, KemError> {
+        let all = secret.expose()
+        let cut = self.first.dk_width()
+        let at = self.first.ct_width()
+        let bytes = ciphertext.to_bytes()
+        let ca: Result<Array<U8, A.CT>, KemError> = array_of(part(bytes, 0, at))
+        let cb: Result<Array<U8, B.CT>, KemError> = array_of(part(bytes, at, bytes.len() - at))
+        let ka: Result<CryptoKey<A.DK>, KemError> = key_of(secret_part(all, 0, cut))
+        let kb: Result<CryptoKey<B.DK>, KemError> = key_of(secret_part(all, cut, all.len() - cut))
+        match ca {
+            Err(e) => Err(e)
+            Ok(ct_a) => match cb {
+                Err(e) => Err(e)
+                Ok(ct_b) => match ka {
+                    Err(e) => Err(e)
+                    Ok(key_a) => match kb {
+                        Err(e) => Err(e)
+                        Ok(key_b) => match self.first.decapsulate(key_a, ct_a) {
+                            Err(e) => Err(e)
+                            Ok(ss_a) => match self.second.decapsulate(key_b, ct_b) {
+                                Err(e) => Err(e)
+                                Ok(ss_b) => key_of(joined(ss_a.expose(), ss_b.expose()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- X25519 as a `Kem` ------------------------------------------------------
+
+// X25519 as a `Kem`: `X25519()` names it for a generic that takes a `Kem`,
+// such as `Hybrid`. The public key, the "ciphertext" and the secret
+// are 32 bytes each; `keygen` and `encapsulate` take a 32-byte scalar. A peer
+// point of small order gives `SmallOrder`, as TLS 1.3 asks (RFC 8446,
+// section 7.4.2).
+pub struct X25519 {}
+
+// The shared secret of `scalar` and the peer's 32 bytes, or an error when the
+// point has small order.
+fn agree(scalar: Secret<Bytes>, peer: Bytes) -> Result<CryptoKey<32>, KemError> {
+    match x25519.scalarmult(scalar, peer) {
+        None => Err(KemError.Size)
+        Some(shared) => {
+            if shared.constant_time_eq(Bytes.zeroed(32)) {
+                return Err(KemError.SmallOrder)
+            }
+            let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(shared)
+            match made {
+                Err(_) => Err(KemError.Size)
+                Ok(key) => Ok(key)
+            }
+        }
+    }
+}
+
+// The 32-byte array of a public key made from `scalar`.
+fn public_array(scalar: Secret<Bytes>) -> Result<Array<U8, 32>, KemError> {
+    match x25519.public_key(scalar) {
+        None => Err(KemError.Size)
+        Some(point) => {
+            let made: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(point.expose())
+            match made {
+                Err(_) => Err(KemError.Size)
+                Ok(a) => Ok(a)
+            }
+        }
+    }
+}
+
+impl Kem for X25519 {
+    const EK = 32
+    const DK = 32
+    const CT = 32
+    const SS = 32
+    const KEYGEN = 32
+    const ENCAPS = 32
+
+    fn ek_width(self) -> Int {
+        32
+    }
+
+    fn dk_width(self) -> Int {
+        32
+    }
+
+    fn ct_width(self) -> Int {
+        32
+    }
+
+    fn ss_width(self) -> Int {
+        32
+    }
+
+    fn keygen_width(self) -> Int {
+        32
+    }
+
+    fn encaps_width(self) -> Int {
+        32
+    }
+
+    fn keygen(self, random: CryptoKey<32>) -> Result<KemKeys<32, 32>, KemError> {
+        let scalar = random.expose()
+        match public_array(scalar) {
+            Err(e) => Err(e)
+            Ok(point) => {
+                let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(scalar)
+                match made {
+                    Err(_) => Err(KemError.Size)
+                    Ok(key) => Ok(KemKeys(public: point, secret: key))
+                }
+            }
+        }
+    }
+
+    fn encapsulate(self, share: Array<U8, 32>, random: CryptoKey<32>) -> Result<KemOutput<32, 32>, KemError> {
+        let scalar = random.expose()
+        match public_array(scalar) {
+            Err(e) => Err(e)
+            Ok(point) => match agree(scalar, share.to_bytes()) {
+                Err(e) => Err(e)
+                Ok(key) => Ok(KemOutput(ciphertext: point, shared_secret: key))
+            }
+        }
+    }
+
+    fn decapsulate(self, ref secret: CryptoKey<32>, ciphertext: Array<U8, 32>) -> Result<CryptoKey<32>, KemError> {
+        agree(secret.expose(), ciphertext.to_bytes())
+    }
+}

@@ -80,6 +80,8 @@ flags! {
     Grant => "--grant",
     Guard => "--guard",
     Event => "--event",
+    Today => "--today",
+    Fips => "--fips",
 }
 
 /// A command, or one mode of it: what it is called and the flags it takes.
@@ -107,7 +109,15 @@ const OUT: &[Flag] = &[FormatJson, Json];
 const DEPS: &[Flag] = &[Locked, PackageCache];
 /// Enforcing the signed authority policy.
 const SIGNED: &[Flag] = &[Policy, PolicyKey];
-const CHECK_FLAGS: &[Flag] = &[Release, NoCache, Baseline, UpdateBaseline, Grant];
+const CHECK_FLAGS: &[Flag] = &[
+    Release,
+    NoCache,
+    Baseline,
+    UpdateBaseline,
+    Grant,
+    Today,
+    Fips,
+];
 const RUN_FLAGS: &[Flag] = &[
     Interpret, NoCache, Grant, MaxSteps, Timeout, MaxOutput, MaxMemory, Workers,
 ];
@@ -180,6 +190,7 @@ modes! {
     EXPLAIN_TYPE = mode("explain-type", &[OUT]);
     EFFECTS = mode("effects", &[OUT, &[Function]]);
     VERIFY = mode("verify", &[OUT, &[Baseline]]);
+    CRYPTO = mode("crypto", &[OUT, &[Baseline, UpdateBaseline, Today]]);
     EXPLAIN = mode("explain", &[OUT]);
     DOC = mode("doc", &[OUT]);
     NEW = mode("new", &[OUT, &[Lib, NoAgentFiles]]);

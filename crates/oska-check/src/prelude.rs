@@ -104,6 +104,42 @@ pub static STD_MODULES: &[StdModule] = &[
         written_in_oska: true,
     },
     StdModule {
+        path: "std.sha3",
+        source: include_str!("std/sha3.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.mlkem",
+        source: include_str!("std/mlkem.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.hybrid",
+        source: include_str!("std/hybrid.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.kem",
+        source: include_str!("std/kem.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.composite",
+        source: include_str!("std/composite.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
+        path: "std.mldsa",
+        source: include_str!("std/mldsa.osk"),
+        sink_literal: None,
+        written_in_oska: true,
+    },
+    StdModule {
         path: "std.net_error",
         source: include_str!("std/net_error.osk"),
         sink_literal: None,
@@ -775,7 +811,7 @@ mod tests {
                 // prelude names that the program it is joined to sees.
                 // Programs that use it check it (`tests/map_prelude.rs`).
                 if super::prelude_names(std.path).is_empty() {
-                    let report = crate::check_module(std.source);
+                    let report = crate::check_module(&crate::without_std_attributes(std.source));
                     assert!(
                         report.diagnostics.is_empty(),
                         "{}: {:#?}",
@@ -783,7 +819,14 @@ mod tests {
                         report.diagnostics
                     );
                 }
-                let ast = oska_syntax::parse_module(std.source).expect("the module parses");
+                let result = oska_syntax::parse_std_module_result_at(std.source, 0);
+                assert!(
+                    result.errors.is_empty(),
+                    "{}: {:?}",
+                    std.path,
+                    result.errors
+                );
+                let ast = result.module;
                 uses.extend(
                     super::oska_std_imports(&ast, std.source)
                         .iter()

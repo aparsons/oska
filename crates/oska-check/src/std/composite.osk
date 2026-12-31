@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.composite`: verifying a composite ML-DSA signature (RFC 10073), the
+// ML-DSA signature and a traditional signature of the same message that
+// both have to verify. A module sees it only after `use std.composite`.
+//
+// Verify only: nothing here signs a composite (spec #1358, part D). The
+// algorithms are the ones whose traditional half `std` has: Ed25519 and
+// ECDSA on P-256 or P-384. The RSA and Ed448 composites, the Brainpool
+// curves and P-521 are not here yet.
+//
+// A composite key is the ML-DSA key then the traditional key, and a
+// composite signature the ML-DSA signature then the traditional one
+// (RFC 10073, section 4). Both halves sign the same message
+// representative, `Prefix || Label || len(ctx) || ctx || PH(M)`, and the
+// ML-DSA half also takes the label as its context. The signature is valid
+// only when both halves verify; a wrong length anywhere is not valid.
+//
+// This code is hand-written and has not been audited (ADR 0012).
+
+// For maintainers: this file is Oska source, checked under the rules for
+// user code and run as Oska by both backends. The comment block directly
+// above a `pub` item is its description in the API reference.
+
+use std.mldsa
+use std.ed25519
+use std.ecdsa
+use std.sha2
+
+// A composite algorithm: the ML-DSA parameter set and the traditional
+// algorithm it is paired with (RFC 10073, section 6).
+pub enum Algorithm {
+    // id-MLDSA44-Ed25519-SHA512
+    MlDsa44Ed25519,
+    // id-MLDSA44-ECDSA-P256-SHA256
+    MlDsa44EcdsaP256,
+    // id-MLDSA65-Ed25519-SHA512
+    MlDsa65Ed25519,
+    // id-MLDSA65-ECDSA-P256-SHA512
+    MlDsa65EcdsaP256,
+    // id-MLDSA65-ECDSA-P384-SHA512
+    MlDsa65EcdsaP384,
+    // id-MLDSA87-ECDSA-P384-SHA512
+    MlDsa87EcdsaP384,
+}
+
+// The signature label of the algorithm, which binds a signature to it.
+fn label(algorithm: Algorithm) -> String {
+    match algorithm {
+        Algorithm.MlDsa44Ed25519 => "COMPSIG-MLDSA44-Ed25519-SHA512"
+        Algorithm.MlDsa44EcdsaP256 => "COMPSIG-MLDSA44-ECDSA-P256-SHA256"
+        Algorithm.MlDsa65Ed25519 => "COMPSIG-MLDSA65-Ed25519-SHA512"
+        Algorithm.MlDsa65EcdsaP256 => "COMPSIG-MLDSA65-ECDSA-P256-SHA512"
+        Algorithm.MlDsa65EcdsaP384 => "COMPSIG-MLDSA65-ECDSA-P384-SHA512"
+        Algorithm.MlDsa87EcdsaP384 => "COMPSIG-MLDSA87-ECDSA-P384-SHA512"
+    }
+}
+
+// The ML-DSA parameter set: 44, 65 or 87.
+fn set(algorithm: Algorithm) -> Int {
+    match algorithm {
+        Algorithm.MlDsa44Ed25519 => 44
+        Algorithm.MlDsa44EcdsaP256 => 44
+        Algorithm.MlDsa65Ed25519 => 65
+        Algorithm.MlDsa65EcdsaP256 => 65
+        Algorithm.MlDsa65EcdsaP384 => 65
+        Algorithm.MlDsa87EcdsaP384 => 87
+    }
+}
+
+// The bytes of an ML-DSA public key of the algorithm's parameter set.
+fn key_width(algorithm: Algorithm) -> Int {
+    let n = set(algorithm)
+    if n == 44 {
+        return 1312
+    }
+    if n == 65 {
+        return 1952
+    }
+    2592
+}
+
+// The bytes of an ML-DSA signature of the algorithm's parameter set.
+fn signature_width(algorithm: Algorithm) -> Int {
+    let n = set(algorithm)
+    if n == 44 {
+        return 2420
+    }
+    if n == 65 {
+        return 3309
+    }
+    4627
+}
+
+// The pre-hash PH of the message: SHA-256 for ML-DSA-44 with P-256, and
+// SHA-512 for the others.
+fn pre_hash(algorithm: Algorithm, message: Bytes) -> Bytes {
+    match algorithm {
+        Algorithm.MlDsa44EcdsaP256 => sha2.sha256(message)
+        _ => sha2.sha512(message)
+    }
+}
+
+// `Prefix || Label || len(ctx) || ctx || PH(M)`.
+fn representative(algorithm: Algorithm, message: Bytes, context: Bytes) -> Bytes {
+    var out = Bytes.from_hex("436F6D706F73697465416C676F726974686D5369676E61747572657332303235").unwrap_or(Bytes.new())
+    out.append(label(algorithm).to_bytes())
+    out.push(context.len().to_u8())
+    out.append(context)
+    out.append(pre_hash(algorithm, message))
+    out
+}
+
+// Whether the ML-DSA half verifies `m` with the label as its context.
+fn mldsa_half(algorithm: Algorithm, key: Bytes, m: Bytes, signature: Bytes) -> Bool {
+    let context = label(algorithm).to_bytes()
+    let n = set(algorithm)
+    if n == 44 {
+        return match mldsa.PublicKey44.from_bytes(key) {
+            Err(_) => false
+            Ok(k) => match mldsa.Signature44.from_bytes(signature) {
+                Err(_) => false
+                Ok(s) => mldsa.verify_44(k, m, context, s)
+            }
+        }
+    }
+    if n == 65 {
+        return match mldsa.PublicKey65.from_bytes(key) {
+            Err(_) => false
+            Ok(k) => match mldsa.Signature65.from_bytes(signature) {
+                Err(_) => false
+                Ok(s) => mldsa.verify_65(k, m, context, s)
+            }
+        }
+    }
+    match mldsa.PublicKey87.from_bytes(key) {
+        Err(_) => false
+        Ok(k) => match mldsa.Signature87.from_bytes(signature) {
+            Err(_) => false
+            Ok(s) => mldsa.verify_87(k, m, context, s)
+        }
+    }
+}
+
+// Whether the traditional half verifies `m`: Ed25519 over `m` itself, or
+// ECDSA (DER, as for X.509) over its SHA-256 or SHA-384 digest.
+fn traditional_half(algorithm: Algorithm, key: Bytes, m: Bytes, signature: Bytes) -> Bool {
+    match algorithm {
+        Algorithm.MlDsa44Ed25519 => ed25519_half(key, m, signature)
+        Algorithm.MlDsa65Ed25519 => ed25519_half(key, m, signature)
+        Algorithm.MlDsa44EcdsaP256 => ecdsa_half(ecdsa.Curve.P256, key, sha2.sha256(m), signature)
+        Algorithm.MlDsa65EcdsaP256 => ecdsa_half(ecdsa.Curve.P256, key, sha2.sha256(m), signature)
+        Algorithm.MlDsa65EcdsaP384 => ecdsa_half(ecdsa.Curve.P384, key, sha2.sha384(m), signature)
+        Algorithm.MlDsa87EcdsaP384 => ecdsa_half(ecdsa.Curve.P384, key, sha2.sha384(m), signature)
+    }
+}
+
+fn ed25519_half(key: Bytes, m: Bytes, signature: Bytes) -> Bool {
+    match ed25519.PublicKey.from_bytes(key) {
+        None => false
+        Some(k) => ed25519.verify(k, m, signature)
+    }
+}
+
+fn ecdsa_half(curve: ecdsa.Curve, key: Bytes, digest: Bytes, signature: Bytes) -> Bool {
+    match ecdsa.PublicKey.from_bytes(curve, key) {
+        None => false
+        Some(k) => ecdsa.verify_der(k, digest, signature)
+    }
+}
+
+// Whether `signature` is the composite signature of `message` under
+// `public_key` for `algorithm`, with the application context `context`
+// (empty unless the signer bound one): both the ML-DSA half and the
+// traditional half verify. A context over 255 bytes, a key or a signature
+// too short to hold both halves, or a half that does not parse, is not
+// valid. It never panics.
+pub fn verify(algorithm: Algorithm, public_key: Bytes, message: Bytes, signature: Bytes, context: Bytes) -> Bool {
+    if context.len() > 255 {
+        return false
+    }
+    let key_at = key_width(algorithm)
+    let signature_at = signature_width(algorithm)
+    if public_key.len() <= key_at || signature.len() <= signature_at {
+        return false
+    }
+    let m = representative(algorithm, message, context)
+    if !mldsa_half(algorithm, public_key.slice(0, key_at), m, signature.slice(0, signature_at)) {
+        return false
+    }
+    traditional_half(algorithm, public_key.slice(key_at, public_key.len()), m, signature.slice(signature_at, signature.len()))
+}

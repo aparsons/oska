@@ -48,6 +48,10 @@ pub enum Value {
     List(Arc<Vec<Value>>),
     /// A `Bytes`' bytes, changed through [`Arc::make_mut`] as a list is.
     Bytes(Arc<Vec<u8>>),
+    /// A `Key`'s bytes (ADR 0082): the buffer is wiped when the last
+    /// holder is dropped. A move takes the value out of its slot, so the
+    /// owner is the only holder.
+    Key(Arc<KeyBytes>),
     /// An instance of a struct, by type name, with its fields in
     /// declaration order.
     Struct {
@@ -73,6 +77,33 @@ pub enum Value {
     /// A task `Scope.spawn` returned: the index of its task in the
     /// interpreter (`tasks.rs`).
     Task(usize),
+}
+
+/// The bytes of a key. They are zeroed when the value is dropped, and a
+/// debug print shows none of them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyBytes(Vec<u8>);
+
+impl KeyBytes {
+    pub fn new(bytes: Vec<u8>) -> KeyBytes {
+        KeyBytes(bytes)
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for KeyBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl Drop for KeyBytes {
+    fn drop(&mut self) {
+        oska_sys::wipe(&mut self.0);
+    }
 }
 
 /// A closure value: its code, and what it captured where it was made, by
@@ -377,6 +408,7 @@ impl Value {
             Value::Function(_) => "fn",
             Value::List(_) => builtins::LIST,
             Value::Bytes(_) => builtins::BYTES,
+            Value::Key(_) => "CryptoKey",
             Value::Struct { ty, .. } | Value::Variant { ty, .. } => ty,
             Value::Capability(capability) => capability.type_name(),
             Value::Args(_) => builtins::ARGS,

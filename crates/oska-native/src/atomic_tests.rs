@@ -454,6 +454,15 @@ pub(super) fn build_run(src: &str, threads: bool) -> (i32, String) {
 
 /// [`build_run`], and what the program wrote to standard error.
 pub(super) fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
+    let (dir, path) = build_exe(src, threads);
+    let outcome = run_exe(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// Build `src` (for threads or not) to an executable in a new scratch
+/// directory: the directory, which the caller removes, and the file.
+pub(super) fn build_exe(src: &str, threads: bool) -> (std::path::PathBuf, std::path::PathBuf) {
     let report = oska_check::check_module(src);
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let program = report.program.expect("the program checks");
@@ -505,8 +514,13 @@ pub(super) fn build_run_all(src: &str, threads: bool) -> (i32, String, String) {
     retry_busy(|| std::fs::write(&path, &bytes));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("the executable is marked executable");
-    let out = retry_busy(|| std::process::Command::new(&path).output());
-    let _ = std::fs::remove_dir_all(&dir);
+    (dir, path)
+}
+
+/// Run the executable at `path`: its exit code, standard output and
+/// standard error.
+pub(super) fn run_exe(path: &std::path::Path) -> (i32, String, String) {
+    let out = retry_busy(|| std::process::Command::new(path).output());
     (
         out.status.code().expect("the executable exits"),
         String::from_utf8(out.stdout).expect("UTF-8 output"),
@@ -642,7 +656,7 @@ fn a_panic_reports_the_same_frames_from_the_threads_own_call_stack() {
 
 /// Tasks that allocate, joined in an order other than the one they were
 /// spawned in, and tasks never joined: the end of the scope waits for them.
-const TASKS: &str = "fn build(n: Int) -> String {
+pub(super) const TASKS: &str = "fn build(n: Int) -> String {
     var text = \"\"
     var i = 0
     while i < 200 {
@@ -725,7 +739,7 @@ fn tasks_that_hold_a_capability_stay_in_spawn_order_on_a_threaded_build() {
 /// workers: a waiting task never needs a worker of its own to finish,
 /// because a join runs a task nobody has claimed and waits for one that
 /// somebody is running (ADR 0046).
-const CHAIN: &str = "fn chain(n: Int) -> Int {
+pub(super) const CHAIN: &str = "fn chain(n: Int) -> Int {
     if n == 0 {
         return 1
     }
@@ -863,7 +877,7 @@ fn a_task_panic_on_a_worker_comes_out_at_the_join() {
 
 /// Of several panicking tasks that nobody joins, the first spawned is the
 /// one the end of the block raises.
-const FIRST_PANIC: &str = "fn boom(items: List<Int>, at: Int) -> Int {
+pub(super) const FIRST_PANIC: &str = "fn boom(items: List<Int>, at: Int) -> Int {
     items.at(at)
 }
 
@@ -890,7 +904,7 @@ fn the_first_panic_in_spawn_order_ends_the_scope() {
 /// Joining a later task after an earlier one has panicked raises the
 /// earlier panic, as the interpreter's join does, and the later task's
 /// output is never written.
-const EARLIER_PANIC_AT_A_LATER_JOIN: &str = "fn boom(items: List<Int>, at: Int) -> Int {
+pub(super) const EARLIER_PANIC_AT_A_LATER_JOIN: &str = "fn boom(items: List<Int>, at: Int) -> Int {
     items.at(at)
 }
 

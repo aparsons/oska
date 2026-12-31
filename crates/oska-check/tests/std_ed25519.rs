@@ -167,7 +167,9 @@ fn every_function_is_pure_but_generate_and_the_module_has_one_audit_site() {
     );
     assert!(program.audit.is_empty(), "{:#?}", program.audit);
     assert!(!function(&program, "main").pure);
-    let report = check(include_str!("../src/std/ed25519.osk"));
+    let report = check(&oska_check::without_std_attributes(include_str!(
+        "../src/std/ed25519.osk"
+    )));
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
     for name in FUNCTIONS {
         let name = name.strip_prefix("std.ed25519.").unwrap_or(name);
@@ -195,7 +197,7 @@ fn every_function_is_pure_but_generate_and_the_module_has_one_audit_site() {
 
 #[test]
 fn the_module_checks_cleanly_under_the_rules_for_user_code() {
-    let source = include_str!("../src/std/ed25519.osk");
+    let source = &oska_check::without_std_attributes(include_str!("../src/std/ed25519.osk"));
     let report = check(source);
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
     let code: Vec<&str> = source

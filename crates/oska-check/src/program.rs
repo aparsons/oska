@@ -62,6 +62,7 @@ use oska_syntax::Span;
 
 pub(crate) mod lower;
 pub mod secrets;
+pub mod specialize;
 
 /// A checked program: its functions, keyed by qualified name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -83,6 +84,10 @@ pub struct Program {
     /// The byte offset each line of the source starts at, from which
     /// [`Program::line_col`] finds the line and column of a span.
     pub line_starts: Vec<usize>,
+    /// The span of each name that moves a use-once value out of its
+    /// local (ADR 0082): evaluating it takes the value, and leaves the
+    /// slot empty.
+    pub moves: std::collections::HashSet<Span>,
     /// The byte offset of every byte of the source that continues a
     /// character, in order: each character after the first byte of a
     /// multi-byte one. [`Program::line_col`] skips them, so a column
@@ -112,6 +117,19 @@ pub struct Program {
     /// them: the checker writes each implementation's `reached` method
     /// from this list, and `std.mcp`'s `serve` calls it.
     pub toolsets: Vec<Toolset>,
+    /// What the `std` functions that implement a cryptographic algorithm
+    /// say they implement, by function name: the algorithm policy follows
+    /// calls to them (ADR 0061).
+    pub algorithms: BTreeMap<String, Algorithm>,
+}
+
+/// A cryptographic algorithm and the parameter set a function implements,
+/// as the function's `#[algorithm("ML-KEM", "768")]` names it. A `std`
+/// function that takes no parameter set has an empty one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Algorithm {
+    pub family: String,
+    pub set: String,
 }
 
 /// An implementation of `std.mcp`'s `Toolset` and the built-in
@@ -508,6 +526,11 @@ pub enum ExprKind {
         sched: Box<Expr>,
         body: Box<Expr>,
     },
+    /// The value of a length that names a generic parameter or an
+    /// associated length (`A.EK`), an `Int`. [`specialize`] replaces it
+    /// with a number in every instance a program runs, so a backend
+    /// meets it only in a generic function it never runs.
+    Length(Type),
     /// Something the checked program cannot express yet, named as a
     /// refusal names it, such as "a `From`-bound conversion". A backend
     /// refuses a program that has one.
@@ -1127,6 +1150,7 @@ pub fn walk<'p, B>(
         | ExprKind::Bool(_)
         | ExprKind::Local(_)
         | ExprKind::SelfValue
+        | ExprKind::Length(_)
         | ExprKind::Unsupported(_) => ControlFlow::Continue(()),
         ExprKind::Interpolated(parts) => {
             for part in parts {

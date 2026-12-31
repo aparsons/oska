@@ -42,7 +42,7 @@ oska = "0.4.0"
 
 A package names the packages it uses in `[dependencies]`; see [dependencies](#dependencies).
 
-Any other key or table than `[package]`, `[dependencies]`, `[approved]` and `[[embed]]` (below) is an error (`E0402`). The manifest is a strict subset of TOML: tables, single-line strings, arrays of strings and comments.
+Any other key or table than `[package]`, `[dependencies]`, `[approved]`, `[crypto]` and `[[embed]]` (below) is an error (`E0402`). The manifest is a strict subset of TOML: tables, single-line strings, arrays of strings and comments.
 
 `oska.toml` also takes `[[embed]]`, an array of tables: each entry is a `path`, and an optional `name` which defaults to the path's file name. `oskac build --embed <path>[=<name>]` (repeatable) adds the same kind of entry from the command line; the two combine into one list, and two assets sharing a name, from either source, is a build error. See [`oskac build`](cli-reference.md#oskac-build).
 
@@ -71,6 +71,21 @@ On `examples/shopping`, `oskac run` prints `Total: 2400 cents`, and `oskac test`
 ## Dependencies
 
 A dependency is a package that another package uses. Dependencies work offline only in this release: `oskac` reads each one from the package cache on your disk, and it never uses the network. Fetching a package from git, tokens for private repositories and `oskac add` are a later spec. Until then, you put each package in the cache yourself. No code of a dependency runs while `oskac` resolves, verifies or builds it: a package has no build script and no install hook.
+
+### Writing `[crypto]`
+
+`[crypto]` sets the algorithm policy that `oskac check` holds the program to, and whether TLS offers the post-quantum hybrid:
+
+```toml
+[crypto]
+policy = "default"
+tls_hybrid = true
+fips = false
+```
+
+`policy` is `default`, `cnsa-2.0` or `compat`. `default` refuses ML-KEM-512 and ML-DSA-44 (`E0458`); `cnsa-2.0` allows only ML-KEM-1024 and ML-DSA-87; `compat` allows every parameter set. Under `default` and `compat`, a quantum-vulnerable algorithm (X25519, Ed25519, ECDSA, RSA, ECDH P-256) is a note from 2031-01-01 and an error from 2036-01-01 (`E0459`); under `cnsa-2.0` the dates are 2027-01-01 and 2031-01-01. The check uses the system clock's date; `oskac check --today 2031-01-01` or the `OSKA_TODAY` variable gives another. No finding can be waived: change the profile, or the code.
+
+`tls_hybrid` is `true` unless the manifest says `false`. With `false`, `TlsConfig.default()` does not offer X25519MLKEM768 and a handshake uses X25519 alone, which the policy dates. A value that is not one of these is `E0405`, and any other key in `[crypto]` is `E0402`. `fips` is `false` unless the manifest says `true`, or `oskac check --fips` is given. FIPS mode refuses X25519 used alone (`E0460`): a call that reaches X25519 with no ML-KEM beside it, or any call that reaches it through TLS when `tls_hybrid = false`. The hybrid X25519MLKEM768, ML-KEM-768 and ML-KEM-1024 pass. FIPS mode uses only approved algorithms, implemented in Oska. **Oska is not FIPS 140-3 validated**: it has no CMVP certificate, and the mode is a check, not a validation. `[crypto]` is the one table that takes a boolean.
 
 ### Writing `[dependencies]` and `[approved]`
 

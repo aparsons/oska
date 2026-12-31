@@ -23,7 +23,9 @@ git tag vX.Y.Z on main ─▶ release.yml
              and the vsix, its bundle oskac.intoto.jsonl added to SHA256SUMS;
              SHA256SUMS attested too (SHA256SUMS.intoto.jsonl, unlisted)
   sign       env "release": ssh-keygen -Y sign -n oska-release with RELEASE_SIGNING_KEY,
-             then sign-index.sh: the next release index, -n oska-index, same key
+             and mldsa-sign (an Oska program) with RELEASE_MLDSA_SEED: a second
+             signature, SHA256SUMS.mldsa.sig (see "The ML-DSA signature");
+             then sign-index.sh: the next release index, -n oska-index, Ed25519 key
   publish    env "release": push-image.sh digest pushes the signed image to
              ghcr.io/aparsons/oskac by digest only, then GitHub Release
              vX.Y.Z with the index beside the files (the source pages.yml
@@ -252,6 +254,34 @@ Nothing in the repo can check these settings, so verify them before a release.
   ```
   It must print `"ok": true`, `"checksum_verified": true` and `"signature_verified": true`, and, once an index is published, `"index_verified": true`. The installed `oskac --version` must print `oskac X.Y.Z`.
 - Check the index by hand (see [The release index](#the-release-index)): it verifies, its `latest.version` is `X.Y.Z`, its serial is one above the previous one, and it expires in about 90 days. `sh -s -- --check --json` reports the same with `"index_verified": true`.
+
+## The ML-DSA signature
+
+Every release is signed twice: `SHA256SUMS.sig`, an Ed25519 SSH signature that the installers and `verify.sh` check, and `SHA256SUMS.mldsa.sig`, a pure ML-DSA-65 signature (FIPS 204) that the Oska verifier checks. The maintainer decided the design on 2026-12-29 (ticket #1372, [ADR 0061](../adr/0061-tls-offers-ml-kem-by-default-and-the-algorithm-policy-follows-nist-ir-8547.md)).
+
+- **The file.** Four lines: `oska-mldsa-sig-v1`, `namespace: oska-release`, `key: <SHA-256 of the public key, hex>`, `signature: <3309 bytes, hex>`. The signature covers the bytes of `SHA256SUMS`, and the namespace `oska-release` is the ML-DSA context, so it cannot pass for a signature of anything else. `SHA256SUMS` does not list it (as it does not list `SHA256SUMS.sig`); `verify.sh` allows it by name and does not check it, because `ssh-keygen` reads no ML-DSA.
+- **The key.** `site/oska-release-mldsa.pub` holds one line, `oska-mldsa65 <3904 hex digits> oska-release`. `verify.osk` pins that line as a literal and a test (`test_the_oska_verifier_pins_the_committed_ml_dsa_release_key`) fails unless they agree. The private key is a 32-byte seed in the secret `RELEASE_MLDSA_SEED` of the environment `release`, with one offline copy kept by the maintainer.
+- **Signing.** The `sign` job builds `scripts/release/mldsa-sign.osk` with the release's own attested `oskac`, before the step that holds a secret, then `sign.sh` runs it with the seed on standard input (never in an argument). The signer derives the key pair from the seed, refuses unless its public key is `site/oska-release-mldsa.pub`, signs hedged with 32 random bytes, checks its own signature and only then writes the file. The release dry run does the same with a throwaway key made by `mldsa-keygen.osk`.
+- **Checking by hand.** `verify-release <dir>` (the Oska verifier) prints `ML-DSA-65 signature: ok` for a release that has the file. `oskac self check` does the same for the release it downloads.
+- **The window.** Releases before v0.8.2 need only the Ed25519 signature (v0.7.0 and older have no ML-DSA one; v0.8.0 and v0.8.1 carry both). From v0.8.2 on the Oska verifier refuses a release without a valid ML-DSA signature (`mldsa_required_*` in `verify.osk`). If the release before v0.8.2 is not v0.8.1, change those three numbers before cutting it so that two releases are dual-signed first. A release that has the file always verifies it, in or out of the window.
+- **What stays Ed25519.** The shell and PowerShell installers, which run before any Oska exists and use `ssh-keygen`, and the release index (`-n oska-index`) with its monthly re-sign. They check only the Ed25519 signature, so a first install is protected by Ed25519 alone until a post-quantum bootstrap exists. Say so in any release note that touches them.
+
+### Provisioning the key (once, before the first dual-signed release)
+
+The key committed in `site/oska-release-mldsa.pub` is a placeholder made on 2026-12-29 whose seed was thrown away. The `sign` job fails on it (the signer refuses a seed whose public key is not the committed one), so a release cannot go out signed by nobody. To replace it:
+
+1. Build `oskac` from main, since a released `oskac` before this change cannot build the key tools: `git clone https://github.com/aparsons/oska && cd oska && cargo build --release -p oskac`. The binary is `target/release/oskac`.
+2. Build the generator: `target/release/oskac build scripts/release/mldsa-keygen.osk -o /tmp/mldsa-keygen`.
+3. Make the key in a private directory: `umask 077 && mkdir -m 700 ~/mldsa-key && cd ~/mldsa-key && /tmp/mldsa-keygen > key.txt && head -n 1 key.txt > public.txt && sed -n 2p key.txt > seed.txt` (the umask and the folder mode keep every file private to you). `public.txt` is the public key line, `seed.txt` the secret seed.
+4. Check that the seed makes that public key. Build the signer with `target/release/oskac build scripts/release/mldsa-sign.osk -o /tmp/mldsa-sign`, then `mkdir t && echo x > t/SHA256SUMS && /tmp/mldsa-sign t public.txt < seed.txt && rm -r t`. It prints `mldsa-sign: signed t with key ...`; a mismatch prints `the seed's public key is not the one in the public key file`.
+5. Store the seed without showing it: `gh secret set RELEASE_MLDSA_SEED --env release -R aparsons/oska < seed.txt`, or paste the second line of `key.txt` at Settings, Environments, `release`, Add environment secret. Keep one offline copy of `seed.txt`. A trailing newline is fine: the signer reads one line.
+6. In the checkout: `scripts/release/pin-mldsa-key.sh ~/mldsa-key/public.txt` writes `site/oska-release-mldsa.pub` and the pinned lines of `verify.osk` and `crates/oskac/update/checker.osk` (it needs a real file, not `<(...)`).
+7. Delete the secret files: `rm ~/mldsa-key/key.txt ~/mldsa-key/seed.txt` once the offline copy is safe.
+8. Run `bash scripts/release/test.sh`, commit the three files in a pull request (a change to a pinned key is a human merge) and merge. The next release is signed with both keys.
+
+The stored secret cannot be read back. The `sign` job runs the check of step 4 itself and refuses a seed whose public key is not the committed one, before anything is published, so a wrong secret fails the job and releases nothing.
+
+To rotate the key, repeat the steps with a new key. A verifier built before the rotation does not accept a release signed with the new key, as with the Ed25519 key (see [The signing key](#the-signing-key)).
 
 ## The signing key
 

@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+// Sign a release's SHA256SUMS with ML-DSA-65 (ticket #1372, ADR 0061).
+//
+//   printf '%s\n' "$SEED_HEX" | mldsa-sign <release-dir> <public-key-file>
+//
+// Reads the 32-byte seed of the release key as 64 hex digits from standard
+// input (never from an argument, so it is not in a process list), derives
+// the key pair, and refuses unless its public half is the one in
+// <public-key-file> (the line `oska-mldsa65 <hex> oska-release` that
+// site/oska-release-mldsa.pub holds), so a release is never signed by a
+// key users cannot verify. It then writes <release-dir>/SHA256SUMS.mldsa.sig
+// for the bytes of <release-dir>/SHA256SUMS:
+//
+//   oska-mldsa-sig-v1
+//   namespace: oska-release
+//   key: <SHA-256 of the public key bytes, hex>
+//   signature: <3309 bytes, hex>
+//
+// The signature is a pure ML-DSA-65 signature (FIPS 204) with the
+// namespace as its context, so it can never pass for a signature of
+// anything else, and it is hedged with 32 random bytes. The file sits
+// beside SHA256SUMS.sig, which stays (the migration window: ADR 0061).
+//
+// Paths are relative to the working directory. Run it with a built
+// copy: `oskac build scripts/release/mldsa-sign.osk -o mldsa-sign`.
+
+use std.mldsa
+use std.sha2
+
+fn fail(message: String) -> IoError {
+    IoError(message: "mldsa-sign: {message}")
+}
+
+fn array_of(bytes: Bytes) -> Result<Array<U8, 32>, IoError> {
+    let made: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(bytes)
+    match made {
+        Ok(array) => Ok(array)
+        Err(_) => Err(fail("a seed is 32 bytes"))
+    }
+}
+
+fn main(
+    random: Random,
+    read: FsRead,
+    write: FsWrite,
+    input: Stdin,
+    args: Args,
+    out: Stdout,
+) -> Result<(), IoError> {
+    let dir = match args.get(1) {
+        Some(name) => name
+        None => { return Err(fail("usage: mldsa-sign <release-dir> <public-key-file>")) }
+    }
+    let public_name = match args.get(2) {
+        Some(name) => name
+        None => { return Err(fail("usage: mldsa-sign <release-dir> <public-key-file>")) }
+    }
+    // The seed, from standard input.
+    let line = match input.read_line()? {
+        Some(text) => text
+        None => { return Err(fail("no seed on standard input")) }
+    }
+    let seed_bytes = match Bytes.from_hex(line.assume_trusted()) {
+        Some(bytes) => bytes
+        None => { return Err(fail("the seed is not hexadecimal")) }
+    }
+    let seed = array_of(seed_bytes)?
+    let pair = match mldsa.keygen_65(seed) {
+        Ok(made) => made
+        Err(_) => { return Err(fail("key generation failed")) }
+    }
+    // The public key it makes must be the published one.
+    let derived = pair.public_key.to_bytes().to_hex()
+    let published = read.restrict_to(".").read_to_string(Path.from(public_name))?
+    let expected = "oska-mldsa65 {derived} oska-release"
+    if published.assume_trusted().trim() != expected {
+        return Err(fail("the seed's public key is not the one in the public key file"))
+    }
+    // The bytes that are signed.
+    let release = read.restrict_to(".").restrict_to(Path.from(dir))
+    let sums = release.read_bytes(Path.new("SHA256SUMS"))?.assume_trusted()
+    let rnd = array_of(random.secure_bytes(32).expose())?
+    let signature = match mldsa.sign_65(pair.private_key, sums, "oska-release".to_bytes(), rnd) {
+        Ok(made) => made
+        Err(_) => { return Err(fail("signing failed")) }
+    }
+    // A signature that does not verify is never written.
+    if !mldsa.verify_65(pair.public_key, sums, "oska-release".to_bytes(), signature) {
+        return Err(fail("the signature does not verify"))
+    }
+    let fingerprint = sha2.sha256(pair.public_key.to_bytes()).to_hex()
+    let hex = signature.to_bytes().to_hex()
+    let text = "oska-mldsa-sig-v1\nnamespace: oska-release\nkey: {fingerprint}\nsignature: {hex}\n"
+    write.restrict_to(".").restrict_to(Path.from(dir)).write(
+        Path.new("SHA256SUMS.mldsa.sig"),
+        text,
+    )?
+    out.println("mldsa-sign: signed {dir} with key {fingerprint}")?
+    Ok(())
+}

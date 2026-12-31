@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// `std.hybrid` (X25519MLKEM768, RFC 10024) against an independent
+// implementation: the Python packages kyber-py (FIPS 203) and cryptography
+// (X25519), combined as RFC 10024 lays the shares and the secret out. Each
+// vector has the random bytes of both sides; the shares are checked by their
+// SHA3-256 digests (which also exercises `std.sha3`), the secret in full, on
+// both backends.
+
+use std.hybrid
+use std.sha3
+
+fn hex(text: String) -> Bytes {
+    Bytes.from_hex(text).unwrap_or(Bytes.new())
+}
+
+fn digest(bytes: Bytes) -> String {
+    sha3.sha3_256(bytes).to_hex()
+}
+
+// One vector: both sides and the shared secret, or what differed.
+fn vector(r1: String, r2: String, client_hash: String, server_hash: String, secret: String) -> String {
+    match hybrid.client_keygen(Secret.new(hex(r1))) {
+        Err(_) => "client keygen failed"
+        Ok(keys) => {
+            if digest(keys.share.to_bytes()) != client_hash {
+                return "client share differs"
+            }
+            match hybrid.server_respond(keys.share, Secret.new(hex(r2))) {
+                Err(_) => "server respond failed"
+                Ok(reply) => {
+                    if digest(reply.share.to_bytes()) != server_hash {
+                        return "server share differs"
+                    }
+                    if reply.shared_secret.expose().to_hex() != secret {
+                        return "server secret differs"
+                    }
+                    match hybrid.client_finish(keys, reply.share) {
+                        Err(_) => "client finish failed"
+                        Ok(back) => if back.expose().to_hex() == secret { "ok" } else { "client secret differs" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The client's finish when the server share has `changed` in place of the
+// bytes from `at`: the secret, or why not.
+fn finish_with(r1: String, server_share: String, at: Int, changed: String) -> String {
+    match hybrid.client_keygen(Secret.new(hex(r1))) {
+        Err(_) => "client keygen failed"
+        Ok(keys) => {
+            let whole = hex(server_share)
+            var damaged = whole.slice(0, at)
+            damaged.append(hex(changed))
+            damaged.append(whole.slice(at + hex(changed).len(), whole.len()))
+            match hybrid.ServerShare.from_bytes(damaged) {
+                Err(_) => "bad size"
+                Ok(share) => match hybrid.client_finish(keys, share) {
+                    Err(e) => match e {
+                        hybrid.HybridError.SmallOrderPoint => "small order"
+                        _ => "other error"
+                    }
+                    Ok(secret) => secret.expose().to_hex()
+                }
+            }
+        }
+    }
+}
+
+test "x25519mlkem768 vector 0" {
+    t.assert_eq(vector("e830920af2c6d941a2a71c80b0912ad69bfae0d975c7227a054f153335b66d86aeea285f5f7e3318928404bb454aa3ccc997faf4acf475bd0e0e9e95950d0b9b5ab1a44b4d2c1861b5d0809c8b273142edc67574eb336724ab344b4c1dc201a8", "63ac3cd52262e00937c0f5191b7bb737939b48f30bc228cc5b8757e49662bf2f36e50eb2573636812d9236fc47d985d36f6afded22a351dda7a7248d2a5ee3ab", "622570140b592e4e03fc7982d44f4d4ae16295b821f722764e8db93c0819c0ac", "25483e5fd9fb11ca636cbfdd30938c965b2d0945eca6c15c7ef4f2c2801b1ab6", "3c7c0321a87c454b8020df284cb8f8d51413e3b1c3da396e452fb68764b1dc3ae4816929ab50bd02804f3c0d21732a28b0f7d88ca764aac64fc75e0ecc5fc326"), "ok")
+}
+
+test "x25519mlkem768 vector 1" {
+    t.assert_eq(vector("5336f8d100f0ed34c6052f4bfe84ad6283986e604601e50bfcf875740f67565441316ecfe451c214044a260e42294678de004f0012445a244b31d5013e3ada36579ac985f16c5d24fd7724e4bba6725e30450c268e8d02b7d79ce2a747e64ce3", "db5d3aaa56a79efe64787433d9ecae7165f66216150d4577a502ab1760b281e85f2ea3bb1537a59b0f50856a6c28a5afbd0c67c9b68083298d0c3425f92c67e3", "e2d1e97d5ab08af356fa3431b9db49e11a2215020c4df30dc9a31506ca515433", "7bfa658aae302f27af8f3d589a4fd718cc0d0e37b11866e1f06668befd7151f5", "9dc6efee026d91fb93fdcd6229624b37153e75d1432ce51c4f612b4d97847ade1d108f913814becdd006ea2abcfe3c06b50e9f5be94b54b5c29f474d96198517"), "ok")
+}
+
+test "x25519mlkem768 vector 2" {
+    t.assert_eq(vector("eb23506fa6927c241aae5577c733a2c998e909926cd6c16a9af048dd68f66b9f88ffbf53d0d2552a788075533a9aab5b7cb16a6281ac1e8385a56a723e66e73fb9347d5cc1fac55b6b6e44992f4a13c61635d587bdc118fd870b885f2a9d6c18", "320ff85dba913322c4eea3b105c6774651701fefa9db048b3fd01a710700c52cca7e3dee2699ea6c5c5c0ce98cd390e5c3c351bbb13679086f0fa02eb235b4d6", "2fd9edaa472481b0eab493aaba97d4474c2828fd7c449e15a5059c3752f3823e", "3747465d860a0734bff67eb72569ecb073febcdfe5e58c45b91fedbd94003cc0", "3af4d533dc75c0f65714cd9cdfa878dfc111f07bde57c811be597e1e910c34c9e2308a38db0ce5416686c51bcc8cebf04a72793bb7c23ba0bf9327140f7ccb00"), "ok")
+}
+
+test "an altered ciphertext gives another secret, not an error" {
+    let got = finish_with("e830920af2c6d941a2a71c80b0912ad69bfae0d975c7227a054f153335b66d86aeea285f5f7e3318928404bb454aa3ccc997faf4acf475bd0e0e9e95950d0b9b5ab1a44b4d2c1861b5d0809c8b273142edc67574eb336724ab344b4c1dc201a8", "7780e62d2c84af548f35744b7f43af578e339dfc39aaf4004e95c14075a479a11a4fc566576656713b8d966981ca138c190dc76edb95004504f8b33d6c44941185f0a87f4d3d91078ae21e9d99ae898f07494bcb2f94025b5ef20424b1a9805be64a5a27c108a60b232d3dfba7cb8b46e9734ab272ae05b1eb7b0f76e9a61b89e603560d30b627841185d6a84ccf05a3d48f933bda46ab550db0bcad43d4101e1f6ea0e10d04a788e9ac646e2a208ea4737c3c921a0504dfe2a87365c160b06c3530c2e4248052267cc39b04e3cab57c24d62de90d7b2fd393b19d62fdcf02e03dc5d332b61aabd064fda1ccc17db5deb743fb5982165b3fb308e56c7d623ce0da2f675d847570f83ac9e4aaaddb7294efc0a7a1969eac67fd2f97caf7e9ebbbf0572a9f653b20f3ffa75efb72b421fc3a09e12f7eee9866c270952bce424c184234db8b726c59011098a744286d915cadfb5927f5769955f9343634655570dcff80cd6e0b0797cc245bdae2bef205d8a3f6b9f39af4317a6a6fa2689fc2d06e3b98a178a0df4ef86a186d66ad750453241c36ddd03476bc4cd9e9b4c49e79cded3c961cb6f758c7a59da830b9b5d3fded286bde537fa4bc65efbdfca7e7997593ece4f3d014932eb84f909f344b4be206c85cef3a6464f2ec9316ccb529b382b6d9ef004c01e81a4ee426673a05aa6f509101fc01586272edb40225f5065628331c84c737dd1b7cab5f9b2a169df3814b8f3e44ca535dad297db7dd35b8c78e0c3d0d62be643c47ce2e4f5420dc695456e5cabb4fc13f8fa09313ff2f3fab2d8257e5f32cc8eca59a4abad08d3073c757f93ec69a5928ccc805ee4db78a7622e9401db70fcf8481fb514efc79cd2f180a034bfb448bcc57e87927ca377b4ce2ede3f36b871f3a5bfe2071799f562b25d940e0d62e9c03639d0dac2bb3ad1d587bc3ffb92bf9afa9344d0f820156b000c0a76a3db406b219a49cd9dda432ddc5d01b3548802f7b6f47fb67476609ea6458a273eec50e1ef106e614402588dd674bf61cc0028145a5da6c71b914a08158b3bbbbaa7f8a89f88fcd547f5c338c51eec8d0959868f2465500f3af4ed804ce00076334fae3ed89a15f5b872ef8740beff6beb447907fd7e9583a7252cd665e165df9239d2d4c94046c56b7ef0bd6490e56291c714e9a14c2992b0046e38bcc9e8bd4c1fd3b6db8707482f9f743f619d2658fb1462b18eb9f0ff2df94c2521747d55eb4a8b5c068f9f5dab5da78d78c3af477ac4e05fc78c73acffb739f27f644867d57fe5a16c1adadd04230c8621d206c6a578258b90291f5ef2fdac1befda247bbcfbce21a1b25269596f13e96f03fea143f79621085f70c51c8e3a50112b5ff1dd147fb2fc193d605072dd928f5a7da3b031ed1ec06f4b5e1f4e32d2fccb20463d3915e877b8c83b4c38a36df66c55aae4aba42099959ca87477d565acd389e689d51fec8c84eb3c6ad35a465cd43d37cac7dd925568520d81caa35d53c6df5706cce6ccbe554a94c2d0cd1b662a1072bcca0e5a54c157e06570a5f09369261855ab6272277c8045702f4295d04", 7, "0000")
+    t.assert(got != "3c7c0321a87c454b8020df284cb8f8d51413e3b1c3da396e452fb68764b1dc3ae4816929ab50bd02804f3c0d21732a28b0f7d88ca764aac64fc75e0ecc5fc326")
+    t.assert(got != "small order")
+    t.assert(got != "other error")
+    t.assert_eq(hex(got).len(), 64)
+}
+
+test "a server x25519 share of small order is refused" {
+    t.assert_eq(finish_with("e830920af2c6d941a2a71c80b0912ad69bfae0d975c7227a054f153335b66d86aeea285f5f7e3318928404bb454aa3ccc997faf4acf475bd0e0e9e95950d0b9b5ab1a44b4d2c1861b5d0809c8b273142edc67574eb336724ab344b4c1dc201a8", "7780e62d2c84af548f35744b7f43af578e339dfc39aaf4004e95c14075a479a11a4fc566576656713b8d966981ca138c190dc76edb95004504f8b33d6c44941185f0a87f4d3d91078ae21e9d99ae898f07494bcb2f94025b5ef20424b1a9805be64a5a27c108a60b232d3dfba7cb8b46e9734ab272ae05b1eb7b0f76e9a61b89e603560d30b627841185d6a84ccf05a3d48f933bda46ab550db0bcad43d4101e1f6ea0e10d04a788e9ac646e2a208ea4737c3c921a0504dfe2a87365c160b06c3530c2e4248052267cc39b04e3cab57c24d62de90d7b2fd393b19d62fdcf02e03dc5d332b61aabd064fda1ccc17db5deb743fb5982165b3fb308e56c7d623ce0da2f675d847570f83ac9e4aaaddb7294efc0a7a1969eac67fd2f97caf7e9ebbbf0572a9f653b20f3ffa75efb72b421fc3a09e12f7eee9866c270952bce424c184234db8b726c59011098a744286d915cadfb5927f5769955f9343634655570dcff80cd6e0b0797cc245bdae2bef205d8a3f6b9f39af4317a6a6fa2689fc2d06e3b98a178a0df4ef86a186d66ad750453241c36ddd03476bc4cd9e9b4c49e79cded3c961cb6f758c7a59da830b9b5d3fded286bde537fa4bc65efbdfca7e7997593ece4f3d014932eb84f909f344b4be206c85cef3a6464f2ec9316ccb529b382b6d9ef004c01e81a4ee426673a05aa6f509101fc01586272edb40225f5065628331c84c737dd1b7cab5f9b2a169df3814b8f3e44ca535dad297db7dd35b8c78e0c3d0d62be643c47ce2e4f5420dc695456e5cabb4fc13f8fa09313ff2f3fab2d8257e5f32cc8eca59a4abad08d3073c757f93ec69a5928ccc805ee4db78a7622e9401db70fcf8481fb514efc79cd2f180a034bfb448bcc57e87927ca377b4ce2ede3f36b871f3a5bfe2071799f562b25d940e0d62e9c03639d0dac2bb3ad1d587bc3ffb92bf9afa9344d0f820156b000c0a76a3db406b219a49cd9dda432ddc5d01b3548802f7b6f47fb67476609ea6458a273eec50e1ef106e614402588dd674bf61cc0028145a5da6c71b914a08158b3bbbbaa7f8a89f88fcd547f5c338c51eec8d0959868f2465500f3af4ed804ce00076334fae3ed89a15f5b872ef8740beff6beb447907fd7e9583a7252cd665e165df9239d2d4c94046c56b7ef0bd6490e56291c714e9a14c2992b0046e38bcc9e8bd4c1fd3b6db8707482f9f743f619d2658fb1462b18eb9f0ff2df94c2521747d55eb4a8b5c068f9f5dab5da78d78c3af477ac4e05fc78c73acffb739f27f644867d57fe5a16c1adadd04230c8621d206c6a578258b90291f5ef2fdac1befda247bbcfbce21a1b25269596f13e96f03fea143f79621085f70c51c8e3a50112b5ff1dd147fb2fc193d605072dd928f5a7da3b031ed1ec06f4b5e1f4e32d2fccb20463d3915e877b8c83b4c38a36df66c55aae4aba42099959ca87477d565acd389e689d51fec8c84eb3c6ad35a465cd43d37cac7dd925568520d81caa35d53c6df5706cce6ccbe554a94c2d0cd1b662a1072bcca0e5a54c157e06570a5f09369261855ab6272277c8045702f4295d04", 1088, "0000000000000000000000000000000000000000000000000000000000000000"), "small order")
+}
+
+test "randomness of the wrong length is refused" {
+    match hybrid.client_keygen(Secret.new(Bytes.zeroed(95))) {
+        Ok(_) => t.assert(false)
+        Err(e) => match e {
+            hybrid.HybridError.BadRandomness => t.assert(true)
+            _ => t.assert(false)
+        }
+    }
+}
+
+test "a client share with a bad ml-kem key is refused by the server" {
+    var bad = Bytes.zeroed(1216)
+    bad.set(0, 255)
+    bad.set(1, 255)
+    match hybrid.ClientShare.from_bytes(bad) {
+        Err(_) => t.assert(false)
+        Ok(share) => match hybrid.server_respond(share, Secret.new(Bytes.zeroed(64))) {
+            Ok(_) => t.assert(false)
+            Err(e) => match e {
+                hybrid.HybridError.BadEncapsulationKey => t.assert(true)
+                _ => t.assert(false)
+            }
+        }
+    }
+}

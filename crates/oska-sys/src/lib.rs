@@ -68,8 +68,10 @@ mod refusal;
 mod unix;
 #[cfg(windows)]
 mod windows;
+mod wipe;
 mod wording;
 
+pub use wipe::wipe;
 pub use wording::{
     io_error_message, system_wording, wording, IO_KINDS, LINUX_ERRORS, MACOS_ERRORS, OTHER_WORDING,
     WASI_ERRORS, WINDOWS_ERRORS,

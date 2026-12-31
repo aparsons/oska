@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use oska_syntax::ast::{
     EnumDecl, Field, Fields, FnDecl, GenericParam, ImplDecl, Item, ItemKind, Module, StructDecl,
-    TraitDecl, Type, TypeKind, Visibility,
+    TraitDecl, Type, TypeKind, UseOnce, Visibility,
 };
 use oska_syntax::Span;
 
@@ -32,6 +32,8 @@ pub struct FnSig {
     /// For a method or associated function: the type of `Self`.
     pub self_ty: Option<Ty>,
     pub params: Vec<(String, Ty)>,
+    /// Which of `params` are `ref` borrows (ADR 0082), in the same order.
+    pub by_ref: Vec<bool>,
     pub ret: Ty,
     /// For a method that comes from a trait: the trait's name.
     pub trait_name: Option<String>,
@@ -98,6 +100,9 @@ pub enum Receiver {
     /// A **mutating method**: it takes `var self`, so it can only be
     /// called on a `var` binding.
     VarSelf,
+    /// A **consuming method**: it takes `own self` and ends the life of
+    /// its receiver (ADR 0082).
+    Own,
 }
 
 impl Receiver {
@@ -110,6 +115,7 @@ impl Receiver {
     pub fn of(f: &FnDecl) -> Receiver {
         match &f.receiver {
             None => Receiver::None,
+            Some(r) if r.consuming => Receiver::Own,
             Some(r) if r.mutable => Receiver::VarSelf,
             Some(_) => Receiver::Self_,
         }
@@ -286,6 +292,8 @@ impl FieldsInfo {
 pub struct StructInfo {
     pub generics: Vec<String>,
     pub fields: FieldsInfo,
+    /// The `affine` or `linear` marker the declaration carries (ADR 0082).
+    pub use_once: Option<UseOnce>,
     /// Declared in the prelude with at least one private field, so the
     /// module cannot construct it. Built-in capabilities are all sealed.
     pub sealed: bool,
@@ -299,8 +307,59 @@ pub struct StructInfo {
 
 #[derive(Debug, Clone)]
 pub struct EnumInfo {
+    /// The `affine` or `linear` marker the declaration carries (ADR 0082).
+    pub use_once: Option<UseOnce>,
     pub generics: Vec<String>,
     pub variants: Vec<(String, FieldsInfo)>,
+}
+
+impl Items {
+    /// Whether values of `ty` are use-once, and which kind (ADR 0082): the
+    /// marker its declaration carries, or, for an unmarked struct or enum,
+    /// the strongest marker among its fields (`linear` over `affine`).
+    pub fn use_once_of(&self, ty: &Ty) -> Option<UseOnce> {
+        self.use_once_in(ty, &mut Vec::new())
+    }
+
+    fn use_once_in(&self, ty: &Ty, seen: &mut Vec<String>) -> Option<UseOnce> {
+        let name = ty.head()?;
+        if seen.iter().any(|n| n == name) {
+            return None;
+        }
+        let (declared, fields): (Option<UseOnce>, Vec<&Ty>) = match self.structs.get(name) {
+            Some(info) => (
+                info.use_once,
+                info.fields.fields.iter().map(|(_, t)| t).collect(),
+            ),
+            None => {
+                let info = self.enums.get(name)?;
+                (
+                    info.use_once,
+                    info.variants
+                        .iter()
+                        .flat_map(|(_, f)| f.fields.iter().map(|(_, t)| t))
+                        .collect(),
+                )
+            }
+        };
+        if declared.is_some() {
+            return declared;
+        }
+        seen.push(name.to_string());
+        let mut found = None;
+        for field in fields {
+            match self.use_once_in(field, seen) {
+                Some(UseOnce::Linear) => {
+                    found = Some(UseOnce::Linear);
+                    break;
+                }
+                Some(UseOnce::Affine) => found = Some(UseOnce::Affine),
+                None => {}
+            }
+        }
+        seen.pop();
+        found
+    }
 }
 
 /// A trait declaration.
@@ -314,6 +373,8 @@ pub struct TraitInfo {
     /// Each method, with `Self` as `Ty::Param("Self")` and the trait's
     /// generics as parameters, and whether it has a default body.
     pub methods: Vec<(FnSig, bool)>,
+    /// The associated lengths it declares (`const EK: Int`).
+    pub lengths: Vec<String>,
     /// For a trait the module declares: where it is and who may use it.
     pub declared: Option<Declared>,
 }
@@ -328,6 +389,8 @@ pub struct ImplInfo {
     /// The key of each of `generics`, for an impl the module declares.
     pub generic_keys: Vec<Option<GenericKey>>,
     pub bounds: Vec<Bound>,
+    /// The associated lengths it gives (`const EK = 1184`), by name.
+    pub lengths: Vec<(String, Ty)>,
     /// The target is capability-bearing, so its methods with a receiver
     /// are not pure.
     pub receiver_bearing: bool,
@@ -416,6 +479,7 @@ impl TraitInfo {
                 .iter()
                 .map(|(n, t)| (n.clone(), t.substitute(&subst)))
                 .collect(),
+            by_ref: sig.by_ref.clone(),
             ret: sig.ret.substitute(&subst),
             trait_name: sig.trait_name.clone(),
             pure: sig.pure,
@@ -506,6 +570,9 @@ pub struct Items {
     /// `Confidential` field cannot launder it by `to_string` or
     /// interpolation (ADR 0029).
     pub class_holders: HashMap<String, Class>,
+    /// For each type with a length parameter, which of its type arguments
+    /// are lengths. A length is not text, so it carries no trust flag.
+    pub length_positions: HashMap<String, Vec<bool>>,
 }
 
 impl Items {
@@ -515,6 +582,7 @@ impl Items {
         Holders {
             untrusted: &self.untrusted_holders,
             class: &self.class_holders,
+            lengths: &self.length_positions,
         }
     }
 
@@ -522,6 +590,8 @@ impl Items {
     /// declarations with one name wins; `Decls` reports the duplicate.
     pub fn collect(module: &Module, decls: &Decls) -> Items {
         let mut items = Items::default();
+        crate::length::forget_given();
+        items.length_positions = decls.length_positions();
         items.add(decls.prelude_items(), decls, true);
         items.add(&module.items, decls, false);
         items.trait_methods();
@@ -576,6 +646,7 @@ impl Items {
         let info = StructInfo {
             generics: lower.generics.clone(),
             fields: lower.fields(&s.fields),
+            use_once: s.use_once,
             sealed: in_prelude && !private.is_empty(),
             hidden_fields: if in_prelude {
                 private
@@ -618,6 +689,7 @@ impl Items {
             }
         }
         let info = EnumInfo {
+            use_once: e.use_once,
             generics: lower.generics.clone(),
             variants,
         };
@@ -632,7 +704,27 @@ impl Items {
         match &imp.trait_ref {
             Some(trait_ref) => {
                 if let Some((trait_name, trait_args)) = lower.bound(trait_ref) {
+                    let lengths: Vec<(String, Ty)> = imp
+                        .lengths
+                        .iter()
+                        .filter_map(|l| Some((l.name.name.clone(), lower.ty(l.value.as_ref()?))))
+                        .collect();
+                    if let Ty::Named(head, targs, _) = &target {
+                        let params: Vec<String> = targs
+                            .iter()
+                            .filter_map(|a| match a {
+                                Ty::Param(p) => Some(p.to_string()),
+                                _ => None,
+                            })
+                            .collect();
+                        if params.len() == targs.len() {
+                            for (name, value) in &lengths {
+                                crate::length::give(head, name, params.clone(), value.clone());
+                            }
+                        }
+                    }
                     self.impls.push(ImplInfo {
+                        lengths,
                         trait_name,
                         trait_args,
                         target,
@@ -693,6 +785,7 @@ impl Items {
             generic_keys: lower.generic_keys(),
             self_key: (!in_prelude).then_some(GenericKey(t.name.span)),
             methods,
+            lengths: t.lengths.iter().map(|l| l.name.name.clone()).collect(),
             declared: (!in_prelude).then(|| Declared::of(item)),
         };
         let key = key_of(decls, &t.name.name, in_prelude);
@@ -1007,6 +1100,7 @@ impl<'d, 'a> Lower<'d, 'a> {
                 .iter()
                 .map(|p| (p.name.name.clone(), lower.param_ty(&p.ty)))
                 .collect(),
+            by_ref: f.params.iter().map(|p| p.by_ref).collect(),
             ret: f.return_type.as_ref().map_or(Ty::Unit, |t| lower.ty(t)),
             trait_name: None,
             follows_trust: false,
@@ -1082,6 +1176,18 @@ impl<'d, 'a> Lower<'d, 'a> {
                 ret: Box::new(return_type.as_ref().map_or(Ty::Unit, |r| self.ty(r))),
             },
             TypeKind::Path { segments, args } => {
+                // `A.EK`: an associated length of a type parameter or `Self`.
+                if let [owner, length] = segments.as_slice() {
+                    let name = owner.name.as_str();
+                    if self.generics.iter().any(|g| g == name) {
+                        return crate::length::assoc(&length.name, Ty::Param(name.into()));
+                    }
+                    if name == ty::SELF {
+                        if let Some(own) = &self.self_ty {
+                            return crate::length::assoc(&length.name, own.clone());
+                        }
+                    }
+                }
                 if let [ident] = segments.as_slice() {
                     let name = ident.name.as_str();
                     if self.generics.iter().any(|g| g == name) {

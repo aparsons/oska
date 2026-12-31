@@ -77,6 +77,13 @@ To give such a store a checkpoint, call `store.upgrade(read, dir, key, codec, cp
 
 `oskac check` lists the checkpoint capability as its own line, `CheckpointCapability (cp)`, for a function that holds one, beside the attenuation of the directories it was built from. A function that gains one is a widening against an authority baseline (`oskac check --baseline`).
 
+### Signing a checkpoint with ML-DSA
+
+A checkpoint can be signed with ML-DSA-65 (FIPS 204), which a quantum computer does not break, instead of Ed25519. `store.CheckpointCapability.new_mldsa(read, dir, pair)` takes an `mldsa.KeyPair65`, which it consumes; `store.KeyRecovery.new_mldsa(read, public)` is the recovery capability for such a store. `CheckpointCapability.new` and `KeyRecovery.new` still make Ed25519 ones, and every Ed25519 store keeps working. An ML-DSA checkpoint says `"alg":"mldsa65"`, its marker is `oska.store.protected.v2 mldsa65 <public key>`, and an Ed25519 key does not open an ML-DSA store or the other way round (`S0010`, "the store belongs to another checkpoint key"). To move an Ed25519 store, call `store.replace_key(read, dir, key, codec, old, new)` with the Ed25519 capability as `old` and the ML-DSA one as `new`.
+
+The checkpoint is still signed before each `put` returns, so the guarantee is the same, but ML-DSA-65 signs in about 75 ms natively (Ed25519 about 19 ms): a single `put` into an ML-DSA store costs about four times as much, and a `store.batch` is one checkpoint for many records. On the interpreter a signature takes seconds, so test such a store natively, or with few writes. See the amendment to [ADR 0053](../adr/0053-a-store-checkpoint-is-signed-and-kept-outside-the-directory.md).
+
+
 A checkpoint key is replaced on purpose, never by accident. `store.replace_key(read, dir, key, codec, old, new)` needs the old capability: `old` is the `CheckpointCapability` the store is protected by, so the caller holds the old checkpoint key and read access to the old checkpoint directory. The marker must name that key, and the checkpoint must verify and match the log, as an open checks them.
 
 The call signs a checkpoint at the last record with the key of `new`, kept in the directory `new` reaches, and names the new key in the marker. After it, `store.open` and `store.read_protected` with `old` are refused (`S0010`, "the store belongs to another checkpoint key"). A crash half way leaves a store that the same call, run again, finishes.

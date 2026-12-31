@@ -30,6 +30,7 @@ use crate::host::{Host, RootHandle};
 use crate::html;
 use crate::int_methods;
 use crate::interp::{Interpreter, Stream};
+use crate::keys;
 use crate::memory;
 use crate::ops;
 use crate::panics::{codes, Panic};
@@ -232,7 +233,7 @@ pub(crate) fn display_in_place(name: &IntrinsicName) -> Option<InPlace> {
 
 /// Every module's table, in the order [`lookup`] prefers them, with the
 /// `std` module whose functions it holds, for a `std` module's table.
-const TABLES: [(Option<&str>, Table); 14] = [
+const TABLES: [(Option<&str>, Table); 15] = [
     (None, INTRINSICS),
     (None, crate::net::INTRINSICS),
     (None, budget::INTRINSICS),
@@ -242,6 +243,7 @@ const TABLES: [(Option<&str>, Table); 14] = [
     (None, data::INTRINSICS),
     (None, bytes::INTRINSICS),
     (None, secrets::INTRINSICS),
+    (None, keys::INTRINSICS),
     (None, tasks::INTRINSICS),
     (None, traits::INTRINSICS),
     (None, testing::INTRINSICS),
@@ -436,6 +438,7 @@ pub(crate) fn debug(value: &Value, out: &mut String) {
             out.push_str("..");
             debug(&fields[1], out);
         }
+        Value::Key(_) => out.push_str("<redacted>"),
         Value::Struct { ty, .. } if &**ty == builtins::SECRET => out.push_str("<redacted>"),
         // Its one field is the runtime's own number for it.
         Value::Struct { ty, .. } if &**ty == builtins::RESERVATION => out.push_str("<reservation>"),

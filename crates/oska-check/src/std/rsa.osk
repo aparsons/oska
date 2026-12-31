@@ -91,6 +91,7 @@ impl PublicKey {
 // whose `hash` digest is `digest`. A digest that is not `hash`'s length is
 // `false`, as is a signature that is not the modulus' length, not below
 // the modulus, or whose padding is anything but the one encoding.
+#[algorithm("RSA", "")]
 pub fn verify_pkcs1(key: PublicKey, hash: HashAlgorithm, digest: Untrusted<Bytes>, signature: Untrusted<Bytes>) -> Bool {
     if digest.len() != hash_length(hash) {
         return false
@@ -124,6 +125,7 @@ pub fn verify_pkcs1(key: PublicKey, hash: HashAlgorithm, digest: Untrusted<Bytes
 // as the digest (RFC 8017, section 9.1.2). A digest that is not `hash`'s
 // length is `false`, as is a signature that is not the modulus' length,
 // not below the modulus, or that does not decode as PSS.
+#[algorithm("RSA", "")]
 pub fn verify_pss(key: PublicKey, hash: HashAlgorithm, digest: Untrusted<Bytes>, signature: Untrusted<Bytes>) -> Bool {
     let h_len = hash_length(hash)
     if digest.len() != h_len {

@@ -147,6 +147,9 @@
       },
       "patterns": [
         {
+          "include": "#string"
+        },
+        {
           "name": "entity.other.attribute-name.oska",
           "match": "[A-Za-z_][A-Za-z0-9_]*"
         }

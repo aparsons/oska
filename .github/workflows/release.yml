@@ -56,6 +56,11 @@
 # Needs, once:
 #   - the secret RELEASE_SIGNING_KEY, an OpenSSH private key with no
 #     passphrase, whose public half is committed as site/oska-release.pub;
+#   - the secret RELEASE_MLDSA_SEED in the same `release` environment: the
+#     32-byte seed (64 hex digits) of the ML-DSA-65 release key that
+#     scripts/release/mldsa-keygen.osk made, whose public line is committed
+#     as site/oska-release-mldsa.pub (ADR 0061, ticket #1372). Every release
+#     is signed with both keys; see docs/agents/release.md;
 #   - so that only a maintainer's tag can sign: the jobs that read the key or
 #     publish (`sign`, `publish`, `tag-image`) run in the environment `release`.
 #     Configure it in the repository settings:
@@ -281,7 +286,19 @@ jobs:
           cp -R release/. "$dry/"
           key="$RUNNER_TEMP/dry-run-key"
           ssh-keygen -q -t ed25519 -N '' -C oska-release-dry-run -f "$key"
+          # A throwaway ML-DSA-65 key, made and used by the real programs.
+          oskac="$PWD/builds/oskac-linux-x86_64-gnu"
+          chmod +x "$oskac"
+          "$oskac" build scripts/release/mldsa-keygen.osk -o "$RUNNER_TEMP/mldsa-keygen"
+          "$oskac" build scripts/release/mldsa-sign.osk -o "$RUNNER_TEMP/mldsa-sign"
+          keys=$("$RUNNER_TEMP/mldsa-keygen")
+          printf '%s\n' "$keys" | sed -n 1p >"$RUNNER_TEMP/oska-release-mldsa.pub"
+          MLDSA_SEED=$(printf '%s\n' "$keys" | sed -n 2p)
+          export MLDSA_SEED
+          export OSKA_MLDSA_SIGNER="$RUNNER_TEMP/mldsa-sign"
+          export OSKA_MLDSA_PUBLIC="$RUNNER_TEMP/oska-release-mldsa.pub"
           scripts/release/sign.sh "$dry/$TAG" "$key" "$key.pub"
+          test -f "$dry/$TAG/SHA256SUMS.mldsa.sig"
           scripts/release/check-vsix.sh "$dry/$TAG" "$key.pub"
           printf 'oska-release namespaces="oska-release" %s\n' "$(cat "$key.pub")" \
             >"$RUNNER_TEMP/allowed_signers"
@@ -295,7 +312,7 @@ jobs:
           # key in place of the pinned release key (a copy; verify.osk is
           # not edited). Any failure stops the step.
           scripts/release/build-verifier.sh "$PWD/builds/oskac-linux-x86_64-gnu" \
-            "$key.pub" "$RUNNER_TEMP/verify-release"
+            "$key.pub" "$RUNNER_TEMP/verify-release" "$RUNNER_TEMP/oska-release-mldsa.pub"
           export OSKA_VERIFY="$RUNNER_TEMP/verify-release"
           mkdir "$RUNNER_TEMP/site"
           scripts/release/stage-site.sh "$dry" "$RUNNER_TEMP/site" "$key.pub"
@@ -452,18 +469,35 @@ jobs:
         with:
           name: attested-${{ needs.assemble.outputs.tag }}
           path: release
-      - name: Sign with the release key
+      # The ML-DSA-65 signer (scripts/release/mldsa-sign.osk), built before
+      # the step that holds a secret, with the release's own attested oskac.
+      - name: Build the ML-DSA signer
+        run: |
+          oskac="release/$TAG/oskac-linux-x86_64-gnu"
+          chmod +x "$oskac"
+          "$oskac" build scripts/release/mldsa-sign.osk -o "$RUNNER_TEMP/mldsa-sign"
+      - name: Sign with the release keys
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          MLDSA_SEED: ${{ secrets.RELEASE_MLDSA_SEED }}
         run: |
           if [ -z "$RELEASE_SIGNING_KEY" ]; then
             echo "::error::the RELEASE_SIGNING_KEY secret is not set"
             exit 1
           fi
-          if [ ! -f site/oska-release.pub ]; then
-            echo "::error::site/oska-release.pub is not committed"
+          if [ -z "$MLDSA_SEED" ]; then
+            echo "::error::the RELEASE_MLDSA_SEED secret is not set"
             exit 1
           fi
+          if [ ! -f site/oska-release.pub ] || [ ! -f site/oska-release-mldsa.pub ]; then
+            echo "::error::site/oska-release.pub and site/oska-release-mldsa.pub must be committed"
+            exit 1
+          fi
+          # sign.sh writes SHA256SUMS.mldsa.sig too when these are set, and
+          # refuses a seed whose public key is not site/oska-release-mldsa.pub.
+          export MLDSA_SEED
+          export OSKA_MLDSA_SIGNER="$RUNNER_TEMP/mldsa-sign"
+          export OSKA_MLDSA_PUBLIC="$PWD/site/oska-release-mldsa.pub"
           key="$RUNNER_TEMP/release-key"
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" >"$key")

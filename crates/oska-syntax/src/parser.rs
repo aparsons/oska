@@ -77,10 +77,11 @@
 //! whether the hole's expression is pure (`oska-check`'s `hoist.rs`).
 
 use crate::ast::{
-    Arg, Attribute, BinaryOp, Block, ClosureParam, ConstDecl, Ensures, EnumDecl, Expr, ExprKind,
-    Field, Fields, FnDecl, GenericParam, Ident, ImplDecl, Item, ItemKind, MatchArm, Module, Param,
-    Pattern, PatternArg, PatternKind, Requires, SelfParam, Stmt, StmtKind, StrPart, StructDecl,
-    TestDecl, TraitDecl, Type, TypeKind, UnaryOp, UseDecl, Variant, Visibility,
+    Arg, AssocLength, Attribute, BinaryOp, Block, ClosureParam, ConstDecl, Ensures, EnumDecl, Expr,
+    ExprKind, Field, Fields, FnDecl, GenericParam, Ident, ImplDecl, Item, ItemKind, MatchArm,
+    Module, Param, Pattern, PatternArg, PatternKind, Requires, SelfParam, Stmt, StmtKind, StrPart,
+    StructDecl, TestDecl, TraitDecl, Type, TypeKind, UnaryOp, UseDecl, UseOnce, Variant,
+    Visibility,
 };
 use crate::{
     join, lex_from, lex_recovering, resolve_escape, Diagnostic, Edit, Keyword, Punct, Span, Token,
@@ -152,6 +153,12 @@ pub fn parse_module_result(src: &str) -> ParseResult {
 /// end to end.
 pub fn parse_module_result_at(src: &str, start: usize) -> ParseResult {
     recovering(src, start, Mode::User)
+}
+
+/// [`parse_module_result_at`] for a `std` module written in Oska, which
+/// may write the std-only attributes (`#[algorithm(..)]`).
+pub fn parse_std_module_result_at(src: &str, start: usize) -> ParseResult {
+    recovering(src, start, Mode::Std)
 }
 
 /// The keywords and `#` that start an item.
@@ -381,10 +388,19 @@ const CAPABILITY: &str = "capability";
 /// (ADR 0006). User code gets the unknown-attribute error for them.
 const PRELUDE_ATTRIBUTES: &[&str] = &[CAPABILITY, "follows_trust"];
 
+/// The attributes only a `std` module written in Oska may write:
+/// `#[algorithm("ML-KEM", "768")]`, which says what a function implements
+/// for the algorithm policy (ADR 0061). User code gets the unknown-attribute
+/// error for it.
+const STD_ATTRIBUTES: &[&str] = &["algorithm"];
+
 /// Whether the source is user code or the embedded prelude.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     User,
+    /// A `std` module written in Oska: user rules, and the std-only
+    /// attributes are allowed.
+    Std,
     /// Functions may omit their bodies, and the prelude-only attributes
     /// are allowed.
     Prelude,
@@ -1182,6 +1198,29 @@ impl<'a> Parser<'a> {
                     _ => return Err(self.expected("`struct` or `enum` after `cap`")),
                 }
             }
+            Some(TokenKind::Ident(word))
+                if (word == "affine" || word == "linear")
+                    && matches!(
+                        self.peek_at(1),
+                        Some(TokenKind::Keyword(Keyword::Struct | Keyword::Enum))
+                    ) =>
+            {
+                let marker = if word == "affine" {
+                    UseOnce::Affine
+                } else {
+                    UseOnce::Linear
+                };
+                self.bump();
+                if self.at_kw(Keyword::Struct) {
+                    let mut decl = self.struct_decl(CapMarker::Plain)?;
+                    decl.use_once = Some(marker);
+                    ItemKind::Struct(decl)
+                } else {
+                    let mut decl = self.enum_decl(CapMarker::Plain)?;
+                    decl.use_once = Some(marker);
+                    ItemKind::Enum(decl)
+                }
+            }
             _ => return Err(self.not_an_item()),
         };
         Ok(Item {
@@ -1239,8 +1278,10 @@ impl<'a> Parser<'a> {
         let start = self.expect_punct(Punct::Hash)?;
         self.expect_punct(Punct::LBracket)?;
         let name = self.expect_ident("an attribute name")?;
-        let prelude_only =
-            self.mode == Mode::Prelude && PRELUDE_ATTRIBUTES.contains(&name.name.as_str());
+        let prelude_only = (self.mode == Mode::Prelude
+            && PRELUDE_ATTRIBUTES.contains(&name.name.as_str()))
+            || (matches!(self.mode, Mode::Std | Mode::Prelude)
+                && STD_ATTRIBUTES.contains(&name.name.as_str()));
         if !prelude_only && !ATTRIBUTES.contains(&name.name.as_str()) {
             let known: Vec<String> = ATTRIBUTES.iter().map(|a| format!("`#[{a}]`")).collect();
             return Err(error(
@@ -1419,12 +1460,13 @@ impl<'a> Parser<'a> {
         } else {
             (None, first)
         };
-        let methods = self.methods(FnContext::Impl)?;
+        let (methods, lengths) = self.methods(FnContext::Impl)?;
         Ok(ImplDecl {
             generics,
             trait_ref,
             target,
             methods,
+            lengths,
         })
     }
 
@@ -1433,23 +1475,32 @@ impl<'a> Parser<'a> {
         self.expect_kw(Keyword::Trait)?;
         let name = self.expect_ident("a trait name")?;
         let generics = self.generics()?;
-        let methods = self.methods(FnContext::Trait)?;
+        let (methods, lengths) = self.methods(FnContext::Trait)?;
         Ok(TraitDecl {
             name,
             generics,
             methods,
+            lengths,
         })
     }
 
     /// `{ methods }` of an `impl` or `trait`: `fn` items, each optionally
     /// `pub` and with attributes, separated by line breaks.
-    fn methods(&mut self, context: FnContext) -> Result<Vec<Item>, Diagnostic> {
+    fn methods(&mut self, context: FnContext) -> Result<(Vec<Item>, Vec<AssocLength>), Diagnostic> {
         self.expect_punct(Punct::LBrace)?;
         let mut methods = Vec::new();
+        let mut lengths = Vec::new();
         loop {
             self.skip_newlines();
             if self.eat_punct(Punct::RBrace) {
-                return Ok(methods);
+                return Ok((methods, lengths));
+            }
+            if self.at_kw(Keyword::Const) {
+                lengths.push(self.assoc_length(context)?);
+                if !self.at_line_end() {
+                    return Err(self.expected("a line break after the associated length"));
+                }
+                continue;
             }
             let prefix = self.item_prefix()?;
             self.check_attributes(&prefix.attributes)?;
@@ -1481,6 +1532,45 @@ impl<'a> Parser<'a> {
                 return Err(self.expected("a line break after the method"));
             }
         }
+    }
+
+    /// An associated length (ADR 0071, amendment): `const EK: Int` in a
+    /// trait, `const EK = <length>` in an impl.
+    fn assoc_length(&mut self, context: FnContext) -> Result<AssocLength, Diagnostic> {
+        let start = self.peek_span();
+        let at = self.pos;
+        self.expect_kw(Keyword::Const)?;
+        let name = self.expect_ident("an associated length name")?;
+        // `const LIMIT: Int = 10` in an impl is the habit of other languages,
+        // not an associated length (`const EK = ...`): refuse it at the
+        // `const`, as before associated lengths, so the foreign-habit hint
+        // says where a constant goes.
+        if !matches!(context, FnContext::Trait) && self.at_punct(Punct::Colon) {
+            self.pos = at;
+            return Err(self.expected("a method declared with `fn`"));
+        }
+        let value = if matches!(context, FnContext::Trait) {
+            self.expect_punct(Punct::Colon)?;
+            let ty = self.ty()?;
+            let is_int = matches!(&ty.kind, TypeKind::Path { segments, args }
+                if args.is_empty() && segments.len() == 1 && segments[0].name == "Int");
+            if !is_int {
+                return Err(error(
+                    "E0443",
+                    "an associated length is declared `const NAME: Int`",
+                    ty.span,
+                ));
+            }
+            None
+        } else {
+            self.expect_punct(Punct::Eq)?;
+            Some(self.type_argument()?)
+        };
+        Ok(AssocLength {
+            name,
+            value,
+            span: self.span_from(start),
+        })
     }
 
     fn fn_decl(&mut self, context: FnContext) -> Result<FnDecl, Diagnostic> {
@@ -1516,11 +1606,18 @@ impl<'a> Parser<'a> {
                     "var",
                 ));
             }
+            let param_start = self.peek_span();
+            let by_ref = matches!(self.peek(), Some(TokenKind::Ident(word)) if word == "ref")
+                && matches!(self.peek_at(1), Some(TokenKind::Ident(_)));
+            if by_ref {
+                self.bump();
+            }
             let name = self.expect_ident("a parameter name")?;
             self.expect_punct(Punct::Colon)?;
             let ty = self.ty()?;
             params.push(Param {
-                span: join(name.span, ty.span),
+                by_ref,
+                span: join(param_start, ty.span),
                 name,
                 ty,
             });
@@ -1612,7 +1709,9 @@ impl<'a> Parser<'a> {
         let start = self.peek_span();
         let mutable = self.at_kw(Keyword::Var)
             && self.peek_at(1) == Some(&TokenKind::Keyword(Keyword::SelfValue));
-        if mutable {
+        let consuming = matches!(self.peek(), Some(TokenKind::Ident(word)) if word == "own")
+            && self.peek_at(1) == Some(&TokenKind::Keyword(Keyword::SelfValue));
+        if mutable || consuming {
             self.bump();
         }
         if !self.at_kw(Keyword::SelfValue) {
@@ -1629,7 +1728,11 @@ impl<'a> Parser<'a> {
                 span,
             ));
         }
-        Ok(Some(SelfParam { mutable, span }))
+        Ok(Some(SelfParam {
+            mutable,
+            consuming,
+            span,
+        }))
     }
 
     /// Optional generic parameters with inline bounds: `<T: Eq + Hash, U>`.
@@ -1694,6 +1797,7 @@ impl<'a> Parser<'a> {
         };
         Ok(StructDecl {
             cap: cap == CapMarker::Cap,
+            use_once: None,
             name,
             generics,
             fields,
@@ -1726,6 +1830,7 @@ impl<'a> Parser<'a> {
         })?;
         Ok(EnumDecl {
             cap: cap == CapMarker::Cap,
+            use_once: None,
             name,
             generics,
             variants,
@@ -3194,6 +3299,37 @@ mod tests {
         assert_eq!(e("a || b && c"), "(|| a (&& b c))");
         assert_eq!(e("a == b && c < d"), "(&& (== a b) (< c d))");
         assert_eq!(e("!a == b"), "(== (! a) b)");
+    }
+
+    #[test]
+    fn a_trait_declares_associated_lengths_and_an_impl_gives_them() {
+        let module = parse_module(
+            "trait Kem {\n    const EK: Int\n    fn name(self) -> String\n}\n\
+             impl Kem for One {\n    const EK = 2 * A.EK + 32\n    fn name(self) -> String {\n        \"x\"\n    }\n}\n",
+        )
+        .expect("it parses");
+        let ItemKind::Trait(declared) = &module.items[0].kind else {
+            panic!("a trait")
+        };
+        assert_eq!(declared.lengths.len(), 1);
+        assert_eq!(declared.lengths[0].name.name, "EK");
+        assert!(declared.lengths[0].value.is_none());
+        let ItemKind::Impl(given) = &module.items[1].kind else {
+            panic!("an impl")
+        };
+        assert_eq!(given.lengths.len(), 1);
+        assert!(matches!(
+            given.lengths[0].value.as_ref().map(|t| &t.kind),
+            Some(TypeKind::LengthExpr { .. })
+        ));
+    }
+
+    #[test]
+    fn a_trait_length_must_be_an_int() {
+        let Err(error) = parse_module("trait Kem {\n    const EK: String\n}\n") else {
+            panic!("it is refused")
+        };
+        assert_eq!(error.code, "E0443");
     }
 
     #[test]

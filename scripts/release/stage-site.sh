@@ -18,7 +18,9 @@
 #     verifier, this stops, never skips;
 #   - copies each to <site-dir>/releases/<tag>/, with a page that links
 #     its version's notes on changelog.html;
-#   - publishes <public-key> as <site-dir>/oska-release.pub;
+#   - publishes <public-key> as <site-dir>/oska-release.pub, and the file
+#     oska-release-mldsa.pub beside it (the ML-DSA-65 release key) as
+#     <site-dir>/oska-release-mldsa.pub, when there is one;
 #   - publishes the signed release index (see below);
 #   - publishes the installers as <site-dir>/install.sh and install.ps1,
 #     pinned to <public-key> (scripts/install/pin.sh), and pinned to
@@ -109,6 +111,15 @@ HTML
 <pre>printf 'oska-release %s\\n' "\$(curl -fsS $base/oska-release.pub)" &gt; allowed
 ssh-keygen -Y verify -f allowed -I oska-release -n oska-release -s SHA256SUMS.sig &lt; SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS</pre>
+HTML
+  if [ -f "$releases/$tag/SHA256SUMS.mldsa.sig" ]; then
+    [ -f "$site/oska-release-mldsa.pub" ] ||
+      die "$tag has SHA256SUMS.mldsa.sig but there is no oska-release-mldsa.pub beside $public (or OSKA_MLDSA_PUBLIC)"
+    cat <<HTML
+<p><a href="SHA256SUMS.mldsa.sig">SHA256SUMS.mldsa.sig</a> is a second signature of the same file, ML-DSA-65 (FIPS 204) by the <a href="$base/oska-release-mldsa.pub">post-quantum release key</a>. <code>oskac</code> checks it; <code>ssh-keygen</code> cannot. The <a href="$base/guide/post-quantum.html">post-quantum guide</a> shows how to check it by hand.</p>
+HTML
+  fi
+  cat <<HTML
 </body>
 </html>
 HTML
@@ -127,6 +138,14 @@ if [ ! -f "$public" ]; then
   exit 0
 fi
 cp "$public" "$site/oska-release.pub"
+# The ML-DSA-65 release key (ADR 0061, ticket #1372) is published beside it
+# when the key file next to <public-key> (or $OSKA_MLDSA_PUBLIC) is there; a release that carries
+# SHA256SUMS.mldsa.sig needs it, so a missing key then stops the build (below);
+# a release without that file does not need it.
+mldsa_public=${OSKA_MLDSA_PUBLIC:-$(dirname "$public")/oska-release-mldsa.pub}
+if [ -f "$mldsa_public" ]; then
+  cp "$mldsa_public" "$site/oska-release-mldsa.pub"
+fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/oska-stage-site.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -216,10 +235,20 @@ fingerprint=$(ssh-keygen -l -E sha256 -f "$public" | awk '{print $2}') ||
   die "$public has no SHA256 fingerprint: '$fingerprint'"
 
 url="$base/releases/$latest"
+# The ML-DSA-65 signature, for a release that has one (ADR 0061); null
+# otherwise, so a reader knows to expect none.
+mldsa_signature_url=null
+mldsa_signing_key_url=null
+if [ -f "$releases/$latest/SHA256SUMS.mldsa.sig" ]; then
+  mldsa_signature_url=$(jq -n --arg u "$url/SHA256SUMS.mldsa.sig" '$u')
+  mldsa_signing_key_url=$(jq -n --arg u "$base/oska-release-mldsa.pub" '$u')
+fi
 release_json=$(
   tail -n +2 "$releases/$latest/SHA256SUMS" | awk '{print $2}' |
     jq -R -n --arg tag "$latest" --arg url "$url" --arg base "$base" \
-      --arg fingerprint "$fingerprint" '{
+      --arg fingerprint "$fingerprint" \
+      --argjson mldsa_signature_url "$mldsa_signature_url" \
+      --argjson mldsa_signing_key_url "$mldsa_signing_key_url" '{
       version: ($tag | ltrimstr("v")),
       tag: $tag,
       release_url: "\($url)/",
@@ -228,6 +257,8 @@ release_json=$(
       signing_key_url: "\($base)/oska-release.pub",
       signing_key_fingerprint: $fingerprint,
       signing_namespace: "oska-release",
+      mldsa_signature_url: $mldsa_signature_url,
+      mldsa_signing_key_url: $mldsa_signing_key_url,
       installers: {sh: "\($base)/install.sh", ps1: "\($base)/install.ps1"},
       binaries: ([inputs
         | select(. != "oskac-image-digest" and . != "oskac.spdx.json" and . != "oskac.intoto.jsonl" and . != "oska-vscode.vsix")

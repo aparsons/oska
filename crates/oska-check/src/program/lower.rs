@@ -29,9 +29,9 @@ use oska_syntax::ast::{
 use oska_syntax::Span;
 
 use super::{
-    Arm, Callee, Clause, Closure, Construct, Contracts, Declaration, DeclarationKind, Ensures,
-    Expr, ExprKind, Field, Function, IntType, Param, Part, Pattern, Place, Program, Stmt, Type,
-    TypeDecl, TypeDeclKind, Variant,
+    Algorithm, Arm, Callee, Clause, Closure, Construct, Contracts, Declaration, DeclarationKind,
+    Ensures, Expr, ExprKind, Field, Function, IntType, Param, Part, Pattern, Place, Program, Stmt,
+    Type, TypeDecl, TypeDeclKind, Variant,
 };
 use crate::items::{FieldsInfo, ImplInfo, Items};
 use crate::ty::{self, Ty};
@@ -117,6 +117,9 @@ pub struct Typing {
     /// The signature of each function, method, and trait method checked,
     /// keyed by the span of its name.
     pub signatures: HashMap<Span, Signature>,
+    /// The names that move a use-once value out of its local (ADR 0082),
+    /// by span.
+    pub moves: std::collections::HashSet<Span>,
 }
 
 /// A function's signature as its body was checked against it: generic
@@ -253,6 +256,7 @@ pub fn module(
             .flat_map(|(at, c)| at + 1..at + c.len_utf8())
             .collect(),
         types: type_decls(items),
+        moves: typing.moves.clone(),
         ..Program::default()
     };
     // Each trait the module declares, by name, for its default methods:
@@ -279,6 +283,9 @@ pub fn module(
         match &item.kind {
             ItemKind::Fn(f) => {
                 let name = f.name.name.clone();
+                if let Some(tag) = algorithm_tag(&item.attributes) {
+                    program.algorithms.insert(name.clone(), tag);
+                }
                 let contracts = lowering.contracts(f);
                 lowering.function(&mut program, name, f, &[], contracts);
             }
@@ -401,10 +408,29 @@ fn impl_methods(
         };
         let contracts = lowering.with_subst(from_trait.clone(), || lowering.contracts(declared));
         let subst = if default { from_trait } else { Vec::new() };
+        let tag = imp
+            .methods
+            .iter()
+            .find(|m| matches!(&m.kind, ItemKind::Fn(d) if d.name.name == *method))
+            .and_then(|m| algorithm_tag(&m.attributes));
+        if let Some(tag) = tag {
+            program.algorithms.insert(name.clone(), tag);
+        }
         lowering.with_subst(subst, || {
             lowering.function(program, name, f, &impl_generics, contracts)
         });
     }
+}
+
+/// What `#[algorithm("family", "set")]` on an item says, when it has one:
+/// only a `std` module written in Oska may (ADR 0061).
+fn algorithm_tag(attributes: &[ast::Attribute]) -> Option<Algorithm> {
+    let attribute = attributes.iter().find(|a| a.name.name == "algorithm")?;
+    let text = |at: usize| crate::items::literal_text(&attribute.args.get(at)?.value);
+    Some(Algorithm {
+        family: text(0)?,
+        set: text(1)?,
+    })
 }
 
 /// A constant is a function of no parameters that its uses call (#83): the
@@ -896,18 +922,14 @@ impl Lowering<'_> {
                 .get(&span)
                 .and_then(|result| result.args_of(ty::RESULT, 2))
                 .and_then(|a| a.first()?.args_of(ty::ARRAY, 2));
-            let length = array.and_then(|a| a.get(1)?.length_value());
+            let length = array.and_then(|a| self.length_expr(a.get(1), span));
             let (Some(array), Some(length)) = (array, length) else {
                 return Some(self.unsupported(span, "an array whose length is not known"));
             };
             if name == "from_list" {
                 type_args.push(self.convert(array.first(), span));
             }
-            lowered.push(Expr {
-                kind: ExprKind::Int(i128::from(length), IntType::Int),
-                ty: Type::Int(IntType::Int),
-                span,
-            });
+            lowered.push(length);
         }
         Some(ExprKind::Call {
             callee: function.clone(),
@@ -916,10 +938,64 @@ impl Lowering<'_> {
         })
     }
 
+    /// The length `ty` as an expression: its value when it is a number, and
+    /// otherwise [`ExprKind::Length`] when it names a generic parameter or
+    /// an associated length, which [`super::specialize`] gives a value for
+    /// each instance of the function (ADR 0007, "type arguments at run
+    /// time"). `None` when it is neither.
+    fn length_expr(&self, ty: Option<&Ty>, span: Span) -> Option<Expr> {
+        let ty = ty?;
+        let int = Type::Int(IntType::Int);
+        let kind = match ty.length_value() {
+            Some(length) => ExprKind::Int(i128::from(length), IntType::Int),
+            None if matches!(ty, Ty::Param(_)) || crate::length::is_compound_ty(ty) => {
+                ExprKind::Length(self.convert(Some(ty), span))
+            }
+            None => return None,
+        };
+        Some(Expr {
+            kind,
+            ty: int,
+            span,
+        })
+    }
+
+    /// A call of `CryptoKey.take`, which takes the length the result's type holds
+    /// as a last argument, because a key's length exists only in its type
+    /// (ADR 0082). `None` for any other call.
+    fn key_take(&self, span: Span, args: &[ast::Arg]) -> Option<ExprKind> {
+        let Some(Resolution::Call(callee @ Callee::Intrinsic(name))) = self.resolutions.get(&span)
+        else {
+            return None;
+        };
+        if name.as_str() != "CryptoKey.take" {
+            return None;
+        }
+        let key = self
+            .typing
+            .types
+            .get(&span)
+            .and_then(|result| result.args_of(ty::RESULT, 2))
+            .and_then(|a| a.first()?.args_of("CryptoKey", 1));
+        let Some(length) = key.and_then(|a| self.length_expr(a.first(), span)) else {
+            return Some(self.unsupported(span, "a key whose length is not known"));
+        };
+        let mut lowered: Vec<Expr> = args.iter().map(|a| self.expr(&a.value)).collect();
+        lowered.push(length);
+        Some(ExprKind::Call {
+            callee: callee.clone(),
+            type_args: Vec::new(),
+            args: lowered,
+        })
+    }
+
     /// A call, as the checker resolved it: a function, a method (a mutating
     /// one writes its receiver back), a closure value, or a constructor.
     fn call(&self, span: Span, callee: &ast::Expr, args: &[ast::Arg]) -> ExprKind {
         if let Some(call) = self.array_conversion(span, callee, args) {
+            return call;
+        }
+        if let Some(call) = self.key_take(span, args) {
             return call;
         }
         let args = args.iter().map(|a| self.expr(&a.value));
