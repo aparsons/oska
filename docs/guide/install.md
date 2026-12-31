@@ -1,6 +1,6 @@
 # Install
 
-Oska is pre-alpha. The latest release is **v0.6.0**. You can install `oskac`, the compiler and runner, from a signed binary with a one-line installer, or [build it from source](#build-from-source).
+Oska is pre-alpha. The latest release is **v0.7.0**. You can install `oskac`, the compiler and runner, from a signed binary with a one-line installer, or [build it from source](#build-from-source).
 
 ## One-line installers
 
@@ -20,7 +20,7 @@ What the installers do:
 
 - **They never prompt.** They are safe to run from a script, a CI job, or an AI agent.
 - **They install to `~/.oska/bin`.** Set `OSKA_HOME` to install into `$OSKA_HOME/bin` instead. They don't change your `PATH`; if `~/.oska/bin` is not on it, they print the line to add.
-- **They verify before they install.** The installer checks the SSH signature on `SHA256SUMS` (`ssh-keygen -Y verify`, so it needs OpenSSH 8.1 or newer) against the release key built into the installer. The signed file's first line, `# oska-release v0.6.0`, names the release, and it must be the one the installer asked for, so an old release cannot be served as a newer one. Then the installer checks the download's SHA-256 checksum against `SHA256SUMS`, and checks that the binary reports the expected version. If any check fails, nothing is installed and the installer exits with a non-zero status.
+- **They verify before they install.** The installer checks the SSH signature on `SHA256SUMS` (`ssh-keygen -Y verify`, so it needs OpenSSH 8.1 or newer) against the release key built into the installer. The signed file's first line, `# oska-release v0.7.0`, names the release, and it must be the one the installer asked for, so an old release cannot be served as a newer one. Then the installer checks the download's SHA-256 checksum against `SHA256SUMS`, and checks that the binary reports the expected version. If any check fails, nothing is installed and the installer exits with a non-zero status.
 - **They take the latest release from a signed index.** Without `--version`, the installer reads `release-index.json`, which names the latest release and is signed by the release key in its own namespace, `oska-index`. It refuses an index that is not signed by that key (`bad_index`), one that has expired (`stale_index`), and one older than the last index this install accepted (`rollback_refused`). It warns when the index expires within 30 days. `--version` does not read the index. Until the site publishes its first index, the installer reads the unsigned `latest.json` instead and reports `index_verified: false`.
 - **They download over HTTPS only.** They refuse a redirect to a plain `http://` URL.
 - **They never downgrade by accident.** If the release they would install is older than the installed `oskac`, they stop with `downgrade_refused` and install nothing. To go back to an older release, name it with `--version` and add `--allow-downgrade`.
@@ -31,19 +31,19 @@ What the installers do:
 To pass options through the pipe:
 
 ```sh
-curl -fsSL https://oskalang.dev/install.sh | sh -s -- --version 0.6.0 --json
+curl -fsSL https://oskalang.dev/install.sh | sh -s -- --version 0.7.0 --json
 ```
 
 `iex` cannot pass options, so in PowerShell run the script as a script block:
 
 ```powershell
-& ([scriptblock]::Create((irm https://oskalang.dev/install.ps1))) --version 0.6.0 --json
+& ([scriptblock]::Create((irm https://oskalang.dev/install.ps1))) --version 0.7.0 --json
 ```
 
 A successful `--json` run prints:
 
 ```json
-{"ok": true, "action": "installed", "version": "0.6.0", "tag": "v0.6.0", "previous_version": null, "platform": "linux-x86_64", "path": "/home/you/.oska/bin/oskac", "bin_dir": "/home/you/.oska/bin", "on_path": false, "checksum_verified": true, "signature_verified": true, "receipt": "/home/you/.oska/receipt.json", "index_verified": true, "index_serial": 2}
+{"ok": true, "action": "installed", "version": "0.7.0", "tag": "v0.7.0", "previous_version": null, "platform": "linux-x86_64", "path": "/home/you/.oska/bin/oskac", "bin_dir": "/home/you/.oska/bin", "on_path": false, "checksum_verified": true, "signature_verified": true, "receipt": "/home/you/.oska/receipt.json", "index_verified": true, "index_serial": 2}
 ```
 
 - `action` is one of:
@@ -93,7 +93,7 @@ The binaries are published on oskalang.dev, together with `SHA256SUMS` and its s
 
 ### The two Linux builds
 
-From v0.7.0, each release has two `oskac` builds for each Linux processor ([ADR 0022](../adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md)). They replace the one `oskac-linux-<arch>` file of earlier releases (see the v0.7.0 notes in the [changelog](../../CHANGELOG.md), under Unreleased until v0.7.0 ships).
+From v0.7.0, each release has two `oskac` builds for each Linux processor ([ADR 0022](../adr/0022-linux-oskac-ships-as-glibc-and-musl-builds.md)). They replace the one `oskac-linux-<arch>` file of earlier releases (see the v0.7.0 notes in the [changelog](../../CHANGELOG.md)).
 
 | Build | Release files | Runs on |
 | --- | --- | --- |
@@ -125,8 +125,8 @@ Each install writes `receipt.json` into the Oska home (`~/.oska`, or `OSKA_HOME`
 ```json
 {
   "schema": 1,
-  "version": "0.6.0",
-  "tag": "v0.6.0",
+  "version": "0.7.0",
+  "tag": "v0.7.0",
   "platform": "linux-x86_64",
   "linux_build": "gnu",
   "libc_forced": false,
@@ -171,11 +171,11 @@ The installers check every download for you. To check a release without them, co
 SHA256:PjwTDycs560g1ktWC/gdznamSkzm4xH+OAdfntNaW4o
 ```
 
-The same fingerprint is on the [security page](../../SECURITY.md#verifying-a-release). On Linux, for v0.6.0:
+The same fingerprint is on the [security page](../../SECURITY.md#verifying-a-release). On Linux, for v0.7.0:
 
 ```sh
-base=https://oskalang.dev/releases/v0.6.0
-asset=oskac-linux-x86_64
+base=https://oskalang.dev/releases/v0.7.0
+asset=oskac-linux-x86_64-gnu
 curl -fsSL --remote-name-all "$base/SHA256SUMS" "$base/SHA256SUMS.sig" "$base/$asset"
 curl -fsSL https://oskalang.dev/oska-release.pub -o oska-release.pub
 ssh-keygen -l -E sha256 -f oska-release.pub
@@ -187,7 +187,7 @@ sha256sum --ignore-missing -c SHA256SUMS
 
 1. `ssh-keygen -l` must print the fingerprint above. If it prints another, stop: the key is not the release key.
 2. `ssh-keygen -Y verify` must print `Good "oska-release" signature`.
-3. The first line of `SHA256SUMS` must be `# oska-release v0.6.0`, the release you asked for.
+3. The first line of `SHA256SUMS` must be `# oska-release v0.7.0`, the release you asked for.
 4. `sha256sum` must print `OK` for the binary you downloaded. On macOS, use `shasum -a 256 --ignore-missing -c SHA256SUMS`.
 
 From v0.7.0, you can also check where a binary was built. Each release's binaries have a GitHub build-provenance attestation: a statement signed by GitHub that the release workflow of `aparsons/oska` built the file from a given commit. With the [GitHub CLI](https://cli.github.com/), download the file and run:
@@ -198,7 +198,7 @@ gh attestation verify "$asset" -R aparsons/oska
 
 It must print `Verification succeeded!` and name the workflow `aparsons/oska/.github/workflows/release.yml` and the tag. The attestations are in the release's `oskac.intoto.jsonl`, which `SHA256SUMS` lists, and the one for `SHA256SUMS` itself is in `SHA256SUMS.intoto.jsonl`. This check needs `gh` and a network; the installers do not make it, and checking the signature above stays the check that needs no outside service. v0.6.0 and earlier have no attestation. See [what provenance proves](threat-model.md#the-supply-chain).
 
-v0.6.0 and earlier have one Linux file for each processor, `oskac-linux-x86_64` or `oskac-linux-aarch64`. From v0.7.0, set `asset` to the build you want instead: `oskac-linux-x86_64-gnu` or `oskac-linux-x86_64-musl` (see [the two Linux builds](#the-two-linux-builds)).
+Set `asset` to the build you want: `oskac-linux-x86_64-gnu`, `oskac-linux-x86_64-musl`, or their `aarch64` forms (see [the two Linux builds](#the-two-linux-builds)). v0.6.0 and earlier have one Linux file for each processor, `oskac-linux-x86_64` or `oskac-linux-aarch64`.
 
 ### Run oskac in a container
 
@@ -220,7 +220,7 @@ docker run --rm -e OSKA_CACHE=off -v "$PWD:/w" -w /w ghcr.io/aparsons/oskac@sha2
 `SHA256SUMS` lists the release's `oskac-image-digest` file, so the release signature covers it. For the release in `v`, such as `v0.7.0`:
 
 ```sh
-v=v0.6.0
+v=v0.7.0
 base=https://oskalang.dev/releases/$v
 curl -fsSL --remote-name-all "$base/SHA256SUMS" "$base/SHA256SUMS.sig" "$base/oskac-image-digest"
 curl -fsSL https://oskalang.dev/oska-release.pub -o oska-release.pub
@@ -232,7 +232,7 @@ sha256sum --ignore-missing -c SHA256SUMS
 docker run --rm "ghcr.io/aparsons/oskac@$(cat oskac-image-digest)" --version
 ```
 
-`ssh-keygen -l` must print the fingerprint in [Verify a release by hand](#verify-a-release-by-hand), and `ssh-keygen -Y verify` `Good "oska-release" signature`. The first line of `SHA256SUMS` must be `# oska-release v0.6.0`, the release you asked for, and `sha256sum` must print `oskac-image-digest: OK`. `oskac-image-digest` is one line, `sha256:<hex>`; the last command pulls the image by it and prints `oskac 0.6.0`.
+`ssh-keygen -l` must print the fingerprint in [Verify a release by hand](#verify-a-release-by-hand), and `ssh-keygen -Y verify` `Good "oska-release" signature`. The first line of `SHA256SUMS` must be `# oska-release v0.7.0`, the release you asked for, and `sha256sum` must print `oskac-image-digest: OK`. `oskac-image-digest` is one line, `sha256:<hex>`; the last command pulls the image by it and prints `oskac 0.7.0`.
 
 ### Verify the installation
 
@@ -261,7 +261,7 @@ curl -fsSL https://oskalang.dev/install.sh | sh -s -- --check --json
 ```
 
 ```json
-{"ok": true, "action": "checked", "installed": "0.5.0", "latest": "0.6.0", "tag": "v0.6.0", "update_available": true, "index_verified": true, "index_serial": 2, "index_expires": "2027-02-18T14:38:45Z"}
+{"ok": true, "action": "checked", "installed": "0.6.0", "latest": "0.7.0", "tag": "v0.7.0", "update_available": true, "index_verified": true, "index_serial": 2, "index_expires": "2027-02-18T14:38:45Z"}
 ```
 
 - `installed` is `null` when no `oskac` is installed.
@@ -396,4 +396,4 @@ Confirm that it works:
 oskac --version
 ```
 
-It prints `oskac` and the version on one line. A build from this checkout prints `oskac 0.6.0`. Then continue with the [quickstart](quickstart.md).
+It prints `oskac` and the version on one line. A build from this checkout prints `oskac 0.7.0`. Then continue with the [quickstart](quickstart.md).
