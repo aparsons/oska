@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+// The subject of `tests/mlkem_constant_time.rs`: a program that reaches
+// every operation of `std.mlkem` that handles a secret. It is compiled and
+// its machine code inspected, never run.
+
+use std.kem
+use std.mlkem
+
+fn seed() -> Array<U8, 32> {
+    let made: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(Bytes.zeroed(32))
+    match made {
+        Ok(a) => a
+        Err(_) => todo()
+    }
+}
+
+fn key32() -> CryptoKey<32> {
+    let made: Result<CryptoKey<32>, KeyLengthError> = CryptoKey.take(Secret.new(Bytes.zeroed(32)))
+    match made {
+        Ok(k) => k
+        Err(_) => todo()
+    }
+}
+
+fn key64() -> CryptoKey<64> {
+    let made: Result<CryptoKey<64>, KeyLengthError> = CryptoKey.take(Secret.new(Bytes.zeroed(64)))
+    match made {
+        Ok(k) => k
+        Err(_) => todo()
+    }
+}
+
+fn run_512() -> Int {
+    match mlkem.keygen_512(seed(), seed()) {
+        Err(_) => 1
+        Ok(pair) => match mlkem.encapsulate_512(pair.encapsulation, seed()) {
+            Err(_) => 2
+            Ok(done) => match mlkem.decapsulate_512(pair.decapsulation, done.ciphertext) {
+                Err(_) => 3
+                Ok(_) => 0
+            }
+        }
+    }
+}
+
+fn kem_512() -> Int {
+    let k = mlkem.MlKem512()
+    match k.keygen(key64()) {
+        Err(_) => 1
+        Ok(keys) => match k.encapsulate(keys.public, key32()) {
+            Err(_) => 2
+            Ok(done) => match k.decapsulate(keys.secret, done.ciphertext) {
+                Err(_) => 3
+                Ok(_) => 0
+            }
+        }
+    }
+}
+
+fn run_768() -> Int {
+    match mlkem.keygen_768(seed(), seed()) {
+        Err(_) => 1
+        Ok(pair) => match mlkem.encapsulate_768(pair.encapsulation, seed()) {
+            Err(_) => 2
+            Ok(done) => match mlkem.decapsulate_768(pair.decapsulation, done.ciphertext) {
+                Err(_) => 3
+                Ok(_) => 0
+            }
+        }
+    }
+}
+
+fn kem_768() -> Int {
+    let k = mlkem.MlKem768()
+    match k.keygen(key64()) {
+        Err(_) => 1
+        Ok(keys) => match k.encapsulate(keys.public, key32()) {
+            Err(_) => 2
+            Ok(done) => match k.decapsulate(keys.secret, done.ciphertext) {
+                Err(_) => 3
+                Ok(_) => 0
+            }
+        }
+    }
+}
+
+fn run_1024() -> Int {
+    match mlkem.keygen_1024(seed(), seed()) {
+        Err(_) => 1
+        Ok(pair) => match mlkem.encapsulate_1024(pair.encapsulation, seed()) {
+            Err(_) => 2
+            Ok(done) => match mlkem.decapsulate_1024(pair.decapsulation, done.ciphertext) {
+                Err(_) => 3
+                Ok(_) => 0
+            }
+        }
+    }
+}
+
+fn kem_1024() -> Int {
+    let k = mlkem.MlKem1024()
+    match k.keygen(key64()) {
+        Err(_) => 1
+        Ok(keys) => match k.encapsulate(keys.public, key32()) {
+            Err(_) => 2
+            Ok(done) => match k.decapsulate(keys.secret, done.ciphertext) {
+                Err(_) => 3
+                Ok(_) => 0
+            }
+        }
+    }
+}
+
+fn main(io: Stdout) {
+    let sum = run_512() + run_768() + run_1024() + kem_512() + kem_768() + kem_1024()
+    let _ = io.println("{sum}")
+}

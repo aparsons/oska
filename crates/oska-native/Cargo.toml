@@ -11,6 +11,12 @@ rust-version.workspace = true
 oska-check = { path = "../oska-check" }
 oska-syntax = { path = "../oska-syntax" }
 
+[features]
+# Test builds only: the `inspect` module, which the constant-time tests of
+# `oskac` use to look at the machine code a program lowers to. Never in
+# `default`, never in a release.
+inspect = []
+
 [dev-dependencies]
 oska-run = { path = "../oska-run" }
 

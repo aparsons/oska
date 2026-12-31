@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// The subject of `tests/sha3_constant_time.rs`: a program that reaches
+// every operation of `std.sha3` that handles a secret. It is compiled and
+// its machine code inspected, never run.
+
+use std.sha3
+
+fn main(io: Stdout, env: Env) {
+    let data = env.secret("DATA").to_bytes()
+    let a = sha3.sha3_256_secret(data)
+    let b = sha3.sha3_512_secret(data)
+    let c = sha3.shake256_secret(data, 500)
+    let same = a.constant_time_eq_secret(b) || b.constant_time_eq_secret(c)
+    let _ = io.println(if same { "same" } else { "different" })
+}

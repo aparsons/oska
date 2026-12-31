@@ -41,6 +41,9 @@ mod atomic_tests;
 mod constant_time;
 #[doc(hidden)]
 pub mod elf;
+#[cfg(any(test, feature = "inspect"))]
+#[doc(hidden)]
+pub mod inspect;
 mod intrinsics;
 #[doc(hidden)]
 pub mod ir;
