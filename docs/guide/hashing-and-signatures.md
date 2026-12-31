@@ -43,7 +43,7 @@ sha-512 starts: ddaf35a193617aba
 
 To hash key material, `sha2.sha256_secret(data)` takes a `Secret<Bytes>` and gives a `Secret<Bytes>`, and `sha2.Sha256Secret` is its hasher. Only the length of the data is public. There is no secret SHA-512.
 
-`std.sha3` has SHA-3 and SHAKE (FIPS 202): `sha3.sha3_256(data)` and `sha3.sha3_512(data)` give a digest, and `sha3.shake128(data, length)` and `sha3.shake256(data, length)` give `length` bytes. For secret input there are `sha3_256_secret`, `sha3_512_secret` and `shake256_secret`.
+On `main` (not yet in a release), `std.sha3` has SHA-3 and SHAKE (FIPS 202): `sha3.sha3_256(data)` and `sha3.sha3_512(data)` give a digest, and `sha3.shake128(data, length)` and `sha3.shake256(data, length)` give `length` bytes. For secret input there are `sha3_256_secret`, `sha3_512_secret` and `shake256_secret`.
 
 ## HMAC
 
