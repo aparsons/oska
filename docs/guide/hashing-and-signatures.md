@@ -43,6 +43,8 @@ sha-512 starts: ddaf35a193617aba
 
 To hash key material, `sha2.sha256_secret(data)` takes a `Secret<Bytes>` and gives a `Secret<Bytes>`, and `sha2.Sha256Secret` is its hasher. Only the length of the data is public. There is no secret SHA-512.
 
+`std.sha3` has SHA-3 and SHAKE (FIPS 202): `sha3.sha3_256(data)` and `sha3.sha3_512(data)` give a digest, and `sha3.shake128(data, length)` and `sha3.shake256(data, length)` give `length` bytes. For secret input there are `sha3_256_secret`, `sha3_512_secret` and `shake256_secret`.
+
 ## HMAC
 
 `hmac.sha256(key, message)` gives the HMAC-SHA-256 tag of a message under a `Secret<Bytes>` key, as a `Secret<Bytes>`. A key made from environment text needs no `expose()`: `env.secret("NAME")` gives a `Secret<String>`, and `.to_bytes()` on it gives its UTF-8 as a `Secret<Bytes>`. A tag is secret, so the checker keeps it out of text and refuses `==` on it.
@@ -264,7 +266,7 @@ The release signature of the Oska toolchain itself is made in the namespace `osk
 
 ## Key exchange and encryption
 
-Four more modules are the primitives a TLS 1.3 client builds on. They have no signing or random source of their own (`std.ed25519` is the one that signs), and `std.tls` is not here yet.
+Four more modules are the primitives a TLS 1.3 client builds on. They have no signing or random source of their own (`std.ed25519` is the one that signs), and [`std.tls`](tls.md) is the client built on them.
 
 - `std.x25519`: `x25519.public_key(scalar)` and `x25519.scalarmult(scalar, peer)` are RFC 7748's X25519, on a `Secret<Bytes>` scalar of 32 bytes and, for `scalarmult`, a peer's 32 bytes. Both give `Option<Secret<Bytes>>`, `None` unless the lengths are 32. A peer's point of small order gives 32 zero bytes, which a protocol that refuses it compares for with `constant_time_eq`.
 - `std.hkdf`: `hkdf.extract(salt, ikm)` and `hkdf.expand(prk, info, length)` are RFC 5869's HKDF with HMAC-SHA-256, on secrets. `expand` gives `None` for a length over 8160 bytes.
